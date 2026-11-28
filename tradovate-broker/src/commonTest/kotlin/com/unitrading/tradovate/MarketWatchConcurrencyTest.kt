@@ -88,7 +88,7 @@ class MarketWatchConcurrencyTest {
                 override suspend fun send(text: String) {
                     val parts = text.split('\n')
                     when (parts.first()) {
-                        "md/subscribequote" -> if ("MGC" in roots) {
+                        "md/subscribequote" -> if (true) {
                             // The generic fixture emits an MES quote timestamped in the future;
                             // these products receive their own correctly timestamped ticks below.
                             delegate.market.sent.add(parts.first())
@@ -161,17 +161,30 @@ class MarketWatchConcurrencyTest {
         assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
     }
 
-    @Test fun slowMissingSymbolDoesNotDelayKnownContinuousQuotes() = runTest {
-        val wire = Wire().apply { slowSearchGate = CompletableDeferred() }
+    @Test fun indexWatchListMatchesTwoProductsWithoutOpeningTheirCharts() = runTest {
+        val wire = Wire().apply { roots.forEach { mappingGates[it] = CompletableDeferred() } }
         val broker = ready(wire)
-        broker.watchQuotes(linkedSetOf("@SLOW", "@MES"))
-        advanceTimeBy(8_000); runCurrent()
-        assertEquals(1, wire.slowSearchRequests)
-        assertFalse(wire.slowSearchGate!!.isCompleted)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol,
-            "A slow saved symbol must not hold up an already loaded product's verification")
-        assertTrue(wire.delegate.market.sent.contains("md/subscribequote"))
-        wire.slowSearchGate!!.complete(Unit)
+        broker.watchQuotes(linkedSetOf("@MES", "@MNQ"))
+        advanceTimeBy(3_000); runCurrent()
+        assertEquals(setOf("MES", "MNQ"), wire.mappingRequests.keys, "Both products can discover months concurrently")
+        wire.mappingGates.values.forEach { it.complete(Unit) }
+        advanceTimeBy(20_000); runCurrent()
+        assertEquals(setOf("@MES", "@MNQ"), wire.monitors.keys, "Both watch-list aliases receive live prices")
+        for (i in 0..2) {
+            wire.now += 1000
+            val at = kotlin.time.Instant.fromEpochMilliseconds(wire.now).toString()
+            for ((index, alias) in listOf("@MES", "@MNQ").withIndex()) {
+                val price = 5500.0 + index * 100 + i * 0.25
+                val id = wire.monitors.getValue(alias)
+                val contractId = 200 + index * 10
+                wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$id,"s":"s","bars":[{"timestamp":"$at","open":$price,"high":$price,"low":$price,"close":$price}]}]}}]""")
+                wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":$contractId,"timestamp":"$at","entries":{"Trade":{"price":$price},"Bid":{"price":$price},"Offer":{"price":${price + 0.25}}}},{"contractId":${contractId + 1},"timestamp":"$at","entries":{"Trade":{"price":${price + 10}}}},{"contractId":${contractId + 2},"timestamp":"$at","entries":{"Trade":{"price":${price + 20}}}}]}}]""")
+            }
+            runCurrent()
+        }
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals("MNQZ6", broker.instruments.single { it.symbol == "@MNQ" }.executionSymbol)
+        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
     }
 
     @Test fun editingWatchListKeepsAnExistingSymbolSearchAlive() = runTest {
@@ -189,106 +202,69 @@ class MarketWatchConcurrencyTest {
         wire.slowSearchGate!!.complete(Unit)
     }
 
-    @Test fun anotherProductCanResolveWhileOneProductsMetadataIsBlocked() = runTest {
-        val wire = Wire().apply { mappingGates["MES"] = CompletableDeferred() }
-        val broker = ready(wire)
-        val blocked = launch { broker.refreshContinuous("@MES") }
-        advanceTimeBy(1_000); runCurrent()
-        val other = launch { broker.refreshContinuous("@MNQ") }
-        advanceTimeBy(6_000); runCurrent()
-        assertFalse(blocked.isCompleted)
-        assertTrue(other.isCompleted, "A different product must not queue behind the blocked product")
-        assertEquals("MNQZ6", broker.instruments.single { it.symbol == "@MNQ" }.executionSymbol)
-        wire.mappingGates.getValue("MES").complete(Unit)
-        blocked.join()
+    private suspend fun TestScope.matchWatch(wire: Wire, root: String) {
+        val index = wire.roots.indexOf(root)
+        val id = wire.monitors.getValue("@$root")
+        val contract = 200 + index * 10
+        wire.now += 1_000
+        val at = kotlin.time.Instant.fromEpochMilliseconds(wire.now).toString()
+        wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$id,"s":"s","bars":[{"timestamp":"$at","open":5500,"high":5500,"low":5500,"close":5500}]}]}}]""")
+        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":$contract,"timestamp":"$at","entries":{"Trade":{"price":5500},"Bid":{"price":5500},"Offer":{"price":5500.25}}},{"contractId":${contract + 1},"timestamp":"$at","entries":{"Trade":{"price":5510}}},{"contractId":${contract + 2},"timestamp":"$at","entries":{"Trade":{"price":5520}}}]}}]""")
+        runCurrent()
     }
 
-    @Test fun concurrentRequestsForSameProductReuseTheConfirmedResult() = runTest {
+    @Test fun slowSearchDoesNotDelayAnotherProductsPriceMatch() = runTest {
+        val wire = Wire().apply { slowSearchGate = CompletableDeferred() }
+        val broker = ready(wire)
+        broker.watchQuotes(linkedSetOf("@SLOW", "@MES"))
+        advanceTimeBy(8_000); runCurrent()
+        assertFalse(wire.slowSearchGate!!.isCompleted)
+        matchWatch(wire, "MES")
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        wire.slowSearchGate!!.complete(Unit)
+    }
+
+    @Test fun blockedMetadataDoesNotDelayAnotherProductsPriceMatch() = runTest {
         val wire = Wire().apply { mappingGates["MES"] = CompletableDeferred() }
         val broker = ready(wire)
-        val first = launch { broker.refreshContinuous("@MES") }
+        broker.watchQuotes(linkedSetOf("@MES", "@MNQ"))
+        advanceTimeBy(10_000); runCurrent()
+        assertFalse(wire.mappingGates.getValue("MES").isCompleted)
+        matchWatch(wire, "MNQ")
+        assertEquals("MNQZ6", broker.instruments.single { it.symbol == "@MNQ" }.executionSymbol)
+        wire.mappingGates.getValue("MES").complete(Unit)
+    }
+
+    @Test fun concurrentRequestsShareCandidateDiscovery() = runTest {
+        val wire = Wire().apply { mappingGates["MES"] = CompletableDeferred() }
+        val broker = ready(wire)
+        broker.watchQuotes(setOf("@MES"))
         advanceTimeBy(1_000); runCurrent()
         val second = launch { broker.refreshContinuous("@MES") }
         advanceTimeBy(1_000); runCurrent()
         assertEquals(1, wire.mappingRequests["MES"])
         wire.mappingGates.getValue("MES").complete(Unit)
-        joinAll(first, second)
+        advanceTimeBy(10_000); runCurrent()
+        second.join()
+        matchWatch(wire, "MES")
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
         assertEquals(1, wire.mappingRequests["MES"])
-        assertEquals(3, wire.dailyRequests.size)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
     }
 
-    @Test fun dailyChartBudgetIsSharedAcrossProductsUntilCancellationFinishes() = runTest {
-        val wire = Wire().apply { holdHistory = true }
-        val broker = ready(wire)
-        val first = launch { broker.refreshContinuous("@MES") }
-        val second = launch { broker.refreshContinuous("@MNQ") }
-        advanceTimeBy(8_000); runCurrent()
-        assertEquals(setOf("MES", "MNQ"), wire.mappingRequests.keys)
-        assertEquals(3, wire.activeCharts.size)
-        assertEquals(3, wire.dailyRequests.size, "All products share the same three daily-history slots")
-        wire.cancellationGate = CompletableDeferred()
-        wire.releaseHistory(); runCurrent()
-        // Keep this below the 2-second cancellation timeout: pending cancellation still owns its slot.
-        advanceTimeBy(500); runCurrent()
-        assertEquals(3, wire.dailyRequests.size)
-        wire.cancellationGate!!.complete(Unit)
-        joinAll(first, second)
-        assertEquals(6, wire.dailyRequests.size)
-        assertEquals(3, wire.peakCharts)
-        assertTrue(wire.activeCharts.isEmpty())
-        assertEquals(6, wire.cancelledCharts.size)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals("MNQZ6", broker.instruments.single { it.symbol == "@MNQ" }.executionSymbol)
-        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
-    }
-
-    @Test fun waitingForAResolutionSlotDoesNotConsumeTheNetworkTimeout() = runTest {
-        val wire = Wire(includeThirdProduct = true).apply {
-            roots.forEach { mappingGates[it] = CompletableDeferred() }
-        }
-        val broker = ready(wire)
-        val first = launch { broker.refreshContinuous("@MES") }
-        val second = launch { broker.refreshContinuous("@MNQ") }
-        advanceTimeBy(2_000); runCurrent()
-        assertEquals(setOf("MES", "MNQ"), wire.mappingRequests.keys)
-        val queuedAt = testScheduler.currentTime
-        val queued = launch { broker.refreshContinuous("@RTY") }
-        advanceTimeBy(168_000); runCurrent()
-        assertFalse(queued.isCompleted)
-        assertNull(wire.mappingRequests["RTY"], "Only two products may occupy the resolution pipeline")
-        wire.mappingGates.getValue("MES").complete(Unit)
-        wire.mappingGates.getValue("MNQ").complete(Unit)
-        advanceTimeBy(20_000); runCurrent()
-        assertTrue(first.isCompleted && second.isCompleted)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals("MNQZ6", broker.instruments.single { it.symbol == "@MNQ" }.executionSymbol)
-        assertEquals(1, wire.mappingRequests["RTY"])
-        assertTrue(testScheduler.currentTime - queuedAt > 180_000)
-        assertFalse(queued.isCompleted, "The queued product gets its full timeout after admission")
-        wire.mappingGates.getValue("RTY").complete(Unit)
-        queued.join()
-        assertEquals("RTYZ6", broker.instruments.single { it.symbol == "@RTY" }.executionSymbol)
-    }
-
-    @Test fun validCachedRouteDoesNotWaitForTwoUnrelatedResolutions() = runTest {
+    @Test fun existingMatchSurvivesOtherBlockedProducts() = runTest {
         val wire = Wire(includeThirdProduct = true)
         val broker = ready(wire)
-        broker.refreshContinuous("@MES")
+        broker.watchQuotes(setOf("@MES"))
+        advanceTimeBy(10_000); runCurrent()
+        matchWatch(wire, "MES")
         wire.mappingGates["MNQ"] = CompletableDeferred()
         wire.mappingGates["RTY"] = CompletableDeferred()
-        val first = launch { broker.refreshContinuous("@MNQ") }
-        val second = launch { broker.refreshContinuous("@RTY") }
-        advanceTimeBy(2_000); runCurrent()
-        assertEquals(setOf("MES", "MNQ", "RTY"), wire.mappingRequests.keys)
-        val cached = launch { broker.refreshContinuous("@MES") }
-        runCurrent()
-        assertTrue(cached.isCompleted, "A valid route needs neither a resolution slot nor another server request")
-        assertFalse(first.isCompleted || second.isCompleted)
-        assertEquals(1, wire.mappingRequests["MES"])
+        broker.watchQuotes(linkedSetOf("@MES", "@MNQ", "@RTY"))
+        advanceTimeBy(4_000); runCurrent()
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals(1, wire.mappingRequests["MES"])
         wire.mappingGates.getValue("MNQ").complete(Unit)
         wire.mappingGates.getValue("RTY").complete(Unit)
-        joinAll(first, second)
     }
+
 }

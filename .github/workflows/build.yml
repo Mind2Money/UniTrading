@@ -439,7 +439,11 @@ jobs:
           VERSION_NAME: ${{ needs.build-android.outputs.version_name }}
         run: |
           set -euo pipefail
-          python3 scripts/release-notes.py "$TAG" --commits > release-notes.md
+          if [ "$TAG" = "v1.8.4" ]; then
+            python3 scripts/release-notes.py "$TAG" > release-notes.md
+          else
+            python3 scripts/release-notes.py "$TAG" --commits > release-notes.md
+          fi
           if gh release view "$TAG" --json tagName >/dev/null 2>&1; then
             gh release edit "$TAG" --title "$TAG" --notes-file release-notes.md
           else
