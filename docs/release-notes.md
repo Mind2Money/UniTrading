@@ -1,5 +1,94 @@
 # Unreleased
 
+## 简体中文
+
+## English
+
+# v1.8.4
+
+## 简体中文
+
+截图来自模拟账户与界面测试。
+
+### 回放周期与起点选择
+
+- 回放更新周期只显示适用于当前图表周期的子周期和图表自身周期。例如 8 分钟图表可选 1 秒、1 分钟和 8 分钟；15 分钟图表可选 1 秒、1 分钟、3 分钟、5 分钟和 15 分钟。1 秒选项以数据接口及历史数据可用情况为准。
+- 选择回放起点时，起点之后的渐变遮罩从 70% 不透明度开始，向后逐渐加深。
+
+
+
+![回放更新周期](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/replay-period.png)
+
+![回放起点选择](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/replay-selection.png)
+
+### 平板界面
+
+- 安卓平板和 iPad 的主图及回放图表支持收起、展开左侧绘图工具栏；平板回放底部增加可收起的账户统计栏。
+
+
+
+![平板绘图工具栏](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/tablet-drawing.png)
+
+![平板账户统计栏](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/tablet-account.png)
+
+### 绘图菜单与仓位绘图下单
+
+- 更新绘图右键菜单的图标与排版，将视觉顺序和时间周期可见性归入子菜单，当前选项显示勾选标记；回放图表支持本机绘图同步。
+- 多头、空头仓位绘图可生成需要确认的挂单，按入场价与当前报价选择限价单或止损单。回放中使用本地模拟账户；启用相关订单风控或风控状态无法读取时禁止从绘图创建挂单。
+
+
+
+![绘图菜单](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/drawing-menu.png)
+
+![仓位绘图订单确认](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/drawing-order.png)
+
+### 连续合约与关盘显示
+
+- **优化指数期货连续合约匹配规则以及所有合约关盘时的显示**：包括 MES、MNQ、ES、NQ、YM、MYM 等指数合约在内。关盘时可根据连续合约与候选月份的收盘价匹配用于展示的月份；收盘价匹配结果仅供显示。
+- 券商提供或连接保留最近 Bid／Ask 时，行情列表和图表左上角可显示最后报价；没有可用报价时显示“—”。关盘导致无法下单时，订单面板显示“已关盘”。
+
+
+
+![图表买卖报价](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/chart-quote.png)
+
+![行情列表](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/market-quote.png)
+
+![订单面板已关盘](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/market-closed.png)
+
+### 订单与操作提示
+
+- 下单面板优先显示平台别名，未设置别名时显示平台名称。桌面及平板的操作提示居中显示；当前标签页悬停时不再改变背景色。
+
+
+
+![订单平台别名](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/platform-alias.png)
+
+![操作提示居中](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/action-notice.png)
+
+## English
+
+### Replay
+
+- Limit replay update steps to supported subdivisions and the chart interval. One-second updates depend on available history. The selection overlay starts at 70% opacity and grows denser.
+
+### Tablet layout
+
+- Collapse or expand drawing tools on main and replay charts, and the replay account statistics strip on Android tablets and iPad.
+
+### Drawings and orders
+
+- Reorganize drawing context menus and mark the selected visibility setting. Replay supports on-device drawing synchronization.
+- Prepare a confirmed pending order from a long or short position drawing, choosing a limit or stop order from the entry and current quote. Replay uses its local simulated account; incompatible or unreadable account order-risk settings block this action.
+
+### Continuous contracts and closed markets
+
+- Improve matching for index futures continuous contracts and closed-market displays across contracts. Completed-session matching is display-only; live contract confirmation is still required for trading.
+- Show the last Bid/Ask when the broker or current connection provides it, and show a closed-market message when order entry is unavailable because the market is closed.
+
+### Order panel and notices
+
+- Show the platform alias or platform name in order tickets, center desktop and tablet action notices, and avoid hover highlighting on the active tab.
+
 # v1.8.3
 
 ## 简体中文

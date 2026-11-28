@@ -22,6 +22,7 @@ class ContinuousContractsTest {
         var currentDailyBar = false
         var currentOnlySymbols = emptySet<String>()
         var quoteAtClock = false
+        var closedPriceFixture = false
         var sessionRows: List<JsonObject>? = null
         var penalty: JsonObject? = null
         var chartPenalty = false
@@ -94,7 +95,7 @@ class ContinuousContractsTest {
                     val description = body["chartDescription"] as? JsonObject
                     val range = requireNotNull(body["timeRange"] as? JsonObject)
                     val dailyVolume = description?.str("underlyingType") == "DailyBar" &&
-                        description.long("elementSize") == 1L && body.str("symbol")?.startsWith("@") == false &&
+                        description.long("elementSize") == 1L && (closedPriceFixture || body.str("symbol")?.startsWith("@") == false) &&
                         range.str("asFarAsTimestamp") != null && range.str("closestTimestamp") != null
                     if (!dailyVolume) {
                         chartRequests.add(body)
@@ -130,6 +131,10 @@ class ContinuousContractsTest {
                     } else ""
                     // Deliver data before the response to exercise subscription registration races.
                     val bars = when {
+                        closedPriceFixture -> {
+                            val value = if (body.str("symbol") == "@MES" || body.str("symbol") == "MESZ6") 5500 else 5400
+                            """[{"timestamp":"$barTime","open":$value,"high":$value,"low":$value,"close":$value,"upVolume":1,"downVolume":0}]"""
+                        }
                         // The API treats a count limit as a different time-range strategy.
                         // Mixing it with bounds may return only the current, unfinished bar.
                         range.long("asMuchAsElements") != null -> """[{"timestamp":"$nextDate","upVolume":100000,"downVolume":0}]"""
@@ -218,15 +223,61 @@ class ContinuousContractsTest {
     }
     private fun request() = OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100, sourceSymbol = "@MES")
 
+    private suspend fun TestScope.matchIndex(wire: Wire) {
+        wire.clock += 1000
+        val at = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
+        wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$at","open":5500.50,"high":5500.50,"low":5500.50,"close":5500.50}]}]}}]""")
+        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Trade":{"price":5500.50},"Bid":{"price":5500.50},"Offer":{"price":5500.75}}},{"contractId":201,"timestamp":"$at","entries":{"Trade":{"price":5499.50}}}]}}]""")
+        runCurrent()
+    }
+
+    @Test fun indexLivePriceMatchingUsesTheDatedContractAndRejectsOldMapping() = runTest {
+        val wire = Wire()
+        val broker = ready(wire)
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        wire.clock += 1000
+        val at = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
+        wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$at","open":5500,"high":5501,"low":5499,"close":5500.50}]}]}}]""")
+        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Trade":{"price":5500.50},"Bid":{"price":5500.50},"Offer":{"price":5500.75}}},{"contractId":201,"timestamp":"$at","entries":{"Trade":{"price":5499.50}}}]}}]""")
+        runCurrent()
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        val session = broker.openSession("100")
+        assertTrue(session.preview(request()).valid)
+        assertFalse(session.preview(request().copy(symbol = "MESH7")).valid)
+        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+    }
+
+    @Test fun closedPriceReferenceDisplaysLastQuoteButNeverAuthorizesOrder() = runTest {
+        val wire = Wire().apply { closedPriceFixture = true; clock = timestamp("2026-12-31T23:15:00Z")!! }
+        val broker = ready(wire)
+        advanceTimeBy(8_000); runCurrent()
+        val symbol = broker.instruments.single { it.symbol == "@MES" }
+        assertEquals("MESZ6", symbol.quoteSymbol)
+        assertNull(symbol.executionSymbol, "Daily close agreement is only a display reference")
+        wire.delegate.market.quote(time = wire.clock - 60_000)
+        runCurrent()
+        val quote = assertNotNull(broker.market.value.quotes["MESZ6"])
+        assertTrue(wire.clock - quote.timeMs >= 60_000)
+        val at = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
+        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Bid":{"price":5500}}}]}}]""")
+        runCurrent()
+        assertTrue(wire.clock - assertNotNull(broker.market.value.quotes["MESZ6"]).timeMs >= 60_000,
+            "A fresh bid must not make an old ask tradable")
+        val session = broker.openSession("100")
+        assertFalse(session.preview(request()).valid)
+        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+    }
+
     @Test fun continuousChartAndDatedExecutionUseSeparateSymbols() = runTest {
         val wire = Wire()
         val broker = ready(wire)
+        matchIndex(wire)
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
         assertEquals("@MES", json(wire.delegate.market.bodies.getValue("md/getChart")).str("symbol"))
-        assertEquals("MESZ6", json(wire.delegate.market.bodies.getValue("md/subscribequote")).str("symbol"))
-        assertEquals(1, broker.history("@MES", Timeframe.M5).size)
+        assertTrue("MESZ6" in wire.quoteSubscriptions, "The matched dated contract must be subscribed")
+        assertEquals(2, broker.history("@MES", Timeframe.M5).size)
         assertTrue(broker.history("MESZ6", Timeframe.M5).isEmpty())
-        assertEquals(setOf("MESZ6", "MESH7"), wire.dailyRequests.map { it.str("symbol") }.toSet())
+        assertTrue(wire.dailyRequests.isEmpty(), "Live matching does not request volume rankings")
         assertNull(broker.market.value.quotes["@MES"], "Do not invent a continuous Bid/Ask")
         val session = broker.openSession("100")
         assertTrue(session.preview(request()).valid)
@@ -237,6 +288,7 @@ class ContinuousContractsTest {
     @Test fun stalledContinuousChartRecoversOnFreshTradeWithoutSynthesizingCandles() = runTest {
         val wire = Wire()
         val broker = ready(wire)
+        matchIndex(wire)
         val original = broker.history("@MES", Timeframe.M5)
         val requests = wire.delegate.market.sent.count { it == "md/getChart" }
         wire.clock += 31_000
@@ -346,7 +398,9 @@ class ContinuousContractsTest {
     @Test fun oldContinuousBarsCanBeDetectedEvenIfPacketsKeepArriving() = runTest {
         val wire = Wire()
         ready(wire)
+        matchIndex(wire)
         val requests = wire.delegate.market.sent.count { it == "md/getChart" }
+        wire.clock += 12 * 60_000
         val old = kotlin.time.Instant.fromEpochMilliseconds(wire.clock - 11 * 60_000).toString()
         wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$old","open":5500,"high":5501,"low":5499.75,"close":5500.25}]}]}}]""")
         runCurrent()
@@ -374,6 +428,7 @@ class ContinuousContractsTest {
     @Test fun bracketUsesDatedContractAndNeverSendsContinuousMetadata() = runTest {
         val wire = Wire()
         val broker = ready(wire)
+        matchIndex(wire)
         assertTrue(broker.openSession("100").placeOrder("bracket", request().copy(stopLoss = 5_490_000_000, takeProfit = 5_510_000_000)).accepted)
         val body = wire.delegate.requests.single { it.path == "order/placeoso" }.body!!
         assertEquals("MESZ6", body.str("symbol"))
@@ -382,18 +437,16 @@ class ContinuousContractsTest {
         assertNull(body["sourceSymbol"])
     }
 
-    @Test fun rolloverBetweenReviewAndSubmitRejectsTheReviewedOrder() = runTest {
+    @Test fun manualRefreshBetweenReviewAndSubmitRejectsTheOldOrder() = runTest {
         val wire = Wire()
         val broker = ready(wire)
+        matchIndex(wire)
         val session = broker.openSession("100")
         assertTrue(session.preview(request()).valid)
-        wire.leader = "MESH7"
-        wire.clock += 86_400_000
-        val result = session.placeOrder("rolled", request())
-        assertFalse(result.accepted)
-        assertTrue(result.message.contains("换月"), result.message)
-        assertEquals("MESH7", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertFalse(session.preview(request()).valid)
+        broker.refreshContinuousQuotes(setOf("@MES"))
+        advanceTimeBy(5_000); runCurrent()
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertFalse(session.placeOrder("refresh-pending", request()).accepted)
         assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
     }
 
@@ -401,25 +454,24 @@ class ContinuousContractsTest {
         val wire = Wire().apply { failMapping = true }
         val broker = ready(wire)
         assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals("主力无法确认：offline", broker.instruments.single { it.symbol == "@MES" }.executionLabel)
+        assertEquals("月份待确认：offline", broker.instruments.single { it.symbol == "@MES" }.executionLabel)
         assertEquals(1, broker.history("@MES", Timeframe.M5).size)
         assertFalse(broker.openSession("100").placeOrder("unresolved", request()).accepted)
         assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
     }
 
-    @Test fun failedResolutionSurvivesStatusUpdatesAndRepeatedWatchRespectsRetryDelay() = runTest {
+    @Test fun failedResolutionBlocksUntilManualRefreshAndFreshPrices() = runTest {
         val wire = Wire().apply { failMapping = true }
         val broker = ready(wire)
-        repeat(3) { broker.watch("@MES", Timeframe.M5); advanceTimeBy(100); runCurrent() }
-        assertEquals(1, wire.mappingRequests)
-        broker.resynchronize()
-        assertEquals(2, wire.mappingRequests, "Explicit synchronization still retries immediately")
-        assertEquals("主力无法确认：offline", broker.instruments.single { it.symbol == "@MES" }.executionLabel)
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertFalse(broker.openSession("100").preview(request()).valid)
         wire.failMapping = false
-        wire.clock += 60_000
+        broker.refreshContinuousQuotes(setOf("@MES"))
         advanceTimeBy(5_000); runCurrent()
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionLabel)
-        assertNull(broker.instruments.single { it.symbol == "@MES" }.tradeSymbolStatus)
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        matchIndex(wire)
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertTrue(broker.openSession("100").preview(request()).valid)
     }
 
     @Test fun mappingFailureAtSubmitDoesNotReuseCachedTarget() = runTest {
@@ -428,113 +480,6 @@ class ContinuousContractsTest {
         wire.failMapping = true
         wire.clock += 86_400_000
         assertFalse(broker.openSession("100").placeOrder("failed-refresh", request()).accepted)
-        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
-    }
-
-    @Test fun unpublishedNextSessionUsesBoundedCompletedHistoryAndDatedExecution() = runTest {
-        val wire = Wire().apply { omitFutureSessions = true; emptySymbols = setOf("MESH7") }
-        val broker = ready(wire)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals(2, wire.dailyRequests.size)
-        wire.dailyRequests.forEach {
-            val range = it["timeRange"]!!.jsonObject
-            assertEquals("2026-12-29T00:00:00Z", range.str("asFarAsTimestamp"))
-            assertEquals("2026-12-29T23:59:59.999Z", range.str("closestTimestamp"))
-        }
-        val session = broker.openSession("100")
-        assertTrue(session.preview(request()).valid)
-        assertTrue(session.placeOrder("calendar-tail", request()).accepted)
-        assertEquals("MESZ6", wire.delegate.requests.single { it.path == "order/placeorder" }.body?.str("symbol"))
-    }
-
-    @Test fun novemberThirdInProgressBarDoesNotReplaceNovemberSecondCompletedVolume() = runTest {
-        val wire = Wire().apply {
-            clock = timestamp("2026-11-03T06:11Z")!!
-            sessionRows = listOf(300L, 301L).map { id ->
-                json("""{"contractMaturityId":$id,"tradeDate":{"year":2026,"month":11,"day":2},"startTime":"2026-11-01T23:00Z","endTime":"2026-11-02T22:00Z"}""")
-            }
-            currentDailyBar = true
-            quoteAtClock = true
-        }
-        val broker = ready(wire)
-        // The unfinished November 3 bar has the opposite volume leader, 100,000 versus 1.
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertNull(broker.instruments.single { it.symbol == "@MES" }.tradeSymbolStatus)
-        val preview = broker.openSession("100").preview(request())
-        assertTrue(preview.valid, preview.errors.joinToString())
-        assertEquals(2, wire.dailyRequests.size)
-        wire.dailyRequests.forEach {
-            val range = it["timeRange"]!!.jsonObject
-            assertEquals("2026-11-02T00:00:00Z", range.str("asFarAsTimestamp"))
-            assertEquals("2026-11-02T23:59:59.999Z", range.str("closestTimestamp"))
-        }
-        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
-    }
-
-    @Test fun calendarTailRefreshesAfterFifteenMinutesAndRejectsACorrectedLeader() = runTest {
-        val wire = Wire().apply { omitFutureSessions = true }
-        val broker = ready(wire)
-        val session = broker.openSession("100")
-        assertTrue(session.preview(request()).valid)
-        wire.leader = "MESH7"
-        wire.clock += CALENDAR_TAIL_REFRESH_MS - 1
-        broker.watch("@MES", Timeframe.M5); runCurrent()
-        assertEquals(1, wire.mappingRequests)
-        wire.clock++
-        val result = session.placeOrder("calendar-tail-roll", request())
-        assertFalse(result.accepted)
-        assertTrue(result.message.contains("换月"), result.message)
-        // Cached ranking, the leader's fresh check exposing the correction, then a full fresh ranking.
-        assertEquals(3, wire.mappingRequests)
-        assertEquals(2 + 1 + 2, wire.dailyRequests.size)
-        assertEquals("MESH7", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
-    }
-
-    @Test fun repeatedSelectionReusesConfirmedCalendarTailWithoutMoreNetworkRequests() = runTest {
-        val wire = Wire().apply { omitFutureSessions = true }
-        val broker = ready(wire)
-        repeat(10) { broker.watch("@MES", Timeframe.M5); runCurrent() }
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals(1, wire.mappingRequests)
-        assertEquals(2, wire.dailyRequests.size, "Cached selections must not repeat candidate history queries")
-    }
-
-    @Test fun coldCatalogLoadsMissingMaturitiesInOneBatch() = runTest {
-        val wire = Wire().apply {
-            omitFutureSessions = true
-            delegate.snapshot = JsonObject(delegate.snapshot + ("contractMaturities" to JsonArray(emptyList())))
-        }
-        val broker = ready(wire)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals(1, wire.maturityBatchRequests)
-        assertTrue(wire.delegate.requests.none { it.path.startsWith("contractMaturity/item?") })
-    }
-
-    @Test fun currentDailyBarDoesNotChangeTheCompletedDayLeaderAtCalendarTailRefresh() = runTest {
-        val wire = Wire().apply { omitFutureSessions = true; quoteAtClock = true }
-        val broker = ready(wire)
-        wire.currentDailyBar = true
-        wire.clock += CALENDAR_TAIL_REFRESH_MS
-        broker.refreshContinuous("@MES")
-        wire.delegate.market.quote(time = wire.clock)
-        runCurrent()
-        assertEquals(2, wire.mappingRequests)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        val preview = broker.openSession("100").preview(request())
-        assertTrue(preview.valid, preview.errors.joinToString())
-        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
-    }
-
-    @Test fun failedRefreshCannotReuseCalendarTailRoute() = runTest {
-        val wire = Wire().apply { omitFutureSessions = true }
-        val broker = ready(wire)
-        wire.failMapping = true
-        wire.clock += CALENDAR_TAIL_REFRESH_MS
-        assertFalse(broker.openSession("100").placeOrder("stale-tail", request()).accepted)
-        val instrument = broker.instruments.single { it.symbol == "@MES" }
-        assertNull(instrument.executionSymbol)
-        assertEquals("MESZ6", instrument.priceSymbol, "The last confirmed contract still supplies displayed quotes")
         assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
     }
 
@@ -569,72 +514,6 @@ class ContinuousContractsTest {
         }
     }
 
-    @Test fun forcedCalendarRefreshReusesCachedVolumesAndRechecksOnlyTheCompletedLeaderVolume() = runTest {
-        val wire = Wire().apply { omitFutureSessions = true }
-        val broker = ready(wire)
-        repeat(5) { broker.refreshContinuous("@MES", force = true) }
-        assertEquals(6, wire.mappingRequests)
-        assertEquals(2 + 5, wire.dailyRequests.size, "Each calendar refresh may recheck only the leader's completed bar")
-        assertTrue(wire.dailyRequests.drop(2).all {
-            it.str("symbol") == "MESZ6" && it["timeRange"]!!.jsonObject.str("closestTimestamp") == "2026-12-29T23:59:59.999Z"
-        })
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        wire.currentDailyBar = true
-        broker.refreshContinuous("@MES", force = true)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertTrue(broker.openSession("100").preview(request()).valid)
-    }
-
-    @Test fun rankingsReleaseEveryDailyChartSoManySymbolsFitTheServerLimit() = runTest {
-        for (tail in listOf(false, true)) {
-            val wire = Wire().apply { omitFutureSessions = tail }
-            ready(wire)
-            assertEquals(2, wire.dailyIds.size)
-            assertTrue(wire.dailyIds.all { it in wire.cancelledCharts }, "tail=$tail: no daily chart stays subscribed")
-        }
-    }
-
-    @Test fun simultaneousChartLimitIsRetriedInsteadOfFailingTheRanking() = runTest {
-        val wire = Wire().apply { omitFutureSessions = true; chartLimitRejections = 2 }
-        val broker = ready(wire)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals(4, wire.dailyRequests.size)
-    }
-
-    @Test fun restartReusesCompletedVolumesAndShowsTheRememberedContractFirst() = runTest {
-        for (tail in listOf(false, true)) {
-            val cache = MemoryCache()
-            ready(Wire().apply { omitFutureSessions = tail }, cache)
-            val wire = Wire().apply { omitFutureSessions = tail }
-            val broker = broker(wire, cache)
-            broker.connect()
-            val pending = broker.instruments.single { it.symbol == "@MES" }
-            assertNull(pending.executionSymbol)
-            assertEquals("MESZ6", pending.priceSymbol)
-            broker.refreshContinuous("@MES")
-            assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-            // Same trade date: a calendar tail rechecks only the leader's completed bar.
-            assertEquals(if (tail) listOf("MESZ6") else emptyList(), wire.dailyRequests.map { it.str("symbol") })
-        }
-    }
-
-    @Test fun failedCheckKeepsRememberedQuotesButBlocksOrders() = runTest {
-        val cache = MemoryCache()
-        ready(Wire(), cache)
-        val wire = Wire().apply { failMapping = true }
-        val broker = broker(wire, cache)
-        broker.connect()
-        broker.watchQuotes(setOf("@MES"))
-        advanceTimeBy(1_000); runCurrent()
-        val instrument = broker.instruments.single { it.symbol == "@MES" }
-        assertNull(instrument.executionSymbol)
-        assertEquals("MESZ6", instrument.priceSymbol)
-        assertEquals("MESZ6", json(wire.delegate.market.bodies.getValue("md/subscribequote")).str("symbol"))
-        assertNotNull(broker.market.value.quotes["MESZ6"])
-        assertFalse(broker.openSession("100").placeOrder("unconfirmed", request()).accepted)
-        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
-    }
-
     @Test fun oneRefusedQuoteDoesNotBlockTheOtherWatchListSymbols() = runTest {
         val wire = Wire().apply { refusedQuotes = setOf("MESH7") }
         val broker = broker(wire)
@@ -646,30 +525,11 @@ class ContinuousContractsTest {
         assertTrue(broker.market.value.statusMessage.contains("部分自选行情订阅失败"))
     }
 
-    @Test fun dailyHistoryTimePenaltyRetriesWithTicketButNeverRetriesCaptcha() = runTest {
-        val wire = Wire().apply { omitFutureSessions = true; penalty = json("""{"p-ticket":"test-ticket","p-time":1}""") }
+    @Test fun chartHistoryRetriesWithPenaltyTicket() = runTest {
+        val wire = Wire().apply { chartPenalty = true }
         val broker = ready(wire)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals(4, wire.dailyRequests.size)
-        assertEquals(2, wire.dailyRequests.count { it.str("p-ticket") == "test-ticket" })
-        for (value in listOf("""{"p-ticket":"test-ticket","p-time":1,"p-captcha":true}""",
-            """{"p-ticket":"test-ticket","p-time":600}""")) {
-            val denied = Wire().apply { omitFutureSessions = true; penalty = json(value) }
-            val blocked = ready(denied)
-            assertNull(blocked.instruments.single { it.symbol == "@MES" }.executionSymbol)
-            assertTrue(denied.dailyRequests.none { it.str("p-ticket") != null })
-            assertTrue(blocked.instruments.single { it.symbol == "@MES" }.executionLabel.contains("限流"))
-        }
-    }
-
-    @Test fun chartHistoryUsesTheSameTimePenaltyProtocolAsVolumeHistory() = runTest {
-        val wire = Wire().apply { omitFutureSessions = true; chartPenalty = true }
-        val broker = ready(wire)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals(1, broker.history("@MES", Timeframe.M5).size)
-        assertEquals(1, wire.chartPenaltyRetries)
-        assertEquals(2, wire.dailyRequests.size)
-        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+        assertTrue(wire.chartPenaltyRetries > 0)
+        assertTrue(broker.history("@MES", Timeframe.M5).isNotEmpty())
     }
 
     @Test fun retainedDailyHistoryIgnoresCurrentBarsButInvalidatesCompletedVolumeCorrections() = runTest {
@@ -804,26 +664,6 @@ class ContinuousContractsTest {
         }
     }
 
-    @Test fun currentOnlyFarMonthDoesNotAbortCompletedDayRanking() = runTest {
-        val wire = Wire().apply {
-            clock = timestamp("2026-11-03T06:11Z")!!
-            sessionRows = listOf(300L, 301L).map { id ->
-                json("""{"contractMaturityId":$id,"tradeDate":{"year":2026,"month":11,"day":2},"startTime":"2026-11-01T23:00Z","endTime":"2026-11-02T22:00Z"}""")
-            }
-            currentOnlySymbols = setOf("MESH7")
-        }
-        val broker = ready(wire)
-        // Live MGCQ8 returned only today's bar followed by eoh for yesterday's bounded
-        // history request. Its large current volume must not enter yesterday's ranking.
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertNull(broker.instruments.single { it.symbol == "@MES" }.tradeSymbolStatus)
-        assertEquals(2, wire.dailyRequests.size)
-        assertTrue(wire.dailyRequests.all {
-            it["timeRange"]!!.jsonObject.keys == setOf("asFarAsTimestamp", "closestTimestamp")
-        })
-        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
-    }
-
     @Test fun explicitEmptyCompletedHistoryStaysZeroWhenCurrentRealtimeBarArrives() = runTest {
         val collector = DailyVolumeHistory(20261102, allowEmpty = true)
         collector.accept(json("""{"eoh":true}"""))
@@ -854,12 +694,6 @@ class ContinuousContractsTest {
         }
     }
 
-    @Test fun farMonthWithOnlyAnOlderBarDoesNotAbortTheRanking() = runTest {
-        val wire = Wire().apply { omitFutureSessions = true; olderBarSymbols = setOf("MESH7") }
-        val broker = ready(wire)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-    }
-
     @Test fun completedEmptyHistoryIsZeroOnlyWithPermissionAndNeverHidesInvalidBars() = runTest {
         val allowed = DailyVolumeHistory(20261029, allowEmpty = true)
         allowed.accept(json("""{"bars":[]}"""))
@@ -871,31 +705,6 @@ class ContinuousContractsTest {
             invalid.accept(json(packet))
             assertFailsWith<IllegalArgumentException> { invalid.result.await() }
         }
-    }
-
-    @Test fun realProtocolResolvesLeaderDespiteEmptyFarMonthAndCancelsSharedSubscriptions() = runTest {
-        val wire = Wire().apply { emptySymbols = setOf("MESH7") }
-        val broker = ready(wire)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals(2, wire.dailyRequests.size)
-        for (body in wire.dailyRequests) {
-            val range = body["timeRange"]!!.jsonObject
-            assertEquals("2026-12-29T00:00:00Z", range.str("asFarAsTimestamp"))
-            assertEquals("2026-12-29T23:59:59.999Z", range.str("closestTimestamp"))
-        }
-        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
-    }
-
-    @Test fun emptyHistoryWithoutRealtimeModeOrEndMarkerCannotResolveLeader() = runTest {
-        for (mode in listOf(null, "Delayed")) {
-            val wire = Wire().apply { emptySymbols = setOf("MESH7"); dailyMode = mode }
-            assertNull(ready(wire).instruments.single { it.symbol == "@MES" }.executionSymbol)
-        }
-        val wire = Wire().apply { emptySymbols = setOf("MESH7"); endHistory = false }
-        val broker = ready(wire)
-        advanceTimeBy(20_000); runCurrent()
-        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertTrue(broker.market.value.statusMessage.contains("超时"))
     }
 
     @Test fun dailyRangeUsesExchangeTradeDateEvenWhenMidnightFallsOutsideSessionHours() {
@@ -963,3 +772,4 @@ class ContinuousContractsTest {
         assertFailsWith<IllegalArgumentException> { completedSession(overlapping, 63452, now) }
     }
 }
+
