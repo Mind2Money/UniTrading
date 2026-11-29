@@ -15,15 +15,20 @@ import kotlin.random.Random
 interface SnapshotStore {
     fun read(key: String): String?
     fun write(key: String, value: String)
+    fun keys(): List<String> = emptyList()
+    fun delete(key: String) { throw UnsupportedOperationException("This store does not support deletion") }
 }
 
 class MemorySnapshotStore : SnapshotStore {
     private val values = mutableMapOf<String, String>()
     override fun read(key: String): String? = values[key]
     override fun write(key: String, value: String) { values[key] = value }
+    override fun keys(): List<String> = values.keys.toList()
+    override fun delete(key: String) { values.remove(key) }
 }
 
-class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 2_500) {
+class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 10_000) {
+    val candleCacheSettings = CandleCacheSettings(store, chartCacheBars)
     internal var startupUpdateAttempted = false
     internal var startupUpdateWaiting = false
     internal val startupUpdateRelease = MutableStateFlow<AppRelease?>(null)
@@ -126,7 +131,8 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
         }
     }
     val registry = BrokerRegistry(brokers + additionalPlugins)
-    val savedLogins = SavedTradovateAccounts(registry, credentialStore, candleCacheStore = SnapshotCandleCacheStore(store), chartCacheBars = chartCacheBars)
+    val savedLogins = SavedTradovateAccounts(registry, credentialStore, candleCacheStore = candleCacheSettings.cacheStore,
+        chartCacheBars = chartCacheBars, cacheSize = { candleCacheSettings.size.value })
     /**
      * Trims the trades cached for the analytics page as the runtime is created, in the background, whatever the start
      * shows next: the license screen, the login page or a login that never updates the cache. Declared last, so the file

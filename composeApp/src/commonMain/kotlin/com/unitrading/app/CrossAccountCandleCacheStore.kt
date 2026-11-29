@@ -1,0 +1,30 @@
+package com.unitrading.app
+
+import com.unitrading.broker.CandleCacheStore
+
+internal fun ByteArray.hexKey(): String = joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+
+/** Share chart candles only between logins on the same provider and data environment.
+ *  Account-specific state such as continuous-contract matching retains its original key. */
+internal class CrossAccountCandleCacheStore(
+    private val delegate: CandleCacheStore,
+    private val accountNamespace: String,
+    private val sharedNamespace: String,
+) : CandleCacheStore {
+    private fun shared(key: String): String {
+        if (!key.startsWith("candles-v1-")) return key
+        return key.replace("-$accountNamespace-", "-$sharedNamespace-")
+    }
+
+    override suspend fun read(key: String): String? {
+        val target = shared(key)
+        val existing = delegate.read(target)
+        if (existing != null || target == key) return existing
+        // Preserve the current login's old cache after upgrade and make it available to other logins.
+        val old = delegate.read(key) ?: return null
+        delegate.write(target, old)
+        return old
+    }
+
+    override suspend fun write(key: String, value: String) { delegate.write(shared(key), value) }
+}

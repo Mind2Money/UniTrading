@@ -22,11 +22,11 @@ class CandleCache(private val store: CandleCacheStore?, private val namespace: S
     suspend fun read(series: Pair<String, Timeframe>, now: Long): List<Candle> = try {
         val text = store?.read(key(series))
         val cached = text?.let { Json.decodeFromString<CachedCandles>(it) }
-        if (cached == null || cached.version != 1 || cached.candles.size > maxBars ||
+        if (cached == null || cached.version != 1 ||
             cached.candles.any { it.timeMs !in 0..now || it.low <= 0 || it.high < maxOf(it.open, it.close) ||
                 it.low > minOf(it.open, it.close) || it.volume?.let { v -> v < 0 } == true } ||
             cached.candles.zipWithNext().any { (a, b) -> a.timeMs >= b.timeMs }) emptyList()
-        else cached.candles
+        else cached.candles.takeLast(maxBars)
     } catch (cancel: CancellationException) { throw cancel }
     catch (_: Exception) { emptyList() }
 

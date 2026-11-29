@@ -1280,9 +1280,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val shownQuote = if (active) quote else market.quotes[shownExecution]
                     val regularSession = chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
                     val sessionResult = displayedChartHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, market.revision)
-                    val olderHistory = if (nativeDesktop) remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession) {
+                    val olderHistory = remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession) {
                         DesktopOlderHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, scope)
-                    } else null
+                    }
                     if (olderHistory != null) {
                         DisposableEffect(olderHistory) { onDispose { olderHistory.dispose() } }
                         SideEffect { olderHistory.retainDisplaced(sessionResult.candles) }

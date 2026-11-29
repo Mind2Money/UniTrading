@@ -80,6 +80,8 @@ class TradingRuntimeModel(application: Application) : AndroidViewModel(applicati
 }
 
 private class AndroidSnapshotStore(private val directory: File) : SnapshotStore {
+    override fun keys(): List<String> = directory.list()?.filter { it.endsWith(".json") }?.map { it.removeSuffix(".json") }.orEmpty()
+    override fun delete(key: String) { AtomicFile(File(directory, "$key.json")).delete() }
     override fun read(key: String): String? {
         val file = File(directory, "$key.json")
         val atomic = AtomicFile(file)

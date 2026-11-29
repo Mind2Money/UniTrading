@@ -83,6 +83,16 @@ internal fun SettingsPage(
     var chooseOrderLayout by remember { mutableStateOf(false) }
     var chooseChartTimeZone by remember { mutableStateOf(false) }
     var chooseChartSession by remember { mutableStateOf(false) }
+    val candleSettings = runtime.candleCacheSettings
+    val candleCount by candleSettings.size.collectAsState()
+    val cachedSymbols by candleSettings.symbols.collectAsState()
+    val candleError by candleSettings.error.collectAsState()
+    var editCandleCount by remember { mutableStateOf(false) }
+    var countInput by remember { mutableStateOf("") }
+    var cleanCandles by remember { mutableStateOf(false) }
+    var selectedSymbols by remember { mutableStateOf(setOf<String>()) }
+    var clearAllCandles by remember { mutableStateOf(false) }
+    var confirmCleanCandles by remember { mutableStateOf(false) }
 
     Column(modifier.background(colors.Surface).testTag("settings-page")) {
         PageTopBar("设置", actions = {
@@ -185,6 +195,10 @@ internal fun SettingsPage(
             SettingsSection("外观与图表", Modifier.testTag("settings-appearance-section")) {
                 SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.Language, "settings-chart-timezone",
                     { chooseChartTimeZone = true }, navigates = true)
+                SettingsRow("K 线缓存数量", "每个品种、周期和时段最多 $candleCount 根；重新连接后生效", AppIcons.Candlestick,
+                    "settings-candle-cache-size", { countInput = candleCount.toString(); editCandleCount = true }, navigates = true)
+                SettingsRow("清理 K 线缓存", "按品种或全部清理本机图表历史", AppIcons.DeleteSweep, "settings-candle-cache-clear",
+                    { selectedSymbols = emptySet(); clearAllCandles = false; cleanCandles = true; preferenceScope.launch { candleSettings.refresh() } }, navigates = true)
                 ListItem(headlineContent = { Text("商品代码与周期水印") },
                     supportingContent = { Text("在图表背景显示当前品种和周期") },
                     leadingContent = { Icon(AppIcons.Candlestick, contentDescription = null) },
@@ -256,6 +270,53 @@ internal fun SettingsPage(
                 }), verticalAlignment = Alignment.CenterVertically) { RadioButton(value == chartPreferences.sessionForChart("main"), onClick = null); Spacer(Modifier.width(12.dp)); Text(value.label) }
             }
         } }, confirmButton = { TextButton({ chooseChartSession = false }) { Text("关闭") } },
+    )
+    if (editCandleCount) AlertDialog(
+        onDismissRequest = { editCandleCount = false },
+        title = { Text("K 线缓存数量") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("每个品种、周期及 ETH / RTH 分别保存。最少 ${candleSettings.minimum} 根，最多 ${com.unitrading.app.CandleCacheSettings.MAXIMUM} 根。更改后重新连接行情生效。")
+            OutlinedTextField(countInput, { countInput = it.filter(Char::isDigit).take(6) }, label = { Text("缓存根数") },
+                singleLine = true, modifier = Modifier.fillMaxWidth().testTag("candle-cache-count-input"))
+            candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
+        } },
+        confirmButton = { TextButton(onClick = { preferenceScope.launch {
+            if (candleSettings.setSize(countInput.toIntOrNull() ?: 0)) editCandleCount = false
+        } }, modifier = Modifier.testTag("candle-cache-count-save")) { Text("保存") } },
+        dismissButton = { TextButton(onClick = { editCandleCount = false }) { Text("取消") } },
+    )
+    if (cleanCandles) AlertDialog(
+        onDismissRequest = { cleanCandles = false },
+        title = { Text("清理 K 线缓存") },
+        text = { Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+            Text("清理包含所选品种的 ETH、RTH 和所有周期。正在使用的图表之后会重新下载并缓存。")
+            Row(Modifier.fillMaxWidth().toggleable(clearAllCandles, role = Role.Checkbox, onValueChange = { clearAllCandles = it })
+                .padding(vertical = 4.dp).testTag("candle-cache-select-all"), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(clearAllCandles, onCheckedChange = null); Text("全部品种")
+            }
+            cachedSymbols.forEach { symbol ->
+                val selected = symbol in selectedSymbols
+                Row(Modifier.fillMaxWidth().toggleable(selected, enabled = !clearAllCandles, role = Role.Checkbox,
+                    onValueChange = { checked -> selectedSymbols = if (checked) selectedSymbols + symbol else selectedSymbols - symbol })
+                    .padding(vertical = 4.dp).testTag("candle-cache-symbol-$symbol"), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(selected || clearAllCandles, onCheckedChange = null, enabled = !clearAllCandles); Text(symbol)
+                }
+            }
+            if (cachedSymbols.isEmpty()) Text("当前没有可清理的图表缓存。", style = MaterialTheme.typography.bodySmall)
+            candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
+        } },
+        confirmButton = { TextButton(onClick = { confirmCleanCandles = true }, enabled = clearAllCandles || selectedSymbols.isNotEmpty(),
+            modifier = Modifier.testTag("candle-cache-delete")) { Text("清理") } },
+        dismissButton = { TextButton(onClick = { cleanCandles = false }) { Text("取消") } },
+    )
+    if (confirmCleanCandles) AlertDialog(
+        onDismissRequest = { confirmCleanCandles = false },
+        title = { Text("确认清理缓存？") },
+        text = { Text(if (clearAllCandles) "将删除本机所有品种的图表 K 线缓存。" else "将删除 ${selectedSymbols.sorted().joinToString("、")} 的图表 K 线缓存。") },
+        confirmButton = { TextButton(onClick = { preferenceScope.launch {
+            if (candleSettings.clear(if (clearAllCandles) null else selectedSymbols)) { cleanCandles = false; confirmCleanCandles = false }
+        } }, modifier = Modifier.testTag("candle-cache-confirm-delete")) { Text("确认清理") } },
+        dismissButton = { TextButton(onClick = { confirmCleanCandles = false }) { Text("取消") } },
     )
     if (chooseChartTimeZone) AlertDialog(
         onDismissRequest = { chooseChartTimeZone = false },

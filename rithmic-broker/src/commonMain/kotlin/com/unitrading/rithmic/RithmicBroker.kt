@@ -1185,7 +1185,8 @@ class RithmicBroker(
         var delivered = false
         var overlapsCache = cached.isEmpty()
         val cachedTimes = cached.mapTo(mutableSetOf()) { it.timeMs }
-        while (until > floor && pages++ < 96) {
+        val maxPages = ((chartCacheBars.toLong() * 4 + 898) / 899 + 2).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        while (until > floor && pages++ < maxPages) {
             val from = (until - window).coerceAtLeast(floor)
             val reply = plant.request(Rt.REQUEST_TIME_BAR_REPLAY, 60_000) {
                 string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, exchange)
