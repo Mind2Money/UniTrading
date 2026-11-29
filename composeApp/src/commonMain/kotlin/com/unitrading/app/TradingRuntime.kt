@@ -27,7 +27,7 @@ class MemorySnapshotStore : SnapshotStore {
     override fun delete(key: String) { values.remove(key) }
 }
 
-class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 10_000) {
+class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 50_000) {
     val candleCacheSettings = CandleCacheSettings(store, chartCacheBars)
     internal var startupUpdateAttempted = false
     internal var startupUpdateWaiting = false

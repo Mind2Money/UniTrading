@@ -49,11 +49,11 @@ class SettingsPageTest {
         compose.onNodeWithTag("candle-cache-count-input").performTextClearance()
         compose.onNodeWithTag("candle-cache-count-input").performTextInput("9999")
         compose.onNodeWithTag("candle-cache-count-save").performClick()
-        compose.onNodeWithText("请输入 10000 至 500000 之间的数量。").assertExists()
+        compose.onNodeWithText("请输入 50000 至 500000 之间的数量。").assertExists()
         compose.onNodeWithTag("candle-cache-count-input").performTextClearance()
-        compose.onNodeWithTag("candle-cache-count-input").performTextInput("12000")
+        compose.onNodeWithTag("candle-cache-count-input").performTextInput("60000")
         compose.onNodeWithTag("candle-cache-count-save").performClick()
-        compose.waitUntil(5_000) { runtime.candleCacheSettings.size.value == 12_000 }
+        compose.waitUntil(5_000) { runtime.candleCacheSettings.size.value == 60_000 }
         compose.onNodeWithTag("settings-candle-cache-clear").performScrollTo().performClick()
         compose.onNodeWithText("当前没有可清理的图表缓存。").assertExists()
     }

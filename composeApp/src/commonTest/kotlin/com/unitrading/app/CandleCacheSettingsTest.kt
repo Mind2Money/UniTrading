@@ -7,12 +7,14 @@ import kotlin.test.*
 class CandleCacheSettingsTest {
     @Test fun limitsPersistAndCannotGoBelowDeviceMinimum() = runTest {
         val store = MemorySnapshotStore()
-        val settings = CandleCacheSettings(store, 50_000)
-        assertEquals(50_000, settings.size.value)
-        assertFalse(settings.setSize(49_999))
-        assertTrue(settings.setSize(75_000))
-        assertEquals(75_000, CandleCacheSettings(store, 50_000).size.value)
-        assertEquals(10_000, CandleCacheSettings(MemorySnapshotStore(), 10_000).size.value)
+        val settings = CandleCacheSettings(store, 200_000)
+        assertEquals(200_000, settings.size.value)
+        assertFalse(settings.setSize(199_999))
+        assertTrue(settings.setSize(250_000))
+        assertEquals(250_000, CandleCacheSettings(store, 200_000).size.value)
+        assertEquals(50_000, CandleCacheSettings(MemorySnapshotStore(), 50_000).size.value)
+        store.write(CandleCacheSettings.KEY, "10000")
+        assertEquals(200_000, CandleCacheSettings(store, 200_000).size.value)
     }
 
     @Test fun selectedDeletionSpansPeriodsAndSessionsButLeavesOtherData() = runTest {

@@ -92,12 +92,12 @@ private fun desktopApplication(args: Array<String>) = application {
         else DesktopWorkspaceSessionStore(diskStore, diskStore::delete)
     }
     val runtime = remember {
-        if (localDemo) TradingRuntime(workspaceStore, includeDemoBrokers = true, chartCacheBars = 50_000).also {
+        if (localDemo) TradingRuntime(workspaceStore, includeDemoBrokers = true, chartCacheBars = 200_000).also {
             // The demo keeps its state in memory, so its runtime trims nothing on disk; the trades normal runs cached
             // still leave the data folder after 30 days.
             AnalyticsTradeCache(DesktopSnapshotStore()).pruneInBackground()
         }
-        else TradingRuntime(workspaceStore, credentialStore = DesktopCredentialStore(), chartCacheBars = 50_000)
+        else TradingRuntime(workspaceStore, credentialStore = DesktopCredentialStore(), chartCacheBars = 200_000)
     }
     val updateTarget = remember { if (localDemo) null else UpdateLayout.locate(System.getProperty("jpackage.app-path"))?.let { DesktopUpdateTarget(it) } }
     // A run that cannot replace itself (from source, --local-demo, the macOS package) still checks for new versions.
