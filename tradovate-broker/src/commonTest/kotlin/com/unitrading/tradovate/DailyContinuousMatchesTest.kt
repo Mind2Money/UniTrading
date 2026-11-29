@@ -17,6 +17,26 @@ class DailyContinuousMatchesTest {
         assertEquals("2026-07-15", matchingDay(timestamp("2026-07-15T23:59:59Z")!!))
     }
 
+    @Test fun weeklyOpenUsesExchangeTimeAcrossDaylightSaving() {
+        val winterOpen = timestamp("2026-12-27T23:00:00Z")!!
+        assertTrue(latestWeeklyOpen(winterOpen - 1) < winterOpen)
+        assertEquals(winterOpen, latestWeeklyOpen(winterOpen))
+        assertEquals(winterOpen, latestWeeklyOpen(winterOpen + 4 * 86_400_000L))
+        val summerOpen = timestamp("2026-07-19T22:00:00Z")!!
+        assertTrue(latestWeeklyOpen(summerOpen - 1) < summerOpen)
+        assertEquals(summerOpen, latestWeeklyOpen(summerOpen))
+    }
+
+    @Test fun weekendCacheIsNotRestoredAfterWeeklyOpenEvenBeforeEightBeijing() = runTest {
+        val store = Store()
+        val matches = DailyContinuousMatches(store, "test")
+        matches.load()
+        val open = timestamp("2026-12-27T23:00:00Z")!!
+        matches.put("@MES", DailyContinuousMatch(400, 200, "MESZ6", timestamp("2027-03-20T00:00:00Z")!!, open - 1000))
+        assertNotNull(matches.get("@MES", 400, open - 1))
+        assertNull(matches.get("@MES", 400, open))
+    }
+
     @Test fun restoredMappingIsScopedToProductDayAndExpiry() = runTest {
         val store = Store()
         val matches = DailyContinuousMatches(store, "test")

@@ -866,11 +866,22 @@ class TradovateBroker(
         catch (_: Exception) { /* No completed, unique, same-day evidence: keep the route unresolved. */ }
     }
 
-    /** A successful one-shot match is retained until the user presses refresh or the contract expires. */
+    /** Recheck a retained mapping at the weekly Globex open or on manual refresh. */
     private fun updatePriceRoute(symbol: String) {
         val route = continuousRoutes[symbol] ?: return
         val current = route.spec.tradeSymbol
         if (current != null) {
+            if (route.checkedAt?.let { it < latestWeeklyOpen(now()) } == true) {
+                priceMatchReady.remove(symbol); priceMatchExpiry.remove(symbol); priceMatchExpirations.remove(symbol)
+                priceMatchCandidates.remove(symbol); priceMatchers.remove(symbol)
+                dailyMatches.remove(symbol)
+                continuousRoutes = continuousRoutes + (symbol to route.copy(spec = route.spec.copy(
+                    tradeSymbol = null, quoteSymbol = current, tradeSymbolStatus = "周一开盘，正在重新匹配"),
+                    checkedAt = null, validUntil = 0))
+                rebuild()
+                scope.launch { saveDailyMatches(); refreshQuoteWatch(); schedulePriceMonitors() }
+                return
+            }
             if (priceMatchExpiry[symbol]?.let { now() >= it } == true) {
                 priceMatchReady.remove(symbol); priceMatchExpiry.remove(symbol); priceMatchExpirations.remove(symbol); priceMatchers.remove(symbol)
                 // Keep the candidate entry as a sentinel: do not automatically rematch an expired contract.
@@ -1034,6 +1045,7 @@ class TradovateBroker(
         if (usesContinuousPriceMatching(source)) {
             val selected = route.spec.tradeSymbol
             require(selected != null && source in priceMatchReady &&
+                route.checkedAt?.let { it >= latestWeeklyOpen(now()) && it <= now() } == true &&
                 priceMatchExpiry[source]?.let { now() < it } == true) { "连续合约月份未匹配或已到期，请点击行情更新" }
             require(selected in subscribedQuotes && selected in realTimeQuoteSymbols && fresh(quotes[selected])) { "匹配月份的实时 Bid/Ask 不可用或已过期" }
         }

@@ -285,6 +285,30 @@ class ContinuousContractsTest {
         assertNull(nextLogin.instruments.single { it.symbol == "@MES" }.executionSymbol)
     }
 
+    @Test fun runningAppRematchesOnceAtWeeklyOpen() = runTest {
+        val cache = MemoryCache()
+        val open = timestamp("2026-12-27T23:00:00Z")!!
+        val wire = Wire().apply { clock = open - 60_000 }
+        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
+        saved.load()
+        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
+            timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
+        saved.save(saved.snapshot())
+        val broker = ready(wire, cache)
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals(0, wire.mappingRequests)
+        wire.clock = open + 1000
+        assertFalse(broker.openSession("100").preview(request()).valid, "Last week's mapping is not authorized")
+        advanceTimeBy(15_000)
+        runCurrent()
+        assertTrue(wire.mappingRequests > 0, "Weekly opening triggers a background match")
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        val requested = wire.mappingRequests
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(requested, wire.mappingRequests, "The unresolved match is not restarted on every tick")
+    }
+
     @Test fun indexLivePriceMatchingUsesTheDatedContractAndRejectsOldMapping() = runTest {
         val wire = Wire()
         val broker = ready(wire)
