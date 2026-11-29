@@ -1920,10 +1920,17 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 DisposableEffect(titleBarSlot, nativeDesktop, desktop, titleOwner) {
                     onDispose { titleBarSlot?.clear(titleOwner) }
                 }
-                Box(Modifier.fillMaxSize().imePadding()) {
-                Row(Modifier.fillMaxSize()) {
-                if (rail) MobileNavigationRail(mobileTab, selectTab, dense = denseLandscape)
-                Column(Modifier.weight(1f).fillMaxHeight()) {
+                TradingWorkspaceFrame(
+                    navigationRail = { if (rail) MobileNavigationRail(mobileTab, selectTab, dense = denseLandscape) },
+                    footer = {
+                        if (compact && !chartFirst && !rail) MobileNavigation(mobileTab, selectTab)
+                        else if (desktop && !tablet && !chartFullscreen) {
+                            DividerLine()
+                            AccountStrip(mainAccount, note = if (localDemo) "${if (paused) "模拟已暂停" else "模拟行情 ×15"} · 报价 ${clockLabel(market.simulatedTimeMs, true)} UTC · 无真实资金"
+                                else "状态以服务器为准 · ${environment.label}", connected = market.connected)
+                        }
+                    },
+                    content = {
                     // Other desktop systems keep their native title bar; the Windows frame supplies its own title slot.
                     if (nativeDesktop && desktop && titleBarSlot == null) {
                         Row(Modifier.fillMaxWidth().height(40.dp).background(colors.Surface)
@@ -2479,14 +2486,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 showDesktopExitSetting = nativeDesktop)
                         }
                     }
-                    if (compact && !chartFirst && !rail) MobileNavigation(mobileTab, selectTab)
-                    else if (desktop && !tablet && !chartFullscreen) {
-                        DividerLine()
-                        AccountStrip(mainAccount, note = if (localDemo) "${if (paused) "模拟已暂停" else "模拟行情 ×15"} · 报价 ${clockLabel(market.simulatedTimeMs, true)} UTC · 无真实资金"
-                            else "状态以服务器为准 · ${environment.label}", connected = market.connected)
-                    }
-                }
-                }
+                }) {
                 if (noticeWindow.value == null) notices(if (desktop) 72.dp else if (keyboardOpen) 8.dp else 56.dp, observedHeight * .65f, desktop)
                 if (desktop && showOverview) {
                     Dialog(onDismissRequest = { showOverview = false }) {
@@ -2524,3 +2524,23 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     }
 }
 
+
+/** Keep the workspace body and its footer in separate Compose methods when desktop and phone layouts are lowered to DEX. */
+@Composable
+private fun TradingWorkspaceFrame(
+    navigationRail: @Composable () -> Unit,
+    footer: @Composable () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+    overlays: @Composable BoxScope.() -> Unit,
+) {
+    Box(Modifier.fillMaxSize().imePadding()) {
+        Row(Modifier.fillMaxSize()) {
+            navigationRail()
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                content()
+                footer()
+            }
+        }
+        overlays()
+    }
+}

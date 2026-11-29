@@ -6,11 +6,14 @@
 - 主图和回放图右下角的价格轴设置支持取消「自动适应屏幕」。取消时保留当前价格范围，再次勾选后恢复自动缩放。
 - 回放跟随最新 K 线时，价格轴在正常波动范围内保持稳定，减少小周期回放中的画面抖动。
 
+- 修复 Android 在首次激活或覆盖升级后进入交易账户登录页时闪退的问题。
+
 ## English
 
 - Tradovate keeps separate intraday ETH and RTH histories for each symbol and display interval, up to 2,500 bars per series. Charts open on recent data while older bars and favorite intervals load in the background. The index RTH template now includes YM and MYM.
 - Turn off Auto fit in the price-axis settings on live and replay charts to keep the current price range. Turn it back on to resume automatic scaling.
 - The replay price axis stays steady during small price movements while following the latest bar.
+- Fix an Android crash when opening the broker login screen after activation or an in-place update.
 
 # v1.8.4
 
