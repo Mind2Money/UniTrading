@@ -538,6 +538,7 @@ class TradovateBroker(
             runCatching { accountSocket?.close() }; runCatching { marketSocket?.close() }
             cacheSaveJob?.cancelAndJoin()
             saveCandleCache()
+            saveDailyMatches()
             wire.close(); scope.cancel()
         }
     }
@@ -913,7 +914,24 @@ class TradovateBroker(
     private suspend fun resolveContinuous(symbol: String, force: Boolean) {
         if (!needsContinuousCheck(symbol, force)) return
         if (usesContinuousPriceMatching(symbol)) {
-            if (!force && restoreDailyMatch(symbol)) return
+            val cached = if (force) null else lock.withLock {
+                continuousRoutes[symbol]?.let { dailyMatches.samePeriod(symbol, it.productId, now()) }
+            }
+            if (cached != null) {
+                if (!restoreDailyMatch(symbol)) lock.withLock {
+                    val current = continuousRoutes[symbol]
+                    if (current != null && marketReady && !stopped &&
+                        dailyMatches.samePeriod(symbol, current.productId, now()) == cached &&
+                        current.spec.tradeSymbol == null) {
+                        val status = if (now() >= cached.expiry) "已匹配合约到期，请手动更新" else "已保存匹配待核对"
+                        continuousRoutes = continuousRoutes + (symbol to current.copy(
+                            spec = current.spec.copy(tradeSymbol = null, tradeSymbolStatus = status),
+                            checkedAt = now(), validUntil = 0))
+                        rebuild()
+                    }
+                }
+                return
+            }
             resolvePriceCandidates(symbol, force)
             return
         }

@@ -14,6 +14,7 @@ class ContinuousContractsTest {
         var clock = CONTINUOUS_TIME
         var leader = "${root}Z6"
         var failMapping = false
+        var failSavedContractLookup = false
         var missingVolume = false
         var emptySymbols = emptySet<String>()
         var dailyMode: String? = "RealTime"
@@ -63,8 +64,11 @@ class ContinuousContractsTest {
                 val ids = path.substringAfter("masterids=").split(',').map(String::toLong)
                 JsonArray(contracts.filter { it.long("contractMaturityId") in ids })
             }
-            path.startsWith("contract/item?id=") -> contracts.firstOrNull { it.long("id") == path.substringAfter("id=").toLongOrNull() }
-                ?: error("contract not found")
+            path.startsWith("contract/item?id=") -> {
+                if (failSavedContractLookup) error("temporary metadata failure")
+                contracts.firstOrNull { it.long("id") == path.substringAfter("id=").toLongOrNull() }
+                    ?: error("contract not found")
+            }
             path.startsWith("contractMaturity/item?id=") -> maturities.firstOrNull { it.long("id") == path.substringAfter("id=").toLongOrNull() }
                 ?: error("maturity not found")
             path.startsWith("contractMaturity/items") -> { maturityBatchRequests++; JsonArray(maturities) }
@@ -255,6 +259,31 @@ class ContinuousContractsTest {
         runCurrent()
         assertTrue(wire.mappingRequests > 0, "Manual refresh performs a new match")
         assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+    }
+
+    @Test fun transientMetadataFailureKeepsSavedMatchAndDoesNotRematch() = runTest {
+        val cache = MemoryCache()
+        val wire = Wire()
+        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
+        saved.load()
+        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
+            timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
+        saved.save(saved.snapshot())
+        wire.failSavedContractLookup = true
+        val broker = ready(wire, cache)
+        assertEquals(0, wire.mappingRequests, "An unavailable metadata check must not rerun matching")
+        val pending = broker.instruments.single { it.symbol == "@MES" }
+        assertNull(pending.executionSymbol)
+        assertEquals("已保存匹配待核对", pending.tradeSymbolStatus)
+        assertFalse(broker.openSession("100").preview(request()).valid)
+
+        wire.failSavedContractLookup = false
+        wire.clock += 61_000
+        broker.refreshContinuous("@MES")
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(0, wire.mappingRequests, "Rechecking the saved contract must not rank candidates")
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
     }
 
     @Test fun openAppKeepsMatchOverDayBoundaryAndNextLoginRematches() = runTest {

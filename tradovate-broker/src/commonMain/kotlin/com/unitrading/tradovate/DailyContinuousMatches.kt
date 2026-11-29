@@ -49,13 +49,16 @@ internal class DailyContinuousMatches(private val store: CandleCacheStore?, priv
         catch (_: Exception) { matches.clear() }
     }
 
-    fun get(symbol: String, productId: Long, now: Long): DailyContinuousMatch? {
+    fun samePeriod(symbol: String, productId: Long, now: Long): DailyContinuousMatch? {
         val item = matches[symbol] ?: return null
         val pattern = Regex(Regex.escape(symbol.removePrefix("@")) + "[FGHJKMNQUVXZ][0-9]{1,4}")
         return item.takeIf { symbol.startsWith("@") && item.productId == productId && item.contractId > 0 &&
-            item.contract.matches(pattern) && item.matchedAt in 0..now && now < item.expiry &&
+            item.contract.matches(pattern) && item.matchedAt in 0..now &&
             matchingDay(item.matchedAt) == matchingDay(now) && item.matchedAt >= latestWeeklyOpen(now) }
     }
+
+    fun get(symbol: String, productId: Long, now: Long): DailyContinuousMatch? =
+        samePeriod(symbol, productId, now)?.takeIf { now < it.expiry }
 
     fun put(symbol: String, value: DailyContinuousMatch) { matches[symbol] = value }
     fun remove(symbol: String) { matches.remove(symbol) }

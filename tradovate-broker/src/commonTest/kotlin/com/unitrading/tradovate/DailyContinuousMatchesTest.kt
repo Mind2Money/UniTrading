@@ -37,6 +37,16 @@ class DailyContinuousMatchesTest {
         assertNull(matches.get("@MES", 400, open))
     }
 
+    @Test fun expiredSameDayMatchIsKeptButCannotBeRestored() = runTest {
+        val matches = DailyContinuousMatches(Store(), "test")
+        matches.load()
+        val now = timestamp("2026-12-30T21:00:00Z")!!
+        val record = DailyContinuousMatch(400, 200, "MESZ6", now + 1_000, now)
+        matches.put("@MES", record)
+        assertEquals(record, matches.samePeriod("@MES", 400, now + 1_001))
+        assertNull(matches.get("@MES", 400, now + 1_001))
+    }
+
     @Test fun restoredMappingIsScopedToProductDayAndExpiry() = runTest {
         val store = Store()
         val matches = DailyContinuousMatches(store, "test")
