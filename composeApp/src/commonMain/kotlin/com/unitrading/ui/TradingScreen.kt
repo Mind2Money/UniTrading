@@ -92,7 +92,7 @@ private fun displayedChartHistory(plugin: BrokerPlugin, symbol: String, timefram
     }
     val source = chartSessionSource(symbol, timeframe, regular)
     val raw = remember(plugin, symbol, source, revision) { plugin.history(symbol, source) }
-    if (!regular || timeframe.seconds >= Timeframe.DAY) return SessionResult(raw, null)
+    if (!regular) return SessionResult(raw, null)
     return key(plugin, symbol, timeframe) {
         val result by produceState(SessionResult(emptyList(), null), CandleSnapshotKey(raw)) {
             val (bars, notice) = withContext(Dispatchers.Default) {
@@ -528,7 +528,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }.distinct()
         val extendedSeries = if (regularHistory != null) emptySet() else regularCharts
             .map { it.symbol to chartSessionSource(it.symbol, it.timeframe, true) }
-            .filter { it.second == Timeframe.M1 }.toSet()
+            .filter { it.second == Timeframe.M1 || it.second == Timeframe.ofSeconds(1) }.toSet()
         LaunchedEffect(plugin, executionSymbol, liveSeries, extendedSeries) { plugin.watchAllWithExtendedHistory(liveSeries, extendedSeries) }
         if (regularHistory != null) {
             val regularPreload = remember(preload) { preload.filter { (name, frame) -> supportsRegularHistory(name, frame) } }
@@ -1280,7 +1280,19 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val shownQuote = if (active) quote else market.quotes[shownExecution]
                     val regularSession = chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
                     val sessionResult = displayedChartHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, market.revision)
-                    val shownCandles = sessionResult.candles
+                    val olderHistory = if (nativeDesktop) remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession) {
+                        DesktopOlderHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, scope)
+                    } else null
+                    if (olderHistory != null) {
+                        DisposableEffect(olderHistory) { onDispose { olderHistory.dispose() } }
+                        SideEffect { olderHistory.retainDisplaced(sessionResult.candles) }
+                    }
+                    val shownCandles = remember(sessionResult.candles, olderHistory?.older) {
+                        olderHistory?.displayed(sessionResult.candles) ?: sessionResult.candles
+                    }
+                    val requestOlder = remember(olderHistory, sessionResult.notice) {
+                        olderHistory?.takeIf { !regularSession || sessionResult.notice == null }?.let { loader -> { before: Long -> loader.request(before) } }
+                    }
                     /** A step that belongs to the active chart. On any other chart it only makes that chart the active one, and the user repeats the step. */
                     fun onActive(block: () -> Unit) {
                         if (!active) activateChart(chartId)
@@ -1384,8 +1396,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             statusQuote = shownInstrument.priceSymbol?.let { market.quotes[it] },
                             showWatermark = desktopStyle && chartPreferences.showChartWatermark,
                             chartTimeZone = chartPreferences.chartTimeZone, sessionNotice = sessionResult.notice,
+                            historyNotice = olderHistory?.notice,
+                            onNeedEarlierHistory = requestOlder,
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
-                            regularSession = regularSession && shownTimeframe.seconds < Timeframe.DAY && sessionResult.notice == null,
+                            regularSession = regularSession && shownTimeframe.seconds <= Timeframe.DAY && sessionResult.notice == null,
                             onOpenSettings = { showActivity = false; showSettings = true },
                             priceAxis = priceAxis, onPriceAxis = { value ->
                                 runtime.chartPreferences.selectPriceAxis(value)
@@ -1406,6 +1420,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onDrawingPositionOrder = { drawing -> onActive { orderFromPositionDrawing(drawing) } },
                             keyboardTrading = tradingPreferences.keyboardTrading,
                             phoneContextMenu = phoneScreen,
+                            compactContextMenu = tablet,
                             onOpenOrderAt = if (OrderKind.LIMIT !in plugin.capabilities.orderKinds) null else { price: Long -> onActive {
                                 changeDraft(draft.copy(kind = OrderKind.LIMIT, entry = instrument.formatPrice(price)))
                                 showDraft = true
@@ -1475,8 +1490,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             if (desktopStyle) ChartSessionControls(chartPreferences.sessionForChart(target),
                                 onSession = { value -> scope.launch { runtime.chartPreferences.setChartSessionFor(target, value) } })
                             if (desktopStyle) AssistChip(onClick = { replaySetup = true }, modifier = Modifier.testTag("open-historical-replay"), label = { Text("回放") },
-                                leadingIcon = { Icon(AppIcons.PlayArrow, null, Modifier.size(18.dp)) },
-                                colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f)),
+                                leadingIcon = { Icon(AppIcons.ReplayEntry, null, Modifier.size(18.dp)) },
+                                colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f),
+                                    leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                             if (desktopStyle) AssistChip(
                                 onClick = {
@@ -1490,7 +1506,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 }, modifier = Modifier.testTag("chart-fullscreen"),
                                 label = { Text(if (workspaceFullscreen(workspace)) "退出全屏" else "图表全屏") },
                                 leadingIcon = { Icon(if (workspaceFullscreen(workspace)) AppIcons.FullscreenExit else AppIcons.Fullscreen, null, Modifier.size(18.dp)) },
-                                colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f)),
+                                colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f),
+                                    leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                         }, singleRow = singleLine)
                     val persistentReplayCache = LocalChartPlatform.current != ChartPlatform.IOS
@@ -1505,7 +1522,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 chartPreferences.chartTimeZone, ready.data[chosen.symbol to replaySourceFrame].orEmpty(), indicatorSettings.indicators.toList(),
                                 replaySourceFrame, ready.instruments, intervals, priceAxis, skipConfirmation, ready.riskConfig, plugin.capabilities.secondHistory)
                         })
-                    replayInput?.let { input -> HistoricalReplayDialog(input, replayRevision, records = runtime.replayRecords, intervals = intervals, tablet = tablet,
+                    replayInput?.let { input -> HistoricalReplayDialog(input, replayRevision, records = runtime.replayRecords, intervals = intervals, tablet = tablet, phone = phoneScreen,
                         history = { sym, frame -> replaySeries[sym to frame].orEmpty() },
                         watch = { sym, frame ->
                             val series = sym to frame

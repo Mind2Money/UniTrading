@@ -795,6 +795,23 @@ class RithmicBrokerTest {
         assertTrue(bars.zipWithNext().all { (a, b) -> b.timeMs - a.timeMs == span })
     }
 
+    @Test fun desktopPreloadExpandsAStoredHistoryWithoutOpeningTheChart() = runTest {
+        val store = MemoryCandleStore()
+        val span = Timeframe.M5.millis
+        val latest = FAKE_TIME / span * span - span
+        val old = List(2000) { i -> Candle(latest - (1999 - i) * span, 549900, 550100, 549850, 550000, 100) }
+        CandleCache(store, "rithmic-v2-${credentials().brokerId}", 3000).write("MESZ6" to Timeframe.M5, old)
+        val server = FakeRithmicServer().apply { bars = 4000; filterHistoryRange = true; maxHistoryReplyBars = 1000 }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 3000)
+        broker.connect(); broker.searchInstruments("MES"); broker.preloadHistory(listOf("MESZ6" to Timeframe.M5)); runCurrent()
+        val result = broker.history("MESZ6", Timeframe.M5)
+        assertEquals(3000, result.size)
+        assertEquals(latest, result.last().timeMs)
+        assertTrue(result.zipWithNext().all { (a, b) -> b.timeMs - a.timeMs == span })
+        assertEquals(result, CandleCache(store, "rithmic-v2-${credentials().brokerId}", 3000).read("MESZ6" to Timeframe.M5, FAKE_TIME))
+    }
+
     @Test fun pagedChartHistoryReachesTheNewestBarsOnABusySeries() = runTest {
         val server = FakeRithmicServer().apply { bars = 7200; filterHistoryRange = true; maxHistoryReplyBars = 1000 }
         val broker = broker(server)

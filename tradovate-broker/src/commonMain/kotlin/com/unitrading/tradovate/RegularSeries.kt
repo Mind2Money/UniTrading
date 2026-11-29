@@ -7,7 +7,7 @@ import com.unitrading.broker.regularBucketEnd
 import com.unitrading.broker.regularChartBucket
 
 /** One target period. The last open candle is display-only. All methods run under the broker lock. */
-internal class RegularSeries(private val symbol: String, private val frame: Timeframe, cached: List<Candle>) {
+internal class RegularSeries(private val symbol: String, private val frame: Timeframe, cached: List<Candle>, private val maxBars: Int = CHART_BARS) {
     var closed = cached
         private set
     var display = cached
@@ -30,11 +30,11 @@ internal class RegularSeries(private val symbol: String, private val frame: Time
     fun backfill(bars: List<Candle>) {
         val revised = liveDuringRead.orEmpty()
         val historicalEnd = bars.lastOrNull()?.timeMs
-        closed = if (historicalEnd == null) bars else mergeCandles(bars, revised.takeWhile { it.timeMs <= historicalEnd })
+        closed = if (historicalEnd == null) bars else mergeCandles(bars, revised.takeWhile { it.timeMs <= historicalEnd }, maxBars)
         // A freshly confirmed historical bucket supersedes a streamed snapshot from an
         // earlier subscription. The current forming bucket is always newer than bars.
         bars.lastOrNull()?.let { last -> stream = stream.dropWhile { it.timeMs <= last.timeMs } }
-        display = mergeCandles(closed, stream)
+        display = mergeCandles(closed, stream, maxBars)
     }
 
     fun caughtUp() {
@@ -48,7 +48,7 @@ internal class RegularSeries(private val symbol: String, private val frame: Time
         if (lastMinute == Long.MIN_VALUE) return
         val closedThrough = regularChartBucket(symbol, frame, lastMinute) ?: lastMinute
         val finished = candidates.filter { it.timeMs < closedThrough }
-        if (finished.isNotEmpty()) closed = mergeCandles(closed, finished)
+        if (finished.isNotEmpty()) closed = mergeCandles(closed, finished, maxBars)
     }
 
     /** [minutes] is the verified, sorted M1 chart including any revisions in [incoming]. */
@@ -59,7 +59,8 @@ internal class RegularSeries(private val symbol: String, private val frame: Time
             aggregateRegularMinutes(symbol, frame, minutes)
         } else {
             val first = minutes.first().timeMs
-            val coveredFrom = first - first % 60_000L
+            val resolution = if (frame.isSeconds) 1_000L else 60_000L
+            val coveredFrom = first - first % resolution
             val buckets = incoming.mapNotNull { regularChartBucket(symbol, frame, it.timeMs) }.distinct()
             buckets.filter { it >= coveredFrom }.flatMap { start ->
                 val from = minutes.lowerBound(start)
@@ -69,9 +70,9 @@ internal class RegularSeries(private val symbol: String, private val frame: Time
         }
         val previous = stream.lastOrNull()
         if (updates.isNotEmpty()) {
-            if (!reseed && liveDuringRead != null) liveDuringRead = mergeCandles(liveDuringRead.orEmpty(), updates)
-            stream = mergeCandles(stream, updates)
-            display = mergeCandles(display, updates)
+            if (!reseed && liveDuringRead != null) liveDuringRead = mergeCandles(liveDuringRead.orEmpty(), updates, maxBars)
+            stream = mergeCandles(stream, updates, maxBars)
+            display = mergeCandles(display, updates, maxBars)
         }
         // A later source minute (including an ETH minute after the regular close)
         // seals the prior bucket. Revisions of older minutes rebuild their own buckets.

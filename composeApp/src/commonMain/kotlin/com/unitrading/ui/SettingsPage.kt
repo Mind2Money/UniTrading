@@ -249,7 +249,7 @@ internal fun SettingsPage(
     if (chooseChartSession) AlertDialog(
         onDismissRequest = { chooseChartSession = false }, title = { Text("图表交易时段") },
         text = { Column {
-            Text("常规时段采用 TradingView CME 图表模板（芝加哥 08:30–15:15）；仅支持 ES、NQ、CL、GC 及对应 Micro。日线及以上直接使用券商的电子交易时段 K 线。分钟及小时周期由 1 分钟数据合成，历史深度受券商数据限制；秒线暂不支持。此设置不限制下单。", style = MaterialTheme.typography.bodySmall)
+            Text("常规时段对所有品种统一采用芝加哥时间每天 08:30–15:15，并自动适配夏令时。秒线由 1 秒数据合成，分钟至日线由 1 分钟数据合成；历史深度取决于券商提供的数据。此设置不限制下单。", style = MaterialTheme.typography.bodySmall)
             com.unitrading.app.ChartSession.entries.forEach { value ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(value == chartPreferences.sessionForChart("main"), role = Role.RadioButton, onClick = {
                     preferenceScope.launch { if (runtime.chartPreferences.setChartSessionFor("main", value)) chooseChartSession = false }

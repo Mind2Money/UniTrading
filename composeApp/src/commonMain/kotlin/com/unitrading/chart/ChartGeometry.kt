@@ -255,6 +255,35 @@ fun visibleRange(total: Int, count: Int, offset: Int): IntRange {
     return (end - size) until end
 }
 
+/** Replay ticks belong to time buckets, not to fractions of the current visible slice.
+ * A tick therefore stays on the same candle as the replay advances or the user pans.
+ * Include the preceding bucket boundary when suppressing labels that are too close
+ * around session gaps, so entering or leaving the viewport does not reshuffle them.
+ */
+internal fun replayTimeAxisTicks(candles: List<Candle>, range: IntRange, visibleCount: Double,
+    periodMs: Long, plotWidth: Float, labelSpacing: Float): List<Int> {
+    if (candles.isEmpty() || range.isEmpty() || periodMs <= 0 || !visibleCount.isFinite() ||
+        visibleCount <= 0 || !plotWidth.isFinite() || plotWidth <= 0 || !labelSpacing.isFinite() || labelSpacing <= 0) return emptyList()
+    if (range.last < 0 || range.first > candles.lastIndex) return emptyList()
+    val first = range.first.coerceIn(0, candles.lastIndex)
+    val last = range.last.coerceIn(0, candles.lastIndex)
+    if (first > last) return emptyList()
+    val divisions = (plotWidth / labelSpacing).toInt().coerceIn(1, 4)
+    val stride = ceil(visibleCount / divisions).toInt().coerceIn(1, MAX_VISIBLE_CANDLES.toInt())
+    val bucketSize = periodMs * stride
+    fun bucket(time: Long): Long = time / bucketSize - if (time % bucketSize < 0) 1 else 0
+    fun boundary(i: Int): Boolean = i == 0 || bucket(candles[i].timeMs) != bucket(candles[i - 1].timeMs)
+    val result = ArrayList<Int>()
+    var previousBoundary = Int.MIN_VALUE
+    for (i in (first - stride).coerceAtLeast(0)..last) {
+        if (!boundary(i)) continue
+        val separated = previousBoundary == Int.MIN_VALUE || i - previousBoundary >= stride
+        previousBoundary = i
+        if (i >= first && separated) result.add(i)
+    }
+    return result
+}
+
 fun candleIndex(x: Float, left: Float, plotWidth: Float, count: Int): Int =
     if (count <= 0 || plotWidth <= 0) 0 else (((x - left) / plotWidth) * count).toInt().coerceIn(0, count - 1)
 

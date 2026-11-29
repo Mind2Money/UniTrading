@@ -1,11 +1,11 @@
 package com.unitrading.chart
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -18,6 +18,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.Instrument
@@ -110,21 +112,56 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
     val extended = menu.desktop || phone
     val shortcut = menu.desktop && !phone
     val compactVisual = phone || compact
-    val itemSize = if (phone) Modifier.height(44.dp) else if (compact) Modifier.heightIn(min = 44.dp) else Modifier
     val itemText = if (compactVisual) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge
+    val shortcutText = if (compactVisual) MaterialTheme.typography.labelSmall else itemText
+    // Material's default menu item width is capped at 280dp. Measure every actual row, including its shortcut,
+    // and explicitly size both the popup and items so long desktop labels do not wrap.
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val desktopWidth = if (!compactVisual) {
+        val rows = buildList<Pair<String, String?>> {
+            if (menu.longPress || (menu.desktop && desktopActions != null))
+                add((if (menu.longPress) "重置视图" else "重置图表视图") to if (shortcut) "Alt + R" else null)
+            if (!menu.desktop && !menu.longPress && onLine != null)
+                add("在 ${instrument.formatPrice(menu.price)} 画水平线" to null)
+            menu.orders.forEach { order ->
+                val key = if (shortcut && desktopActions?.keyboardTrading == true && order.side == Side.SELL && order.kind == OrderKind.LIMIT) "Alt + Shift + S" else null
+                add(plotOrderLabel(instrument, order, lotsHundredths, menu.price, stopRequiredForSizing, attached) to key)
+            }
+            if (extended && desktopActions != null) {
+                add("止损限价单（当前接口不支持）" to null)
+                if (!phone) {
+                    add("以 ${instrument.formatPrice(menu.price)} 打开下单面板" to "Shift + T")
+                    add("对象树" to null)
+                    add("图表模板" to null)
+                    add("移除 ${desktopActions.indicatorCount} 个指标" to null)
+                }
+                add("移除 ${desktopActions.drawingCount} 个绘图" to null)
+                if (!phone && desktopActions.settings != null) add("设置" to null)
+            }
+        }
+        val widest = rows.maxOfOrNull { (label, key) ->
+            measurer.measure(label, itemText, softWrap = false).size.width +
+                (key?.let { measurer.measure(it, shortcutText, softWrap = false).size.width } ?: 0)
+        } ?: 0
+        // The menu reserves a leading icon slot, shortcut slot and their padding on top of the text.
+        // Keep sufficient room for the platform's minimum touch-target sizing as well.
+        maxOf(340.dp, with(density) { widest.toDp() } + 160.dp)
+    } else 0.dp
+    val itemSize = if (compactVisual) Modifier.heightIn(min = 44.dp) else Modifier.width(desktopWidth)
     Box(Modifier.offset { IntOffset(menu.at.x.roundToInt(), menu.at.y.roundToInt()) }) {
-        DropdownMenu(true, onDismiss, if (phone) Modifier.widthIn(min = 200.dp, max = 280.dp).testTag("phone-plot-menu") else if (compact) Modifier.widthIn(min = 200.dp, max = 300.dp).testTag("compact-plot-menu") else Modifier.widthIn(min = 200.dp)) {
+        DropdownMenu(true, onDismiss, if (phone) Modifier.widthIn(min = 200.dp, max = 280.dp).testTag("phone-plot-menu") else if (compact) Modifier.widthIn(min = 200.dp, max = 300.dp).testTag("compact-plot-menu") else Modifier.width(desktopWidth).testTag("desktop-plot-menu")) {
             if (menu.longPress || (menu.desktop && desktopActions != null)) {
                 DropdownMenuItem(text = { Text(if (menu.longPress) "重置视图" else "重置图表视图", style = itemText) },
                     leadingIcon = { PlotMenuIcon(AppIcons.RestartAlt, "reset", phone = compactVisual) },
-                    trailingIcon = if (shortcut) ({ Text("Alt + R", style = MaterialTheme.typography.labelSmall, color = colors.Muted) }) else null,
+                    trailingIcon = if (shortcut) ({ Text("Alt + R", style = shortcutText, color = colors.Muted) }) else null,
                     onClick = { onDismiss(); onReset() }, modifier = itemSize.testTag("plot-reset"))
                 if (menu.desktop) DividerLine()
             }
             if (!menu.desktop && !menu.longPress && onLine != null) DropdownMenuItem(
-                text = { Text("在 ${instrument.formatPrice(menu.price)} 画水平线") },
+                text = { Text("在 ${instrument.formatPrice(menu.price)} 画水平线", style = itemText) },
                 onClick = { onDismiss(); onLine() },
-                modifier = Modifier.testTag("plot-menu-horizontal-line"),
+                modifier = itemSize.testTag("plot-menu-horizontal-line"),
             )
             // The reset or line, the market orders and priced orders form separate groups.
             val groups = listOf(menu.orders.filter { it.kind == OrderKind.MARKET }, menu.orders.filter { it.kind != OrderKind.MARKET })
@@ -140,7 +177,7 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
                         },
                         leadingIcon = if (extended) ({ PlotMenuIcon(if (order.side == Side.BUY) AppIcons.ExpandLess else AppIcons.ExpandMore,
                             "${order.side.name}-${order.kind.name}", if (order.side == Side.BUY) colors.UpText else colors.DownText, compactVisual) }) else null,
-                        trailingIcon = if (shortcut && desktopActions?.keyboardTrading == true && order.side == Side.SELL && order.kind == OrderKind.LIMIT) ({ Text("Alt + Shift + S") }) else null,
+                        trailingIcon = if (shortcut && desktopActions?.keyboardTrading == true && order.side == Side.SELL && order.kind == OrderKind.LIMIT) ({ Text("Alt + Shift + S", style = shortcutText) }) else null,
                         onClick = { onDismiss(); onOrder(order) },
                         modifier = itemSize.testTag("plot-menu-${order.side.name}-${order.kind.name}"),
                     )
@@ -148,29 +185,29 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
             }
             if (extended && desktopActions != null) {
                 DropdownMenuItem(text = { Text("止损限价单（当前接口不支持）", style = itemText) }, enabled = false, onClick = {},
-                    leadingIcon = { PlotMenuIcon(AppIcons.Lock, "stop-limit", colors.Muted.copy(alpha = .5f), phone) }, modifier = itemSize.testTag("plot-stop-limit-unavailable"))
-                if (!phone) DropdownMenuItem(text = { Text("以 ${instrument.formatPrice(menu.price)} 打开下单面板") }, enabled = desktopActions.openOrder != null,
-                    leadingIcon = { PlotMenuIcon(AppIcons.OrderEntry, "open-order") },
-                    trailingIcon = { Text("Shift + T", style = MaterialTheme.typography.labelSmall, color = colors.Muted) },
-                    onClick = { onDismiss(); desktopActions.openOrder?.invoke() }, modifier = Modifier.testTag("plot-open-order"))
+                    leadingIcon = { PlotMenuIcon(AppIcons.Lock, "stop-limit", colors.Muted.copy(alpha = .5f), compactVisual) }, modifier = itemSize.testTag("plot-stop-limit-unavailable"))
+                if (!phone) DropdownMenuItem(text = { Text("以 ${instrument.formatPrice(menu.price)} 打开下单面板", style = itemText) }, enabled = desktopActions.openOrder != null,
+                    leadingIcon = { PlotMenuIcon(AppIcons.OrderEntry, "open-order", phone = compactVisual) },
+                    trailingIcon = { Text("Shift + T", style = shortcutText, color = colors.Muted) },
+                    onClick = { onDismiss(); desktopActions.openOrder?.invoke() }, modifier = itemSize.testTag("plot-open-order"))
                 DividerLine()
                 if (!phone) {
                     DropdownMenuItem(text = { Text("对象树", style = itemText) }, enabled = desktopActions.showObjects != null,
-                        leadingIcon = { PlotMenuIcon(AppIcons.Layers, "objects") }, onClick = { onDismiss(); desktopActions.showObjects?.invoke() }, modifier = itemSize.testTag("plot-objects"))
+                        leadingIcon = { PlotMenuIcon(AppIcons.Layers, "objects", phone = compactVisual) }, onClick = { onDismiss(); desktopActions.showObjects?.invoke() }, modifier = itemSize.testTag("plot-objects"))
                     DropdownMenuItem(text = { Text("图表模板", style = itemText) }, enabled = desktopActions.showTemplates != null,
-                        leadingIcon = { PlotMenuIcon(AppIcons.ViewQuilt, "templates") }, onClick = { onDismiss(); desktopActions.showTemplates?.invoke() }, modifier = itemSize.testTag("plot-templates"))
+                        leadingIcon = { PlotMenuIcon(AppIcons.ViewQuilt, "templates", phone = compactVisual) }, onClick = { onDismiss(); desktopActions.showTemplates?.invoke() }, modifier = itemSize.testTag("plot-templates"))
                     DividerLine()
                 }
-                if (!phone) DropdownMenuItem(text = { Text("移除 ${desktopActions.indicatorCount} 个指标") }, enabled = desktopActions.removeIndicators != null && desktopActions.indicatorCount > 0,
-                    leadingIcon = { PlotMenuIcon(AppIcons.Tune, "remove-indicators") },
-                    onClick = { onDismiss(); desktopActions.removeIndicators?.invoke() }, modifier = Modifier.testTag("plot-remove-indicators"))
+                if (!phone) DropdownMenuItem(text = { Text("移除 ${desktopActions.indicatorCount} 个指标", style = itemText) }, enabled = desktopActions.removeIndicators != null && desktopActions.indicatorCount > 0,
+                    leadingIcon = { PlotMenuIcon(AppIcons.Tune, "remove-indicators", phone = compactVisual) },
+                    onClick = { onDismiss(); desktopActions.removeIndicators?.invoke() }, modifier = itemSize.testTag("plot-remove-indicators"))
                 DropdownMenuItem(text = { Text("移除 ${desktopActions.drawingCount} 个绘图", style = itemText) }, enabled = desktopActions.removeDrawings != null && desktopActions.drawingCount > 0,
-                    leadingIcon = { PlotMenuIcon(AppIcons.Delete, "remove-drawings", phone = phone) },
+                    leadingIcon = { PlotMenuIcon(AppIcons.Delete, "remove-drawings", phone = compactVisual) },
                     onClick = { onDismiss(); desktopActions.removeDrawings?.invoke() }, modifier = itemSize.testTag("plot-remove-drawings"))
                 desktopActions.settings?.takeUnless { phone }?.let { settings ->
                     DividerLine()
-                    DropdownMenuItem(text = { Text("设置") }, leadingIcon = { PlotMenuIcon(AppIcons.Settings, "settings") },
-                        onClick = { onDismiss(); settings() }, modifier = Modifier.testTag("plot-settings"))
+                    DropdownMenuItem(text = { Text("设置", style = itemText) }, leadingIcon = { PlotMenuIcon(AppIcons.Settings, "settings", phone = compactVisual) },
+                        onClick = { onDismiss(); settings() }, modifier = itemSize.testTag("plot-settings"))
                 }
 
             }

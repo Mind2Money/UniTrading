@@ -454,7 +454,7 @@ jobs:
             test "$VERSION_NAME" = '1.8.4'
             gh release view "$TAG" --json tagName >/dev/null
             old_tag="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.sha')"
-            if [ "$old_tag" != '0a3b61be068c1860028eb4035dff0cee2573557b' ]; then
+            if [ "$old_tag" != '309c3c56c932000cbec7e05503c767e5399ea346' ]; then
               echo '::error::v1.8.4 tag changed while replacement was being prepared'; exit 1
             fi
             gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null

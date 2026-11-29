@@ -62,7 +62,8 @@ internal fun mergeCandles(previous: List<Candle>, incoming: List<Candle>, maxBar
 }
 
 /** How far a fresh chart reads back: four chart-widths of wall time cover weekends and holidays. */
-internal fun chartHistoryFloor(timeframe: Timeframe, now: Long): Long = maxOf(0, now - timeframe.millis * CHART_BARS * 4)
+internal fun chartHistoryFloor(timeframe: Timeframe, now: Long, targetBars: Int = CHART_BARS): Long =
+    maxOf(0, now - timeframe.millis * targetBars * 4L)
 
 /** Bounds a fresh chart's requests against the server's hourly chart budget, whatever a custom timeframe asks for. */
 internal const val MAX_FRESH_HISTORY_PAGES = 24
@@ -92,11 +93,12 @@ internal const val PRELOAD_EMPTY_RETRY_MS = 60 * 60_000L
  */
 internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val extended: Boolean = false,
     private val maxFreshPages: Int = if (extended) 240 else MAX_FRESH_HISTORY_PAGES,
-    private val requireRangeCoverage: Boolean = false) {
-    private val maxBars = if (extended) Int.MAX_VALUE else CHART_BARS
+    private val requireRangeCoverage: Boolean = false, private val targetBars: Int = CHART_BARS) {
+    private val maxBars = if (extended) Int.MAX_VALUE else targetBars
     val anchor = cached.lastOrNull()?.timeMs
     private val cachedOldest = cached.firstOrNull()?.timeMs
-    private val expandingCache = !extended && cached.size in LEGACY_CHART_BARS until CHART_BARS &&
+    private val expandingCache = !extended && cached.isNotEmpty() && cached.size < targetBars &&
+        (targetBars > CHART_BARS || cached.size >= LEGACY_CHART_BARS) &&
         freshFloor != null && cachedOldest != null && cachedOldest > freshFloor
     val floor = if (expandingCache) freshFloor else anchor ?: freshFloor
     var candles = cached
@@ -139,7 +141,7 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
         if (!historical || !endOfHistory || !countForBackfill || failed) return
 
         val joinedAnchor = anchor == null || history.firstOrNull()?.let { it.timeMs <= anchor } == true
-        val enough = if (expandingCache) joinedAnchor && candles.size >= CHART_BARS else history.size >= CHART_BARS
+        val enough = if (expandingCache) joinedAnchor && candles.size >= targetBars else history.size >= targetBars
         if (floor == null || history.firstOrNull()?.let { it.timeMs <= floor } == true || (!extended && enough)) {
             complete = true
             nextPageBefore = null

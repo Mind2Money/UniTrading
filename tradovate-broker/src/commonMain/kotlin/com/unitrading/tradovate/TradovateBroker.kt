@@ -32,6 +32,7 @@ class TradovateBroker(
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val onSessionRenewed: suspend (TradovateSession) -> Unit = {},
     candleCacheStore: CandleCacheStore? = null,
+    private val chartCacheBars: Int = CHART_BARS,
 ) : BrokerPlugin, RegularChartHistory {
     override val descriptor = BrokerDescriptor("tradovate-${credentials.environment.wire}-${credentials.userId}",
         "Tradovate ${credentials.environment.wire.replaceFirstChar(Char::uppercaseChar)}", "服务器行情与净额期货账户", credentials.environment == TradovateEnvironment.DEMO,
@@ -117,10 +118,10 @@ class TradovateBroker(
     private val quoteSides = mutableMapOf<String, QuoteSides>()
     private var history = emptyMap<Pair<String, Timeframe>, List<Candle>>()
     // v2: older entries stopped at the first page, about a month of intraday bars, and a cached series only ever grows at its end.
-    private val candleCache = CandleCache(candleCacheStore, "v2-${credentials.environment.wire}-${credentials.userId}", CHART_BARS)
+    private val candleCache = CandleCache(candleCacheStore, "v2-${credentials.environment.wire}-${credentials.userId}", chartCacheBars)
     private val cachedHistory = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
     private val dirtyHistory = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
-    private val regularCache = CandleCache(candleCacheStore, "rth-chi0830-1515-v1-${credentials.environment.wire}-${credentials.userId}", CHART_BARS)
+    private val regularCache = CandleCache(candleCacheStore, "rth-chi0830-1515-v1-${credentials.environment.wire}-${credentials.userId}", chartCacheBars)
     private data class RegularTargets(val visible: List<Pair<String, Timeframe>> = emptyList(),
         val prefetch: List<Pair<String, Timeframe>> = emptyList()) {
         val all = (visible + prefetch).distinct()
@@ -1380,8 +1381,8 @@ class TradovateBroker(
                         // This series' own stale charts, and those of series that no chart shows any more.
                         cancelCharts(socket, keep = watched.filter { it != series })
                         if (series !in watched || stopped || !marketReady) return@withContext
-                        val load = ChartLoad(cached, if (deep) 0L else chartHistoryFloor(timeframe, now()), extended = deep)
-                        val firstRange = chartTimeRange(cached, if (deep) CHART_BARS else INITIAL_VISIBLE_BARS)
+                        val load = ChartLoad(cached, if (deep) 0L else chartHistoryFloor(timeframe, now(), chartCacheBars), extended = deep, maxFreshPages = if (deep || chartCacheBars > CHART_BARS) 240 else MAX_FRESH_HISTORY_PAGES, targetBars = chartCacheBars)
+                        val firstRange = chartTimeRange(cached, if (deep) chartCacheBars else INITIAL_VISIBLE_BARS)
                         requestChart(socket, ChartPage(series, load, now(), liveOnly = cached.isNotEmpty(), historyOnly = false, sourceSymbol = source), firstRange)
                         if (cached.isNotEmpty() && series in watched && !stopped) {
                             lock.withLock { load.beginPage() }
@@ -1603,7 +1604,7 @@ class TradovateBroker(
         val bars = lock.withLock { regularDirty[key] } ?: regularCache.read(key, now())
         lock.withLock {
             if (key !in regularTargets.value.all || key in regularSeries) return
-            val series = RegularSeries(key.first, key.second, bars)
+            val series = RegularSeries(key.first, key.second, bars, chartCacheBars)
             regularSeries[key] = series
             if (key in regularTargets.value.visible) seedRegular(key, series)
         }
@@ -1612,7 +1613,7 @@ class TradovateBroker(
     /** A warm M1 chart may already be running before this RTH period opens. */
     private fun seedRegular(key: Pair<String, Timeframe>, series: RegularSeries) {
         val minutes = charts.values.asSequence().map { it.page }
-            .filter { it.series == (key.first to Timeframe.M1) && !it.priceMonitor && !it.historyOnly }
+            .filter { it.series == (key.first to if (key.second.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1) && !it.priceMonitor && !it.historyOnly }
             .map { it.regularMinutes() }.firstOrNull { it.isNotEmpty() }
         if (minutes != null) series.update(minutes, emptyList(), reseed = true)
         publishRegular(key, series)
@@ -1638,10 +1639,11 @@ class TradovateBroker(
             val cached = lock.withLock { series.closed }
             readRegularHistory(key.first, key.second, at, cached, readRange = { start, end ->
                 check(marketSocket === socket && marketReady && !stopped)
-                val result = historicalRange(key.first, Timeframe.M1, start, end)
+                val sourceFrame = if (key.second.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1
+                val result = historicalRange(key.first, sourceFrame, start, end)
                 check(result.cacheable)
                 result.candles
-            }, publish = { bars, _ ->
+            }, targetBars = chartCacheBars, publish = { bars, _ ->
                 lock.withLock {
                     if (marketSocket === socket && marketReady && regularSeries[key] === series && key in regularTargets.value.all) {
                         confirmed = true
@@ -1677,7 +1679,8 @@ class TradovateBroker(
     /** Called with the chart lock held, with a coherent M1 snapshot and a received replacement/append. */
     private fun retryRegularSource(page: ChartPage) {
         val key = page.series
-        if (key.second != Timeframe.M1 || regularTargets.value.visible.none { it.first == key.first } ||
+        if (key.second != Timeframe.M1 && key.second != Timeframe.ofSeconds(1) ||
+            regularTargets.value.visible.none { it.first == key.first && (if (it.second.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1) == key.second } ||
             minuteRecoveryJobs[key]?.isActive == true) return
         val socket = marketSocket
         minuteRecoveryJobs[key] = scope.launch {
@@ -1685,16 +1688,16 @@ class TradovateBroker(
             val retry = lock.withLock {
                 minuteRecoveryJobs.remove(key)
                 !stopped && marketReady && marketSocket === socket && key in watched &&
-                    regularTargets.value.visible.any { it.first == key.first } &&
+                    regularTargets.value.visible.any { it.first == key.first && (if (it.second.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1) == key.second } &&
                     charts.values.any { it.page.load === page.load && page.load.failed }
             }
             if (retry) startWatch(key, forceRefresh = true)
         }
     }
 
-    private fun updateRegular(source: String, minutes: List<Candle>, incoming: List<Candle>, reseed: Boolean) {
+    private fun updateRegular(source: String, sourceFrame: Timeframe, minutes: List<Candle>, incoming: List<Candle>, reseed: Boolean) {
         for (key in regularTargets.value.visible) {
-            if (key.first != source) continue
+            if (key.first != source || (if (key.second.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1) != sourceFrame) continue
             val series = regularSeries[key] ?: continue
             val closed = series.closed
             series.update(minutes, incoming, reseed)
@@ -1812,7 +1815,7 @@ class TradovateBroker(
 
     /** The requests a fresh chart makes, without the chart. Null when the series could not be read whole. */
     private suspend fun readSeries(series: Pair<String, Timeframe>): List<Candle>? {
-        val load = ChartLoad(emptyList(), chartHistoryFloor(series.second, now()))
+        val load = ChartLoad(emptyList(), chartHistoryFloor(series.second, now(), chartCacheBars), maxFreshPages = if (chartCacheBars > CHART_BARS) 240 else MAX_FRESH_HISTORY_PAGES, targetBars = chartCacheBars)
         var range = chartTimeRange(emptyList())
         var historyOnly = false
         while (true) {
@@ -2093,11 +2096,11 @@ class TradovateBroker(
         page.load.accept(incoming, historical, endOfHistory, incoming.size == chart.array("bars").size, countForBackfill = !page.liveOnly)
         val bars = page.load.candles
         if (page.load.failed) retryRegularSource(page)
-        if (key.second == Timeframe.M1 && !page.load.failed && !page.load.extended) {
+        if ((key.second == Timeframe.M1 || key.second == Timeframe.ofSeconds(1)) && !page.load.failed && !page.load.extended) {
             if (endOfHistory && !page.historyOnly && page.load.anchor == null) page.confirmedColdStart = bars.firstOrNull()?.timeMs
             if (endOfHistory || !historical) {
                 val minutes = page.regularMinutes()
-                if (minutes.isNotEmpty()) updateRegular(key.first, minutes, incoming, reseed = endOfHistory)
+                if (minutes.isNotEmpty()) updateRegular(key.first, key.second, minutes, incoming, reseed = endOfHistory)
             }
         }
         // A cached chart still reading the bars it lacks would draw the live bar right after its stale last one.

@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.unit.sp
 import java.io.File
 import javax.imageio.ImageIO
 import com.unitrading.app.ThemeSettings
@@ -52,6 +53,22 @@ class HistoricalReplayUiTest {
             val missing = compose.onAllNodesWithText("当前图表没有足够的历史 K 线，请等待数据加载后重试。").fetchSemanticsNodes().size
             throw AssertionError("Replay not ready: dialog=$dialog loading=$loading missing=$missing", error)
         }
+    }
+
+    @Test fun desktopReplayContextMenuResetsToOneHundredTwentyBars() {
+        val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
+            minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
+        val bars = (0..200).map { Candle(1_700_000_000_000L + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+        compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
+            ChartTimeZone.SHANGHAI, bars, emptyList())) {} } }
+        awaitReplay()
+        val chart = compose.onNodeWithTag("trading-chart")
+        val size = chart.fetchSemanticsNode().size
+        chart.performMouseInput { moveTo(Offset(size.width * .7f, size.height * .6f)); scroll(-3f) }
+        chart.performMouseInput { moveTo(Offset(size.width * .7f, size.height * .6f)); press(MouseButton.Secondary); release(MouseButton.Secondary) }
+        compose.onNodeWithTag("plot-reset").performClick()
+        val state = chart.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+        assertEquals("120.0", state.split(';').associate { it.substringBefore(':') to it.substringAfter(':') }["bars"])
     }
 
     @Test fun secondStepLoadsSupportedHistoryAtTheCurrentReplayTime() {
@@ -464,6 +481,12 @@ class HistoricalReplayUiTest {
         val chartSize = chart.fetchSemanticsNode().size
         chart.performMouseInput {
             moveTo(Offset(chartSize.width * .7f, chartSize.height * .65f)); press(MouseButton.Secondary); release(MouseButton.Secondary)
+        }
+        for ((tag, label) in mapOf("plot-reset" to "重置图表视图", "plot-menu-BUY-MARKET" to "买入市价",
+            "plot-stop-limit-unavailable" to "止损限价单", "plot-remove-indicators" to "个指标", "plot-remove-drawings" to "个绘图")) {
+            val row = compose.onNode(hasText(label, substring = true) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
+            row.assertMenuFontSize(16.sp)
+            row.assertMenuSingleLine()
         }
         compose.onNodeWithTag("plot-settings").assertDoesNotExist()
         compose.onNodeWithTag("plot-menu-BUY-MARKET").performClick()

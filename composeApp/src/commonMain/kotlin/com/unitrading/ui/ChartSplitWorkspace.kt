@@ -92,7 +92,7 @@ internal fun ChartLayoutMenu(layout: ChartSplitLayout, onLayout: (ChartSplitLayo
     val colors = MaterialTheme.colorScheme
     Box {
         AssistChip(onClick = { expanded = true }, modifier = Modifier.testTag("chart-layout-menu"),
-            label = { Text("布局") }, leadingIcon = { LayoutIcon(layout, colors.onSurfaceVariant, Modifier.size(18.dp)) },
+            label = { Text("布局") }, leadingIcon = { LayoutIcon(layout, colors.onSurfaceVariant, Modifier.size(15.dp)) },
             colors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceContainerHigh.copy(alpha = .94f),
                 labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant),
             border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant))
