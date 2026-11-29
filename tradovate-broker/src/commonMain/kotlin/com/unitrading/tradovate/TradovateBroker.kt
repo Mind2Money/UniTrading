@@ -225,7 +225,8 @@ class TradovateBroker(
         connected = false
         marketReady = false
         continuousRoutes = continuousRoutes.mapValues { (symbol, route) ->
-            if (usesContinuousPriceMatching(symbol) && route.spec.tradeSymbol != null && priceMatchExpiry[symbol]?.let { now() < it } == true) route
+            if (usesContinuousPriceMatching(symbol) && (route.spec.tradeSymbol != null ||
+                route.spec.tradeSymbolStatus?.startsWith("收盘价匹配") == true) && priceMatchExpiry[symbol]?.let { now() < it } == true) route
             else route.copy(checkedAt = null, validUntil = 0)
         }
         problem = "登录会话已交接，正在读取 ${credentials.environment.wire} 授权账户列表"
@@ -728,7 +729,8 @@ class TradovateBroker(
                 priceMatchExpiry[symbol] = expiry
                 continuousRoutes = continuousRoutes + (symbol to current.copy(spec = target.copy(
                     symbol = symbol, category = "连续合约", isContinuous = true,
-                    tradeSymbol = record.contract, quoteSymbol = record.contract, tradeSymbolStatus = "本交易日已匹配"),
+                    tradeSymbol = record.contract.takeIf { record.liveConfirmed }, quoteSymbol = record.contract,
+                    tradeSymbolStatus = if (record.liveConfirmed) "本交易日已匹配" else "收盘价匹配，待实时核对"),
                     checkedAt = record.matchedAt, validUntil = expiry))
                 rebuild()
             }
@@ -854,15 +856,27 @@ class TradovateBroker(
             val dated = mutableMapOf<String, List<Candle>>()
             for (name in names.sorted()) dated[name] = daily(name)
             val matched = matchCompletedCloses(session.day, reference, dated) ?: return
-            lock.withLock {
+            val savedReference = lock.withLock {
                 val route = continuousRoutes[symbol] ?: return@withLock
                 if (marketSocket !== socket || !marketReady || route.spec.tradeSymbol != null ||
                     priceMatchCandidates[symbol] != names || (priceMatchExpirations[symbol]?.get(matched) ?: 0L) <= now()) return@withLock
+                val contractId = contracts.firstOrNull { it.str("name") == matched }?.long("id") ?: return@withLock
+                val expiry = priceMatchExpirations[symbol]?.get(matched) ?: return@withLock
+                val matchedAt = now()
+                dailyMatches.put(symbol, DailyContinuousMatch(route.productId, contractId, matched, expiry, matchedAt, liveConfirmed = false))
+                priceMatchCandidates[symbol] = setOf(matched)
+                priceMatchExpiry[symbol] = expiry
+                priceMatchers.remove(symbol)
+                priceMatchReady.remove(symbol)
                 continuousRoutes = continuousRoutes + (symbol to route.copy(spec = route.spec.copy(
-                    quoteSymbol = matched, tradeSymbolStatus = "收盘价匹配，待实时核对")))
+                    quoteSymbol = matched, tradeSymbolStatus = "收盘价匹配，待实时核对"), checkedAt = matchedAt, validUntil = expiry))
                 rebuild()
+                true
             }
+            if (savedReference != true) return
+            saveDailyMatches()
             syncWatchQuotes()
+            schedulePriceMonitors()
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { /* No completed, unique, same-day evidence: keep the route unresolved. */ }
     }
@@ -870,7 +884,9 @@ class TradovateBroker(
     /** Recheck a retained mapping at the weekly Globex open or on manual refresh. */
     private fun updatePriceRoute(symbol: String) {
         val route = continuousRoutes[symbol] ?: return
-        val current = route.spec.tradeSymbol
+        val current = route.spec.tradeSymbol ?: route.spec.quoteSymbol.takeIf {
+            route.spec.tradeSymbolStatus?.startsWith("收盘价匹配") == true
+        }
         if (current != null) {
             if (route.checkedAt?.let { it < latestWeeklyOpen(now()) } == true) {
                 priceMatchReady.remove(symbol); priceMatchExpiry.remove(symbol); priceMatchExpirations.remove(symbol)
@@ -1389,7 +1405,7 @@ class TradovateBroker(
             chartWatchLock.withLock {
                 val socket = marketSocket ?: return@withLock
                 if (!marketReady || stopped) return@withLock
-                val requested = quoteWatchSymbols.filter { usesContinuousPriceMatching(it) && it in priceMatchReady && continuousRoutes[it]?.spec?.tradeSymbol == null }.toSet()
+                val requested = quoteWatchSymbols.filter { usesContinuousPriceMatching(it) && it in priceMatchReady && priceMatchers[it] != null && continuousRoutes[it]?.spec?.tradeSymbol == null }.toSet()
                 val open = watched.map { it.first }.toSet()
                 val existing = lock.withLock { charts.values.map { it.page }.filter { it.priceMonitor }.distinct() }
                 for (page in existing) if (page.series.first !in requested || page.series.first in open) {

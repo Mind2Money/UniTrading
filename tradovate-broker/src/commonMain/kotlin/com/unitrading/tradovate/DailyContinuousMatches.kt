@@ -29,6 +29,7 @@ internal fun latestWeeklyOpen(timeMs: Long): Long {
 @Serializable
 internal data class DailyContinuousMatch(
     val productId: Long, val contractId: Long, val contract: String, val expiry: Long, val matchedAt: Long,
+    val liveConfirmed: Boolean = true,
 )
 
 @Serializable

@@ -375,6 +375,57 @@ class ContinuousContractsTest {
         assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
     }
 
+    @Test fun closedReferenceIsSavedAndReusedOnSameDayWithoutMatchingAgain() = runTest {
+        val cache = MemoryCache()
+        val firstWire = Wire().apply { closedPriceFixture = true; clock = timestamp("2026-12-31T23:15:00Z")!! }
+        val first = ready(firstWire, cache)
+        advanceTimeBy(8_000); runCurrent()
+        assertEquals("MESZ6", first.instruments.single { it.symbol == "@MES" }.quoteSymbol)
+        assertTrue(firstWire.mappingRequests > 0)
+        assertNotNull(cache.values["continuous-daily-v1-demo-42"])
+
+        val secondWire = Wire().apply { clock = firstWire.clock }
+        val second = ready(secondWire, cache)
+        val restored = second.instruments.single { it.symbol == "@MES" }
+        assertEquals("MESZ6", restored.quoteSymbol)
+        assertNull(restored.executionSymbol, "A cached close-price reference must not authorize orders")
+        assertEquals(0, secondWire.mappingRequests, "Restart must reuse the reference without looking up candidate months")
+        assertFalse(second.openSession("100").preview(request()).valid)
+        second.refreshContinuousQuotes(setOf("@MES"))
+        runCurrent()
+        assertTrue(secondWire.mappingRequests > 0, "Manual refresh still starts a new match")
+    }
+
+    @Test fun liveMatchIsSavedAndReusedAfterBrokerRestart() = runTest {
+        val cache = MemoryCache()
+        val firstWire = Wire()
+        val first = ready(firstWire, cache)
+        matchIndex(firstWire)
+        assertEquals("MESZ6", first.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        val secondWire = Wire().apply { clock = firstWire.clock }
+        val second = ready(secondWire, cache)
+        assertEquals("MESZ6", second.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals(0, secondWire.mappingRequests)
+    }
+
+    @Test fun runningAppRematchesSavedClosedReferenceAtWeeklyOpen() = runTest {
+        val cache = MemoryCache()
+        val open = timestamp("2026-12-27T23:00:00Z")!!
+        val wire = Wire().apply { clock = open - 60_000 }
+        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
+        saved.load()
+        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6", timestamp("2027-03-20T00:00:00Z")!!,
+            wire.clock, liveConfirmed = false))
+        saved.save(saved.snapshot())
+        val broker = ready(wire, cache)
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.quoteSymbol)
+        assertEquals(0, wire.mappingRequests)
+        wire.clock = open + 1_000
+        advanceTimeBy(15_000); runCurrent()
+        assertTrue(wire.mappingRequests > 0)
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+    }
+
     @Test fun continuousChartAndDatedExecutionUseSeparateSymbols() = runTest {
         val wire = Wire()
         val broker = ready(wire)
