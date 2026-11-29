@@ -16,7 +16,7 @@ class CandleCacheDiskTest {
             assertEquals("sample", reopened.read(key))
             val settings = CandleCacheSettings(reopened, 50_000)
             settings.refresh()
-            assertEquals(listOf("@MES"), settings.symbols.value)
+            assertEquals(mapOf("@MES" to 6L), settings.usage.value)
             assertTrue(settings.clear(setOf("@MES")))
             assertNull(DesktopSnapshotStore(directory).read(key))
         } finally {

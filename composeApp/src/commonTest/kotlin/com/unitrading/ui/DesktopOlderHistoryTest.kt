@@ -16,6 +16,8 @@ class DesktopOlderHistoryTest {
         override val market = MutableStateFlow(MarketSnapshot())
         var calls = 0
         var available = true
+        var saved = CachedCandleHistory()
+        override suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean) = saved
         override fun openSession(accountId: String): AccountSession = error("not used")
         override fun history(symbol: String, timeframe: Timeframe) = emptyList<Candle>()
         override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
@@ -40,6 +42,25 @@ class DesktopOlderHistoryTest {
         loader.retainDisplaced(recent.drop(1) + bar(1_000_180_000))
         assertEquals(6, loader.displayed(recent.drop(1) + bar(1_000_180_000)).size)
         assertTrue(loader.displayed(recent).zipWithNext().all { (a, b) -> a.timeMs < b.timeMs })
+    }
+
+    @Test fun panningReadsTheLocalPageBeforeRequestingMoreFromTheBroker() = runTest {
+        val before = 1_000_000_000L
+        val earliest = before - 120_000
+        val broker = Broker().apply {
+            saved = CachedCandleHistory(listOf(bar(earliest), bar(before - 60_000)),
+                listOf(CandleHistorySpan(earliest, before)))
+        }
+        val loader = DesktopOlderHistory(broker, "@ES", Timeframe.M1, false, backgroundScope)
+        loader.request(before)
+        runCurrent()
+        assertEquals(0, broker.calls)
+        assertEquals(listOf(earliest, before - 60_000), loader.older.map { it.timeMs })
+
+        loader.request(earliest)
+        runCurrent()
+        assertEquals(1, broker.calls)
+        assertEquals(earliest - 120_000, loader.older.first().timeMs)
     }
 
     @Test fun incompleteBrokerResultsAreNotShownAsConfirmedHistory() = runTest {

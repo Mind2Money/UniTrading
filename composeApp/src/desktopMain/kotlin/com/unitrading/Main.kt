@@ -45,6 +45,7 @@ class DesktopSnapshotStore(private val directory: Path = defaultDataDirectory())
         val file = directory.resolve("$key.json")
         return if (Files.exists(file)) Files.readString(file) else null
     }
+    override fun sizeBytes(key: String): Long? = directory.resolve("$key.json").takeIf { Files.exists(it) }?.let(Files::size)
     override fun delete(key: String) { Files.deleteIfExists(directory.resolve("$key.json")) }
     override fun keys(): List<String> = if (!Files.isDirectory(directory)) emptyList() else Files.list(directory).use { entries ->
         entries.map { it.fileName.toString() }.filter { it.endsWith(".json") }.map { it.removeSuffix(".json") }.toList()
@@ -92,12 +93,12 @@ private fun desktopApplication(args: Array<String>) = application {
         else DesktopWorkspaceSessionStore(diskStore, diskStore::delete)
     }
     val runtime = remember {
-        if (localDemo) TradingRuntime(workspaceStore, includeDemoBrokers = true, chartCacheBars = 200_000).also {
+        if (localDemo) TradingRuntime(workspaceStore, includeDemoBrokers = true, chartCacheBars = 50_000, chartCacheMaximum = 100_000).also {
             // The demo keeps its state in memory, so its runtime trims nothing on disk; the trades normal runs cached
             // still leave the data folder after 30 days.
             AnalyticsTradeCache(DesktopSnapshotStore()).pruneInBackground()
         }
-        else TradingRuntime(workspaceStore, credentialStore = DesktopCredentialStore(), chartCacheBars = 200_000)
+        else TradingRuntime(workspaceStore, credentialStore = DesktopCredentialStore(), chartCacheBars = 50_000, chartCacheMaximum = 100_000)
     }
     val updateTarget = remember { if (localDemo) null else UpdateLayout.locate(System.getProperty("jpackage.app-path"))?.let { DesktopUpdateTarget(it) } }
     // A run that cannot replace itself (from source, --local-demo, the macOS package) still checks for new versions.

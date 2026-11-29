@@ -15,6 +15,7 @@ internal class DesktopWorkspaceSessionStore(
         key.startsWith("chart-drawing") || key.matches(Regex("chart-[0-9a-f]+-.*"))
 
     @Synchronized override fun read(key: String): String? = delegate.read(key)
+    @Synchronized override fun sizeBytes(key: String): Long? = delegate.sizeBytes(key)
     @Synchronized override fun keys(): List<String> = delegate.keys()
     @Synchronized override fun delete(key: String) { delegate.delete(key) }
 

@@ -931,6 +931,15 @@ class RithmicBroker(
 
     override fun history(symbol: String, timeframe: Timeframe) = history[symbol to timeframe] ?: emptyList()
 
+    override suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean): CachedCandleHistory =
+        if (regular) this.regular.cached(symbol to timeframe) else candleCache.history(symbol to timeframe, now())
+
+    override suspend fun cacheHistory(symbol: String, timeframe: Timeframe, span: CandleHistorySpan,
+        candles: List<Candle>, regular: Boolean) {
+        if (regular) this.regular.saveRange(symbol to timeframe, candles, span)
+        else candleCache.saveRange(symbol to timeframe, candles, span, now())
+    }
+
     override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
         require(startMs >= 0 && startMs < endMs) { "历史数据日期范围无效" }
         require(timeframe.isDaily || endMs <= Int.MAX_VALUE.toLong() * 1_000 - timeframe.millis) { "所选日期超出券商历史接口范围" }
@@ -961,7 +970,7 @@ class RithmicBroker(
             from = until
         }
         return HistoricalRangeResult(bars.associateBy { it.timeMs }.values.sortedBy { it.timeMs },
-            if (symbol.startsWith("@") && route == null) "券商未提供连续合约路由，历史只包含当前合约" else null, cacheable = true)
+            if (symbol.startsWith("@") && route == null) "券商未提供连续合约路由，历史只包含当前合约" else null, cacheable = !symbol.startsWith("@") || route != null)
     }
 
     override fun watch(symbol: String, timeframe: Timeframe) = watchAll(listOf(symbol to timeframe))
@@ -1247,7 +1256,7 @@ class RithmicBroker(
     private suspend fun saveCandleCache(series: Pair<String, Timeframe>? = null) {
         val targets = lock.withLock { (if (series == null) history.toMap() else history[series]?.let { mapOf(series to it) } ?: emptyMap()) - singleContractSeries }
         for ((key, bars) in targets) {
-            try { if (bars.isNotEmpty()) candleCache.write(key, bars) }
+            try { if (bars.isNotEmpty()) candleCache.saveChart(key, bars, now()) }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* Disposable cache. */ }
         }

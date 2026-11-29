@@ -8,29 +8,123 @@ import kotlinx.serialization.json.Json
 interface CandleCacheStore {
     suspend fun read(key: String): String?
     suspend fun write(key: String, value: String)
+    suspend fun update(key: String, transform: (String?) -> String?) {
+        transform(read(key))?.let { write(key, it) }
+    }
 }
 
 @Serializable
-private data class CachedCandles(val version: Int = 1, val candles: List<Candle>)
+data class CandleHistorySpan(val start: Long, val end: Long)
 
-/** Per-broker candle persistence shared by the remote adapters; [maxBars] bounds what a series may hold. */
+data class CachedCandleHistory(val candles: List<Candle> = emptyList(), val coverage: List<CandleHistorySpan> = emptyList())
+
+@Serializable
+private data class CachedCandles(
+    val version: Int = 1,
+    val candles: List<Candle>,
+    // null is the original, single chart snapshot format.
+    val coverage: List<CandleHistorySpan>? = null,
+)
+
+internal fun joinedHistorySpans(spans: List<CandleHistorySpan>): List<CandleHistorySpan> {
+    val result = mutableListOf<CandleHistorySpan>()
+    for (span in spans.sortedBy { it.start }) {
+        val last = result.lastOrNull()
+        if (last != null && last.end >= span.start) result[result.lastIndex] = last.copy(end = maxOf(last.end, span.end))
+        else result.add(span)
+    }
+    return result
+}
+
+/** One bounded on-disk series for charts and replay. Separate verified ranges must never be joined across a gap. */
 class CandleCache(private val store: CandleCacheStore?, private val namespace: String, private val maxBars: Int = 2500) {
-    // Hex encoding is collision-free and keeps symbols such as @MES out of filesystem paths.
     private fun key(series: Pair<String, Timeframe>): String =
         "candles-v1-$namespace-${series.first.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }}-${series.second.id}"
 
-    suspend fun read(series: Pair<String, Timeframe>, now: Long): List<Candle> = try {
-        val text = store?.read(key(series))
-        val cached = text?.let { Json.decodeFromString<CachedCandles>(it) }
-        if (cached == null || cached.version != 1 ||
-            cached.candles.any { it.timeMs !in 0..now || it.low <= 0 || it.high < maxOf(it.open, it.close) ||
-                it.low > minOf(it.open, it.close) || it.volume?.let { v -> v < 0 } == true } ||
-            cached.candles.zipWithNext().any { (a, b) -> a.timeMs >= b.timeMs }) emptyList()
-        else cached.candles.takeLast(maxBars)
+    private fun decode(text: String?, frame: Timeframe, now: Long): CachedCandleHistory {
+        val saved = text?.let { Json.decodeFromString<CachedCandles>(it) } ?: return CachedCandleHistory()
+        if (saved.version != 1 || !validBars(saved.candles, now)) return CachedCandleHistory()
+        val bars = saved.candles.takeLast(maxBars)
+        val oldest = bars.firstOrNull()?.timeMs ?: return CachedCandleHistory()
+        val last = bars.last().timeMs
+        val spans = saved.coverage ?: listOf(CandleHistorySpan(oldest, candleEnd(last, frame)))
+        val retained = spans.mapNotNull { span ->
+            val from = if (saved.candles.size > maxBars) maxOf(span.start, oldest) else span.start
+            if (from in 0 until span.end && span.end <= candleEnd(now, frame)) CandleHistorySpan(from, span.end) else null
+        }
+        return CachedCandleHistory(bars, retained)
+    }
+
+    suspend fun history(series: Pair<String, Timeframe>, now: Long): CachedCandleHistory = try {
+        decode(store?.read(key(series)), series.second, now)
     } catch (cancel: CancellationException) { throw cancel }
-    catch (_: Exception) { emptyList() }
+    catch (_: Exception) { CachedCandleHistory() }
+
+    /** Charts subscribe using only a single connected span, as their incremental fetch starts at its last candle. */
+    suspend fun read(series: Pair<String, Timeframe>, now: Long): List<Candle> {
+        val history = history(series, now)
+        val last = history.candles.lastOrNull()?.timeMs ?: return emptyList()
+        val span = history.coverage.lastOrNull { last in it.start until it.end } ?: return emptyList()
+        return history.candles.subList(lowerBound(history.candles, span.start), history.candles.size)
+    }
 
     suspend fun write(series: Pair<String, Timeframe>, candles: List<Candle>) {
         store?.write(key(series), Json.encodeToString(CachedCandles(candles = candles)))
     }
+
+    suspend fun saveChart(series: Pair<String, Timeframe>, bars: List<Candle>, now: Long) {
+        val first = bars.firstOrNull() ?: return
+        merge(series, bars, CandleHistorySpan(first.timeMs, candleEnd(bars.last().timeMs, series.second)), now)
+    }
+
+    suspend fun saveRange(series: Pair<String, Timeframe>, bars: List<Candle>, span: CandleHistorySpan, now: Long) {
+        merge(series, bars, span, now)
+    }
+
+    private suspend fun merge(series: Pair<String, Timeframe>, bars: List<Candle>, span: CandleHistorySpan, now: Long) {
+        if (bars.isEmpty() || !validBars(bars, now)) return
+        store?.update(key(series)) { text ->
+            val saved = try { decode(text, series.second, now) } catch (_: Exception) { CachedCandleHistory() }
+            if (saved.candles.size >= maxBars && bars.last().timeMs < saved.candles.first().timeMs) return@update null
+            val merged = mergeCandleHistory(saved.candles, bars, maxBars)
+            val truncated = lowerBound(saved.candles, merged.first().timeMs) > 0 || bars.first().timeMs < merged.first().timeMs
+            val coverage = joinedHistorySpans(saved.coverage + span).mapNotNull {
+                val start = if (truncated) maxOf(it.start, merged.first().timeMs) else it.start
+                if (start < it.end) CandleHistorySpan(start, it.end) else null
+            }
+            Json.encodeToString(CachedCandles(candles = merged, coverage = coverage))
+        }
+    }
+}
+
+private fun candleEnd(time: Long, frame: Timeframe): Long =
+    time + minOf(frame.millis, Long.MAX_VALUE - time)
+
+private fun validBars(bars: List<Candle>, now: Long): Boolean = bars.indices.all { i ->
+    val bar = bars[i]
+    bar.timeMs in 0..now && bar.low > 0 && bar.high >= maxOf(bar.open, bar.close) &&
+        bar.low <= minOf(bar.open, bar.close) && bar.volume?.let { it < 0 } != true &&
+        (i == 0 || bars[i - 1].timeMs < bar.timeMs)
+}
+
+fun lowerBound(bars: List<Candle>, timestamp: Long): Int =
+    bars.binarySearch { it.timeMs.compareTo(timestamp) }.let { if (it < 0) -it - 1 else it }
+
+/** Inputs are sorted and unique. A newer read wins at the same time. */
+fun mergeCandleHistory(older: List<Candle>, newer: List<Candle>, maxBars: Int = Int.MAX_VALUE): List<Candle> {
+    if (older.isEmpty()) return newer.takeLast(maxBars)
+    if (newer.isEmpty()) return older.takeLast(maxBars)
+    val result = ArrayList<Candle>(minOf(maxBars.toLong(), older.size.toLong() + newer.size).toInt())
+    var i = older.lastIndex
+    var j = newer.lastIndex
+    while ((i >= 0 || j >= 0) && result.size < maxBars) {
+        result.add(when {
+            i < 0 -> newer[j--]
+            j < 0 || older[i].timeMs > newer[j].timeMs -> older[i--]
+            older[i].timeMs < newer[j].timeMs -> newer[j--]
+            else -> { i--; newer[j--] }
+        })
+    }
+    result.reverse()
+    return result
 }

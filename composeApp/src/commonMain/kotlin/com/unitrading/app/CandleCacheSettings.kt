@@ -6,14 +6,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 
 /** Device-wide cache limit and controls for persisted chart data, never account credentials. */
-class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int) {
+class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int, val maximum: Int = if (minimum >= 50_000) 100_000 else 50_000) {
     internal val cacheStore = SnapshotCandleCacheStore(store)
-    val size = MutableStateFlow(try { store.read(KEY)?.toIntOrNull()?.coerceIn(minimum, MAXIMUM) ?: minimum } catch (_: Exception) { minimum })
+    val size = MutableStateFlow(try { store.read(KEY)?.toIntOrNull()?.coerceIn(minimum, maximum) ?: minimum } catch (_: Exception) { minimum })
     val error = MutableStateFlow<String?>(null)
-    val symbols = MutableStateFlow<List<String>>(emptyList())
+    val usage = MutableStateFlow<Map<String, Long>>(emptyMap())
 
     suspend fun setSize(value: Int): Boolean {
-        if (value !in minimum..MAXIMUM) { error.value = "请输入 $minimum 至 $MAXIMUM 之间的数量。"; return false }
+        if (value !in minimum..maximum) { error.value = "请输入 $minimum 至 $maximum 之间的数量。"; return false }
         return try {
             withContext(Dispatchers.Default) { store.write(KEY, value.toString()) }
             size.value = value
@@ -24,7 +24,17 @@ class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int) {
     }
 
     suspend fun refresh() {
-        try { symbols.value = cacheStore.keys().mapNotNull(::symbolForCacheKey).distinct().sorted(); error.value = null }
+        try {
+            usage.value = withContext(Dispatchers.Default) {
+                val totals = mutableMapOf<String, Long>()
+                for ((key, bytes) in cacheStore.sizes { symbolForCacheKey(it) != null }) {
+                    val symbol = symbolForCacheKey(key) ?: continue
+                    totals[symbol] = (totals[symbol] ?: 0L) + bytes
+                }
+                totals.toList().sortedBy { it.first }.toMap()
+            }
+            error.value = null
+        }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { error.value = "无法读取缓存列表，请重试。" }
     }
@@ -39,7 +49,6 @@ class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int) {
 
     companion object {
         const val KEY = "candle-cache-settings-v1"
-        const val MAXIMUM = 500_000
     }
 }
 

@@ -1291,6 +1291,14 @@ class TradovateBroker(
     private fun chartCacheKey(series: Pair<String, Timeframe>, source: String): Pair<String, Timeframe> = source to series.second
 
     override fun history(symbol: String, timeframe: Timeframe): List<Candle> = history[symbol to timeframe] ?: emptyList()
+    override suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean): CachedCandleHistory =
+        (if (regular) regularCache else candleCache).history(symbol to timeframe, now())
+
+    override suspend fun cacheHistory(symbol: String, timeframe: Timeframe, span: CandleHistorySpan,
+        candles: List<Candle>, regular: Boolean) {
+        (if (regular) regularCache else candleCache).saveRange(symbol to timeframe, candles, span, now())
+    }
+
     override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
         require(startMs >= 0 && startMs < endMs) { "历史数据日期范围无效" }
         check(marketReady && !stopped) { "券商行情尚未连接" }
@@ -1920,7 +1928,7 @@ class TradovateBroker(
         val regular = lock.withLock { regularDirty.toMap() }
         for ((series, bars) in regular) {
             try {
-                regularCache.write(series, bars)
+                regularCache.saveChart(series, bars, now())
                 lock.withLock { if (regularDirty[series] === bars) regularDirty.remove(series) }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* Keep failed snapshots for the next save. */ }
@@ -1928,7 +1936,7 @@ class TradovateBroker(
         val pending = lock.withLock { dirtyHistory.toMap() }
         for ((series, bars) in pending) {
             try {
-                candleCache.write(series, bars)
+                candleCache.saveChart(series, bars, now())
                 lock.withLock { if (dirtyHistory[series] === bars) dirtyHistory.remove(series) }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* Disposable cache failure must not interrupt market data. */ }

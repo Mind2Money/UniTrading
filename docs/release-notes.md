@@ -5,12 +5,14 @@ Total output lines: 994
 
 ## 简体中文
 
-- 桌面和平板每个品种、周期及 ETH/RTH 的 K 线缓存默认不少于 200,000 根，手机不少于 50,000 根；设置中可调整容量并按品种或全部清理缓存。
+- 手机和平板每个品种、周期及时段可缓存 10,000–50,000 根 K 线，桌面为 50,000–100,000 根。设置中的 K 线缓存页面可调整数量、查看各品种本机占用并清理所选品种。
+- 主图与回放共用历史缓存。回放先读取本地历史，再向券商补齐所选范围内缺少的数据。
 - 所有设备向左拖动到更早历史时可继续向券商请求；同券商、同环境的不同账户共享历史缓存，首次加载先显示近期数据并在后台补齐。
 
 ## English
 
-- Store at least 200,000 candles per symbol, interval and ETH/RTH session on desktop and tablets, or 50,000 on phones. Adjust the limit and clear selected symbols or all chart caches in settings.
+- Cache 10,000–50,000 candles per symbol, interval and session on phones and tablets, or 50,000–100,000 on desktop. Adjust capacity, view local storage by symbol, and clear selected symbols from the same settings dialog.
+- Replay and live charts share historical candle data. Replay reads local history first, then asks the broker to fill missing ranges.
 - Request older broker history by scrolling left on every device. Accounts using the same broker and environment share chart caches; show recent data first and fill older history in the background.
 
 # v1.8.4

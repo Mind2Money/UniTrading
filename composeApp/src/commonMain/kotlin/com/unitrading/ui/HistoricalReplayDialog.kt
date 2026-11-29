@@ -73,6 +73,8 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     watch: (String, Timeframe) -> Unit = { _, _ -> }, drawingDefaults: DrawingLibrary? = null,
     globalDrawings: DrawingLibrary? = null,
     historyError: String? = null,
+    historyBroker: BrokerPlugin? = null,
+    useHistoryCache: Boolean = true,
     intervals: IntervalOptions = input.intervals,
     tablet: Boolean = false,
     phone: Boolean = false,
@@ -116,6 +118,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
                     changeSymbol = { symbol -> input.instruments.firstOrNull { it.symbol == symbol }?.let {
                         selected = it; fineSnapshot = null; watch(symbol, input.rawFrame)
                     } }, history = history, watch = watch, revision = revision, drawingDefaults = drawingDefaults, globalDrawings = globalDrawings, historyError = historyError,
+                    historyBroker = historyBroker, useHistoryCache = useHistoryCache,
                     records = records, temporaryRecords = temporaryRecords, intervals = intervals, tablet = tablet, phone = phone, onDismiss = onDismiss)
             }
         }
@@ -127,6 +130,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     changeSymbol: (String) -> Unit,
     history: (String, Timeframe) -> List<Candle>, watch: (String, Timeframe) -> Unit,
     revision: Long, drawingDefaults: DrawingLibrary?, globalDrawings: DrawingLibrary?, historyError: String?, records: ReplayRecords?,
+    historyBroker: BrokerPlugin?, useHistoryCache: Boolean,
     temporaryRecords: MutableList<ReplayRecord>, intervals: IntervalOptions, tablet: Boolean, phone: Boolean, onDismiss: () -> Unit) {
     val spec = input.instrument
     var bars by remember { mutableStateOf(initialBars) }
@@ -670,13 +674,24 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             else completed
                         }
                     }
+                    val olderHistory = remember(historyBroker, spec.symbol, frame, cellRegular, useHistoryCache) {
+                        historyBroker?.let { DesktopOlderHistory(it, spec.symbol, frame, cellRegular, scope, useHistoryCache) }
+                    }
+                    DisposableEffect(olderHistory) { onDispose { olderHistory?.dispose() } }
+                    val shown = remember(visible, olderHistory?.older, selectingBar) {
+                        if (selectingBar || visible.isEmpty()) visible
+                        else olderHistory?.displayed(visible) ?: visible
+                    }
+                    val earlier = remember(olderHistory, selectingBar) {
+                        olderHistory?.takeUnless { selectingBar }?.let { loader -> { before: Long -> loader.request(before) } }
+                    }
                     val price = if (cellRegular && sourceFrame.seconds < Timeframe.DAY && !isRegularChartTime(current.timeMs))
                         visible.lastOrNull()?.close else current.close
                     Box(cellModifier.testTag("replay-chart-$id").semantics { contentDescription = "回放 ${spec.symbol} ${frame.label}" }.pointerInput(id) {
                         awaitPointerEventScope { while (true) { if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) activeChart = id } }
                     }) {
                         TradingChart(accountKey = "local-historical-replay-$id", instrument = spec,
-                            quote = price?.let { Quote(it, it, cutoff) }, candles = visible, timeframe = frame,
+                            quote = price?.let { Quote(it, it, cutoff) }, candles = shown, timeframe = frame,
                             onTimeframe = { frames[id] = it }, positions = state.positions, trades = historyTrades, selectedPositionId = null,
                             focusedTrade = null, draft = draftRequest.takeIf { showDraft }, preview = draftPreview.takeIf { showDraft }, orders = chartOrders, actions = localChartActions,
                             executions = openExecutions,
@@ -693,6 +708,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     val index = bars.binarySearch { it.timeMs.compareTo(at) }.let { if (it < 0) -it - 1 else it }
                                     chooseStartIndex(index)
                                 } else null,
+                                onNeedEarlierHistory = earlier, historyNotice = olderHistory?.notice,
                                 replayStartReferenceTime = if (selectingBar) current.timeMs else null,
                                 replayAxisSession = if (selectingBar) null else "$recordId:$start:$cellRegular",
                                 showNavigation = false, showWatermark = true, chartTimeZone = input.zone))

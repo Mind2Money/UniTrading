@@ -1510,15 +1510,19 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                         }, singleRow = singleLine)
-                    val persistentReplayCache = LocalChartPlatform.current != ChartPlatform.IOS
-                    if (replaySetup) ReplaySetupDialog(plugin, runtime.replayHistory, persistentReplayCache, catalog.instruments, selectedInstrument, chartPreferences.chartTimeZone,
+                    if (replaySetup) ReplaySetupDialog(plugin, runtime.replayHistory, catalog.instruments, selectedInstrument, chartPreferences.chartTimeZone,
                         market.simulatedTimeMs, selectedFrame, intervals, chartPreferences.sessionForChart(target) == ChartSession.REGULAR, tablet = tablet, onDismiss = { replaySetup = false }, onReady = { ready ->
                             replaySetup = false; replayPrepared = ready; replayGeneration++; replayError = ready.warnings.takeIf { it.isNotEmpty() }?.joinToString("；")
                             replayJobs.values.toList().forEach { it.cancel() }; replayJobs.clear()
                             replaySeries.clear(); replaySeries.putAll(ready.data); replayLoading.clear(); replayRevision++
                             val chosen = ready.instruments.firstOrNull { it.symbol == selectedInstrument.symbol } ?: ready.instruments.first()
-                            val replaySourceFrame = if (ready.initialFrame.isSeconds) ready.initialFrame else Timeframe.M1
-                            replayInput = ReplayInput(chosen, ready.initialFrame, chartPreferences.sessionForChart(target) == ChartSession.REGULAR,
+                            val replayRegular = chartPreferences.sessionForChart(target) == ChartSession.REGULAR
+                            val replaySourceFrame = when {
+                                ready.initialFrame.isSeconds && replayRegular -> Timeframe.ofSeconds(1)
+                                ready.initialFrame.isSeconds -> ready.initialFrame
+                                else -> Timeframe.M1
+                            }
+                            replayInput = ReplayInput(chosen, ready.initialFrame, replayRegular,
                                 chartPreferences.chartTimeZone, ready.data[chosen.symbol to replaySourceFrame].orEmpty(), indicatorSettings.indicators.toList(),
                                 replaySourceFrame, ready.instruments, intervals, priceAxis, skipConfirmation, ready.riskConfig, plugin.capabilities.secondHistory)
                         })
@@ -1534,7 +1538,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     try {
                                         val (from, until) = ready.range.forFrame(frame)
                                         val result = runtime.replayHistory.load(plugin, sym, frame, from, until,
-                                            enabled = ready.cacheEnabled, persistent = persistentReplayCache).result
+                                            enabled = ready.cacheEnabled).result
                                         if (generation == replayGeneration) {
                                             replaySeries[series] = result.candles.sortedBy { it.timeMs }
                                             replayError = result.warning ?: if (result.candles.isEmpty()) "券商没有 $sym ${frame.label} 的历史数据" else null
@@ -1550,7 +1554,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         },
                         drawingDefaults = runtime.drawingLibrary,
                         globalDrawings = runtime.globalDrawings,
-                        historyError = replayError,
+                        historyError = replayError, historyBroker = plugin, useHistoryCache = replayPrepared?.cacheEnabled ?: true,
                         onDismiss = { replayGeneration++; replayJobs.values.toList().forEach { it.cancel() }; replayJobs.clear(); replaySeries.clear(); replayLoading.clear(); replayPrepared = null; replayError = null; replayInput = null }) }
                 }
                 @Composable fun workspaceView(workspace: String, m: Modifier, ownToolbar: Boolean) {

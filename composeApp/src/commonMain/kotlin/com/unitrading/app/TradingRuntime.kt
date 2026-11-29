@@ -16,6 +16,7 @@ interface SnapshotStore {
     fun read(key: String): String?
     fun write(key: String, value: String)
     fun keys(): List<String> = emptyList()
+    fun sizeBytes(key: String): Long? = read(key)?.encodeToByteArray()?.size?.toLong()
     fun delete(key: String) { throw UnsupportedOperationException("This store does not support deletion") }
 }
 
@@ -27,8 +28,8 @@ class MemorySnapshotStore : SnapshotStore {
     override fun delete(key: String) { values.remove(key) }
 }
 
-class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 50_000) {
-    val candleCacheSettings = CandleCacheSettings(store, chartCacheBars)
+class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 10_000, chartCacheMaximum: Int = 50_000) {
+    val candleCacheSettings = CandleCacheSettings(store, chartCacheBars, chartCacheMaximum)
     internal var startupUpdateAttempted = false
     internal var startupUpdateWaiting = false
     internal val startupUpdateRelease = MutableStateFlow<AppRelease?>(null)
@@ -118,7 +119,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     val accountAliases: AccountAliasesController by lazy { AccountAliasesController(store) }
     internal val accountRisk by lazy { AccountRiskController(store) }
     internal val analyticsCache by lazy { AnalyticsTradeCache(store) }
-    internal val replayHistory by lazy { ReplayHistoryCache(store) }
+    internal val replayHistory by lazy { ReplayHistoryCache() }
     internal val replayRecords by lazy { ReplayRecords(store) }
     /** System notice (Android Live Update, iOS Live Activity) with the displayed account; the platform runs it with its presenter. */
     val livePnl: LivePnlController by lazy { LivePnlController(store, names = accountAliases.aliases) }

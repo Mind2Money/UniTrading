@@ -7,14 +7,17 @@ import kotlin.test.*
 class CandleCacheSettingsTest {
     @Test fun limitsPersistAndCannotGoBelowDeviceMinimum() = runTest {
         val store = MemorySnapshotStore()
-        val settings = CandleCacheSettings(store, 200_000)
-        assertEquals(200_000, settings.size.value)
-        assertFalse(settings.setSize(199_999))
-        assertTrue(settings.setSize(250_000))
-        assertEquals(250_000, CandleCacheSettings(store, 200_000).size.value)
-        assertEquals(50_000, CandleCacheSettings(MemorySnapshotStore(), 50_000).size.value)
+        val settings = CandleCacheSettings(store, 50_000)
+        assertEquals(50_000, settings.size.value)
+        assertFalse(settings.setSize(49_999))
+        assertFalse(settings.setSize(100_001))
+        assertTrue(settings.setSize(75_000))
+        assertEquals(75_000, CandleCacheSettings(store, 50_000).size.value)
+        val mobile = CandleCacheSettings(MemorySnapshotStore(), 10_000)
+        assertEquals(10_000, mobile.size.value)
+        assertFalse(mobile.setSize(50_001))
         store.write(CandleCacheSettings.KEY, "10000")
-        assertEquals(200_000, CandleCacheSettings(store, 200_000).size.value)
+        assertEquals(50_000, CandleCacheSettings(store, 50_000).size.value)
     }
 
     @Test fun selectedDeletionSpansPeriodsAndSessionsButLeavesOtherData() = runTest {
@@ -27,7 +30,7 @@ class CandleCacheSettingsTest {
         store.write("account-data", "keep")
         val settings = CandleCacheSettings(store, 10_000)
         settings.refresh()
-        assertEquals(listOf("@ES", "@MES"), settings.symbols.value)
+        assertEquals(mapOf("@ES" to 4L, "@MES" to 8L), settings.usage.value)
         assertTrue(settings.clear(setOf("@MES")))
         assertNull(store.read(keys[0])); assertNull(store.read(keys[1]))
         assertEquals("data", store.read(keys[2])); assertEquals("keep", store.read("account-data"))

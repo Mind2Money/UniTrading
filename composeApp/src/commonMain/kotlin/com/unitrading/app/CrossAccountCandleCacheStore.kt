@@ -22,9 +22,18 @@ internal class CrossAccountCandleCacheStore(
         if (existing != null || target == key) return existing
         // Preserve the current login's old cache after upgrade and make it available to other logins.
         val old = delegate.read(key) ?: return null
-        delegate.write(target, old)
-        return old
+        var migrated = old
+        delegate.update(target) { current ->
+            if (current == null) old else { migrated = current; null }
+        }
+        return migrated
     }
 
     override suspend fun write(key: String, value: String) { delegate.write(shared(key), value) }
+
+    override suspend fun update(key: String, transform: (String?) -> String?) {
+        val target = shared(key)
+        val legacy = if (target != key) delegate.read(key) else null
+        delegate.update(target) { current -> transform(current ?: legacy) }
+    }
 }
