@@ -63,6 +63,10 @@ class ContinuousContractsTest {
                 val ids = path.substringAfter("masterids=").split(',').map(String::toLong)
                 JsonArray(contracts.filter { it.long("contractMaturityId") in ids })
             }
+            path.startsWith("contract/item?id=") -> contracts.firstOrNull { it.long("id") == path.substringAfter("id=").toLongOrNull() }
+                ?: error("contract not found")
+            path.startsWith("contractMaturity/item?id=") -> maturities.firstOrNull { it.long("id") == path.substringAfter("id=").toLongOrNull() }
+                ?: error("maturity not found")
             path.startsWith("contractMaturity/items") -> { maturityBatchRequests++; JsonArray(maturities) }
             path.startsWith("tradingSession/ldeps") -> JsonArray(sessions.filter { !omitFutureSessions || timestamp(it.str("endTime")!!)!! <= clock })
             else -> delegate.request(hosts, token, method, path, body)
@@ -229,6 +233,45 @@ class ContinuousContractsTest {
         wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$at","open":5500.50,"high":5500.50,"low":5500.50,"close":5500.50}]}]}}]""")
         wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Trade":{"price":5500.50},"Bid":{"price":5500.50},"Offer":{"price":5500.75}}},{"contractId":201,"timestamp":"$at","entries":{"Trade":{"price":5499.50}}}]}}]""")
         runCurrent()
+    }
+
+    @Test fun sameDayCachedMatchRestoresWithoutRankingAndStillRequiresLiveQuotes() = runTest {
+        val cache = MemoryCache()
+        val wire = Wire()
+        val key = "continuous-daily-v1-demo-42"
+        val saved = DailyContinuousMatches(cache, key)
+        saved.load()
+        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
+            timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
+        saved.save(saved.snapshot())
+        val broker = ready(wire, cache)
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals(0, wire.mappingRequests)
+        assertTrue(wire.quoteSubscriptions.contains("MESZ6"))
+        assertFalse(wire.quoteSubscriptions.contains("MESH7"))
+        wire.clock += 60_000
+        assertFalse(broker.openSession("100").preview(request()).valid, "A restored mapping still needs fresh Bid/Ask")
+        broker.refreshContinuousQuotes(setOf("@MES"))
+        runCurrent()
+        assertTrue(wire.mappingRequests > 0, "Manual refresh performs a new match")
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+    }
+
+    @Test fun runningChartRematchesAtTheNextMatchingDay() = runTest {
+        val cache = MemoryCache()
+        val wire = Wire().apply { clock = timestamp("2026-12-30T23:59:00Z")!! }
+        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
+        saved.load()
+        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
+            timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
+        saved.save(saved.snapshot())
+        val broker = ready(wire, cache)
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        wire.clock = timestamp("2026-12-31T00:00:01Z")!!
+        advanceTimeBy(1_100)
+        runCurrent()
+        assertTrue(wire.mappingRequests > 0)
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
     }
 
     @Test fun indexLivePriceMatchingUsesTheDatedContractAndRejectsOldMapping() = runTest {
