@@ -270,7 +270,10 @@ class ContinuousContractsTest {
         wire.clock = timestamp("2026-12-31T00:00:01Z")!!
         advanceTimeBy(1_100)
         runCurrent()
-        assertTrue(wire.mappingRequests > 0)
+        assertFalse(broker.openSession("100").preview(request()).valid, "Yesterday's mapping cannot authorize an order")
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertTrue(wire.mappingRequests > 0, "A new matching request is scheduled in the background")
         assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
     }
 
