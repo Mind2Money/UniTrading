@@ -32,11 +32,11 @@ jobs:
           $exe = "$app/UniTrading.exe"
           if (-not (Test-Path $exe)) { throw 'Windows executable missing' }
           $actual = (Get-Item $exe).VersionInfo.ProductVersion
-          if ($actual -ne '1.8.5') { throw "Executable version was $actual" }
+          if ($actual -ne '1.8.4') { throw "Executable version was $actual" }
           if (-not (Test-Path "$app/app/resources/tradovate-login/1.1.1/UniTrading.TradovateLogin.exe")) { throw 'Login host missing' }
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path $app -DestinationPath 'dist/UniTrading-1.8.5-PR24-test-Windows-x64.zip'
-          Get-FileHash 'dist/UniTrading-1.8.5-PR24-test-Windows-x64.zip' -Algorithm SHA256 | Format-List
+          Compress-Archive -Path $app -DestinationPath 'dist/UniTrading-1.8.4-PR24-test-Windows-x64.zip'
+          Get-FileHash 'dist/UniTrading-1.8.4-PR24-test-Windows-x64.zip' -Algorithm SHA256 | Format-List
       - name: Build MSI when WiX is available
         id: msi
         continue-on-error: true
@@ -51,11 +51,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'MSI packaging failed' }
           $msi = Get-ChildItem 'composeApp/build/compose/binaries/main/msi/*.msi' | Select-Object -First 1
           if (-not $msi) { throw 'MSI missing' }
-          Copy-Item $msi.FullName 'dist/UniTrading-1.8.5-PR24-test-Windows-x64.msi'
-          Get-FileHash 'dist/UniTrading-1.8.5-PR24-test-Windows-x64.msi' -Algorithm SHA256 | Format-List
+          Copy-Item $msi.FullName 'dist/UniTrading-1.8.4-PR24-test-Windows-x64.msi'
+          Get-FileHash 'dist/UniTrading-1.8.4-PR24-test-Windows-x64.msi' -Algorithm SHA256 | Format-List
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: UniTrading-1.8.5-PR24-Windows-test
+          name: UniTrading-1.8.4-PR24-Windows-test
           path: dist/*
           compression-level: 0
           if-no-files-found: error
@@ -83,14 +83,14 @@ jobs:
           tools_dir="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
           apk=androidApp/build/outputs/apk/standard/debug/androidApp-standard-debug.apk
           badging="$("$tools_dir/aapt" dump badging "$apk")"
-          grep "package: name='com.unitrading.demo.test'.*versionName='1.8.5'" <<< "$badging"
+          grep "package: name='com.unitrading.demo.test'.*versionName='1.8.4'" <<< "$badging"
           "$tools_dir/apksigner" verify --verbose --print-certs "$apk"
           mkdir -p dist
-          cp "$apk" dist/UniTrading-1.8.5-update-check-standalone-test.apk
+          cp "$apk" dist/UniTrading-1.8.4-update-check-standalone-test.apk
           sha256sum dist/*.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: UniTrading-1.8.5-PR24-Android-test
+          name: UniTrading-1.8.4-PR24-Android-test
           path: dist/*.apk
           compression-level: 0
           if-no-files-found: error
