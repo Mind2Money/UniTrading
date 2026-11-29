@@ -1292,7 +1292,9 @@ class TradovateBroker(
 
     override fun history(symbol: String, timeframe: Timeframe): List<Candle> = history[symbol to timeframe] ?: emptyList()
     override suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean): CachedCandleHistory =
-        (if (regular) regularCache else candleCache).history(symbol to timeframe, now())
+        withContext(Dispatchers.Default) {
+            (if (regular) regularCache else candleCache).history(symbol to timeframe, now())
+        }
 
     override suspend fun cacheHistory(symbol: String, timeframe: Timeframe, span: CandleHistorySpan,
         candles: List<Candle>, regular: Boolean) {
