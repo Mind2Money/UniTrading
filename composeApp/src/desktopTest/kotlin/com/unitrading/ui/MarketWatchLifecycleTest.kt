@@ -61,9 +61,18 @@ class MarketWatchLifecycleTest {
 
         compose.onNodeWithTag("market-edit").performClick()
         compose.onNodeWithTag("market-remove-${saved.first()}").performClick()
-        compose.runOnIdle { assertEquals(listOf(saved.toSet(), setOf(saved.last())), subscriptions) }
+        // The open chart still needs quotes for its symbol after removal from the watch list.
+        compose.runOnIdle {
+            assertEquals(listOf(saved.last()), runtime.marketWatch.lists.value[plugin.descriptor.id])
+            assertTrue(subscriptions.all { it == saved.toSet() })
+        }
+        compose.onNodeWithTag("market-remove-${saved.last()}").performClick()
+        compose.runOnIdle {
+            assertEquals(emptyList(), runtime.marketWatch.lists.value[plugin.descriptor.id])
+            assertEquals(setOf(saved.first()), subscriptions.last())
+        }
         compose.runOnIdle { showing.value = false }
-        compose.runOnIdle { assertEquals(listOf(saved.toSet(), setOf(saved.last()), emptySet()), subscriptions) }
+        compose.runOnIdle { assertEquals(emptySet(), subscriptions.last()) }
     }
 
     @Test fun regularChartOpensCachedTargetWhileItsMinuteFeedStaysShallow() {
