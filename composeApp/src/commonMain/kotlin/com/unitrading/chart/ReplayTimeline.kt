@@ -2,6 +2,7 @@ package com.unitrading.chart
 
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.aggregateRegularMinutes
 
 /**
  * Builds a chart solely from completed source bars through [through]. The last displayed candle is deliberately
@@ -12,10 +13,12 @@ internal fun replayChartBars(source: List<Candle>, through: Int, sourceFrame: Ti
     require(through in source.indices)
     require(chartFrame.seconds >= sourceFrame.seconds && chartFrame.seconds % sourceFrame.seconds == 0) { "图表周期必须是回放数据周期的整数倍" }
     val visible = source.subList(0, through + 1)
-    if (regular && chartFrame.seconds < Timeframe.DAY) {
-        require(sourceFrame == Timeframe.M1) { "常规时段需要券商 1 分钟历史数据" }
-        return chartSessionCandles(visible, symbol, chartFrame, true).first
+    if (regular && chartFrame.seconds <= Timeframe.DAY) {
+        val required = if (chartFrame.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1
+        require(sourceFrame == required) { "常规时段需要对应的 1 秒或 1 分钟历史数据" }
+        return aggregateRegularMinutes(symbol, chartFrame, visible)
     }
+    require(!regular || chartFrame.seconds <= Timeframe.DAY) { "多日周期暂不支持常规时段" }
     if (sourceFrame == chartFrame) return visible
     require(chartFrame.seconds < Timeframe.DAY) { "日线及以上需券商结算数据，暂不能从分钟线安全合成" }
     val result = ArrayList<Candle>()

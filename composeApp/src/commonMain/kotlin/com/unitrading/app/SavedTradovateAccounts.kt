@@ -42,13 +42,14 @@ class SavedTradovateAccounts(
     private val store: CredentialStore?,
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     candleCacheStore: CandleCacheStore? = null,
+    chartCacheBars: Int = 2_500,
     private val connectRithmic: suspend (RithmicCredentials, (String) -> Unit) -> BrokerPlugin = { credentials, progress ->
-        val broker = RithmicBroker(credentials, candleCacheStore = candleCacheStore)
+        val broker = RithmicBroker(credentials, candleCacheStore = candleCacheStore, chartCacheBars = chartCacheBars)
         try { broker.connect(progress); broker }
         catch (error: Exception) { broker.disconnect(); throw error }
     },
     private val connect: suspend (TradovateSession, suspend (TradovateSession) -> Unit, (String) -> Unit) -> BrokerPlugin = { session, renewed, progress ->
-        val broker = TradovateBroker(session, onSessionRenewed = renewed, candleCacheStore = candleCacheStore)
+        val broker = TradovateBroker(session, onSessionRenewed = renewed, candleCacheStore = candleCacheStore, chartCacheBars = chartCacheBars)
         try { broker.connect(progress); broker }
         catch (error: Exception) { broker.disconnect(); throw error }
     },

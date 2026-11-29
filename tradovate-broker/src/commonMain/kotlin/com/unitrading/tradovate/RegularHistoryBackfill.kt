@@ -11,7 +11,7 @@ import kotlinx.coroutines.ensureActive
 private const val DAY_MS = 86_400_000L
 
 /**
- * Read verified half-open M1 ranges newest first. UTC midnight falls outside every supported
+ * Read verified half-open source ranges newest first. UTC midnight falls outside the shared
  * regular session, so two adjacent reads never split a target candle. Only the newest range
  * can contain a still-open bucket: the live series owns it until its close.
  *
@@ -21,11 +21,13 @@ private const val DAY_MS = 86_400_000L
  */
 internal suspend fun readRegularHistory(symbol: String, timeframe: Timeframe, now: Long, cached: List<Candle>,
     readRange: suspend (start: Long, end: Long) -> List<Candle>,
+    targetBars: Int = CHART_BARS,
     publish: suspend (bars: List<Candle>, complete: Boolean) -> Unit): Boolean {
     require(supportsRegularHistory(symbol, timeframe))
     val context = currentCoroutineContext()
     var end = now
-    var start = ((now / DAY_MS - 3) * DAY_MS).coerceAtLeast(0L)
+    val windowDays = if (timeframe.isSeconds) 1 else 14
+    var start = ((now / DAY_MS - if (timeframe.isSeconds) 2 else 3) * DAY_MS).coerceAtLeast(0L)
     var history = emptyList<Candle>()
     var rejoin = cached.isNotEmpty()
     var emptyRanges = 0
@@ -37,14 +39,14 @@ internal suspend fun readRegularHistory(symbol: String, timeframe: Timeframe, no
         // All preceding buckets closed before the next one opened.
         val closed = if (candles.isNotEmpty() && regularBucketEnd(candles.last().timeMs, timeframe) > end)
             candles.dropLast(1) else candles
-        history = mergeCandles(history, closed)
+        history = mergeCandles(history, closed, targetBars)
         var olderEdge = start
         if (rejoin && start <= cached.last().timeMs) {
             // Check an actual timestamp before using cached bars to bridge across an old session.
             // A temporarily empty provider response cannot validate or erase a saved checkpoint.
             val overlaps = closed.any { bar -> cached.binarySearchBy(bar.timeMs, selector = Candle::timeMs) >= 0 }
             if (overlaps) {
-                history = mergeCandles(cached.takeWhile { it.timeMs < start }, history)
+                history = mergeCandles(cached.takeWhile { it.timeMs < start }, history, targetBars)
                 // Validate the entire day at the old left edge if the cache was still shallow.
                 olderEdge = minOf(start, (cached.first().timeMs / DAY_MS + 1) * DAY_MS)
                 rejoin = false
@@ -53,7 +55,7 @@ internal suspend fun readRegularHistory(symbol: String, timeframe: Timeframe, no
 
         // Keep an older verified on-disk range while a reconnect traverses the gap.
         // If it is never reached, only an independently full new series supersedes it.
-        val full = history.size >= CHART_BARS
+        val full = history.size >= targetBars
         if (closed.isNotEmpty() && (!rejoin || full)) {
             publish(history, full)
             if (full) return true
@@ -61,9 +63,9 @@ internal suspend fun readRegularHistory(symbol: String, timeframe: Timeframe, no
         emptyRanges = if (closed.isEmpty()) emptyRanges + 1 else 0
         // A holiday weekend can empty the small opening read. Two additional two-week ranges
         // protect against treating a single blank response as the start of this instrument.
-        if (emptyRanges >= 3) break
+        if (emptyRanges >= if (timeframe.isSeconds) 7 else 3) break
         end = olderEdge
-        start = (end - 14 * DAY_MS).coerceAtLeast(0)
+        start = (end - windowDays * DAY_MS).coerceAtLeast(0)
     }
     return false
 }

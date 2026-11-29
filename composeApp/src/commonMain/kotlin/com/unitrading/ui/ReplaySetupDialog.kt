@@ -71,7 +71,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
         .toLocalDateTime(TimeZone.of(zone.zoneId)).date }
     var start by remember { mutableStateOf(today.minus(30, DateTimeUnit.DAY).toString()) }
     var end by remember { mutableStateOf(today.toString()) }
-    val frame = if (initialRegular && initialFrame.isSeconds) Timeframe.M1 else initialFrame
+    val frame = initialFrame
     var initialText by remember { mutableStateOf("50000") }
     var customBalance by remember { mutableStateOf(false) }
     var drawdownText by remember { mutableStateOf("2000") }
@@ -222,13 +222,12 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                         val range = replayDateRange(start, end, zone)
                         if (range == null) { error = "请输入有效日期，结束日期不能早于开始日期"; return@Button }
                         if (selected.isEmpty()) { error = "请至少选择一个品种"; return@Button }
-                        if (initialRegular && frame.isSeconds) { error = "秒线暂不支持常规时段，请切换分钟周期，或先在主图切换 ETH"; return@Button }
                         val chosen = selected.values.toList()
                         error = null
                         progress = "正在准备历史数据…"
                         job = scope.launch {
                             try {
-                                val sourceFrame = if (frame.isSeconds) frame else Timeframe.M1
+                                val sourceFrame = if (initialRegular && frame.isSeconds) Timeframe.ofSeconds(1) else if (frame.isSeconds) frame else Timeframe.M1
                                 val values = coroutineScope { chosen.flatMap { instrument -> listOf(Timeframe.M1, Timeframe.D1, sourceFrame).distinct().map { requested -> async {
                                     val (from, until) = range.forFrame(requested)
                                     val loaded = cache.load(broker, instrument.symbol, requested, from, until, enabled = useCache, persistent = persistentCache) { done, total, cached ->

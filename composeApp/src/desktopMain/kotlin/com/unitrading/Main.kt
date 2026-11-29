@@ -94,7 +94,7 @@ private fun desktopApplication(args: Array<String>) = application {
             // still leave the data folder after 30 days.
             AnalyticsTradeCache(DesktopSnapshotStore()).pruneInBackground()
         }
-        else TradingRuntime(workspaceStore, credentialStore = DesktopCredentialStore())
+        else TradingRuntime(workspaceStore, credentialStore = DesktopCredentialStore(), chartCacheBars = 20_000)
     }
     val updateTarget = remember { if (localDemo) null else UpdateLayout.locate(System.getProperty("jpackage.app-path"))?.let { DesktopUpdateTarget(it) } }
     // A run that cannot replace itself (from source, --local-demo, the macOS package) still checks for new versions.

@@ -12,6 +12,20 @@ private const val CACHE_TIME = 1_798_589_000_000L
 private const val CACHE_STEP = 5 * 60_000L
 
 class CandleCacheTest {
+    @Test fun desktopTargetExpandsAnExistingCacheWithoutDroppingItsRecentBars() {
+        val target = 20_000
+        val cached = List(CHART_BARS) { i -> candle(CACHE_TIME - (CHART_BARS - 1 - i) * CACHE_STEP) }
+        val load = ChartLoad(cached, freshFloor = cached.first().timeMs - target * CACHE_STEP, targetBars = target)
+        load.beginPage()
+        load.accept(listOf(cached.last()), historical = true, endOfHistory = true, validPacket = true)
+        assertEquals(cached.first().timeMs, load.nextPageBefore)
+        load.beginPage()
+        val earlier = List(target - CHART_BARS) { i -> candle(cached.first().timeMs - (target - CHART_BARS - i) * CACHE_STEP) }
+        load.accept(earlier, historical = true, endOfHistory = true, validPacket = true)
+        assertEquals(target, load.candles.size)
+        assertEquals(cached.last(), load.candles.last())
+        assertTrue(load.complete)
+    }
     @Test fun historyMergeMatchesTimestampDeduplicationForOverlappingPages() {
         val random = kotlin.random.Random(27)
         repeat(100) {

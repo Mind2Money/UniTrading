@@ -612,11 +612,13 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         if (started) { playing = false; switchTo = sym } else changeSymbol(sym)
                     }
                 }, chartFrame, { frame ->
-                    if (regular && frame.isSeconds) message = "秒线暂不支持常规时段，请先切换 ETH"
+                    if (regular && frame.seconds > Timeframe.DAY) message = "多日周期暂不支持常规时段"
                     else {
                         pendingSource = null; requestedRegularChart = null
                         frames[activeChart] = frame
-                        if (frame.seconds < sourceFrame.seconds && sourceFrame.seconds % frame.seconds == 0) {
+                        if (regular && sourceFrame != chartSessionSource(spec.symbol, frame, true)) {
+                            requestFinerHistory(chartSessionSource(spec.symbol, frame, true), activeChart)
+                        } else if (frame.seconds < sourceFrame.seconds && sourceFrame.seconds % frame.seconds == 0) {
                             requestFinerHistory(frame)
                         } else message = null
                     }
@@ -635,9 +637,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             val nextRegular = selected == ChartSession.REGULAR
                             val unavailable = if (nextRegular) chartSessionCandles(emptyList(), spec.symbol, Timeframe.M1, true).second else null
                             if (unavailable != null) message = unavailable
-                            else if (nextRegular && chartFrame.isSeconds) message = "秒线暂不支持常规时段，请先切换分钟周期"
-                            else if (nextRegular && sourceFrame != Timeframe.M1 && sourceFrame.seconds < Timeframe.DAY) {
-                                requestFinerHistory(Timeframe.M1, activeChart)
+                            else if (nextRegular && chartFrame.seconds > Timeframe.DAY) message = "多日周期暂不支持常规时段"
+                            else if (nextRegular && sourceFrame != chartSessionSource(spec.symbol, chartFrame, true)) {
+                                requestFinerHistory(chartSessionSource(spec.symbol, chartFrame, true), activeChart)
                             } else { chartSessions[activeChart] = nextRegular; message = null }
                         }
                     }, singleRow = true)
@@ -650,9 +652,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     val cellDrawings = drawingsFor(id)
                     val cellRegular = chartSessions[id] ?: input.regular
                     val useSource = frame.seconds >= sourceFrame.seconds && frame.seconds % sourceFrame.seconds == 0 &&
-                        (frame.seconds < Timeframe.DAY || frame == sourceFrame) &&
-                        (!cellRegular || frame.seconds >= Timeframe.DAY || sourceFrame == Timeframe.M1)
-                    val brokerFrame = if (cellRegular && frame.seconds < Timeframe.DAY) Timeframe.M1 else frame
+                        (frame.seconds < Timeframe.DAY || frame == sourceFrame || cellRegular && frame.seconds == Timeframe.DAY) &&
+                        (!cellRegular || sourceFrame == chartSessionSource(spec.symbol, frame, true))
+                    val brokerFrame = chartSessionSource(spec.symbol, frame, cellRegular)
                     LaunchedEffect(spec.symbol, brokerFrame, useSource) { if (!useSource) watch(spec.symbol, brokerFrame) }
                     val brokerBars = remember(revision, spec.symbol, brokerFrame, useSource) {
                         if (useSource) emptyList() else history(spec.symbol, brokerFrame)
@@ -663,7 +665,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         else {
                             val selectionCutoff = if (selectingBar) bars.last().timeMs + sourceFrame.millis else cutoff
                             val completed = replayCompletedBrokerBars(brokerBars, brokerFrame, selectionCutoff)
-                            if (cellRegular && frame.seconds < Timeframe.DAY)
+                            if (cellRegular && frame.seconds <= Timeframe.DAY)
                                 runCatching { chartSessionCandles(completed, spec.symbol, frame, true).first }.getOrElse { emptyList() }
                             else completed
                         }

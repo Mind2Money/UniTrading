@@ -222,6 +222,11 @@ fun TradingChart(
     val range = plotViewport.range(candles.size)
     val slots = plotViewport.slots(candles.size)
     val visible = if (range.isEmpty()) emptyList() else candles.slice(range)
+    // Only a user-panned chart requests older history; following the latest bars never starts an unbounded read.
+    LaunchedEffect(chrome.onNeedEarlierHistory, viewport.offset, range.first, candles.firstOrNull()?.timeMs) {
+        if (viewport.offset > 0.0 && range.first <= maxOf(5, (viewport.count / 4).toInt()))
+            candles.firstOrNull()?.let { chrome.onNeedEarlierHistory?.invoke(it.timeMs) }
+    }
     val periodMs = timeframe.millis
     val priceFactor = pinePriceFactor(instrument)
     // Pine runs on the latest candle snapshot in the background; align completed output to the chart's time axis.
@@ -1196,6 +1201,12 @@ fun TradingChart(
                 }
                 val bar = visible.getOrNull(readoutIndex)
                 val previous = if (bar == null) null else candles.getOrNull(range.first + readoutIndex - 1)
+                chrome.historyNotice?.let { message ->
+                    Surface(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp).testTag("older-history-notice"),
+                        shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Text(message, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
                 if (legendShown) Column(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 96.dp)
                     .onPlaced { legendArea = Rect(it.positionInParent(), it.size.toSize()) }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!compact && !chrome.sharedToolbar) toolbar(Modifier)
@@ -1333,6 +1344,7 @@ class ChartChrome(
     val showNavigation: Boolean = true,
     val showWatermark: Boolean = false,
     val sessionNotice: String? = null,
+    val historyNotice: String? = null,
     val regularSession: Boolean = false,
     val chartTimeZone: com.unitrading.app.ChartTimeZone = com.unitrading.app.ChartTimeZone.SHANGHAI,
     val chartTimeZoneLabel: String? = null,
@@ -1343,6 +1355,8 @@ class ChartChrome(
     val replayStartReferenceTime: Long? = null,
     /** Identifies the replay start and session whose automatically following price axis should stay stable. */
     val replayAxisSession: String? = null,
+    /** The live chart requests the next page when the user pans near the oldest loaded candle. */
+    val onNeedEarlierHistory: ((Long) -> Unit)? = null,
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */
