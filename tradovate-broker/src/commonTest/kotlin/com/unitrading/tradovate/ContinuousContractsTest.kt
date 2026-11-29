@@ -384,7 +384,7 @@ class ContinuousContractsTest {
         assertTrue(firstWire.mappingRequests > 0)
         assertNotNull(cache.values["continuous-daily-v1-demo-42"])
 
-        val secondWire = Wire().apply { clock = firstWire.clock }
+        val secondWire = Wire().apply { closedPriceFixture = true; clock = firstWire.clock }
         val second = ready(secondWire, cache)
         val restored = second.instruments.single { it.symbol == "@MES" }
         assertEquals("MESZ6", restored.quoteSymbol)
