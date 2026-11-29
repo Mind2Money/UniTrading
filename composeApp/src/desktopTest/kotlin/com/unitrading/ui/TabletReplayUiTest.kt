@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.ThemePreset
 import com.unitrading.app.ThemeSettings
@@ -86,6 +87,8 @@ class TabletReplayUiTest {
             val size = chart.fetchSemanticsNode().size
             chart.performTouchInput { longClick(Offset(size.width * .6f, size.height * .6f)) }
             onNodeWithTag("compact-plot-menu").assertExists()
+            onNode(hasText("重置视图") and hasAnyAncestor(hasTestTag("plot-reset")), useUnmergedTree = true).assertMenuFontSize(12.sp)
+            onNode(hasText("买入市价", substring = true) and hasAnyAncestor(hasTestTag("plot-menu-BUY-MARKET")), useUnmergedTree = true).assertMenuFontSize(12.sp)
             val menu = onNodeWithTag("compact-plot-menu").fetchSemanticsNode().boundsInRoot
             assertTrue(menu.width <= 300f)
             ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-menu.png"))

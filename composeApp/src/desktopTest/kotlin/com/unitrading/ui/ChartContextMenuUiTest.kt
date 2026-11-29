@@ -9,6 +9,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.sp
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
@@ -57,6 +58,19 @@ class ChartContextMenuUiTest {
         compose.waitForIdle()
     }
     private fun item(name: String) = compose.onNodeWithTag("plot-menu-$name")
+
+    @Test fun desktopPlotMenuUsesOneLargeFontForEveryAction() {
+        render()
+        rightClick(549_000)
+        val rows = mapOf("plot-reset" to "重置图表视图", "plot-menu-BUY-MARKET" to "买入市价",
+            "plot-stop-limit-unavailable" to "止损限价单", "plot-open-order" to "打开下单面板",
+            "plot-objects" to "对象树", "plot-templates" to "图表模板", "plot-remove-indicators" to "个指标",
+            "plot-remove-drawings" to "个绘图", "plot-settings" to "设置")
+        for ((tag, label) in rows) compose.onNode(hasText(label, substring = true) and hasAnyAncestor(hasTestTag(tag)),
+            useUnmergedTree = true).assertMenuFontSize(16.sp)
+        compose.onNodeWithText("Alt + R", useUnmergedTree = true).assertMenuFontSize(16.sp)
+        compose.onNodeWithText("Shift + T", useUnmergedTree = true).assertMenuFontSize(16.sp)
+    }
 
     @Test fun drawingMenuAlignsIconsAndMarksSelectedVisibility() {
         render()

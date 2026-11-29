@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
 import kotlinx.coroutines.runBlocking
@@ -60,6 +61,10 @@ class ChartContextOrderPlatformsTest {
                 assertEquals(80.0, state().getValue("bars").toDouble())
             }
             chart.performTouchInput { longClick(Offset(size.width * .70f, size.height * .70f)) }
+            if (platform != ChartPlatform.DESKTOP && width >= 900) {
+                onNodeWithTag("compact-plot-menu").assertExists()
+                onNode(hasText("卖出市价", substring = true) and hasAnyAncestor(hasTestTag("plot-menu-SELL-MARKET")), useUnmergedTree = true).assertMenuFontSize(12.sp)
+            }
             onNodeWithTag("plot-menu-SELL-MARKET").performClick()
             waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("order-side-SELL").fetchSemanticsNodes().isNotEmpty() }
             onAllNodesWithTag("order-side-SELL").onFirst().assertIsSelected()

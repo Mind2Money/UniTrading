@@ -75,6 +75,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     historyError: String? = null,
     intervals: IntervalOptions = input.intervals,
     tablet: Boolean = false,
+    phone: Boolean = false,
     onDismiss: () -> Unit) {
     var selected by remember(input) { mutableStateOf(input.instrument) }
     var fineSnapshot by remember(input) { mutableStateOf<List<Candle>?>(null) }
@@ -115,7 +116,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
                     changeSymbol = { symbol -> input.instruments.firstOrNull { it.symbol == symbol }?.let {
                         selected = it; fineSnapshot = null; watch(symbol, input.rawFrame)
                     } }, history = history, watch = watch, revision = revision, drawingDefaults = drawingDefaults, globalDrawings = globalDrawings, historyError = historyError,
-                    records = records, temporaryRecords = temporaryRecords, intervals = intervals, tablet = tablet, onDismiss = onDismiss)
+                    records = records, temporaryRecords = temporaryRecords, intervals = intervals, tablet = tablet, phone = phone, onDismiss = onDismiss)
             }
         }
     }
@@ -126,7 +127,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     changeSymbol: (String) -> Unit,
     history: (String, Timeframe) -> List<Candle>, watch: (String, Timeframe) -> Unit,
     revision: Long, drawingDefaults: DrawingLibrary?, globalDrawings: DrawingLibrary?, historyError: String?, records: ReplayRecords?,
-    temporaryRecords: MutableList<ReplayRecord>, intervals: IntervalOptions, tablet: Boolean, onDismiss: () -> Unit) {
+    temporaryRecords: MutableList<ReplayRecord>, intervals: IntervalOptions, tablet: Boolean, phone: Boolean, onDismiss: () -> Unit) {
     val spec = input.instrument
     var bars by remember { mutableStateOf(initialBars) }
     var sourceFrame by remember { mutableStateOf(initialFrame) }
@@ -685,7 +686,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 onIndicatorChanges = { configs -> scope.launch { indicatorController.apply(IndicatorSettings(configs)) } },
                                 objectLayers = objectLayers,
                                 onDrawingPositionOrder = { drawing -> activeChart = id; orderFromDrawing(drawing) },
-                                desktopAxisStyle = true, tabletCompactAxis = tablet, compactContextMenu = tablet,
+                                desktopAxisStyle = true, tabletCompactAxis = tablet, phoneContextMenu = phone, compactContextMenu = tablet,
                                 onReplayStartSelection = if (selectingBar) { at ->
                                     val index = bars.binarySearch { it.timeMs.compareTo(at) }.let { if (it < 0) -it - 1 else it }
                                     chooseStartIndex(index)

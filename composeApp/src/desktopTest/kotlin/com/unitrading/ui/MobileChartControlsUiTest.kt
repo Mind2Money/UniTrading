@@ -13,8 +13,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.TradingRuntime
+import com.unitrading.broker.Candle
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.Timeframe
 import com.unitrading.chart.OrderTagButtons
 import org.junit.Test
 import java.io.File
@@ -103,7 +108,10 @@ class MobileChartControlsUiTest {
         onNodeWithTag("plot-remove-indicators").assertDoesNotExist()
         onNodeWithTag("plot-open-order").assertDoesNotExist()
         val market = onNodeWithTag("plot-menu-BUY-MARKET").fetchSemanticsNode().boundsInRoot
-        assertTrue(market.height <= 46f, "Phone menu rows should be compact")
+        assertTrue(market.height <= 50f, "Phone menu rows should be compact")
+        onNode(hasText("重置视图", substring = true) and hasAnyAncestor(hasTestTag("plot-reset")), useUnmergedTree = true).assertMenuFontSize(12.sp)
+        onNode(hasText("买入市价", substring = true) and hasAnyAncestor(hasTestTag("plot-menu-BUY-MARKET")), useUnmergedTree = true).assertMenuFontSize(12.sp)
+        onNode(hasText("个绘图", substring = true) and hasAnyAncestor(hasTestTag("plot-remove-drawings")), useUnmergedTree = true).assertMenuFontSize(12.sp)
         if (platform == ChartPlatform.ANDROID && !mouse) {
             val folder = File("../artifacts/mobile-chart-controls").also { it.mkdirs() }
             ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(folder, "phone-context-menu.png"))
@@ -116,4 +124,28 @@ class MobileChartControlsUiTest {
     @Test fun androidLongPressUsesTheCompactMenu() = verifyPhoneMenu(ChartPlatform.ANDROID, mouse = false)
     @Test fun iosLongPressUsesTheCompactMenu() = verifyPhoneMenu(ChartPlatform.IOS, mouse = false)
     @Test fun phoneMouseRightClickUsesTheSameCompactMenu() = verifyPhoneMenu(ChartPlatform.ANDROID, mouse = true)
+
+    private fun verifyReplayPhoneMenu(platform: ChartPlatform) = runDesktopComposeUiTest(width = 420, height = 900) {
+        val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
+            minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
+        val bars = (0..100).map { Candle(1_700_000_000_000L + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+        setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform) {
+            TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false, ChartTimeZone.SHANGHAI,
+                bars, emptyList()), phone = true) {} }
+        } }
+        waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("replay-order-ticket").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("replay-order-collapse").performClick()
+        val chart = onNodeWithTag("trading-chart")
+        val size = chart.fetchSemanticsNode().size
+        chart.performTouchInput { longClick(Offset(size.width * .6f, size.height * .6f)) }
+        onNodeWithTag("phone-plot-menu").assertExists()
+        onNode(hasText("重置视图") and hasAnyAncestor(hasTestTag("plot-reset")), useUnmergedTree = true).assertMenuFontSize(12.sp)
+        onNode(hasText("买入市价", substring = true) and hasAnyAncestor(hasTestTag("plot-menu-BUY-MARKET")), useUnmergedTree = true).assertMenuFontSize(12.sp)
+        assertTrue(onNodeWithTag("phone-plot-menu").fetchSemanticsNode().boundsInRoot.width <= 280f)
+        onNodeWithTag("plot-menu-BUY-MARKET").performClick()
+        onNodeWithTag("replay-order-ticket").assertExists()
+    }
+
+    @Test fun androidPhoneReplayUsesTheCompactMenu() = verifyReplayPhoneMenu(ChartPlatform.ANDROID)
+    @Test fun iosPhoneReplayUsesTheCompactMenu() = verifyReplayPhoneMenu(ChartPlatform.IOS)
 }

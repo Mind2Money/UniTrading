@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.unit.sp
 import java.io.File
 import javax.imageio.ImageIO
 import com.unitrading.app.ThemeSettings
@@ -465,6 +466,9 @@ class HistoricalReplayUiTest {
         chart.performMouseInput {
             moveTo(Offset(chartSize.width * .7f, chartSize.height * .65f)); press(MouseButton.Secondary); release(MouseButton.Secondary)
         }
+        for ((tag, label) in mapOf("plot-reset" to "重置图表视图", "plot-menu-BUY-MARKET" to "买入市价",
+            "plot-stop-limit-unavailable" to "止损限价单", "plot-remove-indicators" to "个指标", "plot-remove-drawings" to "个绘图"))
+            compose.onNode(hasText(label, substring = true) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true).assertMenuFontSize(16.sp)
         compose.onNodeWithTag("plot-settings").assertDoesNotExist()
         compose.onNodeWithTag("plot-menu-BUY-MARKET").performClick()
         compose.onNodeWithTag("replay-confirm-order").assertDoesNotExist()
