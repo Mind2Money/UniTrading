@@ -25,8 +25,6 @@ internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.n
         enabled: Boolean = true,
         progress: (finished: Int, total: Int, cached: Int) -> Unit = { _, _, _ -> }): ReplayLoadedHistory = coroutineScope {
         require(start >= 0 && start < end) { "历史数据日期范围无效" }
-        val until = minOf(end, now())
-        if (until <= start) return@coroutineScope ReplayLoadedHistory(HistoricalRangeResult(emptyList()), 0, 0)
         val saved = if (enabled) broker.cachedHistory(symbol, frame) else CachedCandleHistory()
         val completeTime = now() - frame.millis
         val slices = withContext(Dispatchers.Default) {
@@ -36,13 +34,13 @@ internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.n
             // Refresh the forming candle. For a closed bar, coverage includes intervals with no trades.
             for (span in saved.coverage) {
                 val from = maxOf(start, span.start)
-                val to = minOf(until, span.end, completeTime + 1)
+                val to = minOf(end, span.end, completeTime + 1)
                 if (from >= to || to <= cursor) continue
                 if (from > cursor) missing.add(CandleHistorySpan(cursor, from))
                 cursor = to
                 hits++
             }
-            if (cursor < until) missing.add(CandleHistorySpan(cursor, until))
+            if (cursor < end) missing.add(CandleHistorySpan(cursor, end))
             val chunkSize = if (frame.isSeconds) 6 * 60 * 60 * 1000L else 30 * DAY_MS
             val chunks = missing.flatMap { span ->
                 buildList {
@@ -54,7 +52,7 @@ internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.n
                     }
                 }
             }
-            Triple(saved.candles.subList(lowerBound(saved.candles, start), lowerBound(saved.candles, until)), hits, chunks)
+            Triple(saved.candles.subList(lowerBound(saved.candles, start), lowerBound(saved.candles, end)), hits, chunks)
         }
         val (cached, hits, chunks) = slices
         val progressLock = Mutex()
@@ -76,9 +74,14 @@ internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.n
         val batchBars = mutableListOf<Candle>()
         suspend fun flush() {
             val span = batch ?: return
-            try { broker.cacheHistory(symbol, frame, span, batchBars) }
-            catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { /* A failed cache write must not discard the downloaded history. */ }
+            val confirmedEnd = minOf(span.end, completeTime + 1)
+            if (span.start < confirmedEnd) {
+                val confirmed = batchBars.subList(0, lowerBound(batchBars, confirmedEnd))
+                try {
+                    broker.cacheHistory(symbol, frame, CandleHistorySpan(span.start, confirmedEnd), confirmed)
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { /* A failed cache write must not discard the downloaded history. */ }
+            }
             batch = null
             batchBars.clear()
         }
