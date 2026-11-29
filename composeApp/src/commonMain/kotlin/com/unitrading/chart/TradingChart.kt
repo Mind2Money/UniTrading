@@ -839,7 +839,18 @@ fun TradingChart(
                             text(label, labelX, y - labelHeight / 2)
                         }
                     }
-                    for (i in 0..4) {
+                    if (chrome.replayAxisSession != null) {
+                        val widest = textMeasurer.measure(if (timeframe.isSeconds) "00:00:00" else "00:00", labelStyle).size.width.toFloat()
+                        val ticks = replayTimeAxisTicks(candles, range, viewport.count, periodMs, plotWidth, widest + 20.dp.toPx())
+                        for (index in ticks) {
+                            val x = barX(index.toDouble())
+                            if (x !in left..right) continue
+                            val label = axisTimeLabel(candles[index].timeMs, timeframe, chrome.chartTimeZone.zoneId)
+                            val width = textMeasurer.measure(label, labelStyle).size.width.toFloat()
+                            drawLine(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
+                            if (x - width / 2 >= left && x + width / 2 <= right) text(label, x - width / 2, bottom + 9f)
+                        }
+                    } else for (i in 0..4) {
                         if (visible.isEmpty()) break
                         val index = ((visible.size - 1) * i / 4)
                         val x = left + (range.first + index - viewport.start(candles.size) + .5).toFloat() * step

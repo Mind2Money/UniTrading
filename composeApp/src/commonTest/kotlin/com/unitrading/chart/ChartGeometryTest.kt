@@ -5,6 +5,39 @@ import kotlin.math.abs
 import kotlin.test.*
 
 class ChartGeometryTest {
+    @Test fun replayTimeTicksFollowTheSameCandlesAcrossMinuteAndSecondUpdates() {
+        for (period in listOf(1_000L, 5_000L, 60_000L)) {
+            val bars = (0 until 240).map { i -> Candle(1_700_000_000_000L + i * period, 100, 101, 99, 100) }
+            val view = ChartViewport(80.0, 0.0)
+            fun ticks(series: List<Candle>) = replayTimeAxisTicks(series, view.range(series.size), view.count, period, 800f, 80f)
+                .associate { i -> series[i].timeMs to (i - view.start(series.size)) }
+            val before = ticks(bars.take(200))
+            val after = ticks(bars.take(201))
+            val common = before.keys intersect after.keys
+            assertTrue(common.size >= 2, "Existing labels must survive the next bar: period=$period")
+            for (time in common) assertEquals(before.getValue(time) - 1, after.getValue(time), .0001,
+                "The same time moves with its candle, rather than changing at a fixed position")
+            val intrabar = bars.take(200).dropLast(1) + bars[199].copy(high = 102, close = 101)
+            assertEquals(before, ticks(intrabar), "Updates within the current bar must not move the time ticks")
+        }
+    }
+
+    @Test fun replayTimeTicksStayAnchoredWhenPanningOrHistoryIsPrepended() {
+        val period = 60_000L
+        val bars = (0 until 250).map { i -> Candle(1_700_000_000_000L + i * period + if (i >= 140) 86_400_000L else 0, 100, 101, 99, 100) }
+        val view = ChartViewport(80.0, 30.0)
+        fun ticks(series: List<Candle>, viewport: ChartViewport) = replayTimeAxisTicks(series, viewport.range(series.size), viewport.count, period, 800f, 80f)
+            .map { series[it].timeMs }.toSet()
+        val before = ticks(bars, view)
+        val afterPan = ticks(bars, view.copy(offset = 31.0))
+        assertTrue((before intersect afterPan).size >= 2)
+        val prefix = (1..20).reversed().map { i -> Candle(bars.first().timeMs - i * period, 100, 101, 99, 100) }
+        assertEquals(before, ticks(prefix + bars, view), "Adding older history must not relabel the view")
+        val indices = replayTimeAxisTicks(bars, view.range(bars.size), view.count, period, 800f, 80f)
+        assertTrue(indices.zipWithNext().all { (a, b) -> b - a >= 20 }, "Session gaps must not crowd adjacent labels")
+        assertTrue(replayTimeAxisTicks(bars, IntRange.EMPTY, 80.0, period, 800f, 80f).isEmpty())
+    }
+
     @Test fun replayGridHoldsWithinRangeAndExpandsImmediatelyOnABreakout() {
         val target = PriceScale(9_990.0, 10_010.0, 20f, 340f)
         var held = replayAxisWindow(null, target, 0, tickSize = 25)
