@@ -1,44 +1,35 @@
+Warning: truncated output (original token count: 29314)
+Total output lines: 994
+
 # Unreleased
 
 ## 简体中文
 
-- 桌面主图与回放图重置视图时显示 120 根 K 线。
-- 桌面 ETH 和 RTH 历史缓存扩展至每个品种和周期最多 20,000 根，拖动到更早历史时向券商继续请求数据；所有品种的 RTH 统一使用芝加哥时区 08:30–15:15。
-- 修复小周期历史回放时，时间轴刻度随每根 K 线跳动的问题。
-- 平滑回放中新增 K 线时的图表滚动，并调整回放、全屏和布局入口图标。
-- 统一主图和回放图的右键菜单字体，并适配平板和手机的紧凑界面。
-- 桌面右键菜单按内容自动调整宽度，保持菜单文字单行显示。
-
 ## English
-
-- Reset desktop live and replay charts to a view of 120 candles.
-- Increase desktop ETH and RTH history caches to 20,000 bars per symbol and interval, request older history when scrolling back, and apply the 08:30–15:15 Chicago RTH template to all symbols.
-- Keep time-axis ticks anchored to their candles during small-interval historical replay.
-- Smooth chart movement when replay adds a candle and refine the replay, fullscreen and layout icons.
-- Make chart context menu text consistent on desktop, with compact sizing on tablets and phones.
-- Size desktop chart menus to their contents to keep each action on one line.
 
 # v1.8.4
 
 ## 简体中文
 
-- 回放更新周期根据图表周期和历史数据可用情况提供可选的子周期；选择起点时以渐变遮罩显示后续行情，小周期回放时价格轴更稳定。
-- 安卓平板和 iPad 的主图及回放图支持收起绘图工具栏，回放账户统计栏也可收起；调整绘图菜单，并支持回放图表的本机绘图同步。
+- 图表历史数据支持分别使用 ETH 和 RTH；Tradovate 按品种和周期分别缓存历史 K 线，桌面端每组最多缓存 20,000 根。先显示近期数据，后台补充更早历史，向左拖动可向券商请求更多数据。RTH 统一采用芝加哥时间 08:30–15:15。
+- 改进小周期回放的价格轴、时间轴及新增 K 线时的图表滚动，减少画面跳动。
+- 桌面主图和回放图重置视图时显示 120 根 K 线；统一右键菜单字体并根据内容调整宽度，平板和手机使用适合窄屏的布局；调整回放、全屏和布局图标。
+- 安卓平板和 iPad 的主图及回放图支持收起绘图工具栏，回放账户统计栏也可收起；回放图表支持本机绘图同步。
 - 多头、空头仓位绘图支持生成待确认的限价单或止损单；回放使用模拟账户，相关风控检查继续生效。
-- 改进连续合约匹配及休市报价显示。同一匹配周期内复用已保存的首次匹配；持续运行时于周一常规开盘后台重新匹配，也可手动刷新。收盘价匹配仅供显示，交易需要实时确认。
-- Tradovate 的 ETH 和 RTH 日内历史按品种及周期分别缓存，每组最多 2,500 根；图表先加载近期数据，再在后台补充更早历史。
-- 主图及回放图支持关闭价格轴自动适应；启动时可自动检查正式更新，检查开关位于设置。
-- 订单面板显示平台别名或名称，优化桌面和平板操作提示；修复安卓激活或升级后进入交易账户登录页可能闪退的问题。
+- 改进连续合约匹配及休市报价显示：同一交易周期内复用首次成功匹配的记录，持续运行时在周一开盘后台重新匹配，也可手动刷新；休市收盘价匹配仅供显示，交易需要实时确认。
+- 修复主图及回放图价格轴自动适应无法取消的问题；可在设置中选择启动时自动检查正式更新。
+- 订单面板显示平台别名或名称；修复安卓激活或升级后进入交易账户登录页可能闪退的问题。
 
 ## English
 
-- Offer replay update intervals appropriate to the chart and available history, show future bars with a fading selection mask, and stabilize the price axis during small-interval replay.
-- Allow drawing tools and replay account statistics to collapse on Android tablets and iPad; refine drawing menus and support on-device drawing synchronization in replay.
-- Prepare a confirmed limit or stop order from a long or short position drawing. Replay uses its simulated account and existing risk checks remain in effect.
-- Improve continuous-contract matching and closed-market quotes. Reuse the first saved match within a matching period, rematch in the background at the regular weekly open while running, or refresh manually. Close-price matches are display-only until confirmed live for trading.
-- Cache Tradovate ETH and RTH intraday history separately by symbol and interval, up to 2,500 bars per series. Show recent data first and load older history in the background.
-- Allow auto-fit to be disabled on live and replay charts. Optionally check for stable updates at startup using the setting in the app.
-- Show the platform alias or name in order tickets, refine desktop and tablet notices, and fix a possible Android broker-login crash after activation or upgrade.
+- Use ETH and RTH history separately. Tradovate caches candles per symbol and interval, with up to 20,000 bars per series on desktop. Recent data appears first, older history loads in the background, and scrolling left requests additional data from the broker. RTH uses 08:30–15:15 Chicago time.
+- Reduce price-axis, time-axis and chart movement during small-interval replay and when new candles appear.
+- Reset desktop live and replay charts to 120 candles. Unify desktop context-menu text and size menus to their contents; use compact layouts on tablets and phones, and refine the replay, fullscreen and layout icons.
+- Allow drawing tools and replay account statistics to collapse on Android tablets and iPad; support on-device drawing synchronization in replay.
+- Prepare a limit or stop order for confirmation from a long or short position drawing. Replay uses a simulated account and retains existing risk checks.
+- Improve continuous-contract matching and closed-market quotes: reuse the first successful match within the trading period, rematch in the background at the Monday open while the app remains running, or refresh manually. Close-price matches are for display until confirmed live for trading.
+- Fix the inability to disable price-axis auto-fit on live and replay charts. An app setting controls automatic checks for stable updates at startup.
+- Show the platform alias or name in order tickets and fix a possible Android broker-login crash after activation or upgrade.
 
 # v1.8.3
 
