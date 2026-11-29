@@ -538,7 +538,7 @@ class TradovateBroker(
             runCatching { accountSocket?.close() }; runCatching { marketSocket?.close() }
             cacheSaveJob?.cancelAndJoin()
             saveCandleCache()
-            saveDailyMatches()
+            if (lock.withLock { dailyMatches.hasMatches() }) saveDailyMatches()
             wire.close(); scope.cancel()
         }
     }

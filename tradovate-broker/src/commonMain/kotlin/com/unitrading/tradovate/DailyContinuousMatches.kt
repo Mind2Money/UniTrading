@@ -60,6 +60,7 @@ internal class DailyContinuousMatches(private val store: CandleCacheStore?, priv
     fun get(symbol: String, productId: Long, now: Long): DailyContinuousMatch? =
         samePeriod(symbol, productId, now)?.takeIf { now < it.expiry }
 
+    fun hasMatches(): Boolean = matches.isNotEmpty()
     fun put(symbol: String, value: DailyContinuousMatch) { matches[symbol] = value }
     fun remove(symbol: String) { matches.remove(symbol) }
     fun snapshot(): String = Json.encodeToString(MatchSnapshot(matches = matches.toMap()))
