@@ -857,11 +857,11 @@ class TradovateBroker(
             for (name in names.sorted()) dated[name] = daily(name)
             val matched = matchCompletedCloses(session.day, reference, dated) ?: return
             val savedReference = lock.withLock {
-                val route = continuousRoutes[symbol] ?: return@withLock
+                val route = continuousRoutes[symbol] ?: return@withLock false
                 if (marketSocket !== socket || !marketReady || route.spec.tradeSymbol != null ||
-                    priceMatchCandidates[symbol] != names || (priceMatchExpirations[symbol]?.get(matched) ?: 0L) <= now()) return@withLock
-                val contractId = contracts.firstOrNull { it.str("name") == matched }?.long("id") ?: return@withLock
-                val expiry = priceMatchExpirations[symbol]?.get(matched) ?: return@withLock
+                    priceMatchCandidates[symbol] != names || (priceMatchExpirations[symbol]?.get(matched) ?: 0L) <= now()) return@withLock false
+                val contractId = contracts.firstOrNull { it.str("name") == matched }?.long("id") ?: return@withLock false
+                val expiry = priceMatchExpirations[symbol]?.get(matched) ?: return@withLock false
                 val matchedAt = now()
                 dailyMatches.put(symbol, DailyContinuousMatch(route.productId, contractId, matched, expiry, matchedAt, liveConfirmed = false))
                 priceMatchCandidates[symbol] = setOf(matched)
@@ -873,7 +873,7 @@ class TradovateBroker(
                 rebuild()
                 true
             }
-            if (savedReference != true) return
+            if (!savedReference) return
             saveDailyMatches()
             syncWatchQuotes()
             schedulePriceMonitors()
