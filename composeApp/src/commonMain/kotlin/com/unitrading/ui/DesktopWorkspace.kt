@@ -139,14 +139,14 @@ internal fun DesktopWorkspace(
                         if (chartArea) PanelResizeHandle("交易区高度", "resize-terminal", horizontal = false, dimension = layout.terminal, direction = -1f,
                             onChange = { controller.update(preferred.copy(terminalHeight = it)) }, onFinish = ::save,
                             onReset = { controller.update(preferred.copy(terminalHeight = defaults.terminalHeight)); save() })
-                        Column((if (chartArea) Modifier.height(layout.terminal.value.dp) else Modifier.weight(1f)).fillMaxWidth().testTag("desktop-terminal").guideAnchor("positions")) {
+                        Column((if (chartArea) Modifier.height(layout.terminal.value.dp) else Modifier.weight(1f)).fillMaxWidth().testTag("desktop-terminal")) {
                             TerminalBar(terminalSummary, open = true, extra = terminalHeader, tabletAccountBar = tabletAccountBar) { setOpen(DesktopPanel.TERMINAL, false) }
                             terminal(Modifier.weight(1f).fillMaxWidth())
                         }
                     } else {
                         if (terminalInline) {
                             DividerLine()
-                            Column(Modifier.fillMaxWidth().testTag("desktop-terminal").guideAnchor("positions")) { TerminalBar(terminalSummary, open = false, extra = terminalHeader, tabletAccountBar = tabletAccountBar) { setOpen(DesktopPanel.TERMINAL, true) } }
+                            Column(Modifier.fillMaxWidth().testTag("desktop-terminal")) { TerminalBar(terminalSummary, open = false, extra = terminalHeader, tabletAccountBar = tabletAccountBar) { setOpen(DesktopPanel.TERMINAL, true) } }
                         }
                         if (!chartArea) Spacer(Modifier.weight(1f))
                     }
@@ -155,7 +155,7 @@ internal fun DesktopWorkspace(
                     PanelResizeHandle("下单栏宽度", "resize-order", horizontal = true, dimension = layout.order, direction = -1f,
                         onChange = { controller.update(if (tablet) preferred.copy(tabletOrderWidth = it) else preferred.copy(orderWidth = it)) }, onFinish = ::save,
                         onReset = { controller.update(if (tablet) preferred.copy(tabletOrderWidth = defaults.tabletOrderWidth) else preferred.copy(orderWidth = defaults.orderWidth)); save() })
-                    order(Modifier.width(layout.order.value.dp).fillMaxHeight().testTag("desktop-order").guideAnchor("order")) { setOpen(DesktopPanel.ORDER, false) }
+                    order(Modifier.width(layout.order.value.dp).fillMaxHeight().testTag("desktop-order")) { setOpen(DesktopPanel.ORDER, false) }
                 }
                 if (domInline) {
                     PanelResizeHandle("DOM 栏宽度", "resize-dom", horizontal = true, dimension = layout.dom, direction = -1f,

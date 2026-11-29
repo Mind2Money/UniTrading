@@ -1360,7 +1360,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         displayedAccount.trades.filter { it.symbol == shownExecution },
                         selectedPositionId.takeIf { active }, focusedTrade.takeIf { active }, chartDraft.takeIf { draftShown }, preview.takeIf { draftShown },
                         displayedAccount.orders.filter { it.request.symbol == shownExecution }, actions,
-                        Modifier.weight(1f).fillMaxHeight().then(if (active) Modifier.guideAnchor("chart") else Modifier), environment = plugin.descriptor.environment, executions = displayedAccount.executions.filter { it.symbol == shownExecution }, indicators = if (drawings.hideIndicators) emptyList() else chartIndicatorSettings.indicators, onIndicators = { activateChart(chartId); indicatorChartId = chartId; showIndicators = true }, focusedExecution = focusedExecution.takeIf { active },
+                        Modifier.weight(1f).fillMaxHeight(), environment = plugin.descriptor.environment, executions = displayedAccount.executions.filter { it.symbol == shownExecution }, indicators = if (drawings.hideIndicators) emptyList() else chartIndicatorSettings.indicators, onIndicators = { activateChart(chartId); indicatorChartId = chartId; showIndicators = true }, focusedExecution = focusedExecution.takeIf { active },
                         instruments = watchInstruments, onSymbol = { value -> activateChart(chartId); chooseSymbol(value) }, intervals = intervals, connected = market.connected,
                         indicatorPaneFractions = chartPreferences.indicatorPaneFractions,
                         onIndicatorPaneFractions = { fractions -> scope.launch { runtime.chartPreferences.setIndicatorPaneFractions(fractions) } },
@@ -1885,7 +1885,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     onSelectTrade = { t -> focusedExecution = null; showContract(t.symbol); focusedTrade = t; mobileTab = 1; showOverview = false },
                                     onClose = { reviewTrade(Confirmation.Close(it)) }, onProtect = { editProtection(it) },
                                     onCancel = { reviewTrade(Confirmation.Cancel(it)) }, onEditOrder = { editPending(it) }, busy = busy,
-                                    modifier = Modifier.weight(1f).fillMaxWidth().guideAnchor("positions"), onProtectOrder = { editPendingProtection(it) })
+                                    modifier = Modifier.weight(1f).fillMaxWidth(), onProtectOrder = { editPendingProtection(it) })
                             }
                             else -> key(plugin, accountId) {
                                 AccountAnalyticsPage(session.account, analyticsTrades, Modifier.weight(1f).fillMaxWidth(),
@@ -1921,13 +1921,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     onDispose { titleBarSlot?.clear(titleOwner) }
                 }
                 TradingWorkspaceFrame(
-                    guide = runtime.beginnerGuide,
-                    onGuideStep = { target ->
-                        if (!desktopStyle) {
-                            mobileTab = when (target) { "market" -> 0; "positions" -> 4; else -> 1 }
-                            if (target == "positions") accountTab = 1
-                        }
-                    },
                     navigationRail = { if (rail) MobileNavigationRail(mobileTab, selectTab, dense = denseLandscape) },
                     footer = {
                         if (compact && !chartFirst && !rail) MobileNavigation(mobileTab, selectTab)
@@ -2490,12 +2483,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
                                 modifier = Modifier.weight(1f).fillMaxWidth(), onConnectRithmic = connectRithmic, barActions = { barStatus() }, updates = updates,
                                 showOrderLayout = !nativeDesktop && !tablet, showChartSessionControls = !desktopStyle || !splitAvailable,
-                                showDesktopExitSetting = nativeDesktop, onBeginnerGuide = {
-                                    showSettings = false
-                                    showActivity = false
-                                    if (!desktopStyle) mobileTab = 1
-                                    runtime.beginnerGuide.open()
-                                })
+                                showDesktopExitSetting = nativeDesktop)
                         }
                     }
                 }) {
@@ -2519,12 +2507,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
                                 modifier = Modifier.fillMaxSize(), onClose = { showSettings = false }, onConnectRithmic = connectRithmic, updates = updates,
                                 showOrderLayout = !nativeDesktop && !tablet, showChartSessionControls = !desktopStyle || !splitAvailable,
-                                showDesktopExitSetting = nativeDesktop, onBeginnerGuide = {
-                                    showSettings = false
-                                    showActivity = false
-                                    if (!desktopStyle) mobileTab = 1
-                                    runtime.beginnerGuide.open()
-                                })
+                                showDesktopExitSetting = nativeDesktop)
                         }
                     }
                 }
@@ -2545,23 +2528,19 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
 /** Keep the workspace body and its footer in separate Compose methods when desktop and phone layouts are lowered to DEX. */
 @Composable
 private fun TradingWorkspaceFrame(
-    guide: com.unitrading.app.BeginnerGuide,
-    onGuideStep: (String) -> Unit,
     navigationRail: @Composable () -> Unit,
     footer: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
     overlays: @Composable BoxScope.() -> Unit,
 ) {
-    GuideWorkspace(guide, onGuideStep) {
-        Box(Modifier.fillMaxSize().imePadding()) {
-            Row(Modifier.fillMaxSize()) {
-                navigationRail()
-                Column(Modifier.weight(1f).fillMaxHeight()) {
-                    content()
-                    footer()
-                }
+    Box(Modifier.fillMaxSize().imePadding()) {
+        Row(Modifier.fillMaxSize()) {
+            navigationRail()
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                content()
+                footer()
             }
-            overlays()
         }
+        overlays()
     }
 }

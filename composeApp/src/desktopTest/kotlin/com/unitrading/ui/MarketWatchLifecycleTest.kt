@@ -31,12 +31,12 @@ class MarketWatchLifecycleTest {
     @get:Rule val compose = createComposeRule()
 
     @Test fun savedQuotesLoadOnStartupAndSurviveMobileNavigationUntilScreenCloses() {
-        val demo = TradingRuntime(MemorySnapshotStore().apply { write("beginner-guide-v1", "completed") }, includeDemoBrokers = true).registry.plugins.first()
+        val demo = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).registry.plugins.first()
         val subscriptions = mutableListOf<Set<String>>()
         val plugin = object : BrokerPlugin by demo {
             override fun watchQuotes(symbols: Set<String>) { subscriptions += symbols.toSet() }
         }
-        val runtime = TradingRuntime(MemorySnapshotStore().apply { write("beginner-guide-v1", "completed") }, listOf(plugin)).apply { paused.value = true }
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(plugin)).apply { paused.value = true }
         val saved = demo.instruments.take(2).map { it.symbol }
         runtime.marketWatch.update(plugin.descriptor.id, saved)
         val showing = mutableStateOf(true)
@@ -76,7 +76,7 @@ class MarketWatchLifecycleTest {
     }
 
     @Test fun regularChartOpensCachedTargetWhileItsMinuteFeedStaysShallow() {
-        val demo = TradingRuntime(MemorySnapshotStore().apply { write("beginner-guide-v1", "completed") }, includeDemoBrokers = true).registry.plugins.first()
+        val demo = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).registry.plugins.first()
         val symbol = "@MES"
         val series = symbol to Timeframe.M5
         val instrument = demo.instruments.first().copy(symbol = symbol)
@@ -99,7 +99,7 @@ class MarketWatchLifecycleTest {
             }
             override fun history(symbol: String, timeframe: Timeframe) = emptyList<Candle>()
         }
-        val runtime = TradingRuntime(MemorySnapshotStore().apply { write("beginner-guide-v1", "completed") }, listOf(broker)).apply { paused.value = true }
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
         runtime.marketWatch.update(broker.descriptor.id, listOf(symbol))
         runtime.chartPreferences.selectPriceAxis(PriceAxisSettings(chartOnly = true, fitAllBars = true))
         runBlocking {
@@ -129,12 +129,12 @@ class MarketWatchLifecycleTest {
 
     /** Opening a watch-list chart should find its history cached, so the broker is told what to read ahead. */
     @Test fun watchListHistoryIsReadAheadForStarredIntervalsUntilScreenCloses() {
-        val demo = TradingRuntime(MemorySnapshotStore().apply { write("beginner-guide-v1", "completed") }, includeDemoBrokers = true).registry.plugins.first()
+        val demo = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).registry.plugins.first()
         val preloads = mutableListOf<List<Pair<String, Timeframe>>>()
         val plugin = object : BrokerPlugin by demo {
             override fun preloadHistory(series: List<Pair<String, Timeframe>>) { preloads += series }
         }
-        val runtime = TradingRuntime(MemorySnapshotStore().apply { write("beginner-guide-v1", "completed") }, listOf(plugin)).apply { paused.value = true }
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(plugin)).apply { paused.value = true }
         val saved = demo.instruments.take(2).map { it.symbol }
         runtime.marketWatch.update(plugin.descriptor.id, saved)
         val showing = mutableStateOf(true)

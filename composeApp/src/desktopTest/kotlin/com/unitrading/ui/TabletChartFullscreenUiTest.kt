@@ -28,7 +28,7 @@ class TabletChartFullscreenUiTest {
     private fun verifyFullscreen(platform: ChartPlatform, width: Int, height: Int) =
         runDesktopComposeUiTest(width = width, height = height) {
             val broker = OfflineOrderBroker()
-            val runtime = TradingRuntime(MemorySnapshotStore().apply { write("beginner-guide-v1", "completed") }, listOf(broker), includeDemoBrokers = false).apply {
+            val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply {
                 paused.value = true
                 theme.settings.value = ThemeSettings(preset = ThemePreset.LIGHT)
             }
@@ -88,7 +88,7 @@ class TabletChartFullscreenUiTest {
     @Test fun ipadFullscreen() = verifyFullscreen(ChartPlatform.IOS, 1024, 768)
 
     @Test fun phonesKeepTheirExistingLayout() = runDesktopComposeUiTest(width = 412, height = 860) {
-        val runtime = TradingRuntime(MemorySnapshotStore().apply { write("beginner-guide-v1", "completed") }, includeDemoBrokers = true).apply { paused.value = true }
+        val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply { paused.value = true }
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.ANDROID) {
             Box(Modifier.requiredSize(412.dp, 860.dp)) { TradingScreen(runtime) }
         } }

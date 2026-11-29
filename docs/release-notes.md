@@ -2,7 +2,6 @@
 
 ## 简体中文
 
-- 首次进入交易主界面时可查看新手引导，介绍图表、行情、下单、持仓与回放；可跳过并在设置中重新打开。
 - 连续合约保存本日首次成功匹配结果；同一匹配周期内重新登录时复用。匹配周期按北京时间每天 08:00 切换，软件持续运行时在每周 CME 常规周一开盘后后台重新匹配，也可手动刷新。
 - Tradovate 的 ETH 与 RTH 日内分钟、小时图按品种和显示周期分别缓存，单组最多 2,500 根。打开图表先看最近行情，更早数据和常用周期在后台补齐。股指 RTH 模板新增 YM 和 MYM。
 - 主图和回放图右下角的价格轴设置支持取消「自动适应屏幕」。取消时保留当前价格范围，再次勾选后恢复自动缩放。
@@ -12,7 +11,6 @@
 
 ## English
 
-- A first-use guide introduces charts, market quotes, orders, positions and replay. Skip it or reopen it in Settings.
 - Reuse the first successful continuous-contract match on login before the next 08:00 Beijing time. Rematch in the background at the regular CME weekly open while the app stays open, or on manual refresh.
 - Tradovate keeps separate intraday ETH and RTH histories for each symbol and display interval, up to 2,500 bars per series. Charts open on recent data while older bars and favorite intervals load in the background. The index RTH template now includes YM and MYM.
 - Turn off Auto fit in the price-axis settings on live and replay charts to keep the current price range. Turn it back on to resume automatic scaling.

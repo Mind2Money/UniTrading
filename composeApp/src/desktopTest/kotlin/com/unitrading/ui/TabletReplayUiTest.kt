@@ -25,7 +25,7 @@ class TabletReplayUiTest {
     private fun checkTablet(platform: ChartPlatform, width: Int, height: Int) =
         runDesktopComposeUiTest(width = width, height = height) {
             val broker = OfflineOrderBroker()
-            val runtime = TradingRuntime(MemorySnapshotStore().apply { write("beginner-guide-v1", "completed") }, listOf(broker), includeDemoBrokers = false).apply {
+            val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply {
                 paused.value = true
                 theme.settings.value = ThemeSettings(preset = ThemePreset.LIGHT)
             }
