@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.graphics.toAwtImage
@@ -15,6 +16,9 @@ import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
 import com.unitrading.chart.PriceScale
 import com.unitrading.chart.OrderTagButtons
+import com.unitrading.chart.PlotContextMenu
+import com.unitrading.chart.PlotMenu
+import com.unitrading.chart.PlotOrder
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
@@ -66,10 +70,33 @@ class ChartContextMenuUiTest {
             "plot-stop-limit-unavailable" to "止损限价单", "plot-open-order" to "打开下单面板",
             "plot-objects" to "对象树", "plot-templates" to "图表模板", "plot-remove-indicators" to "个指标",
             "plot-remove-drawings" to "个绘图", "plot-settings" to "设置")
-        for ((tag, label) in rows) compose.onNode(hasText(label, substring = true) and hasAnyAncestor(hasTestTag(tag)),
-            useUnmergedTree = true).assertMenuFontSize(16.sp)
+        for ((tag, label) in rows) {
+            val row = compose.onNode(hasText(label, substring = true) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
+            row.assertMenuFontSize(16.sp)
+            row.assertMenuSingleLine()
+        }
         compose.onNodeWithText("Alt + R", useUnmergedTree = true).assertMenuFontSize(16.sp)
         compose.onNodeWithText("Shift + T", useUnmergedTree = true).assertMenuFontSize(16.sp)
+        val label = compose.onNode(hasText("打开下单面板", substring = true), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val shortcut = compose.onNodeWithText("Shift + T", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(label.right < shortcut.left, "The shortcut and label must not overlap")
+    }
+
+    @Test fun desktopMenuExpandsForLongerOrderLabels() {
+        val attached = mutableStateOf<String?>(null)
+        val instrument = Instrument("CL", "CL", "期货", priceDecimals = 2, tickValueMicrosPerLot = 10_000_000)
+        compose.setContent { TradingTheme {
+            PlotContextMenu(PlotMenu(Offset.Zero, 8571, listOf(PlotOrder(Side.BUY, OrderKind.LIMIT)), desktop = true),
+                instrument, 100, onDismiss = {}, onReset = {}, onLine = null, onOrder = {}, attached = attached.value)
+        } }
+        compose.waitForIdle()
+        val before = compose.onNodeWithTag("desktop-plot-menu").fetchSemanticsNode().boundsInRoot.width
+        compose.runOnIdle { attached.value = "止损五百美元以及止盈两千美元的保护设置" }
+        compose.waitForIdle()
+        val after = compose.onNodeWithTag("desktop-plot-menu").fetchSemanticsNode().boundsInRoot.width
+        assertTrue(after > before, "The menu should widen for a longer label: $before -> $after")
+        compose.onNode(hasText("止损五百美元", substring = true) and hasAnyAncestor(hasTestTag("plot-menu-BUY-LIMIT")),
+            useUnmergedTree = true).assertMenuSingleLine()
     }
 
     @Test fun drawingMenuAlignsIconsAndMarksSelectedVisibility() {

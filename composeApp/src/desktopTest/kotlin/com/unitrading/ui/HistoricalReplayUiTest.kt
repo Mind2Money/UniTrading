@@ -467,8 +467,11 @@ class HistoricalReplayUiTest {
             moveTo(Offset(chartSize.width * .7f, chartSize.height * .65f)); press(MouseButton.Secondary); release(MouseButton.Secondary)
         }
         for ((tag, label) in mapOf("plot-reset" to "重置图表视图", "plot-menu-BUY-MARKET" to "买入市价",
-            "plot-stop-limit-unavailable" to "止损限价单", "plot-remove-indicators" to "个指标", "plot-remove-drawings" to "个绘图"))
-            compose.onNode(hasText(label, substring = true) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true).assertMenuFontSize(16.sp)
+            "plot-stop-limit-unavailable" to "止损限价单", "plot-remove-indicators" to "个指标", "plot-remove-drawings" to "个绘图")) {
+            val row = compose.onNode(hasText(label, substring = true) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
+            row.assertMenuFontSize(16.sp)
+            row.assertMenuSingleLine()
+        }
         compose.onNodeWithTag("plot-settings").assertDoesNotExist()
         compose.onNodeWithTag("plot-menu-BUY-MARKET").performClick()
         compose.onNodeWithTag("replay-confirm-order").assertDoesNotExist()

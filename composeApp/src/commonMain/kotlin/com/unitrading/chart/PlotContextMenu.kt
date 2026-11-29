@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -17,6 +18,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.Instrument
@@ -109,11 +112,43 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
     val extended = menu.desktop || phone
     val shortcut = menu.desktop && !phone
     val compactVisual = phone || compact
-    val itemSize = if (compactVisual) Modifier.heightIn(min = 44.dp) else Modifier
     val itemText = if (compactVisual) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge
     val shortcutText = if (compactVisual) MaterialTheme.typography.labelSmall else itemText
+    // Material's default menu item width is capped at 280dp. Measure every actual row, including its shortcut,
+    // and explicitly size both the popup and items so long desktop labels do not wrap.
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val desktopWidth = if (!compactVisual) {
+        val rows = buildList<Pair<String, String?>> {
+            if (menu.longPress || (menu.desktop && desktopActions != null))
+                add((if (menu.longPress) "重置视图" else "重置图表视图") to if (shortcut) "Alt + R" else null)
+            if (!menu.desktop && !menu.longPress && onLine != null)
+                add("在 ${instrument.formatPrice(menu.price)} 画水平线" to null)
+            menu.orders.forEach { order ->
+                val key = if (shortcut && desktopActions?.keyboardTrading == true && order.side == Side.SELL && order.kind == OrderKind.LIMIT) "Alt + Shift + S" else null
+                add(plotOrderLabel(instrument, order, lotsHundredths, menu.price, stopRequiredForSizing, attached) to key)
+            }
+            if (extended && desktopActions != null) {
+                add("止损限价单（当前接口不支持）" to null)
+                if (!phone) {
+                    add("以 ${instrument.formatPrice(menu.price)} 打开下单面板" to "Shift + T")
+                    add("对象树" to null)
+                    add("图表模板" to null)
+                    add("移除 ${desktopActions.indicatorCount} 个指标" to null)
+                }
+                add("移除 ${desktopActions.drawingCount} 个绘图" to null)
+                if (!phone && desktopActions.settings != null) add("设置" to null)
+            }
+        }
+        val widest = rows.maxOfOrNull { (label, key) ->
+            measurer.measure(label, itemText, softWrap = false).size.width +
+                (key?.let { measurer.measure(it, shortcutText, softWrap = false).size.width } ?: 0)
+        } ?: 0
+        maxOf(300.dp, with(density) { widest.toDp() } + 96.dp)
+    } else 0.dp
+    val itemSize = if (compactVisual) Modifier.heightIn(min = 44.dp) else Modifier.width(desktopWidth)
     Box(Modifier.offset { IntOffset(menu.at.x.roundToInt(), menu.at.y.roundToInt()) }) {
-        DropdownMenu(true, onDismiss, if (phone) Modifier.widthIn(min = 200.dp, max = 280.dp).testTag("phone-plot-menu") else if (compact) Modifier.widthIn(min = 200.dp, max = 300.dp).testTag("compact-plot-menu") else Modifier.widthIn(min = 200.dp)) {
+        DropdownMenu(true, onDismiss, if (phone) Modifier.widthIn(min = 200.dp, max = 280.dp).testTag("phone-plot-menu") else if (compact) Modifier.widthIn(min = 200.dp, max = 300.dp).testTag("compact-plot-menu") else Modifier.width(desktopWidth).testTag("desktop-plot-menu")) {
             if (menu.longPress || (menu.desktop && desktopActions != null)) {
                 DropdownMenuItem(text = { Text(if (menu.longPress) "重置视图" else "重置图表视图", style = itemText) },
                     leadingIcon = { PlotMenuIcon(AppIcons.RestartAlt, "reset", phone = compactVisual) },
