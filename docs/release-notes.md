@@ -2,7 +2,11 @@
 
 ## 简体中文
 
+- 修复 Android 在首次激活或覆盖升级后进入交易账户登录页时闪退的问题。
+
 ## English
+
+- Fix an Android crash when opening the broker login screen after activation or an in-place update.
 
 # v1.8.4
 

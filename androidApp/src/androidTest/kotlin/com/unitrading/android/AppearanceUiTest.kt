@@ -37,6 +37,14 @@ class AppearanceUiTest {
     private val uiTimeoutMs = 60_000L
     private fun idle() { instrumentation.waitForIdleSync(); automation.waitForIdle(300, 5000) }
 
+    @Test fun restoredActivationOpensBrokerLogin() {
+        check(instrumentation.targetContext.packageName.endsWith(".credentialtest"))
+        prepareSyntheticLicense()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            awaitNode("登录交易账户")
+        }
+    }
+
     @Test fun tabletUnifiedToolbarScreenshot() {
         check(instrumentation.targetContext.packageName.endsWith(".credentialtest"))
         val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply { paused.value = true }
