@@ -674,8 +674,7 @@ class TradovateBroker(
             for ((symbol, route) in continuousRoutes) {
                 val contract = route.spec.tradeSymbol ?: continue
                 if (priceMatchers[symbol] == null && priceMatchCandidates[symbol] == setOf(contract) &&
-                    contract in subscribedQuotes && contract in realTimeQuoteSymbols &&
-                    route.checkedAt?.let { matchingDay(it) == matchingDay(now()) } == true) priceMatchReady.add(symbol)
+                    contract in subscribedQuotes && contract in realTimeQuoteSymbols) priceMatchReady.add(symbol)
             }
         }
         failures.firstOrNull { it != null }?.let { throw it }
@@ -872,16 +871,6 @@ class TradovateBroker(
         val route = continuousRoutes[symbol] ?: return
         val current = route.spec.tradeSymbol
         if (current != null) {
-            if (route.checkedAt != null && matchingDay(route.checkedAt) != matchingDay(now())) {
-                priceMatchReady.remove(symbol); priceMatchExpiry.remove(symbol); priceMatchExpirations.remove(symbol)
-                priceMatchCandidates.remove(symbol); priceMatchers.remove(symbol)
-                continuousRoutes = continuousRoutes + (symbol to route.copy(spec = route.spec.copy(
-                    tradeSymbol = null, quoteSymbol = current, tradeSymbolStatus = "新交易日，正在重新匹配"),
-                    checkedAt = null, validUntil = 0))
-                rebuild()
-                scope.launch { refreshQuoteWatch(); schedulePriceMonitors() }
-                return
-            }
             if (priceMatchExpiry[symbol]?.let { now() >= it } == true) {
                 priceMatchReady.remove(symbol); priceMatchExpiry.remove(symbol); priceMatchExpirations.remove(symbol); priceMatchers.remove(symbol)
                 // Keep the candidate entry as a sentinel: do not automatically rematch an expired contract.
@@ -1044,7 +1033,7 @@ class TradovateBroker(
         val route = continuousRoutes[source] ?: errorArgument("连续合约映射尚未加载")
         if (usesContinuousPriceMatching(source)) {
             val selected = route.spec.tradeSymbol
-            require(selected != null && source in priceMatchReady && route.checkedAt?.let { matchingDay(it) == matchingDay(now()) } == true &&
+            require(selected != null && source in priceMatchReady &&
                 priceMatchExpiry[source]?.let { now() < it } == true) { "连续合约月份未匹配或已到期，请点击行情更新" }
             require(selected in subscribedQuotes && selected in realTimeQuoteSymbols && fresh(quotes[selected])) { "匹配月份的实时 Bid/Ask 不可用或已过期" }
         }

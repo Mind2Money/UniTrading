@@ -257,7 +257,7 @@ class ContinuousContractsTest {
         assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
     }
 
-    @Test fun runningChartRematchesAtTheNextMatchingDay() = runTest {
+    @Test fun openAppKeepsMatchOverDayBoundaryAndNextLoginRematches() = runTest {
         val cache = MemoryCache()
         val wire = Wire().apply { clock = timestamp("2026-12-30T23:59:00Z")!! }
         val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
@@ -267,14 +267,22 @@ class ContinuousContractsTest {
         saved.save(saved.snapshot())
         val broker = ready(wire, cache)
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals(0, wire.mappingRequests)
+
         wire.clock = timestamp("2026-12-31T00:00:01Z")!!
-        advanceTimeBy(1_100)
-        runCurrent()
-        assertFalse(broker.openSession("100").preview(request()).valid, "Yesterday's mapping cannot authorize an order")
+        wire.delegate.market.quote(time = wire.clock)
         advanceTimeBy(10_000)
         runCurrent()
-        assertTrue(wire.mappingRequests > 0, "A new matching request is scheduled in the background")
-        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals(0, wire.mappingRequests, "Leaving the app open does not trigger another match")
+        assertTrue(broker.openSession("100").preview(request()).valid, "The retained match can use fresh quotes")
+
+        val nextLoginWire = Wire().apply { clock = wire.clock }
+        val nextLogin = ready(nextLoginWire, cache)
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertTrue(nextLoginWire.mappingRequests > 0, "A login after Beijing 08:00 requests a new match")
+        assertNull(nextLogin.instruments.single { it.symbol == "@MES" }.executionSymbol)
     }
 
     @Test fun indexLivePriceMatchingUsesTheDatedContractAndRejectsOldMapping() = runTest {
