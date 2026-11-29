@@ -20,5 +20,5 @@ internal fun SemanticsNodeInteraction.assertMenuSingleLine() {
     val result = layouts.single()
     assertEquals(1, result.lineCount, "Desktop menu labels must stay on one line")
     assertFalse(result.didOverflowWidth, "Desktop menu text must not be clipped horizontally: ${result.layoutInput.text}; " +
-        "line=${result.getLineWidth(0)} width=${result.size.width} heightOverflow=${result.didOverflowHeight}")
+        "width=${result.size.width} heightOverflow=${result.didOverflowHeight}")
 }
