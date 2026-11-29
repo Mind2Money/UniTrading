@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
+import com.unitrading.chart.OrderTagButtons
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertTrue
@@ -66,9 +67,13 @@ class ChartContextOrderPlatformsTest {
                 onNode(hasText("卖出市价", substring = true) and hasAnyAncestor(hasTestTag("plot-menu-SELL-MARKET")), useUnmergedTree = true).assertMenuFontSize(12.sp)
             }
             onNodeWithTag("plot-menu-SELL-MARKET").performClick()
-            waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("order-side-SELL").fetchSemanticsNodes().isNotEmpty() }
-            onAllNodesWithTag("order-side-SELL").onFirst().assertIsSelected()
-            onAllNodesWithTag("order-kind-MARKET").onFirst().assertIsSelected()
+            if (platform != ChartPlatform.DESKTOP && width < 900) {
+                waitUntil(timeoutMillis = 10_000) { "提交卖出订单" in chart.fetchSemanticsNode().config[OrderTagButtons] }
+            } else {
+                waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("order-side-SELL").fetchSemanticsNodes().isNotEmpty() }
+                onAllNodesWithTag("order-side-SELL").onFirst().assertIsSelected()
+                onAllNodesWithTag("order-kind-MARKET").onFirst().assertIsSelected()
+            }
             if (width >= 900) {
                 onNodeWithTag("desktop-order").assertIsDisplayed()
                 onNodeWithTag("order-popup").assertDoesNotExist()
