@@ -1,5 +1,7 @@
 package com.unitrading.chart
 
+import com.unitrading.broker.aggregateRegularMinutes
+import com.unitrading.broker.regularBucketEnd
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Timeframe
 import kotlin.test.*
@@ -53,6 +55,28 @@ class ChartSessionTest {
         val bars = listOf(candle("2026-01-15T15:00:00Z"), candle("2026-01-16T14:30:00Z"))
         assertEquals(listOf(bars[1]), chartSessionCandles(bars, "@ES", Timeframe.ofMinutes(60), true).first)
     }
+    @Test fun partialPageOmitsOnlyItsFirstIncompleteBucketAndRevisionsReplaceVolume() {
+        val first = candle("2026-01-15T14:32:00Z")
+        val next = candle("2026-01-15T14:35:00Z", volume = 3)
+        val revision = next.copy(high = 20, close = 14, volume = 6)
+        val tail = candle("2026-01-15T14:36:00Z", open = 14, high = 15, low = 12, close = 13, volume = 2)
+        val partial = listOf(first, next, revision, tail)
+        for (symbol in listOf("@YM", "MYMH7")) {
+            val merged = next.copy(high = 20, close = 13, volume = 8)
+            assertEquals(listOf(merged), aggregateRegularMinutes(symbol, Timeframe.M5, partial))
+            val open = Instant.parse("2026-01-15T14:30:00Z").toEpochMilliseconds()
+            assertEquals(listOf(first.copy(timeMs = open), merged),
+                aggregateRegularMinutes(symbol, Timeframe.M5, partial, coverageStartMs = open))
+        }
+    }
+
+    @Test fun shortenedLastBucketClosesAtSessionEndAndWeekendPacketsAreIgnored() {
+        val last = candle("2026-07-17T19:30:00Z")
+        val weekend = candle("2026-07-18T13:30:00Z")
+        assertEquals(listOf(last), chartSessionCandles(listOf(last, weekend), "@MYM", Timeframe.H1, true).first)
+        assertEquals(Instant.parse("2026-07-17T20:15:00Z").toEpochMilliseconds(), regularBucketEnd(last.timeMs, Timeframe.H1))
+    }
+
     @Test fun multipleSessionsAcrossDaylightSavingAndUnorderedHistory() {
         val bars = listOf(candle("2026-03-06T14:30:00Z"), candle("2026-03-06T21:14:00Z"),
             candle("2026-03-09T13:30:00Z"), candle("2026-03-09T20:14:00Z"), candle("2026-03-09T20:15:00Z"))

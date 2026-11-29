@@ -10,9 +10,12 @@ import kotlin.time.Instant
 typealias CandleCacheStore = com.unitrading.broker.CandleCacheStore
 internal typealias CandleCache = com.unitrading.broker.CandleCache
 
-internal fun chartTimeRange(cached: List<Candle>) = buildJsonObject {
+/** Enough bars for the first visible viewport before older pages arrive. */
+internal const val INITIAL_VISIBLE_BARS = 256
+
+internal fun chartTimeRange(cached: List<Candle>, initialBars: Int = CHART_BARS) = buildJsonObject {
     // Cached subscriptions only establish the live stream; history is backfilled separately.
-    put("asMuchAsElements", if (cached.isEmpty()) CHART_BARS else 1)
+    put("asMuchAsElements", if (cached.isEmpty()) initialBars else 1)
 }
 
 internal fun chartBackfillRange(anchor: Long, closest: Long) = buildJsonObject {
@@ -88,7 +91,8 @@ internal const val PRELOAD_EMPTY_RETRY_MS = 60 * 60_000L
  * ends, because a cached series only ever grows at its end and a shallow one would stay shallow.
  */
 internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val extended: Boolean = false,
-    private val maxFreshPages: Int = if (extended) 240 else MAX_FRESH_HISTORY_PAGES) {
+    private val maxFreshPages: Int = if (extended) 240 else MAX_FRESH_HISTORY_PAGES,
+    private val requireRangeCoverage: Boolean = false) {
     private val maxBars = if (extended) Int.MAX_VALUE else CHART_BARS
     val anchor = cached.lastOrNull()?.timeMs
     private val cachedOldest = cached.firstOrNull()?.timeMs
@@ -154,7 +158,9 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
             } else {
                 nextPageBefore = null
                 // A fresh chart has simply reached the start of what the server keeps; a cached one must join its anchor.
-                if (anchor == null || expandingCache && joinedAnchor) complete = true else failed = true
+                // A repeated nonempty page or exhausted request budget does not prove coverage of an explicit range.
+                if (advanced || requireRangeCoverage && oldest != null) failed = true
+                else if (anchor == null || expandingCache && joinedAnchor) complete = true else failed = true
             }
         }
     }

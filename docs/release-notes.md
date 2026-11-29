@@ -8,86 +8,23 @@
 
 ## 简体中文
 
-截图来自模拟账户与界面测试。
-
-### 回放周期与起点选择
-
-- 回放更新周期只显示适用于当前图表周期的子周期和图表自身周期。例如 8 分钟图表可选 1 秒、1 分钟和 8 分钟；15 分钟图表可选 1 秒、1 分钟、3 分钟、5 分钟和 15 分钟。1 秒选项以数据接口及历史数据可用情况为准。
-- 选择回放起点时，起点之后的渐变遮罩从 70% 不透明度开始，向后逐渐加深。
-
-
-
-![回放更新周期](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/replay-period.png)
-
-![回放起点选择](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/replay-selection.png)
-
-### 平板界面
-
-- 安卓平板和 iPad 的主图及回放图表支持收起、展开左侧绘图工具栏；平板回放底部增加可收起的账户统计栏。
-
-
-
-![平板绘图工具栏](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/tablet-drawing.png)
-
-![平板账户统计栏](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/tablet-account.png)
-
-### 绘图菜单与仓位绘图下单
-
-- 更新绘图右键菜单的图标与排版，将视觉顺序和时间周期可见性归入子菜单，当前选项显示勾选标记；回放图表支持本机绘图同步。
-- 多头、空头仓位绘图可生成需要确认的挂单，按入场价与当前报价选择限价单或止损单。回放中使用本地模拟账户；启用相关订单风控或风控状态无法读取时禁止从绘图创建挂单。
-
-
-
-![绘图菜单](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/drawing-menu.png)
-
-![仓位绘图订单确认](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/drawing-order.png)
-
-### 连续合约与关盘显示
-
-- **优化指数期货连续合约匹配规则以及所有合约关盘时的显示**：包括 MES、MNQ、ES、NQ、YM、MYM 等指数合约在内。关盘时可根据连续合约与候选月份的收盘价匹配用于展示的月份；收盘价匹配结果仅供显示。
-- 券商提供或连接保留最近 Bid／Ask 时，行情列表和图表左上角可显示最后报价；没有可用报价时显示“—”。关盘导致无法下单时，订单面板显示“已关盘”。
-
-
-
-![图表买卖报价](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/chart-quote.png)
-
-![行情列表](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/market-quote.png)
-
-![订单面板已关盘](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/market-closed.png)
-
-### 订单与操作提示
-
-- 下单面板优先显示平台别名，未设置别名时显示平台名称。桌面及平板的操作提示居中显示；当前标签页悬停时不再改变背景色。
-
-
-
-![订单平台别名](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/platform-alias.png)
-
-![操作提示居中](https://raw.githubusercontent.com/Mind2Money/UniTrading/v1.8.4/docs/release-images/v1.8.4/action-notice.png)
+- 回放更新周期根据图表周期和历史数据可用情况提供可选的子周期；选择起点时以渐变遮罩显示后续行情，小周期回放时价格轴更稳定。
+- 安卓平板和 iPad 的主图及回放图支持收起绘图工具栏，回放账户统计栏也可收起；调整绘图菜单，并支持回放图表的本机绘图同步。
+- 多头、空头仓位绘图支持生成待确认的限价单或止损单；回放使用模拟账户，相关风控检查继续生效。
+- 改进连续合约匹配及休市报价显示。同一匹配周期内复用已保存的首次匹配；持续运行时于周一常规开盘后台重新匹配，也可手动刷新。收盘价匹配仅供显示，交易需要实时确认。
+- Tradovate 的 ETH 和 RTH 日内历史按品种及周期分别缓存，每组最多 2,500 根；图表先加载近期数据，再在后台补充更早历史。
+- 主图及回放图支持关闭价格轴自动适应；启动时可自动检查正式更新，检查开关位于设置。
+- 订单面板显示平台别名或名称，优化桌面和平板操作提示；修复安卓激活或升级后进入交易账户登录页可能闪退的问题。
 
 ## English
 
-### Replay
-
-- Limit replay update steps to supported subdivisions and the chart interval. One-second updates depend on available history. The selection overlay starts at 70% opacity and grows denser.
-
-### Tablet layout
-
-- Collapse or expand drawing tools on main and replay charts, and the replay account statistics strip on Android tablets and iPad.
-
-### Drawings and orders
-
-- Reorganize drawing context menus and mark the selected visibility setting. Replay supports on-device drawing synchronization.
-- Prepare a confirmed pending order from a long or short position drawing, choosing a limit or stop order from the entry and current quote. Replay uses its local simulated account; incompatible or unreadable account order-risk settings block this action.
-
-### Continuous contracts and closed markets
-
-- Improve matching for index futures continuous contracts and closed-market displays across contracts. Completed-session matching is display-only; live contract confirmation is still required for trading.
-- Show the last Bid/Ask when the broker or current connection provides it, and show a closed-market message when order entry is unavailable because the market is closed.
-
-### Order panel and notices
-
-- Show the platform alias or platform name in order tickets, center desktop and tablet action notices, and avoid hover highlighting on the active tab.
+- Offer replay update intervals appropriate to the chart and available history, show future bars with a fading selection mask, and stabilize the price axis during small-interval replay.
+- Allow drawing tools and replay account statistics to collapse on Android tablets and iPad; refine drawing menus and support on-device drawing synchronization in replay.
+- Prepare a confirmed limit or stop order from a long or short position drawing. Replay uses its simulated account and existing risk checks remain in effect.
+- Improve continuous-contract matching and closed-market quotes. Reuse the first saved match within a matching period, rematch in the background at the regular weekly open while running, or refresh manually. Close-price matches are display-only until confirmed live for trading.
+- Cache Tradovate ETH and RTH intraday history separately by symbol and interval, up to 2,500 bars per series. Show recent data first and load older history in the background.
+- Allow auto-fit to be disabled on live and replay charts. Optionally check for stable updates at startup using the setting in the app.
+- Show the platform alias or name in order tickets, refine desktop and tablet notices, and fix a possible Android broker-login crash after activation or upgrade.
 
 # v1.8.3
 

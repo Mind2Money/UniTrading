@@ -26,12 +26,13 @@ class HistoryPreloadTest {
     private class Wire : TradovateWire {
         val delegate = MockTradovateWire()
         class Chart(val symbol: String, val minutes: Long, val range: JsonObject, val historicalId: Int, val realtimeId: Int) {
-            val firstPage get() = range.long("asMuchAsElements") == CHART_BARS.toLong()
+            val firstPage get() = (range.long("asMuchAsElements") ?: 0L) > 1L
             val ids get() = listOf(historicalId.toString(), realtimeId.toString())
         }
         val charts = mutableListOf<Chart>()
         val cancelled = mutableListOf<String>()
         val markets = mutableListOf<MockTradovateWire.MockSocket>()
+        var lastBar = NOW
         var serverBars = CHART_BARS + 500
         var pageLimit = 700
         var sameId = false
@@ -85,7 +86,7 @@ class HistoryPreloadTest {
                     val start = range.str("asFarAsTimestamp")?.let { Instant.parse(it).toEpochMilliseconds() } ?: 0
                     val end = range.str("closestTimestamp")?.let { Instant.parse(it).toEpochMilliseconds() } ?: NOW
                     val count = minOf(range.long("asMuchAsElements")?.toInt() ?: Int.MAX_VALUE, pageLimit)
-                    val times = List(serverBars) { NOW - it * step }.filter { it in start..end }.sorted().takeLast(count)
+                    val times = List(serverBars) { lastBar - it * step }.filter { it in start..end }.sorted().takeLast(count)
                     if (times.isNotEmpty()) {
                         val bars = times.joinToString(",") { """{"timestamp":"${Instant.fromEpochMilliseconds(it)}","open":5500,"high":5502,"low":5499,"close":5500.25,"upVolume":3,"downVolume":2}""" }
                         socket.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$historicalId,"s":"db","bars":[$bars]}]}}]""")
@@ -129,6 +130,28 @@ class HistoryPreloadTest {
         assertTrue(wire.of(Timeframe.M1).size > 10)
         assertEquals(live, broker.history("MESZ6", M5))
         assertTrue(wire.of(Timeframe.M1).flatMap { it.ids }.all { it in wire.cancelled })
+    }
+
+    @Test fun openingPrefetchedRegularChartShowsSavedPeriodWhileNetworkIsStalled() = runTest {
+        val recent = Instant.parse("2026-12-29T17:00:00Z").toEpochMilliseconds()
+        val wire = Wire().apply { lastBar = recent; pageLimit = 500 }
+        val store = Store()
+        val broker = ready(wire, store) { recent }
+        val key = "MESZ6" to M5
+        broker.preloadHistory(listOf(key))
+        broker.watchRegularHistory(emptyList(), listOf(key))
+        runCurrent()
+        advanceTimeBy(1_100); runCurrent()
+        val rth = CandleCache(store, "rth-chi0830-1515-v1-demo-42").read(key, recent)
+        val eth = CandleCache(store, NAMESPACE).read(key, recent)
+        assertTrue(rth.isNotEmpty())
+        assertTrue(eth.size > rth.size)
+        assertTrue(rth.last().timeMs < recent) // Current RTH candle is still forming.
+        wire.stalled += "MESZ6" to Timeframe.M1
+        broker.watchRegularHistory(listOf(key), emptyList())
+        runCurrent()
+        assertEquals(rth, broker.regularHistory.value[key])
+        assertEquals(eth, broker.history(key.first, key.second))
     }
 
     @Test fun listedSeriesAreReadWholeAndCachedWithoutTouchingTheChart() = runTest {

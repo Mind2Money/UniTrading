@@ -24,6 +24,9 @@ class MemorySnapshotStore : SnapshotStore {
 }
 
 class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false) {
+    internal var startupUpdateAttempted = false
+    internal var startupUpdateWaiting = false
+    internal val startupUpdateRelease = MutableStateFlow<AppRelease?>(null)
     val startupError = MutableStateFlow<String?>(null)
     val storageError = MutableStateFlow<String?>(null)
     val paused = MutableStateFlow(false)

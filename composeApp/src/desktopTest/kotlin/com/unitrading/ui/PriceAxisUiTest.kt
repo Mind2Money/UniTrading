@@ -21,7 +21,7 @@ class PriceAxisUiTest {
     private val broker = OfflineOrderBroker()
     private lateinit var runtime: TradingRuntime
 
-    @Test fun autoFitMenuStaysCheckedAfterDraggingChart() {
+    @Test fun autoFitSurvivesDraggingAndCanBeTurnedOffAndOn() {
         runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = true).apply { paused.value = true }
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
         compose.onNodeWithTag("quick-login-picker").performClick()
@@ -35,7 +35,20 @@ class PriceAxisUiTest {
         val state = chart.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
         assertTrue(state.contains("auto:true"), state)
         compose.onNodeWithTag("price-axis-menu-button").performClick()
-        compose.onNodeWithText("✓  自动适应屏幕").assertExists()
+        compose.onNodeWithText("✓  自动适应屏幕").performClick()
+        compose.waitForIdle()
+        assertFalse(runtime.chartPreferences.priceAxis.value.fitAllBars)
+        val manual = chart.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+        assertTrue(manual.contains("auto:false"), manual)
+        for (field in listOf("low:", "high:")) {
+            assertEquals(state.substringAfter(field).substringBefore(';'), manual.substringAfter(field).substringBefore(';'))
+        }
+        compose.onNodeWithTag("price-axis-menu-button").performClick()
+        compose.onNodeWithText("✓  自动适应屏幕").assertDoesNotExist()
+        compose.onNodeWithText("自动适应屏幕", substring = true).performClick()
+        compose.waitForIdle()
+        assertTrue(runtime.chartPreferences.priceAxis.value.fitAllBars)
+        assertTrue(chart.fetchSemanticsNode().config[SemanticsProperties.StateDescription].contains("auto:true"))
     }
 
     @Test fun labelsAndLinesShareOneMenuAndStillControlTheirSettings() {

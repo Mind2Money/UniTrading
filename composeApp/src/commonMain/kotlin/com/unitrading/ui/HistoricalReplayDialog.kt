@@ -691,6 +691,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     chooseStartIndex(index)
                                 } else null,
                                 replayStartReferenceTime = if (selectingBar) current.timeMs else null,
+                                replayAxisSession = if (selectingBar) null else "$recordId:$start:$cellRegular",
                                 showNavigation = false, showWatermark = true, chartTimeZone = input.zone))
                         if (!useSource && visible.isEmpty()) Surface(Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh) {

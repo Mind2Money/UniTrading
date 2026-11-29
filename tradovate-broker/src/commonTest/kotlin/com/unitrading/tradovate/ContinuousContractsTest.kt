@@ -14,6 +14,7 @@ class ContinuousContractsTest {
         var clock = CONTINUOUS_TIME
         var leader = "${root}Z6"
         var failMapping = false
+        var failSavedContractLookup = false
         var missingVolume = false
         var emptySymbols = emptySet<String>()
         var dailyMode: String? = "RealTime"
@@ -63,6 +64,13 @@ class ContinuousContractsTest {
                 val ids = path.substringAfter("masterids=").split(',').map(String::toLong)
                 JsonArray(contracts.filter { it.long("contractMaturityId") in ids })
             }
+            path.startsWith("contract/item?id=") -> {
+                if (failSavedContractLookup) error("temporary metadata failure")
+                contracts.firstOrNull { it.long("id") == path.substringAfter("id=").toLongOrNull() }
+                    ?: error("contract not found")
+            }
+            path.startsWith("contractMaturity/item?id=") -> maturities.firstOrNull { it.long("id") == path.substringAfter("id=").toLongOrNull() }
+                ?: error("maturity not found")
             path.startsWith("contractMaturity/items") -> { maturityBatchRequests++; JsonArray(maturities) }
             path.startsWith("tradingSession/ldeps") -> JsonArray(sessions.filter { !omitFutureSessions || timestamp(it.str("endTime")!!)!! <= clock })
             else -> delegate.request(hosts, token, method, path, body)
@@ -231,6 +239,105 @@ class ContinuousContractsTest {
         runCurrent()
     }
 
+    @Test fun sameDayCachedMatchRestoresWithoutRankingAndStillRequiresLiveQuotes() = runTest {
+        val cache = MemoryCache()
+        val wire = Wire()
+        val key = "continuous-daily-v1-demo-42"
+        val saved = DailyContinuousMatches(cache, key)
+        saved.load()
+        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
+            timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
+        saved.save(saved.snapshot())
+        val broker = ready(wire, cache)
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals(0, wire.mappingRequests)
+        assertTrue(wire.quoteSubscriptions.contains("MESZ6"))
+        assertFalse(wire.quoteSubscriptions.contains("MESH7"))
+        wire.clock += 60_000
+        assertFalse(broker.openSession("100").preview(request()).valid, "A restored mapping still needs fresh Bid/Ask")
+        broker.refreshContinuousQuotes(setOf("@MES"))
+        runCurrent()
+        assertTrue(wire.mappingRequests > 0, "Manual refresh performs a new match")
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+    }
+
+    @Test fun transientMetadataFailureKeepsSavedMatchAndDoesNotRematch() = runTest {
+        val cache = MemoryCache()
+        val wire = Wire()
+        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
+        saved.load()
+        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
+            timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
+        saved.save(saved.snapshot())
+        wire.failSavedContractLookup = true
+        val broker = ready(wire, cache)
+        assertEquals(0, wire.mappingRequests, "An unavailable metadata check must not rerun matching")
+        val pending = broker.instruments.single { it.symbol == "@MES" }
+        assertNull(pending.executionSymbol)
+        assertEquals("已保存匹配待核对", pending.tradeSymbolStatus)
+        assertFalse(broker.openSession("100").preview(request()).valid)
+
+        wire.failSavedContractLookup = false
+        wire.clock += 61_000
+        broker.refreshContinuous("@MES")
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(0, wire.mappingRequests, "Rechecking the saved contract must not rank candidates")
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+    }
+
+    @Test fun openAppKeepsMatchOverDayBoundaryAndNextLoginRematches() = runTest {
+        val cache = MemoryCache()
+        val wire = Wire().apply { clock = timestamp("2026-12-30T23:59:00Z")!! }
+        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
+        saved.load()
+        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
+            timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
+        saved.save(saved.snapshot())
+        val broker = ready(wire, cache)
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals(0, wire.mappingRequests)
+
+        wire.clock = timestamp("2026-12-31T00:00:01Z")!!
+        wire.delegate.market.quote(time = wire.clock)
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals(0, wire.mappingRequests, "Leaving the app open does not trigger another match")
+        assertTrue(broker.openSession("100").preview(request()).valid, "The retained match can use fresh quotes")
+
+        val nextLoginWire = Wire().apply { clock = wire.clock }
+        val nextLogin = ready(nextLoginWire, cache)
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertTrue(nextLoginWire.mappingRequests > 0, "A login after Beijing 08:00 requests a new match")
+        assertNull(nextLogin.instruments.single { it.symbol == "@MES" }.executionSymbol)
+    }
+
+    @Test fun runningAppRematchesOnceAtWeeklyOpen() = runTest {
+        val cache = MemoryCache()
+        val open = timestamp("2026-12-27T23:00:00Z")!!
+        val wire = Wire().apply { clock = open - 60_000 }
+        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
+        saved.load()
+        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
+            timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
+        saved.save(saved.snapshot())
+        val broker = ready(wire, cache)
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals(0, wire.mappingRequests)
+        wire.clock = open + 1000
+        assertFalse(broker.openSession("100").preview(request()).valid, "Last week's mapping is not authorized")
+        advanceTimeBy(15_000)
+        runCurrent()
+        assertTrue(wire.mappingRequests > 0, "Weekly opening triggers a background match")
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        val requested = wire.mappingRequests
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(requested, wire.mappingRequests, "The unresolved match is not restarted on every tick")
+    }
+
     @Test fun indexLivePriceMatchingUsesTheDatedContractAndRejectsOldMapping() = runTest {
         val wire = Wire()
         val broker = ready(wire)
@@ -266,6 +373,57 @@ class ContinuousContractsTest {
         val session = broker.openSession("100")
         assertFalse(session.preview(request()).valid)
         assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+    }
+
+    @Test fun closedReferenceIsSavedAndReusedOnSameDayWithoutMatchingAgain() = runTest {
+        val cache = MemoryCache()
+        val firstWire = Wire().apply { closedPriceFixture = true; clock = timestamp("2026-12-31T23:15:00Z")!! }
+        val first = ready(firstWire, cache)
+        advanceTimeBy(8_000); runCurrent()
+        assertEquals("MESZ6", first.instruments.single { it.symbol == "@MES" }.quoteSymbol)
+        assertTrue(firstWire.mappingRequests > 0)
+        assertNotNull(cache.values["continuous-daily-v1-demo-42"])
+
+        val secondWire = Wire().apply { closedPriceFixture = true; clock = firstWire.clock }
+        val second = ready(secondWire, cache)
+        val restored = second.instruments.single { it.symbol == "@MES" }
+        assertEquals("MESZ6", restored.quoteSymbol)
+        assertNull(restored.executionSymbol, "A cached close-price reference must not authorize orders")
+        assertEquals(0, secondWire.mappingRequests, "Restart must reuse the reference without looking up candidate months")
+        assertFalse(second.openSession("100").preview(request()).valid)
+        second.refreshContinuousQuotes(setOf("@MES"))
+        runCurrent()
+        assertTrue(secondWire.mappingRequests > 0, "Manual refresh still starts a new match")
+    }
+
+    @Test fun liveMatchIsSavedAndReusedAfterBrokerRestart() = runTest {
+        val cache = MemoryCache()
+        val firstWire = Wire()
+        val first = ready(firstWire, cache)
+        matchIndex(firstWire)
+        assertEquals("MESZ6", first.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        val secondWire = Wire().apply { clock = firstWire.clock }
+        val second = ready(secondWire, cache)
+        assertEquals("MESZ6", second.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals(0, secondWire.mappingRequests)
+    }
+
+    @Test fun runningAppRematchesSavedClosedReferenceAtWeeklyOpen() = runTest {
+        val cache = MemoryCache()
+        val open = timestamp("2026-12-27T23:00:00Z")!!
+        val wire = Wire().apply { clock = open - 60_000 }
+        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
+        saved.load()
+        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6", timestamp("2027-03-20T00:00:00Z")!!,
+            wire.clock, liveConfirmed = false))
+        saved.save(saved.snapshot())
+        val broker = ready(wire, cache)
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.quoteSymbol)
+        assertEquals(0, wire.mappingRequests)
+        wire.clock = open + 1_000
+        advanceTimeBy(15_000); runCurrent()
+        assertTrue(wire.mappingRequests > 0)
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
     }
 
     @Test fun continuousChartAndDatedExecutionUseSeparateSymbols() = runTest {
