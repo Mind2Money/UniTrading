@@ -144,7 +144,9 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
             measurer.measure(label, itemText, softWrap = false).size.width +
                 (key?.let { measurer.measure(it, shortcutText, softWrap = false).size.width } ?: 0)
         } ?: 0
-        maxOf(300.dp, with(density) { widest.toDp() } + 96.dp)
+        // The menu reserves a leading icon slot, shortcut slot and their padding on top of the text.
+        // Keep sufficient room for the platform's minimum touch-target sizing as well.
+        maxOf(340.dp, with(density) { widest.toDp() } + 160.dp)
     } else 0.dp
     val itemSize = if (compactVisual) Modifier.heightIn(min = 44.dp) else Modifier.width(desktopWidth)
     Box(Modifier.offset { IntOffset(menu.at.x.roundToInt(), menu.at.y.roundToInt()) }) {
