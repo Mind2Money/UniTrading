@@ -2,7 +2,13 @@
 
 ## 简体中文
 
+- 主图和回放图右下角的价格轴设置支持取消「自动适应屏幕」。取消时保留当前价格范围，再次勾选后恢复自动缩放。
+- 回放跟随最新 K 线时，价格轴在正常波动范围内保持稳定，减少小周期回放中的画面抖动。
+
 ## English
+
+- Turn off Auto fit in the price-axis settings on live and replay charts to keep the current price range. Turn it back on to resume automatic scaling.
+- The replay price axis stays steady during small price movements while following the latest bar.
 
 # v1.8.4
 

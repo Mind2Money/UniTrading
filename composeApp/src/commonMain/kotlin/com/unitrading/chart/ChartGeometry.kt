@@ -148,6 +148,33 @@ data class PriceScale(val low: Double, val high: Double, val top: Float, val bot
     }
 }
 
+/** The last replay axis and the number of consecutive bars that need less than one third of its height. */
+internal data class ReplayAxisWindow(val scale: PriceScale, val barTime: Long, val narrowBars: Int = 0)
+
+/** Keep a replay's grid still across updates to a bar as well as new bars. A breakout gets headroom immediately.
+ * After a large move leaves the viewport, 16 consecutive quieter bars may tighten the scale again.
+ */
+internal fun replayAxisWindow(previous: ReplayAxisWindow?, requested: PriceScale, barTime: Long, tickSize: Long): ReplayAxisWindow {
+    val needed = maxOf(requested.high - requested.low, tickSize * 24.0)
+    if (previous != null && barTime >= previous.barTime) {
+        val held = previous.scale
+        val fits = requested.low >= held.low && requested.high <= held.high
+        val quiet = needed * 3 < held.high - held.low
+        val narrowBars = when {
+            !quiet -> 0
+            barTime > previous.barTime -> previous.narrowBars + 1
+            else -> previous.narrowBars
+        }
+        if (fits && narrowBars < 16) {
+            return ReplayAxisWindow(requested.copy(low = held.low, high = held.high), barTime, narrowBars)
+        }
+    }
+    val middle = (requested.high + requested.low) / 2
+    val span = needed * 1.4
+    val low = maxOf(minOf(0.0, requested.low), middle - span / 2)
+    return ReplayAxisWindow(requested.copy(low = low, high = low + span), barTime)
+}
+
 /** Continuous bar coordinates preserve fractional movement and allow space after the latest bar. */
 data class ChartViewport(val count: Double = 80.0, val offset: Double = 0.0) {
     /** Allow dense views down to half a device pixel per bar while capping the total. */

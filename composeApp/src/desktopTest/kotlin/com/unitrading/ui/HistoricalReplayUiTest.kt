@@ -72,6 +72,29 @@ class HistoricalReplayUiTest {
         assertTrue(requested)
     }
 
+    @Test fun oneMinuteReplayKeepsGridStillAcrossSmallMovesAndShowsABreakout() {
+        val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
+            minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
+        val closes = listOf(10_000L, 10_025L, 9_975L, 10_050L, 12_000L, 12_025L)
+        val bars = closes.mapIndexed { i, price ->
+            Candle(1_700_000_040_000L + i * 60_000L, price, price + 25, price - 25, price)
+        }
+        compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
+            ChartTimeZone.SHANGHAI, bars, emptyList())) {} } }
+        awaitReplay()
+        val chart = compose.onNodeWithTag("trading-chart")
+        val first = chart.chartAxis(1f)
+        repeat(3) {
+            compose.onNodeWithTag("replay-next").performClick()
+            val next = chart.chartAxis(1f)
+            assertEquals(first.low, next.low)
+            assertEquals(first.high, next.high)
+        }
+        compose.onNodeWithTag("replay-next").performClick()
+        val afterGap = chart.chartAxis(1f)
+        assertTrue(afterGap.high > first.high && afterGap.high >= 12_025)
+    }
+
     @Test fun replayIntervalsShareLiveSettingsWithoutRestartingTheSimulation() {
         val broker = OfflineOrderBroker()
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
@@ -423,7 +446,10 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("price-axis-menu-button").performClick()
         compose.onNodeWithText("自动适应屏幕", substring = true).performClick()
         compose.onNodeWithTag("price-axis-menu-button").performClick()
-        compose.onNodeWithText("自动适应屏幕", substring = true).assertTextContains("✓", substring = true)
+        compose.onNodeWithText("✓  自动适应屏幕").performClick()
+        compose.onNodeWithTag("price-axis-menu-button").performClick()
+        compose.onNodeWithText("自动适应屏幕", substring = true).assertExists()
+        compose.onNodeWithText("✓  自动适应屏幕").assertDoesNotExist()
         compose.onNodeWithText("反转价格轴", substring = true).performClick()
         compose.onNodeWithText("反转价格轴", substring = true).assertTextContains("✓", substring = true)
         compose.onNodeWithText("常规", substring = true).performClick()

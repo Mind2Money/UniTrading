@@ -125,7 +125,7 @@ fun TradingChart(
     /** Whether a kept axis was checked against the bars it opened on; see [PriceScale.suits]. */
     var manualChecked by remember(accountKey, instrument.symbol, timeframe) { mutableStateOf(manualScale == null) }
     /** The middle of the automatic axis while it follows the price; see [PriceScale.followedCenter]. */
-    val autoCenter = remember(accountKey, instrument.symbol, timeframe) { doubleArrayOf(Double.NaN) }
+    val autoCenter = remember(accountKey, instrument.symbol, timeframe, chrome.replayAxisSession) { doubleArrayOf(Double.NaN) }
     /** Locked, the wheel moves the chart back and forth through time instead of zooming it. */
     val locked = chrome.locked
     var previousCandles by remember(accountKey, instrument.symbol, timeframe) { mutableStateOf(candles) }
@@ -177,13 +177,19 @@ fun TradingChart(
     var axisMenu by remember { mutableStateOf(false) }
     var axisPage by remember { mutableStateOf(0) }
     // The phone axis is measured from its displayed labels after the price scale is known.
-    var phonePriceColumn by remember(instrument.symbol) { mutableStateOf(with(density) { 48.dp.toPx() }) }
+    var phonePriceColumn by remember(instrument.symbol, axis.mode, density, chrome.replayAxisSession) { mutableStateOf(with(density) { 48.dp.toPx() }) }
     // Tablets reclaim chart width, while long symbols and prices still receive enough space.
     val priceColumn = if (chrome.tabletCompactAxis) {
         val samples = listOfNotNull(instrument.symbol, (quote ?: chrome.statusQuote)?.bid?.let { "Bid ${instrument.formatPrice(it)}" },
             (quote ?: chrome.statusQuote)?.ask?.let { "Ask ${instrument.formatPrice(it)}" }, candles.maxOfOrNull { it.high }?.let(instrument::formatPrice),
             candles.minOfOrNull { it.low }?.let(instrument::formatPrice), "00:00:00")
-        maxOf(with(density) { 68.dp.toPx() }, samples.maxOf { textMeasurer.measure(it, TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")).size.width.toFloat() } + with(density) { 12.dp.toPx() })
+        val measured = maxOf(with(density) { 68.dp.toPx() }, samples.maxOf { textMeasurer.measure(it, TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")).size.width.toFloat() } + with(density) { 12.dp.toPx() })
+        if (chrome.replayAxisSession != null) {
+            var widest by remember(instrument.symbol, chrome.replayAxisSession, axis.mode, density) { mutableStateOf(measured) }
+            val width = maxOf(measured, widest)
+            SideEffect { widest = width }
+            width
+        } else measured
     } else if (chrome.phoneContextMenu) phonePriceColumn else with(density) { 84.dp.toPx() }
     val innerMargin = with(density) { 12.dp.toPx() }
     val left = if (axis.left) priceColumn else innerMargin
@@ -290,10 +296,26 @@ fun TradingChart(
         ?.let { PriceScale.followedCenter(autoCenter[0].takeUnless { c -> c.isNaN() }, it, fitted.high - fitted.low) }
     SideEffect { autoCenter[0] = autoMiddle ?: Double.NaN }
     // Older bars far from the price may leave a centred axis; the newest fifth of the screen always stays in view.
-    val automatic = autoMiddle?.let {
+    val requestedScale = autoMiddle?.let {
         val recent = visible.takeLast(maxOf(10, visible.size / 5)).flatMap { bar -> listOf(bar.low, bar.high) }
         PriceScale.centered(visible, tradingPrices + recent + pineScaleValues, it, top, plotBottom)
     } ?: fitted
+    // A scrolling replay advances the first visible bar on every step. Keep both the grid and its percent/index
+    // reference while following. Panning, zooming, switching session or choosing a new start fits a fresh view.
+    val firstOpen = visible.firstOrNull()?.open?.takeIf { it > 0 } ?: 1L
+    val replayFit = if (chrome.replayAxisSession != null && visible.isNotEmpty() && range.last == candles.lastIndex) {
+        key(accountKey, instrument.symbol, timeframe, chrome.replayAxisSession, viewport, axis.mode) {
+            val reference = remember { firstOpen }
+            val automaticScale = if (manualScale == null && drag == null) {
+                val previous = remember(axis.fitAllBars, axis.chartOnly, axis.lockRatio) { arrayOfNulls<ReplayAxisWindow>(1) }
+                val next = replayAxisWindow(previous[0], requestedScale, visible.last().timeMs, instrument.tickSize)
+                SideEffect { previous[0] = next }
+                next.scale
+            } else requestedScale
+            automaticScale to reference
+        }
+    } else null
+    val automatic = replayFit?.first ?: requestedScale
     // A kept axis that no longer suits the bars (the market moved away, other price units) gives way to the automatic one.
     LaunchedEffect(manualChecked, candles.isEmpty()) {
         if (!manualChecked && candles.isNotEmpty()) {
@@ -301,8 +323,8 @@ fun TradingChart(
             manualChecked = true
         }
     }
-    // The reference is the first visible bar's open. Only axis text is rebased; broker prices stay absolute.
-    val axisReference = visible.firstOrNull()?.open?.takeIf { it > 0 } ?: 1L
+    // Only the axis text is rebased; broker prices stay absolute.
+    val axisReference = replayFit?.second ?: firstOpen
     fun axisPrice(price: Long): String = when (axis.mode) {
         PriceScaleMode.PERCENT -> formatFixed((((price.toDouble() / axisReference) - 1.0) * 10_000).roundToLong(), 2) + "%"
         PriceScaleMode.INDEXED -> formatFixed((price.toDouble() / axisReference * 10_000).roundToLong(), 2)
@@ -335,7 +357,8 @@ fun TradingChart(
         val measured = samples.maxOf { textMeasurer.measure(it, textStyle).size.width.toFloat() }
         val desired = maxOf(with(density) { 44.dp.toPx() }, measured + with(density) { 14.dp.toPx() })
         // Keep the plot and its hit regions stable while an order line is being dragged.
-        SideEffect { if (drag == null && phonePriceColumn != desired) phonePriceColumn = desired }
+        val width = if (chrome.replayAxisSession != null) maxOf(desired, phonePriceColumn) else desired
+        SideEffect { if (drag == null && phonePriceColumn != width) phonePriceColumn = width }
     }
     var previousAxis by remember { mutableStateOf(Triple(axis.mode, axis.inverted, axis.left)) }
     LaunchedEffect(axis.mode, axis.inverted, axis.left) {
@@ -1099,9 +1122,16 @@ fun TradingChart(
                         .background(colors.Surface.copy(alpha = .94f), RoundedCornerShape(10.dp)).testTag("price-axis-menu-button")) {
                         Icon(AppIcons.Settings, contentDescription = "价格轴设置", modifier = Modifier.size(if (mobilePlatform) 24.dp else 25.dp), tint = colors.Accent)
                     }
-                    PriceAxisMenu(axisMenu, axisPage, axis, manualScale == null && axis.fitAllBars, logarithmic || visible.all { it.low > 0 },
+                    val fitting = axis.fitAllBars && manualScale == null
+                    PriceAxisMenu(axisMenu, axisPage, axis, fitting, logarithmic || visible.all { it.low > 0 },
                         onPage = { axisPage = it }, onDismiss = { axisMenu = false },
-                        onChange = { chrome.onPriceAxis(it) }, onAuto = { chrome.onPriceAxis(axis.copy(fitAllBars = true)); manualScale = null; ratio[0] = Double.NaN; axisMenu = false })
+                        onChange = chrome.onPriceAxis, onAuto = {
+                            // Keep the displayed bounds when switching to manual scaling.
+                            manualScale = if (fitting && visible.isNotEmpty()) scale else null
+                            chrome.onPriceAxis(axis.copy(fitAllBars = !fitting))
+                            ratio[0] = Double.NaN
+                            axisMenu = false
+                        })
                 }
                 crosshairY?.takeIf { axis.showPlus && it in top..plotBottom && plotMenu == null }?.let { y ->
                     val axisX = if (axis.left) left - with(density) { 24.dp.toPx() } else right
@@ -1284,6 +1314,8 @@ class ChartChrome(
     /** When choosing a replay start, a tap selects a visible bar instead of a chart action. */
     val onReplayStartSelection: ((Long) -> Unit)? = null,
     val replayStartReferenceTime: Long? = null,
+    /** Identifies the replay start and session whose automatically following price axis should stay stable. */
+    val replayAxisSession: String? = null,
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */

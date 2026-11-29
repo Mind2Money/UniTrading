@@ -5,6 +5,29 @@ import kotlin.math.abs
 import kotlin.test.*
 
 class ChartGeometryTest {
+    @Test fun replayGridHoldsWithinRangeAndExpandsImmediatelyOnABreakout() {
+        val target = PriceScale(9_990.0, 10_010.0, 20f, 340f)
+        var held = replayAxisWindow(null, target, 0, tickSize = 25)
+        val original = held.scale
+        // Multiple updates to one bar, seconds and irregular bars use the same price thresholds.
+        for (time in listOf(0L, 1L, 999L, 1_000L, 60_000L)) {
+            for (price in listOf(10_050.0, 9_950.0, 10_025.0)) {
+                held = replayAxisWindow(held, target.copy(low = price - 25, high = price + 25), time, 25)
+                assertEquals(original, held.scale)
+            }
+        }
+        val gap = target.copy(low = 9_900.0, high = 12_000.0)
+        held = replayAxisWindow(held, gap, 61_000L, 25)
+        assertTrue(held.scale.high > gap.high && held.scale.low < gap.low)
+        val expanded = held.scale
+        repeat(25) { held = replayAxisWindow(held, target, 61_000L, 25) }
+        assertEquals(expanded, held.scale, "Repeated updates to one bar cannot cause contraction")
+        repeat(15) { held = replayAxisWindow(held, target, 62_000L + it, 25) }
+        assertEquals(expanded, held.scale)
+        held = replayAxisWindow(held, target, 63_000L, 25)
+        assertEquals(original, held.scale)
+    }
+
     @Test fun priceLabelsFitShortAndTallPanesWithoutGettingTooDense() {
         assertEquals(1, priceAxisIntervals(0f, 1f, 14f))
         assertEquals(2, priceAxisIntervals(128f, 1f, 14f))
