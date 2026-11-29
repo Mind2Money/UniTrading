@@ -104,7 +104,7 @@ class HistoricalReplayUiTest {
 
     @Test fun replayIntervalsShareLiveSettingsWithoutRestartingTheSimulation() {
         val broker = OfflineOrderBroker()
-        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        val runtime = TradingRuntime(MemorySnapshotStore().apply { write("beginner-guide-v1", "completed") }, listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
         compose.setContent { TradingScreen(runtime) }
         compose.onNodeWithTag("open-historical-replay").performScrollTo().performClick()
         compose.onNodeWithTag("replay-begin").performScrollTo().performClick()
@@ -325,7 +325,7 @@ class HistoricalReplayUiTest {
 
     @Test fun replayDrawingMenuSharesGlobalDrawingsAndOrdersOnlyInReplay() {
         val broker = OfflineOrderBroker()
-        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = true).apply { paused.value = true }
+        val runtime = TradingRuntime(MemorySnapshotStore().apply { write("beginner-guide-v1", "completed") }, listOf(broker), includeDemoBrokers = true).apply { paused.value = true }
         compose.setContent { TradingScreen(runtime) }
         compose.onNodeWithTag("quick-login-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
@@ -374,7 +374,7 @@ class HistoricalReplayUiTest {
 
     @Test fun openingReplayFromConnectedWorkspaceNeverSendsBrokerOrders() {
         val broker = OfflineOrderBroker()
-        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = true).apply { paused.value = true }
+        val runtime = TradingRuntime(MemorySnapshotStore().apply { write("beginner-guide-v1", "completed") }, listOf(broker), includeDemoBrokers = true).apply { paused.value = true }
         compose.setContent { TradingScreen(runtime) }
         compose.onNodeWithTag("quick-login-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
@@ -398,7 +398,7 @@ class HistoricalReplayUiTest {
 
     @Test fun setupRestrictsReplaySymbolsAndUsesTheRequestedDates() {
         val broker = OfflineOrderBroker()
-        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        val runtime = TradingRuntime(MemorySnapshotStore().apply { write("beginner-guide-v1", "completed") }, listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
         compose.setContent { TradingScreen(runtime) }
         compose.onNodeWithTag("open-historical-replay").performScrollTo().performClick()
         compose.onNodeWithTag("replay-range-start").performScrollTo().performClick()

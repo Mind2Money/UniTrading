@@ -29,7 +29,7 @@ class ChartContextMenuUiTest {
     private lateinit var runtime: TradingRuntime
 
     private fun render(skipConfirmation: Boolean = false) {
-        runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = true).apply { paused.value = true }
+        runtime = TradingRuntime(MemorySnapshotStore().apply { write("beginner-guide-v1", "completed") }, listOf(broker), includeDemoBrokers = true).apply { paused.value = true }
         if (skipConfirmation) runBlocking { assertTrue(runtime.tradingPreferences.setSkipConfirmation(true)) }
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
         compose.onNodeWithTag("quick-login-picker").performClick()
