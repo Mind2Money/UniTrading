@@ -3,11 +3,13 @@
 ## 简体中文
 
 - 修复小周期历史回放时，时间轴刻度随每根 K 线跳动的问题。
+- 平滑回放中新增 K 线时的图表滚动，并调整回放、全屏和布局入口图标。
 - 统一主图和回放图的右键菜单字体，并适配平板和手机的紧凑界面。
 
 ## English
 
 - Keep time-axis ticks anchored to their candles during small-interval historical replay.
+- Smooth chart movement when replay adds a candle and refine the replay, fullscreen and layout icons.
 - Make chart context menu text consistent on desktop, with compact sizing on tablets and phones.
 
 # v1.8.4

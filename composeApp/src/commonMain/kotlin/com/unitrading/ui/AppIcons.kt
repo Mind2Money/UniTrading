@@ -85,6 +85,8 @@ internal object AppIcons {
     val Logout by lazy { icon("Logout", mirrored = true, paths = arrayOf("M17 8l-1.41 1.41L17.17 11H9v2h8.17l-1.58 1.58L17 16l4 -4L17 8zM5 5h7V3H5C3.9 3 3 3.9 3 5v14c0 1.1 0.9 2 2 2h7v-2H5V5z")) }
     val Pause by lazy { icon("Pause", paths = arrayOf("M6 19h4L10 5L6 5v14zM14 5v14h4L18 5h-4z")) }
     val PlayArrow by lazy { icon("PlayArrow", paths = arrayOf("M10 8.64L15.27 12L10 15.36V8.64M8 5v14l11 -7L8 5z")) }
+    /** Two outlined rewind triangles, used for the historical replay entry. */
+    val ReplayEntry by lazy { icon("ReplayEntry", paths = arrayOf("M11 5L3 12l8 7V5zm-1.5 3.3v7.4L5.3 12l4.2-3.7zM21 5l-8 7 8 7V5zm-1.5 3.3v7.4L15.3 12l4.2-3.7z")) }
     val DeleteSweep by lazy { icon("DeleteSweep", paths = arrayOf("M15 16h4v2h-4zM15 8h7v2h-7zM15 12h6v2h-6zM3 18c0 1.1 0.9 2 2 2h6c1.1 0 2 -0.9 2 -2L13 8L3 8v10zM5 10h6v8L5 18v-8zM10 4L6 4L5 5L2 5v2h12L14 5h-3z")) }
     val Info by lazy { icon("Info", paths = arrayOf("M11 7h2v2h-2zM11 11h2v6h-2zM12 2C6.48 2 2 6.48 2 12s4.48 10 10 10s10 -4.48 10 -10S17.52 2 12 2zM12 20c-4.41 0 -8 -3.59 -8 -8s3.59 -8 8 -8s8 3.59 8 8s-3.59 8 -8 8z")) }
     val ErrorOutline by lazy { icon("ErrorOutline", paths = arrayOf("M11 15h2v2h-2v-2zM11 7h2v6h-2L11 7zM11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0 -8 -3.58 -8 -8s3.58 -8 8 -8s8 3.58 8 8s-3.58 8 -8 8z")) }
