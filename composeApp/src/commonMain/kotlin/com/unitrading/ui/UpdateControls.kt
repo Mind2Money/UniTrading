@@ -13,7 +13,7 @@ import com.unitrading.broker.BrokerRegistry
 import com.unitrading.chart.dateTime
 import kotlinx.coroutines.delay
 
-/** Version, update check and, where the app can replace itself, one-press update. Nothing here checks or downloads until the user presses a row. */
+/** Version, manual update check and, where supported, an explicit update action. */
 @Composable
 internal fun AppUpdateRows(updates: AppUpdates, registry: BrokerRegistry, busy: Boolean) {
     val check by updates.check.collectAsState()
@@ -61,7 +61,7 @@ internal fun AppUpdateRows(updates: AppUpdates, registry: BrokerRegistry, busy: 
         SettingsRow(if (available == null) "前往下载 ${it.version}" else "发布页", "查看 ${it.version} 更新说明或手动下载", AppIcons.OpenInNew, "update-release-page", { runCatching { links.openUri(it.pageUrl) } })
     }
     SettingsRow("更新日志", "在 GitHub 查看各版本的更新内容", AppIcons.ReceiptLong, "update-changelog", { runCatching { links.openUri(ReleasePages) } })
-    UpdateNote("只在点击时读取 GitHub 上的公开发布信息，不发送账户数据；不会在后台检查或下载。", "update-privacy", TradingColors.Muted)
+    UpdateNote("自动检查只读取 GitHub 公开发布信息，不发送账户数据；下载和安装需手动操作。", "update-privacy", TradingColors.Muted)
 }
 
 @Composable

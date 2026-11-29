@@ -126,8 +126,11 @@ class SettingsPageTest {
             override fun cancel() = Unit
             override fun finish() = Unit
         }
-        render(width = 1100, height = 900, updates = updates)
+        val runtime = render(width = 1100, height = 900, updates = updates)
         compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-auto-update-check").performScrollTo().assertIsOn().performClick()
+        compose.waitUntil(5_000) { !runtime.tradingPreferences.preferences.value.autoCheckUpdates }
+        compose.onNodeWithTag("settings-auto-update-check").assertIsOff()
         compose.onNodeWithTag("settings-other-section").performScrollTo()
         val updateBottom = compose.onNodeWithTag("update-privacy").fetchSemanticsNode().boundsInRoot.bottom
         val otherTop = compose.onNodeWithTag("settings-other-section").fetchSemanticsNode().boundsInRoot.top

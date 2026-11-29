@@ -224,7 +224,22 @@ internal fun SettingsPage(
                 SettingsRow("重置所有模拟账户", "清空本地模拟交易并恢复初始资金", AppIcons.DeleteSweep, "settings-reset-demo", onReset, destructive = true)
             }
 
-            if (updates != null) SettingsSection("关于与更新") { AppUpdateRows(updates, runtime.registry, busy) }
+            if (updates != null) SettingsSection("关于与更新") {
+                ListItem(
+                    headlineContent = { Text("启动时自动检查更新") },
+                    supportingContent = { Text("发现新版本时弹窗提醒，可在这里关闭。") },
+                    leadingContent = { Icon(AppIcons.Sync, contentDescription = null) },
+                    trailingContent = { Switch(tradingPreferences.autoCheckUpdates, onCheckedChange = null, enabled = !savingTradingPreferences) },
+                    modifier = Modifier.toggleable(tradingPreferences.autoCheckUpdates, enabled = !savingTradingPreferences, role = Role.Switch,
+                        onValueChange = { enabled -> preferenceScope.launch {
+                            if (runtime.tradingPreferences.setAutoCheckUpdates(enabled) && !enabled)
+                                runtime.startupUpdateRelease.value = null
+                        } })
+                        .testTag("settings-auto-update-check"),
+                    colors = settingsRowColors(),
+                )
+                AppUpdateRows(updates, runtime.registry, busy)
+            }
 
             SettingsSection("其他", Modifier.testTag("settings-other-section")) {
                 SettingsRow("活动记录", "查看当前账户的交易与操作记录", AppIcons.History, "open-activity", onActivity, navigates = true)

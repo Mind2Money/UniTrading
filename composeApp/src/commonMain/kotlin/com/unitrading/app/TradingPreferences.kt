@@ -41,6 +41,7 @@ data class TradingPreferences(
     val orderPanelLayout: OrderPanelLayout = OrderPanelLayout.SHEET,
     val orderMoreSettings: Boolean = false,
     val saveWorkspaceOnExit: Boolean = true,
+    val autoCheckUpdates: Boolean = true,
 )
 
 /** Device-wide trading interaction preferences, independent of account snapshots. */
@@ -64,6 +65,7 @@ class TradingPreferencesController(private val store: SnapshotStore) {
     suspend fun setTradingKeys(keys: TradingKeys): Boolean = update { it.copy(tradingKeys = keys) }
     suspend fun setTradeSounds(enabled: Boolean): Boolean = update { it.copy(tradeSounds = enabled) }
     suspend fun setSaveWorkspaceOnExit(enabled: Boolean): Boolean = update { it.copy(saveWorkspaceOnExit = enabled) }
+    suspend fun setAutoCheckUpdates(enabled: Boolean): Boolean = update { it.copy(autoCheckUpdates = enabled) }
 
     /** Saves the changed preferences first; a failed save leaves them as they were. */
     private suspend fun update(change: (TradingPreferences) -> TradingPreferences): Boolean = mutex.withLock {

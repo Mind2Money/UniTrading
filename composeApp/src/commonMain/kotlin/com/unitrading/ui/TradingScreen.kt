@@ -129,6 +129,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         (if (failure.interrupted) " 自动平仓被中断，结果待核对" else " 自动平仓未完成") + "，请检查券商持仓和挂单。", NoticeTone.ATTENTION, persistent = true)
     CompositionLocalProvider(LocalAccountAliases provides aliases) {
     TradingTheme(theme) {
+        if (updates != null) StartupUpdatePrompt(runtime, updates)
         val colors = TradingColors
         val registry = runtime.registry
         val plugins by registry.state.collectAsState()
