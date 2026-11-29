@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -20,6 +21,7 @@ import javax.imageio.ImageIO
 import org.junit.Test
 import kotlin.math.abs
 import kotlin.test.assertTrue
+import kotlin.test.assertEquals
 
 @OptIn(ExperimentalTestApi::class)
 class TabletReplayUiTest {
@@ -92,6 +94,11 @@ class TabletReplayUiTest {
             val menu = onNodeWithTag("compact-plot-menu").fetchSemanticsNode().boundsInRoot
             assertTrue(menu.width <= 300f)
             ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-menu.png"))
+            onNodeWithTag("plot-reset").performClick()
+            waitForIdle()
+            val state = chart.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+            assertEquals("80.0", state.split(';').associate { it.substringBefore(':') to it.substringAfter(':') }["bars"])
+            chart.performTouchInput { longClick(Offset(size.width * .6f, size.height * .6f)) }
             onNodeWithTag("plot-menu-BUY-MARKET").performClick()
             onNodeWithTag("replay-order-ticket").assertExists()
             assertTrue(broker.placed.isEmpty(), "Replay drafts must never reach the broker")

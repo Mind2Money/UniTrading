@@ -122,9 +122,12 @@ class AppearanceNavigationTest {
         assertNotEquals(timeZoom["low"], pan["low"])
         compose.onNodeWithTag("protection-dialog").assertDoesNotExist()
         compose.onNodeWithTag("pending-entry-dialog").assertDoesNotExist()
-        compose.onNodeWithTag("chart-reset").performClick()
+        chart.performMouseInput {
+            moveTo(Offset(size.width * .7f, size.height * .65f)); press(MouseButton.Secondary); release(MouseButton.Secondary)
+        }
+        compose.onNodeWithTag("plot-reset").performClick()
         assertEquals("true", values()["auto"])
-        assertEquals("80.0", values()["bars"])
+        assertEquals("120.0", values()["bars"])
         assertEquals("0.0", values()["offset"])
     }
 }

@@ -4,11 +4,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
@@ -29,6 +31,21 @@ class ReplayViewportUiTest {
         false, { _, _, _ -> error("unused") }, { _, _, _ -> }, { _, _, _ -> })
     private fun state(): Map<String, String> = compose.onNodeWithTag("trading-chart").fetchSemanticsNode()
         .config[SemanticsProperties.StateDescription].split(';').associate { it.substringBefore(':') to it.substringAfter(':') }
+
+    private fun resetMobileReplay(platform: ChartPlatform) {
+        val bars = (0..200).map { Candle(it * 60_000L, 10_000, 10_050, 9_950, 10_010) }
+        compose.setContent { CompositionLocalProvider(LocalChartPlatform provides platform) {
+            Box(Modifier.requiredSize(1000.dp, 600.dp)) {
+                TradingChart("replay", instrument, null, bars, Timeframe.M1, {}, emptyList(), emptyList(), null, null,
+                    null, null, emptyList(), actions, Modifier.fillMaxSize(),
+                    chrome = ChartChrome(desktopAxisStyle = true, phoneContextMenu = true, replayAxisSession = "session"))
+            }
+        } }
+        compose.onNodeWithTag("chart-reset").performClick()
+        assertEquals("80.0", state()["bars"])
+    }
+    @Test fun androidPhoneReplayKeepsItsExistingResetCount() = resetMobileReplay(ChartPlatform.ANDROID)
+    @Test fun iphoneReplayKeepsItsExistingResetCount() = resetMobileReplay(ChartPlatform.IOS)
 
     @Test fun newMinuteBarMovesTheViewGraduallyAndIntrabarUpdatesDoNotMoveIt() {
         val bars = (0..200).map { Candle(it * 60_000L, 10_000, 10_050, 9_950, 10_010) }

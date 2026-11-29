@@ -55,6 +55,22 @@ class HistoricalReplayUiTest {
         }
     }
 
+    @Test fun desktopReplayContextMenuResetsToOneHundredTwentyBars() {
+        val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
+            minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
+        val bars = (0..200).map { Candle(1_700_000_000_000L + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+        compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
+            ChartTimeZone.SHANGHAI, bars, emptyList())) {} } }
+        awaitReplay()
+        val chart = compose.onNodeWithTag("trading-chart")
+        val size = chart.fetchSemanticsNode().size
+        chart.performMouseInput { moveTo(Offset(size.width * .7f, size.height * .6f)); scroll(-3f) }
+        chart.performMouseInput { moveTo(Offset(size.width * .7f, size.height * .6f)); press(MouseButton.Secondary); release(MouseButton.Secondary) }
+        compose.onNodeWithTag("plot-reset").performClick()
+        val state = chart.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+        assertEquals("120.0", state.split(';').associate { it.substringBefore(':') to it.substringAfter(':') }["bars"])
+    }
+
     @Test fun secondStepLoadsSupportedHistoryAtTheCurrentReplayTime() {
         val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
             minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)

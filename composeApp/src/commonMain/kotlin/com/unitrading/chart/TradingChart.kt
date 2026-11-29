@@ -112,6 +112,7 @@ fun TradingChart(
 ) {
     val colors = TradingColors
     val compact = chrome.compact
+    val nativeDesktop = LocalChartPlatform.current == ChartPlatform.DESKTOP
     val mobilePlatform = !(chrome.desktopAxisStyle ?: (LocalChartPlatform.current == ChartPlatform.DESKTOP))
     val views = chrome.views
     val viewKey = chartViewKey(instrument.symbol, timeframe)
@@ -359,7 +360,8 @@ fun TradingChart(
         logarithmic = logarithmic, inverted = axis.inverted)
     val ratio = remember(axis.lockRatio, axis.mode, instrument.symbol, timeframe) { doubleArrayOf(Double.NaN) }
     fun resetView() {
-        viewport = ChartViewport(); manualScale = null; ratio[0] = Double.NaN
+        viewport = if (nativeDesktop) ChartViewport(count = 120.0) else ChartViewport()
+        manualScale = null; ratio[0] = Double.NaN
         selectedTrade = null; selectedExecution = null
     }
     val scale = if (axis.lockRatio && drag == null) {

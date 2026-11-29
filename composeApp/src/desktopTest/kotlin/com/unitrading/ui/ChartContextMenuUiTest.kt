@@ -160,7 +160,7 @@ class ChartContextMenuUiTest {
         compose.onNodeWithTag("plot-copy-price").assertDoesNotExist()
         compose.onNodeWithTag("plot-reset").performScrollTo().performClick()
         compose.waitForIdle()
-        assertEquals(80.0, chartState().getValue("bars").toDouble())
+        assertEquals(120.0, chartState().getValue("bars").toDouble())
         assertTrue(broker.placed.isEmpty())
     }
 
@@ -410,7 +410,7 @@ class ChartContextMenuUiTest {
         chart().performTouchInput { longClick(Offset(size.width * .7f, size.height * .6f)) }
         compose.onNodeWithTag("plot-reset").assertTextContains("重置视图").performClick()
         compose.waitForIdle()
-        assertEquals(80.0, chartState().getValue("bars").toDouble())
+        assertEquals(120.0, chartState().getValue("bars").toDouble())
         assertEquals("true", chartState().getValue("auto"))
         item("horizontal-line").assertDoesNotExist()
         assertTrue(runtime.drawings.drawings.isEmpty())
