@@ -57,6 +57,7 @@ internal fun SettingsPage(
     showOrderLayout: Boolean = true,
     showChartSessionControls: Boolean = true,
     showDesktopExitSetting: Boolean = false,
+    onBeginnerGuide: (() -> Unit)? = null,
 ) {
     val colors = TradingColors
     val scheme = MaterialTheme.colorScheme
@@ -227,6 +228,7 @@ internal fun SettingsPage(
             if (updates != null) SettingsSection("关于与更新") { AppUpdateRows(updates, runtime.registry, busy) }
 
             SettingsSection("其他", Modifier.testTag("settings-other-section")) {
+                if (onBeginnerGuide != null) SettingsRow("新手引导", "重新查看图表、行情与下单操作", AppIcons.History, "settings-beginner-guide", onBeginnerGuide, navigates = true)
                 SettingsRow("活动记录", "查看当前账户的交易与操作记录", AppIcons.History, "open-activity", onActivity, navigates = true)
             }
         }

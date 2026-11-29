@@ -31,6 +31,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     val desktopWorkspaceCount = MutableStateFlow(0)
     var desktopWorkspaceSaver: (suspend () -> Boolean)? = null
     private val saveMutex = Mutex()
+    internal val beginnerGuide: BeginnerGuide by lazy { BeginnerGuide(store) }
     val theme = ThemeController(store)
     val tradingPreferences: TradingPreferencesController by lazy { TradingPreferencesController(store) }
     /**

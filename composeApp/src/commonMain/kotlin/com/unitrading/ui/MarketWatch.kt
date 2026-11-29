@@ -96,7 +96,7 @@ internal fun MarketWatch(
     fun stepBack() { if (category != null && query.isBlank()) category = null else { adding = false; query = ""; category = null } }
     NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = adding || editing,
         onBackCompleted = { if (adding) stepBack() else editing = false })
-    Column(modifier.background(colors.Surface).testTag("market-watch")) {
+    Column(modifier.background(colors.Surface).testTag("market-watch").guideAnchor("market")) {
         val close: @Composable RowScope.() -> Unit = {
             onClose?.let { ActionIcon(AppIcons.Close, "收起行情面板", "desktop-market-minimize", tint = MaterialTheme.colorScheme.onSurfaceVariant, onClick = it) }
         }

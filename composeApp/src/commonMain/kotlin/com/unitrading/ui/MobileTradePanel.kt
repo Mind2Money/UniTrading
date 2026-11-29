@@ -55,7 +55,7 @@ internal fun MobileTradeBar(
 ) {
     val colors = TradingColors
     val known = account.equityKnown && account.balanceKnown
-    Surface(modifier.fillMaxWidth().testTag("trade-bar"), color = MaterialTheme.colorScheme.surfaceContainer) {
+    Surface(modifier.fillMaxWidth().testTag("trade-bar").guideAnchor("order"), color = MaterialTheme.colorScheme.surfaceContainer) {
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = if (dense) 0.dp else 10.dp, bottom = if (dense) 0.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             val metric = Modifier.weight(1f).heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
