@@ -21,12 +21,12 @@ class ChartHistoryDepthTest {
         return broker
     }
 
-    @Test fun chartRequestsAndKeepsTwiceTheLargestIndicatorPeriod() = runTest {
+    @Test fun chartOpensOnARecentPageAndKeepsTwiceTheLargestIndicatorPeriod() = runTest {
         assertTrue(CHART_BARS >= 2_400)
         val wire = MockTradovateWire()
         val broker = ready(wire)
         val request = Json.parseToJsonElement(wire.market.bodies.getValue("md/getChart")).jsonObject
-        assertEquals(CHART_BARS.toLong(), request.getValue("timeRange").jsonObject.getValue("asMuchAsElements").jsonPrimitive.long)
+        assertEquals(INITIAL_VISIBLE_BARS.toLong(), request.getValue("timeRange").jsonObject.getValue("asMuchAsElements").jsonPrimitive.long)
         assertEquals(1, broker.history("MESZ6", Timeframe.M5).size)
 
         val extra = CHART_BARS + 500

@@ -81,6 +81,30 @@ private class CandleSnapshotKey(private val candles: List<Candle>) {
 private class SessionResult(val candles: List<Candle>, val notice: String?)
 
 @Composable
+private fun displayedChartHistory(plugin: BrokerPlugin, symbol: String, timeframe: Timeframe, regular: Boolean, revision: Long): SessionResult {
+    if (regular && plugin is RegularChartHistory && supportsRegularHistory(symbol, timeframe)) {
+        return key(plugin, symbol, timeframe) {
+            val series = symbol to timeframe
+            val updates = remember { plugin.regularHistory.map { it[series].orEmpty() }.distinctUntilChanged { a, b -> a === b } }
+            val bars by updates.collectAsState(plugin.regularHistory.value[series].orEmpty())
+            SessionResult(bars, if (bars.isEmpty()) "正在读取常规时段历史 K 线。" else null)
+        }
+    }
+    val source = chartSessionSource(symbol, timeframe, regular)
+    val raw = remember(plugin, symbol, source, revision) { plugin.history(symbol, source) }
+    if (!regular || timeframe.seconds >= Timeframe.DAY) return SessionResult(raw, null)
+    return key(plugin, symbol, timeframe) {
+        val result by produceState(SessionResult(emptyList(), null), CandleSnapshotKey(raw)) {
+            val (bars, notice) = withContext(Dispatchers.Default) {
+                chartSessionCandles(raw, symbol, timeframe, true) { coroutineContext.ensureActive() }
+            }
+            value = SessionResult(bars, notice)
+        }
+        result
+    }
+}
+
+@Composable
 fun UniTradingApp(store: SnapshotStore, login: TradovateLogin? = null) {
     val runtime = remember(store) { TradingRuntime(store) }
     TradingScreen(runtime, login)
@@ -494,13 +518,24 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         LaunchedEffect(runtime) { runtime.run() }
         // Every chart window stays live; the broker serves the one being worked on first.
         val watchedCharts = listOf(ChartSlot(activeChart, symbol, timeframe)) + visibleParkedCharts.values.filter { it.id != activeChart }
-        val chartSources = watchedCharts.map { slot ->
-            val regular = chartPreferences.sessionForChart(slot.id) == ChartSession.REGULAR
-            (slot.symbol to chartSessionSource(slot.symbol, slot.timeframe, regular)) to regular
-        }
-        val liveSeries = chartSources.map { it.first }.distinct()
-        val extendedSeries = chartSources.filter { it.second && it.first.second == Timeframe.M1 }.map { it.first }.toSet()
+        val regularHistory = plugin as? RegularChartHistory
+        val regularCharts = watchedCharts.filter { chartPreferences.sessionForChart(it.id) == ChartSession.REGULAR }
+        val regularTargets = regularCharts.map { it.symbol to it.timeframe }
+            .filter { (name, frame) -> supportsRegularHistory(name, frame) }.distinct()
+        val liveSeries = watchedCharts.map { slot ->
+            slot.symbol to chartSessionSource(slot.symbol, slot.timeframe, slot in regularCharts)
+        }.distinct()
+        val extendedSeries = if (regularHistory != null) emptySet() else regularCharts
+            .map { it.symbol to chartSessionSource(it.symbol, it.timeframe, true) }
+            .filter { it.second == Timeframe.M1 }.toSet()
         LaunchedEffect(plugin, executionSymbol, liveSeries, extendedSeries) { plugin.watchAllWithExtendedHistory(liveSeries, extendedSeries) }
+        if (regularHistory != null) {
+            val regularPreload = remember(preload) { preload.filter { (name, frame) -> supportsRegularHistory(name, frame) } }
+            LaunchedEffect(regularHistory, regularTargets, regularPreload) {
+                regularHistory.watchRegularHistory(regularTargets, regularPreload)
+            }
+            DisposableEffect(regularHistory) { onDispose { regularHistory.watchRegularHistory(emptyList(), emptyList()) } }
+        }
         val focusedDetached = detachedWorkspaces.firstOrNull { chartWindowKey(it) == activeWindow }
         val detachedDomActive = focusedDetached?.let { detachedDomOpen[it] == true && workspaceOf(activeChart) == it } == true
         val mainDomActive = focusedDetached == null && (showOrderFlow || showDom)
@@ -1243,24 +1278,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val shownExecution = shownInstrument.executionSymbol
                     val shownQuote = if (active) quote else market.quotes[shownExecution]
                     val regularSession = chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
-                    val sourceTimeframe = chartSessionSource(shownInstrument.symbol, shownTimeframe, regularSession)
-                    val rawCandles = remember(plugin, shownInstrument.symbol, sourceTimeframe, market.revision) { plugin.history(shownInstrument.symbol, sourceTimeframe) }
-                    val sessionResult = if (regularSession && shownTimeframe.seconds < Timeframe.DAY) {
-                        // Keep the previous result visible while a new history snapshot is aggregated. Changing chart
-                        // identity resets it immediately, so old candles never appear under another symbol or period.
-                        key(plugin, shownInstrument.symbol, shownTimeframe, regularSession) {
-                            val result by produceState(SessionResult(emptyList(), null), CandleSnapshotKey(rawCandles)) {
-                                val calculated = withContext(Dispatchers.Default) {
-                                    chartSessionCandles(rawCandles, shownInstrument.symbol, shownTimeframe, true) {
-                                        coroutineContext.ensureActive()
-                                    }
-                                }
-                                value = SessionResult(calculated.first, calculated.second)
-                            }
-                            result.candles to result.notice
-                        }
-                    } else rawCandles to null
-                    val shownCandles = sessionResult.first
+                    val sessionResult = displayedChartHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, market.revision)
+                    val shownCandles = sessionResult.candles
                     /** A step that belongs to the active chart. On any other chart it only makes that chart the active one, and the user repeats the step. */
                     fun onActive(block: () -> Unit) {
                         if (!active) activateChart(chartId)
@@ -1363,9 +1382,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             desktopAxisStyle = desktopStyle, tabletCompactAxis = tablet, showNavigation = !desktopStyle || tablet,
                             statusQuote = shownInstrument.priceSymbol?.let { market.quotes[it] },
                             showWatermark = desktopStyle && chartPreferences.showChartWatermark,
-                            chartTimeZone = chartPreferences.chartTimeZone, sessionNotice = sessionResult.second,
+                            chartTimeZone = chartPreferences.chartTimeZone, sessionNotice = sessionResult.notice,
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
-                            regularSession = regularSession && shownTimeframe.seconds < Timeframe.DAY && sessionResult.second == null,
+                            regularSession = regularSession && shownTimeframe.seconds < Timeframe.DAY && sessionResult.notice == null,
                             onOpenSettings = { showActivity = false; showSettings = true },
                             priceAxis = priceAxis, onPriceAxis = { value ->
                                 runtime.chartPreferences.selectPriceAxis(value)

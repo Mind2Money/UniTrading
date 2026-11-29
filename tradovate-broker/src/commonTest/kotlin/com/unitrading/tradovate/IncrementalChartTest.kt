@@ -126,7 +126,7 @@ class IncrementalChartTest {
         val wire = Wire()
         val broker = ready(wire)
         broker.watch("MESZ6", Timeframe.M5); runCurrent()
-        assertEquals(CHART_BARS.toLong(), wire.charts.first().getValue("timeRange").jsonObject.long("asMuchAsElements"))
+        assertEquals(INITIAL_VISIBLE_BARS.toLong(), wire.charts.first().getValue("timeRange").jsonObject.long("asMuchAsElements"))
         broker.watch("MESZ6", Timeframe.M1); runCurrent()
         broker.watch("MESZ6", Timeframe.M5); runCurrent()
         assertEquals(Instant.fromEpochMilliseconds(CACHE_NOW - BAR_STEP).toString(), lastRange(wire).str("asFarAsTimestamp"))
@@ -390,9 +390,9 @@ class IncrementalChartTest {
         val wire = Wire().apply { serverBars = List(CHART_BARS + 500) { CACHE_NOW - it * BAR_STEP }; pageLimit = 700 }
         val broker = ready(wire, store)
         broker.watch("MESZ6", Timeframe.M5); runCurrent()
-        assertEquals(CHART_BARS.toLong(), range(wire.charts.first()).long("asMuchAsElements"))
+        assertEquals(INITIAL_VISIBLE_BARS.toLong(), range(wire.charts.first()).long("asMuchAsElements"))
         val pages = wire.charts.drop(1).map(::range)
-        assertEquals(3, pages.size)
+        assertEquals(4, pages.size)
         val floor = Instant.fromEpochMilliseconds(chartHistoryFloor(Timeframe.M5, CACHE_NOW)).toString()
         assertTrue(pages.all { it.str("asFarAsTimestamp") == floor && it["asMuchAsElements"] == null })
         assertTrue(pages.zipWithNext().all { (a, b) -> Instant.parse(a.str("closestTimestamp")!!) > Instant.parse(b.str("closestTimestamp")!!) })
@@ -441,12 +441,15 @@ class IncrementalChartTest {
         assertEquals(300, CandleCache(store, NAMESPACE).read("MESZ6" to Timeframe.M5, CACHE_NOW).size)
     }
 
-    @Test fun freshChartRequestsAreBounded() = runTest {
+    @Test fun freshChartRequestsAreBoundedWithoutSavingATruncatedCache() = runTest {
+        val store = Store()
         val wire = Wire().apply { serverBars = List(CHART_BARS) { CACHE_NOW - it * BAR_STEP }; pageLimit = 10 }
-        val broker = ready(wire)
+        val broker = ready(wire, store)
         broker.watch("MESZ6", Timeframe.M5); runCurrent()
         assertEquals(MAX_FRESH_HISTORY_PAGES, wire.charts.size)
         assertEquals(wire.charts.size * 10 - (wire.charts.size - 1), broker.history("MESZ6", Timeframe.M5).size)
+        advanceTimeBy(1_001); runCurrent()
+        assertTrue(store.values.isEmpty())
     }
 
     /** A cached series only grows at its end, so a partial one would stay partial. */
@@ -482,6 +485,6 @@ class IncrementalChartTest {
         val wire = Wire()
         val broker = ready(wire, store)
         broker.watch("MESZ6", Timeframe.M5); runCurrent()
-        assertEquals(CHART_BARS.toLong(), range(wire.charts.first()).long("asMuchAsElements"))
+        assertEquals(INITIAL_VISIBLE_BARS.toLong(), range(wire.charts.first()).long("asMuchAsElements"))
     }
 }

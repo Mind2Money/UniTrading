@@ -72,16 +72,23 @@ class HistoricalReplayUiTest {
         assertTrue(requested)
     }
 
-    @Test fun oneMinuteReplayKeepsGridStillAcrossSmallMovesAndShowsABreakout() {
+    @Test fun oneMinuteReplayKeepsGridStillAcrossSmallMovesAndShowsABreakout() =
+        assertReplayGridFollowsBreakout(Timeframe.M1)
+
+    @Test fun oneSecondReplayKeepsGridStillAcrossSmallMovesAndShowsABreakout() =
+        assertReplayGridFollowsBreakout(Timeframe.ofSeconds(1))
+
+    private fun assertReplayGridFollowsBreakout(frame: Timeframe) {
         val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
             minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
         val closes = listOf(10_000L, 10_025L, 9_975L, 10_050L, 12_000L, 12_025L)
         val bars = closes.mapIndexed { i, price ->
-            Candle(1_700_000_040_000L + i * 60_000L, price, price + 25, price - 25, price)
+            Candle(1_700_000_040_000L + i * frame.millis, price, price + 25, price - 25, price)
         }
-        compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
-            ChartTimeZone.SHANGHAI, bars, emptyList())) {} } }
+        compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, frame, false,
+            ChartTimeZone.SHANGHAI, bars, emptyList(), secondHistory = true)) {} } }
         awaitReplay()
+        compose.onNodeWithTag("replay-chart-main").assertContentDescriptionEquals("回放 MES ${frame.label}")
         val chart = compose.onNodeWithTag("trading-chart")
         val first = chart.chartAxis(1f)
         repeat(3) {
