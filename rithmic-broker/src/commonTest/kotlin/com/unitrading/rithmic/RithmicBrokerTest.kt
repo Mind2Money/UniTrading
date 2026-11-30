@@ -1051,7 +1051,7 @@ class RithmicBrokerTest {
             when {
                 request.str(Rf.SYMBOL) != "MESZ6" -> null
                 request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND ->
-                    listOf(row(Candle(start + 90_000, 735725, 735925, 735675, 735925, 400), 1))
+                    listOf(row(Candle(start + 100_000, 735725, 735925, 735675, 735925, 400), 1))
                 request.int(Rf.BAR_PERIOD) == 1 ->
                     minutes.take(if (releaseLastMinute) 2 else 1).map { row(it, 60) }
                 else -> null
@@ -1087,6 +1087,22 @@ class RithmicBrokerTest {
         partial(); partial(); runCurrent()
         assertEquals(listOf(confirmed), broker.history("@MES", two).filter { it.timeMs == start })
         broker.disconnect(); runCurrent()
+    }
+
+    @Test fun unavailableSecondHistoryRecoversOnTheNextMinuteWithoutRecountingLateTrades() {
+        val start = 0L
+        val bar = RithmicSubscriptionBar("MESZ6", start, 900_000, 100_500)
+        val first = Candle(start, 100, 105, 98, 102, 25)
+        val second = Candle(60_000, 102, 110, 99, 108, 45)
+        assertFalse(bar.seed(listOf(first), emptyList()))
+        bar.trade(101_000, 104, 3)
+        bar.trade(120_000, 107, 2)
+        assertFalse(bar.seedClosedMinutes(listOf(second)))
+        assertTrue(bar.seedClosedMinutes(listOf(first, second)))
+        bar.trade(119_500, 108, 5) // the minute replay includes this late trade
+        assertEquals(Candle(start, 100, 110, 98, 107, 72), bar.candle)
+        assertTrue(bar.seedClosedMinutes(listOf(first, second)))
+        assertEquals(72L, bar.candle?.volume)
     }
 
     @Test fun tradesExtendTheFormingBarUntilTheServerClosesIt() = runTest {

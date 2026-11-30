@@ -1334,6 +1334,21 @@ class RithmicBroker(
             catch (_: Exception) { /* Still reconcile from closed minutes if second history is unavailable. */ }
         }
 
+        // Accounts without second history can still recover promptly on a long timeframe.
+        if (bar.nextMinute < bar.end) {
+            delay((bar.nextMinute + 1_000 - now()).coerceAtLeast(0))
+            if (now() < bar.end && lock.withLock { ownsBar() && series in barSubscriptions }) {
+                try {
+                    val minutes = read(Timeframe.M1, bar.start, bar.nextMinute)
+                    lock.withLock {
+                        if (ownsBar() && series in barSubscriptions && now() < bar.end && bar.seedClosedMinutes(minutes))
+                            publishRepair()
+                    }
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { /* Final reconciliation also reads the complete join minute. */ }
+            }
+        }
+
         delay((bar.end - now()).coerceAtLeast(0))
         for (waitMs in listOf(1_000L, 3_000L, 10_000L, 30_000L)) {
             delay(waitMs)
@@ -1479,7 +1494,8 @@ class RithmicBroker(
 
     private fun mergeChartBars(series: Pair<String, Timeframe>, previous: List<Candle>, incoming: List<Candle>): List<Candle> {
         val repairs = subscriptionBars[series] ?: return mergeBars(previous, incoming)
-        return mergeBars(previous, incoming.map { bar -> repairs[bar.timeMs]?.candle ?: bar })
+        val contract = executionSymbol(series.first)
+        return mergeBars(previous, incoming.map { bar -> repairs[bar.timeMs]?.takeIf { it.contract == contract }?.candle ?: bar })
     }
 
     /** Caller holds the lock. Trades extend the forming bar until the server's own bar replaces it. */
@@ -1487,7 +1503,7 @@ class RithmicBroker(
         val bars = history[series] ?: emptyList()
         val start = barStart(time, series.second)
         val last = bars.lastOrNull()
-        val repair = subscriptionBars[series]?.get(start)
+        val repair = subscriptionBars[series]?.get(start)?.takeIf { it.contract == executionSymbol(series.first) }
         repair?.trade(time, price, size)
         val rebuilt = repair?.candle
         val next = when {

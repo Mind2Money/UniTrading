@@ -11,22 +11,41 @@ internal class RithmicSubscriptionBar(val contract: String, val start: Long, val
     var job: Job? = null
     var confirmed = false
         private set
+    val nextMinute = minOf(end, barStart(cutoff + Timeframe.M1.millis - 1, Timeframe.M1))
     private var prefix: Candle? = null
-    private var tail: Candle? = null
-    private var firstTrade = Long.MAX_VALUE
-    private var lastTrade = Long.MIN_VALUE
-    val candle: Candle? get() = prefix?.let { first -> tail?.let { combine(first, it) } ?: first }
+    private var includesJoinMinute = false
+    private val joinMinuteTail = Trades(start)
+    private val laterTail = Trades(start)
+    val candle: Candle? get() {
+        var result = prefix ?: return null
+        if (!confirmed) {
+            if (!includesJoinMinute) joinMinuteTail.candle?.let { result = combine(result, it) }
+            laterTail.candle?.let { result = combine(result, it) }
+        }
+        return result
+    }
 
     fun trade(time: Long, price: Long, size: Long) {
         if (confirmed || time !in cutoff until end) return
-        val old = tail
-        tail = old?.copy(
-            open = if (time < firstTrade) price else old.open,
-            high = maxOf(old.high, price), low = minOf(old.low, price),
-            close = if (time >= lastTrade) price else old.close, volume = (old.volume ?: 0) + size,
-        ) ?: Candle(start, price, price, price, price, size)
-        firstTrade = minOf(firstTrade, time)
-        lastTrade = maxOf(lastTrade, time)
+        val tail = if (time < nextMinute) joinMinuteTail else laterTail
+        tail.add(time, price, size)
+    }
+
+    private class Trades(val start: Long) {
+        var candle: Candle? = null
+        private var first = Long.MAX_VALUE
+        private var last = Long.MIN_VALUE
+
+        fun add(time: Long, price: Long, size: Long) {
+            val old = candle
+            candle = old?.copy(
+                open = if (time < first) price else old.open,
+                high = maxOf(old.high, price), low = minOf(old.low, price),
+                close = if (time >= last) price else old.close, volume = (old.volume ?: 0) + size,
+            ) ?: Candle(start, price, price, price, price, size)
+            first = minOf(first, time)
+            last = maxOf(last, time)
+        }
     }
 
     fun seed(minutes: List<Candle>, seconds: List<Candle>): Boolean {
@@ -38,6 +57,14 @@ internal class RithmicSubscriptionBar(val contract: String, val start: Long, val
         return prefix != null
     }
 
+    /** After the join minute closes, its official volume replaces both seconds and overlapping trades. */
+    fun seedClosedMinutes(minutes: List<Candle>): Boolean {
+        if (!completeMinutes(minutes, nextMinute) || minutes.isEmpty()) return false
+        prefix = minutes.reduce(::combine)
+        includesJoinMinute = true
+        return true
+    }
+
     fun finish(minutes: List<Candle>): Boolean {
         if (!completeMinutes(minutes, end)) return false
         finish(minutes.reduce(::combine))
@@ -46,7 +73,6 @@ internal class RithmicSubscriptionBar(val contract: String, val start: Long, val
 
     fun finish(bar: Candle) {
         prefix = bar
-        tail = null
         confirmed = true
     }
 
