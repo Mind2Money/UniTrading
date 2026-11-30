@@ -16,9 +16,9 @@ internal const val MAX_VISIBLE_CANDLES = 2400.0
 internal data class CandleWidths(val body: Float, val wick: Float)
 internal fun candleWidths(slot: Float, density: Float): CandleWidths {
     if (!slot.isFinite() || !density.isFinite() || slot <= 0f || density <= 0f) return CandleWidths(0f, 0f)
-    // Preserve the existing compact view, while leaving a visible gap when the chart is zoomed in.
-    val compactGap = if (slot >= 2f) minOf(maxOf(1f, minOf(slot * .28f, 2f * density)), slot - 1f) else slot * .28f
-    val gap = maxOf(compactGap, slot * .12f)
+    // Keep a proportional gap at every zoom, plus a bounded extra gap for compact candles.
+    // Both terms vary continuously with the slot, so zooming never makes the body jump.
+    val gap = slot * .12f + minOf(slot * .16f, 1.5f * density)
     val body = slot - gap
     val wick = minOf(body, maxOf(minOf(density, body), minOf(body * .12f, 2f * density)))
     return CandleWidths(body, wick)

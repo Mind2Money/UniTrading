@@ -72,16 +72,20 @@ class ChartGeometryTest {
     @Test fun candleBodiesGrowWithTheirSlotsAndNeverOverlap() {
         for (density in listOf(.6f, 1f, 2f, 3f)) {
             var previous = 0f
+            var previousGap = 0f
             for (slot in listOf(.1f, .5f, 1f, 2f, 4f, 8f, 16f, 32f, 64f, 128f, 512f)) {
                 val widths = candleWidths(slot, density)
                 assertTrue(widths.body > previous, "body must grow when its slot grows: $slot")
                 assertTrue(widths.body < slot, "neighbouring bodies must have a positive gap: $slot")
                 assertTrue(widths.wick > 0f && widths.wick <= widths.body, "wick remains inside the body slot")
-                if (slot >= 2f) assertTrue(slot - widths.body >= .9999f, "leave a device pixel between slots")
-                if (slot >= 64f) assertTrue(slot - widths.body >= slot * .119f, "large candles need a visible gap")
+                val gap = slot - widths.body
+                assertTrue(gap > previousGap, "the gap must grow with zoom: $slot")
+                assertTrue(gap >= slot * .119f && gap <= slot * .281f, "keep a proportional gap")
                 previous = widths.body
+                previousGap = gap
             }
-            assertEquals(15.36f, 128f - candleWidths(128f, density).body, .0001f)
+            assertTrue(candleWidths(2f, density).body > candleWidths(1.99f, density).body,
+                "body width must not jump backwards at the two-pixel boundary")
         }
         assertEquals(1.12f, 4f - candleWidths(4f, 1f).body, .0001f, "normal zoom retains its previous gap")
         assertEquals(CandleWidths(0f, 0f), candleWidths(0f, 1f))

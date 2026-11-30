@@ -936,7 +936,8 @@ fun TradingChart(
                         // At subpixel density use the outline color so hollow candles remain visible on a light chart.
                         drawRect(if (step < 2f) border else color, Offset(center - width / 2, y), Size(width, height))
                         // Borders would overlap neighbouring candles when a slot is less than two pixels wide.
-                        if (step >= 2f) drawRect(border, Offset(center - width / 2, y), Size(width, height), style = androidx.compose.ui.graphics.drawscope.Stroke(width = minOf(density.density, width)))
+                        if (step >= 2f) drawRect(border, Offset(center - width / 2, y), Size(width, height),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = minOf(density.density, width, (step - width) * .5f)))
                     }
                     paintPriceObjects(false)
                     drawingFrame?.let { drawDrawingControls(it, plotRect, textMeasurer, colors.Chart) }
@@ -1401,4 +1402,5 @@ fun parseChartTime(text: String, zoneId: String): Long? = runCatching {
 
 /** Chart crosshair: Beijing time intraday, trading date for daily and longer bars. */
 fun crosshairTimeLabel(timeMs: Long, timeframe: Timeframe, zoneId: String = "Asia/Shanghai"): String = chartBarDateTime(timeMs, timeframe, zoneId)
+
 
