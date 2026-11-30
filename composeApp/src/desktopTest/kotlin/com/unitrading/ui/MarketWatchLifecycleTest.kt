@@ -127,6 +127,41 @@ class MarketWatchLifecycleTest {
         chart.assertDoesNotExist()
     }
 
+    @Test fun inactiveTabRetainsRegularSessionHistoryAndItsMinuteFeed() {
+        val demo = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).registry.plugins.first()
+        val mes = demo.instruments.first().copy(symbol = "@MES")
+        val mnq = demo.instruments.first().copy(symbol = "@MNQ")
+        val regularSeries = "@MNQ" to Timeframe.M15
+        var regularTargets = emptyList<Pair<String, Timeframe>>()
+        var physicalFeeds = emptyList<Pair<String, Timeframe>>()
+        val broker = object : BrokerPlugin by demo, RegularChartHistory {
+            override val catalog = MutableStateFlow(BrokerCatalog(listOf(mes, mnq), demo.accounts))
+            override val instruments get() = catalog.value.instruments
+            override val regularHistory = MutableStateFlow(mapOf(regularSeries to listOf(Candle(1_700_000_040_000L, 10_000, 10_025, 9_975, 10_000))))
+            override fun watchRegularHistory(visible: List<Pair<String, Timeframe>>, prefetch: List<Pair<String, Timeframe>>) { regularTargets = visible }
+            override fun watchAllWithExtendedHistory(series: List<Pair<String, Timeframe>>, extended: Set<Pair<String, Timeframe>>) { physicalFeeds = series }
+        }
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
+        runtime.marketWatch.update(broker.descriptor.id, listOf("@MES", "@MNQ"))
+        runBlocking {
+            runtime.chartPreferences.setLastChart(broker.descriptor.id, "@MES", Timeframe.M5)
+            runtime.chartPreferences.setExtraCharts(broker.descriptor.id, listOf(Triple("c1", "@MNQ", Timeframe.M15)))
+            runtime.chartPreferences.setChartSessionFor("c1", ChartSession.REGULAR)
+        }
+        val windows = FakePanelWindows()
+        compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f), LocalChartPlatform provides ChartPlatform.DESKTOP,
+            LocalPanelWindowHost provides windows) { TradingScreen(runtime) } }
+        compose.waitUntil(5_000) { regularSeries in regularTargets }
+        compose.runOnIdle {
+            assertEquals(listOf(regularSeries), regularTargets)
+            assertTrue(("@MES" to Timeframe.M5) in physicalFeeds)
+            assertTrue(("@MNQ" to Timeframe.M1) in physicalFeeds)
+        }
+        compose.onNodeWithTag("workspace-tab-c1").performClick()
+        compose.onNodeWithTag("workspace-tab-main").performClick()
+        compose.runOnIdle { assertTrue(regularSeries in regularTargets) }
+    }
+
     /** Opening a watch-list chart should find its history cached, so the broker is told what to read ahead. */
     @Test fun watchListHistoryIsReadAheadForStarredIntervalsUntilScreenCloses() {
         val demo = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).registry.plugins.first()

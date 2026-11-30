@@ -24,6 +24,7 @@ class IncrementalChartTest {
     private class Wire : TradovateWire {
         val delegate = MockTradovateWire()
         val charts = mutableListOf<JsonObject>()
+        val liveSubscriptions = mutableListOf<Triple<String, Long, Int>>()
         val cancelled = mutableListOf<String>()
         var sameId = false
         var automatic = true
@@ -73,7 +74,11 @@ class IncrementalChartTest {
                     }
                     historicalId = nextId++
                     realtimeId = if (sameId) historicalId else nextId++
-                    if (range["asMuchAsElements"] != null) liveId = realtimeId
+                    if (range["asMuchAsElements"] != null) {
+                        liveId = realtimeId
+                        liveSubscriptions += Triple(body.getValue("symbol").jsonPrimitive.content,
+                            body.getValue("chartDescription").jsonObject.long("elementSize")!!, realtimeId)
+                    }
                     repeat(earlyPackets) { bars(historicalId, CACHE_NOW - BAR_STEP) }
                     delegate.market.queue.send("""a[{"i":$requestId,"s":200,"d":{"historicalId":$historicalId,"realtimeId":$realtimeId}}]""")
                     if (automatic) {
@@ -107,6 +112,28 @@ class IncrementalChartTest {
     }
 
     private fun lastRange(wire: Wire) = wire.charts.last().getValue("timeRange").jsonObject
+
+    @Test fun threeBackgroundSymbolsContinueReceivingTheirOwnLiveBars() = runTest {
+        val wire = Wire()
+        val broker = ready(wire)
+        val series = listOf("MESZ6" to Timeframe.M5, "MNQZ6" to Timeframe.M1, "MCLF7" to Timeframe.M15)
+        broker.watchAll(series); runCurrent()
+        assertTrue(series.all { (symbol, frame) -> wire.liveSubscriptions.any { it.first == symbol && it.second == (frame.seconds / 60).toLong() } })
+        // Focusing another tab must retain all three streams.
+        broker.watchAll(listOf(series[1], series[0], series[2])); runCurrent()
+        val ids = series.map { (symbol, frame) -> wire.liveSubscriptions.last { it.first == symbol && it.second == (frame.seconds / 60).toLong() }.third }
+        wire.bars(ids[0], CACHE_NOW - BAR_STEP, "5500.50")
+        wire.bars(ids[1], CACHE_NOW - BAR_STEP, "5501.00")
+        wire.bars(ids[2], CACHE_NOW - BAR_STEP, "5501.50")
+        runCurrent()
+        assertEquals(550050L, broker.history(series[0].first, series[0].second).last().close)
+        assertEquals(550100L, broker.history(series[1].first, series[1].second).last().close)
+        assertEquals(550150L, broker.history(series[2].first, series[2].second).last().close)
+        broker.watchAll(listOf(series[1], series[0])); runCurrent()
+        val closed = broker.history(series[2].first, series[2].second)
+        wire.bars(ids[2], CACHE_NOW - BAR_STEP, "5501.75"); runCurrent()
+        assertEquals(closed, broker.history(series[2].first, series[2].second))
+    }
 
     @Test fun activatingAlreadyWatchedIntervalRefreshesItsSubscription() = runTest {
         val wire = Wire()

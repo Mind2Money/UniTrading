@@ -1102,6 +1102,33 @@ class RithmicBrokerTest {
         assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size <= replays + 1, "only the chart being worked on may be read again")
     }
 
+    @Test fun threeSymbolsStayLiveWhenTheFocusedTabChanges() = runTest {
+        val server = FakeRithmicServer().apply { knownSymbols["MNQZ6"] = "CME"; knownSymbols["MCLF7"] = "CME" }
+        val broker = ready(server)
+        broker.searchInstruments("MNQZ6")
+        broker.searchInstruments("MCLF7")
+        val series = listOf("MESZ6" to Timeframe.M5, "MNQZ6" to Timeframe.M1, "MCLF7" to Timeframe.M15)
+        broker.watchAll(series); runCurrent()
+        assertTrue(series.all { (symbol, frame) -> broker.history(symbol, frame).isNotEmpty() })
+        broker.watchAll(listOf(series[1], series[0], series[2])); runCurrent()
+        series.forEachIndexed { index, (symbol, frame) ->
+            val seconds = frame.seconds.toLong()
+            val end = FAKE_TIME / 1_000 / seconds * seconds + seconds
+            server.plant(RithmicEnums.INFRA_HISTORY).push {
+                int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, symbol); int32(Rf.BAR_TYPE, RithmicEnums.BAR_MINUTE)
+                string(Rf.BAR_PERIOD, (frame.seconds / 60).toString()); int32(Rf.BAR_MARKER, end.toInt())
+                double(Rf.OPEN_PRICE, 5500.0); double(Rf.HIGH_PRICE, 5505.0); double(Rf.LOW_PRICE, 5499.0)
+                double(Rf.CLOSE_PRICE, 5501.0 + index); int64(Rf.BAR_VOLUME, 40)
+            }
+        }
+        runCurrent()
+        series.forEachIndexed { index, (symbol, frame) -> assertEquals(550100L + index * 100L, broker.history(symbol, frame).last().close) }
+        broker.watchAll(listOf(series[1], series[0])); runCurrent()
+        val removals = server.requests(Rt.REQUEST_TIME_BAR_UPDATE).filter { it.int(Rf.REQUEST) == RithmicEnums.REQUEST_UNSUBSCRIBE }
+        assertTrue(removals.any { it.str(Rf.SYMBOL) == "MCLF7" && it.int(Rf.BAR_PERIOD) == 15 })
+        assertTrue(removals.none { it.str(Rf.SYMBOL) == "MNQZ6" || it.str(Rf.SYMBOL) == "MESZ6" })
+    }
+
     @Test fun orderCapacityComesFromServerRmsLimits() = runTest {
         val broker = ready(FakeRithmicServer().apply { maxOrderQuantity = 3 })
         val session = broker.openSession("ACC1")

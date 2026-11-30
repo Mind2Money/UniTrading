@@ -351,17 +351,17 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         // The chart's symbol menu lists the market page's watch list, in its order.
         val watchLists by runtime.marketWatch.lists.collectAsState()
         val watchSymbols = watchLists[plugin.descriptor.id].orEmpty().toSet()
-        // Keep loading and verifying the saved list while mobile navigation shows another page. A chart window's symbol is
-        // loaded, verified and quoted the same way, so its chart is complete before it is the one being worked on.
-        val visibleWorkspaces = detachedWorkspaces + selectedWorkspace
-        val visibleParkedCharts = parkedCharts.filterKeys { id ->
-            val workspace = workspaceOf(id)
-            workspace in visibleWorkspaces && (0 until layoutOf(workspace).count).any { cellId(workspace, it) == id }
-        }
-        val chartSymbols = visibleParkedCharts.values.mapTo(mutableSetOf()) { it.symbol }
-        // Every visible tab needs its own live last trade, even while another workspace is selected.
+        // Open tabs own live chart series even while another tab is selected. Keep only the cells in each
+        // workspace's current split layout; parked cells from an old larger layout are not open charts.
         var tabletWorkspaceTabsVisible by remember { mutableStateOf(false) }
-        if ((LocalChartPlatform.current == ChartPlatform.DESKTOP && LocalPanelWindowHost.current != null) || tabletWorkspaceTabsVisible) {
+        val tabsEnabled = (LocalChartPlatform.current == ChartPlatform.DESKTOP && LocalPanelWindowHost.current != null) || tabletWorkspaceTabsVisible
+        val liveWorkspaces = if (tabsEnabled) (listOf(MAIN_CHART) + chartOrder).toSet() else detachedWorkspaces + selectedWorkspace
+        val liveParkedCharts = parkedCharts.filterKeys { id ->
+            val workspace = workspaceOf(id)
+            workspace in liveWorkspaces && (0 until layoutOf(workspace).count).any { cellId(workspace, it) == id }
+        }
+        val chartSymbols = liveParkedCharts.values.mapTo(mutableSetOf()) { it.symbol }
+        if (tabsEnabled) {
             (listOf(MAIN_CHART) + chartOrder).forEach { workspace ->
                 val selected = workspaceSelected[workspace] ?: workspace
                 val tabSymbol = if (selected == activeChart) restoring ?: symbol else parkedCharts[selected]?.symbol
@@ -521,8 +521,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             runtime.orderCapacity.entries.value[OrderCapacityCache.key(plugin.descriptor.id, session.account.id, order.symbol, order.side)]
                 ?.let { QuantityCapacityState(it.maximum, it.message) } ?: QuantityCapacityState()
         LaunchedEffect(runtime) { runtime.run() }
-        // Every chart window stays live; the broker serves the one being worked on first.
-        val watchedCharts = listOf(ChartSlot(activeChart, symbol, timeframe)) + visibleParkedCharts.values.filter { it.id != activeChart }
+        // Keep every open tab's actual timeframe live; only the focused chart takes priority.
+        val watchedCharts = listOf(ChartSlot(activeChart, symbol, timeframe)) + liveParkedCharts.values.filter { it.id != activeChart }
         val regularHistory = plugin as? RegularChartHistory
         val regularCharts = watchedCharts.filter { chartPreferences.sessionForChart(it.id) == ChartSession.REGULAR }
         val regularTargets = regularCharts.map { it.symbol to it.timeframe }

@@ -23,13 +23,23 @@ internal class OfflineOrderBroker : BrokerPlugin {
     /** The charts the screen asked to keep live, the one being worked on first; one entry for each time it asked. */
     val watched = mutableListOf<List<Pair<String, Timeframe>>>()
     val quoteWatches = mutableListOf<Set<String>>()
+    private val liveBars = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
     override fun watchQuotes(symbols: Set<String>) { quoteWatches += symbols.toSet() }
     override fun watchAll(series: List<Pair<String, Timeframe>>) { watched += series }
     /** What the broker's own check answers; an error stands for any order it would refuse. */
     var refusal: String? = null
-    override fun history(symbol: String, timeframe: Timeframe) = (0..100).map { i ->
+    override fun history(symbol: String, timeframe: Timeframe) = liveBars[symbol to timeframe] ?: (0..100).map { i ->
         val close = 550000L + (i % 9 - 4) * 500
         Candle(time - (100 - i) * timeframe.millis, close, close + 50, close - 50, close)
+    }
+    /** Simulate a broker that only delivers live bar updates to currently subscribed series. */
+    fun deliverBar(series: Pair<String, Timeframe>, close: Long): Boolean {
+        if (series !in watched.lastOrNull().orEmpty()) return false
+        val previous = history(series.first, series.second)
+        val last = previous.last()
+        liveBars[series] = previous.dropLast(1) + last.copy(high = maxOf(last.high, close), low = minOf(last.low, close), close = close)
+        market.value = market.value.copy(revision = market.value.revision + 1)
+        return true
     }
     override fun openSession(accountId: String) = object : AccountSession {
         override val account = accounts.single()

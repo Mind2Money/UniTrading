@@ -22,6 +22,7 @@ import androidx.compose.ui.window.WindowState
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.BrokerCatalog
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
@@ -185,6 +186,62 @@ class DesktopWorkspaceTabsUiTest {
         }
         compose.onNodeWithTag("workspace-price-c1", useUnmergedTree = true).assertTextEquals("7,010.00")
         compose.onNodeWithTag("workspace-change-c1", useUnmergedTree = true).assertTextContains("+0.14%", substring = true)
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun allOpenTabsAndSplitCellsKeepTheirOwnBarsLiveUntilClosed() {
+        val third = broker.spec.copy(symbol = "THRDZ6", name = "Third offline future")
+        broker.catalog.value = BrokerCatalog(listOf(broker.spec, broker.other, third), broker.accounts)
+        broker.market.value = broker.market.value.copy(quotes = broker.market.value.quotes +
+            (third.symbol to broker.market.value.quotes.getValue(broker.spec.symbol)))
+        runtime.marketWatch.update(broker.descriptor.id, listOf("TESTZ6", "OTHRZ6", "THRDZ6"))
+        render()
+        addTab()
+        compose.onNodeWithTag("chart-symbol").performClick()
+        compose.onNodeWithTag("symbol-option-OTHRZ6").performClick()
+        compose.onNodeWithTag("interval-inline-1").performScrollTo().performClick()
+        val one = "OTHRZ6" to Timeframe.M1
+        val main = "TESTZ6" to Timeframe.M5
+        compose.onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("workspace-tab-c2").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle { assertEquals(setOf(main, one), broker.watched.last().toSet(), "identical series share one subscription") }
+        compose.onNodeWithTag("chart-symbol").performClick()
+        compose.onNodeWithTag("symbol-option-THRDZ6").performClick()
+        compose.onNodeWithTag("interval-inline-15").performScrollTo().performClick()
+        val fifteen = "THRDZ6" to Timeframe.M15
+        compose.onNodeWithTag("workspace-tab-main").performClick()
+        compose.waitUntil(5_000) { broker.watched.lastOrNull()?.toSet() == setOf(main, one, fifteen) }
+        compose.runOnIdle {
+            assertEquals(main, broker.watched.last().first())
+            assertTrue(broker.deliverBar(one, 800000))
+            assertTrue(broker.deliverBar(fifteen, 810000))
+            assertEquals(800000L, broker.history(one.first, one.second).last().close)
+            assertEquals(810000L, broker.history(fifteen.first, fifteen.second).last().close)
+        }
+        compose.onNodeWithTag("workspace-tab-c1").performClick()
+        compose.onNodeWithTag("chart-symbol").assertTextContains("OTHRZ6", substring = true)
+        assertTrue(compose.onNodeWithTag("trading-chart").chartAxis(.6f).high >= 800000)
+        layout("TWO_COLUMNS")
+        val split = compose.onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("split-cell-c1s1")))
+        val size = split.fetchSemanticsNode().size
+        split.performMouseInput { moveTo(Offset(size.width * .65f, size.height * .65f)); press(); release() }
+        compose.onNodeWithTag("chart-symbol").performClick()
+        compose.onNodeWithTag("symbol-option-TESTZ6").performClick()
+        compose.onNodeWithTag("interval-inline-60").performScrollTo().performClick()
+        val splitSeries = "TESTZ6" to Timeframe.H1
+        compose.onNodeWithTag("workspace-tab-main").performClick()
+        compose.waitUntil(5_000) { splitSeries in broker.watched.lastOrNull().orEmpty() }
+        compose.runOnIdle { assertTrue(broker.deliverBar(splitSeries, 820000)) }
+        compose.onNodeWithTag("workspace-tab-c1").performClick()
+        layout("SINGLE")
+        compose.waitUntil(5_000) { splitSeries !in broker.watched.lastOrNull().orEmpty() }
+        compose.onNodeWithTag("detach-workspace-c2").performClick()
+        compose.waitUntil(5_000) { "chart-c2" in windows.open }
+        compose.runOnIdle { assertTrue(fifteen in broker.watched.last()) }
+        compose.onNodeWithTag("dock-workspace-c2").performClick()
+        compose.onNodeWithTag("close-workspace-c2").performClick()
+        compose.waitUntil(5_000) { fifteen !in broker.watched.lastOrNull().orEmpty() }
+        compose.runOnIdle { assertTrue(!broker.deliverBar(fifteen, 830000)) }
         assertTrue(broker.placed.isEmpty())
     }
 

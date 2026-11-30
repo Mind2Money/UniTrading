@@ -2,7 +2,11 @@
 
 ## 简体中文
 
+- 桌面和平板打开的图表标签及分屏持续接收各自周期的实时 K 线，切回时可查看已接收的更新。
+
 ## English
+
+- Keep the candle series for open desktop and tablet tabs and split charts updating while another tab is selected.
 
 # v1.8.4
 
