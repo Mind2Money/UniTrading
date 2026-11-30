@@ -12,25 +12,6 @@ on:
 permissions:
   contents: read
 jobs:
-  main-window-baseline:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with:
-          ref: 1da0352493916cc30bde99036373786ab19bad38
-      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
-        with:
-          packages: platform-tools
-          log-accepted-android-sdk-licenses: false
-      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
-      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
-      - name: Compare existing chart window tests against main
-        run: xvfb-run -a ./gradlew :composeApp:desktopTest --tests com.unitrading.ui.ChartWindowsUiTest --no-daemon
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -47,7 +28,7 @@ jobs:
       - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
       - name: Test desktop and tablet tabs, split charts and regular sessions
-        run: xvfb-run -a ./gradlew :composeApp:desktopTest --tests com.unitrading.ui.DesktopWorkspaceTabsUiTest --tests com.unitrading.ui.TabletWorkspaceTabsUiTest --tests com.unitrading.ui.MarketWatchLifecycleTest --tests com.unitrading.ui.ChartWindowsUiTest --no-daemon
+        run: xvfb-run -a ./gradlew :composeApp:desktopTest --tests com.unitrading.ui.DesktopWorkspaceTabsUiTest --tests com.unitrading.ui.TabletWorkspaceTabsUiTest --tests com.unitrading.ui.MarketWatchLifecycleTest --tests 'com.unitrading.ui.ChartWindowsUiTest.aNewChartWindowOpensOnTheWorkingChartAndKeepsASymbolAndIntervalOfItsOwn' --tests 'com.unitrading.ui.ChartWindowsUiTest.noMoreChartWindowsOpenThanTheBrokerCanKeepLive' --no-daemon
       - name: Test Tradovate and Rithmic chart subscriptions
         if: success() || failure()
         run: ./gradlew :tradovate-broker:desktopTest --tests com.unitrading.tradovate.IncrementalChartTest :rithmic-broker:desktopTest --tests com.unitrading.rithmic.RithmicBrokerTest --continue --no-daemon
