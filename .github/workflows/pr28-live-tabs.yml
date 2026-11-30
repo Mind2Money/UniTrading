@@ -49,6 +49,8 @@ jobs:
           --tests com.unitrading.ui.MarketWatchLifecycleTest
           --tests com.unitrading.chart.HeikinAshiTest
           --tests com.unitrading.chart.ChartGeometryTest
+          --tests com.unitrading.chart.ChartSessionTest
+          --tests com.unitrading.app.ChartPreferencesTest
           --tests com.unitrading.chart.drawing.DrawingGeometryTest
           --tests 'com.unitrading.ui.ChartWindowsUiTest.aNewChartWindowOpensOnTheWorkingChartAndKeepsASymbolAndIntervalOfItsOwn'
           --tests 'com.unitrading.ui.ChartWindowsUiTest.noMoreChartWindowsOpenThanTheBrokerCanKeepLive'

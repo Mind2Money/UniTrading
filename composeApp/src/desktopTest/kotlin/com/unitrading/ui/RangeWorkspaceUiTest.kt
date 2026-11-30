@@ -47,6 +47,25 @@ class RangeWorkspaceUiTest {
     @Test fun desktopRangeTabsShareDuplicatesAndRenderTheirOwnBars() = verify(ChartPlatform.DESKTOP)
     @Test fun tabletRangeTabsShareDuplicatesAndRenderTheirOwnBars() = verify(ChartPlatform.ANDROID)
     @Test fun ipadRangeTabsShareDuplicatesAndRenderTheirOwnBars() = verify(ChartPlatform.IOS)
+    @Test fun narrowPhoneCanSwitchBetweenRangeAndTime() = verifyNarrow(400, 800, ChartPlatform.ANDROID)
+    @Test fun narrowTabletCanSwitchBetweenRangeAndTime() = verifyNarrow(800, 600, ChartPlatform.ANDROID)
+
+    private fun verifyNarrow(width: Int, height: Int, platform: ChartPlatform) = runDesktopComposeUiTest(width = width, height = height) {
+        val broker = Broker()
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform) {
+                Box(Modifier.requiredSize(width.dp, height.dp)) { TradingScreen(runtime) }
+            }
+        }
+        onNodeWithTag("range-inline-menu").performScrollTo().performClick()
+        onNodeWithTag("range-option-2000").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 5_000) { RangeSeries("TESTZ6", 2000) in broker.rangeCharts.value }
+        onNodeWithTag("range-interval-active").performScrollTo().assertTextContains("2000r")
+        onNodeWithTag("interval-inline-5").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 5_000) { broker.rangeCharts.value.isEmpty() }
+        onNodeWithTag("range-inline-menu").performScrollTo().assertExists()
+    }
 
     private fun verify(platform: ChartPlatform) = runDesktopComposeUiTest(width = 1440, height = 900) {
         val broker = Broker()
@@ -61,7 +80,8 @@ class RangeWorkspaceUiTest {
         }
         fun choose(ticks: Int) {
             onNodeWithTag("interval-menu").performScrollTo().performClick()
-            onNodeWithTag("range-option-$ticks").performClick()
+            onNodeWithTag("interval-group-range").performClick()
+            onNodeWithTag("range-option-$ticks").performScrollTo().performClick()
             waitForIdle()
         }
         val first = RangeSeries("TESTZ6", 4)
@@ -78,6 +98,7 @@ class RangeWorkspaceUiTest {
         onNodeWithTag("range-interval-active").assertTextContains("4r")
         runOnIdle { broker.update(second) }
         onNodeWithTag("interval-menu").performScrollTo().performClick()
+        onNodeWithTag("interval-group-range").performClick()
         onNodeWithTag("range-diagnostics").performClick()
         onNodeWithTag("range-diagnostic-report").assertTextContains("5509.25", substring = true)
         onNodeWithText("关闭").performClick()
@@ -87,6 +108,11 @@ class RangeWorkspaceUiTest {
         onNodeWithTag("interval-inline-5").performScrollTo().performClick()
         waitUntil(timeoutMillis = 5_000) {
             broker.rangeCharts.value.keys == setOf(first) && broker.timeBroker.watched.lastOrNull()?.contains("TESTZ6" to Timeframe.M5) == true
+        }
+        for (ticks in listOf(10, 100, 500, 1000, 2000)) {
+            choose(ticks)
+            waitUntil(timeoutMillis = 5_000) { broker.rangeCharts.value.keys == setOf(first, RangeSeries("TESTZ6", ticks)) }
+            onNodeWithTag("range-interval-active").assertTextContains("${ticks}r")
         }
         assertTrue(broker.timeBroker.placed.isEmpty())
     }

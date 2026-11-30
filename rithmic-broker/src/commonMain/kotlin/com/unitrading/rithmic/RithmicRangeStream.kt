@@ -31,7 +31,17 @@ internal class RithmicRangeStream(val request: RithmicRangeRequest, requestedAt:
         // The live feed is started before replay. When they overlap, the live version wins, in the
         // position of the original bar, so multiple bars within one millisecond retain their order.
         val merged = LinkedHashMap<String, RangeCandle>()
-        (history + book.candles).forEach { merged[it.key] = it }
+        val unsequencedOccurrences = mutableMapOf<String, Int>()
+        for (bar in history) {
+            // Some servers omit the optional trade sequence. Two distinct completed bars can
+            // then have identical timestamps and OHLCV; preserve both replay records.
+            val occurrence = if (bar.key.startsWith("bar:")) {
+                (unsequencedOccurrences[bar.key] ?: 0).also { unsequencedOccurrences[bar.key] = it + 1 }
+            } else 0
+            val key = if (occurrence == 0) bar.key else "${bar.key}:duplicate:$occurrence"
+            merged[key] = bar.copy(key = key)
+        }
+        book.candles.forEach { merged[it.key] = it }
         if (!book.replace(merged.values.sortedBy { it.timeMs })) {
             reject(RangeChartIssue.INVALID_UPDATE)
             return

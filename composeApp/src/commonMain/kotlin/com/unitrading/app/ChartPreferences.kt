@@ -106,6 +106,8 @@ data class ChartPreferences(
     val chartStyles: Map<String, ChartStyle> = emptyMap(),
     /** Price increment count for each chart currently displaying a Range series. */
     val chartRangeTicks: Map<String, Int> = emptyMap(),
+    /** Starred Range intervals share the toolbar with the starred time intervals. */
+    val favoriteRangeTicks: List<Int> = listOf(10, 100, 500, 1000, 2000),
 ) {
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession
     fun styleForChart(chartId: String): ChartStyle = chartStyles[chartId] ?: ChartStyle.CANDLES
@@ -124,6 +126,8 @@ data class ChartPreferences(
         require(chartRangeTicks.size <= 64 && chartRangeTicks.all { (key, ticks) ->
             key.isNotBlank() && key.length <= 64 && ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS
         }) { "Range 设置无效" }
+        require(favoriteRangeTicks.size <= MAX_FAVORITES && favoriteRangeTicks.distinct() == favoriteRangeTicks &&
+            favoriteRangeTicks.all { it in 1..com.unitrading.broker.MAX_RANGE_TICKS }) { "Range 收藏无效" }
         require((favoriteLengths + customLengths + listOfNotNull(lastLength)).all { it in 1..Timeframe.MAX_SECONDS }) { "周期超出范围" }
         require(favoriteLengths.distinct() == favoriteLengths && customLengths.distinct() == customLengths) { "周期重复" }
         require(favoriteLengths.size <= MAX_FAVORITES) { "收藏周期最多 $MAX_FAVORITES 个" }
@@ -227,6 +231,15 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         val next = preferences.value.withFavoriteToggled(timeframe)
         if (next.favorites.size > ChartPreferences.MAX_FAVORITES) { error.value = "收藏周期最多 ${ChartPreferences.MAX_FAVORITES} 个"; return@withLock false }
         persist(next)
+    }
+
+    suspend fun toggleRangeFavorite(ticks: Int): Boolean = saveMutex.withLock {
+        require(ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS)
+        val current = preferences.value
+        val favorites = current.favoriteRangeTicks
+        val next = if (ticks in favorites) favorites - ticks else favorites + ticks
+        if (next.size > ChartPreferences.MAX_FAVORITES) { error.value = "收藏 Range 最多 ${ChartPreferences.MAX_FAVORITES} 个"; return@withLock false }
+        persist(current.copy(favoriteRangeTicks = next))
     }
 
     suspend fun addCustom(timeframe: Timeframe): Boolean = saveMutex.withLock {

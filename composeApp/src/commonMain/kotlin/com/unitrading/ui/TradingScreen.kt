@@ -50,6 +50,7 @@ import com.unitrading.app.*
 import com.unitrading.broker.*
 import com.unitrading.chart.chartSessionCandles
 import com.unitrading.chart.chartSessionSource
+import com.unitrading.chart.isRegularWarmTime
 import com.unitrading.chart.ChartLayerState
 import com.unitrading.chart.ChartToggle
 import com.unitrading.chart.ChartToolbar
@@ -73,9 +74,15 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Clock
 
 /** Orders, edits, cancels and history work on Paper Trading; closing a position is unverified live, and conformance is pending. */
 private const val RITHMIC_LOGIN_ENABLED = true
+
+/** The session scheduler follows the local clock; injected clocks make session transitions testable. */
+internal val LocalChartSessionClock = staticCompositionLocalOf<() -> Long> {
+    { Clock.System.now().toEpochMilliseconds() }
+}
 
 /** Compare snapshots by identity: quote-only revisions retain the same immutable candle list. */
 private class CandleSnapshotKey(private val candles: List<Candle>) {
@@ -546,10 +553,24 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val timeCharts = watchedCharts.filter { rangeTicksFor(it.id) == null }
         val regularHistory = plugin as? RegularChartHistory
         val regularCharts = timeCharts.filter { chartPreferences.sessionForChart(it.id) == ChartSession.REGULAR }
-        val regularTargets = regularCharts.map { it.symbol to it.timeframe }
+        val sessionClock = LocalChartSessionClock.current
+        val regularOpen by produceState(isRegularWarmTime(sessionClock()), sessionClock) {
+            while (true) {
+                delay(15_000)
+                value = isRegularWarmTime(sessionClock())
+            }
+        }
+        // Both streams stay resident through a session switch while the regular session is open.
+        val warmCharts = if (regularHistory != null && regularOpen) timeCharts else regularCharts
+        val regularTargets = warmCharts.map { it.symbol to it.timeframe }
             .filter { (name, frame) -> supportsRegularHistory(name, frame) }.distinct()
-        val liveSeries = timeCharts.map { slot ->
-            slot.symbol to chartSessionSource(slot.symbol, slot.timeframe, slot in regularCharts)
+            .let { targets -> if (regularHistory != null && regularOpen) targets.sortedWith(compareBy({ it.first }, { it.second.seconds })) else targets }
+        val liveSeries = timeCharts.flatMap { slot ->
+            if (regularHistory != null && regularOpen && supportsRegularHistory(slot.symbol, slot.timeframe)) {
+                listOf(slot.symbol to slot.timeframe, slot.symbol to chartSessionSource(slot.symbol, slot.timeframe, true))
+            } else {
+                listOf(slot.symbol to chartSessionSource(slot.symbol, slot.timeframe, slot in regularCharts))
+            }
         }.distinct()
         val extendedSeries = if (regularHistory != null) emptySet() else regularCharts
             .map { it.symbol to chartSessionSource(it.symbol, it.timeframe, true) }
@@ -690,8 +711,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             if (rangeTicksFor(chartId) != null) setRangeInterval(chartId, null)
         }
         fun intervalsFor(chartId: String) = if (rangeFeed == null) intervals else intervals.copy(
-            range = RangeIntervalOptions(rangeTicksFor(chartId),
+            range = RangeIntervalOptions(rangeTicksFor(chartId), chartPreferences.favoriteRangeTicks,
                 onSelect = { ticks -> setRangeInterval(chartId, ticks) },
+                onToggleFavorite = { ticks -> scope.launch { runtime.chartPreferences.toggleRangeFavorite(ticks) } },
                 onDiagnostics = { showRangeDiagnostics = true }),
         )
         /** Opens one more chart window, on the symbol and interval of the chart being worked on. */

@@ -219,6 +219,7 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
     val colors = TradingColors
     val type = MaterialTheme.typography
     var expanded by remember { mutableStateOf(false) }
+    var showRanges by remember { mutableStateOf(false) }
     val range = intervals.range
     Box {
         ToolbarPill(Modifier.height(32.dp)) {
@@ -228,8 +229,13 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
                 shown.forEach { frame ->
                     PillSegment(frame.shortLabel, frame == timeframe && range?.ticks == null, Modifier.testTag("interval-inline-${frame.id}")) { onTimeframe(frame) }
                 }
-                range?.ticks?.let { ticks ->
-                    PillSegment("${ticks}r", true, Modifier.testTag("range-interval-active")) { expanded = true }
+                range?.let { options ->
+                    val ticks = options.ticks
+                    val tag = if (ticks != null) "range-interval-active" else "range-inline-menu"
+                    PillSegment(ticks?.let { "${it}r" } ?: "Range", ticks != null, Modifier.testTag(tag)) {
+                        showRanges = true
+                        expanded = true
+                    }
                 }
                 Box(Modifier.clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { expanded = true }
                     .semantics { contentDescription = "选择图表周期" }.testTag("interval-menu").padding(horizontal = 4.dp, vertical = 6.dp)) {
@@ -238,31 +244,39 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
             }
         }
         DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 220.dp)) {
-            if (range != null) RangeIntervalSection(range) { expanded = false }
-            CustomIntervalRow { frame -> intervals.onAddCustom(frame); onTimeframe(frame); expanded = false }
-            val listed = (Timeframe.presets + intervals.custom + intervals.favorites + timeframe).distinct().sortedBy { it.seconds }
-            // Grouped by unit like TradingView. An interval that is not a whole number of minutes counts as seconds whatever its length.
-            listOf<Pair<String, (Timeframe) -> Boolean>>(
-                "秒" to { it.isSeconds },
-                "分钟" to { !it.isSeconds && it.seconds < Timeframe.HOUR },
-                "小时" to { !it.isSeconds && it.seconds in Timeframe.HOUR until Timeframe.DAY },
-                "天" to { !it.isSeconds && it.seconds >= Timeframe.DAY },
-            ).forEach { (title, belongs) ->
-                val members = listed.filter(belongs)
-                if (members.isEmpty()) return@forEach
-                Text(title, Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp), style = type.labelMedium, color = colors.Muted)
-                members.forEach { frame ->
-                    val starred = frame in intervals.favorites
-                    val current = frame == timeframe && range?.ticks == null
-                    DropdownMenuItem(
-                        text = { Text(frame.label, style = if (current) type.titleSmall else type.bodyMedium, color = if (current) colors.Accent else colors.Ink) },
-                        onClick = { expanded = false; onTimeframe(frame) },
-                        trailingIcon = {
-                            ActionIcon(if (starred) AppIcons.Star else AppIcons.StarBorder, if (starred) "取消收藏 ${frame.label}" else "收藏 ${frame.label}",
-                                "interval-favorite-${frame.id}", tint = if (starred) colors.Accent else colors.Muted) { intervals.onToggleFavorite(frame) }
-                        },
-                        modifier = Modifier.testTag("interval-option-${frame.id}"),
-                    )
+            if (range != null) {
+                SegmentedChoice(listOf(false, true), showRanges, { if (it) "Range" else "时间" },
+                    { if (it) "interval-group-range" else "interval-group-time" }, { showRanges = it },
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), height = 32.dp)
+            }
+            if (range != null && showRanges) {
+                RangeIntervalSection(range) { expanded = false }
+            } else {
+                CustomIntervalRow { frame -> intervals.onAddCustom(frame); onTimeframe(frame); expanded = false }
+                val listed = (Timeframe.presets + intervals.custom + intervals.favorites + timeframe).distinct().sortedBy { it.seconds }
+                // Grouped by unit like TradingView. An interval that is not a whole number of minutes counts as seconds whatever its length.
+                listOf<Pair<String, (Timeframe) -> Boolean>>(
+                    "秒" to { it.isSeconds },
+                    "分钟" to { !it.isSeconds && it.seconds < Timeframe.HOUR },
+                    "小时" to { !it.isSeconds && it.seconds in Timeframe.HOUR until Timeframe.DAY },
+                    "天" to { !it.isSeconds && it.seconds >= Timeframe.DAY },
+                ).forEach { (title, belongs) ->
+                    val members = listed.filter(belongs)
+                    if (members.isEmpty()) return@forEach
+                    Text(title, Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp), style = type.labelMedium, color = colors.Muted)
+                    members.forEach { frame ->
+                        val starred = frame in intervals.favorites
+                        val current = frame == timeframe && range?.ticks == null
+                        DropdownMenuItem(
+                            text = { Text(frame.label, style = if (current) type.titleSmall else type.bodyMedium, color = if (current) colors.Accent else colors.Ink) },
+                            onClick = { expanded = false; onTimeframe(frame) },
+                            trailingIcon = {
+                                ActionIcon(if (starred) AppIcons.Star else AppIcons.StarBorder, if (starred) "取消收藏 ${frame.label}" else "收藏 ${frame.label}",
+                                    "interval-favorite-${frame.id}", tint = if (starred) colors.Accent else colors.Muted) { intervals.onToggleFavorite(frame) }
+                            },
+                            modifier = Modifier.testTag("interval-option-${frame.id}"),
+                        )
+                    }
                 }
             }
         }
@@ -410,7 +424,7 @@ private fun PillSegment(label: String, selected: Boolean, modifier: Modifier = M
 }
 
 @Composable
-private fun MenuTextField(value: String, onValue: (String) -> Unit, placeholder: String, tag: String, modifier: Modifier = Modifier) {
+internal fun MenuTextField(value: String, onValue: (String) -> Unit, placeholder: String, tag: String, modifier: Modifier = Modifier) {
     val colors = TradingColors
     val scheme = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodyMedium

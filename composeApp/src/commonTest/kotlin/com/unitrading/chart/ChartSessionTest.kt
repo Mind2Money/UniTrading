@@ -8,6 +8,19 @@ import kotlin.test.*
 import kotlin.time.Instant
 
 class ChartSessionTest {
+    @Test fun backgroundWarmFollowsWeekdaySessionAcrossDaylightSaving() {
+        fun warm(value: String) = isRegularWarmTime(Instant.parse(value).toEpochMilliseconds())
+        assertFalse(warm("2026-03-06T14:29:59Z"))
+        assertTrue(warm("2026-03-06T14:30:00Z"))
+        assertTrue(warm("2026-03-06T21:14:59Z"))
+        assertFalse(warm("2026-03-06T21:15:00Z"))
+        assertFalse(warm("2026-03-07T14:30:00Z"))
+        assertFalse(warm("2026-03-08T13:30:00Z"))
+        assertFalse(warm("2026-03-09T13:29:59Z"))
+        assertTrue(warm("2026-03-09T13:30:00Z"))
+        assertTrue(warm("2026-03-09T20:14:59Z"))
+        assertFalse(warm("2026-03-09T20:15:00Z"))
+    }
     @Test fun priceSessionFollowsChicagoTimeEachDay() {
         fun active(value: String) = isRegularChartTime(Instant.parse(value).toEpochMilliseconds())
         assertFalse(active("2026-01-15T14:29:59Z"))

@@ -8,6 +8,18 @@ import kotlinx.datetime.offsetAt
 import kotlin.test.*
 
 class ChartPreferencesTest {
+    @Test fun rangeFavoritesRestoreDefaultsForOlderPreferencesAndPersistChanges() = runTest {
+        val store = MemorySnapshotStore().apply { write("chart-v1", """{"favoriteMinutes":[5,15]}""") }
+        val controller = ChartPreferencesController(store)
+        assertEquals(listOf(10, 100, 500, 1000, 2000), controller.preferences.value.favoriteRangeTicks)
+        assertTrue(controller.toggleRangeFavorite(1000))
+        assertTrue(controller.toggleRangeFavorite(8))
+        val restored = ChartPreferencesController(store).preferences.value
+        assertEquals(listOf(10, 100, 500, 2000, 8), restored.favoriteRangeTicks)
+        assertEquals(listOf(Timeframe.M5, Timeframe.M15), restored.favorites)
+        assertFailsWith<IllegalArgumentException> { controller.toggleRangeFavorite(0) }
+    }
+
     @Test fun allIntegerUtcOffsetsAreAvailableAndFixed() {
         val fixed = ChartTimeZone.entries.filter { it.fixedOffsetHours != null }
         assertEquals((-12..14).toList(), fixed.mapNotNull { it.fixedOffsetHours })

@@ -6,8 +6,15 @@ import com.unitrading.broker.aggregateRegularMinutes
 import com.unitrading.broker.isRegularSessionTime
 import com.unitrading.broker.supportsRegularHistory
 import com.unitrading.broker.supportsRegularSymbol
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+import kotlin.time.Instant
 
 internal fun isRegularChartTime(timeMs: Long): Boolean = isRegularSessionTime(timeMs)
+
+/** Restrict background warming to weekday session hours; holidays follow the broker's data availability. */
+internal fun isRegularWarmTime(timeMs: Long): Boolean = isRegularSessionTime(timeMs) &&
+    Instant.fromEpochMilliseconds(timeMs).toLocalDateTime(TimeZone.of("America/Chicago")).date.dayOfWeek.ordinal < 5
 
 internal fun chartSessionSource(symbol: String, timeframe: Timeframe, regular: Boolean): Timeframe =
     if (regular && supportsRegularHistory(symbol, timeframe))
