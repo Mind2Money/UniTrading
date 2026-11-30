@@ -60,6 +60,7 @@ import com.unitrading.app.ChartStyle
 import com.unitrading.chart.drawing.*
 import com.unitrading.chart.pine.pinePriceFactor
 import com.unitrading.ui.*
+import com.unitrading.ui.LocalChartSessionClock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.datetime.LocalDateTime
@@ -285,10 +286,11 @@ fun TradingChart(
     val currentPlotBottom by rememberUpdatedState(plotBottom)
     val selectedPosition = positions.firstOrNull { it.id == selectedPositionId } ?: positions.firstOrNull()
     val remote = environment != BrokerEnvironment.LOCAL_DEMO
-    var wallClockMs by remember { mutableStateOf(0L) }
-    LaunchedEffect(remote, candles.isEmpty()) {
-        if (remote && candles.isNotEmpty()) while (true) {
-            wallClockMs = Clock.System.now().toEpochMilliseconds()
+    val sessionClock = LocalChartSessionClock.current
+    var wallClockMs by remember(remote, sessionClock) { mutableLongStateOf(if (remote) sessionClock() else 0L) }
+    LaunchedEffect(remote, sessionClock) {
+        if (remote) while (true) {
+            wallClockMs = sessionClock()
             delay(1_000)
         }
     }
@@ -298,13 +300,10 @@ fun TradingChart(
     val marketState = marketSessionState(instrument, chrome.statusQuote ?: quote, connected, nowMs ?: 0L, connectedAt)
     // This quote is only painted; order previews, gestures and trading still use `quote`.
     val displayQuote = quote ?: chrome.statusQuote
-    val chartQuote = if (chrome.regularSession && (nowMs == null || !isRegularChartTime(nowMs))) {
-        candles.lastOrNull()?.close?.let { close -> quote?.copy(bid = close, ask = close) }
-    } else quote
+    val chartPrice = chartPriceDisplay(chrome.regularSession, nowMs, candles.lastOrNull()?.close, displayQuote)
     /** Prices the automatic axis keeps in view: the quote, the position and its protection, orders and the draft. */
     val tradingPrices = buildList {
-        chartQuote?.let { add(it.bid); add(it.ask) }
-        displayQuote?.let { add(it.bid); add(it.ask) }
+        chartPrice?.let { add(it.bid); it.ask?.let(::add) }
         if (showPositions) selectedPosition?.let { p -> add(p.entryPrice); p.stopLoss?.let(::add); p.takeProfit?.let(::add) }
         if (showOrders) orders.forEach { order ->
             order.request.entryPrice?.let(::add)
@@ -330,7 +329,7 @@ fun TradingChart(
     }
     val fitted = PriceScale.from(displayVisible, extras, top, plotBottom)
     // While the newest bar is on screen the automatic axis keeps the current price in the middle of the plot.
-    val livePrice = chartQuote?.bid?.takeIf { it > 0 } ?: candles.lastOrNull()?.close
+    val livePrice = chartPrice?.bid?.takeIf { it > 0 } ?: candles.lastOrNull()?.close
     val atReplayEdge = chrome.replayAxisSession != null && reconciledViewport.offset == 0.0
     val autoMiddle = livePrice?.takeIf { !axis.chartOnly && !axis.fitAllBars && candles.isNotEmpty() && (range.last == candles.lastIndex || atReplayEdge) }
         ?.let { PriceScale.followedCenter(autoCenter[0].takeUnless { c -> c.isNaN() }, it, fitted.high - fitted.low) }
@@ -391,7 +390,10 @@ fun TradingChart(
             add(instrument.symbol)
             add(axisPrice(scale.price(top, instrument.tickSize)))
             add(axisPrice(scale.price(plotBottom, instrument.tickSize)))
-            displayQuote?.let { add("Bid ${axisPrice(it.bid)}"); add("Ask ${axisPrice(it.ask)}") }
+            chartPrice?.let { price ->
+                add("${if (price.rthClose) "收盘" else "Bid"} ${axisPrice(price.bid)}")
+                price.ask?.let { add("Ask ${axisPrice(it)}") }
+            }
             if (axis.showCountdown) countdown?.let(::add)
         }
         val textStyle = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")
@@ -654,7 +656,7 @@ fun TradingChart(
                                 } ?: "") + (displayQuote?.let {
                                     "${if (quote == null || marketState != MarketSessionState.OPEN) "最后报价" else "实时报价"} Bid ${instrument.formatPrice(it.bid)}，Ask ${instrument.formatPrice(it.ask)}。"
                                 } ?: "暂无 Bid/Ask 报价。")
-                            stateDescription = "style:${chrome.chartStyle};bars:${viewport.count};offset:${viewport.offset};low:${scale.low};high:${scale.high};auto:${manualScale == null};locked:$locked;panes:${panes.size};overlays:${overlays.size};cross:$crosshairState;plotBottom:$plotBottom;lockedTime:${chrome.lockedCrosshairTime ?: "none"};barStep:$step;barBody:${candleWidth.body};plotTop:$top;countdown:${countdown ?: "none"};history:${if (showHistory) trades.size + executions.size else 0};priceColumn:$priceColumn;windowStart:${plotViewport.start(candles.size)}"
+                            stateDescription = "style:${chrome.chartStyle};bars:${viewport.count};offset:${viewport.offset};low:${scale.low};high:${scale.high};auto:${manualScale == null};locked:$locked;panes:${panes.size};overlays:${overlays.size};cross:$crosshairState;plotBottom:$plotBottom;lockedTime:${chrome.lockedCrosshairTime ?: "none"};barStep:$step;barBody:${candleWidth.body};plotTop:$top;countdown:${countdown ?: "none"};history:${if (showHistory) trades.size + executions.size else 0};priceColumn:$priceColumn;windowStart:${plotViewport.start(candles.size)};priceLine:${chartPrice?.let { if (it.rthClose) "close/${it.bid}" else "quote/${it.bid}/${it.ask}" } ?: "none"}"
                             customActions = lines.flatMap { it.cells }.mapNotNull { cell -> cell.action?.let { action -> CustomAccessibilityAction(cell.hint) { currentActions.onLineAction(action); true } } }
                             set(OrderTagButtons, orderTags.flatMap { it.cells }.filter { it.cell.action != null || it.cell.drag != null }.associate { it.cell.hint to it.bounds })
                         }
@@ -1047,19 +1049,22 @@ fun TradingChart(
                     }
                     paintPriceObjects(false)
                     drawingFrame?.let { drawDrawingControls(it, plotRect, textMeasurer, colors.Chart) }
-                    displayQuote?.let {
-                        val isReference = quote == null || marketState != MarketSessionState.OPEN
+                    chartPrice?.let {
+                        val isReference = it.rthClose || quote == null || marketState != MarketSessionState.OPEN
                         val lineColor = if (isReference) colors.Muted else colors.Accent
                         val y = scale.y(it.bid)
                         if (axis.showPriceLine) drawLine(lineColor.copy(alpha = .65f), Offset(left, y), Offset(right, y), 1f)
-                        if (axis.showBidAsk) drawLine(colors.Muted.copy(alpha = .35f), Offset(left, scale.y(it.ask)), Offset(right, scale.y(it.ask)), 1f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(2f, 4f)))
+                        if (axis.showBidAsk) it.ask?.let { ask ->
+                            drawLine(colors.Muted.copy(alpha = .35f), Offset(left, scale.y(ask)), Offset(right, scale.y(ask)), 1f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(2f, 4f)))
+                        }
                         if (axis.showLastPrice) {
                             priceTags.add(PriceTag(it.bid, if (isReference) colors.Surface else colors.OnBrand,
                                 if (isReference) colors.Muted else colors.Brand, priority = 2, reference = isReference,
-                                side = if (isReference) "Bid" else null))
-                            if (isReference && axis.showBidAsk && it.ask != it.bid)
-                                priceTags.add(PriceTag(it.ask, colors.Surface, colors.Muted, reference = true, side = "Ask"))
+                                side = if (it.rthClose) "收盘" else if (isReference) "Bid" else null))
+                            val ask = it.ask
+                            if (isReference && axis.showBidAsk && ask != null && ask != it.bid)
+                                priceTags.add(PriceTag(ask, colors.Surface, colors.Muted, reference = true, side = "Ask"))
                         }
                     }
                     if (showHistory) executions.forEach { execution ->

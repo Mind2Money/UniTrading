@@ -1487,7 +1487,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             historyNotice = rangeNotice ?: olderHistory?.notice,
                             onNeedEarlierHistory = requestOlder,
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
-                            regularSession = regularSession && shownTimeframe.seconds <= Timeframe.DAY && sessionResult.notice == null,
+                            regularSession = regularSession,
                             onOpenSettings = { showActivity = false; showSettings = true },
                             priceAxis = priceAxis, onPriceAxis = { value ->
                                 runtime.chartPreferences.selectPriceAxis(value)

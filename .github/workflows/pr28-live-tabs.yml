@@ -50,6 +50,9 @@ jobs:
           --tests com.unitrading.chart.HeikinAshiTest
           --tests com.unitrading.chart.ChartGeometryTest
           --tests com.unitrading.chart.ChartSessionTest
+          --tests com.unitrading.chart.ChartPriceDisplayTest
+          --tests com.unitrading.chart.ChartStyleIconsTest
+          --tests com.unitrading.ui.ChartPriceLineUiTest
           --tests com.unitrading.app.ChartPreferencesTest
           --tests com.unitrading.chart.drawing.DrawingGeometryTest
           --tests 'com.unitrading.ui.ChartWindowsUiTest.aNewChartWindowOpensOnTheWorkingChartAndKeepsASymbolAndIntervalOfItsOwn'

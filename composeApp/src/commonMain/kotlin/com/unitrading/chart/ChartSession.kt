@@ -1,6 +1,7 @@
 package com.unitrading.chart
 
 import com.unitrading.broker.Candle
+import com.unitrading.broker.Quote
 import com.unitrading.broker.Timeframe
 import com.unitrading.broker.aggregateRegularMinutes
 import com.unitrading.broker.isRegularSessionTime
@@ -15,6 +16,16 @@ internal fun isRegularChartTime(timeMs: Long): Boolean = isRegularSessionTime(ti
 /** Restrict background warming to weekday session hours; holidays follow the broker's data availability. */
 internal fun isRegularWarmTime(timeMs: Long): Boolean = isRegularSessionTime(timeMs) &&
     Instant.fromEpochMilliseconds(timeMs).toLocalDateTime(TimeZone.of("America/Chicago")).date.dayOfWeek.ordinal < 5
+
+/** The chart's reference line is separate from the bid and ask used by trading. */
+internal data class ChartPriceDisplay(val bid: Long, val ask: Long?, val rthClose: Boolean)
+
+internal fun chartPriceDisplay(regularSession: Boolean, nowMs: Long?, close: Long?, quote: Quote?): ChartPriceDisplay? {
+    if (regularSession && (nowMs == null || !isRegularWarmTime(nowMs))) {
+        return close?.let { ChartPriceDisplay(it, null, true) }
+    }
+    return quote?.let { ChartPriceDisplay(it.bid, it.ask, false) }
+}
 
 internal fun chartSessionSource(symbol: String, timeframe: Timeframe, regular: Boolean): Timeframe =
     if (regular && supportsRegularHistory(symbol, timeframe))
