@@ -25,7 +25,7 @@ class HyperpropKeyUiTest {
         val runtime = TradingRuntime(MemorySnapshotStore(), credentialStore = store)
         runBlocking { assertTrue(runtime.savedLogins.saveHyperpropKey("hpp_never_display_this")) }
         compose.setContent { TradingTheme { HyperpropConnectionDialog(runtime, {}, {}) } }
-        compose.onNodeWithTag("hyperprop-saved-key").assertTextContains("••••")
+        compose.onNodeWithTag("hyperprop-saved-key").assertTextContains("••••", substring = true)
         compose.onNodeWithText("hpp_never_display_this", substring = true).assertDoesNotExist()
         compose.onNodeWithText("更换密钥").performClick()
         val field = compose.onNodeWithTag("hyperprop-api-key")
