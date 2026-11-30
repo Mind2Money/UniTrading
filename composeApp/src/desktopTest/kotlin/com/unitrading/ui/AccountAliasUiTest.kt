@@ -92,6 +92,7 @@ class AccountAliasUiTest {
             onNodeWithTag("alias-field").assertTextContains("编辑中的别名")
             onNodeWithTag("alias-field").performTextReplacement("继续输入后保存")
             onNodeWithTag("alias-save").performClick()
+            onNodeWithTag("alias-field").assertDoesNotExist()
             val saved = AccountAliasesController(store).aliases.value
             assertEquals("继续输入后保存", if (login) saved.login(plugin.descriptor) else saved.account(plugin.descriptor.id, account))
         }
