@@ -2,7 +2,11 @@
 
 ## 简体中文
 
+- Hyperprop 个人 API 在密钥具有交易权限时允许操作已授权的模拟和非模拟账户，账户类型会显示在账户选择中；接入仍处于验证阶段。
+
 ## English
+
+- Hyperprop personal API supports authorized practice and non-practice accounts with trade-scoped keys and displays the account type; integration remains under validation.
 
 # v1.8.4
 
