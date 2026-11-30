@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.*
+import com.unitrading.app.ChartStyle
 import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
 import com.unitrading.ui.SegmentedChoice
@@ -110,6 +111,7 @@ internal fun ChartToolbar(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     trailing: @Composable () -> Unit = {},
+    chartStyleControl: @Composable () -> Unit = {},
     additionalControls: @Composable () -> Unit = {},
     singleRow: Boolean = false,
 ) {
@@ -118,6 +120,7 @@ internal fun ChartToolbar(
         IntervalControl(timeframe, onTimeframe, intervals)
         indicators?.let { IndicatorChip(it, compact) }
         if (layers.isNotEmpty()) LayerMenu(layers, compact)
+        chartStyleControl()
         additionalControls()
     }
     if (compact || singleRow) Row(modifier.height(48.dp).padding(start = 8.dp, end = 4.dp).testTag("chart-toolbar"),

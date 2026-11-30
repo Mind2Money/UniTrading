@@ -31,6 +31,13 @@ data class SavedChart(val id: String, val symbols: Map<String, String> = emptyMa
 enum class ChartSession(val label: String) { ELECTRONIC("电子交易时间"), REGULAR("常规交易时间") }
 
 @Serializable
+enum class ChartStyle(val label: String) {
+    CANDLES("K线图"), BARS("美国线"), HOLLOW("空心K线图"), VOLUME_CANDLES("成交量蜡烛"),
+    LINE("线形图"), MARKED_LINE("带标记线"), STEP("阶梯线"), AREA("面积图"),
+    HLC_AREA("HLC区域"), BASELINE("基准线"), COLUMNS("柱状图"), HIGH_LOW("高-低")
+}
+
+@Serializable
 enum class ChartTimeZone(val region: String, val zoneId: String, val fixedOffsetHours: Int? = null, val fallbackOffsetHours: Int? = fixedOffsetHours) {
     UTC_MINUS_12("国际日期变更线西", "-12:00", -12),
     UTC_MINUS_11("帕果帕果", "-11:00", -11), UTC_MINUS_10("檀香山", "-10:00", -10),
@@ -95,8 +102,11 @@ data class ChartPreferences(
     val chartSession: ChartSession = ChartSession.ELECTRONIC,
     /** Each chart cell has an independent session; the legacy value is its initial default. */
     val chartSessions: Map<String, ChartSession> = emptyMap(),
+    /** Display style belongs to a chart cell, so switching tabs keeps their individual choices. */
+    val chartStyles: Map<String, ChartStyle> = emptyMap(),
 ) {
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession
+    fun styleForChart(chartId: String): ChartStyle = chartStyles[chartId] ?: ChartStyle.CANDLES
     private val favoriteLengths: List<Int> get() = favoriteSeconds ?: favoriteMinutes.map(::minutes)
     private val customLengths: List<Int> get() = customSeconds ?: customMinutes.map(::minutes)
     private val lastLength: Int? get() = lastTimeframeSeconds ?: lastTimeframeMinutes?.let(::minutes)
@@ -108,6 +118,7 @@ data class ChartPreferences(
             id.isNotBlank() && id.length <= 16 && value in 0 until Long.MAX_VALUE
         }) { "绘图布局标识无效" }
         require(chartSessions.size <= 64 && chartSessions.keys.all { it.isNotBlank() && it.length <= 64 }) { "图表时段设置无效" }
+        require(chartStyles.size <= 64 && chartStyles.keys.all { it.isNotBlank() && it.length <= 64 }) { "图表类型设置无效" }
         require((favoriteLengths + customLengths + listOfNotNull(lastLength)).all { it in 1..Timeframe.MAX_SECONDS }) { "周期超出范围" }
         require(favoriteLengths.distinct() == favoriteLengths && customLengths.distinct() == customLengths) { "周期重复" }
         require(favoriteLengths.size <= MAX_FAVORITES) { "收藏周期最多 $MAX_FAVORITES 个" }
@@ -236,7 +247,15 @@ class ChartPreferencesController(private val store: SnapshotStore) {
     suspend fun clearChartSessions(chartIds: Set<String>): Boolean = saveMutex.withLock {
         val current = preferences.value
         val remaining = current.chartSessions - chartIds
-        remaining == current.chartSessions || persist(current.copy(chartSessions = remaining))
+        val remainingStyles = current.chartStyles - chartIds
+        (remaining == current.chartSessions && remainingStyles == current.chartStyles) ||
+            persist(current.copy(chartSessions = remaining, chartStyles = remainingStyles))
+    }
+
+    suspend fun setChartStyleFor(chartId: String, style: ChartStyle): Boolean = saveMutex.withLock {
+        require(chartId.isNotBlank() && chartId.length <= 64)
+        val current = preferences.value
+        current.styleForChart(chartId) == style || persist(current.copy(chartStyles = current.chartStyles + (chartId to style)))
     }
 
     suspend fun setChartTimeZone(zone: ChartTimeZone): Boolean = saveMutex.withLock {

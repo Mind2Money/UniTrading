@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unitrading.broker.*
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.app.ChartStyle
 import com.unitrading.chart.drawing.*
 import com.unitrading.chart.pine.pinePriceFactor
 import com.unitrading.ui.*
@@ -513,7 +514,8 @@ fun TradingChart(
     val pickable = instruments.ifEmpty { listOf(instrument) }
     // Phones pin one toolbar row above the chart in every mode; wider layouts float the full toolbar over the plot.
     val toolbar: @Composable (Modifier) -> Unit = { m ->
-        ChartToolbar(instrument, pickable, onSymbol, timeframe, onTimeframe, intervals, layers, indicatorToggle, m, compact, chrome.toolbarEnd)
+        ChartToolbar(instrument, pickable, onSymbol, timeframe, onTimeframe, intervals, layers, indicatorToggle, m, compact, chrome.toolbarEnd,
+            chartStyleControl = { if (chrome.onChartStyle != null) ChartStyleMenu(chrome.chartStyle, chrome.onChartStyle) })
     }
 
     Column(modifier.background(colors.Surface)) {
@@ -527,6 +529,10 @@ fun TradingChart(
                 .semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        if (chrome.chartStyle == ChartStyle.VOLUME_CANDLES && candles.isNotEmpty() && candles.any { it.volume == null }) {
+            Text("部分 K 线没有成交量，按默认宽度显示", Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                .testTag("chart-volume-unavailable"), style = MaterialTheme.typography.labelSmall, color = colors.Muted)
         }
         if (showData) {
             if (!compact && !chrome.sharedToolbar) {
@@ -617,7 +623,7 @@ fun TradingChart(
                                 } ?: "") + (displayQuote?.let {
                                     "${if (quote == null || marketState != MarketSessionState.OPEN) "最后报价" else "实时报价"} Bid ${instrument.formatPrice(it.bid)}，Ask ${instrument.formatPrice(it.ask)}。"
                                 } ?: "暂无 Bid/Ask 报价。")
-                            stateDescription = "bars:${viewport.count};offset:${viewport.offset};low:${scale.low};high:${scale.high};auto:${manualScale == null};locked:$locked;panes:${panes.size};overlays:${overlays.size};cross:$crosshairState;plotBottom:$plotBottom;lockedTime:${chrome.lockedCrosshairTime ?: "none"};barStep:$step;barBody:${candleWidth.body};plotTop:$top;countdown:${countdown ?: "none"};history:${if (showHistory) trades.size + executions.size else 0};priceColumn:$priceColumn;windowStart:${plotViewport.start(candles.size)}"
+                            stateDescription = "style:${chrome.chartStyle};bars:${viewport.count};offset:${viewport.offset};low:${scale.low};high:${scale.high};auto:${manualScale == null};locked:$locked;panes:${panes.size};overlays:${overlays.size};cross:$crosshairState;plotBottom:$plotBottom;lockedTime:${chrome.lockedCrosshairTime ?: "none"};barStep:$step;barBody:${candleWidth.body};plotTop:$top;countdown:${countdown ?: "none"};history:${if (showHistory) trades.size + executions.size else 0};priceColumn:$priceColumn;windowStart:${plotViewport.start(candles.size)}"
                             customActions = lines.flatMap { it.cells }.mapNotNull { cell -> cell.action?.let { action -> CustomAccessibilityAction(cell.hint) { currentActions.onLineAction(action); true } } }
                             set(OrderTagButtons, orderTags.flatMap { it.cells }.filter { it.cell.action != null || it.cell.drag != null }.associate { it.cell.hint to it.bounds })
                         }
@@ -923,23 +929,68 @@ fun TradingChart(
                         }
                     }
                     paintPriceObjects(true)
+                    val largestVolume = visible.mapNotNull { it.volume?.takeIf { amount -> amount > 0 } }.maxOrNull()
+                    val baseline = visible.firstOrNull()?.open
                     visible.forEachIndexed { index, candle ->
                         val barIndex = range.first + index
                         val center = barX(barIndex.toDouble())
                         val tint = pineCandleTints.firstNotNullOfOrNull { it.candleColor(barIndex) }
-                        val width = candleWidth.body
+                        val width = if (chrome.chartStyle == ChartStyle.VOLUME_CANDLES && largestVolume != null && candle.volume != null) {
+                            candleWidth.body * (.2f + .8f * (candle.volume.toDouble() / largestVolume).coerceIn(0.0, 1.0).toFloat())
+                        } else candleWidth.body
                         val rising = candle.close >= candle.open
                         val color = tint ?: if (rising) colors.UpBody else colors.DownBody
                         val border = tint ?: if (rising) colors.UpBorder else colors.DownBorder
                         val wick = tint ?: if (rising) colors.UpWick else colors.DownWick
-                        drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), candleWidth.wick)
                         val y = minOf(scale.y(candle.open), scale.y(candle.close))
                         val height = maxOf(abs(scale.y(candle.open) - scale.y(candle.close)), 1.6f)
-                        // At subpixel density use the outline color so hollow candles remain visible on a light chart.
-                        drawRect(if (step < 2f) border else color, Offset(center - width / 2, y), Size(width, height))
-                        // Borders would overlap neighbouring candles when a slot is less than two pixels wide.
-                        if (step >= 2f) drawRect(border, Offset(center - width / 2, y), Size(width, height),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = minOf(density.density, width, (step - width) * .5f)))
+                        when (chrome.chartStyle) {
+                            ChartStyle.CANDLES, ChartStyle.HOLLOW, ChartStyle.VOLUME_CANDLES -> {
+                                drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), candleWidth.wick)
+                                val hollow = chrome.chartStyle == ChartStyle.HOLLOW && rising && step >= 2f
+                                if (!hollow) drawRect(if (step < 2f) border else color, Offset(center - width / 2, y), Size(width, height))
+                                if (step >= 2f) drawRect(border, Offset(center - width / 2, y), Size(width, height),
+                                    style = Stroke(width = minOf(density.density, width, (step - width) * .5f)))
+                            }
+                            ChartStyle.BARS -> {
+                                drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), candleWidth.wick)
+                                drawLine(border, Offset(center - width / 2, scale.y(candle.open)), Offset(center, scale.y(candle.open)), candleWidth.wick)
+                                drawLine(border, Offset(center, scale.y(candle.close)), Offset(center + width / 2, scale.y(candle.close)), candleWidth.wick)
+                            }
+                            ChartStyle.HIGH_LOW -> drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), maxOf(candleWidth.wick, width * .35f))
+                            ChartStyle.COLUMNS -> {
+                                val closeY = scale.y(candle.close)
+                                drawRect(color, Offset(center - width / 2, closeY), Size(width, (plotBottom - closeY).coerceAtLeast(1f)))
+                            }
+                            else -> {
+                                val previous = visible.getOrNull(index - 1)
+                                if (previous != null) {
+                                    val previousX = barX((barIndex - 1).toDouble())
+                                    val previousY = scale.y(previous.close)
+                                    val closeY = scale.y(candle.close)
+                                    val lineColor = if (candle.close >= if (chrome.chartStyle == ChartStyle.BASELINE) (baseline ?: previous.close) else previous.close)
+                                        colors.UpBorder else colors.DownBorder
+                                    if (chrome.chartStyle == ChartStyle.STEP) {
+                                        drawLine(lineColor, Offset(previousX, previousY), Offset(center, previousY), 1.5f)
+                                        drawLine(lineColor, Offset(center, previousY), Offset(center, closeY), 1.5f)
+                                    } else {
+                                        if (chrome.chartStyle == ChartStyle.AREA || chrome.chartStyle == ChartStyle.BASELINE) {
+                                            val floor = if (chrome.chartStyle == ChartStyle.BASELINE && baseline != null) scale.y(baseline) else plotBottom
+                                            val area = Path().apply { moveTo(previousX, previousY); lineTo(center, closeY); lineTo(center, floor); lineTo(previousX, floor); close() }
+                                            drawPath(area, lineColor.copy(alpha = .14f))
+                                        }
+                                        if (chrome.chartStyle == ChartStyle.HLC_AREA) {
+                                            val area = Path().apply { moveTo(previousX, scale.y(previous.high)); lineTo(center, scale.y(candle.high)); lineTo(center, scale.y(candle.low)); lineTo(previousX, scale.y(previous.low)); close() }
+                                            drawPath(area, lineColor.copy(alpha = .14f))
+                                            drawLine(lineColor.copy(alpha = .65f), Offset(previousX, scale.y(previous.high)), Offset(center, scale.y(candle.high)), 1f)
+                                            drawLine(lineColor.copy(alpha = .65f), Offset(previousX, scale.y(previous.low)), Offset(center, scale.y(candle.low)), 1f)
+                                        }
+                                        drawLine(lineColor, Offset(previousX, previousY), Offset(center, closeY), 1.5f)
+                                    }
+                                }
+                                if (chrome.chartStyle == ChartStyle.MARKED_LINE) drawCircle(border, 2.5f, Offset(center, scale.y(candle.close)))
+                            }
+                        }
                     }
                     paintPriceObjects(false)
                     drawingFrame?.let { drawDrawingControls(it, plotRect, textMeasurer, colors.Chart) }
@@ -1344,6 +1395,8 @@ class ChartChrome(
     val onDomToggle: (() -> Unit)? = null,
     val sharedToolbar: Boolean = false,
     val layerState: ChartLayerState? = null,
+    val chartStyle: ChartStyle = ChartStyle.CANDLES,
+    val onChartStyle: ((ChartStyle) -> Unit)? = null,
     /** Tablets can use the desktop axis placement while retaining touch input. */
     val desktopAxisStyle: Boolean? = null,
     val tabletCompactAxis: Boolean = false,

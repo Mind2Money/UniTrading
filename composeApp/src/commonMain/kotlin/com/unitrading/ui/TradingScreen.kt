@@ -53,6 +53,7 @@ import com.unitrading.chart.chartSessionSource
 import com.unitrading.chart.ChartLayerState
 import com.unitrading.chart.ChartToggle
 import com.unitrading.chart.ChartToolbar
+import com.unitrading.chart.ChartStyleMenu
 import com.unitrading.chart.ChartChrome
 import com.unitrading.chart.ChartOrderActions
 import com.unitrading.chart.IntervalOptions
@@ -1396,6 +1397,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 scope.launch { runtime.chartPreferences.saveHistoryVisibility() }
                             },
                             sharedToolbar = shared, layerState = if (shared) layersFor(chartId) else null,
+                            chartStyle = chartPreferences.styleForChart(chartId),
+                            onChartStyle = { style -> scope.launch { runtime.chartPreferences.setChartStyleFor(chartId, style) } },
                             desktopAxisStyle = desktopStyle, tabletCompactAxis = tablet,
                             showDrawingToolbarToggle = !workspaceFullscreen(chartWorkspace), showNavigation = !desktopStyle || tablet,
                             statusQuote = shownInstrument.priceSymbol?.let { market.quotes[it] },
@@ -1490,6 +1493,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         ChartToggle(if (indicatorSettings.indicators.isEmpty()) "指标" else "指标 ${indicatorSettings.indicators.size}",
                             indicatorSettings.indicators.any { it.visible }) { work { indicatorChartId = target; showIndicators = true } },
                         modifier, compact = compact && !singleLine, trailing = { phoneAccountRestore() },
+                        chartStyleControl = {
+                            ChartStyleMenu(chartPreferences.styleForChart(target)) { style ->
+                                scope.launch { runtime.chartPreferences.setChartStyleFor(target, style) }
+                            }
+                        },
                         additionalControls = {
                             ChartLayoutMenu(layoutOf(workspace)) { selectSplitLayout(workspace, it) }
                             if (desktopStyle) ChartSessionControls(chartPreferences.sessionForChart(target),

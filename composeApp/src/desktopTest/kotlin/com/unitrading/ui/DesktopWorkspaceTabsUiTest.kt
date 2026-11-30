@@ -20,6 +20,7 @@ import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.WindowState
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.app.ChartStyle
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.Timeframe
 import com.unitrading.broker.BrokerCatalog
@@ -57,6 +58,26 @@ class DesktopWorkspaceTabsUiTest {
         compose.onNodeWithTag("chart-layout-menu").performScrollTo().performClick()
         compose.onNodeWithTag("chart-layout-$name").performClick()
         compose.waitForIdle()
+    }
+    @Test fun chartStylesStayIndependentAcrossTabsAndRestart() {
+        render()
+        fun select(style: ChartStyle) {
+            compose.onNodeWithTag("chart-style-menu").performScrollTo().performClick()
+            compose.onNodeWithTag("chart-style-${style.name}").performClick()
+            compose.waitForIdle()
+            assertTrue(compose.onNodeWithTag("trading-chart").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription].contains("style:$style;"))
+        }
+        ChartStyle.entries.forEach(::select)
+        select(ChartStyle.LINE)
+        addTab()
+        select(ChartStyle.HOLLOW)
+        compose.onNodeWithTag("workspace-tab-main").performClick()
+        assertEquals(ChartStyle.LINE, runtime.chartPreferences.preferences.value.styleForChart("main"))
+        assertEquals(ChartStyle.HOLLOW, runtime.chartPreferences.preferences.value.styleForChart("c1"))
+        compose.runOnIdle { windows = FakePanelWindows(); runtime = newRuntime() }
+        compose.waitForIdle()
+        assertEquals(ChartStyle.LINE, runtime.chartPreferences.preferences.value.styleForChart("main"))
+        assertEquals(ChartStyle.HOLLOW, runtime.chartPreferences.preferences.value.styleForChart("c1"))
     }
     @Test fun sessionChoiceFollowsEachSplitChart() {
         render()
