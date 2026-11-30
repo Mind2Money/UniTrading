@@ -47,13 +47,13 @@ class SavedTradovateAccounts(
     private val connectRithmic: suspend (RithmicCredentials, (String) -> Unit) -> BrokerPlugin = { credentials, progress ->
         val shared = candleCacheStore?.let { CrossAccountCandleCacheStore(it, credentials.brokerId,
             "rithmic-${credentials.environment.wire}-${credentials.systemName.trim().lowercase().encodeToByteArray().hexKey()}-${credentials.normalizedGateway.encodeToByteArray().hexKey()}") }
-        val broker = RithmicBroker(credentials, candleCacheStore = shared, chartCacheBars = cacheSize())
+        val broker = RithmicBroker(credentials, candleCacheStore = shared, chartCacheBars = chartCacheBars, chartCacheCapacity = cacheSize())
         try { broker.connect(progress); broker }
         catch (error: Exception) { broker.disconnect(); throw error }
     },
     private val connect: suspend (TradovateSession, suspend (TradovateSession) -> Unit, (String) -> Unit) -> BrokerPlugin = { session, renewed, progress ->
         val shared = candleCacheStore?.let { CrossAccountCandleCacheStore(it, "${session.environment.wire}-${session.userId}", "${session.environment.wire}-shared") }
-        val broker = TradovateBroker(session, onSessionRenewed = renewed, candleCacheStore = shared, chartCacheBars = cacheSize())
+        val broker = TradovateBroker(session, onSessionRenewed = renewed, candleCacheStore = shared, chartCacheBars = chartCacheBars, chartCacheCapacity = cacheSize())
         try { broker.connect(progress); broker }
         catch (error: Exception) { broker.disconnect(); throw error }
     },

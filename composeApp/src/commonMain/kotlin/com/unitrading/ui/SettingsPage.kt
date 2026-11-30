@@ -280,7 +280,7 @@ internal fun SettingsPage(
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("每个品种、周期和时段可保存 ${candleSettings.minimum} 至 ${candleSettings.maximum} 根。更改后重新连接行情生效。",
+                Text("每个品种、周期和时段后台先缓存约 ${candleSettings.minimum} 根。向左拖动或回放请求更多历史时，按需增加到设置的上限。可设置 ${candleSettings.minimum} 至 ${candleSettings.maximum} 根，更改后重新连接行情生效。",
                     style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {

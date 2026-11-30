@@ -42,6 +42,7 @@ class RithmicBroker(
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     candleCacheStore: CandleCacheStore? = null,
     private val chartCacheBars: Int = RITHMIC_CHART_BARS,
+    private val chartCacheCapacity: Int = chartCacheBars,
 ) : BrokerPlugin, RegularChartHistory {
     override val descriptor = BrokerDescriptor(credentials.brokerId,
         if (credentials.systemName.trim().startsWith("Rithmic", ignoreCase = true)) credentials.systemName.trim() else "Rithmic · ${credentials.systemName.trim()}",
@@ -110,8 +111,8 @@ class RithmicBroker(
     private val subscribedQuotes = mutableSetOf<String>()
     private var history = emptyMap<Pair<String, Timeframe>, List<Candle>>()
     // v2: continuous series now hold the alias's history. Older entries hold one dated contract, and a cached series only ever grows at its end.
-    private val candleCache = CandleCache(candleCacheStore, "rithmic-v2-${credentials.brokerId}", chartCacheBars)
-    private val regular = RegularHistory(candleCacheStore, "rithmic-${credentials.brokerId}", chartCacheBars, scope, now, ::historicalRange)
+    private val candleCache = CandleCache(candleCacheStore, "rithmic-v2-${credentials.brokerId}", chartCacheCapacity)
+    private val regular = RegularHistory(candleCacheStore, "rithmic-${credentials.brokerId}", chartCacheBars, scope, now, chartCacheCapacity, ::historicalRange)
     override val regularHistory = regular.history
     override fun watchRegularHistory(visible: List<Pair<String, Timeframe>>, prefetch: List<Pair<String, Timeframe>>) = regular.watch(visible, prefetch)
     /** Continuous series showing their dated contract alone because the alias had no bars. They stay out of the cache, so the next run asks the alias again. */

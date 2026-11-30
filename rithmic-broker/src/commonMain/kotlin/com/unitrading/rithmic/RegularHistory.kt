@@ -11,9 +11,10 @@ import kotlinx.coroutines.sync.withLock
 internal class RegularHistory(
     store: CandleCacheStore?, namespace: String, private val capacity: Int,
     private val scope: CoroutineScope, private val now: () -> Long,
+    private val cacheLimit: Int = capacity,
     private val read: suspend (String, Timeframe, Long, Long) -> HistoricalRangeResult,
 ) {
-    private val cache = CandleCache(store, "rth-chi0830-1515-v1-$namespace", capacity)
+    private val cache = CandleCache(store, "rth-chi0830-1515-v1-$namespace", cacheLimit)
     private val guard = Mutex()
     private val mutable = MutableStateFlow<Map<Pair<String, Timeframe>, List<Candle>>>(emptyMap())
     val history = mutable.asStateFlow()
