@@ -651,7 +651,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 val actionWidth = if (tablet) 44.dp else 36.dp
                 val leadingSpace = if (floatingReplayControls || replayControlsCollapsed) 0.dp
                     else minOf(actionWidth * 2f, maxWidth / 4f)
-                Row(verticalAlignment = Alignment.CenterVertically,
+                Row(modifier = if (floatingReplayControls) Modifier else Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = if (floatingReplayControls) Arrangement.Start else Arrangement.Center) {
                     if (leadingSpace > 0.dp) Spacer(Modifier.width(leadingSpace))
                     if (floatingReplayControls) {
