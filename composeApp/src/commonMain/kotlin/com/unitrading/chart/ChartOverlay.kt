@@ -118,7 +118,7 @@ internal fun ChartToolbar(
 ) {
     val controls: @Composable () -> Unit = {
         SymbolChip(instrument, instruments, onSymbol)
-        IntervalControl(timeframe, onTimeframe, intervals)
+        IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow)
         indicators?.let { IndicatorChip(it, compact) }
         if (layers.isNotEmpty()) LayerMenu(layers, compact)
         chartStyleControl()
@@ -215,7 +215,7 @@ private val Timeframe.shortLabel: String get() = when {
 
 /** Starred intervals inline plus a dropdown with second / minute / hour / day presets, favourites and custom intervals. */
 @Composable
-internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> Unit, intervals: IntervalOptions) {
+internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> Unit, intervals: IntervalOptions, toolbarScrolls: Boolean = false) {
     val colors = TradingColors
     val type = MaterialTheme.typography
     var expanded by remember { mutableStateOf(false) }
@@ -247,7 +247,7 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
                         }
                     }
                 }
-                if (range != null) {
+                if (range != null && !toolbarScrolls) {
                     // Keep the menu reachable even when many favorites need horizontal scrolling.
                     Row(Modifier.widthIn(max = 440.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                         segments()

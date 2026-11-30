@@ -15,6 +15,7 @@ import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
 import com.unitrading.chart.OrderTagButtons
 import org.junit.Test
+import kotlin.math.abs
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
@@ -39,6 +40,12 @@ class ReplayFullscreenUiTest {
         onNodeWithTag("replay-controls-drag").performTouchInput { down(center); moveBy(Offset(-45f, -40f)); up() }
         val after = onNodeWithTag("replay-controls").fetchSemanticsNode().boundsInRoot
         assertTrue(after.left < before.left - 10f || after.top < before.top - 10f, "The floating playback controls should move")
+        onNodeWithTag("replay-controls-float").performClick()
+        onNodeWithTag("replay-controls-floating").assertDoesNotExist()
+        onNodeWithTag("replay-controls-float").performClick()
+        val restored = onNodeWithTag("replay-controls").fetchSemanticsNode().boundsInRoot
+        assertTrue(abs(restored.left - after.left) < 2f && abs(restored.top - after.top) < 2f,
+            "Returning to floating mode should retain the dragged position")
         onNodeWithTag("replay-controls-collapse").performClick()
         onNodeWithTag("replay-controls-drag").assertExists()
         onNodeWithTag("replay-next").assertDoesNotExist()
@@ -79,7 +86,7 @@ class ReplayFullscreenUiTest {
         onNodeWithTag("replay-side-panel").assertDoesNotExist()
         onNode(hasTestTag("legend-sell") and hasAnyAncestor(hasTestTag("historical-replay"))).performClick()
         onNodeWithTag("fullscreen-order-ticket").assertIsDisplayed()
-        onNodeWithTag("order-side-SELL").assertIsSelected()
+        onNode(hasTestTag("order-side-SELL") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertIsSelected()
         onNodeWithTag("fullscreen-ticket-close").performClick()
         onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
         onNodeWithTag("replay-fullscreen-workspace").assertDoesNotExist()
@@ -106,8 +113,8 @@ class ReplayFullscreenUiTest {
         onNodeWithTag("replay-controls").assertExists()
         onNode(hasTestTag("legend-buy") and hasAnyAncestor(hasTestTag("historical-replay"))).performClick()
         onNodeWithTag("fullscreen-order-ticket").assertIsDisplayed()
-        onNodeWithTag("order-side-BUY").assertIsSelected()
-        onNodeWithTag("review-order").performClick()
+        onNode(hasTestTag("order-side-BUY") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertIsSelected()
+        onNode(hasTestTag("review-order") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).performClick()
         onNodeWithTag("replay-confirm-order").performClick()
         val chart = onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("historical-replay")))
         assertTrue(chart.fetchSemanticsNode().config[OrderTagButtons].keys.any { it.startsWith("平仓 买入") })
@@ -116,22 +123,22 @@ class ReplayFullscreenUiTest {
         chart.performMouseInput { moveTo(Offset(size.width * .70f, size.height * .60f)); press(MouseButton.Secondary); release(MouseButton.Secondary) }
         onNodeWithTag("plot-menu-SELL-LIMIT").performClick()
         onNodeWithTag("fullscreen-order-ticket").assertIsDisplayed()
-        onNodeWithTag("order-side-SELL").assertIsSelected()
-        onNodeWithTag("order-kind-LIMIT").assertIsSelected()
-        onNodeWithTag("order-quantity").performScrollTo().performTextReplacement("2")
-        onNodeWithTag("reference-protection").performScrollTo().performClick()
-        val stop = onNodeWithTag("order-sl").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
-        val target = onNodeWithTag("order-tp").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        onNode(hasTestTag("order-side-SELL") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertIsSelected()
+        onNode(hasTestTag("order-kind-LIMIT") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertIsSelected()
+        onNode(hasTestTag("order-quantity") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).performScrollTo().performTextReplacement("2")
+        onNode(hasTestTag("reference-protection") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).performScrollTo().performClick()
+        val stop = onNode(hasTestTag("order-sl") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        val target = onNode(hasTestTag("order-tp") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).fetchSemanticsNode().config[SemanticsProperties.EditableText].text
         assertTrue(stop.isNotBlank() && target.isNotBlank())
         onNodeWithTag("fullscreen-ticket-close").performClick()
         chart.performMouseInput { moveTo(Offset(size.width * .65f, size.height * .35f)); press(MouseButton.Secondary); release(MouseButton.Secondary) }
         onNodeWithTag("plot-open-order").performClick()
         onNodeWithTag("fullscreen-order-ticket").assertIsDisplayed()
-        onNodeWithTag("order-side-SELL").assertIsSelected()
-        onNodeWithTag("order-kind-LIMIT").assertIsSelected()
-        onNodeWithTag("order-quantity").assertTextContains("2")
-        onNodeWithTag("order-sl").assertTextContains(stop)
-        onNodeWithTag("order-tp").assertTextContains(target)
+        onNode(hasTestTag("order-side-SELL") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertIsSelected()
+        onNode(hasTestTag("order-kind-LIMIT") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertIsSelected()
+        onNode(hasTestTag("order-quantity") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertTextContains("2")
+        onNode(hasTestTag("order-sl") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertTextContains(stop)
+        onNode(hasTestTag("order-tp") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertTextContains(target)
         onNodeWithTag("fullscreen-ticket-close").performClick()
         onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
         onNodeWithTag("replay-fullscreen-workspace").assertDoesNotExist()
