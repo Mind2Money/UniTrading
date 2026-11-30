@@ -19,6 +19,76 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class ReplayFullscreenUiTest {
+    @Test fun fullscreenPlaybackControlsFloatCollapseAndRestoreTheirPreviousLayout() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val broker = OfflineOrderBroker()
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+                Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
+            }
+        }
+        onNodeWithTag("open-historical-replay").performScrollTo().performClick()
+        onNodeWithTag("replay-begin").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("replay-order-ticket").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("replay-controls").assertExists()
+        onNodeWithTag("replay-controls-floating").assertDoesNotExist()
+
+        onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
+        onNodeWithTag("replay-controls-floating").assertIsDisplayed()
+        val before = onNodeWithTag("replay-controls").fetchSemanticsNode().boundsInRoot
+        onNodeWithTag("replay-controls-drag").performTouchInput { down(center); moveBy(Offset(-45f, -40f)); up() }
+        val after = onNodeWithTag("replay-controls").fetchSemanticsNode().boundsInRoot
+        assertTrue(after.left < before.left - 10f || after.top < before.top - 10f, "The floating playback controls should move")
+        onNodeWithTag("replay-controls-collapse").performClick()
+        onNodeWithTag("replay-controls-drag").assertExists()
+        onNodeWithTag("replay-next").assertDoesNotExist()
+        onNodeWithTag("replay-controls-collapse").performClick()
+        onNodeWithTag("replay-next").assertIsDisplayed()
+        onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
+        onNodeWithTag("replay-controls-floating").assertDoesNotExist()
+        onNodeWithTag("replay-controls").assertExists()
+        onNodeWithTag("replay-next").performClick()
+
+        // A user-selected floating layout is restored after temporarily entering fullscreen.
+        onNodeWithTag("replay-controls-float").performClick()
+        onNodeWithTag("replay-controls-floating").assertIsDisplayed()
+        onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
+        onNodeWithTag("replay-controls-floating").assertIsDisplayed()
+        onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
+        onNodeWithTag("replay-controls-floating").assertIsDisplayed()
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun androidTabletFullscreenKeepsPlaybackAndTradingAvailable() = verifyTablet(ChartPlatform.ANDROID)
+    @Test fun ipadFullscreenKeepsPlaybackAndTradingAvailable() = verifyTablet(ChartPlatform.IOS)
+
+    private fun verifyTablet(platform: ChartPlatform) = runDesktopComposeUiTest(width = 1024, height = 768) {
+        val broker = OfflineOrderBroker()
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform) {
+                Box(Modifier.requiredSize(1024.dp, 768.dp)) { TradingScreen(runtime) }
+            }
+        }
+        onNodeWithTag("open-historical-replay").performScrollTo().performClick()
+        onNodeWithTag("replay-begin").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("replay-order-ticket").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
+        onNodeWithTag("replay-fullscreen-workspace").assertExists()
+        onNodeWithTag("replay-controls").assertExists()
+        onNodeWithTag("replay-side-panel").assertDoesNotExist()
+        onNode(hasTestTag("legend-sell") and hasAnyAncestor(hasTestTag("historical-replay"))).performClick()
+        onNodeWithTag("fullscreen-order-ticket").assertIsDisplayed()
+        onNodeWithTag("order-side-SELL").assertIsSelected()
+        onNodeWithTag("fullscreen-ticket-close").performClick()
+        onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
+        onNodeWithTag("replay-fullscreen-workspace").assertDoesNotExist()
+        onNodeWithTag("replay-side-panel").assertExists()
+        onNodeWithTag("replay-controls").assertExists()
+        onNodeWithTag("replay-next").performScrollTo().performClick()
+        assertTrue(broker.placed.isEmpty(), "Opening a replay ticket must not submit to the broker")
+    }
+
     @Test fun fullscreenLegendAndContextOrdersUseReplayTicket() = runDesktopComposeUiTest(width = 1440, height = 900) {
         val broker = OfflineOrderBroker()
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
