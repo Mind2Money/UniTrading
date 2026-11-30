@@ -476,7 +476,8 @@ internal fun DrawingSettingsDialog(layer: DrawingLayer) {
 /** Everything of the drawing layer that sits over the plot: quick bar, menus, dialogs and the value tooltip. */
 @Composable
 internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, compact: Boolean, showFavorites: Boolean = true,
-    onObjects: (() -> Unit)? = null, onPositionOrder: ((Drawing) -> Unit)? = null) {
+    onObjects: (() -> Unit)? = null, onPositionOrder: ((Drawing) -> Unit)? = null,
+    showToolbarToggle: Boolean = compact) {
     val drawings = layer.controller
     DrawingContextMenu(layer, onObjects, onPositionOrder)
     DrawingValuesTooltip(layer)
@@ -485,8 +486,8 @@ internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, compact: Boolean
     if (showFavorites) WorkspaceFavoriteDrawingsBar(drawings)
     DrawingTextDialog(drawings)
     DrawingSettingsDialog(layer)
-    // Phones have no room for the toolbar by default; this tab on the plot's edge brings it in and out.
-    if (compact) Surface(Modifier.align(Alignment.CenterStart), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surface.copy(alpha = .9f), shadowElevation = 2.dp) {
+    // The tab on the plot's edge brings the touch toolbar in and out without reserving a side rail.
+    if (showToolbarToggle) Surface(Modifier.align(Alignment.CenterStart), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surface.copy(alpha = .9f), shadowElevation = 2.dp) {
         ActionIcon(DrawingIcons.of(DrawingTool.TREND_LINE), "画图工具", "chart-drawing-tools", Modifier.size(width = 32.dp, height = 44.dp), iconSize = 22.dp,
             tint = if (drawings.toolbarOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) { drawings.toolbarOpen = !drawings.toolbarOpen }
     }
@@ -501,3 +502,4 @@ internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, compact: Boolean
     val picker = rememberDrawingImagePicker { bytes -> currentPending?.let { drawings.finishImage(it, bytes) } }
     LaunchedEffect(pending) { if (pending != null) picker() }
 }
+

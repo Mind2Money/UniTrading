@@ -33,6 +33,7 @@ class TradovateBroker(
     private val onSessionRenewed: suspend (TradovateSession) -> Unit = {},
     candleCacheStore: CandleCacheStore? = null,
     private val chartCacheBars: Int = CHART_BARS,
+    private val chartCacheCapacity: Int = chartCacheBars,
 ) : BrokerPlugin, RegularChartHistory {
     override val descriptor = BrokerDescriptor("tradovate-${credentials.environment.wire}-${credentials.userId}",
         "Tradovate ${credentials.environment.wire.replaceFirstChar(Char::uppercaseChar)}", "服务器行情与净额期货账户", credentials.environment == TradovateEnvironment.DEMO,
@@ -118,10 +119,10 @@ class TradovateBroker(
     private val quoteSides = mutableMapOf<String, QuoteSides>()
     private var history = emptyMap<Pair<String, Timeframe>, List<Candle>>()
     // v2: older entries stopped at the first page, about a month of intraday bars, and a cached series only ever grows at its end.
-    private val candleCache = CandleCache(candleCacheStore, "v2-${credentials.environment.wire}-${credentials.userId}", chartCacheBars)
+    private val candleCache = CandleCache(candleCacheStore, "v2-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
     private val cachedHistory = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
     private val dirtyHistory = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
-    private val regularCache = CandleCache(candleCacheStore, "rth-chi0830-1515-v1-${credentials.environment.wire}-${credentials.userId}", chartCacheBars)
+    private val regularCache = CandleCache(candleCacheStore, "rth-chi0830-1515-v1-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
     private data class RegularTargets(val visible: List<Pair<String, Timeframe>> = emptyList(),
         val prefetch: List<Pair<String, Timeframe>> = emptyList()) {
         val all = (visible + prefetch).distinct()
@@ -1291,6 +1292,16 @@ class TradovateBroker(
     private fun chartCacheKey(series: Pair<String, Timeframe>, source: String): Pair<String, Timeframe> = source to series.second
 
     override fun history(symbol: String, timeframe: Timeframe): List<Candle> = history[symbol to timeframe] ?: emptyList()
+    override suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean): CachedCandleHistory =
+        withContext(Dispatchers.Default) {
+            (if (regular) regularCache else candleCache).history(symbol to timeframe, now())
+        }
+
+    override suspend fun cacheHistory(symbol: String, timeframe: Timeframe, span: CandleHistorySpan,
+        candles: List<Candle>, regular: Boolean) {
+        (if (regular) regularCache else candleCache).saveRange(symbol to timeframe, candles, span, now())
+    }
+
     override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
         require(startMs >= 0 && startMs < endMs) { "历史数据日期范围无效" }
         check(marketReady && !stopped) { "券商行情尚未连接" }
@@ -1920,7 +1931,7 @@ class TradovateBroker(
         val regular = lock.withLock { regularDirty.toMap() }
         for ((series, bars) in regular) {
             try {
-                regularCache.write(series, bars)
+                regularCache.saveChart(series, bars, now())
                 lock.withLock { if (regularDirty[series] === bars) regularDirty.remove(series) }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* Keep failed snapshots for the next save. */ }
@@ -1928,7 +1939,7 @@ class TradovateBroker(
         val pending = lock.withLock { dirtyHistory.toMap() }
         for ((series, bars) in pending) {
             try {
-                candleCache.write(series, bars)
+                candleCache.saveChart(series, bars, now())
                 lock.withLock { if (dirtyHistory[series] === bars) dirtyHistory.remove(series) }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* Disposable cache failure must not interrupt market data. */ }

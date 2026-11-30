@@ -23,6 +23,10 @@ fun MainViewController(platform: NativePlatformBridge) = ComposeUIViewController
 
 private class AppleSnapshotStore : SnapshotStore {
     private val defaults = NSUserDefaults.standardUserDefaults
+    override fun keys(): List<String> = defaults.dictionaryRepresentation().keys.mapNotNull { key ->
+        (key as? String)?.takeIf { it.startsWith("unitrading.demo.v1.") }?.removePrefix("unitrading.demo.v1.")
+    }
+    override fun delete(key: String) { defaults.removeObjectForKey("unitrading.demo.v1.$key") }
     override fun read(key: String): String? = defaults.stringForKey("unitrading.demo.v1.$key")
     override fun write(key: String, value: String) { defaults.setObject(value, forKey = "unitrading.demo.v1.$key") }
 }

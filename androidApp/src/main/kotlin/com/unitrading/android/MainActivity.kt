@@ -61,7 +61,8 @@ class MainActivity : ComponentActivity() {
 }
 
 class TradingRuntimeModel(application: Application) : AndroidViewModel(application) {
-    val runtime = TradingRuntime(AndroidSnapshotStore(File(application.filesDir, "demo-v1")), credentialStore = AndroidCredentialStore(application))
+    val runtime = TradingRuntime(AndroidSnapshotStore(File(application.filesDir, "demo-v1")),
+        credentialStore = AndroidCredentialStore(application))
     /** Held here so the activation survives configuration changes; the gate keeps the trading UI closed until it is active. */
     val license = LicenseController(AndroidCredentialStore(application, AndroidCredentialStore.LICENSE_FILE, AndroidCredentialStore.LICENSE_KEY_ALIAS))
     /** Live P&L notice; runs for the lifetime of the task and is cleared when the model is dropped. */
@@ -80,6 +81,9 @@ class TradingRuntimeModel(application: Application) : AndroidViewModel(applicati
 }
 
 private class AndroidSnapshotStore(private val directory: File) : SnapshotStore {
+    override fun keys(): List<String> = directory.list()?.filter { it.endsWith(".json") }?.map { it.removeSuffix(".json") }.orEmpty()
+    override fun sizeBytes(key: String): Long? = File(directory, "$key.json").takeIf { it.isFile }?.length()
+    override fun delete(key: String) { AtomicFile(File(directory, "$key.json")).delete() }
     override fun read(key: String): String? {
         val file = File(directory, "$key.json")
         val atomic = AtomicFile(file)

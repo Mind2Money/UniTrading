@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 29314)
-Total output lines: 994
-
 # Unreleased
 
 ## 简体中文
@@ -11,25 +8,25 @@ Total output lines: 994
 
 ## 简体中文
 
-- 图表历史数据支持分别使用 ETH 和 RTH；Tradovate 按品种和周期分别缓存历史 K 线，桌面端每组最多缓存 20,000 根。先显示近期数据，后台补充更早历史，向左拖动可向券商请求更多数据。RTH 统一采用芝加哥时间 08:30–15:15。
-- 改进小周期回放的价格轴、时间轴及新增 K 线时的图表滚动，减少画面跳动。
-- 桌面主图和回放图重置视图时显示 120 根 K 线；统一右键菜单字体并根据内容调整宽度，平板和手机使用适合窄屏的布局；调整回放、全屏和布局图标。
-- 安卓平板和 iPad 的主图及回放图支持收起绘图工具栏，回放账户统计栏也可收起；回放图表支持本机绘图同步。
-- 多头、空头仓位绘图支持生成待确认的限价单或止损单；回放使用模拟账户，相关风控检查继续生效。
-- 改进连续合约匹配及休市报价显示：同一交易周期内复用首次成功匹配的记录，持续运行时在周一开盘后台重新匹配，也可手动刷新；休市收盘价匹配仅供显示，交易需要实时确认。
-- 修复主图及回放图价格轴自动适应无法取消的问题；可在设置中选择启动时自动检查正式更新。
-- 订单面板显示平台别名或名称；修复安卓激活或升级后进入交易账户登录页可能闪退的问题。
+- K 线历史缓存按券商、行情环境、品种、周期和 ETH/RTH 时段区分，同环境的不同账户可以共享；首次先显示近期数据，后台补充历史，向左拖动可请求更多数据。
+- 手机和平板每组后台初始缓存 10,000 根，桌面为 50,000 根；按需增长至设置上限，手机和平板上限为 50,000 根，桌面上限为 100,000 根。可按品种查看和清理本地缓存。
+- 主图与回放共用历史缓存；回放优先读取本地数据，并向券商补齐所选日期范围内缺失的历史。
+- 小周期回放支持更稳定的价格轴、时间轴和图表滚动；桌面主图和回放图重置视图时显示 120 根 K 线。K 线实体间距随缩放调整。
+- 手机和平板可通过图表边缘按钮展开或收起绘图工具；平板回放底部账户统计栏保持显示并支持横向滚动。桌面右键菜单与窄屏布局适配各设备。
+- 多头和空头仓位绘图可生成待确认的限价单或止损单；回放使用模拟账户并保留风控检查。
+- 连续合约在同一交易周期内复用首次成功匹配的月份，持续运行时在周一开盘重新匹配，也可手动刷新；收盘价匹配仅供显示，交易需要实时确认。
+- 支持控制价格轴自动适应和启动时检查正式更新；订单面板显示平台别名或名称，移动端编辑账户别名时键盘弹出不会关闭输入框。
 
 ## English
 
-- Use ETH and RTH history separately. Tradovate caches candles per symbol and interval, with up to 20,000 bars per series on desktop. Recent data appears first, older history loads in the background, and scrolling left requests additional data from the broker. RTH uses 08:30–15:15 Chicago time.
-- Reduce price-axis, time-axis and chart movement during small-interval replay and when new candles appear.
-- Reset desktop live and replay charts to 120 candles. Unify desktop context-menu text and size menus to their contents; use compact layouts on tablets and phones, and refine the replay, fullscreen and layout icons.
-- Allow drawing tools and replay account statistics to collapse on Android tablets and iPad; support on-device drawing synchronization in replay.
-- Prepare a limit or stop order for confirmation from a long or short position drawing. Replay uses a simulated account and retains existing risk checks.
-- Improve continuous-contract matching and closed-market quotes: reuse the first successful match within the trading period, rematch in the background at the Monday open while the app remains running, or refresh manually. Close-price matches are for display until confirmed live for trading.
-- Fix the inability to disable price-axis auto-fit on live and replay charts. An app setting controls automatic checks for stable updates at startup.
-- Show the platform alias or name in order tickets and fix a possible Android broker-login crash after activation or upgrade.
+- Cache candle history separately by broker, market environment, symbol, interval, and ETH/RTH session, with sharing between accounts in the same environment. Show recent data first and load older history in the background or on demand.
+- Initially cache 10,000 candles per series on phones and tablets and 50,000 on desktop. History grows on demand up to the configured limit of 50,000 on mobile and 100,000 on desktop. View and clear local history by symbol.
+- Share historical data between live charts and replay. Replay reads cached data first and requests missing portions of the selected range from the broker.
+- Provide more stable price axes, time axes and scrolling during small-interval replay. Reset desktop live and replay charts to 120 candles. Candle spacing follows chart zoom.
+- Open or close drawing tools from the chart edge on phones and tablets. Keep the tablet replay account statistics visible with horizontal scrolling. Context menus and compact layouts adapt to each device.
+- Prepare a limit or stop order for confirmation from a long or short position drawing. Replay uses a simulated account and retains risk checks.
+- Reuse the first successful continuous-contract match within the trading period, rematch at the Monday open while the app remains running, or refresh manually. Close-price matches are display-only until confirmed live for trading.
+- Control price-axis auto-fit and startup checks for stable updates. Show the platform alias or name in the order panel and keep the account alias editor open when the mobile keyboard appears.
 
 # v1.8.3
 
@@ -994,4 +991,5 @@ Real order placement, changes and fill receipts have not been verified against a
 1️⃣ Windows x64: download `UniTrading-1.2.0-windows-x64.zip`, extract it and run `UniTrading\UniTrading.exe`. WebView2 Runtime is required; the package is not code-signed, so SmartScreen may warn on first launch
 2️⃣ Android 8.0 or later: download and install `UniTrading-1.2.0-*.apk`
 3️⃣ Windows logins and settings live in `%LOCALAPPDATA%\UniTrading`, so replacing the program folder keeps them
+
 

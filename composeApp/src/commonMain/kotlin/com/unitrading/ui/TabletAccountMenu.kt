@@ -22,14 +22,13 @@ import com.unitrading.broker.BrokerRegistry
 /** A two-level tablet account menu that overlays the chart and expands to the left. */
 @Composable
 internal fun TabletAccountMenu(registry: BrokerRegistry, plugin: BrokerPlugin, accountId: String,
-    aliases: AccountAliasesController, enabled: Boolean, onBroker: (String) -> Unit, onAccount: (String) -> Unit) {
+    aliases: AccountAliasesController, enabled: Boolean, onBroker: (String) -> Unit, onAccount: (String) -> Unit,
+    onRename: (AliasEdit) -> Unit) {
     val brokers by registry.state.collectAsState()
     val catalog by key(plugin) { plugin.catalog.collectAsState() }
     val names = LocalAccountAliases.current
     var expanded by remember { mutableStateOf(false) }
     var section by remember { mutableStateOf<Int?>(null) }
-    var renaming by remember { mutableStateOf<AliasEdit?>(null) }
-    renaming?.let { AliasDialog(it) { renaming = null } }
     val account = catalog.accounts.firstOrNull { it.id == accountId }
     fun close() { expanded = false; section = null }
     Box {
@@ -73,8 +72,8 @@ internal fun TabletAccountMenu(registry: BrokerRegistry, plugin: BrokerPlugin, a
                                         trailingIcon = { Row(verticalAlignment = Alignment.CenterVertically) {
                                             if (broker === plugin) Icon(AppIcons.Check, "当前登录")
                                             RenameButton("修改 $label 的别名", "rename-login-${descriptor.id}") {
-                                                close(); renaming = AliasEdit("登录账户别名", descriptor.name, aliases.aliases.value.logins[descriptor.id],
-                                                    { aliases.setLogin(descriptor.id, it) }, { aliases.error.value })
+                                                close(); onRename(AliasEdit("登录账户别名", descriptor.name, aliases.aliases.value.logins[descriptor.id],
+                                                    { aliases.setLogin(descriptor.id, it) }, { aliases.error.value }))
                                             }
                                         } })
                                 } else catalog.accounts.forEach { child ->
@@ -87,8 +86,8 @@ internal fun TabletAccountMenu(registry: BrokerRegistry, plugin: BrokerPlugin, a
                                         trailingIcon = { Row(verticalAlignment = Alignment.CenterVertically) {
                                             if (child.id == accountId) Icon(AppIcons.Check, "当前交易子账户")
                                             RenameButton("修改 $label 的别名", "rename-account-${child.id}") {
-                                                close(); renaming = AliasEdit("交易子账户别名", child.name, aliases.aliases.value.accounts[plugin.descriptor.id]?.get(child.id),
-                                                    { aliases.setAccount(plugin.descriptor.id, child.id, it) }, { aliases.error.value })
+                                                close(); onRename(AliasEdit("交易子账户别名", child.name, aliases.aliases.value.accounts[plugin.descriptor.id]?.get(child.id),
+                                                    { aliases.setAccount(plugin.descriptor.id, child.id, it) }, { aliases.error.value }))
                                             }
                                         } })
                                 }

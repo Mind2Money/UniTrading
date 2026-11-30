@@ -241,13 +241,13 @@ class CandleCacheTest {
         }
     }
 
-    @Test fun cacheAcceptsTheChartLimitAndRejectsAnyMore() = runTest {
+    @Test fun cacheKeepsTheNewestBarsWhenTheConfiguredLimitIsReduced() = runTest {
         val cache = CandleCache(MemoryStore(), "demo")
         val bars = List(CHART_BARS + 1) { candle(CACHE_TIME - (CHART_BARS - it) * CACHE_STEP) }
         cache.write(series, bars.takeLast(CHART_BARS))
         assertEquals(bars.takeLast(CHART_BARS), cache.read(series, CACHE_TIME))
         cache.write(series, bars)
-        assertTrue(cache.read(series, CACHE_TIME).isEmpty())
+        assertEquals(bars.takeLast(CHART_BARS), cache.read(series, CACHE_TIME))
     }
 
     @Test fun readFailureFallsBackToEmptyAndLaterReadsCanRecover() = runTest {

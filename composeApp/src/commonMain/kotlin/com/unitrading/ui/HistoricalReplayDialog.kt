@@ -38,7 +38,6 @@ import com.unitrading.broker.*
 import com.unitrading.chart.*
 import com.unitrading.chart.drawing.ChartDrawings
 import com.unitrading.chart.drawing.DrawingToolbar
-import com.unitrading.chart.drawing.TabletDrawingToolbar
 import com.unitrading.chart.drawing.DrawingLibrary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -73,6 +72,8 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     watch: (String, Timeframe) -> Unit = { _, _ -> }, drawingDefaults: DrawingLibrary? = null,
     globalDrawings: DrawingLibrary? = null,
     historyError: String? = null,
+    historyBroker: BrokerPlugin? = null,
+    useHistoryCache: Boolean = true,
     intervals: IntervalOptions = input.intervals,
     tablet: Boolean = false,
     phone: Boolean = false,
@@ -116,6 +117,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
                     changeSymbol = { symbol -> input.instruments.firstOrNull { it.symbol == symbol }?.let {
                         selected = it; fineSnapshot = null; watch(symbol, input.rawFrame)
                     } }, history = history, watch = watch, revision = revision, drawingDefaults = drawingDefaults, globalDrawings = globalDrawings, historyError = historyError,
+                    historyBroker = historyBroker, useHistoryCache = useHistoryCache,
                     records = records, temporaryRecords = temporaryRecords, intervals = intervals, tablet = tablet, phone = phone, onDismiss = onDismiss)
             }
         }
@@ -127,6 +129,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     changeSymbol: (String) -> Unit,
     history: (String, Timeframe) -> List<Candle>, watch: (String, Timeframe) -> Unit,
     revision: Long, drawingDefaults: DrawingLibrary?, globalDrawings: DrawingLibrary?, historyError: String?, records: ReplayRecords?,
+    historyBroker: BrokerPlugin?, useHistoryCache: Boolean,
     temporaryRecords: MutableList<ReplayRecord>, intervals: IntervalOptions, tablet: Boolean, phone: Boolean, onDismiss: () -> Unit) {
     val spec = input.instrument
     var bars by remember { mutableStateOf(initialBars) }
@@ -170,7 +173,6 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     var orderToConfirm by remember { mutableStateOf<ReplayOrderIntent?>(null) }
     var sideTab by remember { mutableIntStateOf(0) }
     var panelOpen by remember { mutableStateOf(true) }
-    var accountStripOpen by remember { mutableStateOf(true) }
     val riskConfig = input.riskConfig
     var showFailure by remember { mutableStateOf(false) }
     var showSuccess by remember { mutableStateOf(false) }
@@ -644,9 +646,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         }
                     }, singleRow = true)
                 Row(Modifier.weight(1f).fillMaxWidth()) {
-                if (tablet) TabletDrawingToolbar(drawings, indicatorSettings.indicators.size,
-                    { scope.launch { indicatorController.apply(IndicatorSettings()) } }, "replay-tablet-drawing-toggle")
-                else DrawingToolbar(drawings, indicatorSettings.indicators.size, { scope.launch { indicatorController.apply(IndicatorSettings()) } })
+                if (!tablet || drawings.toolbarOpen) DrawingToolbar(drawings, indicatorSettings.indicators.size,
+                    { scope.launch { indicatorController.apply(IndicatorSettings()) } })
                 ChartSplitWorkspace(layout, activeChart, { id, cellModifier ->
                     val frame = frames[id] ?: input.timeframe
                     val cellDrawings = drawingsFor(id)
@@ -670,13 +671,24 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             else completed
                         }
                     }
+                    val olderHistory = remember(historyBroker, spec.symbol, frame, cellRegular, useHistoryCache) {
+                        historyBroker?.let { DesktopOlderHistory(it, spec.symbol, frame, cellRegular, scope, useHistoryCache) }
+                    }
+                    DisposableEffect(olderHistory) { onDispose { olderHistory?.dispose() } }
+                    val shown = remember(visible, olderHistory?.older, selectingBar) {
+                        if (selectingBar || visible.isEmpty()) visible
+                        else olderHistory?.displayed(visible) ?: visible
+                    }
+                    val earlier = remember(olderHistory, selectingBar) {
+                        olderHistory?.takeUnless { selectingBar }?.let { loader -> { before: Long -> loader.request(before) } }
+                    }
                     val price = if (cellRegular && sourceFrame.seconds < Timeframe.DAY && !isRegularChartTime(current.timeMs))
                         visible.lastOrNull()?.close else current.close
                     Box(cellModifier.testTag("replay-chart-$id").semantics { contentDescription = "回放 ${spec.symbol} ${frame.label}" }.pointerInput(id) {
                         awaitPointerEventScope { while (true) { if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) activeChart = id } }
                     }) {
                         TradingChart(accountKey = "local-historical-replay-$id", instrument = spec,
-                            quote = price?.let { Quote(it, it, cutoff) }, candles = visible, timeframe = frame,
+                            quote = price?.let { Quote(it, it, cutoff) }, candles = shown, timeframe = frame,
                             onTimeframe = { frames[id] = it }, positions = state.positions, trades = historyTrades, selectedPositionId = null,
                             focusedTrade = null, draft = draftRequest.takeIf { showDraft }, preview = draftPreview.takeIf { showDraft }, orders = chartOrders, actions = localChartActions,
                             executions = openExecutions,
@@ -693,6 +705,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     val index = bars.binarySearch { it.timeMs.compareTo(at) }.let { if (it < 0) -it - 1 else it }
                                     chooseStartIndex(index)
                                 } else null,
+                                onNeedEarlierHistory = earlier, historyNotice = olderHistory?.notice,
                                 replayStartReferenceTime = if (selectingBar) current.timeMs else null,
                                 replayAxisSession = if (selectingBar) null else "$recordId:$start:$cellRegular",
                                 showNavigation = false, showWatermark = true, chartTimeZone = input.zone))
@@ -860,10 +873,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         Surface(Modifier.fillMaxWidth().padding(top = if (tablet) 3.dp else 8.dp).testTag("replay-account-strip"), shape = MaterialTheme.shapes.small,
             color = TradingColors.Surface, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (tablet) IconButton(onClick = { accountStripOpen = !accountStripOpen }, modifier = Modifier.size(40.dp).testTag("replay-account-strip-toggle")) {
-                Icon(if (accountStripOpen) AppIcons.ExpandMore else AppIcons.ExpandLess, if (accountStripOpen) "收起账户信息" else "展开账户信息")
-            }
-            if (!tablet || accountStripOpen) Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = if (tablet) 4.dp else 16.dp, vertical = 8.dp),
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = if (tablet) 4.dp else 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 val balance = realized?.let { runCatching { checkedAdd(riskConfig.initialMicros, it) }.getOrNull() }
                 val equity = if (balance != null && floating != null) runCatching { checkedAdd(balance, floating) }.getOrNull() else null
@@ -1102,3 +1112,4 @@ private fun ReplayMetric(label: String, value: String) {
         Text(value, style = MaterialTheme.typography.bodySmall)
     }
 }
+

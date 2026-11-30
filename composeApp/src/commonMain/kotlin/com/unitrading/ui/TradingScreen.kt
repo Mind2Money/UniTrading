@@ -129,6 +129,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         (if (failure.interrupted) " 自动平仓被中断，结果待核对" else " 自动平仓未完成") + "，请检查券商持仓和挂单。", NoticeTone.ATTENTION, persistent = true)
     CompositionLocalProvider(LocalAccountAliases provides aliases) {
     TradingTheme(theme) {
+        // The account toolbar can leave composition when the IME opens or the layout changes.
+        // Keep the editor here so it survives that transition on both mobile platforms.
+        var renaming by remember { mutableStateOf<AliasEdit?>(null) }
+        renaming?.let { AliasDialog(it) { renaming = null } }
         if (updates != null) StartupUpdatePrompt(runtime, updates)
         val colors = TradingColors
         val registry = runtime.registry
@@ -1280,9 +1284,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val shownQuote = if (active) quote else market.quotes[shownExecution]
                     val regularSession = chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
                     val sessionResult = displayedChartHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, market.revision)
-                    val olderHistory = if (nativeDesktop) remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession) {
+                    val olderHistory = remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession) {
                         DesktopOlderHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, scope)
-                    } else null
+                    }
                     if (olderHistory != null) {
                         DisposableEffect(olderHistory) { onDispose { olderHistory.dispose() } }
                         SideEffect { olderHistory.retainDisplaced(sessionResult.candles) }
@@ -1363,9 +1367,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val chartShort = chartCompact && maxHeight < 550.dp
                     Row(Modifier.fillMaxSize()) {
                     if (!workspaceFullscreen(chartWorkspace) && !shared) {
-                        if (tablet) com.unitrading.chart.drawing.TabletDrawingToolbar(drawings, chartIndicatorSettings.indicators.size,
-                            { scope.launch { indicatorController.apply(com.unitrading.app.IndicatorSettings()) } }, "tablet-drawing-toggle-$chartId")
-                        else if (!chartCompact || drawings.toolbarOpen) com.unitrading.chart.drawing.DrawingToolbar(drawings, chartIndicatorSettings.indicators.size,
+                        if (tablet && drawings.toolbarOpen) com.unitrading.chart.drawing.DrawingToolbar(drawings, chartIndicatorSettings.indicators.size,
+                            { scope.launch { indicatorController.apply(com.unitrading.app.IndicatorSettings()) } })
+                        else if (!tablet && (!chartCompact || drawings.toolbarOpen)) com.unitrading.chart.drawing.DrawingToolbar(drawings, chartIndicatorSettings.indicators.size,
                             { scope.launch { indicatorController.apply(com.unitrading.app.IndicatorSettings()) } })
                     }
                     TradingChart("$brokerId/$displayedAccountId/${plugin.hashCode()}", shownInstrument, shownQuote, shownCandles, shownTimeframe, { frame -> activateChart(chartId); timeframe = frame },
@@ -1392,7 +1396,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 scope.launch { runtime.chartPreferences.saveHistoryVisibility() }
                             },
                             sharedToolbar = shared, layerState = if (shared) layersFor(chartId) else null,
-                            desktopAxisStyle = desktopStyle, tabletCompactAxis = tablet, showNavigation = !desktopStyle || tablet,
+                            desktopAxisStyle = desktopStyle, tabletCompactAxis = tablet,
+                            showDrawingToolbarToggle = !workspaceFullscreen(chartWorkspace), showNavigation = !desktopStyle || tablet,
                             statusQuote = shownInstrument.priceSymbol?.let { market.quotes[it] },
                             showWatermark = desktopStyle && chartPreferences.showChartWatermark,
                             chartTimeZone = chartPreferences.chartTimeZone, sessionNotice = sessionResult.notice,
@@ -1510,15 +1515,19 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                         }, singleRow = singleLine)
-                    val persistentReplayCache = LocalChartPlatform.current != ChartPlatform.IOS
-                    if (replaySetup) ReplaySetupDialog(plugin, runtime.replayHistory, persistentReplayCache, catalog.instruments, selectedInstrument, chartPreferences.chartTimeZone,
+                    if (replaySetup) ReplaySetupDialog(plugin, runtime.replayHistory, catalog.instruments, selectedInstrument, chartPreferences.chartTimeZone,
                         market.simulatedTimeMs, selectedFrame, intervals, chartPreferences.sessionForChart(target) == ChartSession.REGULAR, tablet = tablet, onDismiss = { replaySetup = false }, onReady = { ready ->
                             replaySetup = false; replayPrepared = ready; replayGeneration++; replayError = ready.warnings.takeIf { it.isNotEmpty() }?.joinToString("；")
                             replayJobs.values.toList().forEach { it.cancel() }; replayJobs.clear()
                             replaySeries.clear(); replaySeries.putAll(ready.data); replayLoading.clear(); replayRevision++
                             val chosen = ready.instruments.firstOrNull { it.symbol == selectedInstrument.symbol } ?: ready.instruments.first()
-                            val replaySourceFrame = if (ready.initialFrame.isSeconds) ready.initialFrame else Timeframe.M1
-                            replayInput = ReplayInput(chosen, ready.initialFrame, chartPreferences.sessionForChart(target) == ChartSession.REGULAR,
+                            val replayRegular = chartPreferences.sessionForChart(target) == ChartSession.REGULAR
+                            val replaySourceFrame = when {
+                                ready.initialFrame.isSeconds && replayRegular -> Timeframe.ofSeconds(1)
+                                ready.initialFrame.isSeconds -> ready.initialFrame
+                                else -> Timeframe.M1
+                            }
+                            replayInput = ReplayInput(chosen, ready.initialFrame, replayRegular,
                                 chartPreferences.chartTimeZone, ready.data[chosen.symbol to replaySourceFrame].orEmpty(), indicatorSettings.indicators.toList(),
                                 replaySourceFrame, ready.instruments, intervals, priceAxis, skipConfirmation, ready.riskConfig, plugin.capabilities.secondHistory)
                         })
@@ -1534,7 +1543,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     try {
                                         val (from, until) = ready.range.forFrame(frame)
                                         val result = runtime.replayHistory.load(plugin, sym, frame, from, until,
-                                            enabled = ready.cacheEnabled, persistent = persistentReplayCache).result
+                                            enabled = ready.cacheEnabled).result
                                         if (generation == replayGeneration) {
                                             replaySeries[series] = result.candles.sortedBy { it.timeMs }
                                             replayError = result.warning ?: if (result.candles.isEmpty()) "券商没有 $sym ${frame.label} 的历史数据" else null
@@ -1550,7 +1559,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         },
                         drawingDefaults = runtime.drawingLibrary,
                         globalDrawings = runtime.globalDrawings,
-                        historyError = replayError,
+                        historyError = replayError, historyBroker = plugin, useHistoryCache = replayPrepared?.cacheEnabled ?: true,
                         onDismiss = { replayGeneration++; replayJobs.values.toList().forEach { it.cancel() }; replayJobs.clear(); replaySeries.clear(); replayLoading.clear(); replayPrepared = null; replayError = null; replayInput = null }) }
                 }
                 @Composable fun workspaceView(workspace: String, m: Modifier, ownToolbar: Boolean) {
@@ -1566,9 +1575,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         }
                         Row(Modifier.weight(1f).fillMaxWidth()) {
                             if (!workspaceFullscreen(workspace)) {
-                                if (tablet) com.unitrading.chart.drawing.TabletDrawingToolbar(currentDrawings, indicatorSettings.indicators.size,
-                                    { scope.launch { indicatorController.apply(IndicatorSettings()) } }, "tablet-drawing-toggle-$workspace")
-                                else com.unitrading.chart.drawing.DrawingToolbar(currentDrawings, indicatorSettings.indicators.size,
+                                if (!tablet || currentDrawings.toolbarOpen) com.unitrading.chart.drawing.DrawingToolbar(currentDrawings, indicatorSettings.indicators.size,
                                     { scope.launch { indicatorController.apply(IndicatorSettings()) } })
                             }
                             key(workspace) {
@@ -2020,7 +2027,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     { value -> if (workspace == null) chooseAccount(value) else chooseDetachedAccount(workspace, value) },
                                     Modifier.width(desktopPickerWidth).testTag("desktop-trade-accounts"), enabled = accountActionsReady,
                                     dense = true, aliases = runtime.accountAliases.takeIf { workspace == null }, emphasize = true, inline = true,
-                                    inlineLoginLabel = "平台", allowLoginSwitch = workspace == null)
+                                    inlineLoginLabel = "平台", allowLoginSwitch = workspace == null, onRename = { renaming = it })
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (showFlatten) flattenButtons()
@@ -2036,14 +2043,15 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             Text("UniTrading", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                             Box(Modifier.weight(1f).fillMaxHeight()) { titleContent() }
                             TabletAccountMenu(registry, plugin, mainAccountId, runtime.accountAliases,
-                                enabled = !accountOperationPending(), onBroker = ::chooseBroker, onAccount = ::chooseAccount)
+                                enabled = !accountOperationPending(), onBroker = ::chooseBroker, onAccount = ::chooseAccount,
+                                onRename = { renaming = it })
                         }
                     }
                     if (unifiedChartBar) {
                         val toolbarStatus: @Composable () -> Unit = {
                             if (!desktopStyle) AccountContextBar(registry, plugin, accountId, ::chooseBroker, ::chooseAccount,
                                 Modifier.width(accountPickerWidth), enabled = !busy,
-                                aliases = runtime.accountAliases)
+                                aliases = runtime.accountAliases, onRename = { renaming = it })
                             if (desktop) {
                                 if (!desktopStyle) ActionIcon(AppIcons.AccountCircle, "账户总览", "toggle-account-overview") { showOverview = true }
                                 if (!localDemo) ConnectionStatusControl(market, compact = true, busy, syncAction)
@@ -2083,7 +2091,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             if (accountBarHeight > 0.dp) Column(Modifier.fillMaxWidth()) {
                                 Row(Modifier.fillMaxWidth().background(colors.Surface).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     AccountContextBar(registry, plugin, accountId, ::chooseBroker, ::chooseAccount,
-                                        Modifier.weight(1f), enabled = !busy && showAccountBar, dense = denseLandscape, aliases = runtime.accountAliases)
+                                        Modifier.weight(1f), enabled = !busy && showAccountBar, dense = denseLandscape, aliases = runtime.accountAliases,
+                                        onRename = { renaming = it })
                                     if (phoneScreen && chartFirst) ActionIcon(AppIcons.ExpandLess, "收起账户栏", "collapse-chart-accounts",
                                         modifier = Modifier.size(40.dp), iconSize = 20.dp) { phoneChartAccountsCollapsed = true }
                                 }
@@ -2562,3 +2571,4 @@ private fun TradingWorkspaceFrame(
         overlays()
     }
 }
+

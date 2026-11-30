@@ -29,14 +29,13 @@ internal fun AccountContextBar(
     modifier: Modifier = Modifier, enabled: Boolean = true, dense: Boolean = false,
     aliases: AccountAliasesController? = null,
     emphasize: Boolean = false, inline: Boolean = false, inlineLoginLabel: String = "登录", allowLoginSwitch: Boolean = true,
+    onRename: (AliasEdit) -> Unit = {},
 ) {
     val brokers by registry.state.collectAsState()
     val catalog by key(plugin) { plugin.catalog.collectAsState() }
     val names = LocalAccountAliases.current
     var loginMenu by remember(plugin) { mutableStateOf(false) }
     var childMenu by remember(plugin) { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf<AliasEdit?>(null) }
-    renaming?.let { AliasDialog(it) { renaming = null } }
     val pickerShape = RoundedCornerShape(7.dp)
     val pickerColors = ButtonDefaults.textButtonColors(
         containerColor = if (emphasize) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
@@ -74,8 +73,8 @@ internal fun AccountContextBar(
                             if (broker === plugin) Icon(AppIcons.Check, "当前登录")
                             if (aliases != null) RenameButton("修改 $label 的别名", "rename-login-${descriptor.id}") {
                                 loginMenu = false
-                                renaming = AliasEdit("登录账户别名", descriptor.name, aliases.aliases.value.logins[descriptor.id],
-                                    { aliases.setLogin(descriptor.id, it) }, { aliases.error.value })
+                                onRename(AliasEdit("登录账户别名", descriptor.name, aliases.aliases.value.logins[descriptor.id],
+                                    { aliases.setLogin(descriptor.id, it) }, { aliases.error.value }))
                             }
                         } })
                 }
@@ -111,8 +110,8 @@ internal fun AccountContextBar(
                             if (child.id == accountId) Icon(AppIcons.Check, "当前交易子账户")
                             if (aliases != null) RenameButton("修改 $label 的别名", "rename-account-${child.id}") {
                                 childMenu = false
-                                renaming = AliasEdit("交易子账户别名", child.name, aliases.aliases.value.accounts[plugin.descriptor.id]?.get(child.id),
-                                    { aliases.setAccount(plugin.descriptor.id, child.id, it) }, { aliases.error.value })
+                                onRename(AliasEdit("交易子账户别名", child.name, aliases.aliases.value.accounts[plugin.descriptor.id]?.get(child.id),
+                                    { aliases.setAccount(plugin.descriptor.id, child.id, it) }, { aliases.error.value }))
                             }
                         } })
                 }

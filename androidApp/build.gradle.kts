@@ -15,7 +15,7 @@ android {
         applicationId = "com.unitrading.demo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 21
+        versionCode = 22
         versionName = "1.8.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testProguardFiles("test-r8-rules.pro")
@@ -123,4 +123,5 @@ dependencies {
     // AndroidX Test references these CLASS-retained annotations when its release APK is shrunk.
     androidTestImplementation("com.google.errorprone:error_prone_annotations:2.36.0")
 }
+
 

@@ -11,15 +11,20 @@ import kotlinx.coroutines.sync.withLock
 internal class RegularHistory(
     store: CandleCacheStore?, namespace: String, private val capacity: Int,
     private val scope: CoroutineScope, private val now: () -> Long,
+    private val cacheLimit: Int = capacity,
     private val read: suspend (String, Timeframe, Long, Long) -> HistoricalRangeResult,
 ) {
-    private val cache = CandleCache(store, "rth-chi0830-1515-v1-$namespace", capacity)
+    private val cache = CandleCache(store, "rth-chi0830-1515-v1-$namespace", cacheLimit)
     private val guard = Mutex()
     private val mutable = MutableStateFlow<Map<Pair<String, Timeframe>, List<Candle>>>(emptyMap())
     val history = mutable.asStateFlow()
     private var targets = emptyList<Pair<String, Timeframe>>()
     private var job: Job? = null
     private val updateJobs = mutableMapOf<Pair<String, Timeframe>, Job>()
+
+    suspend fun cached(key: Pair<String, Timeframe>) = cache.history(key, now())
+    suspend fun saveRange(key: Pair<String, Timeframe>, bars: List<Candle>, span: CandleHistorySpan) =
+        cache.saveRange(key, bars, span, now())
 
     fun watch(visible: List<Pair<String, Timeframe>>, prefetch: List<Pair<String, Timeframe>>) {
         val next = (visible + prefetch).distinct().filter { supportsRegularHistory(it.first, it.second) }
@@ -75,7 +80,7 @@ internal class RegularHistory(
                     val merged = merge(fresh, mutable.value[key].orEmpty().filter { regularBucketEnd(it.timeMs, frame) > now() })
                     mutable.value = mutable.value + (key to merged)
                     // The forming live bar is display-only; only confirmed closed buckets are checkpoints.
-                    cache.write(key, fresh)
+                    cache.saveChart(key, fresh, now())
                 }
                 if (fresh.size >= capacity) return true
             }

@@ -42,6 +42,7 @@ class RithmicBroker(
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     candleCacheStore: CandleCacheStore? = null,
     private val chartCacheBars: Int = RITHMIC_CHART_BARS,
+    private val chartCacheCapacity: Int = chartCacheBars,
 ) : BrokerPlugin, RegularChartHistory {
     override val descriptor = BrokerDescriptor(credentials.brokerId,
         if (credentials.systemName.trim().startsWith("Rithmic", ignoreCase = true)) credentials.systemName.trim() else "Rithmic · ${credentials.systemName.trim()}",
@@ -110,8 +111,8 @@ class RithmicBroker(
     private val subscribedQuotes = mutableSetOf<String>()
     private var history = emptyMap<Pair<String, Timeframe>, List<Candle>>()
     // v2: continuous series now hold the alias's history. Older entries hold one dated contract, and a cached series only ever grows at its end.
-    private val candleCache = CandleCache(candleCacheStore, "rithmic-v2-${credentials.brokerId}", chartCacheBars)
-    private val regular = RegularHistory(candleCacheStore, "rithmic-${credentials.brokerId}", chartCacheBars, scope, now, ::historicalRange)
+    private val candleCache = CandleCache(candleCacheStore, "rithmic-v2-${credentials.brokerId}", chartCacheCapacity)
+    private val regular = RegularHistory(candleCacheStore, "rithmic-${credentials.brokerId}", chartCacheBars, scope, now, chartCacheCapacity, ::historicalRange)
     override val regularHistory = regular.history
     override fun watchRegularHistory(visible: List<Pair<String, Timeframe>>, prefetch: List<Pair<String, Timeframe>>) = regular.watch(visible, prefetch)
     /** Continuous series showing their dated contract alone because the alias had no bars. They stay out of the cache, so the next run asks the alias again. */
@@ -931,6 +932,17 @@ class RithmicBroker(
 
     override fun history(symbol: String, timeframe: Timeframe) = history[symbol to timeframe] ?: emptyList()
 
+    override suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean): CachedCandleHistory =
+        withContext(Dispatchers.Default) {
+            if (regular) this@RithmicBroker.regular.cached(symbol to timeframe) else candleCache.history(symbol to timeframe, now())
+        }
+
+    override suspend fun cacheHistory(symbol: String, timeframe: Timeframe, span: CandleHistorySpan,
+        candles: List<Candle>, regular: Boolean) {
+        if (regular) this.regular.saveRange(symbol to timeframe, candles, span)
+        else candleCache.saveRange(symbol to timeframe, candles, span, now())
+    }
+
     override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
         require(startMs >= 0 && startMs < endMs) { "历史数据日期范围无效" }
         require(timeframe.isDaily || endMs <= Int.MAX_VALUE.toLong() * 1_000 - timeframe.millis) { "所选日期超出券商历史接口范围" }
@@ -961,7 +973,7 @@ class RithmicBroker(
             from = until
         }
         return HistoricalRangeResult(bars.associateBy { it.timeMs }.values.sortedBy { it.timeMs },
-            if (symbol.startsWith("@") && route == null) "券商未提供连续合约路由，历史只包含当前合约" else null, cacheable = true)
+            if (symbol.startsWith("@") && route == null) "券商未提供连续合约路由，历史只包含当前合约" else null, cacheable = !symbol.startsWith("@") || route != null)
     }
 
     override fun watch(symbol: String, timeframe: Timeframe) = watchAll(listOf(symbol to timeframe))
@@ -1185,7 +1197,8 @@ class RithmicBroker(
         var delivered = false
         var overlapsCache = cached.isEmpty()
         val cachedTimes = cached.mapTo(mutableSetOf()) { it.timeMs }
-        while (until > floor && pages++ < 96) {
+        val maxPages = ((chartCacheBars.toLong() * 4 + 898) / 899 + 2).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        while (until > floor && pages++ < maxPages) {
             val from = (until - window).coerceAtLeast(floor)
             val reply = plant.request(Rt.REQUEST_TIME_BAR_REPLAY, 60_000) {
                 string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, exchange)
@@ -1246,7 +1259,7 @@ class RithmicBroker(
     private suspend fun saveCandleCache(series: Pair<String, Timeframe>? = null) {
         val targets = lock.withLock { (if (series == null) history.toMap() else history[series]?.let { mapOf(series to it) } ?: emptyMap()) - singleContractSeries }
         for ((key, bars) in targets) {
-            try { if (bars.isNotEmpty()) candleCache.write(key, bars) }
+            try { if (bars.isNotEmpty()) candleCache.saveChart(key, bars, now()) }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* Disposable cache. */ }
         }

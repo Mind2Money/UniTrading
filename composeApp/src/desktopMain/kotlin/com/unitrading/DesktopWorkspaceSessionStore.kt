@@ -5,7 +5,7 @@ import com.unitrading.app.SnapshotStore
 /** Journal the original workspace files while preserving the existing crash-safe autosave behavior. */
 internal class DesktopWorkspaceSessionStore(
     private val delegate: SnapshotStore,
-    private val delete: (String) -> Unit,
+    private val deleteOriginal: (String) -> Unit,
 ) : SnapshotStore {
     private val originals = mutableMapOf<String, String?>()
     private var frozen = false
@@ -15,6 +15,9 @@ internal class DesktopWorkspaceSessionStore(
         key.startsWith("chart-drawing") || key.matches(Regex("chart-[0-9a-f]+-.*"))
 
     @Synchronized override fun read(key: String): String? = delegate.read(key)
+    @Synchronized override fun sizeBytes(key: String): Long? = delegate.sizeBytes(key)
+    @Synchronized override fun keys(): List<String> = delegate.keys()
+    @Synchronized override fun delete(key: String) { delegate.delete(key) }
 
     @Synchronized override fun write(key: String, value: String) {
         if (isWorkspace(key)) {
@@ -32,7 +35,7 @@ internal class DesktopWorkspaceSessionStore(
     @Synchronized fun discard() {
         frozen = true
         try {
-            originals.forEach { (key, value) -> if (value == null) delete(key) else delegate.write(key, value) }
+            originals.forEach { (key, value) -> if (value == null) deleteOriginal(key) else delegate.write(key, value) }
         } catch (error: Exception) {
             frozen = false
             throw error
