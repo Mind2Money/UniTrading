@@ -878,7 +878,9 @@ fun TradingChart(
                         val index = ((visible.size - 1) * i / 4)
                         val x = left + (range.first + index - plotViewport.start(candles.size) + .5).toFloat() * step
                         drawLine(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
-                        text(axisTimeLabel(visible[index].timeMs, timeframe, chrome.chartTimeZone.zoneId), (x - 14f).coerceIn(left, right - 28f), bottom + 9f)
+                        if (right - left >= 28f) {
+                            text(axisTimeLabel(visible[index].timeMs, timeframe, chrome.chartTimeZone.zoneId), (x - 14f).coerceIn(left, right - 28f), bottom + 9f)
+                        }
                     }
                     val drawingFrame = drawingLayer?.let { prepareLayerFrame(it) { id -> objectRanks[drawingLayerKey(id)] ?: 0L } }
                     val plotRect = Rect(left, top, right, plotBottom)

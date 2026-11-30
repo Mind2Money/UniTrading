@@ -129,9 +129,9 @@ class MarketWatchLifecycleTest {
 
     @Test fun inactiveTabRetainsRegularSessionHistoryAndItsMinuteFeed() {
         val demo = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).registry.plugins.first()
-        val mes = demo.instruments.first().copy(symbol = "@MES")
-        val mnq = demo.instruments.first().copy(symbol = "@MNQ")
-        val regularSeries = "@MNQ" to Timeframe.M15
+        val mes = demo.instruments[0]
+        val mnq = demo.instruments[1]
+        val regularSeries = mnq.symbol to Timeframe.M15
         var regularTargets = emptyList<Pair<String, Timeframe>>()
         var physicalFeeds = emptyList<Pair<String, Timeframe>>()
         val broker = object : BrokerPlugin by demo, RegularChartHistory {
@@ -142,10 +142,10 @@ class MarketWatchLifecycleTest {
             override fun watchAllWithExtendedHistory(series: List<Pair<String, Timeframe>>, extended: Set<Pair<String, Timeframe>>) { physicalFeeds = series }
         }
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
-        runtime.marketWatch.update(broker.descriptor.id, listOf("@MES", "@MNQ"))
+        runtime.marketWatch.update(broker.descriptor.id, listOf(mes.symbol, mnq.symbol))
         runBlocking {
-            runtime.chartPreferences.setLastChart(broker.descriptor.id, "@MES", Timeframe.M5)
-            runtime.chartPreferences.setExtraCharts(broker.descriptor.id, listOf(Triple("c1", "@MNQ", Timeframe.M15)))
+            runtime.chartPreferences.setLastChart(broker.descriptor.id, mes.symbol, Timeframe.M5)
+            runtime.chartPreferences.setExtraCharts(broker.descriptor.id, listOf(Triple("c1", mnq.symbol, Timeframe.M15)))
             runtime.chartPreferences.setChartSessionFor("c1", ChartSession.REGULAR)
         }
         val windows = FakePanelWindows()
@@ -154,8 +154,8 @@ class MarketWatchLifecycleTest {
         compose.waitUntil(5_000) { regularSeries in regularTargets }
         compose.runOnIdle {
             assertEquals(listOf(regularSeries), regularTargets)
-            assertTrue(("@MES" to Timeframe.M5) in physicalFeeds)
-            assertTrue(("@MNQ" to Timeframe.M1) in physicalFeeds)
+            assertTrue((mes.symbol to Timeframe.M5) in physicalFeeds)
+            assertTrue((mnq.symbol to Timeframe.M1) in physicalFeeds)
         }
         compose.onNodeWithTag("workspace-tab-c1").performClick()
         compose.onNodeWithTag("workspace-tab-main").performClick()
