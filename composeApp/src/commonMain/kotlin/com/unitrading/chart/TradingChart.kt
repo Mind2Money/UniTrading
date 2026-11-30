@@ -196,7 +196,8 @@ fun TradingChart(
     val priceColumn = if (chrome.tabletCompactAxis) {
         val samples = listOfNotNull(instrument.symbol, (quote ?: chrome.statusQuote)?.bid?.let { "Bid ${instrument.formatPrice(it)}" },
             (quote ?: chrome.statusQuote)?.ask?.let { "Ask ${instrument.formatPrice(it)}" }, candles.maxOfOrNull { it.high }?.let(instrument::formatPrice),
-            candles.minOfOrNull { it.low }?.let(instrument::formatPrice), "00:00:00")
+            candles.minOfOrNull { it.low }?.let(instrument::formatPrice),
+            candles.lastOrNull()?.close?.takeIf { chrome.regularSession }?.let { "收盘 ${instrument.formatPrice(it)}" }, "00:00:00")
         val measured = maxOf(with(density) { 68.dp.toPx() }, samples.maxOf { textMeasurer.measure(it, TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")).size.width.toFloat() } + with(density) { 12.dp.toPx() })
         if (chrome.replayAxisSession != null) {
             var widest by remember(instrument.symbol, chrome.replayAxisSession, axis.mode, density) { mutableStateOf(measured) }
