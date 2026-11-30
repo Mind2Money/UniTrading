@@ -104,11 +104,13 @@ internal fun OrderTicket(
     showEstimates: Boolean = true,
     floating: Boolean = false,
     compactFloating: Boolean = false,
+    market: MarketSnapshot? = null,
+    platformName: String? = null,
 ) {
     var advanced by remember(instrument.symbol) { mutableStateOf(false) }
     Column(modifier) {
         if (!floating) PanelHeader("新建订单", subtitle = listOfNotNull(accountName, instrument.symbol, "${instrument.currency} 结算").joinToString(" · ")) {
-            EnvironmentBadge(environment)
+            EnvironmentBadge(environment, Modifier.widthIn(max = 140.dp).testTag("order-platform"), displayName = platformName)
             if (onClose != null) ActionIcon(AppIcons.Close, closeLabel, closeTag, onClick = onClose) else Spacer(Modifier.width(12.dp))
         }
         if (onChartAdjust != null || onDiscard != null) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
@@ -120,7 +122,8 @@ internal fun OrderTicket(
         OrderForm(instrument, quote, capabilities, draft, onDraft, preview, busy, onSubmit, Modifier.weight(1f), environment, capacity, onRefreshCapacity,
             skipConfirmation, showKinds = true, detailsOpen = !compactFloating, brackets = brackets, bracketOrder = bracketOrder, orderNotice = orderNotice,
             dockAdvanced = advanced, onDockAdvanced = if (compactFloating) ({ advanced = it }) else null,
-            showPriceExplanation = showPriceExplanation, showEstimates = showEstimates, quoteFirst = floating)
+            showPriceExplanation = showPriceExplanation, showEstimates = showEstimates, quoteFirst = floating,
+            marketSession = rememberOrderMarketSession(instrument, market, environment))
     }
 }
 
@@ -165,7 +168,7 @@ internal fun AccountStrip(account: AccountSnapshot, modifier: Modifier = Modifie
             Metric("今日盈亏 USD（券商）", figures.daily, color = figures.dailyColor, valueTag = "daily-pnl-value")
             figures.funds.forEach { (label, value, color) -> Metric(label, value, color = color) }
             DrawdownStrip(account.drawdown, connected)
-            figures.others.forEach { (label, value, color) -> Metric(label, value, color = color) }
+            if (!compact) figures.others.forEach { (label, value, color) -> Metric(label, value, color = color) }
             if (compact) Column(horizontalAlignment = Alignment.End) {
                 Text(figures.dailySource, Modifier.testTag("daily-pnl-source"), color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 if (note != null) Text(note, color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)

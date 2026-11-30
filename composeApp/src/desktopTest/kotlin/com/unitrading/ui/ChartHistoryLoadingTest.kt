@@ -30,11 +30,11 @@ class ChartHistoryLoadingTest {
     private var candles by mutableStateOf(emptyList<Candle>())
 
     private fun bars(range: IntRange) = range.map { Candle(it * hour, 10_000L + it, 10_010L + it, 9_990L + it, 10_005L + it) }
-    private fun render(first: List<Candle>, autoFit: Boolean = false) {
+    private fun render(first: List<Candle>, autoFit: Boolean = false, onEarlier: ((Long) -> Unit)? = null) {
         candles = first
         compose.setContent {
             TradingChart("account", instrument, null, candles, Timeframe.H1, {}, emptyList(), emptyList(), null, null, null, null,
-                emptyList(), actions, Modifier.fillMaxSize(), chrome = ChartChrome(priceAxis = PriceAxisSettings(fitAllBars = autoFit)))
+                emptyList(), actions, Modifier.fillMaxSize(), chrome = ChartChrome(priceAxis = PriceAxisSettings(fitAllBars = autoFit), onNeedEarlierHistory = onEarlier))
         }
         compose.waitForIdle()
     }
@@ -53,6 +53,16 @@ class ChartHistoryLoadingTest {
             compose.waitForIdle()
             assertion()
         }
+    }
+
+    @Test fun requestingEarlierHistoryRequiresPanningNearTheLeftEdge() {
+        val requests = mutableListOf<Long>()
+        val bars = bars(2_000..2_129)
+        render(bars, onEarlier = { requests.add(it) })
+        assertTrue(requests.isEmpty())
+        repeat(30) { moveChart() }
+        assertTrue(requests.isNotEmpty())
+        assertEquals(bars.first().timeMs, requests.last())
     }
 
     @Test fun olderPagesLeaveTheNewestBarsOnScreen() {
@@ -141,9 +151,9 @@ class ChartHistoryLoadingTest {
         compose.waitForIdle()
         val out = measurements()
         assertTrue(out.first < zoomed.first)
-        assertTrue(out.first >= 2f, "even the most zoomed-out view has distinct candle slots")
+        assertTrue(out.first >= .499f, "the most zoomed-out view retains a half-pixel slot")
         assertTrue(out.second < out.first, "zooming out cannot make bodies overlap")
-        assertTrue(out.first - out.second >= .999f, "leave at least one device pixel between candles")
+        assertTrue(out.first - out.second > 0f, "retain a proportional gap between candle bodies")
         assertEquals("true", state()["auto"])
     }
 }

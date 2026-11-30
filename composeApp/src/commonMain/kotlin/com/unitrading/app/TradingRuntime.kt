@@ -15,15 +15,24 @@ import kotlin.random.Random
 interface SnapshotStore {
     fun read(key: String): String?
     fun write(key: String, value: String)
+    fun keys(): List<String> = emptyList()
+    fun sizeBytes(key: String): Long? = read(key)?.encodeToByteArray()?.size?.toLong()
+    fun delete(key: String) { throw UnsupportedOperationException("This store does not support deletion") }
 }
 
 class MemorySnapshotStore : SnapshotStore {
     private val values = mutableMapOf<String, String>()
     override fun read(key: String): String? = values[key]
     override fun write(key: String, value: String) { values[key] = value }
+    override fun keys(): List<String> = values.keys.toList()
+    override fun delete(key: String) { values.remove(key) }
 }
 
-class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false) {
+class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 10_000, chartCacheMaximum: Int = 50_000) {
+    val candleCacheSettings = CandleCacheSettings(store, chartCacheBars, chartCacheMaximum)
+    internal var startupUpdateAttempted = false
+    internal var startupUpdateWaiting = false
+    internal val startupUpdateRelease = MutableStateFlow<AppRelease?>(null)
     val startupError = MutableStateFlow<String?>(null)
     val storageError = MutableStateFlow<String?>(null)
     val paused = MutableStateFlow(false)
@@ -53,10 +62,14 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     /** How each series was last shown: bars across the plot, where the view stood, a price axis set by hand. */
     val chartViews: com.unitrading.chart.ChartViewMemory by lazy { com.unitrading.chart.ChartViewMemory(store) }
     /** The drawings of the main window's chart; every other chart window has a controller of its own on the same library. */
-    val drawings: com.unitrading.chart.drawing.ChartDrawings by lazy { com.unitrading.chart.drawing.ChartDrawings(drawingLibrary) }
+    val drawings: com.unitrading.chart.drawing.ChartDrawings by lazy {
+        com.unitrading.chart.drawing.ChartDrawings(drawingLibrary, drawingLibrary, layoutDrawings("main"), globalDrawings)
+    }
     // Each chart has separate indicator settings and a separate drawing library, including when symbols match.
     private val chartIndicatorControllers = mutableMapOf<String, IndicatorController>()
     private val chartDrawingControllers = mutableMapOf<String, com.unitrading.chart.drawing.ChartDrawings>()
+    private val layoutDrawingLibraries = mutableMapOf<String, com.unitrading.chart.drawing.DrawingLibrary>()
+    internal val globalDrawings by lazy { com.unitrading.chart.drawing.DrawingLibrary(chartStore("drawing-sync-global")) }
     private val chartObjectLayers = mutableMapOf<String, com.unitrading.chart.ChartObjectLayers>()
     private val chartUndoControllers = mutableMapOf<String, ChartUndoCoordinator>()
     private fun chartStore(id: String): SnapshotStore {
@@ -67,13 +80,34 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
             override fun write(key: String, value: String) = store.write(scoped(key), value)
         }
     }
+    private fun chartWorkspace(id: String): String = if (id == "main" || id.startsWith("split")) "main" else id.substringBefore('s')
+    private fun drawingEpoch(workspace: String) = chartPreferences.preferences.value.drawingLayoutEpochs[workspace] ?: 0L
+    private fun layoutDrawings(workspace: String): com.unitrading.chart.drawing.DrawingLibrary {
+        val key = "$workspace-${drawingEpoch(workspace)}"
+        return layoutDrawingLibraries.getOrPut(key) {
+            com.unitrading.chart.drawing.DrawingLibrary(chartStore("drawing-sync-layout-$key"))
+        }
+    }
+    private fun drawingChartStore(id: String): SnapshotStore {
+        val epoch = drawingEpoch(chartWorkspace(id))
+        return chartStore(if (epoch == 0L) id else "drawing-chart-$id-$epoch")
+    }
+    /** Reuse of a tab id must not give a new layout the drawings or undo history of the closed layout. */
+    suspend fun prepareNewDrawingLayout(workspace: String): Boolean {
+        val ids = chartDrawingControllers.keys.filter { chartWorkspace(it) == workspace }
+        if (!ids.all { chartDrawingControllers[it]?.flush() != false }) return false
+        if (!chartPreferences.advanceDrawingLayoutEpoch(workspace)) return false
+        ids.forEach { chartDrawingControllers.remove(it); chartUndoControllers.remove(it) }
+        return true
+    }
     fun indicatorsForChart(id: String): IndicatorController = if (id == "main") indicators else
         chartIndicatorControllers.getOrPut(id) { IndicatorController(chartStore(id)) }
     internal fun objectLayersForChart(id: String): com.unitrading.chart.ChartObjectLayers =
         chartObjectLayers.getOrPut(id) { com.unitrading.chart.ChartObjectLayers(if (id == "main") store else chartStore(id)) }
     fun drawingsForChart(id: String): com.unitrading.chart.drawing.ChartDrawings = if (id == "main") drawings else
         chartDrawingControllers.getOrPut(id) {
-            com.unitrading.chart.drawing.ChartDrawings(com.unitrading.chart.drawing.DrawingLibrary(chartStore(id)), drawingLibrary)
+            com.unitrading.chart.drawing.ChartDrawings(com.unitrading.chart.drawing.DrawingLibrary(drawingChartStore(id)), drawingLibrary,
+                layoutDrawings(chartWorkspace(id)), globalDrawings)
         }
     internal fun undoForChart(id: String, scope: kotlinx.coroutines.CoroutineScope): ChartUndoCoordinator =
         chartUndoControllers.getOrPut(id) { ChartUndoCoordinator(indicatorsForChart(id), drawingsForChart(id), objectLayersForChart(id), scope) }.also { it.scope = scope }
@@ -85,7 +119,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     val accountAliases: AccountAliasesController by lazy { AccountAliasesController(store) }
     internal val accountRisk by lazy { AccountRiskController(store) }
     internal val analyticsCache by lazy { AnalyticsTradeCache(store) }
-    internal val replayHistory by lazy { ReplayHistoryCache(store) }
+    internal val replayHistory by lazy { ReplayHistoryCache() }
     internal val replayRecords by lazy { ReplayRecords(store) }
     /** System notice (Android Live Update, iOS Live Activity) with the displayed account; the platform runs it with its presenter. */
     val livePnl: LivePnlController by lazy { LivePnlController(store, names = accountAliases.aliases) }
@@ -98,7 +132,8 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
         }
     }
     val registry = BrokerRegistry(brokers + additionalPlugins)
-    val savedLogins = SavedTradovateAccounts(registry, credentialStore, candleCacheStore = SnapshotCandleCacheStore(store))
+    val savedLogins = SavedTradovateAccounts(registry, credentialStore, candleCacheStore = candleCacheSettings.cacheStore,
+        chartCacheBars = chartCacheBars, cacheSize = { candleCacheSettings.size.value })
     /**
      * Trims the trades cached for the analytics page as the runtime is created, in the background, whatever the start
      * shows next: the license screen, the login page or a login that never updates the cache. Declared last, so the file

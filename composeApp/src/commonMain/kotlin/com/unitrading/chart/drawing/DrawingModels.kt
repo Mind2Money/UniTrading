@@ -159,6 +159,10 @@ enum class ChartCursor(val label: String) { CROSS("十字线"), DOT("圆点"), A
 @Serializable
 enum class MagnetMode(val label: String) { OFF("关闭"), WEAK("弱磁铁"), STRONG("强磁铁") }
 
+/** Synchronization applies only to newly created drawings; existing drawings keep their scope. */
+@Serializable
+enum class DrawingSyncScope(val label: String) { LOCAL("仅此图表"), LAYOUT("新绘图在布局中同步"), GLOBAL("新绘图在本机全局同步") }
+
 @Serializable
 enum class DrawingDash(val label: String) { SOLID("实线"), DOTTED("点线"), DASHED("虚线") }
 
@@ -175,6 +179,9 @@ enum class IntervalBucket(val label: String) {
         }
     }
 }
+
+@Serializable
+enum class DrawingTimeVisibility { ALL, CURRENT, CURRENT_AND_ABOVE, CURRENT_AND_BELOW }
 
 /** Absolute bar time and price in the instrument's integer price units; freehand strokes keep fractions of both. */
 @Serializable
@@ -228,8 +235,21 @@ data class Drawing(
     val locked: Boolean = false,
     val hidden: Boolean = false,
     val hiddenIntervals: Set<IntervalBucket> = emptySet(),
+    val timeVisibility: DrawingTimeVisibility = DrawingTimeVisibility.ALL,
+    val visibilityReferenceSeconds: Int? = null,
+    val syncScope: DrawingSyncScope = DrawingSyncScope.LOCAL,
 ) {
     fun param(key: String, fallback: Double = 0.0): Double = params[key] ?: fallback
+    fun visibleOn(timeframe: Timeframe): Boolean {
+        if (hidden || IntervalBucket.of(timeframe) in hiddenIntervals) return false
+        val reference = visibilityReferenceSeconds ?: return true
+        return when (timeVisibility) {
+            DrawingTimeVisibility.ALL -> true
+            DrawingTimeVisibility.CURRENT -> timeframe.seconds == reference
+            DrawingTimeVisibility.CURRENT_AND_ABOVE -> timeframe.seconds >= reference
+            DrawingTimeVisibility.CURRENT_AND_BELOW -> timeframe.seconds <= reference
+        }
+    }
 }
 
 private fun level(value: Double, color: String, visible: Boolean = true, value2: Double? = null) = DrawingLevel(value, color, visible, value2)

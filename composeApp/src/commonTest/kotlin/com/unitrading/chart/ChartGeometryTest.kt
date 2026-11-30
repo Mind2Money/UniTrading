@@ -5,6 +5,62 @@ import kotlin.math.abs
 import kotlin.test.*
 
 class ChartGeometryTest {
+    @Test fun replayTimeTicksFollowTheSameCandlesAcrossMinuteAndSecondUpdates() {
+        for (period in listOf(1_000L, 5_000L, 60_000L)) {
+            val bars = (0 until 240).map { i -> Candle(1_700_000_000_000L + i * period, 100, 101, 99, 100) }
+            val view = ChartViewport(80.0, 0.0)
+            fun ticks(series: List<Candle>) = replayTimeAxisTicks(series, view.range(series.size), view.count, period, 800f, 80f)
+                .associate { i -> series[i].timeMs to (i - view.start(series.size)) }
+            val before = ticks(bars.take(200))
+            val after = ticks(bars.take(201))
+            val common = before.keys intersect after.keys
+            assertTrue(common.size >= 2, "Existing labels must survive the next bar: period=$period")
+            for (time in common) assertEquals(before.getValue(time) - 1, after.getValue(time), .0001,
+                "The same time moves with its candle, rather than changing at a fixed position")
+            val intrabar = bars.take(200).dropLast(1) + bars[199].copy(high = 102, close = 101)
+            assertEquals(before, ticks(intrabar), "Updates within the current bar must not move the time ticks")
+        }
+    }
+
+    @Test fun replayTimeTicksStayAnchoredWhenPanningOrHistoryIsPrepended() {
+        val period = 60_000L
+        val bars = (0 until 250).map { i -> Candle(1_700_000_000_000L + i * period + if (i >= 140) 86_400_000L else 0, 100, 101, 99, 100) }
+        val view = ChartViewport(80.0, 30.0)
+        fun ticks(series: List<Candle>, viewport: ChartViewport) = replayTimeAxisTicks(series, viewport.range(series.size), viewport.count, period, 800f, 80f)
+            .map { series[it].timeMs }.toSet()
+        val before = ticks(bars, view)
+        val afterPan = ticks(bars, view.copy(offset = 31.0))
+        assertTrue((before intersect afterPan).size >= 2)
+        val prefix = (1..20).reversed().map { i -> Candle(bars.first().timeMs - i * period, 100, 101, 99, 100) }
+        assertEquals(before, ticks(prefix + bars, view), "Adding older history must not relabel the view")
+        val indices = replayTimeAxisTicks(bars, view.range(bars.size), view.count, period, 800f, 80f)
+        assertTrue(indices.zipWithNext().all { (a, b) -> b - a >= 20 }, "Session gaps must not crowd adjacent labels")
+        assertTrue(replayTimeAxisTicks(bars, IntRange.EMPTY, 80.0, period, 800f, 80f).isEmpty())
+    }
+
+    @Test fun replayGridHoldsWithinRangeAndExpandsImmediatelyOnABreakout() {
+        val target = PriceScale(9_990.0, 10_010.0, 20f, 340f)
+        var held = replayAxisWindow(null, target, 0, tickSize = 25)
+        val original = held.scale
+        // Multiple updates to one bar, seconds and irregular bars use the same price thresholds.
+        for (time in listOf(0L, 1L, 999L, 1_000L, 60_000L)) {
+            for (price in listOf(10_050.0, 9_950.0, 10_025.0)) {
+                held = replayAxisWindow(held, target.copy(low = price - 25, high = price + 25), time, 25)
+                assertEquals(original, held.scale)
+            }
+        }
+        val gap = target.copy(low = 9_900.0, high = 12_000.0)
+        held = replayAxisWindow(held, gap, 61_000L, 25)
+        assertTrue(held.scale.high > gap.high && held.scale.low < gap.low)
+        val expanded = held.scale
+        repeat(25) { held = replayAxisWindow(held, target, 61_000L, 25) }
+        assertEquals(expanded, held.scale, "Repeated updates to one bar cannot cause contraction")
+        repeat(15) { held = replayAxisWindow(held, target, 62_000L + it, 25) }
+        assertEquals(expanded, held.scale)
+        held = replayAxisWindow(held, target, 63_000L, 25)
+        assertEquals(original, held.scale)
+    }
+
     @Test fun priceLabelsFitShortAndTallPanesWithoutGettingTooDense() {
         assertEquals(1, priceAxisIntervals(0f, 1f, 14f))
         assertEquals(2, priceAxisIntervals(128f, 1f, 14f))
@@ -16,17 +72,22 @@ class ChartGeometryTest {
     @Test fun candleBodiesGrowWithTheirSlotsAndNeverOverlap() {
         for (density in listOf(.6f, 1f, 2f, 3f)) {
             var previous = 0f
+            var previousGap = 0f
             for (slot in listOf(.1f, .5f, 1f, 2f, 4f, 8f, 16f, 32f, 64f, 128f, 512f)) {
                 val widths = candleWidths(slot, density)
                 assertTrue(widths.body > previous, "body must grow when its slot grows: $slot")
                 assertTrue(widths.body < slot, "neighbouring bodies must have a positive gap: $slot")
                 assertTrue(widths.wick > 0f && widths.wick <= widths.body, "wick remains inside the body slot")
-                assertTrue(slot - widths.body <= 2f * density + .0001f, "gap must not keep growing")
-                if (slot >= 2f) assertTrue(slot - widths.body >= .9999f, "leave a device pixel between slots")
+                val gap = slot - widths.body
+                assertTrue(gap > previousGap, "the gap must grow with zoom: $slot")
+                assertTrue(gap >= slot * .119f && gap <= slot * .281f, "keep a proportional gap")
                 previous = widths.body
+                previousGap = gap
             }
-            assertEquals(2f * density, 128f - candleWidths(128f, density).body, .0001f)
+            assertTrue(candleWidths(2f, density).body > candleWidths(1.99f, density).body,
+                "body width must not jump backwards at the two-pixel boundary")
         }
+        assertEquals(1.12f, 4f - candleWidths(4f, 1f).body, .0001f, "normal zoom retains its previous gap")
         assertEquals(CandleWidths(0f, 0f), candleWidths(0f, 1f))
         assertEquals(CandleWidths(0f, 0f), candleWidths(Float.NaN, 1f))
     }
@@ -238,3 +299,4 @@ class ChartGeometryTest {
         assertEquals(9, candleIndex(999f, 0f, 100f, 10))
     }
 }
+

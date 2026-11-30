@@ -12,12 +12,13 @@ import kotlinx.serialization.Serializable
 private const val WHEEL_ZOOM = .12
 internal const val MAX_VISIBLE_CANDLES = 2400.0
 
-/** Body and wick remain within one bar slot; the gap stops growing once it reaches two dp. */
+/** Body and wick remain within one bar slot, with extra separation at high zoom. */
 internal data class CandleWidths(val body: Float, val wick: Float)
 internal fun candleWidths(slot: Float, density: Float): CandleWidths {
     if (!slot.isFinite() || !density.isFinite() || slot <= 0f || density <= 0f) return CandleWidths(0f, 0f)
-    // Wide slots leave a pixel clear; at high density preserve a proportional subpixel gap.
-    val gap = if (slot >= 2f) minOf(maxOf(1f, minOf(slot * .28f, 2f * density)), slot - 1f) else slot * .28f
+    // Keep a proportional gap at every zoom, plus a bounded extra gap for compact candles.
+    // Both terms vary continuously with the slot, so zooming never makes the body jump.
+    val gap = slot * .12f + minOf(slot * .16f, 1.5f * density)
     val body = slot - gap
     val wick = minOf(body, maxOf(minOf(density, body), minOf(body * .12f, 2f * density)))
     return CandleWidths(body, wick)
@@ -148,6 +149,33 @@ data class PriceScale(val low: Double, val high: Double, val top: Float, val bot
     }
 }
 
+/** The last replay axis and the number of consecutive bars that need less than one third of its height. */
+internal data class ReplayAxisWindow(val scale: PriceScale, val barTime: Long, val narrowBars: Int = 0)
+
+/** Keep a replay's grid still across updates to a bar as well as new bars. A breakout gets headroom immediately.
+ * After a large move leaves the viewport, 16 consecutive quieter bars may tighten the scale again.
+ */
+internal fun replayAxisWindow(previous: ReplayAxisWindow?, requested: PriceScale, barTime: Long, tickSize: Long): ReplayAxisWindow {
+    val needed = maxOf(requested.high - requested.low, tickSize * 24.0)
+    if (previous != null && barTime >= previous.barTime) {
+        val held = previous.scale
+        val fits = requested.low >= held.low && requested.high <= held.high
+        val quiet = needed * 3 < held.high - held.low
+        val narrowBars = when {
+            !quiet -> 0
+            barTime > previous.barTime -> previous.narrowBars + 1
+            else -> previous.narrowBars
+        }
+        if (fits && narrowBars < 16) {
+            return ReplayAxisWindow(requested.copy(low = held.low, high = held.high), barTime, narrowBars)
+        }
+    }
+    val middle = (requested.high + requested.low) / 2
+    val span = needed * 1.4
+    val low = maxOf(minOf(0.0, requested.low), middle - span / 2)
+    return ReplayAxisWindow(requested.copy(low = low, high = low + span), barTime)
+}
+
 /** Continuous bar coordinates preserve fractional movement and allow space after the latest bar. */
 data class ChartViewport(val count: Double = 80.0, val offset: Double = 0.0) {
     /** Allow dense views down to half a device pixel per bar while capping the total. */
@@ -228,6 +256,35 @@ fun visibleRange(total: Int, count: Int, offset: Int): IntRange {
     return (end - size) until end
 }
 
+/** Replay ticks belong to time buckets, not to fractions of the current visible slice.
+ * A tick therefore stays on the same candle as the replay advances or the user pans.
+ * Include the preceding bucket boundary when suppressing labels that are too close
+ * around session gaps, so entering or leaving the viewport does not reshuffle them.
+ */
+internal fun replayTimeAxisTicks(candles: List<Candle>, range: IntRange, visibleCount: Double,
+    periodMs: Long, plotWidth: Float, labelSpacing: Float): List<Int> {
+    if (candles.isEmpty() || range.isEmpty() || periodMs <= 0 || !visibleCount.isFinite() ||
+        visibleCount <= 0 || !plotWidth.isFinite() || plotWidth <= 0 || !labelSpacing.isFinite() || labelSpacing <= 0) return emptyList()
+    if (range.last < 0 || range.first > candles.lastIndex) return emptyList()
+    val first = range.first.coerceIn(0, candles.lastIndex)
+    val last = range.last.coerceIn(0, candles.lastIndex)
+    if (first > last) return emptyList()
+    val divisions = (plotWidth / labelSpacing).toInt().coerceIn(1, 4)
+    val stride = ceil(visibleCount / divisions).toInt().coerceIn(1, MAX_VISIBLE_CANDLES.toInt())
+    val bucketSize = periodMs * stride
+    fun bucket(time: Long): Long = time / bucketSize - if (time % bucketSize < 0) 1 else 0
+    fun boundary(i: Int): Boolean = i == 0 || bucket(candles[i].timeMs) != bucket(candles[i - 1].timeMs)
+    val result = ArrayList<Int>()
+    var previousBoundary = Int.MIN_VALUE
+    for (i in (first - stride).coerceAtLeast(0)..last) {
+        if (!boundary(i)) continue
+        val separated = previousBoundary == Int.MIN_VALUE || i - previousBoundary >= stride
+        previousBoundary = i
+        if (i >= first && separated) result.add(i)
+    }
+    return result
+}
+
 fun candleIndex(x: Float, left: Float, plotWidth: Float, count: Int): Int =
     if (count <= 0 || plotWidth <= 0) 0 else (((x - left) / plotWidth) * count).toInt().coerceIn(0, count - 1)
 
@@ -270,3 +327,4 @@ internal fun priceAxisIntervals(heightPx: Float, density: Float, labelHeightPx: 
     val minimumSpacing = maxOf(64f * density, labelHeightPx.coerceAtLeast(0f) * 2.5f)
     return (heightPx / minimumSpacing).toInt().coerceIn(1, 10)
 }
+

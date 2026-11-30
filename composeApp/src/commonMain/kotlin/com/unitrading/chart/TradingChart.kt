@@ -1,6 +1,9 @@
 package com.unitrading.chart
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.background
@@ -21,6 +24,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -67,7 +71,7 @@ import kotlin.time.Clock
 import kotlin.time.Instant
 
 private enum class ChartDragMode { PRICE, TIME, PLOT, PANE, NONE }
-private data class PriceTag(val price: Long, val ink: Color, val background: Color, val priority: Int = 1, val reference: Boolean = false)
+private data class PriceTag(val price: Long, val ink: Color, val background: Color, val priority: Int = 1, val reference: Boolean = false, val side: String? = null)
 private sealed interface PriceObject {
     val rank: Long
     data class Indicator(val item: ComputedIndicator, override val rank: Long) : PriceObject
@@ -108,6 +112,7 @@ fun TradingChart(
 ) {
     val colors = TradingColors
     val compact = chrome.compact
+    val nativeDesktop = LocalChartPlatform.current == ChartPlatform.DESKTOP
     val mobilePlatform = !(chrome.desktopAxisStyle ?: (LocalChartPlatform.current == ChartPlatform.DESKTOP))
     val views = chrome.views
     val viewKey = chartViewKey(instrument.symbol, timeframe)
@@ -124,7 +129,7 @@ fun TradingChart(
     /** Whether a kept axis was checked against the bars it opened on; see [PriceScale.suits]. */
     var manualChecked by remember(accountKey, instrument.symbol, timeframe) { mutableStateOf(manualScale == null) }
     /** The middle of the automatic axis while it follows the price; see [PriceScale.followedCenter]. */
-    val autoCenter = remember(accountKey, instrument.symbol, timeframe) { doubleArrayOf(Double.NaN) }
+    val autoCenter = remember(accountKey, instrument.symbol, timeframe, chrome.replayAxisSession) { doubleArrayOf(Double.NaN) }
     /** Locked, the wheel moves the chart back and forth through time instead of zooming it. */
     val locked = chrome.locked
     var previousCandles by remember(accountKey, instrument.symbol, timeframe) { mutableStateOf(candles) }
@@ -176,13 +181,19 @@ fun TradingChart(
     var axisMenu by remember { mutableStateOf(false) }
     var axisPage by remember { mutableStateOf(0) }
     // The phone axis is measured from its displayed labels after the price scale is known.
-    var phonePriceColumn by remember(instrument.symbol) { mutableStateOf(with(density) { 48.dp.toPx() }) }
+    var phonePriceColumn by remember(instrument.symbol, axis.mode, density, chrome.replayAxisSession) { mutableStateOf(with(density) { 48.dp.toPx() }) }
     // Tablets reclaim chart width, while long symbols and prices still receive enough space.
     val priceColumn = if (chrome.tabletCompactAxis) {
-        val samples = listOfNotNull(instrument.symbol, quote?.bid?.let(instrument::formatPrice),
-            quote?.ask?.let(instrument::formatPrice), candles.maxOfOrNull { it.high }?.let(instrument::formatPrice),
+        val samples = listOfNotNull(instrument.symbol, (quote ?: chrome.statusQuote)?.bid?.let { "Bid ${instrument.formatPrice(it)}" },
+            (quote ?: chrome.statusQuote)?.ask?.let { "Ask ${instrument.formatPrice(it)}" }, candles.maxOfOrNull { it.high }?.let(instrument::formatPrice),
             candles.minOfOrNull { it.low }?.let(instrument::formatPrice), "00:00:00")
-        maxOf(with(density) { 68.dp.toPx() }, samples.maxOf { textMeasurer.measure(it, TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")).size.width.toFloat() } + with(density) { 12.dp.toPx() })
+        val measured = maxOf(with(density) { 68.dp.toPx() }, samples.maxOf { textMeasurer.measure(it, TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")).size.width.toFloat() } + with(density) { 12.dp.toPx() })
+        if (chrome.replayAxisSession != null) {
+            var widest by remember(instrument.symbol, chrome.replayAxisSession, axis.mode, density) { mutableStateOf(measured) }
+            val width = maxOf(measured, widest)
+            SideEffect { widest = width }
+            width
+        } else measured
     } else if (chrome.phoneContextMenu) phonePriceColumn else with(density) { 84.dp.toPx() }
     val innerMargin = with(density) { 12.dp.toPx() }
     val left = if (axis.left) priceColumn else innerMargin
@@ -197,9 +208,26 @@ fun TradingChart(
             if (fittedViewport != viewport) viewport = fittedViewport
         }
     }
-    val range = viewport.range(candles.size)
-    val slots = viewport.slots(candles.size)
+    // Reconcile the time view before drawing, rather than showing one frame with the new series and old offset.
+    val seriesChanged = previousCandles.size != candles.size || previousCandles.lastOrNull()?.timeMs != candles.lastOrNull()?.timeMs
+    val reconciledViewport = if (restoring != null && candles.isNotEmpty()) restoring!!.viewport(candles)
+        else if (seriesChanged) viewport.following(previousCandles, candles) else viewport
+    // Only animate a replay following the newest edge. Replacements and prepends snap to avoid sweeping across history.
+    val appended = previousCandles.isNotEmpty() && candles.size >= previousCandles.size &&
+        candles.firstOrNull()?.timeMs == previousCandles.firstOrNull()?.timeMs &&
+        (candles.lastOrNull()?.timeMs ?: Long.MIN_VALUE) >= (previousCandles.lastOrNull()?.timeMs ?: Long.MIN_VALUE)
+    val animatedTotal by animateFloatAsState(candles.size.toFloat(),
+        animationSpec = if (chrome.replayAxisSession != null && appended) tween(120) else snap(), label = "replay-horizontal-follow")
+    val plotViewport = if (chrome.replayAxisSession != null && reconciledViewport.offset == 0.0 && appended)
+        reconciledViewport.copy(offset = (candles.size - animatedTotal).toDouble().coerceAtLeast(0.0)) else reconciledViewport
+    val range = plotViewport.range(candles.size)
+    val slots = plotViewport.slots(candles.size)
     val visible = if (range.isEmpty()) emptyList() else candles.slice(range)
+    // Only a user-panned chart requests older history; following the latest bars never starts an unbounded read.
+    LaunchedEffect(chrome.onNeedEarlierHistory, viewport.offset, range.first, candles.firstOrNull()?.timeMs) {
+        if (viewport.offset > 0.0 && range.first <= maxOf(5, (viewport.count / 4).toInt()))
+            candles.firstOrNull()?.let { chrome.onNeedEarlierHistory?.invoke(it.timeMs) }
+    }
     val periodMs = timeframe.millis
     val priceFactor = pinePriceFactor(instrument)
     // Pine runs on the latest candle snapshot in the background; align completed output to the chart's time axis.
@@ -250,12 +278,15 @@ fun TradingChart(
     val countdown = candles.lastOrNull()?.let { last -> nowMs?.let { barCountdown(last.timeMs, periodMs, it) } }
     val connectedAt = remember(accountKey, instrument.symbol, connected) { if (remote) Clock.System.now().toEpochMilliseconds() else quote?.timeMs ?: 0L }
     val marketState = marketSessionState(instrument, chrome.statusQuote ?: quote, connected, nowMs ?: 0L, connectedAt)
+    // This quote is only painted; order previews, gestures and trading still use `quote`.
+    val displayQuote = quote ?: chrome.statusQuote
     val chartQuote = if (chrome.regularSession && (nowMs == null || !isRegularChartTime(nowMs))) {
         candles.lastOrNull()?.close?.let { close -> quote?.copy(bid = close, ask = close) }
     } else quote
     /** Prices the automatic axis keeps in view: the quote, the position and its protection, orders and the draft. */
     val tradingPrices = buildList {
         chartQuote?.let { add(it.bid); add(it.ask) }
+        displayQuote?.let { add(it.bid); add(it.ask) }
         if (showPositions) selectedPosition?.let { p -> add(p.entryPrice); p.stopLoss?.let(::add); p.takeProfit?.let(::add) }
         if (showOrders) orders.forEach { order ->
             order.request.entryPrice?.let(::add)
@@ -282,14 +313,31 @@ fun TradingChart(
     val fitted = PriceScale.from(visible, extras, top, plotBottom)
     // While the newest bar is on screen the automatic axis keeps the current price in the middle of the plot.
     val livePrice = chartQuote?.bid?.takeIf { it > 0 } ?: candles.lastOrNull()?.close
-    val autoMiddle = livePrice?.takeIf { !axis.chartOnly && !axis.fitAllBars && candles.isNotEmpty() && range.last == candles.lastIndex }
+    val atReplayEdge = chrome.replayAxisSession != null && reconciledViewport.offset == 0.0
+    val autoMiddle = livePrice?.takeIf { !axis.chartOnly && !axis.fitAllBars && candles.isNotEmpty() && (range.last == candles.lastIndex || atReplayEdge) }
         ?.let { PriceScale.followedCenter(autoCenter[0].takeUnless { c -> c.isNaN() }, it, fitted.high - fitted.low) }
     SideEffect { autoCenter[0] = autoMiddle ?: Double.NaN }
     // Older bars far from the price may leave a centred axis; the newest fifth of the screen always stays in view.
-    val automatic = autoMiddle?.let {
+    val requestedScale = autoMiddle?.let {
         val recent = visible.takeLast(maxOf(10, visible.size / 5)).flatMap { bar -> listOf(bar.low, bar.high) }
         PriceScale.centered(visible, tradingPrices + recent + pineScaleValues, it, top, plotBottom)
     } ?: fitted
+    // A scrolling replay advances the first visible bar on every step. Keep both the grid and its percent/index
+    // reference while following. Panning, zooming, switching session or choosing a new start fits a fresh view.
+    val firstOpen = visible.firstOrNull()?.open?.takeIf { it > 0 } ?: 1L
+    val replayFit = if (chrome.replayAxisSession != null && visible.isNotEmpty() && (range.last == candles.lastIndex || atReplayEdge)) {
+        key(accountKey, instrument.symbol, timeframe, chrome.replayAxisSession, viewport.count, viewport.offset.coerceAtLeast(0.0), axis.mode) {
+            val reference = remember { firstOpen }
+            val automaticScale = if (manualScale == null && drag == null) {
+                val previous = remember(axis.fitAllBars, axis.chartOnly, axis.lockRatio) { arrayOfNulls<ReplayAxisWindow>(1) }
+                val next = replayAxisWindow(previous[0], requestedScale, visible.last().timeMs, instrument.tickSize)
+                SideEffect { previous[0] = next }
+                next.scale
+            } else requestedScale
+            automaticScale to reference
+        }
+    } else null
+    val automatic = replayFit?.first ?: requestedScale
     // A kept axis that no longer suits the bars (the market moved away, other price units) gives way to the automatic one.
     LaunchedEffect(manualChecked, candles.isEmpty()) {
         if (!manualChecked && candles.isNotEmpty()) {
@@ -297,8 +345,8 @@ fun TradingChart(
             manualChecked = true
         }
     }
-    // The reference is the first visible bar's open. Only axis text is rebased; broker prices stay absolute.
-    val axisReference = visible.firstOrNull()?.open?.takeIf { it > 0 } ?: 1L
+    // Only the axis text is rebased; broker prices stay absolute.
+    val axisReference = replayFit?.second ?: firstOpen
     fun axisPrice(price: Long): String = when (axis.mode) {
         PriceScaleMode.PERCENT -> formatFixed((((price.toDouble() / axisReference) - 1.0) * 10_000).roundToLong(), 2) + "%"
         PriceScaleMode.INDEXED -> formatFixed((price.toDouble() / axisReference * 10_000).roundToLong(), 2)
@@ -312,7 +360,8 @@ fun TradingChart(
         logarithmic = logarithmic, inverted = axis.inverted)
     val ratio = remember(axis.lockRatio, axis.mode, instrument.symbol, timeframe) { doubleArrayOf(Double.NaN) }
     fun resetView() {
-        viewport = ChartViewport(); manualScale = null; ratio[0] = Double.NaN
+        viewport = if (nativeDesktop) ChartViewport(count = 120.0) else ChartViewport()
+        manualScale = null; ratio[0] = Double.NaN
         selectedTrade = null; selectedExecution = null
     }
     val scale = if (axis.lockRatio && drag == null) {
@@ -322,17 +371,17 @@ fun TradingChart(
     if (chrome.phoneContextMenu) {
         val samples = buildList {
             add(instrument.symbol)
-            if (marketState != MarketSessionState.OPEN || chartQuote == null) add("${instrument.symbol} 收")
             add(axisPrice(scale.price(top, instrument.tickSize)))
             add(axisPrice(scale.price(plotBottom, instrument.tickSize)))
-            chartQuote?.let { add(axisPrice(it.bid)); add(axisPrice(it.ask)) }
+            displayQuote?.let { add("Bid ${axisPrice(it.bid)}"); add("Ask ${axisPrice(it.ask)}") }
             if (axis.showCountdown) countdown?.let(::add)
         }
         val textStyle = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")
         val measured = samples.maxOf { textMeasurer.measure(it, textStyle).size.width.toFloat() }
         val desired = maxOf(with(density) { 44.dp.toPx() }, measured + with(density) { 14.dp.toPx() })
         // Keep the plot and its hit regions stable while an order line is being dragged.
-        SideEffect { if (drag == null && phonePriceColumn != desired) phonePriceColumn = desired }
+        val width = if (chrome.replayAxisSession != null) maxOf(desired, phonePriceColumn) else desired
+        SideEffect { if (drag == null && phonePriceColumn != width) phonePriceColumn = width }
     }
     var previousAxis by remember { mutableStateOf(Triple(axis.mode, axis.inverted, axis.left)) }
     LaunchedEffect(axis.mode, axis.inverted, axis.left) {
@@ -343,6 +392,7 @@ fun TradingChart(
     val currentScale by rememberUpdatedState(scale)
     val drawingLayer = chrome.drawings?.let { rememberDrawingLayer(it, instrument.symbol, instrument, timeframe, candles, timeframe.millis, viewport, scale, Rect(left, top, right, plotBottom), bottom, colors, chrome.chartTimeZone.zoneId) }
     val currentVisible by rememberUpdatedState(visible)
+    val currentReplayStartSelection by rememberUpdatedState(chrome.onReplayStartSelection)
     val currentCandles by rememberUpdatedState(candles)
     val currentTrades by rememberUpdatedState(trades)
     val currentExecutions by rememberUpdatedState(executions)
@@ -406,7 +456,7 @@ fun TradingChart(
     }
     val step = plotWidth / viewport.count.toFloat()
     val candleWidth = candleWidths(step, density.density)
-    val currentViewport by rememberUpdatedState(viewport)
+    val currentViewport by rememberUpdatedState(plotViewport)
     /**
      * The bar slot under [x], counted from the first bar on screen. It does not stop at the loaded bars: in the empty space
      * before the oldest bar it is negative, after the newest one it exceeds the last index of [visible].
@@ -414,7 +464,7 @@ fun TradingChart(
     fun visibleIndex(x: Float, view: ChartViewport = currentViewport): Int =
         view.slotAt(((x - left) / plotWidth).toDouble(), currentTotal) - view.range(currentTotal).first
     /** The first and last slot the crosshair can stand on, counted like [visibleIndex]. */
-    val crosshairSlots = viewport.slots(candles.size).let { (it.first - range.first)..(it.last - range.first) }
+    val crosshairSlots = plotViewport.slots(candles.size).let { (it.first - range.first)..(it.last - range.first) }
     /**
      * The bar the legend and the pane titles read: the one under the crosshair, the nearest one while the crosshair stands
      * past either end of the bars, the newest without a crosshair.
@@ -549,14 +599,25 @@ fun TradingChart(
                                 }
                             }
                         }
-                        .then(drawingLayer?.let { Modifier.drawingCursor(it).drawingInput(it) } ?: Modifier)
+                        .then(drawingLayer?.takeIf { chrome.onReplayStartSelection == null }?.let { Modifier.drawingCursor(it).drawingInput(it) } ?: Modifier)
+                        .pointerInput(accountKey, instrument.symbol, timeframe) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (currentReplayStartSelection != null) event.changes.firstOrNull { it.pressed && it.type == PointerType.Touch }
+                                        ?.position?.takeIf { it.x in left..right && it.y in top..currentPlotBottom }?.let { hoverPoint = it }
+                                }
+                            }
+                        }
                         .semantics {
                             contentDescription = "${instrument.name}K线。双指张合缩放，双指移动平移；拖动图表平移；" + (if (locked) "图表已锁定，滚轮前后移动图表；" else "滚轮缩放时间，在右侧价格轴上滚动缩放价格；") + "上下滑动右侧价格轴缩放价格，左右滑动底部时间轴缩放时间。拖动指标窗口上沿调整高度。订单线可拖动预览，线上按钮可平仓或撤单，右键或长按打开同样的操作，从 TP、SL 按钮拖动到目标价设置止盈止损。在空白处点右键或长按可选择订单并打开下单栏。" +
                                 (actions.tradingKeys?.let {
                                     if (actions.stopRequiredForSizing) "图表获得焦点后按 ${it.buy} 或 ${it.sell} 打开下单栏填写止损价。"
                                     else "已开启键盘下单：图表获得焦点后按 ${it.buy} 市价买入，按 ${it.sell} 市价卖出。"
-                                } ?: "")
-                            stateDescription = "bars:${viewport.count};offset:${viewport.offset};low:${scale.low};high:${scale.high};auto:${manualScale == null};locked:$locked;panes:${panes.size};overlays:${overlays.size};cross:$crosshairState;plotBottom:$plotBottom;lockedTime:${chrome.lockedCrosshairTime ?: "none"};barStep:$step;barBody:${candleWidth.body};plotTop:$top;countdown:${countdown ?: "none"};history:${if (showHistory) trades.size + executions.size else 0};priceColumn:$priceColumn"
+                                } ?: "") + (displayQuote?.let {
+                                    "${if (quote == null || marketState != MarketSessionState.OPEN) "最后报价" else "实时报价"} Bid ${instrument.formatPrice(it.bid)}，Ask ${instrument.formatPrice(it.ask)}。"
+                                } ?: "暂无 Bid/Ask 报价。")
+                            stateDescription = "bars:${viewport.count};offset:${viewport.offset};low:${scale.low};high:${scale.high};auto:${manualScale == null};locked:$locked;panes:${panes.size};overlays:${overlays.size};cross:$crosshairState;plotBottom:$plotBottom;lockedTime:${chrome.lockedCrosshairTime ?: "none"};barStep:$step;barBody:${candleWidth.body};plotTop:$top;countdown:${countdown ?: "none"};history:${if (showHistory) trades.size + executions.size else 0};priceColumn:$priceColumn;windowStart:${plotViewport.start(candles.size)}"
                             customActions = lines.flatMap { it.cells }.mapNotNull { cell -> cell.action?.let { action -> CustomAccessibilityAction(cell.hint) { currentActions.onLineAction(action); true } } }
                             set(OrderTagButtons, orderTags.flatMap { it.cells }.filter { it.cell.action != null || it.cell.drag != null }.associate { it.cell.hint to it.bounds })
                         }
@@ -564,6 +625,7 @@ fun TradingChart(
                         .pointerInput(accountKey, instrument.symbol, timeframe, size, priceColumn, axis.left, axis.mode, axis.lockRatio) {
                             /** The menu of the order line at [point], or else the plot's own; whether one opened. */
                             fun openChartMenu(point: Offset, touch: Boolean): Boolean {
+                                if (currentReplayStartSelection != null) return false
                                 if ((if (axis.left) point.x < left else point.x > right) && point.y in top..currentPlotBottom) { axisPage = 0; axisMenu = true; return true }
                                 if (point.x !in left..right || point.y !in top..currentPlotBottom) return false
                                 val line = lineAt(point, currentTags, currentLines, currentScale, (if (touch) 14 else 8) * density.density)
@@ -655,6 +717,12 @@ fun TradingChart(
                         }
                         .pointerInput(accountKey, instrument.symbol, timeframe, size, priceColumn, showHistory, panes.size, axis.left, axis.mode, axis.lockRatio) {
                             detectTapGestures(onTap = { point ->
+                                if (currentReplayStartSelection != null) {
+                                    if (point.x in left..right && point.y in top..plotBottom) {
+                                        currentVisible.getOrNull(visibleIndex(point.x))?.let { currentReplayStartSelection?.invoke(it.timeMs) }
+                                    }
+                                    return@detectTapGestures
+                                }
                                 val button = currentTags.buttonAt(point, if (compact) 8 * density.density else 0f)
                                 if (button != null) {
                                     if (button.cell.action == LineAction.EditDraftQuantity) quantityMenu = true
@@ -771,7 +839,7 @@ fun TradingChart(
                         val layout = textMeasurer.measure(value, labelStyle.copy(color = color))
                         drawText(layout, topLeft = Offset(x, y.coerceIn(0f, (size.height - layout.size.height).toFloat().coerceAtLeast(0f))))
                     }
-                    val barStart = viewport.start(candles.size)
+                    val barStart = plotViewport.start(candles.size)
                     val overlayTextBudget = PineTextBudget()
                     val paneTextBudget = PineTextBudget()
                     fun barX(index: Double): Float = left + (index - barStart + .5).toFloat() * step
@@ -794,10 +862,21 @@ fun TradingChart(
                             text(label, labelX, y - labelHeight / 2)
                         }
                     }
-                    for (i in 0..4) {
+                    if (chrome.replayAxisSession != null) {
+                        val widest = textMeasurer.measure(if (timeframe.isSeconds) "00:00:00" else "00:00", labelStyle).size.width.toFloat()
+                        val ticks = replayTimeAxisTicks(candles, range, viewport.count, periodMs, plotWidth, widest + 20.dp.toPx())
+                        for (index in ticks) {
+                            val x = barX(index.toDouble())
+                            if (x !in left..right) continue
+                            val label = axisTimeLabel(candles[index].timeMs, timeframe, chrome.chartTimeZone.zoneId)
+                            val width = textMeasurer.measure(label, labelStyle).size.width.toFloat()
+                            drawLine(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
+                            if (x - width / 2 >= left && x + width / 2 <= right) text(label, x - width / 2, bottom + 9f)
+                        }
+                    } else for (i in 0..4) {
                         if (visible.isEmpty()) break
                         val index = ((visible.size - 1) * i / 4)
-                        val x = left + (range.first + index - viewport.start(candles.size) + .5).toFloat() * step
+                        val x = left + (range.first + index - plotViewport.start(candles.size) + .5).toFloat() * step
                         drawLine(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
                         text(axisTimeLabel(visible[index].timeMs, timeframe, chrome.chartTimeZone.zoneId), (x - 14f).coerceIn(left, right - 28f), bottom + 9f)
                     }
@@ -857,23 +936,25 @@ fun TradingChart(
                         // At subpixel density use the outline color so hollow candles remain visible on a light chart.
                         drawRect(if (step < 2f) border else color, Offset(center - width / 2, y), Size(width, height))
                         // Borders would overlap neighbouring candles when a slot is less than two pixels wide.
-                        if (step >= 2f) drawRect(border, Offset(center - width / 2, y), Size(width, height), style = androidx.compose.ui.graphics.drawscope.Stroke(width = minOf(density.density, width)))
+                        if (step >= 2f) drawRect(border, Offset(center - width / 2, y), Size(width, height),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = minOf(density.density, width, (step - width) * .5f)))
                     }
                     paintPriceObjects(false)
                     drawingFrame?.let { drawDrawingControls(it, plotRect, textMeasurer, colors.Chart) }
-                    chartQuote?.takeIf { marketState == MarketSessionState.OPEN }?.let {
+                    displayQuote?.let {
+                        val isReference = quote == null || marketState != MarketSessionState.OPEN
+                        val lineColor = if (isReference) colors.Muted else colors.Accent
                         val y = scale.y(it.bid)
-                        if (axis.showPriceLine) drawLine(colors.Accent.copy(alpha = .65f), Offset(left, y), Offset(right, y), 1f)
+                        if (axis.showPriceLine) drawLine(lineColor.copy(alpha = .65f), Offset(left, y), Offset(right, y), 1f)
                         if (axis.showBidAsk) drawLine(colors.Muted.copy(alpha = .35f), Offset(left, scale.y(it.ask)), Offset(right, scale.y(it.ask)), 1f,
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(2f, 4f)))
-                        if (axis.showLastPrice) priceTags.add(PriceTag(it.bid, colors.OnBrand, colors.Brand, priority = 2))
-                    }
-                    // An unresolved continuous contract still has chart history. This is a historical close for display,
-                    // never a Bid/Ask or an input to the order, risk, or contract-matching paths.
-                    if (marketState != MarketSessionState.OPEN || chartQuote == null) candles.lastOrNull()?.close?.takeIf { it > 0 }?.let { close ->
-                        val y = scale.y(close)
-                        if (axis.showPriceLine) drawLine(colors.Muted.copy(alpha = .55f), Offset(left, y), Offset(right, y), 1f)
-                        if (axis.showLastPrice) priceTags.add(PriceTag(close, colors.Surface, colors.Muted, priority = 2, reference = true))
+                        if (axis.showLastPrice) {
+                            priceTags.add(PriceTag(it.bid, if (isReference) colors.Surface else colors.OnBrand,
+                                if (isReference) colors.Muted else colors.Brand, priority = 2, reference = isReference,
+                                side = if (isReference) "Bid" else null))
+                            if (isReference && axis.showBidAsk && it.ask != it.bid)
+                                priceTags.add(PriceTag(it.ask, colors.Surface, colors.Muted, reference = true, side = "Ask"))
+                        }
                     }
                     if (showHistory) executions.forEach { execution ->
                         val x = x(execution.timeMs)
@@ -933,6 +1014,23 @@ fun TradingChart(
                             textMeasurer, labelStyle, colors, axis.left, slots, periodMs, paneTextBudget, pineGeometryLimit, ::barX)
                         drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) >= paneRank } + listOfNotNull(frame.draft), plotRect, bounds.top, bounds.bottom) }
                     }
+                    if (chrome.onReplayStartSelection != null && visible.isNotEmpty()) {
+                        val hovered = hoverPoint?.takeIf { it.x in left..right && it.y in top..bottom }
+                        val reference = chrome.replayStartReferenceTime?.let { at -> visible.indexOfLast { it.timeMs <= at }.takeIf { it >= 0 } }
+                        val index = (hovered?.let { visibleIndex(it.x) } ?: reference ?: 0).coerceIn(0, visible.lastIndex)
+                        val boundary = barX((range.first + index).toDouble()).coerceIn(left, right)
+                        if (boundary < right) {
+                            drawRect(brush = Brush.horizontalGradient(
+                                colors = listOf(colors.Chart.copy(alpha = .70f), colors.Chart.copy(alpha = .96f)),
+                                startX = boundary, endX = right), topLeft = Offset(boundary, top), size = Size(right - boundary, bottom - top))
+                        }
+                        drawLine(colors.Brand, Offset(boundary, top), Offset(boundary, bottom), 1.5.dp.toPx())
+                        val label = "回放: ${chartBarDateTime(visible[index].timeMs, timeframe, chrome.chartTimeZone.zoneId)}"
+                        val width = textMeasurer.measure(label, labelStyle).size.width + labelPadding * 2
+                        val startX = (boundary - width / 2).coerceIn(left, maxOf(left, right - width))
+                        drawRect(colors.Brand, Offset(startX, bottom + 1f), Size(width, labelHeight + labelPadding * 2))
+                        text(label, startX + labelPadding, bottom + 1f + labelPadding, colors.OnBrand)
+                    }
                     drawLine(colors.Border, Offset(if (axis.left) left else right, top), Offset(if (axis.left) left else right, bottom))
                     drawLine(colors.Border, Offset(left, bottom), Offset(right, bottom))
                     drawingLayer?.let { drawLayerMarks(it, labelStyle, textMeasurer, if (axis.left) 0f else right + 4.dp.toPx(), if (axis.left) left - 4.dp.toPx() else this.size.width, bottom + 1f) { price -> axisPrice(price.roundToLong()) } }
@@ -951,14 +1049,14 @@ fun TradingChart(
                     tags.zip(centers).forEachIndexed { index, (tag, center) ->
                         drawLine(colors.Muted, Offset(if (axis.left) left else right, scale.y(tag.price)), Offset(if (axis.left) tagLeft + tagWidth else tagLeft, center), 1f)
                         drawRoundRect(tag.background, Offset(tagLeft, center - lineHeight / 2), Size(tagWidth, lineHeight), CornerRadius(2.dp.toPx(), 2.dp.toPx()))
-                        text(axisPrice(tag.price), tagLeft + labelPadding, center - labelHeight / 2, tag.ink)
+                        text((tag.side?.let { "$it " } ?: "") + axisPrice(tag.price), tagLeft + labelPadding, center - labelHeight / 2, tag.ink)
                         if (tag.priority == 2) {
                             // The live price tag also names the contract above and counts the bar down below, unless a neighbour needs the room.
                             val roomAbove = centers.getOrNull(index - 1)?.let { center - it } ?: Float.MAX_VALUE
                             val roomBelow = centers.getOrNull(index + 1)?.let { it - center } ?: Float.MAX_VALUE
                             if (roomAbove >= lineHeight * 2) {
                                 drawRect(tag.background, Offset(tagLeft, center - lineHeight * 1.5f), Size(tagWidth, lineHeight))
-                                text(instrument.symbol + if (tag.reference) " 收" else "", tagLeft + labelPadding, center - lineHeight * 1.5f + labelPadding, tag.ink)
+                                text(instrument.symbol, tagLeft + labelPadding, center - lineHeight * 1.5f + labelPadding, tag.ink)
                             }
                             if (!tag.reference && axis.showCountdown && countdown != null && roomBelow >= lineHeight * 2) {
                                 drawRect(tag.background, Offset(tagLeft, center + lineHeight / 2), Size(tagWidth, lineHeight))
@@ -972,7 +1070,7 @@ fun TradingChart(
                     val displayedCrosshair = if (chrome.lockedCrosshairTime == null) crosshair else lockedIndex
                     displayedCrosshair?.takeIf { it in crosshairSlots && drawingLayer?.showsCrosshair != false }?.let { index ->
                         val slotTimeMs = slotTime(candles, range.first + index, periodMs) ?: return@let
-                        val x = left + (range.first + index - viewport.start(candles.size) + .5).toFloat() * step
+                        val x = left + (range.first + index - plotViewport.start(candles.size) + .5).toFloat() * step
                         val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 4f))
                         val line = colors.Ink.copy(alpha = if (drawingLayer?.showsCrosshairLines != false) .55f else 0f)
                         drawLine(line, Offset(x, top), Offset(x, bottom), 1f, pathEffect = dash)
@@ -1059,9 +1157,16 @@ fun TradingChart(
                         .background(colors.Surface.copy(alpha = .94f), RoundedCornerShape(10.dp)).testTag("price-axis-menu-button")) {
                         Icon(AppIcons.Settings, contentDescription = "价格轴设置", modifier = Modifier.size(if (mobilePlatform) 24.dp else 25.dp), tint = colors.Accent)
                     }
-                    PriceAxisMenu(axisMenu, axisPage, axis, manualScale == null && axis.fitAllBars, logarithmic || visible.all { it.low > 0 },
+                    val fitting = axis.fitAllBars && manualScale == null
+                    PriceAxisMenu(axisMenu, axisPage, axis, fitting, logarithmic || visible.all { it.low > 0 },
                         onPage = { axisPage = it }, onDismiss = { axisMenu = false },
-                        onChange = { chrome.onPriceAxis(it) }, onAuto = { chrome.onPriceAxis(axis.copy(fitAllBars = true)); manualScale = null; ratio[0] = Double.NaN; axisMenu = false })
+                        onChange = chrome.onPriceAxis, onAuto = {
+                            // Keep the displayed bounds when switching to manual scaling.
+                            manualScale = if (fitting && visible.isNotEmpty()) scale else null
+                            chrome.onPriceAxis(axis.copy(fitAllBars = !fitting))
+                            ratio[0] = Double.NaN
+                            axisMenu = false
+                        })
                 }
                 crosshairY?.takeIf { axis.showPlus && it in top..plotBottom && plotMenu == null }?.let { y ->
                     val axisX = if (axis.left) left - with(density) { 24.dp.toPx() } else right
@@ -1080,6 +1185,7 @@ fun TradingChart(
                         // A market order takes no price: it fills at the quote, as the trading keys' does.
                         onOrder = { order -> actions.onEntryOrder(order.side, order.kind, menu.price.takeUnless { order.kind == OrderKind.MARKET }) },
                         stopRequiredForSizing = actions.stopRequiredForSizing, attached = actions.attachedProtection, phone = phoneMenu,
+                        compact = chrome.compactContextMenu,
                         desktopActions = if (!menu.desktop && !phoneMenu) null else PlotMenuActions(
                             copyPrice = { clipboard.setText(AnnotatedString(instrument.formatPrice(menu.price))) },
                             pasteDrawing = chrome.drawings?.takeIf { it.canPaste }?.let { drawings -> { drawings.paste() } },
@@ -1098,10 +1204,18 @@ fun TradingChart(
                 }
                 val bar = visible.getOrNull(readoutIndex)
                 val previous = if (bar == null) null else candles.getOrNull(range.first + readoutIndex - 1)
+                chrome.historyNotice?.let { message ->
+                    Surface(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp).testTag("older-history-notice"),
+                        shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Text(message, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
                 if (legendShown) Column(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 96.dp)
                     .onPlaced { legendArea = Rect(it.positionInParent(), it.size.toSize()) }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!compact && !chrome.sharedToolbar) toolbar(Modifier)
-                    ChartLegend(instrument, timeframe, bar, previous, quote, connected, collapsed, { collapsed = !collapsed; chrome.onLegendCollapsed(collapsed) }, onSide, readout, compact = compact, marketState = marketState,
+                    // Display an unconfirmed contract's last quote without passing it to orders or chart actions.
+                    val legendQuote = quote ?: chrome.statusQuote
+                    ChartLegend(instrument, timeframe, bar, previous, legendQuote, connected, collapsed, { collapsed = !collapsed; chrome.onLegendCollapsed(collapsed) }, onSide, readout, compact = compact, marketState = marketState,
                         keysHint = actions.tradingKeys?.let {
                             tradingKeysHint(it, chartFocused, instrument, actions.entryLots, actions.instantOrders, actions.stopRequiredForSizing, actions.attachedProtection)
                         }, keysLive = chartFocused, zoneId = chrome.chartTimeZone.zoneId, zoneLabel = chrome.chartTimeZoneLabel ?: chrome.chartTimeZone.label)
@@ -1145,7 +1259,9 @@ fun TradingChart(
                         )
                     }
                 }
-                drawingLayer?.let { DrawingChartOverlays(it, compact, chrome.showDrawingFavorites) }
+                drawingLayer?.let { DrawingChartOverlays(it, compact && !chrome.tabletCompactAxis, chrome.showDrawingFavorites,
+                    onObjects = { showObjectTree = true }, onPositionOrder = chrome.onDrawingPositionOrder,
+                    showToolbarToggle = (compact && !chrome.tabletCompactAxis) || (chrome.tabletCompactAxis && chrome.showDrawingToolbarToggle)) }
                 if (showObjectTree && chrome.drawings != null) ChartObjectsDialog(chrome.drawings, chrome.allIndicators ?: indicators,
                     objectLayers, chrome.onIndicatorChanges, { showObjectTree = false }, phone = chrome.phoneContextMenu)
                 if (showTemplates && chrome.templates != null && chrome.onApplyTemplate != null) ChartTemplatesDialog(chrome.templates,
@@ -1214,9 +1330,12 @@ class ChartChrome(
     val onIndicatorChanges: ((List<IndicatorConfig>) -> Unit)? = null,
     val allIndicators: List<IndicatorConfig>? = null,
     val onOpenOrderAt: ((Long) -> Unit)? = null,
+    val onDrawingPositionOrder: ((com.unitrading.chart.drawing.Drawing) -> Unit)? = null,
     val keyboardTrading: Boolean = false,
     /** A phone uses a smaller plot menu for touch and mouse input alike. */
     val phoneContextMenu: Boolean = false,
+    /** Compact menu sizing without changing the set of tablet or desktop actions. */
+    val compactContextMenu: Boolean = false,
     /** Display-only quote for an unconfirmed continuous route; never used for placing orders. */
     val statusQuote: Quote? = null,
     val domVisible: Boolean = false,
@@ -1226,14 +1345,24 @@ class ChartChrome(
     /** Tablets can use the desktop axis placement while retaining touch input. */
     val desktopAxisStyle: Boolean? = null,
     val tabletCompactAxis: Boolean = false,
+    /** Show the phone-style drawing toolbar toggle on a tablet chart. */
+    val showDrawingToolbarToggle: Boolean = true,
     val showNavigation: Boolean = true,
     val showWatermark: Boolean = false,
     val sessionNotice: String? = null,
+    val historyNotice: String? = null,
     val regularSession: Boolean = false,
     val chartTimeZone: com.unitrading.app.ChartTimeZone = com.unitrading.app.ChartTimeZone.SHANGHAI,
     val chartTimeZoneLabel: String? = null,
     val onOpenSettings: (() -> Unit)? = null,
     val objectLayers: ChartObjectLayers? = null,
+    /** When choosing a replay start, a tap selects a visible bar instead of a chart action. */
+    val onReplayStartSelection: ((Long) -> Unit)? = null,
+    val replayStartReferenceTime: Long? = null,
+    /** Identifies the replay start and session whose automatically following price axis should stay stable. */
+    val replayAxisSession: String? = null,
+    /** The live chart requests the next page when the user pans near the oldest loaded candle. */
+    val onNeedEarlierHistory: ((Long) -> Unit)? = null,
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */
@@ -1273,3 +1402,5 @@ fun parseChartTime(text: String, zoneId: String): Long? = runCatching {
 
 /** Chart crosshair: Beijing time intraday, trading date for daily and longer bars. */
 fun crosshairTimeLabel(timeMs: Long, timeframe: Timeframe, zoneId: String = "Asia/Shanghai"): String = chartBarDateTime(timeMs, timeframe, zoneId)
+
+

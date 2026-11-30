@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.unit.sp
 import java.io.File
 import javax.imageio.ImageIO
 import com.unitrading.app.ThemeSettings
@@ -51,6 +53,70 @@ class HistoricalReplayUiTest {
             val missing = compose.onAllNodesWithText("当前图表没有足够的历史 K 线，请等待数据加载后重试。").fetchSemanticsNodes().size
             throw AssertionError("Replay not ready: dialog=$dialog loading=$loading missing=$missing", error)
         }
+    }
+
+    @Test fun desktopReplayContextMenuResetsToOneHundredTwentyBars() {
+        val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
+            minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
+        val bars = (0..200).map { Candle(1_700_000_000_000L + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+        compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
+            ChartTimeZone.SHANGHAI, bars, emptyList())) {} } }
+        awaitReplay()
+        val chart = compose.onNodeWithTag("trading-chart")
+        val size = chart.fetchSemanticsNode().size
+        chart.performMouseInput { moveTo(Offset(size.width * .7f, size.height * .6f)); scroll(-3f) }
+        chart.performMouseInput { moveTo(Offset(size.width * .7f, size.height * .6f)); press(MouseButton.Secondary); release(MouseButton.Secondary) }
+        compose.onNodeWithTag("plot-reset").performClick()
+        val state = chart.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+        assertEquals("120.0", state.split(';').associate { it.substringBefore(':') to it.substringAfter(':') }["bars"])
+    }
+
+    @Test fun secondStepLoadsSupportedHistoryAtTheCurrentReplayTime() {
+        val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
+            minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
+        val start = 1_700_000_040_000L
+        val bars = (0..3).map { Candle(start + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+        val seconds = (0..240).map { Candle(start + it * 1_000L, 10_000, 10_025, 9_975, 10_000) }
+        var requested = false
+        compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
+            ChartTimeZone.SHANGHAI, bars, emptyList(), secondHistory = true),
+            history = { _, frame -> if (frame == Timeframe.ofSeconds(1)) seconds else emptyList() },
+            watch = { _, frame -> if (frame == Timeframe.ofSeconds(1)) requested = true }) {} } }
+        awaitReplay()
+        compose.onNodeWithTag("replay-period-menu").performClick()
+        compose.onNodeWithTag("replay-step-1s").assertIsEnabled().performClick()
+        compose.onNodeWithTag("replay-period-menu").assertTextContains("1秒")
+        assertTrue(requested)
+    }
+
+    @Test fun oneMinuteReplayKeepsGridStillAcrossSmallMovesAndShowsABreakout() =
+        assertReplayGridFollowsBreakout(Timeframe.M1)
+
+    @Test fun oneSecondReplayKeepsGridStillAcrossSmallMovesAndShowsABreakout() =
+        assertReplayGridFollowsBreakout(Timeframe.ofSeconds(1))
+
+    private fun assertReplayGridFollowsBreakout(frame: Timeframe) {
+        val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
+            minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
+        val closes = listOf(10_000L, 10_025L, 9_975L, 10_050L, 12_000L, 12_025L)
+        val bars = closes.mapIndexed { i, price ->
+            Candle(1_700_000_040_000L + i * frame.millis, price, price + 25, price - 25, price)
+        }
+        compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, frame, false,
+            ChartTimeZone.SHANGHAI, bars, emptyList(), secondHistory = true)) {} } }
+        awaitReplay()
+        compose.onNodeWithTag("replay-chart-main").assertContentDescriptionEquals("回放 MES ${frame.label}")
+        val chart = compose.onNodeWithTag("trading-chart")
+        val first = chart.chartAxis(1f)
+        repeat(3) {
+            compose.onNodeWithTag("replay-next").performClick()
+            val next = chart.chartAxis(1f)
+            assertEquals(first.low, next.low)
+            assertEquals(first.high, next.high)
+        }
+        compose.onNodeWithTag("replay-next").performClick()
+        val afterGap = chart.chartAxis(1f)
+        assertTrue(afterGap.high > first.high && afterGap.high >= 12_025)
     }
 
     @Test fun replayIntervalsShareLiveSettingsWithoutRestartingTheSimulation() {
@@ -113,11 +179,15 @@ class HistoricalReplayUiTest {
         awaitReplay()
         val folder = File(System.getenv("GITHUB_WORKSPACE") ?: ".", "composeApp/build/replay-consistency-ui").also { it.mkdirs() }
         ImageIO.write(compose.onNodeWithTag("historical-replay").captureToImage().toAwtImage(), "png", File(folder, "replay-light.png"))
+        compose.onNodeWithTag("replay-speed-menu").performClick()
         compose.onNodeWithTag("replay-speed-2").performClick()
+        compose.onNodeWithTag("replay-reset").performClick()
+        compose.onNodeWithTag("replay-start-date").performClick()
         compose.onNodeWithTag("replay-start-time").performTextInput("2023-11-15 06:14")
         compose.onNodeWithTag("replay-start-time").assertTextContains("2023-11-15 06:14")
         compose.onNodeWithTag("replay-start-calendar").assertExists()
         compose.onNodeWithTag("replay-start-locate").assertExists()
+        compose.onNodeWithTag("replay-start-locate").performClick()
         compose.onNodeWithTag("replay-next").performScrollTo().performClick()
         compose.onNodeWithTag("replay-start-controls").assertDoesNotExist()
     }
@@ -126,6 +196,51 @@ class HistoricalReplayUiTest {
         assertEquals(null, visibleReplayHistoryError("@MCL：券商连续历史的拼接或复权规则未确认"))
         assertEquals("读取历史失败", visibleReplayHistoryError("@MCL：券商连续历史的拼接或复权规则未确认；读取历史失败"))
         assertEquals("读取历史失败", visibleReplayHistoryError("读取历史失败"))
+    }
+
+    @Test fun pickingReplayStartRequiresConfirmationAndBlocksOrders() {
+        val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
+            minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
+        val bars = (0..150).map { Candle(1_700_000_000_000L + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+        compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
+            ChartTimeZone.SHANGHAI, bars, emptyList())) {} } }
+        awaitReplay()
+        compose.onNodeWithTag("replay-next").performClick()
+        compose.onNodeWithTag("replay-reset").performClick()
+        compose.onNodeWithTag("replay-start-bar").performClick()
+        compose.onNodeWithText("结束本次回放？").assertExists()
+        compose.onNodeWithTag("replay-confirm-reset").performClick()
+        compose.onNodeWithTag("replay-cancel-bar").assertIsDisplayed()
+        compose.onNodeWithTag("replay-play").assertIsNotEnabled()
+        compose.onNodeWithTag("review-order").assertIsNotEnabled()
+        val chart = compose.onNodeWithTag("trading-chart")
+        val size = chart.fetchSemanticsNode().size
+        chart.performMouseInput { moveTo(Offset(size.width * .32f, size.height * .5f)) }
+        val preview = File("../artifacts/tablet-replay/desktop-replay-gradient.png").also { it.parentFile.mkdirs() }
+        ImageIO.write(compose.onNodeWithTag("historical-replay").captureToImage().toAwtImage(), "png", preview)
+        chart.performMouseInput { click(Offset(size.width * .7f, size.height * .5f)) }
+        compose.onNodeWithTag("replay-cancel-bar").assertDoesNotExist()
+        compose.onNodeWithTag("replay-play").assertIsEnabled()
+    }
+
+    @Test fun fifteenMinuteUpdatesStillProcessIntermediateStopLoss() {
+        val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
+            minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
+        val bars = (0..20).map { index -> Candle(1_700_000_000_000L + index * 60_000L,
+            10_000, 10_025, if (index == 10) 9_900 else 9_975, 10_000) }
+        compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M15, false,
+            ChartTimeZone.SHANGHAI, bars, emptyList(), rawFrame = Timeframe.M1)) {} } }
+        awaitReplay()
+        compose.onNodeWithTag("order-sl-enabled").performScrollTo().performClick()
+        compose.onNodeWithTag("order-sl").performTextClearance()
+        compose.onNodeWithTag("order-sl").performTextInput("99.50")
+        compose.onNodeWithTag("review-order").performClick()
+        compose.onNodeWithTag("replay-confirm-order").performClick()
+        compose.onNodeWithTag("replay-period-menu").performClick()
+        compose.onNodeWithTag("replay-step-15").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-next").performClick()
+        compose.onNodeWithTag("replay-trade-count").assertTextContains("成交 1 笔", substring = true)
+        compose.onNodeWithTag("replay-realized").assertTextContains("-2.50", substring = true)
     }
 
     @Test fun replayObjectTreeActuallyHidesShowsAndDeletesIndicators() {
@@ -212,17 +327,66 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("review-order").performClick()
         compose.onNodeWithTag("replay-confirm-order").assertIsDisplayed().performClick()
         compose.onNodeWithTag("replay-trade-count").assertTextContains("成交 0 笔", substring = true)
-        assertTrue(compose.onNodeWithTag("trading-chart").fetchSemanticsNode().config[SemanticsProperties.StateDescription].endsWith(";history:1"))
+        fun chartHistory() = compose.onNodeWithTag("trading-chart").fetchSemanticsNode().config[SemanticsProperties.StateDescription].substringAfter(";history:").substringBefore(';')
+        assertTrue(chartHistory() == "1")
         compose.onNodeWithTag("replay-next").performClick()
         compose.onNodeWithTag("replay-trade-count").assertTextContains("成交 1 笔", substring = true)
         compose.onNodeWithTag("replay-realized").assertTextContains("-2.50", substring = true)
         compose.onNodeWithTag("replay-daily-pnl").assertTextContains("-2.50", substring = true)
-        fun chartHistory() = compose.onNodeWithTag("trading-chart").fetchSemanticsNode().config[SemanticsProperties.StateDescription].substringAfter(";history:")
         assertTrue(chartHistory() == "1")
         compose.onNodeWithTag("replay-history-toggle").performClick()
         assertTrue(chartHistory() == "0")
         compose.onNodeWithTag("replay-history-toggle").performClick()
         assertTrue(chartHistory() == "1")
+    }
+
+    @Test fun replayDrawingMenuSharesGlobalDrawingsAndOrdersOnlyInReplay() {
+        val broker = OfflineOrderBroker()
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = true).apply { paused.value = true }
+        compose.setContent { TradingScreen(runtime) }
+        compose.onNodeWithTag("quick-login-picker").performClick()
+        compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
+        compose.onNodeWithTag("open-historical-replay").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-begin").performScrollTo().performClick()
+        awaitReplay()
+        val toolbarMenu = hasTestTag("drawing-group-FORECAST-menu") and hasAnyAncestor(hasTestTag("historical-replay"))
+        compose.onNode(toolbarMenu).performScrollTo().performClick()
+        compose.onNodeWithTag("drawing-tool-LONG_POSITION").performClick()
+        val chart = compose.onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("historical-replay")))
+        val size = chart.fetchSemanticsNode().size
+        val at = Offset(size.width * .58f, size.height * .75f)
+        chart.performMouseInput { moveTo(at); click() }
+        compose.waitForIdle()
+        compose.onNode(hasTestTag("drawing-bar") and hasAnyAncestor(hasTestTag("historical-replay"))).assertExists()
+        // Find a solid interior point of the red stop area in the rendered chart. Autoscaling and
+        // the side panel can move a newly placed drawing away from its original click position.
+        val pixels = chart.captureToImage().toPixelMap()
+        fun isStopFill(x: Int, y: Int): Boolean {
+            val c = pixels[x, y]
+            return c.red > .16f && c.red > c.green * 1.7f && c.red > c.blue * 1.4f && c.green < .2f && c.blue < .2f
+        }
+        val inside = (pixels.height / 5 until pixels.height * 9 / 10 step 3).asSequence().flatMap { y ->
+            (pixels.width / 3 until pixels.width * 4 / 5 step 3).asSequence().map { x -> x to y }
+        }.firstOrNull { (x, y) -> isStopFill(x, y) && isStopFill(x + 4, y) && isStopFill(x, y + 4) }
+            ?.let { (x, y) -> Offset(x.toFloat(), y.toFloat()) }
+            ?: throw AssertionError("No rendered stop area found")
+        chart.performMouseInput { moveTo(inside); press(MouseButton.Secondary); release(MouseButton.Secondary) }
+        compose.waitForIdle()
+        val diagnostic = File("../artifacts/replay-drawing-debug.png").also { it.parentFile.mkdirs() }
+        ImageIO.write(compose.onNodeWithTag("historical-replay").captureToImage().toAwtImage(), "png", diagnostic)
+        if (compose.onAllNodesWithTag("drawing-menu-create-order").fetchSemanticsNodes().isEmpty()) {
+            val roots = compose.onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes().size
+            throw AssertionError("Drawing menu absent; roots=$roots; " + compose.onAllNodes(isRoot(), useUnmergedTree = true).onLast().printToString())
+        }
+        compose.onNodeWithTag("drawing-menu-icon-create-order", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("drawing-menu-sync-GLOBAL").performScrollTo().performClick()
+        compose.waitUntil(5_000) { runtime.drawings.drawings.any { it.tool == com.unitrading.chart.drawing.DrawingTool.LONG_POSITION } }
+        chart.performMouseInput { moveTo(inside); press(MouseButton.Secondary); release(MouseButton.Secondary) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("drawing-menu-create-order").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-confirm-order").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("replay-pending-list").assertExists()
+        assertTrue(broker.placed.isEmpty(), "A replay drawing must never submit to the broker")
     }
 
     @Test fun openingReplayFromConnectedWorkspaceNeverSendsBrokerOrders() {
@@ -238,7 +402,7 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("replay-header-logo").assertExists()
         compose.onNodeWithTag("replay-close").assertContentDescriptionEquals("关闭回放")
         compose.onNodeWithTag("replay-controls").assert(hasAnyDescendant(hasTestTag("replay-play")))
-        compose.onNodeWithTag("replay-controls").assert(hasAnyDescendant(hasTestTag("replay-start-controls")))
+        compose.onNodeWithTag("replay-controls").assert(hasAnyDescendant(hasTestTag("replay-reset")))
         compose.onNodeWithTag("replay-account-strip").assertExists()
         val controlsBottom = compose.onNodeWithTag("replay-controls").fetchSemanticsNode().boundsInRoot.bottom
         val stripTop = compose.onNodeWithTag("replay-account-strip").fetchSemanticsNode().boundsInRoot.top
@@ -298,13 +462,18 @@ class HistoricalReplayUiTest {
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M15, false,
             ChartTimeZone.SHANGHAI, bars, emptyList(), rawFrame = Timeframe.M1)) {} } }
         awaitReplay()
+        compose.onNodeWithTag("replay-period-menu").performClick()
         compose.onNodeWithTag("replay-step-1").assertExists()
         compose.onNodeWithTag("replay-step-5").assertExists()
-        compose.onNodeWithTag("replay-step-15").assertDoesNotExist()
+        compose.onNodeWithTag("replay-step-15").assertIsEnabled()
+        compose.onNodeWithTag("replay-step-1").performClick()
         compose.onNodeWithTag("price-axis-menu-button").performClick()
         compose.onNodeWithText("自动适应屏幕", substring = true).performClick()
         compose.onNodeWithTag("price-axis-menu-button").performClick()
-        compose.onNodeWithText("自动适应屏幕", substring = true).assertTextContains("✓", substring = true)
+        compose.onNodeWithText("✓  自动适应屏幕").performClick()
+        compose.onNodeWithTag("price-axis-menu-button").performClick()
+        compose.onNodeWithText("自动适应屏幕", substring = true).assertExists()
+        compose.onNodeWithText("✓  自动适应屏幕").assertDoesNotExist()
         compose.onNodeWithText("反转价格轴", substring = true).performClick()
         compose.onNodeWithText("反转价格轴", substring = true).assertTextContains("✓", substring = true)
         compose.onNodeWithText("常规", substring = true).performClick()
@@ -312,6 +481,12 @@ class HistoricalReplayUiTest {
         val chartSize = chart.fetchSemanticsNode().size
         chart.performMouseInput {
             moveTo(Offset(chartSize.width * .7f, chartSize.height * .65f)); press(MouseButton.Secondary); release(MouseButton.Secondary)
+        }
+        for ((tag, label) in mapOf("plot-reset" to "重置图表视图", "plot-menu-BUY-MARKET" to "买入市价",
+            "plot-stop-limit-unavailable" to "止损限价单", "plot-remove-indicators" to "个指标", "plot-remove-drawings" to "个绘图")) {
+            val row = compose.onNode(hasText(label, substring = true) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
+            row.assertMenuFontSize(16.sp)
+            row.assertMenuSingleLine()
         }
         compose.onNodeWithTag("plot-settings").assertDoesNotExist()
         compose.onNodeWithTag("plot-menu-BUY-MARKET").performClick()
@@ -404,7 +579,7 @@ class HistoricalReplayUiTest {
         assertTrue(hasPosition())
         compose.onNodeWithTag("interval-inline-1").performScrollTo().performClick()
         compose.runOnIdle { assertTrue(("MES" to Timeframe.M1) in requested); available = true; revision++ }
-        compose.waitUntil(5_000) { compose.onAllNodesWithTag("replay-step-1").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("replay-period-menu") and hasText("1分")).fetchSemanticsNodes().isNotEmpty() }
         assertTrue(hasPosition())
         compose.onNodeWithTag("replay-chart-main").assertContentDescriptionEquals("回放 MES 1分钟")
     }
@@ -425,7 +600,7 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("review-order").performClick()
         compose.onNodeWithTag("interval-inline-5").performScrollTo().performClick()
         compose.runOnIdle { assertTrue(("MES" to Timeframe.M5) in requested); available = true; revision++ }
-        compose.waitUntil(5_000) { compose.onAllNodesWithTag("replay-step-5").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("replay-period-menu") and hasText("5分")).fetchSemanticsNodes().isNotEmpty() }
         assertTrue(hasPosition())
         compose.onNodeWithTag("replay-chart-main").assertContentDescriptionEquals("回放 MES 5分钟")
     }

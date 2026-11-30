@@ -19,6 +19,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(project(":broker-api"))
+            implementation(libs.datetime)
             implementation("io.ktor:ktor-client-core:3.1.0")
             implementation("io.ktor:ktor-client-websockets:3.1.0")
         }

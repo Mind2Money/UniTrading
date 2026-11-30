@@ -1,6 +1,7 @@
 package com.unitrading.tradovate
 
 import com.unitrading.broker.Candle
+import com.unitrading.broker.CandleHistorySpan
 import com.unitrading.broker.Timeframe
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -26,12 +27,13 @@ class HistoryPreloadTest {
     private class Wire : TradovateWire {
         val delegate = MockTradovateWire()
         class Chart(val symbol: String, val minutes: Long, val range: JsonObject, val historicalId: Int, val realtimeId: Int) {
-            val firstPage get() = range.long("asMuchAsElements") == CHART_BARS.toLong()
+            val firstPage get() = (range.long("asMuchAsElements") ?: 0L) > 1L
             val ids get() = listOf(historicalId.toString(), realtimeId.toString())
         }
         val charts = mutableListOf<Chart>()
         val cancelled = mutableListOf<String>()
         val markets = mutableListOf<MockTradovateWire.MockSocket>()
+        var lastBar = NOW
         var serverBars = CHART_BARS + 500
         var pageLimit = 700
         var sameId = false
@@ -85,7 +87,7 @@ class HistoryPreloadTest {
                     val start = range.str("asFarAsTimestamp")?.let { Instant.parse(it).toEpochMilliseconds() } ?: 0
                     val end = range.str("closestTimestamp")?.let { Instant.parse(it).toEpochMilliseconds() } ?: NOW
                     val count = minOf(range.long("asMuchAsElements")?.toInt() ?: Int.MAX_VALUE, pageLimit)
-                    val times = List(serverBars) { NOW - it * step }.filter { it in start..end }.sorted().takeLast(count)
+                    val times = List(serverBars) { lastBar - it * step }.filter { it in start..end }.sorted().takeLast(count)
                     if (times.isNotEmpty()) {
                         val bars = times.joinToString(",") { """{"timestamp":"${Instant.fromEpochMilliseconds(it)}","open":5500,"high":5502,"low":5499,"close":5500.25,"upVolume":3,"downVolume":2}""" }
                         socket.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$historicalId,"s":"db","bars":[$bars]}]}}]""")
@@ -101,16 +103,35 @@ class HistoryPreloadTest {
         override fun close() = delegate.close()
     }
 
-    private suspend fun TestScope.ready(wire: Wire, store: Store = Store(), now: () -> Long = { NOW }): TradovateBroker {
+    private suspend fun TestScope.ready(wire: Wire, store: Store = Store(), target: Int = CHART_BARS, limit: Int = target, now: () -> Long = { NOW }): TradovateBroker {
         val session = TradovateSession(TradovateEnvironment.DEMO, "synthetic-preload-test-token-123456", null, 42, "test", 4_102_444_800_000)
         val scope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext[Job]))
-        return TradovateBroker(session, wire, scope, now = now, candleCacheStore = store).also { it.connect() }
+        return TradovateBroker(session, wire, scope, now = now, candleCacheStore = store, chartCacheBars = target, chartCacheCapacity = limit).also { it.connect() }
     }
 
     private fun assertWhole(bars: List<Candle>, timeframe: Timeframe) {
         assertEquals(CHART_BARS, bars.size)
         assertEquals(NOW, bars.last().timeMs)
         assertTrue(bars.zipWithNext().all { (a, b) -> b.timeMs - a.timeMs == timeframe.millis })
+    }
+
+    @Test fun backgroundDepthStaysAtMinimumAndExplicitHistoryCanGrowToCapacity() = runTest {
+        val wire = Wire().apply { serverBars = 4500 }
+        val store = Store()
+        val broker = ready(wire, store, target = 3000, limit = 4000)
+        broker.preloadHistory(listOf("MESZ6" to M5))
+        runCurrent()
+        advanceTimeBy(1100)
+        runCurrent()
+        val saved = broker.cachedHistory("MESZ6", M5)
+        assertEquals(3000, saved.candles.size)
+        val first = saved.candles.first().timeMs
+        val older = List(500) { i -> saved.candles.first().copy(timeMs = first - (500 - i) * M5.millis) }
+        broker.cacheHistory("MESZ6", M5, CandleHistorySpan(older.first().timeMs, first), older)
+        assertEquals(3500, broker.cachedHistory("MESZ6", M5).candles.size)
+        broker.preloadHistory(listOf("MESZ6" to M5))
+        runCurrent()
+        assertEquals(3500, broker.cachedHistory("MESZ6", M5).candles.size)
     }
 
     @Test fun replayRangePagesPastTheLiveCacheLimitWithoutChangingTheLiveChart() = runTest {
@@ -129,6 +150,28 @@ class HistoryPreloadTest {
         assertTrue(wire.of(Timeframe.M1).size > 10)
         assertEquals(live, broker.history("MESZ6", M5))
         assertTrue(wire.of(Timeframe.M1).flatMap { it.ids }.all { it in wire.cancelled })
+    }
+
+    @Test fun openingPrefetchedRegularChartShowsSavedPeriodWhileNetworkIsStalled() = runTest {
+        val recent = Instant.parse("2026-12-29T17:00:00Z").toEpochMilliseconds()
+        val wire = Wire().apply { lastBar = recent; pageLimit = 500 }
+        val store = Store()
+        val broker = ready(wire, store) { recent }
+        val key = "MESZ6" to M5
+        broker.preloadHistory(listOf(key))
+        broker.watchRegularHistory(emptyList(), listOf(key))
+        runCurrent()
+        advanceTimeBy(1_100); runCurrent()
+        val rth = CandleCache(store, "rth-chi0830-1515-v1-demo-42").read(key, recent)
+        val eth = CandleCache(store, NAMESPACE).read(key, recent)
+        assertTrue(rth.isNotEmpty())
+        assertTrue(eth.size > rth.size)
+        assertTrue(rth.last().timeMs < recent) // Current RTH candle is still forming.
+        wire.stalled += "MESZ6" to Timeframe.M1
+        broker.watchRegularHistory(listOf(key), emptyList())
+        runCurrent()
+        assertEquals(rth, broker.regularHistory.value[key])
+        assertEquals(eth, broker.history(key.first, key.second))
     }
 
     @Test fun listedSeriesAreReadWholeAndCachedWithoutTouchingTheChart() = runTest {

@@ -14,11 +14,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,6 +38,7 @@ import com.unitrading.ui.FormDialog
 import com.unitrading.ui.SegmentedChoice
 import com.unitrading.ui.TradingColors
 import com.unitrading.ui.colorHex
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private val HUES = listOf("#F23645", "#FF9800", "#FFEB3B", "#4CAF50", "#089981", "#00BCD4", "#2962FF", "#673AB7", "#9C27B0", "#E91E63")
@@ -141,25 +144,78 @@ internal fun DrawingFloatingBar(drawings: ChartDrawings, modifier: Modifier = Mo
 }
 
 @Composable
-internal fun DrawingContextMenu(drawings: ChartDrawings) {
+internal fun DrawingContextMenu(layer: DrawingLayer, onObjects: (() -> Unit)? = null, onPositionOrder: ((Drawing) -> Unit)? = null) {
+    val drawings = layer.controller
     val at = drawings.menuAt ?: return
     val d = drawings.selected ?: return
+    val timeframe = layer.ctx?.timeframe ?: return
+    val scope = rememberCoroutineScope()
+    var orderMenu by remember(d.id) { mutableStateOf(false) }
+    var visibilityMenu by remember(d.id) { mutableStateOf(false) }
     Box(Modifier.offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }) {
-        DropdownMenu(true, { drawings.closeMenu() }, Modifier.widthIn(min = 180.dp)) {
-            @Composable fun item(label: String, tag: String, onClick: () -> Unit) = DropdownMenuItem(text = { Text(label) }, onClick = onClick, modifier = Modifier.testTag("drawing-menu-$tag"))
-            item("设置…", "settings") { drawings.openSettings(d.id) }
-            if (d.tool.hasText) item("编辑文字…", "text") { drawings.openText(d.id) }
-            item("克隆", "clone") { drawings.clone(d.id) }
-            item("复制", "copy") { drawings.copySelected(); drawings.closeMenu() }
+        DropdownMenu(true, { drawings.closeMenu() }, Modifier.widthIn(min = 280.dp).testTag("drawing-context-menu")) {
+            @Composable fun item(label: String, tag: String, icon: ImageVector, onClick: () -> Unit) = DropdownMenuItem(
+                text = { Text(label) }, leadingIcon = { Icon(icon, null, Modifier.size(20.dp).testTag("drawing-menu-icon-$tag")) },
+                onClick = onClick, modifier = Modifier.testTag("drawing-menu-$tag"))
+            Box {
+                DropdownMenuItem(text = { Text("视觉顺序") }, leadingIcon = { Icon(AppIcons.Layers, null, Modifier.size(20.dp).testTag("drawing-menu-icon-order")) },
+                    trailingIcon = { Icon(AppIcons.ChevronRight, null) }, onClick = { orderMenu = true }, modifier = Modifier.testTag("drawing-menu-order"))
+                DropdownMenu(orderMenu, { orderMenu = false }, offset = androidx.compose.ui.unit.DpOffset(280.dp, (-48).dp)) {
+                    listOf(Triple("置于顶层", "front", Int.MAX_VALUE), Triple("置于底层", "back", Int.MIN_VALUE),
+                        Triple("上移一层", "forward", 1), Triple("下移一层", "backward", -1)).forEach { (label, tag, amount) ->
+                        item(label, tag, when (tag) { "front" -> DrawingIcons.LayerFront; "back" -> DrawingIcons.LayerBack; "forward" -> DrawingIcons.LayerForward; else -> DrawingIcons.LayerBackward }) { orderMenu = false; drawings.moveOrder(d.id, amount) }
+                    }
+                }
+            }
+            Box {
+                DropdownMenuItem(text = { Text("时间周期可见性") }, leadingIcon = { Icon(AppIcons.Calendar, null, Modifier.size(20.dp).testTag("drawing-menu-icon-visibility")) }, trailingIcon = { Icon(AppIcons.ChevronRight, null) },
+                    onClick = { visibilityMenu = true }, modifier = Modifier.testTag("drawing-menu-visibility"))
+                DropdownMenu(visibilityMenu, { visibilityMenu = false }, offset = androidx.compose.ui.unit.DpOffset(280.dp, (-48).dp)) {
+                    listOf(DrawingTimeVisibility.CURRENT_AND_ABOVE to "当前及以上时间周期", DrawingTimeVisibility.CURRENT_AND_BELOW to "当前及以下时间周期",
+                        DrawingTimeVisibility.CURRENT to "仅当前时间周期", DrawingTimeVisibility.ALL to "所有时间周期").forEach { (mode, label) ->
+                        val isSelected = d.timeVisibility == mode && d.hiddenIntervals.isEmpty()
+                        DropdownMenuItem(text = { Text(label) },
+                            leadingIcon = { Icon(when (mode) {
+                                DrawingTimeVisibility.CURRENT_AND_ABOVE -> DrawingIcons.TimeAbove
+                                DrawingTimeVisibility.CURRENT_AND_BELOW -> DrawingIcons.TimeBelow
+                                DrawingTimeVisibility.CURRENT -> DrawingIcons.TimeCurrent
+                                DrawingTimeVisibility.ALL -> DrawingIcons.TimeAll
+                            }, null, Modifier.size(20.dp).testTag("drawing-menu-icon-visibility-${mode.name}")) },
+                            trailingIcon = { if (isSelected) Icon(AppIcons.Check, "当前可见性", Modifier.size(20.dp).testTag("drawing-menu-visibility-check-${mode.name}")) },
+                            onClick = {
+                                drawings.update(d.copy(timeVisibility = mode, visibilityReferenceSeconds = timeframe.seconds, hiddenIntervals = emptySet()))
+                                visibilityMenu = false; drawings.closeMenu()
+                            }, modifier = Modifier.testTag("drawing-menu-visibility-${mode.name}").semantics { selected = isSelected })
+                    }
+                }
+            }
+            DropdownMenuItem(text = { Text("对象树") }, leadingIcon = { Icon(AppIcons.Layers, null, Modifier.size(20.dp).testTag("drawing-menu-icon-objects")) }, enabled = onObjects != null, onClick = { drawings.closeMenu(); onObjects?.invoke() }, modifier = Modifier.testTag("drawing-menu-objects"))
             DividerLine(Modifier.padding(vertical = 4.dp))
-            item("置于顶层", "front") { drawings.moveOrder(d.id, Int.MAX_VALUE) }
-            item("上移一层", "forward") { drawings.moveOrder(d.id, 1) }
-            item("下移一层", "backward") { drawings.moveOrder(d.id, -1) }
-            item("置于底层", "back") { drawings.moveOrder(d.id, Int.MIN_VALUE) }
+            item("复制", "copy", DrawingIcons.Clone) { drawings.copySelected(); drawings.closeMenu() }
+            if (onPositionOrder != null && d.tool in listOf(DrawingTool.LONG_POSITION, DrawingTool.SHORT_POSITION)) {
+                item("创建挂单…", "create-order", AppIcons.OrderEntry) { drawings.closeMenu(); onPositionOrder(d) }
+            }
+            if (drawings.supportsDrawingSync) {
+                DividerLine(Modifier.padding(vertical = 4.dp))
+                DrawingSyncScope.entries.forEach { choice ->
+                    val label = when (choice) {
+                        DrawingSyncScope.LOCAL -> "没有同步"
+                        DrawingSyncScope.LAYOUT -> "同步到当前布局图表"
+                        DrawingSyncScope.GLOBAL -> "本机全局同步"
+                    }
+                    DropdownMenuItem(text = { Text(label) },
+                        leadingIcon = { Icon(when (choice) { DrawingSyncScope.LOCAL -> AppIcons.Close; DrawingSyncScope.LAYOUT -> AppIcons.Link; DrawingSyncScope.GLOBAL -> AppIcons.Language }, null, Modifier.size(20.dp).testTag("drawing-menu-icon-sync-${choice.name}")) },
+                        trailingIcon = { if (d.syncScope == choice) Icon(AppIcons.Check, "当前同步范围", Modifier.size(20.dp)) },
+                        onClick = { scope.launch { drawings.changeSyncScope(d.id, choice); drawings.closeMenu() } }, modifier = Modifier.testTag("drawing-menu-sync-${choice.name}"))
+                }
+            }
             DividerLine(Modifier.padding(vertical = 4.dp))
-            item(if (d.locked) "解锁" else "锁定", "lock") { drawings.toggleLock(d.id) }
-            item("隐藏", "hide") { drawings.hide(d.id) }
-            DropdownMenuItem(text = { Text("移除", color = MaterialTheme.colorScheme.error) }, onClick = { drawings.remove(d.id) }, modifier = Modifier.testTag("drawing-menu-remove"))
+            item(if (d.locked) "解锁" else "锁定", "lock", if (d.locked) DrawingIcons.Locked else DrawingIcons.Unlocked) { drawings.toggleLock(d.id) }
+            item("隐藏", "hide", AppIcons.VisibilityOff) { drawings.hide(d.id) }
+            item("移除", "remove", AppIcons.Delete) { drawings.remove(d.id) }
+            DividerLine(Modifier.padding(vertical = 4.dp))
+            item("设置…", "settings", AppIcons.Settings) { drawings.openSettings(d.id) }
+            if (d.tool.hasText) item("编辑文字…", "text", AppIcons.Edit) { drawings.openText(d.id) }
         }
     }
 }
@@ -419,17 +475,19 @@ internal fun DrawingSettingsDialog(layer: DrawingLayer) {
 
 /** Everything of the drawing layer that sits over the plot: quick bar, menus, dialogs and the value tooltip. */
 @Composable
-internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, compact: Boolean, showFavorites: Boolean = true) {
+internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, compact: Boolean, showFavorites: Boolean = true,
+    onObjects: (() -> Unit)? = null, onPositionOrder: ((Drawing) -> Unit)? = null,
+    showToolbarToggle: Boolean = compact) {
     val drawings = layer.controller
-    DrawingContextMenu(drawings)
+    DrawingContextMenu(layer, onObjects, onPositionOrder)
     DrawingValuesTooltip(layer)
     // A phone's legend and toolbar leave no room at the top, so the bar sits above the navigation there.
     DrawingFloatingBar(drawings, if (compact) Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp) else Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 92.dp))
-    if (showFavorites) FavoriteDrawingsBar(drawings, Modifier.align(Alignment.BottomEnd).padding(bottom = 38.dp, end = 92.dp))
+    if (showFavorites) WorkspaceFavoriteDrawingsBar(drawings)
     DrawingTextDialog(drawings)
     DrawingSettingsDialog(layer)
-    // Phones have no room for the toolbar by default; this tab on the plot's edge brings it in and out.
-    if (compact) Surface(Modifier.align(Alignment.CenterStart), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surface.copy(alpha = .9f), shadowElevation = 2.dp) {
+    // The tab on the plot's edge brings the touch toolbar in and out without reserving a side rail.
+    if (showToolbarToggle) Surface(Modifier.align(Alignment.CenterStart), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surface.copy(alpha = .9f), shadowElevation = 2.dp) {
         ActionIcon(DrawingIcons.of(DrawingTool.TREND_LINE), "画图工具", "chart-drawing-tools", Modifier.size(width = 32.dp, height = 44.dp), iconSize = 22.dp,
             tint = if (drawings.toolbarOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) { drawings.toolbarOpen = !drawings.toolbarOpen }
     }
@@ -444,3 +502,4 @@ internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, compact: Boolean
     val picker = rememberDrawingImagePicker { bytes -> currentPending?.let { drawings.finishImage(it, bytes) } }
     LaunchedEffect(pending) { if (pending != null) picker() }
 }
+

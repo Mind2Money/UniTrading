@@ -1,0 +1,58 @@
+package com.unitrading.app
+
+import com.unitrading.broker.CandleCacheStore
+import kotlinx.coroutines.test.runTest
+import kotlin.test.*
+
+class CandleCacheSettingsTest {
+    @Test fun limitsPersistAndCannotGoBelowDeviceMinimum() = runTest {
+        val store = MemorySnapshotStore()
+        val settings = CandleCacheSettings(store, 50_000)
+        assertEquals(50_000, settings.size.value)
+        assertFalse(settings.setSize(49_999))
+        assertFalse(settings.setSize(100_001))
+        assertTrue(settings.setSize(75_000))
+        assertEquals(75_000, CandleCacheSettings(store, 50_000).size.value)
+        val mobile = CandleCacheSettings(MemorySnapshotStore(), 10_000)
+        assertEquals(10_000, mobile.size.value)
+        assertFalse(mobile.setSize(50_001))
+        store.write(CandleCacheSettings.KEY, "10000")
+        assertEquals(50_000, CandleCacheSettings(store, 50_000).size.value)
+    }
+
+    @Test fun selectedDeletionSpansPeriodsAndSessionsButLeavesOtherData() = runTest {
+        val store = MemorySnapshotStore()
+        val mes = "404d4553"
+        val es = "404553"
+        val keys = listOf("candles-v1-v2-demo-shared-$mes-1", "candles-v1-rth-demo-shared-$mes-5",
+            "candles-v1-v2-demo-shared-$es-1")
+        keys.forEach { store.write(it, "data") }
+        store.write("account-data", "keep")
+        val settings = CandleCacheSettings(store, 10_000)
+        settings.refresh()
+        assertEquals(mapOf("@ES" to 4L, "@MES" to 8L), settings.usage.value)
+        assertTrue(settings.clear(setOf("@MES")))
+        assertNull(store.read(keys[0])); assertNull(store.read(keys[1]))
+        assertEquals("data", store.read(keys[2])); assertEquals("keep", store.read("account-data"))
+        assertTrue(settings.clear(null))
+        assertNull(store.read(keys[2])); assertEquals("keep", store.read("account-data"))
+    }
+
+    @Test fun accountMigrationSharesCandlesButKeepsOtherStatePrivate() = runTest {
+        class Store : CandleCacheStore {
+            val values = mutableMapOf<String, String>()
+            override suspend fun read(key: String) = values[key]
+            override suspend fun write(key: String, value: String) { values[key] = value }
+        }
+        val base = Store()
+        val first = CrossAccountCandleCacheStore(base, "demo-1", "demo-shared")
+        val second = CrossAccountCandleCacheStore(base, "demo-2", "demo-shared")
+        val a = "candles-v1-v2-demo-1-404d4553-1"
+        val b = "candles-v1-v2-demo-2-404d4553-1"
+        base.write(a, "legacy candles")
+        assertEquals("legacy candles", first.read(a))
+        assertEquals("legacy candles", second.read(b))
+        first.write("daily-match-demo-1", "account one")
+        assertNull(second.read("daily-match-demo-2"))
+    }
+}

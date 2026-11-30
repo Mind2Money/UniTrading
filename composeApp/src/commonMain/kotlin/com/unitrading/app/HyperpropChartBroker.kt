@@ -10,7 +10,7 @@ import kotlin.time.Clock
 
 /** Shares a live chart feed but never forwards a trading command to that feed's account. */
 internal class HyperpropChartBroker(
-    private val source: BrokerPlugin,
+    internal val source: BrokerPlugin,
     private val personal: HyperpropPersonalSession,
 ) : BrokerPlugin by source {
     internal val chartSourceId: String = source.descriptor.id
@@ -192,3 +192,7 @@ internal class HyperpropChartBroker(
 
 internal val BrokerPlugin.chartSourceId: String
     get() = (this as? HyperpropChartBroker)?.chartSourceId ?: descriptor.id
+
+/** Both accounts operate on the same underlying market subscription. */
+internal val BrokerPlugin.chartFeed: BrokerPlugin
+    get() = (this as? HyperpropChartBroker)?.source ?: this

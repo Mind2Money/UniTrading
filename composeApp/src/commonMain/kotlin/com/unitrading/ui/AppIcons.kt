@@ -42,6 +42,7 @@ internal object AppIcons {
     val FullscreenExit by lazy { icon("FullscreenExit", paths = arrayOf("M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z")) }
     val Add by lazy { icon("Add", paths = arrayOf("M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z")) }
     val Language by lazy { icon("Language", paths = arrayOf("M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10s10 -4.48 10 -10S17.52 2 12 2zM19.93 11h-3.07a15.65 15.65 0 0 0 -1.38 -5.18A8.03 8.03 0 0 1 19.93 11zM12 4.04c0.83 1.2 1.77 3.55 1.98 6.96h-3.96C10.23 7.59 11.17 5.24 12 4.04zM8.52 5.82A15.65 15.65 0 0 0 7.14 11H4.07a8.03 8.03 0 0 1 4.45 -5.18zM4.07 13h3.07c0.18 1.87 0.65 3.62 1.38 5.18A8.03 8.03 0 0 1 4.07 13zM12 19.96c-0.83 -1.2 -1.77 -3.55 -1.98 -6.96h3.96c-0.21 3.41 -1.15 5.76 -1.98 6.96zM15.48 18.18A15.65 15.65 0 0 0 16.86 13h3.07a8.03 8.03 0 0 1 -4.45 5.18z")) }
+    val Link by lazy { icon("Link", paths = arrayOf("M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7a5 5 0 0 0 0 10h4v-1.9H7A3.1 3.1 0 0 1 3.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 1 1 0 6.2h-4V17h4a5 5 0 0 0 0-10z")) }
     /** Order ticket, depth ladder, performance bars and a new window use distinct silhouettes. */
     val OrderEntry by lazy { icon("OrderEntry", paths = arrayOf("M5 3h14v18H5V3zm2 2v14h10V5H7zm2 2h6v2H9V7zm0 4h6v2H9v-2zm0 4h3v2H9v-2z")) }
     val OrderBook by lazy { icon("OrderBook", paths = arrayOf("M3 5h8v2H3V5zm10 0h8v2h-8V5zM3 11h8v2H3v-2zm10 0h8v2h-8v-2zM3 17h8v2H3v-2zm10 0h8v2h-8v-2z")) }
@@ -84,6 +85,8 @@ internal object AppIcons {
     val Logout by lazy { icon("Logout", mirrored = true, paths = arrayOf("M17 8l-1.41 1.41L17.17 11H9v2h8.17l-1.58 1.58L17 16l4 -4L17 8zM5 5h7V3H5C3.9 3 3 3.9 3 5v14c0 1.1 0.9 2 2 2h7v-2H5V5z")) }
     val Pause by lazy { icon("Pause", paths = arrayOf("M6 19h4L10 5L6 5v14zM14 5v14h4L18 5h-4z")) }
     val PlayArrow by lazy { icon("PlayArrow", paths = arrayOf("M10 8.64L15.27 12L10 15.36V8.64M8 5v14l11 -7L8 5z")) }
+    /** Two outlined rewind triangles, used for the historical replay entry. */
+    val ReplayEntry by lazy { icon("ReplayEntry", paths = arrayOf("M11 5L3 12l8 7V5zm-1.5 3.3v7.4L5.3 12l4.2-3.7zM21 5l-8 7 8 7V5zm-1.5 3.3v7.4L15.3 12l4.2-3.7z")) }
     val DeleteSweep by lazy { icon("DeleteSweep", paths = arrayOf("M15 16h4v2h-4zM15 8h7v2h-7zM15 12h6v2h-6zM3 18c0 1.1 0.9 2 2 2h6c1.1 0 2 -0.9 2 -2L13 8L3 8v10zM5 10h6v8L5 18v-8zM10 4L6 4L5 5L2 5v2h12L14 5h-3z")) }
     val Info by lazy { icon("Info", paths = arrayOf("M11 7h2v2h-2zM11 11h2v6h-2zM12 2C6.48 2 2 6.48 2 12s4.48 10 10 10s10 -4.48 10 -10S17.52 2 12 2zM12 20c-4.41 0 -8 -3.59 -8 -8s3.59 -8 8 -8s8 3.59 8 8s-3.59 8 -8 8z")) }
     val ErrorOutline by lazy { icon("ErrorOutline", paths = arrayOf("M11 15h2v2h-2v-2zM11 7h2v6h-2L11 7zM11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0 -8 -3.58 -8 -8s3.58 -8 8 -8s8 3.58 8 8s-3.58 8 -8 8z")) }

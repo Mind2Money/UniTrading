@@ -15,12 +15,13 @@ android {
         applicationId = "com.unitrading.demo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "1.8.3"
+        versionCode = 22
+        versionName = "1.8.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testProguardFiles("test-r8-rules.pro")
         // Separate application ID for credential tests; never replace the normal installation.
         if (providers.gradleProperty("credentialStoreTest").orNull == "true") applicationIdSuffix = ".credentialtest"
+        else if (providers.gradleProperty("standaloneTestApk").orNull == "true") applicationIdSuffix = ".test"
     }
     // The two published APKs differ only in the browser behind the Tradovate login window.
     // Same application ID and certificate: either one installs over the other and keeps the app's data.
@@ -122,4 +123,5 @@ dependencies {
     // AndroidX Test references these CLASS-retained annotations when its release APK is shrunk.
     androidTestImplementation("com.google.errorprone:error_prone_annotations:2.36.0")
 }
+
 

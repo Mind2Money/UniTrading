@@ -63,6 +63,49 @@ class UpdateControlsTest {
         compose.setContent { CompositionLocalProvider(LocalUriHandler provides links) { TradingTheme { Column { AppUpdateRows(updates, registry, busy) } } } }
     }
 
+    @Test fun startupChecksOnceAndPromptsOnlyForANewVersion() {
+        val updates = FakeUpdates()
+        val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true)
+        compose.setContent { CompositionLocalProvider(LocalUriHandler provides links) {
+            TradingTheme { StartupUpdatePrompt(runtime, updates) }
+        } }
+        compose.waitForIdle()
+        assertEquals(1, updates.checks)
+        compose.onNodeWithTag("startup-update-dialog").assertDoesNotExist()
+        compose.runOnIdle { updates.check.value = available }
+        compose.onNodeWithTag("startup-update-dialog").assertExists()
+        compose.onNodeWithText("发现新版本 v1.4.0").assertExists()
+        compose.onNodeWithTag("startup-update-open").performClick()
+        assertEquals(listOf(page), opened)
+        compose.onNodeWithTag("startup-update-dialog").assertDoesNotExist()
+        compose.runOnIdle { updates.check.value = UpdateCheck.Idle }
+        compose.waitForIdle()
+        assertEquals(1, updates.checks)
+    }
+
+    @Test fun disabledStartupDoesNotCheckAndPreferenceSurvivesRestart() {
+        val store = MemorySnapshotStore()
+        val runtime = TradingRuntime(store, includeDemoBrokers = true)
+        kotlinx.coroutines.runBlocking { runtime.tradingPreferences.setAutoCheckUpdates(false) }
+        val updates = FakeUpdates()
+        compose.setContent { TradingTheme { StartupUpdatePrompt(runtime, updates) } }
+        compose.waitForIdle()
+        assertEquals(0, updates.checks)
+        assertEquals(false, TradingPreferencesController(store).preferences.value.autoCheckUpdates)
+        compose.onNodeWithTag("startup-update-dialog").assertDoesNotExist()
+    }
+
+    @Test fun disablingWhileCheckingSuppressesStartupPopup() {
+        val updates = FakeUpdates()
+        val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true)
+        compose.setContent { TradingTheme { StartupUpdatePrompt(runtime, updates) } }
+        compose.waitForIdle()
+        assertEquals(1, updates.checks)
+        kotlinx.coroutines.runBlocking { runtime.tradingPreferences.setAutoCheckUpdates(false) }
+        compose.runOnIdle { updates.check.value = available }
+        compose.onNodeWithTag("startup-update-dialog").assertDoesNotExist()
+    }
+
     @Test fun nothingHappensUntilTheCheckIsPressed() {
         val updates = FakeUpdates()
         show(updates)

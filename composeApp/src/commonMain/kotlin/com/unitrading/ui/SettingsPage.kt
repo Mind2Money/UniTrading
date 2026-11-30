@@ -84,6 +84,15 @@ internal fun SettingsPage(
     var chooseOrderLayout by remember { mutableStateOf(false) }
     var chooseChartTimeZone by remember { mutableStateOf(false) }
     var chooseChartSession by remember { mutableStateOf(false) }
+    val candleSettings = runtime.candleCacheSettings
+    val candleCount by candleSettings.size.collectAsState()
+    val cacheUsage by candleSettings.usage.collectAsState()
+    val candleError by candleSettings.error.collectAsState()
+    var manageCandleCache by remember { mutableStateOf(false) }
+    var countInput by remember { mutableStateOf("") }
+    var selectedSymbols by remember { mutableStateOf(setOf<String>()) }
+    var clearAllCandles by remember { mutableStateOf(false) }
+    var confirmCleanCandles by remember { mutableStateOf(false) }
 
     Column(modifier.background(colors.Surface).testTag("settings-page")) {
         PageTopBar("设置", actions = {
@@ -187,6 +196,14 @@ internal fun SettingsPage(
             SettingsSection("外观与图表", Modifier.testTag("settings-appearance-section")) {
                 SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.Language, "settings-chart-timezone",
                     { chooseChartTimeZone = true }, navigates = true)
+                SettingsRow("K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", AppIcons.Candlestick,
+                    "settings-candle-cache", {
+                        countInput = candleCount.toString()
+                        selectedSymbols = emptySet()
+                        clearAllCandles = false
+                        manageCandleCache = true
+                        preferenceScope.launch { candleSettings.refresh() }
+                    }, navigates = true)
                 ListItem(headlineContent = { Text("商品代码与周期水印") },
                     supportingContent = { Text("在图表背景显示当前品种和周期") },
                     leadingContent = { Icon(AppIcons.Candlestick, contentDescription = null) },
@@ -226,7 +243,22 @@ internal fun SettingsPage(
                 SettingsRow("重置所有模拟账户", "清空本地模拟交易并恢复初始资金", AppIcons.DeleteSweep, "settings-reset-demo", onReset, destructive = true)
             }
 
-            if (updates != null) SettingsSection("关于与更新") { AppUpdateRows(updates, runtime.registry, busy) }
+            if (updates != null) SettingsSection("关于与更新") {
+                ListItem(
+                    headlineContent = { Text("启动时自动检查更新") },
+                    supportingContent = { Text("发现新版本时弹窗提醒，可在这里关闭。") },
+                    leadingContent = { Icon(AppIcons.Sync, contentDescription = null) },
+                    trailingContent = { Switch(tradingPreferences.autoCheckUpdates, onCheckedChange = null, enabled = !savingTradingPreferences) },
+                    modifier = Modifier.toggleable(tradingPreferences.autoCheckUpdates, enabled = !savingTradingPreferences, role = Role.Switch,
+                        onValueChange = { enabled -> preferenceScope.launch {
+                            if (runtime.tradingPreferences.setAutoCheckUpdates(enabled) && !enabled)
+                                runtime.startupUpdateRelease.value = null
+                        } })
+                        .testTag("settings-auto-update-check"),
+                    colors = settingsRowColors(),
+                )
+                AppUpdateRows(updates, runtime.registry, busy)
+            }
 
             SettingsSection("其他", Modifier.testTag("settings-other-section")) {
                 SettingsRow("活动记录", "查看当前账户的交易与操作记录", AppIcons.History, "open-activity", onActivity, navigates = true)
@@ -236,13 +268,78 @@ internal fun SettingsPage(
     if (chooseChartSession) AlertDialog(
         onDismissRequest = { chooseChartSession = false }, title = { Text("图表交易时段") },
         text = { Column {
-            Text("常规时段采用 TradingView CME 图表模板（芝加哥 08:30–15:15）；仅支持 ES、NQ、CL、GC 及对应 Micro。日线及以上直接使用券商的电子交易时段 K 线。分钟及小时周期由 1 分钟数据合成，历史深度受券商数据限制；秒线暂不支持。此设置不限制下单。", style = MaterialTheme.typography.bodySmall)
+            Text("常规时段对所有品种统一采用芝加哥时间每天 08:30–15:15，并自动适配夏令时。秒线由 1 秒数据合成，分钟至日线由 1 分钟数据合成；历史深度取决于券商提供的数据。此设置不限制下单。", style = MaterialTheme.typography.bodySmall)
             com.unitrading.app.ChartSession.entries.forEach { value ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(value == chartPreferences.sessionForChart("main"), role = Role.RadioButton, onClick = {
                     preferenceScope.launch { if (runtime.chartPreferences.setChartSessionFor("main", value)) chooseChartSession = false }
                 }), verticalAlignment = Alignment.CenterVertically) { RadioButton(value == chartPreferences.sessionForChart("main"), onClick = null); Spacer(Modifier.width(12.dp)); Text(value.label) }
             }
         } }, confirmButton = { TextButton({ chooseChartSession = false }) { Text("关闭") } },
+    )
+    if (manageCandleCache) AlertDialog(
+        onDismissRequest = { manageCandleCache = false },
+        title = { Text("K 线缓存") },
+        text = {
+            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("每个品种、周期和时段后台先缓存约 ${candleSettings.minimum} 根。向左拖动或回放请求更多历史时，按需增加到设置的上限。可设置 ${candleSettings.minimum} 至 ${candleSettings.maximum} 根，更改后重新连接行情生效。",
+                    style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(countInput, { countInput = it.filter(Char::isDigit).take(6) }, label = { Text("缓存根数") },
+                        singleLine = true, modifier = Modifier.weight(1f).testTag("candle-cache-count-input"))
+                    TextButton(onClick = { preferenceScope.launch {
+                        if (candleSettings.setSize(countInput.toIntOrNull() ?: 0)) countInput = candleSettings.size.value.toString()
+                    } }, enabled = countInput != candleCount.toString(),
+                        modifier = Modifier.testTag("candle-cache-count-save")) { Text("保存") }
+                }
+                HorizontalDivider()
+                Text("本机 K 线缓存", style = MaterialTheme.typography.titleSmall)
+                if (cacheUsage.isEmpty()) Text("当前没有可清理的图表缓存。", style = MaterialTheme.typography.bodySmall)
+                else {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .toggleable(clearAllCandles, role = Role.Checkbox, onValueChange = { clearAllCandles = it })
+                        .testTag("candle-cache-select-all"), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(clearAllCandles, onCheckedChange = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("全部品种", Modifier.weight(1f))
+                        Text(candleCacheSizeLabel(cacheUsage.values.sum()), color = colors.Muted)
+                    }
+                    cacheUsage.forEach { (symbol, bytes) ->
+                        val checked = clearAllCandles || symbol in selectedSymbols
+                        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                            .toggleable(checked, enabled = !clearAllCandles, role = Role.Checkbox,
+                                onValueChange = { selected -> selectedSymbols = if (selected) selectedSymbols + symbol else selectedSymbols - symbol })
+                            .testTag("candle-cache-symbol-$symbol"), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked, onCheckedChange = null, enabled = !clearAllCandles)
+                            Spacer(Modifier.width(8.dp))
+                            Text(symbol, Modifier.weight(1f))
+                            Text(candleCacheSizeLabel(bytes), color = colors.Muted)
+                        }
+                    }
+                }
+                candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = { TextButton(onClick = { manageCandleCache = false }) { Text("关闭") } },
+        dismissButton = {
+            TextButton(onClick = { confirmCleanCandles = true },
+                enabled = cacheUsage.isNotEmpty() && (clearAllCandles || selectedSymbols.any { it in cacheUsage }),
+                modifier = Modifier.testTag("candle-cache-delete")) { Text("清理所选") }
+        },
+    )
+    if (confirmCleanCandles) AlertDialog(
+        onDismissRequest = { confirmCleanCandles = false },
+        title = { Text("确认清理缓存？") },
+        text = { Text(if (clearAllCandles) "将删除本机所有品种的图表 K 线缓存。" else "将删除 ${selectedSymbols.sorted().joinToString("、")} 的图表 K 线缓存。") },
+        confirmButton = { TextButton(onClick = { preferenceScope.launch {
+            if (candleSettings.clear(if (clearAllCandles) null else selectedSymbols)) {
+                selectedSymbols = emptySet()
+                clearAllCandles = false
+                confirmCleanCandles = false
+            }
+        } }, modifier = Modifier.testTag("candle-cache-confirm-delete")) { Text("确认清理") } },
+        dismissButton = { TextButton(onClick = { confirmCleanCandles = false }) { Text("取消") } },
     )
     if (chooseChartTimeZone) AlertDialog(
         onDismissRequest = { chooseChartTimeZone = false },
@@ -348,4 +445,11 @@ internal fun SettingsRow(
         modifier = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick).testTag(tag),
         colors = settingsRowColors(),
     )
+}
+
+private fun candleCacheSizeLabel(bytes: Long): String {
+    val unit = if (bytes < 1_000_000) "KB" else "MB"
+    val divisor = if (unit == "KB") 1_000L else 1_000_000L
+    val hundredths = (bytes / (divisor / 100)).coerceAtLeast(if (bytes > 0) 1 else 0)
+    return "${hundredths / 100}.${(hundredths % 100).toString().padStart(2, '0')} $unit"
 }

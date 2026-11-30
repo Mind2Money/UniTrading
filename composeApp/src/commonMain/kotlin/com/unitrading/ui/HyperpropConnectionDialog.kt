@@ -3,9 +3,21 @@ package com.unitrading.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.HyperpropPersonalSession
@@ -17,10 +29,13 @@ import com.unitrading.app.hyperpropOrderBody
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/** Isolated personal-API order test. No credentials are persisted. */
+/** Personal keys are saved only in the platform credential store, never in readable UI state. */
 @Composable
 internal fun HyperpropConnectionDialog(runtime: TradingRuntime, onAttached: (String) -> Unit, onDismiss: () -> Unit) {
     var key by remember { mutableStateOf("") }
+    var savedKey by remember { mutableStateOf(false) }
+    var loadingKey by remember { mutableStateOf(true) }
+    var replacingKey by remember { mutableStateOf(false) }
     var session by remember { mutableStateOf<HyperpropPersonalSession?>(null) }
     var accountId by remember { mutableStateOf("") }
     var menuOpen by remember { mutableStateOf(false) }
@@ -40,6 +55,10 @@ internal fun HyperpropConnectionDialog(runtime: TradingRuntime, onAttached: (Str
     var selectedFeed by remember { mutableStateOf<String?>(null) }
     var feedMenu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    LaunchedEffect(runtime) {
+        savedKey = runtime.savedLogins.hyperpropKey() != null
+        loadingKey = false
+    }
     DisposableEffect(session) { val current = session; onDispose { if (current != transferred) current?.close() } }
     fun action(block: suspend () -> Unit) {
         busy = true; message = null
@@ -55,9 +74,43 @@ internal fun HyperpropConnectionDialog(runtime: TradingRuntime, onAttached: (Str
     AlertDialog(onDismissRequest = { if (!busy) onDismiss() }, title = { Text("Hyperprop 个人 API · 交易测试") },
         text = { Column(Modifier.widthIn(max = 520.dp).heightIn(max = 720.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (active == null) {
-                Text("输入个人密钥连接自己的账户。密钥只在本次会话使用，不保存。", style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(key, { key = it }, label = { Text("个人 API 密钥（hpp_）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
-                Button(onClick = { action { val connected = HyperpropPersonalSession.connect(key); session = connected; accountId = connected.check.accounts.firstOrNull()?.id ?: ""; key = "" } }, enabled = !busy && key.isNotBlank()) { Text("连接") }
+                Text("个人密钥验证成功后加密保存在本机，后续连接无需再次输入。", style = MaterialTheme.typography.bodySmall)
+                if (savedKey && !replacingKey) {
+                    Text("个人 API 密钥：••••••••（已保存）", Modifier.testTag("hyperprop-saved-key"))
+                    TextButton({ replacingKey = true; key = "" }, enabled = !busy) { Text("更换密钥") }
+                    TextButton({ action {
+                        if (runtime.savedLogins.saveHyperpropKey(null)) { savedKey = false; message = "已删除保存的密钥" }
+                        else message = "未能删除密钥，请检查设备存储。"
+                    } }, enabled = !busy) { Text("删除密钥") }
+                } else {
+                    val toolbar = LocalTextToolbar.current
+                    val pasteOnlyToolbar = remember(toolbar) { object : TextToolbar {
+                        override val status: TextToolbarStatus get() = toolbar.status
+                        override fun hide() = toolbar.hide()
+                        override fun showMenu(rect: Rect, onCopyRequested: (() -> Unit)?, onPasteRequested: (() -> Unit)?,
+                            onCutRequested: (() -> Unit)?, onSelectAllRequested: (() -> Unit)?) {
+                            toolbar.showMenu(rect, null, onPasteRequested, null, onSelectAllRequested)
+                        }
+                    } }
+                    CompositionLocalProvider(LocalTextToolbar provides pasteOnlyToolbar) {
+                        OutlinedTextField(key, { key = it }, label = { Text("个人 API 密钥（hpp_）") },
+                            visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("hyperprop-api-key")
+                                .onPreviewKeyEvent { event -> (event.isCtrlPressed || event.isMetaPressed) && (event.key == Key.C || event.key == Key.X) })
+                    }
+                    if (savedKey) TextButton({ replacingKey = false; key = "" }, enabled = !busy) { Text("使用已保存密钥") }
+                }
+                Button(onClick = { action {
+                    val input = if (savedKey && !replacingKey) runtime.savedLogins.hyperpropKey() else key.trim()
+                    if (input.isNullOrBlank()) { message = "未找到密钥，请重新输入。"; savedKey = false; return@action }
+                    val connected = HyperpropPersonalSession.connect(input)
+                    val saved = if (savedKey && !replacingKey) true else runtime.savedLogins.saveHyperpropKey(input)
+                    session = connected
+                    accountId = connected.check.accounts.firstOrNull()?.id ?: ""
+                    key = ""
+                    replacingKey = false
+                    if (saved) savedKey = true else message = "连接成功，但密钥未能加密保存；下次需要重新输入。"
+                } }, enabled = !busy && !loadingKey && ((savedKey && !replacingKey) || key.isNotBlank())) { Text("连接") }
             } else {
                 Text(if (active.check.scope == "trade") "读写密钥 · 可对授权账户发出交易指令" else "只读密钥 · 无法下单或撤单", style = MaterialTheme.typography.bodySmall)
                 Text("本次密钥授权了 ${active.check.accounts.size} 个账户；如缺少账户，请在 Hyperprop 检查个人密钥及账户授权。", style = MaterialTheme.typography.bodySmall)

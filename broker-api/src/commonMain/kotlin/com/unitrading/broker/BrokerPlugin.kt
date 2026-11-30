@@ -46,6 +46,11 @@ interface BrokerPlugin {
     fun disconnect() {}
     fun openSession(accountId: String): AccountSession
     fun history(symbol: String, timeframe: Timeframe): List<Candle>
+    /** Read the persisted chart series without making a market-data request. */
+    suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean = false): CachedCandleHistory = CachedCandleHistory()
+    /** Store a completed historical request in the same bounded cache the chart uses. */
+    suspend fun cacheHistory(symbol: String, timeframe: Timeframe, span: CandleHistorySpan, candles: List<Candle>,
+        regular: Boolean = false) {}
     /** Fetch replay history without truncating it to the live chart's cache size. */
     suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
         require(startMs < endMs) { "历史数据起始日期必须早于结束日期" }

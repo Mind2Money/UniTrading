@@ -42,6 +42,21 @@ class SettingsPageTest {
         ImageIO.write(compose.onNodeWithTag("settings-page").captureToImage().toAwtImage(), "png", target)
     }
 
+    @Test fun phoneCanEditCandleCacheAndRejectTooSmallValues() {
+        val runtime = render(width = 360, height = 640)
+        compose.onNodeWithTag("nav-3").performClick()
+        compose.onNodeWithTag("settings-candle-cache").performScrollTo().performClick()
+        compose.onNodeWithTag("candle-cache-count-input").performTextClearance()
+        compose.onNodeWithTag("candle-cache-count-input").performTextInput("9999")
+        compose.onNodeWithTag("candle-cache-count-save").performClick()
+        compose.onNodeWithText("请输入 10000 至 50000 之间的数量。").assertExists()
+        compose.onNodeWithTag("candle-cache-count-input").performTextClearance()
+        compose.onNodeWithTag("candle-cache-count-input").performTextInput("12000")
+        compose.onNodeWithTag("candle-cache-count-save").performClick()
+        compose.waitUntil(5_000) { runtime.candleCacheSettings.size.value == 12_000 }
+        compose.onNodeWithText("当前没有可清理的图表缓存。").assertExists()
+    }
+
     @Test fun timeZoneIsInAppearanceSettingsAndSupportsUtcExtremes() {
         val runtime = render(width = 1100, height = 900)
         compose.onNodeWithTag("chart-timezone-menu").assertDoesNotExist()
@@ -126,8 +141,11 @@ class SettingsPageTest {
             override fun cancel() = Unit
             override fun finish() = Unit
         }
-        render(width = 1100, height = 900, updates = updates)
+        val runtime = render(width = 1100, height = 900, updates = updates)
         compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-auto-update-check").performScrollTo().assertIsOn().performClick()
+        compose.waitUntil(5_000) { !runtime.tradingPreferences.preferences.value.autoCheckUpdates }
+        compose.onNodeWithTag("settings-auto-update-check").assertIsOff()
         compose.onNodeWithTag("settings-other-section").performScrollTo()
         val updateBottom = compose.onNodeWithTag("update-privacy").fetchSemanticsNode().boundsInRoot.bottom
         val otherTop = compose.onNodeWithTag("settings-other-section").fetchSemanticsNode().boundsInRoot.top

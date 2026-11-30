@@ -44,8 +44,6 @@ internal fun MarketWatch(
     panel: Boolean = false,
     /** Folds the desktop market panel; its button closes the title row's actions. */
     onClose: (() -> Unit)? = null,
-    /** Last bars already shown in open charts; display-only, never a live quote. */
-    chartCloses: Map<String, Candle> = emptyMap(),
     barActions: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = TradingColors
@@ -200,15 +198,9 @@ internal fun MarketWatch(
                         key(plugin, instrument.priceSymbol, account.accountId) {
                             val quote = market.quotes[instrument.priceSymbol]
                             val status = marketSessionState(instrument, quote, market.connected, statusNow, if (remote) connectedAt else statusNow)
-                            val reference = if (status != MarketSessionState.OPEN) chartCloses[instrument.symbol]?.close?.takeIf { it > 0 }?.let { it to "图表收盘" }
-                                ?: quote?.lastTrade?.let { it to "最近成交" }
-                                ?: Timeframe.presets.mapNotNull { frame ->
-                                    try { plugin.history(instrument.symbol, frame).lastOrNull() } catch (_: IllegalArgumentException) { null }
-                                }
-                                    .maxByOrNull { it.timeMs }?.close?.takeIf { it > 0 }?.let { it to "最近K线收盘" } else null
                             MarketQuoteRow(instrument, quote,
                                 activity[instrument.priceSymbol] ?: MarketActivity(), symbol == selected,
-                                connected = market.connected, sessionState = status, reference = reference, onClick = { onSymbol(symbol) })
+                                connected = market.connected, sessionState = status, onClick = { onSymbol(symbol) })
                         }
                     } else Text("$symbol · 等待合约加载", Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = colors.Muted, style = type.bodySmall)
                 }
@@ -242,6 +234,7 @@ internal fun watchSubtitle(instrument: Instrument): String {
     return "连续 · $contract" + when {
         instrument.executionSymbol != null -> ""
         instrument.tradeSymbolStatus?.startsWith("正在核实主力") == true -> " · 核实中"
+        instrument.tradeSymbolStatus?.startsWith("收盘价匹配") == true -> ""
         else -> " · 待确认"
     }
 }
@@ -264,7 +257,7 @@ private data class ActivityMarker(val label: String, val count: Int, val color: 
 internal fun MarketQuoteRow(
     instrument: Instrument, quote: Quote?, activity: MarketActivity, selected: Boolean,
     connected: Boolean = true, sessionState: MarketSessionState = if (!connected) MarketSessionState.DISCONNECTED else if (quote != null) MarketSessionState.OPEN else MarketSessionState.WAITING,
-    reference: Pair<Long, String>? = null, onClick: () -> Unit,
+    onClick: () -> Unit,
 ) {
     val colors = TradingColors
     val markers = listOf(
@@ -303,14 +296,13 @@ internal fun MarketQuoteRow(
                         Modifier.testTag("market-session-${instrument.symbol}").semantics { contentDescription = "市场状态：${sessionState.label}" }, size = 6.dp)
                 }
                 Text(watchSubtitle(instrument), color = colors.Muted, style = type.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                reference?.let { (price, source) -> Text("$source ${instrument.formatPrice(price)}", Modifier.testTag("market-reference-${instrument.symbol}"),
-                    color = colors.Muted, style = type.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 Text("涨跌 $dailyChange", Modifier.testTag("market-change-${instrument.symbol}").semantics {
                     contentDescription = "当日涨跌幅 $dailyChange，按最新成交与券商结算价计算"
                 }, color = when { dailyDirection > 0 -> colors.UpText; dailyDirection < 0 -> colors.DownText; else -> colors.Muted },
                     style = type.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } }
-            val time = quote?.let { quoteTime(it.timeMs) } ?: "等待报价"
+            val isClosedReference = instrument.tradeSymbolStatus?.startsWith("收盘价匹配") == true
+            val time = if (quote == null) "等待报价" else if (sessionState == MarketSessionState.OPEN && !isClosedReference) quoteTime(quote.timeMs) else null
             val spread = "点差 ${quoteSpread(quote, instrument)} tick"
             if (stacked) {
                 symbol(Modifier.fillMaxWidth())
@@ -333,7 +325,7 @@ internal fun MarketQuoteRow(
 }
 
 @Composable
-private fun QuotePrice(label: String, price: String?, color: Color, detail: String, modifier: Modifier, stacked: Boolean) {
+private fun QuotePrice(label: String, price: String?, color: Color, detail: String?, modifier: Modifier, stacked: Boolean) {
     Column(modifier, horizontalAlignment = Alignment.End) {
         if (stacked) Text(label, color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -348,6 +340,6 @@ private fun QuotePrice(label: String, price: String?, color: Color, detail: Stri
                 color = color, style = MaterialTheme.typography.titleMedium.copy(fontSize = size.sp, lineHeight = (size + 4).sp), textAlign = TextAlign.End,
                 maxLines = 1, softWrap = false)
         }
-        Text(detail, color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        if (detail != null) Text(detail, color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
     }
 }

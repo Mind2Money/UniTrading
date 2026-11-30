@@ -63,14 +63,15 @@ internal fun isReplayFuture(instrument: Instrument): Boolean = instrument.isCont
 
 /** Select the complete replay universe and fetch its range before opening the local simulator. */
 @Composable
-internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, persistentCache: Boolean, instruments: List<Instrument>, initial: Instrument,
+internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, instruments: List<Instrument>, initial: Instrument,
     zone: ChartTimeZone, referenceTime: Long, initialFrame: Timeframe, intervals: IntervalOptions, initialRegular: Boolean,
+    tablet: Boolean = false,
     onDismiss: () -> Unit, onReady: (ReplayPrepared) -> Unit) {
     val today = remember(referenceTime, zone) { Instant.fromEpochMilliseconds(referenceTime.takeIf { it > 0 } ?: Clock.System.now().toEpochMilliseconds())
         .toLocalDateTime(TimeZone.of(zone.zoneId)).date }
     var start by remember { mutableStateOf(today.minus(30, DateTimeUnit.DAY).toString()) }
     var end by remember { mutableStateOf(today.toString()) }
-    val frame = if (initialRegular && initialFrame.isSeconds) Timeframe.M1 else initialFrame
+    val frame = initialFrame
     var initialText by remember { mutableStateOf("50000") }
     var customBalance by remember { mutableStateOf(false) }
     var drawdownText by remember { mutableStateOf("2000") }
@@ -101,9 +102,9 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
     val choices = (listOf(initial) + instruments + selected.values).distinctBy { it.symbol }
         .filter { isReplayFuture(it) && (it.symbol.contains(query, true) || it.name.contains(query, true)) }
     Dialog(onDismissRequest = { if (!loading) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.widthIn(max = 760.dp).fillMaxWidth(.94f).testTag("replay-setup"), shape = MaterialTheme.shapes.large,
+        Surface(Modifier.widthIn(max = if (tablet) 650.dp else 760.dp).fillMaxWidth(.94f).testTag("replay-setup"), shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.heightIn(max = 860.dp).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.heightIn(max = if (tablet) 700.dp else 860.dp).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     AppLogo(36.dp)
                     Column(Modifier.weight(1f)) {
@@ -201,7 +202,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                             enabled = !loading, tag = "replay-overnight-allow", onCheckedChange = { allowOvernight = it }, modifier = modifier)
                     }
                     @Composable fun CacheOption(modifier: Modifier) {
-                        ReplayOptionCard(if (persistentCache) "使用本地历史缓存" else "使用本次运行的历史缓存", "最近两天重新读取；关闭可强制重读", useCache,
+                        ReplayOptionCard("优先使用 K 线缓存", "与主图共用。关闭后从券商重新读取", useCache,
                             enabled = !loading, tag = "replay-use-cache", onCheckedChange = { useCache = it }, modifier = modifier)
                     }
                     if (maxWidth >= 540.dp) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -221,17 +222,18 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                         val range = replayDateRange(start, end, zone)
                         if (range == null) { error = "请输入有效日期，结束日期不能早于开始日期"; return@Button }
                         if (selected.isEmpty()) { error = "请至少选择一个品种"; return@Button }
-                        if (initialRegular && frame.isSeconds) { error = "秒线暂不支持常规时段，请切换分钟周期，或先在主图切换 ETH"; return@Button }
                         val chosen = selected.values.toList()
                         error = null
                         progress = "正在准备历史数据…"
                         job = scope.launch {
                             try {
-                                val sourceFrame = if (frame.isSeconds) frame else Timeframe.M1
+                                val sourceFrame = if (initialRegular && frame.isSeconds) Timeframe.ofSeconds(1) else if (frame.isSeconds) frame else Timeframe.M1
                                 val values = coroutineScope { chosen.flatMap { instrument -> listOf(Timeframe.M1, Timeframe.D1, sourceFrame).distinct().map { requested -> async {
                                     val (from, until) = range.forFrame(requested)
-                                    val loaded = cache.load(broker, instrument.symbol, requested, from, until, enabled = useCache, persistent = persistentCache) { done, total, cached ->
-                                        progress = "正在读取 ${instrument.symbol} · ${requested.label} · $done/$total 段（缓存 $cached）"
+                                    val loaded = cache.load(broker, instrument.symbol, requested, from, until, enabled = useCache) { done, total, cached ->
+                                        progress = if (total == 0) "已从缓存读取 ${instrument.symbol} · ${requested.label}"
+                                            else "正在补充 ${instrument.symbol} · ${requested.label} · $done/$total 段" +
+                                                if (cached > 0) "（已读取本地缓存）" else ""
                                     }
                                     Triple(instrument, requested, loaded)
                                 } } }.awaitAll() }

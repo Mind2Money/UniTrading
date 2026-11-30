@@ -3,6 +3,59 @@
 ## 简体中文
 
 - Hyperprop 个人 API 在密钥具有交易权限时允许操作已授权的模拟和非模拟账户，账户类型会显示在账户选择中；接入仍处于验证阶段。
+
+## English
+
+- Hyperprop personal API supports authorized practice and non-practice accounts with trade-scoped keys and displays the account type; integration remains under validation.
+
+# v1.8.4
+
+## 简体中文
+
+- K 线历史缓存按券商、行情环境、品种、周期和 ETH/RTH 时段区分，同环境的不同账户可以共享；首次先显示近期数据，后台补充历史，向左拖动可请求更多数据。
+- 手机和平板每组后台初始缓存 10,000 根，桌面为 50,000 根；按需增长至设置上限，手机和平板上限为 50,000 根，桌面上限为 100,000 根。可按品种查看和清理本地缓存。
+- 主图与回放共用历史缓存；回放优先读取本地数据，并向券商补齐所选日期范围内缺失的历史。
+- 小周期回放支持更稳定的价格轴、时间轴和图表滚动；桌面主图和回放图重置视图时显示 120 根 K 线。K 线实体间距随缩放调整。
+- 手机和平板可通过图表边缘按钮展开或收起绘图工具；平板回放底部账户统计栏保持显示并支持横向滚动。桌面右键菜单与窄屏布局适配各设备。
+- 多头和空头仓位绘图可生成待确认的限价单或止损单；回放使用模拟账户并保留风控检查。
+- 连续合约在同一交易周期内复用首次成功匹配的月份，持续运行时在周一开盘重新匹配，也可手动刷新；收盘价匹配仅供显示，交易需要实时确认。
+- 支持控制价格轴自动适应和启动时检查正式更新；订单面板显示平台别名或名称，移动端编辑账户别名时键盘弹出不会关闭输入框。
+
+## English
+
+- Cache candle history separately by broker, market environment, symbol, interval, and ETH/RTH session, with sharing between accounts in the same environment. Show recent data first and load older history in the background or on demand.
+- Initially cache 10,000 candles per series on phones and tablets and 50,000 on desktop. History grows on demand up to the configured limit of 50,000 on mobile and 100,000 on desktop. View and clear local history by symbol.
+- Share historical data between live charts and replay. Replay reads cached data first and requests missing portions of the selected range from the broker.
+- Provide more stable price axes, time axes and scrolling during small-interval replay. Reset desktop live and replay charts to 120 candles. Candle spacing follows chart zoom.
+- Open or close drawing tools from the chart edge on phones and tablets. Keep the tablet replay account statistics visible with horizontal scrolling. Context menus and compact layouts adapt to each device.
+- Prepare a limit or stop order for confirmation from a long or short position drawing. Replay uses a simulated account and retains risk checks.
+- Reuse the first successful continuous-contract match within the trading period, rematch at the Monday open while the app remains running, or refresh manually. Close-price matches are display-only until confirmed live for trading.
+- Control price-axis auto-fit and startup checks for stable updates. Show the platform alias or name in the order panel and keep the account alias editor open when the mobile keyboard appears.
+
+# v1.8.3
+
+## 简体中文
+
+- 平板顶部栏采用桌面标签样式，账户切换可展开或收起；批量平仓入口移至交易面板，底栏精简，并缩小行情、下单和分析面板。
+- 平板回放设置与下单界面采用紧凑布局，回放覆盖可用屏幕并隐藏底部统计栏；模拟风控和交易计算不变。
+- 平板账户菜单分两级向左展开，分别选择登录账户和子账户；桌面及平板右侧的交易入口改名为持仓。
+- 缩窄平板标签栏并移除连接处的分隔线；桌面和平板回放控制居中，支持图表选 K 线、日期及随机起点，并按历史数据可用精度选择回放速度和更新周期。
+- 回放选择 K 线时，以从 30% 不透明度开始的渐变遮罩提示后续行情；收藏绘图工具栏保留原有拖动手感并记住拖动位置。
+- 新绘图可选择仅当前图表、当前布局或本机全部布局同步；也可通过右键单独切换已有绘图的同步范围，不同品种的绘图保持隔离。
+
+## English
+
+- Give tablets desktop-style tabs and a collapsible account selector, move bulk close actions into the trading panel, and compact the account strip and side panels.
+- Compact tablet replay setup and order controls, fill the available screen, and hide the bottom statistics strip while retaining simulated trading and risk calculations.
+- Open tablet login and subaccount choices in a two-level menu expanding left; rename the desktop and tablet trading rail entry to Positions.
+- Slim the tablet tab row and join it to the chart toolbar; center replay controls on desktop and tablets, with bar, date and random start selection and data-aware playback speed and update intervals.
+- Fade future bars with a mask starting at 30% opacity when selecting a replay start; keep the favorite toolbar's original drag behavior and restore its saved position.
+- Choose whether new drawings stay on the current chart or synchronize within a layout or across layouts on this device; change an existing drawing's scope from its context menu. Drawings remain isolated by symbol.
+
+# v1.8.2
+
+## 简体中文
+
 - 图表和行情列表显示推测的市场状态；休市或行情延迟时优先显示已加载图表的最近 K 线收盘价，不将历史价格作为实时买卖价或用于确认主力合约。
 - 手机图表价格轴按内容自动调整宽度；右键菜单移除对象树和图表模板，精简独立下单窗，图表订单预览支持修改数量和提交。平板全屏下单窗采用紧凑布局。
 - 手机图表支持收起和恢复账户栏，并提供适合窄屏的图表右键／长按菜单。
@@ -16,7 +69,6 @@
 
 ## English
 
-- Permit trading on authorized Hyperprop practice and non-practice accounts with a trade-scoped personal API key; show the account type when available. The integration remains under validation.
 - Show inferred market status in charts and watchlists; prefer the latest already displayed chart close during a closed session or delayed feed without treating it as a live bid/ask or confirming a continuous contract.
 - Size the phone price axis to its labels, remove object tree and chart templates from the phone context menu, compact floating tickets, and allow chart-draft quantity editing and submission; use a compact ticket in tablet chart-only mode.
 - Let phone users collapse and restore the chart account bar, and provide a compact plot context menu for touch and mouse.
@@ -943,4 +995,5 @@ Real order placement, changes and fill receipts have not been verified against a
 1️⃣ Windows x64: download `UniTrading-1.2.0-windows-x64.zip`, extract it and run `UniTrading\UniTrading.exe`. WebView2 Runtime is required; the package is not code-signed, so SmartScreen may warn on first launch
 2️⃣ Android 8.0 or later: download and install `UniTrading-1.2.0-*.apk`
 3️⃣ Windows logins and settings live in `%LOCALAPPDATA%\UniTrading`, so replacing the program folder keeps them
+
 

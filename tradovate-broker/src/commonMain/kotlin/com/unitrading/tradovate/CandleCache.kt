@@ -10,9 +10,12 @@ import kotlin.time.Instant
 typealias CandleCacheStore = com.unitrading.broker.CandleCacheStore
 internal typealias CandleCache = com.unitrading.broker.CandleCache
 
-internal fun chartTimeRange(cached: List<Candle>) = buildJsonObject {
+/** Enough bars for the first visible viewport before older pages arrive. */
+internal const val INITIAL_VISIBLE_BARS = 256
+
+internal fun chartTimeRange(cached: List<Candle>, initialBars: Int = CHART_BARS) = buildJsonObject {
     // Cached subscriptions only establish the live stream; history is backfilled separately.
-    put("asMuchAsElements", if (cached.isEmpty()) CHART_BARS else 1)
+    put("asMuchAsElements", if (cached.isEmpty()) initialBars else 1)
 }
 
 internal fun chartBackfillRange(anchor: Long, closest: Long) = buildJsonObject {
@@ -59,7 +62,8 @@ internal fun mergeCandles(previous: List<Candle>, incoming: List<Candle>, maxBar
 }
 
 /** How far a fresh chart reads back: four chart-widths of wall time cover weekends and holidays. */
-internal fun chartHistoryFloor(timeframe: Timeframe, now: Long): Long = maxOf(0, now - timeframe.millis * CHART_BARS * 4)
+internal fun chartHistoryFloor(timeframe: Timeframe, now: Long, targetBars: Int = CHART_BARS): Long =
+    maxOf(0, now - timeframe.millis * targetBars * 4L)
 
 /** Bounds a fresh chart's requests against the server's hourly chart budget, whatever a custom timeframe asks for. */
 internal const val MAX_FRESH_HISTORY_PAGES = 24
@@ -88,11 +92,13 @@ internal const val PRELOAD_EMPTY_RETRY_MS = 60 * 60_000L
  * ends, because a cached series only ever grows at its end and a shallow one would stay shallow.
  */
 internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val extended: Boolean = false,
-    private val maxFreshPages: Int = if (extended) 240 else MAX_FRESH_HISTORY_PAGES) {
-    private val maxBars = if (extended) Int.MAX_VALUE else CHART_BARS
+    private val maxFreshPages: Int = if (extended) 240 else MAX_FRESH_HISTORY_PAGES,
+    private val requireRangeCoverage: Boolean = false, private val targetBars: Int = CHART_BARS) {
+    private val maxBars = if (extended) Int.MAX_VALUE else targetBars
     val anchor = cached.lastOrNull()?.timeMs
     private val cachedOldest = cached.firstOrNull()?.timeMs
-    private val expandingCache = !extended && cached.size in LEGACY_CHART_BARS until CHART_BARS &&
+    private val expandingCache = !extended && cached.isNotEmpty() && cached.size < targetBars &&
+        (targetBars > CHART_BARS || cached.size >= LEGACY_CHART_BARS) &&
         freshFloor != null && cachedOldest != null && cachedOldest > freshFloor
     val floor = if (expandingCache) freshFloor else anchor ?: freshFloor
     var candles = cached
@@ -135,7 +141,7 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
         if (!historical || !endOfHistory || !countForBackfill || failed) return
 
         val joinedAnchor = anchor == null || history.firstOrNull()?.let { it.timeMs <= anchor } == true
-        val enough = if (expandingCache) joinedAnchor && candles.size >= CHART_BARS else history.size >= CHART_BARS
+        val enough = if (expandingCache) joinedAnchor && candles.size >= targetBars else history.size >= targetBars
         if (floor == null || history.firstOrNull()?.let { it.timeMs <= floor } == true || (!extended && enough)) {
             complete = true
             nextPageBefore = null
@@ -154,7 +160,9 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
             } else {
                 nextPageBefore = null
                 // A fresh chart has simply reached the start of what the server keeps; a cached one must join its anchor.
-                if (anchor == null || expandingCache && joinedAnchor) complete = true else failed = true
+                // A repeated nonempty page or exhausted request budget does not prove coverage of an explicit range.
+                if (advanced || requireRangeCoverage && oldest != null) failed = true
+                else if (anchor == null || expandingCache && joinedAnchor) complete = true else failed = true
             }
         }
     }
