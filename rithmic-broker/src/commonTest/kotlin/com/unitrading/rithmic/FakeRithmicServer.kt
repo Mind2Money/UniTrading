@@ -17,6 +17,7 @@ internal class FakeRithmicServer : RithmicWire {
     var maxOrderQuantity: Long? = 10
     var quote: Pair<Double, Double>? = 5500.0 to 5500.25
     var bars = 3
+    var timeBarRows: ((ProtoMessage) -> List<ProtoWriter.() -> Unit>?)? = null
     var filterHistoryRange = false
     var maxHistoryReplyBars = Int.MAX_VALUE
     var closed = false
@@ -208,6 +209,7 @@ internal class FakeRithmicServer : RithmicWire {
                 reply(Rt.RESPONSE_TICK_BAR_REPLAY)
             }
             Rt.REQUEST_TIME_BAR_REPLAY -> {
+                timeBarRows?.invoke(m)?.let { parts(Rt.RESPONSE_TIME_BAR_REPLAY, it); return }
                 val symbol = m.str(Rf.SYMBOL) ?: ""
                 val alias = frontMonthAlias && symbol == "MES"
                 // The answer the real server gives for an expired month, and on a system without an alias.

@@ -1032,6 +1032,63 @@ class RithmicBrokerTest {
         assertFalse(session.preview(request).valid)
     }
 
+    @Test fun switchingToTwoMinutesRepairsTheSubscriptionCandleFromTheDatedContract() = runTest {
+        val start = kotlin.time.Instant.parse("2026-11-30T20:16:00Z").toEpochMilliseconds()
+        val server = FakeRithmicServer().apply { frontMonthAlias = true }
+        val clock = { start + 100_000 + testScheduler.currentTime }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, clock)
+        val two = Timeframe.ofMinutes(2)
+        val minutes = listOf(Candle(start, 735750, 735800, 735600, 735725, 2220),
+            Candle(start + 60_000, 735725, 736050, 735675, 735950, 3420))
+        fun row(c: Candle, seconds: Int): ProtoWriter.() -> Unit = {
+            int32(Rf.BAR_MARKER, ((c.timeMs / 1_000) + seconds).toInt())
+            double(Rf.OPEN_PRICE, c.open / 100.0); double(Rf.HIGH_PRICE, c.high / 100.0)
+            double(Rf.LOW_PRICE, c.low / 100.0); double(Rf.CLOSE_PRICE, c.close / 100.0)
+            int64(Rf.BAR_VOLUME, c.volume!!)
+        }
+        var releaseLastMinute = false
+        server.timeBarRows = { request ->
+            when {
+                request.str(Rf.SYMBOL) != "MESZ6" -> null
+                request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND ->
+                    listOf(row(Candle(start + 90_000, 735725, 735925, 735675, 735925, 400), 1))
+                request.int(Rf.BAR_PERIOD) == 1 ->
+                    minutes.take(if (releaseLastMinute) 2 else 1).map { row(it, 60) }
+                else -> null
+            }
+        }
+        broker.connect()
+        broker.watch("@MES", Timeframe.M1); runCurrent()
+        broker.watch("@MES", two); runCurrent()
+        fun trade(offset: Long, price: Double, size: Int) = server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6"); double(Rf.TRADE_PRICE, price)
+            int32(Rf.TRADE_SIZE, size); int32(Rf.SSBOE, ((start + offset) / 1_000).toInt())
+        }
+        trade(100_000, 7359.25, 7) // already covered by second replay
+        trade(101_000, 7359.50, 10) // exactly at the exclusive replay cutoff
+        runCurrent()
+        advanceTimeBy(2_001); runCurrent()
+        assertEquals(Candle(start, 735750, 735950, 735600, 735950, 2630), broker.history("@MES", two).last())
+        // Simulate a late partial native snapshot while the opening candle is being repaired.
+        fun partial() = server.plant(RithmicEnums.INFRA_HISTORY).push {
+            int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, "MESZ6")
+            int32(Rf.BAR_TYPE, RithmicEnums.BAR_MINUTE); string(Rf.BAR_PERIOD, "2")
+            row(Candle(start, 735925, 735950, 735925, 735950, 10), 120).invoke(this)
+        }
+        partial(); runCurrent()
+        assertEquals(2630L, broker.history("@MES", two).last().volume)
+        advanceTimeBy(19_000); runCurrent()
+        // 04:17 is late on the history plant. A single minute cannot finalize this candle.
+        assertEquals(2630L, broker.history("@MES", two).last().volume)
+        releaseLastMinute = true
+        advanceTimeBy(3_001); runCurrent()
+        val confirmed = Candle(start, 735750, 736050, 735600, 735950, 5640)
+        assertEquals(confirmed, broker.history("@MES", two).last())
+        partial(); partial(); runCurrent()
+        assertEquals(listOf(confirmed), broker.history("@MES", two).filter { it.timeMs == start })
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun tradesExtendTheFormingBarUntilTheServerClosesIt() = runTest {
         val server = FakeRithmicServer()
         val broker = ready(server)

@@ -2,11 +2,15 @@
 
 ## 简体中文
 
+- Rithmic 盘中切换多分钟周期时，补取当前 K 线开盘以来的行情，收盘后核对开高低收和成交量。
+
 - 桌面和平板打开的图表标签及分屏持续接收各自周期的实时 K 线，切回时可查看已接收的更新。
 - 图表支持美国线、空心和成交量蜡烛、线图、面积图、基准线、柱状图、高低图及平均 K 线；各标签保存各自的图表样式并沿用 K 线颜色设置。
 - Tradovate 和 Rithmic 图表可选择 Range 周期，按实际月份订阅券商的历史和实时范围 K 线。图表按 K 线顺序排列，时间标签显示实际时刻，各标签保留独立周期并提供只读行情诊断。
 
 ## English
+
+- Recover the current Rithmic intraday multi-minute candle when switching intervals and reconcile its prices and volume after close.
 
 - Keep the candle series for open desktop and tablet tabs and split charts updating while another tab is selected.
 - Add OHLC bars, hollow and volume candles, line and area variants, baseline, columns, high-low and Heikin-Ashi displays; each chart remembers its style and uses the configured candle colors.
