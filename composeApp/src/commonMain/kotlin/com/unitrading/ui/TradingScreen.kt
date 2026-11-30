@@ -462,7 +462,23 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val chartPreferences by runtime.chartPreferences.preferences.collectAsState()
         val rangeFeed = plugin as? RangeChartFeed
         var showRangeDiagnostics by remember(plugin) { mutableStateOf(false) }
+        var showRangeRthNotice by remember(plugin) { mutableStateOf(false) }
         fun rangeTicksFor(chartId: String) = chartPreferences.chartRangeTicks[chartId].takeIf { rangeFeed != null }
+        LaunchedEffect(rangeFeed, chartPreferences.chartRangeTicks, chartPreferences.chartSessions, chartPreferences.chartSession) {
+            if (rangeFeed != null && !runtime.chartPreferences.enforceRangeSessions()) {
+                showNotice("无法保存图表交易时段，请重试", attention = true)
+            }
+        }
+        fun selectChartSession(chartId: String, value: ChartSession) {
+            scope.launch {
+                val saved = runtime.chartPreferences.setChartSessionFor(chartId, value, enforceRange = rangeFeed != null)
+                if (!saved && value == ChartSession.REGULAR && rangeFeed != null &&
+                    chartId in runtime.chartPreferences.preferences.value.chartRangeTicks) {
+                    showRangeRthNotice = true
+                } else if (!saved) showNotice("无法保存图表交易时段，请重试", attention = true)
+            }
+        }
+        if (showRangeRthNotice) RangeRthNotice { showRangeRthNotice = false }
         val historyVisible by runtime.chartPreferences.historyVisible.collectAsState()
         val priceAxis by runtime.chartPreferences.priceAxis.collectAsState()
         val lockedCrosshairTime by runtime.chartLockedTime.collectAsState()
@@ -1519,6 +1535,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             locked = chartPreferences.chartLocked && !chartCompact,
                             onLocked = if (chartCompact) null else { locked: Boolean -> scope.launch { runtime.chartPreferences.setChartLocked(locked) }; Unit }, toolbarEnd = {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (!shared && rangeTicks != null) ChartSessionControls(ChartSession.ELECTRONIC,
+                                        onSession = { value -> selectChartSession(chartId, value) })
                                     if (compact && orderFlowSupported) ActionIcon(AppIcons.TrendingUp, "订单流分析", "open-order-flow") {
                                         closeOrder(); showOrderFlow = true
                                     }
@@ -1580,8 +1598,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         },
                         additionalControls = {
                             ChartLayoutMenu(layoutOf(workspace)) { selectSplitLayout(workspace, it) }
-                            if (desktopStyle && rangeTicksFor(target) == null) ChartSessionControls(chartPreferences.sessionForChart(target),
-                                onSession = { value -> scope.launch { runtime.chartPreferences.setChartSessionFor(target, value) } })
+                            if (desktopStyle) ChartSessionControls(
+                                if (rangeTicksFor(target) != null) ChartSession.ELECTRONIC else chartPreferences.sessionForChart(target),
+                                onSession = { value -> selectChartSession(target, value) })
                             if (desktopStyle) AssistChip(onClick = { replaySetup = true }, modifier = Modifier.testTag("open-historical-replay"), label = { Text("回放") },
                                 leadingIcon = { Icon(AppIcons.ReplayEntry, null, Modifier.size(18.dp)) },
                                 colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f),

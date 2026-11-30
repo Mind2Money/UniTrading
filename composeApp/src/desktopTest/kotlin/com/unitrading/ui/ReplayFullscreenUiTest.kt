@@ -11,8 +11,12 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
+import com.unitrading.broker.Candle
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.Timeframe
 import com.unitrading.chart.OrderTagButtons
 import org.junit.Test
 import kotlin.math.abs
@@ -20,6 +24,51 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class ReplayFullscreenUiTest {
+    @Test fun fullscreenTicketClosesAfterConfirmedMarketAndLimitOrders() = verifyTicketCloses(false)
+    @Test fun fullscreenTicketClosesAfterUnconfirmedMarketAndLimitOrders() = verifyTicketCloses(true)
+
+    private fun verifyTicketCloses(skipConfirmation: Boolean) = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
+            minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
+        val bars = (0..30).map { Candle(1_700_000_000_000L + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+                TradingTheme {
+                    HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false, ChartTimeZone.SHANGHAI,
+                        bars, emptyList(), skipConfirmation = skipConfirmation)) {}
+                }
+            }
+        }
+        waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("replay-order-ticket").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
+        onNodeWithTag("legend-buy").performClick()
+        onNodeWithTag("fullscreen-order-ticket").assertIsDisplayed()
+
+        // Invalid input and a cancelled confirmation retain the user's draft.
+        onNodeWithTag("order-quantity").performScrollTo().performTextClearance()
+        onNodeWithTag("review-order").assertIsNotEnabled()
+        onNodeWithTag("fullscreen-order-ticket").assertIsDisplayed()
+        onNodeWithTag("order-quantity").performTextReplacement("1")
+        onNodeWithTag("review-order").performClick()
+        if (!skipConfirmation) {
+            onNodeWithTag("replay-confirm-order").assertIsDisplayed()
+            onNodeWithTag("replay-cancel-order").performClick()
+            onNodeWithTag("fullscreen-order-ticket").assertIsDisplayed()
+            onNodeWithTag("review-order").performClick()
+            onNodeWithTag("replay-confirm-order").performClick()
+        }
+        onNodeWithTag("fullscreen-order-ticket").assertDoesNotExist()
+
+        // A successfully queued limit order follows the same close behavior.
+        onNodeWithTag("legend-buy").performClick()
+        onNodeWithTag("order-kind-LIMIT").performClick()
+        onNodeWithTag("order-entry").performScrollTo().performTextReplacement("99.00")
+        onNodeWithTag("review-order").performClick()
+        if (!skipConfirmation) onNodeWithTag("replay-confirm-order").performClick()
+        onNodeWithTag("fullscreen-order-ticket").assertDoesNotExist()
+        onNodeWithTag("replay-fullscreen-workspace").assertExists()
+    }
+
     @Test fun fullscreenPlaybackControlsFloatCollapseAndRestoreTheirPreviousLayout() = runDesktopComposeUiTest(width = 1440, height = 900) {
         val broker = OfflineOrderBroker()
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
@@ -118,7 +167,7 @@ class ReplayFullscreenUiTest {
         onNodeWithTag("replay-confirm-order").performClick()
         val chart = onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("historical-replay")))
         assertTrue(chart.fetchSemanticsNode().config[OrderTagButtons].keys.any { it.startsWith("平仓 买入") })
-        onNodeWithTag("fullscreen-ticket-close").performClick()
+        onNodeWithTag("fullscreen-order-ticket").assertDoesNotExist()
         val size = chart.fetchSemanticsNode().size
         chart.performMouseInput { moveTo(Offset(size.width * .70f, size.height * .60f)); press(MouseButton.Secondary); release(MouseButton.Secondary) }
         onNodeWithTag("plot-menu-SELL-LIMIT").performClick()

@@ -444,7 +444,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 state.open(spec, current, order.side, order.quantity, order.stop, order.target)
             else state.enqueue(spec, order.side, order.kind, order.quantity, order.price ?: error("请输入挂单价格"), order.stop, order.target, current.close)
             accept(next)
-        }.onSuccess { started = true; showDraft = false }
+        }.onSuccess {
+            started = true
+            showDraft = false
+            if (fullscreen) fullscreenTicket = false
+        }
             .onFailure { message = it.message ?: "无法模拟下单" }
     }
     fun requestOrder(side: Side, kind: OrderKind = orderKind, price: Long? = if (kind == OrderKind.MARKET) null else spec.parsePrice(orderPrice)) {
@@ -1148,7 +1152,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             order.price?.let { Text("价格 ${spec.formatPrice(it)}") }
             Text("止损 ${order.stop?.let(spec::formatPrice) ?: "—"} · 止盈 ${order.target?.let(spec::formatPrice) ?: "—"}")
         } }, confirmButton = { TextButton(onClick = { orderToConfirm = null; executeOrder(order) }, modifier = Modifier.testTag("replay-confirm-order")) { Text("确认模拟下单") } },
-        dismissButton = { TextButton(onClick = { orderToConfirm = null }) { Text("取消") } }) }
+        dismissButton = { TextButton(onClick = { orderToConfirm = null }, modifier = Modifier.testTag("replay-cancel-order")) { Text("取消") } }) }
     switchTo?.let { symbol -> AlertDialog(onDismissRequest = { switchTo = null }, title = { Text("切换回放品种？") },
         text = { Text("切换品种会结束当前回放，模拟仓位和挂单将清除；已保存的平仓记录可用于分析。") },
         confirmButton = { TextButton(onClick = { finishReplay { switchTo = null; changeSymbol(symbol) } }) { Text("切换品种") } },

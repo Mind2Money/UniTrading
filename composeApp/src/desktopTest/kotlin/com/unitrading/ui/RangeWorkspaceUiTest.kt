@@ -4,15 +4,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.ChartPreferencesController
+import com.unitrading.app.ChartSession
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -50,6 +53,130 @@ class RangeWorkspaceUiTest {
     @Test fun ipadRangeTabsShareDuplicatesAndRenderTheirOwnBars() = verify(ChartPlatform.IOS)
     @Test fun narrowPhoneCanSwitchBetweenRangeAndTime() = verifyNarrow(400, 800, ChartPlatform.ANDROID)
     @Test fun narrowTabletCanSwitchBetweenRangeAndTime() = verifyNarrow(800, 600, ChartPlatform.ANDROID)
+
+    @Test fun desktopSessionsFollowTimeAndRangeTabs() = verifyRangeSessionTabs(ChartPlatform.DESKTOP)
+    @Test fun androidTabletSessionsFollowTimeAndRangeTabs() = verifyRangeSessionTabs(ChartPlatform.ANDROID)
+    @Test fun ipadSessionsFollowTimeAndRangeTabs() = verifyRangeSessionTabs(ChartPlatform.IOS)
+
+    private fun verifyRangeSessionTabs(platform: ChartPlatform) = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val store = MemorySnapshotStore()
+        val broker = Broker()
+        val runtime = TradingRuntime(store, listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        runtime.marketWatch.update(broker.descriptor.id, listOf("TESTZ6", "OTHRZ6"))
+        val windows = FakePanelWindows()
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform,
+                LocalPanelWindowHost provides windows.takeIf { platform == ChartPlatform.DESKTOP }) {
+                Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
+            }
+        }
+        fun chooseRth() {
+            onNodeWithTag("chart-session-menu").performScrollTo().performClick()
+            onNodeWithTag("chart-session-REGULAR").performClick()
+        }
+        onNodeWithTag("chart-session-menu").performScrollTo().assertTextContains("ETH")
+        chooseRth()
+        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("main") == ChartSession.REGULAR }
+        onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("chart-symbol").performScrollTo().performClick()
+        onNodeWithTag("symbol-option-OTHRZ6").performClick()
+        chooseRth()
+        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("c1") == ChartSession.REGULAR }
+        onNodeWithTag("range-inline-10").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 5_000) {
+            runtime.chartPreferences.preferences.value.sessionForChart("c1") == ChartSession.ELECTRONIC &&
+                RangeSeries("OTHRZ6", 10) in broker.rangeCharts.value
+        }
+        onNodeWithTag("chart-session-menu").performScrollTo().assertTextContains("ETH")
+        chooseRth()
+        onNodeWithTag("chart-session-range-notice").assertIsDisplayed()
+        assertEquals(ChartSession.ELECTRONIC, runtime.chartPreferences.preferences.value.sessionForChart("c1"))
+        onNodeWithText("确定").performClick()
+        onNodeWithTag("workspace-tab-main").performClick()
+        onNodeWithTag("chart-session-menu").performScrollTo().assertTextContains("RTH")
+        assertEquals(ChartSession.REGULAR, runtime.chartPreferences.preferences.value.sessionForChart("main"))
+        assertTrue(RangeSeries("OTHRZ6", 10) in broker.rangeCharts.value, "Background Range tab must remain subscribed")
+        onNodeWithTag("workspace-tab-c1").performClick()
+        onNodeWithTag("chart-session-menu").performScrollTo().assertTextContains("ETH")
+        onNodeWithTag("interval-inline-5").performScrollTo().performClick()
+        chooseRth()
+        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("c1") == ChartSession.REGULAR }
+        assertEquals(ChartSession.REGULAR, ChartPreferencesController(store).preferences.value.sessionForChart("c1"))
+        assertEquals(ChartSession.REGULAR, ChartPreferencesController(store).preferences.value.sessionForChart("main"))
+        assertTrue(broker.timeBroker.placed.isEmpty())
+    }
+
+    @Test fun restoredLegacyRangeAndRthIsNormalizedToEth() = runDesktopComposeUiTest(width = 700, height = 600) {
+        val store = MemorySnapshotStore()
+        store.write("chart-v1", """{"chartSessions":{"main":"REGULAR"},"chartRangeTicks":{"main":10}}""")
+        val broker = Broker()
+        val runtime = TradingRuntime(store, listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+                Box(Modifier.requiredSize(700.dp, 600.dp)) { TradingScreen(runtime) }
+            }
+        }
+        waitUntil(timeoutMillis = 5_000) { RangeSeries("TESTZ6", 10) in broker.rangeCharts.value }
+        onNodeWithTag("chart-session-menu").performScrollTo().assertTextContains("ETH").performClick()
+        onNodeWithTag("chart-session-REGULAR").performClick()
+        onNodeWithTag("chart-session-range-notice").assertIsDisplayed()
+        assertEquals(ChartSession.ELECTRONIC, runtime.chartPreferences.preferences.value.sessionForChart("main"))
+        onNodeWithText("确定").performClick()
+        onNodeWithTag("interval-inline-5").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.chartRangeTicks["main"] == null }
+        runOnIdle { runBlocking { runtime.chartPreferences.setChartSessionFor("main", ChartSession.REGULAR) } }
+        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("main") == ChartSession.REGULAR }
+    }
+
+    @Test fun phoneSettingsCannotSetRthWhileRangeIsActive() = runDesktopComposeUiTest(width = 400, height = 800) {
+        val broker = Broker()
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.ANDROID) {
+                Box(Modifier.requiredSize(400.dp, 800.dp)) { TradingScreen(runtime) }
+            }
+        }
+        onNodeWithTag("range-inline-10").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 5_000) { RangeSeries("TESTZ6", 10) in broker.rangeCharts.value }
+        onNodeWithTag("nav-4").performClick()
+        onNodeWithTag("settings-chart-session").performScrollTo().performClick()
+        onNodeWithTag("settings-chart-session-REGULAR").performClick()
+        onNodeWithTag("chart-session-range-notice").assertIsDisplayed()
+        assertEquals(ChartSession.ELECTRONIC, runtime.chartPreferences.preferences.value.sessionForChart("main"))
+    }
+
+    @Test fun rangeInOneSplitDoesNotChangeOtherSplitSession() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val broker = Broker()
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        val windows = FakePanelWindows()
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP,
+                LocalPanelWindowHost provides windows) {
+                Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
+            }
+        }
+        fun chooseRth() {
+            onNodeWithTag("chart-session-menu").performScrollTo().performClick()
+            onNodeWithTag("chart-session-REGULAR").performClick()
+        }
+        chooseRth()
+        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("main") == ChartSession.REGULAR }
+        onNodeWithTag("chart-layout-menu").performScrollTo().performClick()
+        onNodeWithTag("chart-layout-TWO_COLUMNS").performClick()
+        val other = onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("split-cell-split1")))
+        val size = other.fetchSemanticsNode().size
+        other.performMouseInput { click(Offset(size.width * .65f, size.height * .65f)) }
+        chooseRth()
+        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("split1") == ChartSession.REGULAR }
+        onNodeWithTag("range-inline-10").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("split1") == ChartSession.ELECTRONIC }
+        assertEquals(ChartSession.REGULAR, runtime.chartPreferences.preferences.value.sessionForChart("main"))
+        onNodeWithTag("chart-session-menu").performScrollTo().assertTextContains("ETH")
+        chooseRth()
+        onNodeWithTag("chart-session-range-notice").assertIsDisplayed()
+        assertEquals(ChartSession.ELECTRONIC, runtime.chartPreferences.preferences.value.sessionForChart("split1"))
+    }
 
     @Test fun rangeFavoritesAreSortedBeforeTimeIntervalsAndSurviveRestart() = runDesktopComposeUiTest(width = 1440, height = 900) {
         val store = MemorySnapshotStore()

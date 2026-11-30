@@ -83,6 +83,8 @@ internal fun SettingsPage(
     var chooseOrderLayout by remember { mutableStateOf(false) }
     var chooseChartTimeZone by remember { mutableStateOf(false) }
     var chooseChartSession by remember { mutableStateOf(false) }
+    var showRangeRthNotice by remember { mutableStateOf(false) }
+    val mainRange = plugin is RangeChartFeed && "main" in chartPreferences.chartRangeTicks
     val candleSettings = runtime.candleCacheSettings
     val candleCount by candleSettings.size.collectAsState()
     val cacheUsage by candleSettings.usage.collectAsState()
@@ -132,7 +134,7 @@ internal fun SettingsPage(
             SettingsSection("交易") {
                 if (showOrderLayout) SettingsRow("下单界面", "手机和紧凑窗口 · ${tradingPreferences.orderPanelLayout.label}", AppIcons.ViewQuilt, "settings-order-layout",
                     { chooseOrderLayout = true }, enabled = !busy)
-                if (showChartSessionControls) SettingsRow("图表交易时段", chartPreferences.sessionForChart("main").label, AppIcons.History, "settings-chart-session",
+                if (showChartSessionControls) SettingsRow("图表交易时段", (if (mainRange) com.unitrading.app.ChartSession.ELECTRONIC else chartPreferences.sessionForChart("main")).label, AppIcons.History, "settings-chart-session",
                     { chooseChartSession = true }, navigates = true)
                 // What a key does depends on the selected sub-account: its cash amounts add protection, and its sizing takes the keys' orders away.
                 val riskRules by runtime.accountRisk.rules.collectAsState()
@@ -268,12 +270,22 @@ internal fun SettingsPage(
         text = { Column {
             Text("常规时段对所有品种统一采用芝加哥时间每天 08:30–15:15，并自动适配夏令时。秒线由 1 秒数据合成，分钟至日线由 1 分钟数据合成；历史深度取决于券商提供的数据。此设置不限制下单。", style = MaterialTheme.typography.bodySmall)
             com.unitrading.app.ChartSession.entries.forEach { value ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(value == chartPreferences.sessionForChart("main"), role = Role.RadioButton, onClick = {
-                    preferenceScope.launch { if (runtime.chartPreferences.setChartSessionFor("main", value)) chooseChartSession = false }
-                }), verticalAlignment = Alignment.CenterVertically) { RadioButton(value == chartPreferences.sessionForChart("main"), onClick = null); Spacer(Modifier.width(12.dp)); Text(value.label) }
+                val selected = value == if (mainRange) com.unitrading.app.ChartSession.ELECTRONIC else chartPreferences.sessionForChart("main")
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings-chart-session-${value.name}").selectable(selected, role = Role.RadioButton, onClick = {
+                    preferenceScope.launch {
+                        val saved = runtime.chartPreferences.setChartSessionFor("main", value, enforceRange = plugin is RangeChartFeed)
+                        if (saved) chooseChartSession = false
+                        else if (value == com.unitrading.app.ChartSession.REGULAR && plugin is RangeChartFeed &&
+                            "main" in runtime.chartPreferences.preferences.value.chartRangeTicks) {
+                            chooseChartSession = false
+                            showRangeRthNotice = true
+                        }
+                    }
+                }), verticalAlignment = Alignment.CenterVertically) { RadioButton(selected, onClick = null); Spacer(Modifier.width(12.dp)); Text(value.label) }
             }
         } }, confirmButton = { TextButton({ chooseChartSession = false }) { Text("关闭") } },
     )
+    if (showRangeRthNotice) RangeRthNotice { showRangeRthNotice = false }
     if (manageCandleCache) AlertDialog(
         onDismissRequest = { manageCandleCache = false },
         title = { Text("K 线缓存") },

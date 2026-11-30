@@ -256,10 +256,22 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         preferences.value.chartSession == session || persist(preferences.value.copy(chartSession = session))
     }
 
-    suspend fun setChartSessionFor(chartId: String, session: ChartSession): Boolean = saveMutex.withLock {
+    suspend fun setChartSessionFor(chartId: String, session: ChartSession, enforceRange: Boolean = true): Boolean = saveMutex.withLock {
         require(chartId.isNotBlank() && chartId.length <= 64)
         val current = preferences.value
+        if (enforceRange && session == ChartSession.REGULAR && chartId in current.chartRangeTicks) {
+            error.value = "Range K 暂不支持 RTH，请先切换时间周期。"
+            return@withLock false
+        }
         current.chartSessions[chartId] == session || persist(current.copy(chartSessions = current.chartSessions + (chartId to session)))
+    }
+
+    /** Correct saved Range charts when an older layout or a different broker left an RTH selection. */
+    suspend fun enforceRangeSessions(): Boolean = saveMutex.withLock {
+        val current = preferences.value
+        val changed = current.chartRangeTicks.keys.filter { current.sessionForChart(it) != ChartSession.ELECTRONIC }
+        if (changed.isEmpty()) return@withLock true
+        persist(current.copy(chartSessions = current.chartSessions + changed.associateWith { ChartSession.ELECTRONIC }))
     }
 
     suspend fun clearChartSessions(chartIds: Set<String>): Boolean = saveMutex.withLock {
@@ -282,7 +294,12 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         require(ticks == null || ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS)
         val current = preferences.value
         val next = if (ticks == null) current.chartRangeTicks - chartId else current.chartRangeTicks + (chartId to ticks)
-        next == current.chartRangeTicks || persist(current.copy(chartRangeTicks = next))
+        // Setting or leaving Range must not bring back an RTH value inherited from an older layout.
+        val sessions = if (ticks != null || chartId in current.chartRangeTicks) {
+            current.chartSessions + (chartId to ChartSession.ELECTRONIC)
+        } else current.chartSessions
+        (next == current.chartRangeTicks && sessions == current.chartSessions) ||
+            persist(current.copy(chartRangeTicks = next, chartSessions = sessions))
     }
 
     suspend fun setChartTimeZone(zone: ChartTimeZone): Boolean = saveMutex.withLock {
