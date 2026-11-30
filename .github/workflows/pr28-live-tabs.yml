@@ -31,7 +31,7 @@ jobs:
         run: xvfb-run -a ./gradlew :composeApp:desktopTest --tests com.unitrading.ui.DesktopWorkspaceTabsUiTest --tests com.unitrading.ui.TabletWorkspaceTabsUiTest --tests com.unitrading.ui.MarketWatchLifecycleTest --tests com.unitrading.ui.ChartWindowsUiTest --no-daemon
       - name: Test Tradovate and Rithmic chart subscriptions
         if: success() || failure()
-        run: ./gradlew :tradovate-broker:desktopTest --tests com.unitrading.tradovate.IncrementalChartTest :rithmic-broker:desktopTest --tests com.unitrading.rithmic.RithmicBrokerTest --no-daemon
+        run: ./gradlew :tradovate-broker:desktopTest --tests com.unitrading.tradovate.IncrementalChartTest :rithmic-broker:desktopTest --tests com.unitrading.rithmic.RithmicBrokerTest --continue --no-daemon
       - name: Print failures
         if: failure()
         run: |

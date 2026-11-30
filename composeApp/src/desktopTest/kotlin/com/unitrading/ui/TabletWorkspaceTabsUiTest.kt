@@ -46,18 +46,18 @@ class TabletWorkspaceTabsUiTest {
             key(current) { Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(current) } }
         } }
         onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
-        waitUntil(10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("chart-symbol").performClick()
         onNodeWithTag("symbol-option-OTHRZ6").performClick()
         onNodeWithTag("interval-inline-1").performScrollTo().performClick()
         onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
-        waitUntil(10_000) { onAllNodesWithTag("workspace-tab-c2").fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c2").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("chart-symbol").performClick()
         onNodeWithTag("symbol-option-THRDZ6").performClick()
         onNodeWithTag("interval-inline-15").performScrollTo().performClick()
         val expected = setOf("TESTZ6" to Timeframe.M5, "OTHRZ6" to Timeframe.M1, "THRDZ6" to Timeframe.M15)
         onNodeWithTag("workspace-tab-main").performClick()
-        waitUntil(5_000) { broker.watched.lastOrNull()?.toSet() == expected }
+        waitUntil(timeoutMillis = 5_000) { broker.watched.lastOrNull()?.toSet() == expected }
         runOnIdle {
             assertTrue(broker.deliverBar("OTHRZ6" to Timeframe.M1, 800000))
             assertTrue(broker.deliverBar("THRDZ6" to Timeframe.M15, 810000))
@@ -66,12 +66,12 @@ class TabletWorkspaceTabsUiTest {
         }
         assertTrue(runBlocking { runtime.desktopWorkspaceSaver!!.invoke() })
         runOnIdle { runtime = newRuntime() }
-        waitUntil(10_000) { onAllNodesWithTag("workspace-tab-c2").fetchSemanticsNodes().isNotEmpty() }
-        waitUntil(5_000) { broker.watched.lastOrNull()?.toSet() == expected }
+        waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c2").fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 5_000) { broker.watched.lastOrNull()?.toSet() == expected }
         onNodeWithTag("workspace-tab-c1").performClick()
         onNodeWithTag("chart-symbol").assertTextContains("OTHRZ6", substring = true)
         onNodeWithTag("close-workspace-c2").performClick()
-        waitUntil(5_000) { ("THRDZ6" to Timeframe.M15) !in broker.watched.lastOrNull().orEmpty() }
+        waitUntil(timeoutMillis = 5_000) { ("THRDZ6" to Timeframe.M15) !in broker.watched.lastOrNull().orEmpty() }
         runOnIdle { assertTrue(!broker.deliverBar("THRDZ6" to Timeframe.M15, 820000)) }
     }
 
