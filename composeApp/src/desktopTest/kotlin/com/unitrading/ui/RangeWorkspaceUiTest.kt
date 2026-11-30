@@ -46,6 +46,7 @@ class RangeWorkspaceUiTest {
 
     @Test fun desktopRangeTabsShareDuplicatesAndRenderTheirOwnBars() = verify(ChartPlatform.DESKTOP)
     @Test fun tabletRangeTabsShareDuplicatesAndRenderTheirOwnBars() = verify(ChartPlatform.ANDROID)
+    @Test fun ipadRangeTabsShareDuplicatesAndRenderTheirOwnBars() = verify(ChartPlatform.IOS)
 
     private fun verify(platform: ChartPlatform) = runDesktopComposeUiTest(width = 1440, height = 900) {
         val broker = Broker()
@@ -66,13 +67,13 @@ class RangeWorkspaceUiTest {
         val first = RangeSeries("TESTZ6", 4)
         val second = RangeSeries("TESTZ6", 8)
         choose(4)
-        waitUntil(5_000) { broker.rangeCharts.value.keys == setOf(first) }
+        waitUntil(timeoutMillis = 5_000) { broker.rangeCharts.value.keys == setOf(first) }
         onNodeWithTag("trading-chart").assertExists()
         onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
-        waitUntil(10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(setOf(first), broker.rangeCharts.value.keys)
         choose(8)
-        waitUntil(5_000) { broker.rangeCharts.value.keys == setOf(first, second) }
+        waitUntil(timeoutMillis = 5_000) { broker.rangeCharts.value.keys == setOf(first, second) }
         onNodeWithTag("workspace-tab-main").performClick()
         onNodeWithTag("range-interval-active").assertTextContains("4r")
         runOnIdle { broker.update(second) }
@@ -84,7 +85,9 @@ class RangeWorkspaceUiTest {
         onNodeWithTag("range-interval-active").assertTextContains("8r")
         onNodeWithText("5509.25", useUnmergedTree = true).assertExists()
         onNodeWithTag("interval-inline-5").performScrollTo().performClick()
-        waitUntil(5_000) { broker.rangeCharts.value.keys == setOf(first) && broker.timeBroker.watched.lastOrNull()?.contains("TESTZ6" to Timeframe.M5) == true }
+        waitUntil(timeoutMillis = 5_000) {
+            broker.rangeCharts.value.keys == setOf(first) && broker.timeBroker.watched.lastOrNull()?.contains("TESTZ6" to Timeframe.M5) == true
+        }
         assertTrue(broker.timeBroker.placed.isEmpty())
     }
 }
