@@ -4,8 +4,38 @@ package com.unitrading.broker
 data class RangeSeries(val symbol: String, val ticks: Int) {
     init {
         require(symbol.isNotBlank())
-        require(ticks > 0)
+        require(ticks in 1..MAX_RANGE_TICKS)
     }
+}
+
+const val MAX_RANGE_TICKS = 10_000
+
+/** Opt-in interface for native broker range data. The full set includes the background tabs. */
+interface RangeChartFeed {
+    val rangeCharts: kotlinx.coroutines.flow.StateFlow<Map<RangeSeries, RangeChartSnapshot>>
+    fun watchRangeCharts(series: Set<RangeSeries>)
+    fun retryRangeChart(series: RangeSeries)
+}
+
+data class RangeChartSnapshot(
+    val candles: List<RangeCandle> = emptyList(),
+    val requestedAtMs: Long? = null,
+    val subscribed: Boolean = false,
+    val historyBars: Int? = null,
+    val liveUpdates: Int = 0,
+    val lastLiveAtMs: Long? = null,
+    val rejectedPackets: Int = 0,
+    val issue: RangeChartIssue? = null,
+    /** Only a numeric server status goes into the shared diagnostic, never an entire server response. */
+    val serverCode: Int? = null,
+)
+
+enum class RangeChartIssue(val label: String) {
+    DISCONNECTED("Range 行情已断开，等待重新订阅"),
+    REQUEST_FAILED("券商未接受 Range 行情请求，请检查行情权限或重试"),
+    HISTORY_UNAVAILABLE("未能读取券商 Range 历史，可重试"),
+    FORMAT_UNSUPPORTED("券商返回的 Range 数据格式暂不支持"),
+    INVALID_UPDATE("收到无法匹配的 Range 更新，可重试"),
 }
 
 /**
@@ -14,7 +44,8 @@ data class RangeSeries(val symbol: String, val ticks: Int) {
  */
 data class RangeCandle(val key: String, val timeMs: Long, val open: Long, val high: Long, val low: Long,
     val close: Long, val volume: Long? = null) {
-    internal fun valid() = key.isNotBlank() && low <= minOf(open, close) && high >= maxOf(open, close) &&
+    fun asCandle() = Candle(timeMs, open, high, low, close, volume)
+    internal fun valid() = key.isNotBlank() && timeMs >= 0 && low <= minOf(open, close) && high >= maxOf(open, close) &&
         (volume == null || volume >= 0)
 }
 
@@ -43,7 +74,15 @@ class RangeCandleBook(private val capacity: Int = 50_000) {
     }
 
     fun update(batch: List<RangeCandle>): Boolean {
+        if (batch.isEmpty()) return true
         if (!valid(batch)) return false
+        // Most live events only change the newest bar or append one more.
+        val last = candles.lastOrNull()
+        if (batch.size == 1 && last?.key == batch[0].key) {
+            if (candles.getOrNull(candles.lastIndex - 1)?.timeMs?.let { it > batch[0].timeMs } == true) return false
+            if (last != batch[0]) candles = candles.dropLast(1) + batch[0]
+            return true
+        }
         val next = candles.toMutableList()
         val positions = next.mapIndexed { index, candle -> candle.key to index }.toMap()
         for (candle in batch) {
@@ -55,6 +94,13 @@ class RangeCandleBook(private val capacity: Int = 50_000) {
         return true
     }
 
-    private fun valid(bars: List<RangeCandle>) = bars.all { it.valid() } &&
-        bars.map { it.key }.toSet().size == bars.size && bars.zipWithNext().all { (a, b) -> a.timeMs <= b.timeMs }
+    private fun valid(bars: List<RangeCandle>): Boolean {
+        val keys = HashSet<String>(bars.size)
+        var previous = Long.MIN_VALUE
+        for (bar in bars) {
+            if (!bar.valid() || bar.timeMs < previous || !keys.add(bar.key)) return false
+            previous = bar.timeMs
+        }
+        return true
+    }
 }

@@ -1,6 +1,7 @@
 package com.unitrading.tradovate
 
 import com.unitrading.broker.Candle
+import com.unitrading.broker.RangeSeries
 import com.unitrading.broker.Timeframe
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -112,6 +113,50 @@ class IncrementalChartTest {
     }
 
     private fun lastRange(wire: Wire) = wire.charts.last().getValue("timeRange").jsonObject
+
+    @Test fun nativeRangeSubscriptionsSurviveTabFocusAndRemainIndependentOfTimeBars() = runTest {
+        for (shared in listOf(false, true)) {
+            val wire = Wire().apply {
+                sameId = shared
+                serverBars = listOf(CACHE_NOW - BAR_STEP, CACHE_NOW - BAR_STEP)
+            }
+            val broker = ready(wire)
+            val mes4 = RangeSeries("MESZ6", 4)
+            val mes8 = RangeSeries("MESZ6", 8)
+            val mcl = RangeSeries("MCLF7", 12)
+            broker.watch("MNQZ6", Timeframe.M5)
+            runCurrent()
+            broker.watchRangeCharts(linkedSetOf(mes4, mes8, mcl))
+            runCurrent()
+            val ids = listOf(mes4, mes8, mcl).associateWith { series ->
+                wire.liveSubscriptions.single { it.first == series.symbol && it.second == series.ticks.toLong() }.third
+            }
+            val history = broker.rangeCharts.value.getValue(mes4)
+            assertEquals(2, history.candles.size)
+            assertEquals(2, history.candles.map { it.key }.distinct().size)
+            assertEquals(1, history.candles.map { it.timeMs }.distinct().size)
+            val before = wire.charts.count { it["chartDescription"]?.jsonObject?.str("elementSizeUnit") == "Range" }
+            broker.watchRangeCharts(linkedSetOf(mcl, mes4, mes8))
+            for ((i, series) in ids.keys.withIndex()) {
+                wire.bars(ids.getValue(series), CACHE_NOW + i, "550${i}.00", source = "s")
+            }
+            runCurrent()
+            assertEquals(before, wire.charts.count { it["chartDescription"]?.jsonObject?.str("elementSizeUnit") == "Range" })
+            ids.keys.forEachIndexed { i, series ->
+                val snapshot = broker.rangeCharts.value.getValue(series)
+                assertEquals(1, snapshot.liveUpdates)
+                assertEquals(5_500_000_000L + i * 1_000_000L, snapshot.candles.last().close)
+            }
+            broker.watchRangeCharts(setOf(mes4, mcl))
+            runCurrent()
+            assertTrue(ids.getValue(mes8).toString() in wire.cancelled)
+            assertFalse(ids.getValue(mes4).toString() in wire.cancelled)
+            assertFalse(mes8 in broker.rangeCharts.value)
+            assertTrue(broker.history("MNQZ6", Timeframe.M5).isNotEmpty())
+            broker.disconnect()
+            runCurrent()
+        }
+    }
 
     @Test fun threeBackgroundSymbolsContinueReceivingTheirOwnLiveBars() = runTest {
         val wire = Wire()

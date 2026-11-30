@@ -10,7 +10,7 @@ import kotlin.math.sqrt
 internal fun SceneBuilder.statsLines(first: DrawingPoint, second: DrawingPoint, a: Offset, b: Offset, withAngle: Boolean): List<String> {
     val diff = second.price - first.price
     val percent = if (first.price != 0.0) diff / first.price * 100 else 0.0
-    val bars = (c.index(second.timeMs) - c.index(first.timeMs)).roundToInt()
+    val bars = (c.index(second) - c.index(first)).roundToInt()
     return buildList {
         add("${ctx.priceDiff(diff)} (${signed(percent)}%) ${ctx.ticks(diff)}")
         add("$bars 根K线, ${formatSpan(second.timeMs - first.timeMs)}")
@@ -69,7 +69,7 @@ internal fun SceneBuilder.horizontalRay() {
     line(a, Offset(view.right, a.y))
     if (d.text.isNotBlank()) label(d.text, Offset(a.x + 8f * px, a.y - 2f * px), h = HAlign.LEFT, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic)
     if (s.showPrices) markPrice(d.points[0].price, always = true)
-    markTime(d.points[0].timeMs)
+    markTime(d.points[0])
 }
 
 internal fun SceneBuilder.verticalLine() {
@@ -77,7 +77,7 @@ internal fun SceneBuilder.verticalLine() {
     handle(0, Offset(pts[0].x, plot.center.y))
     fullHeightLine(pts[0].x)
     if (d.text.isNotBlank()) label(d.text, Offset(pts[0].x, plot.center.y), h = HAlign.LEFT, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, angle = -90f)
-    markTime(d.points[0].timeMs, always = true)
+    markTime(d.points[0], always = true)
 }
 
 internal fun SceneBuilder.crossLine() {
@@ -86,7 +86,7 @@ internal fun SceneBuilder.crossLine() {
     line(Offset(view.left, pts[0].y), Offset(view.right, pts[0].y))
     fullHeightLine(pts[0].x)
     markPrice(d.points[0].price, always = true)
-    markTime(d.points[0].timeMs, always = true)
+    markTime(d.points[0], always = true)
 }
 
 /** Vertical pixel offset of the third anchor from the a→b line, the channel's width. */
@@ -149,8 +149,8 @@ internal fun regression(values: List<Double>, first: Int): Regression? {
 
 internal fun SceneBuilder.regressionTrend() {
     if (pts.size < 2) { anchorHandles(); return }
-    val i1 = c.index(d.points[0].timeMs).roundToInt()
-    val i2 = c.index(d.points[1].timeMs).roundToInt()
+    val i1 = c.index(d.points[0]).roundToInt()
+    val i2 = c.index(d.points[1]).roundToInt()
     val first = minOf(i1, i2).coerceIn(0, c.total - 1)
     val last = maxOf(i1, i2).coerceIn(0, c.total - 1)
     val fit = regression(c.candles.subList(first, last + 1).map { it.close.toDouble() }, first)
@@ -176,7 +176,7 @@ internal fun SceneBuilder.regressionTrend() {
     line(m1, m2, StrokeSpec(Color(0xFFF23645).copy(alpha = .8f), px, DrawingDash.DASHED))
     if (s.showLabels) label(formatRatio(fit.pearson, 3), Offset(x1, lowerStart + 4f * px), color = base, h = HAlign.LEFT, v = VAlign.TOP, hit = false)
     handle(0, Offset(x1, startY)); handle(1, Offset(x2, endY))
-    markTime(c.timeAt(first.toDouble())); markTime(c.timeAt(last.toDouble()))
+    markTime(c.pointAtIndex(first.toDouble(), 0.0)); markTime(c.pointAtIndex(last.toDouble(), 0.0))
 }
 
 internal fun SceneBuilder.flatTopBottom() {

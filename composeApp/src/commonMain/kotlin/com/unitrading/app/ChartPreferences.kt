@@ -104,6 +104,8 @@ data class ChartPreferences(
     val chartSessions: Map<String, ChartSession> = emptyMap(),
     /** Display style belongs to a chart cell, so switching tabs keeps their individual choices. */
     val chartStyles: Map<String, ChartStyle> = emptyMap(),
+    /** Price increment count for each chart currently displaying a Range series. */
+    val chartRangeTicks: Map<String, Int> = emptyMap(),
 ) {
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession
     fun styleForChart(chartId: String): ChartStyle = chartStyles[chartId] ?: ChartStyle.CANDLES
@@ -119,6 +121,9 @@ data class ChartPreferences(
         }) { "绘图布局标识无效" }
         require(chartSessions.size <= 64 && chartSessions.keys.all { it.isNotBlank() && it.length <= 64 }) { "图表时段设置无效" }
         require(chartStyles.size <= 64 && chartStyles.keys.all { it.isNotBlank() && it.length <= 64 }) { "图表类型设置无效" }
+        require(chartRangeTicks.size <= 64 && chartRangeTicks.all { (key, ticks) ->
+            key.isNotBlank() && key.length <= 64 && ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS
+        }) { "Range 设置无效" }
         require((favoriteLengths + customLengths + listOfNotNull(lastLength)).all { it in 1..Timeframe.MAX_SECONDS }) { "周期超出范围" }
         require(favoriteLengths.distinct() == favoriteLengths && customLengths.distinct() == customLengths) { "周期重复" }
         require(favoriteLengths.size <= MAX_FAVORITES) { "收藏周期最多 $MAX_FAVORITES 个" }
@@ -248,14 +253,23 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         val current = preferences.value
         val remaining = current.chartSessions - chartIds
         val remainingStyles = current.chartStyles - chartIds
-        (remaining == current.chartSessions && remainingStyles == current.chartStyles) ||
-            persist(current.copy(chartSessions = remaining, chartStyles = remainingStyles))
+        val remainingRanges = current.chartRangeTicks - chartIds
+        (remaining == current.chartSessions && remainingStyles == current.chartStyles && remainingRanges == current.chartRangeTicks) ||
+            persist(current.copy(chartSessions = remaining, chartStyles = remainingStyles, chartRangeTicks = remainingRanges))
     }
 
     suspend fun setChartStyleFor(chartId: String, style: ChartStyle): Boolean = saveMutex.withLock {
         require(chartId.isNotBlank() && chartId.length <= 64)
         val current = preferences.value
         current.styleForChart(chartId) == style || persist(current.copy(chartStyles = current.chartStyles + (chartId to style)))
+    }
+
+    suspend fun setRangeTicksFor(chartId: String, ticks: Int?): Boolean = saveMutex.withLock {
+        require(chartId.isNotBlank() && chartId.length <= 64)
+        require(ticks == null || ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS)
+        val current = preferences.value
+        val next = if (ticks == null) current.chartRangeTicks - chartId else current.chartRangeTicks + (chartId to ticks)
+        next == current.chartRangeTicks || persist(current.copy(chartRangeTicks = next))
     }
 
     suspend fun setChartTimeZone(zone: ChartTimeZone): Boolean = saveMutex.withLock {

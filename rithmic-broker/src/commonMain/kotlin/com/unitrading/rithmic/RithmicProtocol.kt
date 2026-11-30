@@ -202,7 +202,12 @@ internal object Rt {
     const val RESPONSE_TIME_BAR_UPDATE = 201
     const val REQUEST_TIME_BAR_REPLAY = 202
     const val RESPONSE_TIME_BAR_REPLAY = 203
+    const val REQUEST_TICK_BAR_UPDATE = 204
+    const val RESPONSE_TICK_BAR_UPDATE = 205
+    const val REQUEST_TICK_BAR_REPLAY = 206
+    const val RESPONSE_TICK_BAR_REPLAY = 207
     const val TIME_BAR = 250
+    const val TICK_BAR = 251
     const val REQUEST_LOGIN_INFO = 300
     const val RESPONSE_LOGIN_INFO = 301
     const val REQUEST_ACCOUNT_LIST = 302

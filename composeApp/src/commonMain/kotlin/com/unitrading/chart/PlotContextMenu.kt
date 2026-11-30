@@ -41,7 +41,7 @@ internal data class PlotOrder(val side: Side, val kind: OrderKind)
  * quote does not change the item under the pointer.
  */
 internal data class PlotMenu(val at: Offset, val price: Long, val orders: List<PlotOrder>, val desktop: Boolean = false,
-    val timeMs: Long? = null, val longPress: Boolean = false)
+    val timeMs: Long? = null, val longPress: Boolean = false, val rangeBarKey: String? = null)
 
 internal class PlotMenuActions(
     val copyPrice: () -> Unit,

@@ -58,6 +58,9 @@ import com.unitrading.chart.ChartChrome
 import com.unitrading.chart.ChartOrderActions
 import com.unitrading.chart.IntervalOptions
 import com.unitrading.chart.LineAction
+import com.unitrading.chart.RangeDiagnosticDialog
+import com.unitrading.chart.RangeDiagnosticTarget
+import com.unitrading.chart.RangeIntervalOptions
 import com.unitrading.chart.TradingChart
 import com.unitrading.tradovate.TradovateLogin
 import kotlinx.coroutines.CancellationException
@@ -362,6 +365,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             workspace in liveWorkspaces && (0 until layoutOf(workspace).count).any { cellId(workspace, it) == id }
         }
         val chartSymbols = liveParkedCharts.values.mapTo(mutableSetOf()) { it.symbol }
+        if (plugin is RangeChartFeed) chartSymbols.add(restoring ?: symbol)
         if (tabsEnabled) {
             (listOf(MAIN_CHART) + chartOrder).forEach { workspace ->
                 val selected = workspaceSelected[workspace] ?: workspace
@@ -449,6 +453,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val tradingPreferences by runtime.tradingPreferences.preferences.collectAsState()
         val skipConfirmation = tradingPreferences.skipConfirmation
         val chartPreferences by runtime.chartPreferences.preferences.collectAsState()
+        val rangeFeed = plugin as? RangeChartFeed
+        var showRangeDiagnostics by remember(plugin) { mutableStateOf(false) }
+        fun rangeTicksFor(chartId: String) = chartPreferences.chartRangeTicks[chartId].takeIf { rangeFeed != null }
         val historyVisible by runtime.chartPreferences.historyVisible.collectAsState()
         val priceAxis by runtime.chartPreferences.priceAxis.collectAsState()
         val lockedCrosshairTime by runtime.chartLockedTime.collectAsState()
@@ -523,12 +530,25 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 ?.let { QuantityCapacityState(it.maximum, it.message) } ?: QuantityCapacityState()
         LaunchedEffect(runtime) { runtime.run() }
         // Keep every open tab's actual timeframe live; only the focused chart takes priority.
-        val watchedCharts = listOf(ChartSlot(activeChart, symbol, timeframe)) + liveParkedCharts.values.filter { it.id != activeChart }
+        val watchedCharts = listOf(ChartSlot(activeChart, restoring ?: symbol, timeframe)) + liveParkedCharts.values.filter { it.id != activeChart }
+        val rangeCharts = watchedCharts.mapNotNull { slot ->
+            val ticks = rangeTicksFor(slot.id) ?: return@mapNotNull null
+            val spec = catalog.instruments.firstOrNull { it.symbol == slot.symbol }
+            val series = spec?.executionSymbol?.let { RangeSeries(it, ticks) }
+            RangeDiagnosticTarget(slot.symbol, series, ticks, spec?.priceDecimals ?: 0)
+        }
+        val rangeSeries = rangeCharts.mapNotNull { it.series }.toSet()
+        LaunchedEffect(rangeFeed, rangeSeries) { rangeFeed?.watchRangeCharts(rangeSeries) }
+        DisposableEffect(rangeFeed) { onDispose { rangeFeed?.watchRangeCharts(emptySet()) } }
+        if (rangeFeed != null && showRangeDiagnostics) {
+            RangeDiagnosticDialog(rangeFeed, plugin.descriptor.environment, rangeCharts) { showRangeDiagnostics = false }
+        }
+        val timeCharts = watchedCharts.filter { rangeTicksFor(it.id) == null }
         val regularHistory = plugin as? RegularChartHistory
-        val regularCharts = watchedCharts.filter { chartPreferences.sessionForChart(it.id) == ChartSession.REGULAR }
+        val regularCharts = timeCharts.filter { chartPreferences.sessionForChart(it.id) == ChartSession.REGULAR }
         val regularTargets = regularCharts.map { it.symbol to it.timeframe }
             .filter { (name, frame) -> supportsRegularHistory(name, frame) }.distinct()
-        val liveSeries = watchedCharts.map { slot ->
+        val liveSeries = timeCharts.map { slot ->
             slot.symbol to chartSessionSource(slot.symbol, slot.timeframe, slot in regularCharts)
         }.distinct()
         val extendedSeries = if (regularHistory != null) emptySet() else regularCharts
@@ -658,6 +678,22 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             if (catalog.instruments.any { it.symbol == target.symbol }) showSymbol(target.symbol) else restoring = target.symbol
             timeframe = target.timeframe
         }
+        fun setRangeInterval(chartId: String, ticks: Int?) {
+            scope.launch {
+                if (!runtime.chartPreferences.setRangeTicksFor(chartId, ticks)) showNotice("无法保存图表周期，请重试", attention = true)
+            }
+        }
+        fun selectTimeframe(chartId: String, frame: Timeframe) {
+            activateChart(chartId)
+            if (activeChart != chartId) return
+            timeframe = frame
+            if (rangeTicksFor(chartId) != null) setRangeInterval(chartId, null)
+        }
+        fun intervalsFor(chartId: String) = if (rangeFeed == null) intervals else intervals.copy(
+            range = RangeIntervalOptions(rangeTicksFor(chartId),
+                onSelect = { ticks -> setRangeInterval(chartId, ticks) },
+                onDiagnostics = { showRangeDiagnostics = true }),
+        )
         /** Opens one more chart window, on the symbol and interval of the chart being worked on. */
         fun openChart(detached: Boolean = false) {
             if (chartOpening || accountOperationPending()) return
@@ -666,6 +702,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             val sourceId = activeChart
             val sourceSymbol = restoring ?: chosenSymbol
             val sourceFrame = timeframe
+            val sourceRange = rangeTicksFor(sourceId)
             val sourceIndicators = runtime.indicatorsForChart(sourceId).settings.value
             chartOpening = true
             scope.launch {
@@ -673,6 +710,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     if (!runtime.prepareNewDrawingLayout(id)) error("新布局的绘图设置无法保存")
                     runtime.drawingsForChart(id).copySymbolFrom(runtime.drawingsForChart(sourceId), sourceSymbol)
                     if (!runtime.indicatorsForChart(id).apply(sourceIndicators)) error("指标设置无法保存")
+                    if (!runtime.chartPreferences.setRangeTicksFor(id, sourceRange)) error("图表周期无法保存")
                     parkedCharts = parkedCharts + (id to ChartSlot(id, sourceSymbol, sourceFrame))
                     chartOrder = chartOrder + id
                     workspaceOrder = workspaceOrder + id
@@ -694,6 +732,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             val source = chartSlot(workspaceSelected[workspace] ?: workspace) ?: ChartSlot(workspace, symbol, timeframe)
             val missing = ids.filter { it != activeChart && it !in parkedCharts }
             parkedCharts = parkedCharts + missing.associateWith { ChartSlot(it, source.symbol, source.timeframe) }
+            rangeTicksFor(source.id)?.let { ticks -> missing.forEach { setRangeInterval(it, ticks) } }
             workspaceLayouts[workspace] = layout
         }
         fun reorderWorkspaces(visibleOrder: List<String>) {
@@ -1283,9 +1322,26 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val shownTimeframe = parked?.timeframe ?: timeframe
                     val shownExecution = shownInstrument.executionSymbol
                     val shownQuote = if (active) quote else market.quotes[shownExecution]
-                    val regularSession = chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
-                    val sessionResult = displayedChartHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, market.revision)
-                    val olderHistory = remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession) {
+                    val rangeTicks = rangeTicksFor(chartId)
+                    val rangeKey = if (rangeTicks != null && shownExecution != null) RangeSeries(shownExecution, rangeTicks) else null
+                    val rangeSnapshot = if (rangeKey != null && rangeFeed != null) {
+                        val updates = remember(rangeFeed, rangeKey) { rangeFeed.rangeCharts.map { it[rangeKey] }.distinctUntilChanged() }
+                        updates.collectAsState(rangeFeed.rangeCharts.value[rangeKey]).value
+                    } else null
+                    val rangeBars = if (rangeTicks != null) rangeSnapshot?.candles.orEmpty() else null
+                    val rangeIssue = rangeSnapshot?.issue
+                    val rangeNotice = if (rangeTicks == null) null else when {
+                        shownExecution == null -> "等待连续合约匹配实际月份"
+                        rangeIssue != null -> rangeIssue.label
+                        !market.connected -> "Range 行情连接中断，等待重连"
+                        rangeSnapshot?.historyBars == null -> "正在获取券商 Range 行情"
+                        rangeBars.isNullOrEmpty() -> "当前合约暂未返回 Range K 线"
+                        else -> null
+                    }
+                    val regularSession = rangeTicks == null && chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
+                    val sessionResult = if (rangeBars == null) displayedChartHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, market.revision)
+                    else SessionResult(remember(rangeBars) { rangeBars.map(RangeCandle::asCandle) }, rangeNotice)
+                    val olderHistory = if (rangeBars != null) null else remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession) {
                         DesktopOlderHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, scope)
                     }
                     if (olderHistory != null) {
@@ -1373,13 +1429,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         else if (!tablet && (!chartCompact || drawings.toolbarOpen)) com.unitrading.chart.drawing.DrawingToolbar(drawings, chartIndicatorSettings.indicators.size,
                             { scope.launch { indicatorController.apply(com.unitrading.app.IndicatorSettings()) } })
                     }
-                    TradingChart("$brokerId/$displayedAccountId/${plugin.hashCode()}", shownInstrument, shownQuote, shownCandles, shownTimeframe, { frame -> activateChart(chartId); timeframe = frame },
+                    TradingChart("$brokerId/$displayedAccountId/${plugin.hashCode()}", shownInstrument, shownQuote, shownCandles, shownTimeframe, { frame -> selectTimeframe(chartId, frame) },
                         displayedAccount.positions.filter { it.symbol == shownExecution },
                         displayedAccount.trades.filter { it.symbol == shownExecution },
                         selectedPositionId.takeIf { active }, focusedTrade.takeIf { active }, chartDraft.takeIf { draftShown }, preview.takeIf { draftShown },
                         displayedAccount.orders.filter { it.request.symbol == shownExecution }, actions,
                         Modifier.weight(1f).fillMaxHeight(), environment = plugin.descriptor.environment, executions = displayedAccount.executions.filter { it.symbol == shownExecution }, indicators = if (drawings.hideIndicators) emptyList() else chartIndicatorSettings.indicators, onIndicators = { activateChart(chartId); indicatorChartId = chartId; showIndicators = true }, focusedExecution = focusedExecution.takeIf { active },
-                        instruments = watchInstruments, onSymbol = { value -> activateChart(chartId); chooseSymbol(value) }, intervals = intervals, connected = market.connected,
+                        instruments = watchInstruments, onSymbol = { value -> activateChart(chartId); chooseSymbol(value) }, intervals = intervalsFor(chartId),
+                        connected = market.connected && (rangeTicks == null || rangeSnapshot?.subscribed == true),
                         indicatorPaneFractions = chartPreferences.indicatorPaneFractions,
                         onIndicatorPaneFractions = { fractions -> scope.launch { runtime.chartPreferences.setIndicatorPaneFractions(fractions) } },
                         onSide = { side -> onActive {
@@ -1398,13 +1455,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             },
                             sharedToolbar = shared, layerState = if (shared) layersFor(chartId) else null,
                             chartStyle = chartPreferences.styleForChart(chartId),
+                            rangeBars = rangeBars, rangeSeries = rangeKey,
                             onChartStyle = { style -> scope.launch { runtime.chartPreferences.setChartStyleFor(chartId, style) } },
                             desktopAxisStyle = desktopStyle, tabletCompactAxis = tablet,
                             showDrawingToolbarToggle = !workspaceFullscreen(chartWorkspace), showNavigation = !desktopStyle || tablet,
                             statusQuote = shownInstrument.priceSymbol?.let { market.quotes[it] },
                             showWatermark = desktopStyle && chartPreferences.showChartWatermark,
                             chartTimeZone = chartPreferences.chartTimeZone, sessionNotice = sessionResult.notice,
-                            historyNotice = olderHistory?.notice,
+                            historyNotice = rangeNotice ?: olderHistory?.notice,
                             onNeedEarlierHistory = requestOlder,
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
                             regularSession = regularSession && shownTimeframe.seconds <= Timeframe.DAY && sessionResult.notice == null,
@@ -1477,7 +1535,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val indicatorSettings by indicatorController.settings.collectAsState()
                     fun work(action: () -> Unit) { activateChart(target); action() }
                     ChartToolbar(selectedInstrument, watchInstruments.ifEmpty { listOf(selectedInstrument) },
-                        { value -> work { chooseSymbol(value) } }, selectedFrame, { value -> work { timeframe = value } }, intervals,
+                        { value -> work { chooseSymbol(value) } }, selectedFrame, { value -> selectTimeframe(target, value) }, intervalsFor(target),
                         listOf(
                             ChartToggle("仓位", currentLayers.showPositions) { currentLayers.showPositions = !currentLayers.showPositions },
                             ChartToggle("挂单", currentLayers.showOrders) { currentLayers.showOrders = !currentLayers.showOrders },
@@ -1500,7 +1558,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         },
                         additionalControls = {
                             ChartLayoutMenu(layoutOf(workspace)) { selectSplitLayout(workspace, it) }
-                            if (desktopStyle) ChartSessionControls(chartPreferences.sessionForChart(target),
+                            if (desktopStyle && rangeTicksFor(target) == null) ChartSessionControls(chartPreferences.sessionForChart(target),
                                 onSession = { value -> scope.launch { runtime.chartPreferences.setChartSessionFor(target, value) } })
                             if (desktopStyle) AssistChip(onClick = { replaySetup = true }, modifier = Modifier.testTag("open-historical-replay"), label = { Text("回放") },
                                 leadingIcon = { Icon(AppIcons.ReplayEntry, null, Modifier.size(18.dp)) },

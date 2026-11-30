@@ -34,7 +34,7 @@ class TradovateBroker(
     candleCacheStore: CandleCacheStore? = null,
     private val chartCacheBars: Int = CHART_BARS,
     private val chartCacheCapacity: Int = chartCacheBars,
-) : BrokerPlugin, RegularChartHistory {
+) : BrokerPlugin, RegularChartHistory, RangeChartFeed {
     override val descriptor = BrokerDescriptor("tradovate-${credentials.environment.wire}-${credentials.userId}",
         "Tradovate ${credentials.environment.wire.replaceFirstChar(Char::uppercaseChar)}", "服务器行情与净额期货账户", credentials.environment == TradovateEnvironment.DEMO,
         if (credentials.environment == TradovateEnvironment.DEMO) BrokerEnvironment.REMOTE_DEMO else BrokerEnvironment.LIVE)
@@ -156,6 +156,11 @@ class TradovateBroker(
     }
     private data class ChartChannel(val wireId: JsonPrimitive, val page: ChartPage, val historical: Boolean, val shared: Boolean)
     private val charts = mutableMapOf<String, ChartChannel>()
+    private val rangeTargets = MutableStateFlow(emptySet<RangeSeries>())
+    private val mutableRangeCharts = MutableStateFlow(emptyMap<RangeSeries, RangeChartSnapshot>())
+    override val rangeCharts = mutableRangeCharts.asStateFlow()
+    private val rangeSubscriptions = mutableMapOf<RangeSeries, TradovateRangeStream>()
+    private val rangeChannels = mutableMapOf<String, TradovateRangeStream>()
     private var priceMonitorJob: Job? = null
     private val priceMonitorRetryAt = mutableMapOf<String, Long>()
     // Arrival times, not candle timestamps: the latter stay fixed throughout the bar.
@@ -274,6 +279,7 @@ class TradovateBroker(
         onProgress(status)
         startLatencyProbe(account)
         watched.forEach { startWatch(it) }
+        reconcileRangeCharts()
         refreshQuoteWatch()
         startPreload()
         maintenance?.cancel()
@@ -484,6 +490,7 @@ class TradovateBroker(
             val socket = TradovateSocket(wire.socket(credentials.hosts.marketUrl), scope, ::marketEvent) {
                 marketReady = false; problem = "行情已断开，交易已暂停"; publish()
                 mutableOrderFlow.value = OrderFlowSnapshot(statusMessage = "行情已断开，深度已清空")
+                scope.launch { lock.withLock { if (!marketReady) resetRangeCharts() } }
                 scheduleReconnect()
             }
             marketSocket = socket
@@ -516,6 +523,7 @@ class TradovateBroker(
                     pendingChartCancellations.clear()
                     accountSocket?.close(); marketSocket?.close(); marketReady = false
                     charts.clear(); priceMonitorRetryAt.clear(); continuousChartProgress.clear(); continuousChartLiveBar.clear(); continuousChartRetryAfter.clear(); preloadCharts.clear(); subscribedQuotes.clear(); discardedCharts.clear(); earlyCharts.clear()
+                    lock.withLock { resetRangeCharts() }
                     volumeCharts.values.forEach { it.result.completeExceptionally(IllegalStateException("行情已重连")) }; volumeCharts.clear()
                     connect()
                     return@launch
@@ -532,6 +540,7 @@ class TradovateBroker(
         publish()
         latencyJob?.cancel(); maintenance?.cancel(); quoteWatchJob?.cancel(); continuousJob?.cancel(); priceMonitorJob?.cancel(); reconnectJob?.cancel(); watchJobs.values.toList().forEach { it.cancel() }; metadataJob?.cancel(); balanceJob?.cancel(); recoveryJob?.cancel(); historyDetailsJob?.cancel()
         scope.launch {
+            lock.withLock { resetRangeCharts() }
             val pendingQuotes = lock.withLock { quoteWatchJobs.values.toList().also { quoteWatchJobs.clear() } }
             pendingQuotes.forEach { it.cancel() }
             pendingQuotes.joinAll()
@@ -1324,6 +1333,104 @@ class TradovateBroker(
     }
     override fun watch(symbol: String, timeframe: Timeframe) = watchAll(listOf(symbol to timeframe))
 
+    override fun watchRangeCharts(series: Set<RangeSeries>) {
+        if (!stopped && rangeTargets.value != series) {
+            rangeTargets.value = series.toSet()
+            reconcileRangeCharts()
+        }
+    }
+
+    override fun retryRangeChart(series: RangeSeries) {
+        if (!stopped && series in rangeTargets.value) reconcileRangeCharts(retry = series)
+    }
+
+    private fun reconcileRangeCharts(retry: RangeSeries? = null) {
+        if (rangeTargets.value.isEmpty() && mutableRangeCharts.value.isEmpty()) return
+        scope.launch {
+            chartWatchLock.withLock watchLock@ {
+                val socket = marketSocket
+                val desired = rangeTargets.value
+                val ids = lock.withLock {
+                    val changes = rangeSubscriptionChange(rangeSubscriptions.keys, desired)
+                    mutableRangeCharts.value = mutableRangeCharts.value.filterKeys { it in desired && it != retry }
+                    (changes.unsubscribe + listOfNotNull(retry)).mapNotNull { series ->
+                        val stream = rangeSubscriptions.remove(series) ?: return@mapNotNull null
+                        stream.historyTimeout?.cancel()
+                        for (id in listOfNotNull(stream.historicalId, stream.realtimeId)) {
+                            cancelledChartIds.add(id)
+                            rangeChannels.remove(id)
+                        }
+                        stream.cancelId
+                    }
+                }
+                if (socket == null || !marketReady || stopped) return@watchLock
+                if (ids.isNotEmpty()) cancelExtraCharts(socket, ids)
+                for (series in desired) {
+                    if (series !in rangeTargets.value || !marketReady || marketSocket !== socket || stopped) continue
+                    val stream = lock.withLock {
+                        if (series in rangeSubscriptions || mutableRangeCharts.value[series]?.issue == RangeChartIssue.REQUEST_FAILED) null
+                        else TradovateRangeStream(series, now()).also {
+                            rangeSubscriptions[series] = it
+                            setRangeSnapshot(series, it.snapshot)
+                        }
+                    } ?: continue
+                    try {
+                        val overflow = lock.withLock { earlyChartOverflow }
+                        val response = requestMarketChart(socket, rangeChartRequest(series, RANGE_HISTORY_BARS))
+                        lock.withLock {
+                            if (marketSocket !== socket || rangeSubscriptions[series] !== stream) return@withLock
+                            stream.bind(response)
+                            for (id in listOfNotNull(stream.historicalId, stream.realtimeId)) {
+                                cancelledChartIds.remove(id)
+                                pendingChartCancellations.remove(id)
+                                rangeChannels[id] = stream
+                            }
+                            drainEarlyCharts()
+                            if (overflow != earlyChartOverflow) stream.historyFailed()
+                            setRangeSnapshot(series, stream.snapshot)
+                            if (stream.snapshot.historyBars == null) stream.historyTimeout = scope.launch {
+                                delay(30_000)
+                                lock.withLock {
+                                    if (rangeSubscriptions[series] === stream && marketReady) {
+                                        stream.historyFailed()
+                                        setRangeSnapshot(series, stream.snapshot)
+                                    }
+                                }
+                            }
+                        }
+                    } catch (error: TimeoutCancellationException) {
+                        // A late acknowledgement could otherwise leave a live chart with no owner.
+                        resetChartConnection(socket)
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (error: Exception) {
+                        val code = (error as? TradovateRemoteException)?.status
+                        if (code == 0) resetChartConnection(socket)
+                        lock.withLock {
+                            if (rangeSubscriptions[series] === stream) {
+                                rangeSubscriptions.remove(series)
+                                setRangeSnapshot(series, stream.snapshot.copy(issue = RangeChartIssue.REQUEST_FAILED, serverCode = code))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Protected by the broker lock; market state and time-bar caches never carry range data. */
+    private fun setRangeSnapshot(series: RangeSeries, snapshot: RangeChartSnapshot) {
+        if (series in rangeTargets.value) mutableRangeCharts.value = mutableRangeCharts.value + (series to snapshot)
+    }
+
+    private fun resetRangeCharts() {
+        rangeSubscriptions.values.forEach { it.historyTimeout?.cancel() }
+        rangeSubscriptions.clear()
+        rangeChannels.clear()
+        mutableRangeCharts.value = mutableRangeCharts.value.filterKeys { it in rangeTargets.value }.mapValues { (_, snapshot) ->
+            snapshot.copy(subscribed = false, issue = RangeChartIssue.DISCONNECTED)
+        }
+    }
+
     private var extendedHistory = emptySet<Pair<String, Timeframe>>()
     override fun watchAll(series: List<Pair<String, Timeframe>>) = watchAllWithExtendedHistory(series, emptySet())
 
@@ -1544,7 +1651,7 @@ class TradovateBroker(
 
     private suspend fun resetChartConnection(socket: TradovateSocket) {
         if (marketSocket !== socket) return
-        lock.withLock { marketReady = false; problem = "历史订阅超时，正在重建行情连接"; publish() }
+        lock.withLock { marketReady = false; resetRangeCharts(); problem = "历史订阅超时，正在重建行情连接"; publish() }
         runCatching { socket.close() }
         scheduleReconnect()
     }
@@ -1880,17 +1987,17 @@ class TradovateBroker(
             }
             if (lock.withLock { !load.failed }) withTimeout(PRELOAD_PAGE_TIMEOUT_MS) { page.ended.await() }
         } finally {
-            withContext(NonCancellable) { retired = cancelPreloadCharts(socket, ids) }
+            withContext(NonCancellable) { retired = cancelExtraCharts(socket, ids) }
         }
         // Reading on would open one more subscription for each one the server keeps.
         check(retired) { "历史订阅未能取消" }
     }
 
     /**
-     * Retires a background page's subscriptions and says whether the server confirmed it. What it did not confirm
+     * Retires subscriptions outside the time-bar watch and says whether the server confirmed it. What it did not confirm
      * stays pending for the next cleanup, here or the chart's; the connection the quotes use is not reset for it.
      */
-    private suspend fun cancelPreloadCharts(socket: TradovateSocket, ids: List<JsonPrimitive>): Boolean = chartCancelLock.withLock {
+    private suspend fun cancelExtraCharts(socket: TradovateSocket, ids: List<JsonPrimitive>): Boolean = chartCancelLock.withLock {
         val pending = lock.withLock {
             for (id in ids) {
                 val key = chartSubscriptionKey(id) ?: continue
@@ -2050,13 +2157,27 @@ class TradovateBroker(
                 bestBid = book.bids.firstOrNull(), bestAsk = book.asks.firstOrNull(), depthStatus = DepthStatus.AVAILABLE,
                 connected = true, statusMessage = "实时盘口 · 只读")
         }
-        if (frame.str("e") == "chart") data.array("charts").forEach(::chartEvent)
+        if (frame.str("e") == "chart") {
+            val packets = data.array("charts")
+            val rangeOnly = packets.isNotEmpty() && packets.all { chartSubscriptionKey(it["id"]) in rangeChannels }
+            packets.forEach(::chartEvent)
+            // Range charts have their own state flow. Their faster snapshots need no account rebuild.
+            if (rangeOnly) return@withLock
+        }
         rebuild()
     }
 
     private fun chartEvent(chart: JsonObject) {
         val subscription = chartSubscriptionKey(chart["id"])
         if (subscription in cancelledChartIds) return
+        val rangeStream = subscription?.let(rangeChannels::get)
+        if (rangeStream != null) {
+            if (marketReady && rangeStream.series in rangeTargets.value) {
+                rangeStream.accept(subscription, chart, now())
+                setRangeSnapshot(rangeStream.series, rangeStream.snapshot)
+            }
+            return
+        }
         volumeCharts[subscription]?.let { collector ->
             collector.accept(chart)
             return

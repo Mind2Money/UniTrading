@@ -47,8 +47,8 @@ internal fun SceneBuilder.position() {
     val yStop = pts[3].y
     fillArea(rectPoints(Offset(x1, yEntry), Offset(x2, yTarget)), PROFIT.copy(alpha = .2f), hit = true)
     fillArea(rectPoints(Offset(x1, yEntry), Offset(x2, yStop)), LOSS.copy(alpha = .2f), hit = true)
-    val firstBar = c.index(d.points[0].timeMs).roundToInt()
-    val lastBar = c.index(d.points[1].timeMs).roundToInt()
+    val firstBar = c.index(d.points[0]).roundToInt()
+    val lastBar = c.index(d.points[1]).roundToInt()
     val outcome = evaluatePosition(c.candles, min(firstBar, lastBar), max(firstBar, lastBar), long, entry, target, stop)
     if (outcome.filled) {
         val exitX = c.xOfIndex(outcome.exitIndex.toDouble()).coerceIn(min(x1, x2), max(x1, x2))
@@ -81,7 +81,7 @@ internal fun SceneBuilder.position() {
         h = HAlign.CENTER, v = if (above) VAlign.TOP else VAlign.BOTTOM, sizeSp = font, background = LOSS, padding = 3f * px, hit = false)
     handle(0, Offset(x1, yEntry)); handle(1, Offset(x2, yEntry)); handle(2, Offset(x1, yTarget)); handle(3, Offset(x1, yStop))
     if (s.showPrices) { markPrice(entry, Color(0xFF808080)); markPrice(target, PROFIT); markPrice(stop, LOSS) }
-    markTime(d.points[0].timeMs); markTime(d.points[1].timeMs)
+    markTime(d.points[0]); markTime(d.points[1])
 }
 
 internal enum class ForecastStatus(val label: String, val color: Color, val text: Color) {
@@ -109,12 +109,12 @@ internal fun SceneBuilder.forecast() {
     val source = d.points[0].price
     val target = d.points[1].price
     val diff = target - source
-    val status = forecastStatus(c.candles, c.index(d.points[0].timeMs).roundToInt(), c.index(d.points[1].timeMs).roundToInt(), source, target, d.points[1].timeMs)
+    val status = forecastStatus(c.candles, c.index(d.points[0]).roundToInt(), c.index(d.points[1]).roundToInt(), source, target, d.points[1].timeMs)
     val labelText = Color.White
     label("${ctx.price(source)}\n${formatDate(d.points[0].timeMs, ctx.zoneId)}", Offset(a.x, a.y + 8f * px), color = labelText, h = HAlign.CENTER, v = VAlign.TOP, background = base, padding = 4f * px, hit = false)
     val percent = if (source != 0.0) diff / source * 100 else 0.0
     val up = b.y <= a.y
-    val box = label("${ctx.priceDiff(diff)} (${signed(percent)}%) ${ctx.ticks(diff)}\n${formatDate(d.points[1].timeMs, ctx.zoneId)}\n${(c.index(d.points[1].timeMs) - c.index(d.points[0].timeMs)).roundToInt()} 根K线",
+    val box = label("${ctx.priceDiff(diff)} (${signed(percent)}%) ${ctx.ticks(diff)}\n${formatDate(d.points[1].timeMs, ctx.zoneId)}\n${(c.index(d.points[1]) - c.index(d.points[0])).roundToInt()} 根K线",
         Offset(b.x, b.y + (if (up) -8f else 8f) * px), color = labelText, h = HAlign.CENTER, v = if (up) VAlign.BOTTOM else VAlign.TOP, background = base, padding = 4f * px, hit = false)
     label(status.label, Offset(box.center.x, if (up) box.top - 2f * px else box.bottom + 2f * px), color = status.text, h = HAlign.CENTER, v = if (up) VAlign.BOTTOM else VAlign.TOP, background = status.color, padding = 3f * px, hit = false)
 }
@@ -122,8 +122,8 @@ internal fun SceneBuilder.forecast() {
 internal fun SceneBuilder.barsPattern() {
     anchorHandles()
     if (pts.size < 2) return
-    val i1 = c.index(d.points[0].timeMs).roundToInt().coerceIn(0, c.total - 1)
-    val i2 = c.index(d.points[1].timeMs).roundToInt().coerceIn(0, c.total - 1)
+    val i1 = c.index(d.points[0]).roundToInt().coerceIn(0, c.total - 1)
+    val i2 = c.index(d.points[1]).roundToInt().coerceIn(0, c.total - 1)
     val first = min(i1, i2)
     val last = max(i1, i2)
     val x1 = c.xOfIndex(first.toDouble())
@@ -133,7 +133,7 @@ internal fun SceneBuilder.barsPattern() {
     val bottom = c.y(bars.minOf { it.low }.toDouble())
     polyline(rectPoints(Offset(x1, top), Offset(x2, bottom)), stroke.copy(width = px, dash = DrawingDash.DASHED), closed = true, hit = false)
     if (pts.size < 3) return
-    val start = c.index(d.points[2].timeMs)
+    val start = c.index(d.points[2])
     val anchorPrice = d.points[2].price
     val mirrored = d.param("mirrored") != 0.0
     val flipped = d.param("flipped") != 0.0
@@ -191,7 +191,7 @@ internal fun ghostBars(anchors: List<Pair<Double, Double>>, averageRange: Double
 internal fun SceneBuilder.ghostFeed() {
     anchorHandles(); anchorMarks()
     if (pts.size < 2) return
-    val anchors = d.points.map { c.index(it.timeMs) to it.price }
+    val anchors = d.points.map { c.index(it) to it.price }
     val range = d.param("averageHl", 20.0) * ctx.instrument.tickSize
     val bars = ghostBars(anchors, range, d.param("variance", 50.0), d.id.hashCode())
     val width = (c.step * .62f).coerceIn(2f, 12f * px)
@@ -235,7 +235,7 @@ internal fun SceneBuilder.projection() {
 
 internal fun SceneBuilder.anchoredVwap() {
     if (pts.isEmpty() || c.candles.isEmpty()) { anchorHandles(); return }
-    val startBar = c.index(d.points[0].timeMs).roundToInt().coerceIn(0, c.total - 1)
+    val startBar = c.index(d.points[0]).roundToInt().coerceIn(0, c.total - 1)
     var volumeSum = 0.0
     var priceVolume = 0.0
     var squareVolume = 0.0
@@ -270,7 +270,7 @@ internal fun SceneBuilder.anchoredVwap() {
     lowers.forEach { polyline(it, bandColor, hit = false) }
     polyline(vwap)
     handle(0, Offset(c.xOfIndex(startBar.toDouble()), c.y(startValue)))
-    markTime(c.timeAt(startBar.toDouble()))
+    markTime(c.pointAtIndex(startBar.toDouble(), 0.0))
     if (s.showPrices) markPrice(last, always = true)
 }
 
@@ -321,8 +321,8 @@ internal fun SceneBuilder.volumeProfile() {
     if (pts.isEmpty() || c.candles.isEmpty()) { anchorHandles(); return }
     val fixed = d.tool == DrawingTool.FIXED_RANGE_VOLUME_PROFILE
     if (fixed && pts.size < 2) { anchorHandles(); return }
-    val startBar = c.index(d.points[0].timeMs).roundToInt().coerceIn(0, c.total - 1)
-    val endBar = if (fixed) c.index(d.points[1].timeMs).roundToInt().coerceIn(0, c.total - 1) else c.total - 1
+    val startBar = c.index(d.points[0]).roundToInt().coerceIn(0, c.total - 1)
+    val endBar = if (fixed) c.index(d.points[1]).roundToInt().coerceIn(0, c.total - 1) else c.total - 1
     val first = min(startBar, endBar)
     val last = max(startBar, endBar)
     val profile = computeVolumeProfile(c.candles, first, last, d.param("rows", 24.0).toInt(), d.param("valueArea", 70.0))
@@ -358,7 +358,7 @@ internal fun SceneBuilder.volumeProfile() {
     val pocY = c.y(profile.poc)
     line(Offset(x1, pocY), Offset(x2, pocY), StrokeSpec(base, 2f * px), hit = false)
     if (s.showPrices) markPrice(profile.poc, base, always = true)
-    markTime(c.timeAt(first.toDouble())); markTime(c.timeAt(last.toDouble()))
+    markTime(c.pointAtIndex(first.toDouble(), 0.0)); markTime(c.pointAtIndex(last.toDouble(), 0.0))
 }
 
 internal fun SceneBuilder.measureRange() {
@@ -388,8 +388,8 @@ internal fun SceneBuilder.measureRange() {
     if (!s.showStats) return
     val diff = d.points[1].price - d.points[0].price
     val percent = if (d.points[0].price != 0.0) diff / d.points[0].price * 100 else 0.0
-    val i1 = c.index(d.points[0].timeMs).roundToInt()
-    val i2 = c.index(d.points[1].timeMs).roundToInt()
+    val i1 = c.index(d.points[0]).roundToInt()
+    val i2 = c.index(d.points[1]).roundToInt()
     val volume = c.candles.subList(min(i1, i2).coerceIn(0, c.total), (max(i1, i2) + 1).coerceIn(0, c.total)).sumOf { it.volume ?: 0L }
     val lines = buildList {
         if (priceSide) add("${ctx.priceDiff(diff)} (${signed(percent)}%) ${ctx.ticks(diff)}")

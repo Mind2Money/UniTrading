@@ -97,8 +97,8 @@ private fun SceneBuilder.verticalLevels(position: (Double) -> Double) {
 internal fun SceneBuilder.fibTimeZone() {
     anchorHandles(); anchorMarks()
     if (pts.size < 2) return
-    val i1 = c.index(d.points[0].timeMs)
-    val unit = c.index(d.points[1].timeMs) - i1
+    val i1 = c.index(d.points[0])
+    val unit = c.index(d.points[1]) - i1
     line(pts[0], pts[1], stroke)
     verticalLevels { i1 + it * unit }
 }
@@ -108,8 +108,8 @@ internal fun SceneBuilder.fibTrendTime() {
     if (pts.size >= 2) line(pts[0], pts[1], stroke)
     if (pts.size < 3) return
     line(pts[1], pts[2], stroke)
-    val unit = c.index(d.points[1].timeMs) - c.index(d.points[0].timeMs)
-    val origin = c.index(d.points[2].timeMs)
+    val unit = c.index(d.points[1]) - c.index(d.points[0])
+    val origin = c.index(d.points[2])
     verticalLevels { origin + it * unit }
 }
 

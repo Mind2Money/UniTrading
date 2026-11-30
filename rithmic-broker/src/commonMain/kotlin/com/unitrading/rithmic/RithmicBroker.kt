@@ -43,7 +43,7 @@ class RithmicBroker(
     candleCacheStore: CandleCacheStore? = null,
     private val chartCacheBars: Int = RITHMIC_CHART_BARS,
     private val chartCacheCapacity: Int = chartCacheBars,
-) : BrokerPlugin, RegularChartHistory {
+) : BrokerPlugin, RegularChartHistory, RangeChartFeed {
     override val descriptor = BrokerDescriptor(credentials.brokerId,
         if (credentials.systemName.trim().startsWith("Rithmic", ignoreCase = true)) credentials.systemName.trim() else "Rithmic · ${credentials.systemName.trim()}",
         "R | Protocol 行情与净额期货账户", simulated = !credentials.environment.live,
@@ -119,6 +119,12 @@ class RithmicBroker(
     private val singleContractSeries = mutableSetOf<Pair<String, Timeframe>>()
     /** Series whose live bars are subscribed: one for each chart series being watched. */
     private val barSubscriptions = mutableSetOf<Pair<String, Timeframe>>()
+    private val rangeTargets = MutableStateFlow(emptySet<RangeSeries>())
+    private val mutableRangeCharts = MutableStateFlow(emptyMap<RangeSeries, RangeChartSnapshot>())
+    override val rangeCharts = mutableRangeCharts.asStateFlow()
+    private val rangeChartLock = Mutex()
+    private val rangeReplaySlots = Semaphore(2)
+    private val rangeSubscriptions = mutableMapOf<RangeSeries, RithmicRangeStream>()
     /** Series read whole in the background so that their charts open from the cache, most wanted first. */
     private val preloadTargets = MutableStateFlow<List<Pair<String, Timeframe>>>(emptyList())
     private val preloadWake = Channel<Unit>(Channel.CONFLATED)
@@ -161,6 +167,7 @@ class RithmicBroker(
         connectLock.withLock {
             lock.withLock {
                 connecting = true; connected = false; marketReady = false; problem = "正在连接 ${descriptor.name}"
+                resetRangeCharts()
                 resetOrderFlow("连接已重置，等待重新订阅"); publish()
             }
             onProgress(problem)
@@ -219,6 +226,7 @@ class RithmicBroker(
         }
         onProgress(problem)
         watched.forEach(::startWatch)
+        reconcileRangeCharts()
         refreshQuoteWatch()
         preloadWake.trySend(Unit)
         scope.launch { syncOrderFlow() }
@@ -233,6 +241,7 @@ class RithmicBroker(
                 lock.withLock {
                     if (stopped) return@withLock
                     connected = false; marketReady = false; problem = "$reason，正在等待重新连接"
+                    resetRangeCharts()
                     resetOrderFlow("连接中断，逐笔窗口已清空"); publish()
                 }
                 scheduleReconnect()
@@ -432,7 +441,10 @@ class RithmicBroker(
     override fun disconnect() {
         stopped = true
         scope.launch {
-            lock.withLock { connected = false; marketReady = false; problem = "已断开"; resetOrderFlow("已断开，逐笔窗口已清空"); publish() }
+            lock.withLock {
+                connected = false; marketReady = false; problem = "已断开"
+                resetRangeCharts(); resetOrderFlow("已断开，逐笔窗口已清空"); publish()
+            }
             maintenance?.cancel(); reconnectJob?.cancel(); watchJobs.values.toList().forEach { it.cancel() }; quoteWatchJob?.cancel(); recoveryJob?.cancel(); continuousJobs.values.toList().forEach { it.cancel() }; productListJob?.cancel()
             lock.withLock { preloadJob }?.cancel()
             closePlants(logout = true)
@@ -583,6 +595,25 @@ class RithmicBroker(
 
     private suspend fun historyEvent(message: ProtoMessage) = lock.withLock {
         when (message.templateId) {
+            Rt.TICK_BAR -> {
+                if (!marketReady || message.int(Rf.BAR_TYPE) != RangeBarFields.RANGE) return@withLock
+                val symbol = message.str(Rf.SYMBOL)?.trim()
+                val exchange = message.str(Rf.EXCHANGE)?.trim()
+                val candidates = rangeSubscriptions.values.filter {
+                    it.request.series in rangeTargets.value && it.request.series.symbol == symbol && it.request.spec.exchange == exchange
+                }
+                val stream = candidates.singleOrNull { it.request.matches(message, historical = false) }
+                if (stream != null) {
+                    stream.live(message, now())
+                    publishRange(stream)
+                } else if (message.str(RangeBarFields.SPECIFIER).isNullOrBlank()) {
+                    // Without the size an update cannot be routed safely to either size of the same contract.
+                    for (candidate in candidates) {
+                        candidate.reject(RangeChartIssue.FORMAT_UNSUPPORTED)
+                        publishRange(candidate)
+                    }
+                }
+            }
             Rt.TIME_BAR -> {
                 val symbol = message.str(Rf.SYMBOL)?.trim() ?: return@withLock
                 // Several charts may hold one contract at different intervals; the bar says which interval it belongs to.
@@ -977,6 +1008,118 @@ class RithmicBroker(
     }
 
     override fun watch(symbol: String, timeframe: Timeframe) = watchAll(listOf(symbol to timeframe))
+
+    override fun watchRangeCharts(series: Set<RangeSeries>) {
+        if (!stopped && rangeTargets.value != series) {
+            rangeTargets.value = series.toSet()
+            reconcileRangeCharts()
+        }
+    }
+
+    override fun retryRangeChart(series: RangeSeries) {
+        if (!stopped && series in rangeTargets.value) reconcileRangeCharts(retry = series)
+    }
+
+    /** Chart subscriptions are reconciled serially. Each replay runs independently on the history plant. */
+    private fun reconcileRangeCharts(retry: RangeSeries? = null) {
+        if (rangeTargets.value.isEmpty() && mutableRangeCharts.value.isEmpty()) return
+        scope.launch {
+            rangeChartLock.withLock watchLock@ {
+                val plant = historyPlant
+                val desired = rangeTargets.value
+                val retired = lock.withLock {
+                    val changes = rangeSubscriptionChange(rangeSubscriptions.keys, desired)
+                    val keys = changes.unsubscribe + listOfNotNull(retry)
+                    mutableRangeCharts.value = mutableRangeCharts.value.filterKeys { it in desired && it != retry }
+                    keys.mapNotNull(rangeSubscriptions::remove)
+                }
+                for (stream in retired) {
+                    stream.replayJob?.cancel()
+                    if (plant != null && marketReady && historyPlant === plant) unsubscribeRange(plant, stream)
+                }
+                if (plant == null || !marketReady || stopped) return@watchLock
+                for (series in desired) {
+                    if (series !in rangeTargets.value || !marketReady || historyPlant !== plant || stopped) continue
+                    val stream = lock.withLock streamLock@ {
+                        if (series in rangeSubscriptions || mutableRangeCharts.value[series]?.issue == RangeChartIssue.REQUEST_FAILED) return@streamLock null
+                        val spec = specs[series.symbol] ?: return@streamLock null
+                        RithmicRangeStream(RithmicRangeRequest(series, spec), now()).also {
+                            rangeSubscriptions[series] = it
+                            publishRange(it)
+                        }
+                    } ?: continue
+                    try {
+                        plant.request(Rt.REQUEST_TICK_BAR_UPDATE, 8_000) { stream.request.subscribe(this, true) }
+                            .requireRangeSuccess(Rt.RESPONSE_TICK_BAR_UPDATE)
+                        lock.withLock {
+                            if (rangeSubscriptions[series] === stream && historyPlant === plant && marketReady && series in rangeTargets.value) {
+                                stream.subscribed()
+                                publishRange(stream)
+                                stream.replayJob = scope.launch { loadRangeHistory(plant, stream) }
+                            }
+                        }
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (error: Exception) {
+                        if (historyPlant === plant && marketReady) unsubscribeRange(plant, stream)
+                        lock.withLock {
+                            if (rangeSubscriptions[series] === stream) {
+                                rangeSubscriptions.remove(series)
+                                setRangeSnapshot(series, stream.snapshot.copy(issue = RangeChartIssue.REQUEST_FAILED, serverCode = rangeCode(error)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun unsubscribeRange(plant: RithmicPlant, stream: RithmicRangeStream) {
+        try {
+            plant.request(Rt.REQUEST_TICK_BAR_UPDATE, 5_000) { stream.request.subscribe(this, false) }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { /* A dead plant releases all of its subscriptions. */ }
+    }
+
+    private suspend fun loadRangeHistory(plant: RithmicPlant, stream: RithmicRangeStream) = rangeReplaySlots.withPermit {
+        val series = stream.request.series
+        try {
+            val end = (now() / 1_000).coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
+            val start = (end - 7 * 86_400).coerceAtLeast(1)
+            val parts = plant.request(Rt.REQUEST_TICK_BAR_REPLAY, 45_000) {
+                stream.request.replay(this, start, end, RANGE_HISTORY_BARS)
+            }
+            check(parts.lastOrNull()?.templateId == Rt.RESPONSE_TICK_BAR_REPLAY)
+            lock.withLock {
+                if (historyPlant === plant && marketReady && rangeSubscriptions[series] === stream && series in rangeTargets.value) {
+                    stream.completeHistory(parts)
+                    publishRange(stream)
+                }
+            }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) {
+            lock.withLock {
+                if (historyPlant === plant && marketReady && rangeSubscriptions[series] === stream) {
+                    stream.historyFailed(rangeCode(error))
+                    publishRange(stream)
+                }
+            }
+        }
+    }
+
+    /** All stream and snapshot mutations occur under the broker lock. */
+    private fun publishRange(stream: RithmicRangeStream) = setRangeSnapshot(stream.request.series, stream.snapshot)
+
+    private fun setRangeSnapshot(series: RangeSeries, snapshot: RangeChartSnapshot) {
+        if (series in rangeTargets.value) mutableRangeCharts.value = mutableRangeCharts.value + (series to snapshot)
+    }
+
+    private fun resetRangeCharts() {
+        rangeSubscriptions.values.forEach { it.replayJob?.cancel() }
+        rangeSubscriptions.clear()
+        mutableRangeCharts.value = mutableRangeCharts.value.filterKeys { it in rangeTargets.value }.mapValues { (_, snapshot) ->
+            snapshot.copy(subscribed = false, issue = RangeChartIssue.DISCONNECTED)
+        }
+    }
 
     override fun watchAll(series: List<Pair<String, Timeframe>>) {
         if (stopped) return

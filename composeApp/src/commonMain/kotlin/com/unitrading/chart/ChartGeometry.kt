@@ -251,6 +251,13 @@ internal fun ChartViewport.followingRange(previous: List<RangeCandle>, next: Lis
 /** Range bars have no fixed period, so empty future slots must not invent a timestamp. */
 internal fun rangeSlotTime(candles: List<RangeCandle>, index: Int): Long? = candles.getOrNull(index)?.timeMs
 
+/** The time interval of a real bar. Do not extend the last bar by an assumed duration. */
+internal fun rangeBarTimes(candles: List<Candle>, index: Int): LongRange {
+    val here = candles.getOrNull(index)?.timeMs ?: return LongRange.EMPTY
+    val next = candles.getOrNull(index + 1)?.timeMs
+    return if (next != null) here until next else here..here
+}
+
 /**
  * Opening time of bar slot [index]; null without bars. Slots past either end of [candles] continue at one [periodMs] per
  * slot, as drawing anchors do, so the market's closed hours are not skipped there.

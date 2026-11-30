@@ -197,6 +197,16 @@ internal class FakeRithmicServer : RithmicWire {
                 }
             }
             Rt.REQUEST_TIME_BAR_UPDATE -> reply(Rt.RESPONSE_TIME_BAR_UPDATE)
+            Rt.REQUEST_TICK_BAR_UPDATE -> reply(Rt.RESPONSE_TICK_BAR_UPDATE)
+            Rt.REQUEST_TICK_BAR_REPLAY -> {
+                val symbol = m.str(Rf.SYMBOL) ?: ""
+                val width = m.str(RangeBarFields.SPECIFIER) ?: ""
+                // Two bars open within the same millisecond but have separate first-trade sequences.
+                for (index in 0..1) reply(Rt.RESPONSE_TICK_BAR_REPLAY, terminal = false) {
+                    rangeTestBar(symbol, width, (FAKE_TIME / 1_000).toInt() - 65, index, "history$index", 5500.75)
+                }
+                reply(Rt.RESPONSE_TICK_BAR_REPLAY)
+            }
             Rt.REQUEST_TIME_BAR_REPLAY -> {
                 val symbol = m.str(Rf.SYMBOL) ?: ""
                 val alias = frontMonthAlias && symbol == "MES"
@@ -289,6 +299,16 @@ internal class FakeRithmicServer : RithmicWire {
         int32(Rf.NET_QUANTITY, net); if (net == 0) { int32(Rf.FILL_BUY_QTY, 1); int32(Rf.FILL_SELL_QTY, 1) }
         double(Rf.AVG_OPEN_FILL_PRICE, avg); string(Rf.OPEN_POSITION_PNL, pnl); int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt())
     }
+}
+
+internal fun ProtoWriter.rangeTestBar(symbol: String, specifier: String, seconds: Int, micros: Int, sequence: String, close: Double) {
+    rangeBarIdentity(symbol, "CME", specifier)
+    int32(RangeBarFields.BAR_SECONDS, seconds); int32(RangeBarFields.BAR_USECS, micros)
+    int32(RangeBarFields.BAR_SECONDS, seconds + 1); int32(RangeBarFields.BAR_USECS, micros)
+    string(RangeBarFields.SEQUENCE, sequence)
+    double(Rf.OPEN_PRICE, 5500.0); double(Rf.HIGH_PRICE, 5503.0)
+    double(Rf.LOW_PRICE, 5499.0); double(Rf.CLOSE_PRICE, close)
+    int64(RangeBarFields.VOLUME, 120)
 }
 
 /** Open limit entry snapshot row for [FakeRithmicServer.openOrders]. */

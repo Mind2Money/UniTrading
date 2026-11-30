@@ -1129,6 +1129,48 @@ class RithmicBrokerTest {
         assertTrue(removals.none { it.str(Rf.SYMBOL) == "MNQZ6" || it.str(Rf.SYMBOL) == "MESZ6" })
     }
 
+    @Test fun nativeRangeUsesPriceWidthsAndResubscribesAllOpenSeriesAfterADrop() = runTest {
+        val server = FakeRithmicServer().apply { knownSymbols["MNQZ6"] = "CME" }
+        val broker = ready(server)
+        broker.searchInstruments("MNQZ6")
+        val mes4 = RangeSeries("MESZ6", 4)
+        val mes8 = RangeSeries("MESZ6", 8)
+        val mnq12 = RangeSeries("MNQZ6", 12)
+        broker.watchRangeCharts(linkedSetOf(mes4, mes8, mnq12))
+        runCurrent()
+        fun updates() = server.requests(Rt.REQUEST_TICK_BAR_UPDATE)
+        assertEquals(listOf("1.00", "2.00", "3.00"), updates().map { it.str(RangeBarFields.SPECIFIER) })
+        assertTrue(broker.rangeCharts.value.values.all { it.subscribed && it.historyBars == 2 && it.candles.map { bar -> bar.timeMs }.distinct().size == 1 })
+        assertEquals(3, broker.rangeCharts.value.size)
+        broker.watchRangeCharts(linkedSetOf(mnq12, mes8, mes4))
+        runCurrent()
+        assertEquals(3, updates().size)
+        fun sendRange(series: RangeSeries, width: String, close: Double) = server.plant(RithmicEnums.INFRA_HISTORY).push {
+            int32(Rf.TEMPLATE_ID, Rt.TICK_BAR)
+            rangeTestBar(series.symbol, width, (FAKE_TIME / 1_000).toInt(), 25, "live1", close)
+        }
+        sendRange(mes4, "1.000000", 5501.0)
+        sendRange(mes8, "2", 5502.0)
+        sendRange(mnq12, "3.0", 5503.0)
+        runCurrent()
+        assertEquals(listOf(550100L, 550200L, 550300L),
+            listOf(mes4, mes8, mnq12).map { broker.rangeCharts.value.getValue(it).candles.last().close })
+        assertTrue(broker.rangeCharts.value.values.all { it.liveUpdates == 1 })
+        broker.watchRangeCharts(setOf(mes8, mnq12))
+        runCurrent()
+        assertEquals(RithmicEnums.REQUEST_UNSUBSCRIBE, updates().last().int(Rf.REQUEST))
+        assertEquals("1.00", updates().last().str(RangeBarFields.SPECIFIER))
+        assertFalse(mes4 in broker.rangeCharts.value)
+        server.plant(RithmicEnums.INFRA_HISTORY).drop()
+        runCurrent()
+        assertTrue(broker.rangeCharts.value.values.all { it.issue == RangeChartIssue.DISCONNECTED && !it.subscribed })
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertEquals(setOf(mes8, mnq12), broker.rangeCharts.value.keys)
+        assertTrue(broker.rangeCharts.value.values.all { it.subscribed && it.historyBars == 2 })
+        assertEquals(listOf("2.00", "3.00"), updates().takeLast(2).map { it.str(RangeBarFields.SPECIFIER) })
+    }
+
     @Test fun orderCapacityComesFromServerRmsLimits() = runTest {
         val broker = ready(FakeRithmicServer().apply { maxOrderQuantity = 3 })
         val session = broker.openSession("ACC1")

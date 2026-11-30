@@ -6,7 +6,7 @@ import kotlin.math.atan2
 import kotlin.math.roundToInt
 
 private fun DrawingPoint.withPrice(price: Double) = copy(price = price)
-private fun DrawingPoint.withTime(timeMs: Long) = copy(timeMs = timeMs)
+private fun DrawingPoint.withTime(point: DrawingPoint) = copy(timeMs = point.timeMs, rangeAnchor = point.rangeAnchor)
 
 private fun Drawing.setPoint(index: Int, value: DrawingPoint): Drawing =
     if (index in points.indices) copy(points = points.toMutableList().also { it[index] = value }) else this
@@ -17,7 +17,7 @@ private fun Drawing.squared(ctx: DrawingContext): Drawing {
     val ratio = param("scaleRatio", 0.0)
     if (ratio == 0.0) return this
     val c = ctx.coords
-    val bars = c.index(points[1].timeMs) - c.index(points[0].timeMs)
+    val bars = c.index(points[1]) - c.index(points[0])
     val direction = if (points[1].price >= points[0].price) 1 else -1
     return setPoint(1, points[1].withPrice(points[0].price + direction * abs(bars) * ratio))
 }
@@ -34,8 +34,8 @@ internal fun completeAnchors(d: Drawing, ctx: DrawingContext): Drawing {
             val entry = d.points[0]
             val distance = ctx.snapToTick(((c.scale.high - c.scale.low) * .08).coerceAtLeast(ctx.instrument.tickSize.toDouble()))
             val sign = if (d.tool == DrawingTool.LONG_POSITION) 1 else -1
-            val right = c.timeAt(c.index(entry.timeMs) + 24)
-            d.copy(points = listOf(entry, DrawingPoint(right, entry.price), DrawingPoint(entry.timeMs, entry.price + sign * distance), DrawingPoint(entry.timeMs, entry.price - sign * distance)))
+            val right = c.pointAtIndex(c.index(entry) + 24, entry.price)
+            d.copy(points = listOf(entry, right, entry.withPrice(entry.price + sign * distance), entry.withPrice(entry.price - sign * distance)))
         }
         DrawingTool.CURVE -> {
             if (d.points.size != 2) return d
@@ -55,13 +55,13 @@ internal fun completeAnchors(d: Drawing, ctx: DrawingContext): Drawing {
         }
         DrawingTool.BARS_PATTERN -> {
             if (d.points.size != 2 || c.candles.isEmpty()) return d
-            val end = maxOf(c.index(d.points[0].timeMs), c.index(d.points[1].timeMs)).roundToInt()
+            val end = maxOf(c.index(d.points[0]), c.index(d.points[1])).roundToInt()
             val bar = c.candles[end.coerceIn(0, c.candles.lastIndex)]
-            d.copy(points = d.points + DrawingPoint(c.timeAt(end + 1.0), bar.close.toDouble()))
+            d.copy(points = d.points + c.pointAtIndex(end + 1.0, bar.close.toDouble()))
         }
         DrawingTool.GANN_SQUARE -> {
             if (d.points.size != 2) return d
-            val bars = abs(c.index(d.points[1].timeMs) - c.index(d.points[0].timeMs)).coerceAtLeast(1.0)
+            val bars = abs(c.index(d.points[1]) - c.index(d.points[0])).coerceAtLeast(1.0)
             val ratio = abs(d.points[1].price - d.points[0].price) / bars
             d.copy(params = d.params + ("scaleRatio" to ratio.coerceAtLeast(1e-9)))
         }
@@ -90,12 +90,12 @@ internal fun moveHandle(d: Drawing, id: Int, target: DrawingPoint, ctx: DrawingC
         }
         DrawingTool.RECTANGLE -> when (id) {
             0, 1 -> d.setPoint(id, target)
-            2 -> d.copy(points = listOf(p[0].withPrice(target.price), p[1].withTime(target.timeMs)))
-            3 -> d.copy(points = listOf(p[0].withTime(target.timeMs), p[1].withPrice(target.price)))
+            2 -> d.copy(points = listOf(p[0].withPrice(target.price), p[1].withTime(target)))
+            3 -> d.copy(points = listOf(p[0].withTime(target), p[1].withPrice(target.price)))
             4 -> d.setPoint(0, p[0].withPrice(target.price))
             5 -> d.setPoint(1, p[1].withPrice(target.price))
-            6 -> d.setPoint(0, p[0].withTime(target.timeMs))
-            else -> d.setPoint(1, p[1].withTime(target.timeMs))
+            6 -> d.setPoint(0, p[0].withTime(target))
+            else -> d.setPoint(1, p[1].withTime(target))
         }
         DrawingTool.ROTATED_RECTANGLE, DrawingTool.ELLIPSE -> if (id <= 1) d.setPoint(id, target) else d.setPoint(2, target)
         DrawingTool.LONG_POSITION, DrawingTool.SHORT_POSITION -> {
@@ -103,9 +103,9 @@ internal fun moveHandle(d: Drawing, id: Int, target: DrawingPoint, ctx: DrawingC
             when (id) {
                 0 -> {
                     val shift = target.price - p[0].price
-                    d.copy(points = listOf(target, p[1], p[2].copy(timeMs = target.timeMs, price = p[2].price + shift), p[3].copy(timeMs = target.timeMs, price = p[3].price + shift)))
+                    d.copy(points = listOf(target, p[1], p[2].withTime(target).withPrice(p[2].price + shift), p[3].withTime(target).withPrice(p[3].price + shift)))
                 }
-                1 -> d.setPoint(1, p[1].withTime(target.timeMs))
+                1 -> d.setPoint(1, p[1].withTime(target))
                 2 -> d.setPoint(2, p[2].withPrice(if (long) maxOf(target.price, p[0].price) else minOf(target.price, p[0].price)))
                 else -> d.setPoint(3, p[3].withPrice(if (long) minOf(target.price, p[0].price) else maxOf(target.price, p[0].price)))
             }
@@ -114,7 +114,7 @@ internal fun moveHandle(d: Drawing, id: Int, target: DrawingPoint, ctx: DrawingC
             val percent = (c.y(p[0].price) - c.y(target.price)) / c.plot.height * 100
             d.copy(params = d.params + ("position" to percent.toDouble().coerceAtLeast(2.0)))
         }
-        DrawingTool.IMAGE -> if (id == 0) d.setPoint(0, target) else d.copy(params = d.params + ("width" to ((c.x(target.timeMs) - c.x(p[0].timeMs)) / ctx.density).toDouble().coerceAtLeast(24.0)))
+        DrawingTool.IMAGE -> if (id == 0) d.setPoint(0, target) else d.copy(params = d.params + ("width" to ((c.x(target) - c.x(p[0])) / ctx.density).toDouble().coerceAtLeast(24.0)))
         DrawingTool.ICON -> when (id) {
             0 -> d.setPoint(0, target)
             1 -> {
@@ -128,7 +128,7 @@ internal fun moveHandle(d: Drawing, id: Int, target: DrawingPoint, ctx: DrawingC
                 d.copy(params = d.params + ("angle" to atan2((at.x - center.x).toDouble(), (center.y - at.y).toDouble()) * 180 / kotlin.math.PI))
             }
         }
-        DrawingTool.TABLE -> d.copy(params = d.params + ("screenX" to ((c.x(target.timeMs) - c.plot.left) / c.plot.width).toDouble().coerceIn(0.0, .95)) +
+        DrawingTool.TABLE -> d.copy(params = d.params + ("screenX" to ((c.x(target) - c.plot.left) / c.plot.width).toDouble().coerceIn(0.0, .95)) +
             ("screenY" to ((c.y(target.price) - c.plot.top) / c.plot.height).toDouble().coerceIn(0.0, .95)))
         DrawingTool.GANN_SQUARE -> d.setPoint(id, target).squared(ctx)
         DrawingTool.BRUSH, DrawingTool.HIGHLIGHTER, DrawingTool.PATH, DrawingTool.POLYLINE, DrawingTool.GHOST_FEED -> d.setPoint(id.coerceIn(0, p.lastIndex), target)
@@ -142,5 +142,5 @@ internal fun translate(d: Drawing, bars: Double, price: Double, pixels: Offset, 
     if (d.tool.screenAnchored) return d.copy(params = d.params +
         ("screenX" to (d.param("screenX", .25) + pixels.x / c.plot.width).coerceIn(0.0, .95)) +
         ("screenY" to (d.param("screenY", .25) + pixels.y / c.plot.height).coerceIn(0.0, .95)))
-    return d.copy(points = d.points.map { DrawingPoint(c.timeAt(c.index(it.timeMs) + bars), it.price + price) })
+    return d.copy(points = d.points.map { c.pointAtIndex(c.index(it) + bars, it.price + price) })
 }
