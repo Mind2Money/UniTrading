@@ -166,6 +166,7 @@ jobs:
     timeout-minutes: 10
     env:
       APK_NAME: ${{ needs.build-android.outputs.apk_name }}
+      IS_184_REPLACEMENT: ${{ github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement') }}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -204,7 +205,14 @@ jobs:
             test -f "$unsigned"
             "$build_tools/zipalign" -c 4 "$unsigned"
             "$build_tools/apksigner" "${args[@]}" --out "signed/$apk.apk" "$unsigned"
-            "$build_tools/apksigner" verify --print-certs "signed/$apk.apk" | grep -i 'SHA-256'
+            verification="$("$build_tools/apksigner" verify --print-certs "signed/$apk.apk")"
+            printf '%s\n' "$verification" | grep -i 'SHA-256'
+            if [ "$IS_184_REPLACEMENT" = 'true' ]; then
+              # Both flavors must update the already published 1.8.4 without uninstalling it.
+              printf '%s\n' "$verification" | grep -iF 'certificate SHA-256 digest: 4a917098769ddad03b449cee55a7a27bff92bb77ada578163dea229b4861d376' >/dev/null || {
+                echo '::error::签名证书与已发布的 v1.8.4 不一致，停止替换'; exit 1;
+              }
+            fi
           done
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
