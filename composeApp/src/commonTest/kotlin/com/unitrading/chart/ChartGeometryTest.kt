@@ -77,12 +77,13 @@ class ChartGeometryTest {
                 assertTrue(widths.body > previous, "body must grow when its slot grows: $slot")
                 assertTrue(widths.body < slot, "neighbouring bodies must have a positive gap: $slot")
                 assertTrue(widths.wick > 0f && widths.wick <= widths.body, "wick remains inside the body slot")
-                assertTrue(slot - widths.body <= 2f * density + .0001f, "gap must not keep growing")
                 if (slot >= 2f) assertTrue(slot - widths.body >= .9999f, "leave a device pixel between slots")
+                if (slot >= 64f) assertTrue(slot - widths.body >= slot * .119f, "large candles need a visible gap")
                 previous = widths.body
             }
-            assertEquals(2f * density, 128f - candleWidths(128f, density).body, .0001f)
+            assertEquals(15.36f, 128f - candleWidths(128f, density).body, .0001f)
         }
+        assertEquals(1.12f, 4f - candleWidths(4f, 1f).body, .0001f, "normal zoom retains its previous gap")
         assertEquals(CandleWidths(0f, 0f), candleWidths(0f, 1f))
         assertEquals(CandleWidths(0f, 0f), candleWidths(Float.NaN, 1f))
     }
@@ -294,3 +295,4 @@ class ChartGeometryTest {
         assertEquals(9, candleIndex(999f, 0f, 100f, 10))
     }
 }
+
