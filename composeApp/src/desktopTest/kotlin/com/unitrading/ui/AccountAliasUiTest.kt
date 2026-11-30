@@ -3,6 +3,7 @@ package com.unitrading.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.LocalDensity
@@ -72,6 +73,33 @@ class AccountAliasUiTest {
         onNodeWithTag("nav-3").performClick()
         onNodeWithTag("settings-account").assertTextContains("练习号 · ${account.currency}")
     }
+
+    // Moving from phone to tablet removes the phone account bar, just as hiding it for the IME does.
+    // The unfinished editor and its text must outlive that bar on both mobile platforms.
+    private fun aliasSurvivesAccountBarRemoval(platform: ChartPlatform, login: Boolean) =
+        runDesktopComposeUiTest(width = 1000, height = 900) {
+            val width = mutableStateOf(400.dp)
+            setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform) {
+                Box(Modifier.requiredSize(width.value, 800.dp)) { TradingScreen(runtime) }
+            } }
+            val picker = if (login) "quick-login-picker" else "quick-account-picker"
+            val row = if (login) "rename-login-${plugin.descriptor.id}" else "rename-account-${account.id}"
+            onNodeWithTag(picker).performClick()
+            onNodeWithTag(row).performClick()
+            onNodeWithTag("alias-field").performTextReplacement("编辑中的别名")
+            runOnIdle { width.value = 800.dp }
+            onNodeWithTag("tablet-workspace-header").assertExists()
+            onNodeWithTag("alias-field").assertTextContains("编辑中的别名")
+            onNodeWithTag("alias-field").performTextReplacement("继续输入后保存")
+            onNodeWithTag("alias-save").performClick()
+            val saved = AccountAliasesController(store).aliases.value
+            assertEquals("继续输入后保存", if (login) saved.login(plugin.descriptor) else saved.account(plugin.descriptor.id, account))
+        }
+
+    @Test fun androidLoginAliasSurvivesAccountBarRemoval() = aliasSurvivesAccountBarRemoval(ChartPlatform.ANDROID, true)
+    @Test fun androidAccountAliasSurvivesAccountBarRemoval() = aliasSurvivesAccountBarRemoval(ChartPlatform.ANDROID, false)
+    @Test fun iosLoginAliasSurvivesAccountBarRemoval() = aliasSurvivesAccountBarRemoval(ChartPlatform.IOS, true)
+    @Test fun iosAccountAliasSurvivesAccountBarRemoval() = aliasSurvivesAccountBarRemoval(ChartPlatform.IOS, false)
 
     @Test fun orderHeaderUsesPlatformAliasAndFallsBackToOriginalName() = runDesktopComposeUiTest(width = 1400, height = 900) {
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {

@@ -5,12 +5,14 @@ Total output lines: 994
 
 ## 简体中文
 
+- 修复移动端编辑登录账户或交易子账户别名时，键盘弹出导致输入框关闭的问题。
 - 手机和平板每个品种、周期及时段后台先缓存 10,000 根 K 线，桌面先缓存 50,000 根。向左拖动或回放请求更多历史时按需缓存，手机和平板上限可设至 50,000 根，桌面可设至 100,000 根。设置中可查看各品种本机占用并清理所选品种。
 - 主图与回放共用历史缓存。回放先读取本地历史，再向券商补齐所选范围内缺少的数据。
 - 所有设备向左拖动到更早历史时可继续向券商请求；同券商、同环境的不同账户共享历史缓存，首次加载先显示近期数据并在后台补齐。
 
 ## English
 
+- Keep the login and trading account alias editor open when the mobile keyboard appears.
 - Initially cache 10,000 candles per symbol, interval and session on phones and tablets, or 50,000 on desktop. Cache additional history on demand up to the configured limit of 50,000 on mobile or 100,000 on desktop. View and clear per-symbol storage in settings.
 - Replay and live charts share historical candle data. Replay reads local history first, then asks the broker to fill missing ranges.
 - Request older broker history by scrolling left on every device. Accounts using the same broker and environment share chart caches; show recent data first and fill older history in the background.

@@ -129,6 +129,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         (if (failure.interrupted) " 自动平仓被中断，结果待核对" else " 自动平仓未完成") + "，请检查券商持仓和挂单。", NoticeTone.ATTENTION, persistent = true)
     CompositionLocalProvider(LocalAccountAliases provides aliases) {
     TradingTheme(theme) {
+        // The account toolbar can leave composition when the IME opens or the layout changes.
+        // Keep the editor here so it survives that transition on both mobile platforms.
+        var renaming by remember { mutableStateOf<AliasEdit?>(null) }
+        renaming?.let { AliasDialog(it) { renaming = null } }
         if (updates != null) StartupUpdatePrompt(runtime, updates)
         val colors = TradingColors
         val registry = runtime.registry
@@ -2024,7 +2028,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     { value -> if (workspace == null) chooseAccount(value) else chooseDetachedAccount(workspace, value) },
                                     Modifier.width(desktopPickerWidth).testTag("desktop-trade-accounts"), enabled = accountActionsReady,
                                     dense = true, aliases = runtime.accountAliases.takeIf { workspace == null }, emphasize = true, inline = true,
-                                    inlineLoginLabel = "平台", allowLoginSwitch = workspace == null)
+                                    inlineLoginLabel = "平台", allowLoginSwitch = workspace == null, onRename = { renaming = it })
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (showFlatten) flattenButtons()
@@ -2040,14 +2044,15 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             Text("UniTrading", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                             Box(Modifier.weight(1f).fillMaxHeight()) { titleContent() }
                             TabletAccountMenu(registry, plugin, mainAccountId, runtime.accountAliases,
-                                enabled = !accountOperationPending(), onBroker = ::chooseBroker, onAccount = ::chooseAccount)
+                                enabled = !accountOperationPending(), onBroker = ::chooseBroker, onAccount = ::chooseAccount,
+                                onRename = { renaming = it })
                         }
                     }
                     if (unifiedChartBar) {
                         val toolbarStatus: @Composable () -> Unit = {
                             if (!desktopStyle) AccountContextBar(registry, plugin, accountId, ::chooseBroker, ::chooseAccount,
                                 Modifier.width(accountPickerWidth), enabled = !busy,
-                                aliases = runtime.accountAliases)
+                                aliases = runtime.accountAliases, onRename = { renaming = it })
                             if (desktop) {
                                 if (!desktopStyle) ActionIcon(AppIcons.AccountCircle, "账户总览", "toggle-account-overview") { showOverview = true }
                                 if (!localDemo) ConnectionStatusControl(market, compact = true, busy, syncAction)
@@ -2087,7 +2092,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             if (accountBarHeight > 0.dp) Column(Modifier.fillMaxWidth()) {
                                 Row(Modifier.fillMaxWidth().background(colors.Surface).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     AccountContextBar(registry, plugin, accountId, ::chooseBroker, ::chooseAccount,
-                                        Modifier.weight(1f), enabled = !busy && showAccountBar, dense = denseLandscape, aliases = runtime.accountAliases)
+                                        Modifier.weight(1f), enabled = !busy && showAccountBar, dense = denseLandscape, aliases = runtime.accountAliases,
+                                        onRename = { renaming = it })
                                     if (phoneScreen && chartFirst) ActionIcon(AppIcons.ExpandLess, "收起账户栏", "collapse-chart-accounts",
                                         modifier = Modifier.size(40.dp), iconSize = 20.dp) { phoneChartAccountsCollapsed = true }
                                 }
