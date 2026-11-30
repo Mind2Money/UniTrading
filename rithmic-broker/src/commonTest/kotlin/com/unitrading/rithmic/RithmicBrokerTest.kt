@@ -1050,6 +1050,43 @@ class RithmicBrokerTest {
         assertEquals(4, broker.history("MESZ6", Timeframe.M5).size)
     }
 
+    @Test fun lateBarsWithOneConflictingFieldCannotPolluteTheNewInterval() = runTest {
+        val server = FakeRithmicServer()
+        val broker = ready(server)
+        val next = Timeframe.M15
+        broker.watch("MESZ6", next); runCurrent()
+        val before = broker.history("MESZ6", next)
+        val end = (FAKE_TIME / next.millis + 1) * next.millis
+        fun push(type: Int?, period: String?, close: Double) = server.plant(RithmicEnums.INFRA_HISTORY).push {
+            int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, "MESZ6")
+            type?.let { int32(Rf.BAR_TYPE, it) }; period?.let { string(Rf.BAR_PERIOD, it) }
+            int32(Rf.BAR_MARKER, (end / 1_000).toInt())
+            double(Rf.OPEN_PRICE, 5500.0); double(Rf.HIGH_PRICE, 5505.0); double(Rf.LOW_PRICE, 5499.0)
+            double(Rf.CLOSE_PRICE, close); int64(Rf.BAR_VOLUME, 40)
+        }
+
+        // A delayed 5-minute bar must not become a 15-minute bar, even when its type is absent.
+        push(null, "5", 5501.0)
+        // A seconds bar must not become a minute bar when its period is absent.
+        push(RithmicEnums.BAR_SECOND, null, 5502.0)
+        runCurrent()
+        assertEquals(before, broker.history("MESZ6", next))
+
+        // The one known field can still identify the single active subscription.
+        push(null, "15", 5503.0); runCurrent()
+        assertEquals(550300L, broker.history("MESZ6", next).last().close)
+        push(RithmicEnums.BAR_MINUTE, null, 5504.0); runCurrent()
+        assertEquals(550400L, broker.history("MESZ6", next).last().close)
+
+        // When two intervals are open, a message with no identifying fields is ambiguous.
+        broker.watchAll(listOf("MESZ6" to next, "MESZ6" to Timeframe.M5)); runCurrent()
+        val before15 = broker.history("MESZ6", next)
+        val before5 = broker.history("MESZ6", Timeframe.M5)
+        push(null, null, 5505.0); runCurrent()
+        assertEquals(before15, broker.history("MESZ6", next))
+        assertEquals(before5, broker.history("MESZ6", Timeframe.M5))
+    }
+
     /** Each open chart keeps its own live bars: a bar names its interval, and a trade extends every intraday chart of its contract. */
     @Test fun severalChartsStayLiveAtOnceAndEachGetsItsOwnBars() = runTest {
         val server = FakeRithmicServer()

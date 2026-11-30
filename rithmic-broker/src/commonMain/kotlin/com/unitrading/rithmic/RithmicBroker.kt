@@ -620,7 +620,8 @@ class RithmicBroker(
                 val type = message.int(Rf.BAR_TYPE)
                 val period = parseTicks(message, Rf.BAR_PERIOD)?.toInt()
                 val series = barSubscriptions.filter { executionSymbol(it.first) == symbol }
-                    .singleOrNull { type == null || period == null || barType(it.second) == type && barPeriod(it.second) == period } ?: return@withLock
+                    .singleOrNull { (type == null || barType(it.second) == type) &&
+                        (period == null || barPeriod(it.second) == period) } ?: return@withLock
                 val spec = specs[symbol] ?: return@withLock
                 val bar = candleFrom(message, spec, series.second) ?: return@withLock
                 history = history + (series to mergeBars(history[series] ?: emptyList(), listOf(bar)))
