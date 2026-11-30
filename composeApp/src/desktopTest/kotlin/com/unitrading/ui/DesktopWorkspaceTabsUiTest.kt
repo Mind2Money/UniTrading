@@ -64,7 +64,10 @@ class DesktopWorkspaceTabsUiTest {
         fun select(style: ChartStyle) {
             compose.onNodeWithTag("chart-style-menu").performScrollTo().performClick()
             compose.onNodeWithTag("chart-style-${style.name}").performClick()
-            compose.waitForIdle()
+            compose.waitUntil(5_000) {
+                val nodes = compose.onAllNodesWithTag("trading-chart").fetchSemanticsNodes()
+                nodes.size == 1 && nodes.single().config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription].contains("style:$style;")
+            }
             assertTrue(compose.onNodeWithTag("trading-chart").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription].contains("style:$style;"))
         }
         ChartStyle.entries.forEach(::select)

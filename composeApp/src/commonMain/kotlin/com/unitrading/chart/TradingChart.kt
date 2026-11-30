@@ -224,6 +224,11 @@ fun TradingChart(
     val range = plotViewport.range(candles.size)
     val slots = plotViewport.slots(candles.size)
     val visible = if (range.isEmpty()) emptyList() else candles.slice(range)
+    val heikinCache = remember(accountKey, instrument.symbol, timeframe) { HeikinAshiCache() }
+    val displayCandles = remember(candles, chrome.chartStyle, heikinCache) {
+        if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) heikinCache.update(candles) else candles
+    }
+    val displayVisible = if (range.isEmpty()) emptyList() else displayCandles.slice(range)
     // Only a user-panned chart requests older history; following the latest bars never starts an unbounded read.
     LaunchedEffect(chrome.onNeedEarlierHistory, viewport.offset, range.first, candles.firstOrNull()?.timeMs) {
         if (viewport.offset > 0.0 && range.first <= maxOf(5, (viewport.count / 4).toInt()))
@@ -311,7 +316,7 @@ fun TradingChart(
             manualScale = manual.copy(low = maxOf(0.0, low - padding), high = high + padding)
         }
     }
-    val fitted = PriceScale.from(visible, extras, top, plotBottom)
+    val fitted = PriceScale.from(displayVisible, extras, top, plotBottom)
     // While the newest bar is on screen the automatic axis keeps the current price in the middle of the plot.
     val livePrice = chartQuote?.bid?.takeIf { it > 0 } ?: candles.lastOrNull()?.close
     val atReplayEdge = chrome.replayAxisSession != null && reconciledViewport.offset == 0.0
@@ -320,8 +325,8 @@ fun TradingChart(
     SideEffect { autoCenter[0] = autoMiddle ?: Double.NaN }
     // Older bars far from the price may leave a centred axis; the newest fifth of the screen always stays in view.
     val requestedScale = autoMiddle?.let {
-        val recent = visible.takeLast(maxOf(10, visible.size / 5)).flatMap { bar -> listOf(bar.low, bar.high) }
-        PriceScale.centered(visible, tradingPrices + recent + pineScaleValues, it, top, plotBottom)
+        val recent = displayVisible.takeLast(maxOf(10, displayVisible.size / 5)).flatMap { bar -> listOf(bar.low, bar.high) }
+        PriceScale.centered(displayVisible, tradingPrices + recent + pineScaleValues, it, top, plotBottom)
     } ?: fitted
     // A scrolling replay advances the first visible bar on every step. Keep both the grid and its percent/index
     // reference while following. Panning, zooming, switching session or choosing a new start fits a fresh view.
@@ -533,6 +538,10 @@ fun TradingChart(
         if (chrome.chartStyle == ChartStyle.VOLUME_CANDLES && candles.isNotEmpty() && candles.any { it.volume == null }) {
             Text("部分 K 线没有成交量，按默认宽度显示", Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                 .testTag("chart-volume-unavailable"), style = MaterialTheme.typography.labelSmall, color = colors.Muted)
+        }
+        if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) {
+            Text("平均 K 线为合成价格 · 指标和交易使用原始行情", Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                .testTag("chart-heikin-notice"), style = MaterialTheme.typography.labelSmall, color = colors.Muted)
         }
         if (showData) {
             if (!compact && !chrome.sharedToolbar) {
@@ -931,12 +940,13 @@ fun TradingChart(
                     paintPriceObjects(true)
                     val largestVolume = visible.mapNotNull { it.volume?.takeIf { amount -> amount > 0 } }.maxOrNull()
                     val baseline = visible.firstOrNull()?.open
-                    visible.forEachIndexed { index, candle ->
+                    displayVisible.forEachIndexed { index, candle ->
                         val barIndex = range.first + index
                         val center = barX(barIndex.toDouble())
                         val tint = pineCandleTints.firstNotNullOfOrNull { it.candleColor(barIndex) }
-                        val width = if (chrome.chartStyle == ChartStyle.VOLUME_CANDLES && largestVolume != null && candle.volume != null) {
-                            candleWidth.body * (.2f + .8f * (candle.volume.toDouble() / largestVolume).coerceIn(0.0, 1.0).toFloat())
+                        val volume = candle.volume
+                        val width = if (chrome.chartStyle == ChartStyle.VOLUME_CANDLES && largestVolume != null && volume != null) {
+                            candleWidth.body * (.2f + .8f * (volume.toDouble() / largestVolume).coerceIn(0.0, 1.0).toFloat())
                         } else candleWidth.body
                         val rising = candle.close >= candle.open
                         val color = tint ?: if (rising) colors.UpBody else colors.DownBody
@@ -945,7 +955,7 @@ fun TradingChart(
                         val y = minOf(scale.y(candle.open), scale.y(candle.close))
                         val height = maxOf(abs(scale.y(candle.open) - scale.y(candle.close)), 1.6f)
                         when (chrome.chartStyle) {
-                            ChartStyle.CANDLES, ChartStyle.HOLLOW, ChartStyle.VOLUME_CANDLES -> {
+                            ChartStyle.CANDLES, ChartStyle.HOLLOW, ChartStyle.VOLUME_CANDLES, ChartStyle.HEIKIN_ASHI -> {
                                 drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), candleWidth.wick)
                                 val hollow = chrome.chartStyle == ChartStyle.HOLLOW && rising && step >= 2f
                                 if (!hollow) drawRect(if (step < 2f) border else color, Offset(center - width / 2, y), Size(width, height))
@@ -1255,8 +1265,8 @@ fun TradingChart(
                             settings = chrome.onOpenSettings,
                         ))
                 }
-                val bar = visible.getOrNull(readoutIndex)
-                val previous = if (bar == null) null else candles.getOrNull(range.first + readoutIndex - 1)
+                val bar = displayVisible.getOrNull(readoutIndex)
+                val previous = if (bar == null) null else displayCandles.getOrNull(range.first + readoutIndex - 1)
                 chrome.historyNotice?.let { message ->
                     Surface(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp).testTag("older-history-notice"),
                         shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerHigh) {

@@ -34,7 +34,7 @@ enum class ChartSession(val label: String) { ELECTRONIC("电子交易时间"), R
 enum class ChartStyle(val label: String) {
     CANDLES("K线图"), BARS("美国线"), HOLLOW("空心K线图"), VOLUME_CANDLES("成交量蜡烛"),
     LINE("线形图"), MARKED_LINE("带标记线"), STEP("阶梯线"), AREA("面积图"),
-    HLC_AREA("HLC区域"), BASELINE("基准线"), COLUMNS("柱状图"), HIGH_LOW("高-低")
+    HLC_AREA("HLC区域"), BASELINE("基准线"), COLUMNS("柱状图"), HIGH_LOW("高-低"), HEIKIN_ASHI("平均K线图")
 }
 
 @Serializable
