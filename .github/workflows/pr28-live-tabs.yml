@@ -6,6 +6,10 @@ on:
     paths:
       - 'composeApp/src/commonMain/kotlin/com/unitrading/ui/TradingScreen.kt'
       - 'composeApp/src/desktopTest/kotlin/com/unitrading/ui/**'
+      - 'broker-api/src/commonMain/kotlin/com/unitrading/broker/RangeSeries.kt'
+      - 'broker-api/src/commonTest/kotlin/com/unitrading/broker/RangeSeriesTest.kt'
+      - 'composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartGeometry.kt'
+      - 'composeApp/src/commonTest/kotlin/com/unitrading/chart/ChartGeometryTest.kt'
       - 'tradovate-broker/src/commonTest/kotlin/com/unitrading/tradovate/IncrementalChartTest.kt'
       - 'rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/RithmicBrokerTest.kt'
       - '.github/workflows/pr28-live-tabs.yml'
@@ -28,10 +32,10 @@ jobs:
       - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
       - name: Test desktop and tablet tabs, split charts and regular sessions
-        run: xvfb-run -a ./gradlew :composeApp:desktopTest --tests com.unitrading.ui.DesktopWorkspaceTabsUiTest --tests com.unitrading.ui.TabletWorkspaceTabsUiTest --tests com.unitrading.ui.ChartStyleColorUiTest --tests com.unitrading.ui.MarketWatchLifecycleTest --tests com.unitrading.chart.HeikinAshiTest --tests 'com.unitrading.ui.ChartWindowsUiTest.aNewChartWindowOpensOnTheWorkingChartAndKeepsASymbolAndIntervalOfItsOwn' --tests 'com.unitrading.ui.ChartWindowsUiTest.noMoreChartWindowsOpenThanTheBrokerCanKeepLive' --no-daemon
+        run: xvfb-run -a ./gradlew :composeApp:desktopTest --tests com.unitrading.ui.DesktopWorkspaceTabsUiTest --tests com.unitrading.ui.TabletWorkspaceTabsUiTest --tests com.unitrading.ui.ChartStyleColorUiTest --tests com.unitrading.ui.MarketWatchLifecycleTest --tests com.unitrading.chart.HeikinAshiTest --tests com.unitrading.chart.ChartGeometryTest --tests 'com.unitrading.ui.ChartWindowsUiTest.aNewChartWindowOpensOnTheWorkingChartAndKeepsASymbolAndIntervalOfItsOwn' --tests 'com.unitrading.ui.ChartWindowsUiTest.noMoreChartWindowsOpenThanTheBrokerCanKeepLive' --no-daemon
       - name: Test Tradovate and Rithmic chart subscriptions
         if: success() || failure()
-        run: ./gradlew :tradovate-broker:desktopTest --tests com.unitrading.tradovate.IncrementalChartTest :rithmic-broker:desktopTest --tests com.unitrading.rithmic.RithmicBrokerTest --continue --no-daemon
+        run: ./gradlew :broker-api:desktopTest --tests com.unitrading.broker.RangeSeriesTest :tradovate-broker:desktopTest --tests com.unitrading.tradovate.IncrementalChartTest :rithmic-broker:desktopTest --tests com.unitrading.rithmic.RithmicBrokerTest --continue --no-daemon
       - name: Print failures
         if: failure()
         run: |

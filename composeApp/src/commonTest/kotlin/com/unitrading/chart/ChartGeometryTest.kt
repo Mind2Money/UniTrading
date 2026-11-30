@@ -1,10 +1,24 @@
 package com.unitrading.chart
 
 import com.unitrading.broker.Candle
+import com.unitrading.broker.RangeCandle
 import kotlin.math.abs
 import kotlin.test.*
 
 class ChartGeometryTest {
+    @Test fun rangeViewportTracksBarIdentityInsteadOfTimestamp() {
+        fun bar(key: String, time: Long) = RangeCandle(key, time, 100, 101, 99, 100)
+        val old = (0 until 100).map { bar("$it", (it / 3).toLong()) }
+        val view = ChartViewport(20.0, 30.0)
+        val appended = old + bar("100", old.last().timeMs)
+        assertEquals(31.0, view.followingRange(old, appended).offset)
+        val prepended = listOf(bar("older", -1)) + old
+        assertEquals(30.0, view.followingRange(old, prepended).offset)
+        assertEquals(0.0, ChartViewport(20.0, 0.0).followingRange(old, appended).offset)
+        assertEquals(old[20].timeMs, rangeSlotTime(old, 20))
+        assertNull(rangeSlotTime(old, -1))
+        assertNull(rangeSlotTime(old, old.size))
+    }
     @Test fun replayTimeTicksFollowTheSameCandlesAcrossMinuteAndSecondUpdates() {
         for (period in listOf(1_000L, 5_000L, 60_000L)) {
             val bars = (0 until 240).map { i -> Candle(1_700_000_000_000L + i * period, 100, 101, 99, 100) }
