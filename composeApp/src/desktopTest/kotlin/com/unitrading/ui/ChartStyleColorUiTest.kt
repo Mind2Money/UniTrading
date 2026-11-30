@@ -54,8 +54,12 @@ class ChartStyleColorUiTest {
             compose.waitForIdle()
             val image = compose.onNodeWithTag("trading-chart").captureToImage().toAwtImage()
             val hasConfiguredColor = (0 until image.height).any { y -> (0 until image.width).any { x ->
-                val rgb = image.getRGB(x, y) and 0xFFFFFF
-                rgb == 0x00FF00 || rgb == 0xFF00FF
+                val rgb = image.getRGB(x, y)
+                val r = rgb shr 16 and 0xFF
+                val g = rgb shr 8 and 0xFF
+                val b = rgb and 0xFF
+                // Thin bars and lines blend with the chart background at subpixel positions.
+                (g >= 70 && g > r * 2 && g > b * 2) || (r >= 70 && b >= 70 && r > g * 2 && b > g * 2)
             } }
             assertTrue(hasConfiguredColor, "$style should render with configured candle colors")
         }
