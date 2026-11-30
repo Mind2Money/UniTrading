@@ -46,6 +46,14 @@ jobs:
           --tests com.unitrading.ui.ReplayFullscreenUiTest
           --tests com.unitrading.ui.HistoricalReplayUiTest
           --tests com.unitrading.ui.TabletReplayUiTest
+          --tests com.unitrading.ui.ReplayDailyLossUiTest
+          --tests com.unitrading.chart.HistoricalReplayTest
+          --tests com.unitrading.chart.ReplayNetPositionTest
+          --tests com.unitrading.chart.OrderLinesTest
+          --tests com.unitrading.ui.ReplayNetPositionUiTest
+          --tests com.unitrading.chart.ReplayRiskTest
+          --tests com.unitrading.chart.ReplayProfitTest
+          --tests com.unitrading.chart.ReplaySoftStopTest
           --tests com.unitrading.ui.DesktopWorkspaceTabsUiTest
           --tests com.unitrading.ui.TabletWorkspaceTabsUiTest
           --tests com.unitrading.ui.ChartStyleColorUiTest

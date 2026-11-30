@@ -136,11 +136,13 @@ internal fun orderLines(
     drag: LineDrag?,
     options: OrderLineOptions,
     quote: Quote? = null,
+    positionPnlOverride: ((Position, Quote) -> Long?)? = null,
+    positionExitPnlOverride: ((Position, Long, Long) -> Long?)? = null,
 ): List<OrderLine> = buildList {
     val moving = drag?.line
     if (options.showPositions) {
         positions.forEach { p ->
-            val pnl = quote?.let { positionPnl(instrument, p, it) }
+            val pnl = quote?.let { if (positionPnlOverride != null) positionPnlOverride(p, it) else positionPnl(instrument, p, it) }
             val canAdd = options.addPositionProtection && p.protectionEditable
             add(OrderLine(p.entryPrice, listOf(LineCell(CellKind.TITLE, p.side.label()), LineCell(CellKind.RESULT, resultLabel(pnl, true))) +
                 addButtons(EditableLine.Protection(p, false, p.entryPrice).takeIf { canAdd && p.takeProfit == null }, EditableLine.Protection(p, true, p.entryPrice).takeIf { canAdd && p.stopLoss == null }) +
@@ -165,7 +167,8 @@ internal fun orderLines(
                 }
                 val price = (if (dragged) drag?.price else standalone?.request?.entryPrice ?: base) ?: return@forEach
                 val quantity = standalone?.request?.lotsHundredths ?: p.lotsHundredths
-                val pnl = estimatedExitPnl(instrument, p, quantity, price)
+                val pnl = if (positionExitPnlOverride != null) positionExitPnlOverride(p, quantity, price)
+                    else estimatedExitPnl(instrument, p, quantity, price)
                 val removal = order?.let(LineAction::CancelOrder) ?: LineAction.RemoveProtection(p, stop).takeIf { options.removeProtection && p.protectionEditable }
                 add(OrderLine(price, protectionCells(instrument, stop, pnl, !p.feesKnown, quantity, removal, order?.let { cancelHint(instrument, it) } ?: "移除${protectionName(stop)}"),
                     protectionTone(stop), edit = edit, pnl = pnl, gross = !p.feesKnown, moving = dragged))
@@ -198,7 +201,10 @@ internal fun orderLines(
             val price = if (dragged) drag!!.price else base
             // A protection order bound to a position is measured from that position's entry.
             val bound = position?.takeIf { order.isProtection }
-            val pnl = bound?.let { estimatedExitPnl(instrument, it, request.lotsHundredths, price) }
+            val pnl = bound?.let {
+                if (positionExitPnlOverride != null) positionExitPnlOverride(it, request.lotsHundredths, price)
+                else estimatedExitPnl(instrument, it, request.lotsHundredths, price)
+            }
             val bracketsOpen = order.role == OrderRole.ENTRY && options.editPendingProtection && options.addProtection && order.editable && order.protectionEditable
             add(OrderLine(price, buildList {
                 add(orderTitle(order))
@@ -317,6 +323,9 @@ class ChartOrderActions(
     val stopRequiredForSizing: Boolean = false,
     /** What the account's cash amounts add to an order that opens or adds, as the menu and the legend name it: "SL/TP", "SL" or "TP". */
     val attachedProtection: String? = null,
+    /** Replay can supply its exact averaged entry cost while live accounts keep their broker pricing. */
+    val positionPnlOverride: ((Position, Quote) -> Long?)? = null,
+    val positionExitPnlOverride: ((Position, Long, Long) -> Long?)? = null,
 )
 
 /** The side [key] trades under these trading keys; null for every other key, and for any key held with a modifier. */

@@ -25,6 +25,29 @@ class OrderLinesTest {
     private fun OrderLine.closeAction() = cells.singleOrNull { it.kind == CellKind.CLOSE }?.action
     private fun OrderLine.closeHint() = cells.single { it.kind == CellKind.CLOSE }.hint
 
+    @Test fun replayPositionLinesUseExactCostForGrossAndProtectionEstimates() {
+        val position = bare.copy(lotsHundredths = 200, stopLoss = 5_490_000_000, takeProfit = 5_510_000_000, feesKnown = true)
+        val quote = Quote(5_505_000_000, 5_505_250_000, 0)
+        val estimates = mutableListOf<Pair<Long, Long>>()
+        val lines = orderLines(mes, listOf(position), position, emptyList(), null, null, null, null, all, quote,
+            positionPnlOverride = { p, q ->
+                assertEquals(position, p)
+                assertEquals(quote, q)
+                12_340_000
+            },
+            positionExitPnlOverride = { p, quantity, price ->
+                assertEquals(position, p)
+                estimates += quantity to price
+                if (price == position.stopLoss) -30_000_000 else 40_000_000
+            })
+
+        val positionLine = lines.single { it.price == position.entryPrice }
+        assertEquals("毛 +12.34 USD", positionLine.cells.single { it.kind == CellKind.RESULT }.text)
+        assertEquals(-30_000_000, lines.single { it.price == position.stopLoss }.pnl)
+        assertEquals(40_000_000, lines.single { it.price == position.takeProfit }.pnl)
+        assertEquals(setOf(200L to position.stopLoss, 200L to position.takeProfit), estimates.toSet())
+    }
+
     @Test fun draftStopAndTargetAreDraggableAndPricedEvenWhileTheEstimateIsInvalid() {
         val draft = OrderRequest("EURUSD", Side.BUY, OrderKind.LIMIT, 100, 108_500, 108_300, 108_900)
         val lines = orderLines(fx, emptyList(), null, emptyList(), draft, OrderPreview(null, errors = listOf("止损方向或最小距离无效")), 108_500, null, all)

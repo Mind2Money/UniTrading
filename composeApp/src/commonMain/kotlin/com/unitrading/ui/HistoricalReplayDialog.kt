@@ -299,7 +299,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         val bar = if (softPrice == null) sourceBar else sourceBar.copy(open = softPrice, high = softPrice, low = softPrice, close = softPrice)
         val realized = checked.trades.fold(0L) { n, trade -> checkedAdd(n, trade.pnlMicros) }
         val floating = checked.positions.fold(0L) { n, p -> checkedAdd(n,
-            checkedAdd(grossPnl(spec, p.side, p.lotsHundredths, p.entryPrice, bar.close),
+            checkedAdd(checked.positionGrossPnl(spec, p, bar.close),
                 -checkedAdd(p.entryFeeMicros, commission(spec, p.lotsHundredths)))) }
         val balance = checkedAdd(riskConfig.initialMicros, realized)
         val equity = checkedAdd(balance, floating)
@@ -311,7 +311,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         if (checked.index > state.index && checked.positions.isNotEmpty()) {
             val worstFloating = checked.positions.fold(0L) { n, p ->
                 val price = if (p.side == Side.BUY) bar.low else bar.high
-                checkedAdd(n, checkedAdd(grossPnl(spec, p.side, p.lotsHundredths, p.entryPrice, price),
+                checkedAdd(n, checkedAdd(checked.positionGrossPnl(spec, p, price),
                     -checkedAdd(p.entryFeeMicros, commission(spec, p.lotsHundredths))))
             }
             observedEquity = minOf(equity, checkedAdd(balance, worstFloating))
@@ -550,6 +550,21 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         inlineDraftQuantity = true, directDraftSubmit = true,
         entryKinds = OrderKind.entries.toSet(), entryLots = spec.parseQuantity(quantity),
         onEntryOrder = { side, kind, price -> prepareDraft(side, kind, price) },
+        positionPnlOverride = { position, quote ->
+            runCatching {
+                val exit = if (position.side == Side.BUY) quote.bid else quote.ask
+                state.positionGrossPnl(spec, position, exit)
+            }.getOrNull()
+        },
+        positionExitPnlOverride = { position, quantity, exit ->
+            runCatching {
+                val closedLots = minOf(quantity, position.lotsHundredths)
+                val entryFee = if (closedLots == position.lotsHundredths) position.entryFeeMicros
+                    else multiplyDivide(position.entryFeeMicros, closedLots, 1, position.lotsHundredths)
+                checkedAdd(state.positionGrossPnl(spec, position, exit, closedLots),
+                    -checkedAdd(entryFee, commission(spec, closedLots)))
+            }.getOrNull()
+        },
     )
     val chartOrders = remember(state.pending, spec) { state.pending.map { order ->
         PendingOrder("replay-order-${order.id}", OrderRequest(spec.executionSymbol ?: spec.symbol, order.side, order.kind,
@@ -564,7 +579,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         val equity = runCatching {
             val realized = state.trades.fold(0L) { n, trade -> checkedAdd(n, trade.pnlMicros) }
             val floating = state.positions.fold(0L) { n, position -> checkedAdd(n,
-                checkedAdd(grossPnl(spec, position.side, position.lotsHundredths, position.entryPrice, current.close),
+                checkedAdd(state.positionGrossPnl(spec, position, current.close),
                     -checkedAdd(position.entryFeeMicros, commission(spec, position.lotsHundredths)))) }
             checkedAdd(riskConfig.initialMicros, checkedAdd(realized, floating))
         }.getOrNull()
@@ -626,9 +641,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             regularIndices.getOrNull(found)?.let { bars[it].close }
         } else current.close
     }
-    val floating = remember(state.positions, markPrice) { if (markPrice == null) null else runCatching {
+    val floating = remember(state.positions, state.entryCosts, markPrice) { if (markPrice == null) null else runCatching {
         state.positions.fold(0L) { sum, p ->
-            val gross = grossPnl(spec, p.side, p.lotsHundredths, p.entryPrice, markPrice)
+            val gross = state.positionGrossPnl(spec, p, markPrice)
             checkedAdd(sum, checkedAdd(gross, -checkedAdd(p.entryFeeMicros, commission(spec, p.lotsHundredths))))
         }
     }.getOrNull() }

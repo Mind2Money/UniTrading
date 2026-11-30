@@ -8,15 +8,45 @@ import com.unitrading.broker.OrderKind
 import com.unitrading.broker.checkedAdd
 import com.unitrading.broker.commission
 import com.unitrading.broker.grossPnl
+import com.unitrading.broker.multiplyDivide
 
 /** The replay ledger is deliberately independent of every broker account and order route. */
 internal data class ReplayTrade(val position: Position, val exit: Long, val exitTimeMs: Long, val pnlMicros: Long, val reason: String)
 internal data class ReplayPending(val id: Long, val side: Side, val kind: OrderKind, val quantity: Long,
     val price: Long, val stop: Long?, val target: Long?)
+/** Monetary cost relative to the first fill, retained independently from the rounded display price. */
+internal data class ReplayEntryCost(val anchor: Long, val adjustmentMicros: Long)
+private fun displayEntryPrice(spec: Instrument, cost: ReplayEntryCost, quantity: Long): Long {
+    if (spec.tickValueMicrosPerLot <= 0) return cost.anchor
+    val priceQuantity = multiplyDivide(cost.adjustmentMicros, spec.tickSize, 100, spec.tickValueMicrosPerLot)
+    val whole = priceQuantity / quantity
+    val fraction = priceQuantity % quantity
+    // The anchor is a positive price: an exact half rounds toward the higher
+    // price, even when the adjustment relative to the anchor is negative.
+    val rounded = when {
+        fraction > 0 && fraction >= quantity / 2 + quantity % 2 -> whole + 1
+        fraction < 0 && -fraction > quantity / 2 -> whole - 1
+        else -> whole
+    }
+    return checkedAdd(cost.anchor, rounded)
+}
 internal data class ReplayState(
     val index: Int, val positions: List<Position> = emptyList(), val trades: List<ReplayTrade> = emptyList(), val nextId: Long = 1,
     val pending: List<ReplayPending> = emptyList(), val lastNotice: String? = null,
+    val entryCosts: Map<String, ReplayEntryCost> = emptyMap(),
 ) {
+    /** Return cost-adjusted gross P&L for the complete position or a proportion of it. */
+    fun positionGrossPnl(spec: Instrument, position: Position, exit: Long, quantity: Long = position.lotsHundredths): Long {
+        val current = positions.firstOrNull { it.id == position.id } ?: position
+        require(quantity > 0 && quantity <= current.lotsHundredths)
+        val cost = entryCosts[current.id] ?: ReplayEntryCost(current.entryPrice, 0)
+        val adjustment = if (quantity == current.lotsHundredths) cost.adjustmentMicros
+            else multiplyDivide(cost.adjustmentMicros, quantity, 1, current.lotsHundredths)
+        val gross = grossPnl(spec, current.side, quantity, cost.anchor, exit)
+        require(adjustment != Long.MIN_VALUE) { "数值超过支持范围" }
+        return checkedAdd(gross, if (current.side == Side.BUY) -adjustment else adjustment)
+    }
+
     fun enqueue(spec: Instrument, side: Side, kind: OrderKind, quantity: Long, price: Long, stop: Long?, target: Long?, current: Long): ReplayState {
         require(kind != OrderKind.MARKET) { "市价单应立即成交" }
         require(spec.tickSize > 0 && price > 0 && price % spec.tickSize == 0L) { "挂单价格无效" }
@@ -38,44 +68,80 @@ internal data class ReplayState(
         var remaining = quantity
         var state = this
         // Futures accounts are netted: opposite orders reduce existing lots in opening order before reversing.
-        for (position in positions.filter { it.side != side }) {
+        val symbol = spec.executionSymbol ?: spec.symbol
+        for (position in positions.filter { it.symbol == symbol && it.side != side }) {
             if (remaining == 0L) break
             val closedLots = minOf(remaining, position.lotsHundredths)
             val entryFee = if (closedLots == position.lotsHundredths) position.entryFeeMicros
-                else com.unitrading.broker.multiplyDivide(position.entryFeeMicros, closedLots, 1, position.lotsHundredths)
+                else multiplyDivide(position.entryFeeMicros, closedLots, 1, position.lotsHundredths)
             val part = position.copy(lotsHundredths = closedLots, entryFeeMicros = entryFee)
-            val gross = grossPnl(spec, part.side, closedLots, part.entryPrice, entry)
+            val gross = state.positionGrossPnl(spec, position, entry, closedLots)
             val net = checkedAdd(gross, -checkedAdd(entryFee, commission(spec, closedLots)))
             val rest = position.lotsHundredths - closedLots
+            val cost = state.entryCosts[position.id]
+            val remainingCost = if (rest == 0L || cost == null) null else {
+                val allocated = multiplyDivide(cost.adjustmentMicros, closedLots, 1, position.lotsHundredths)
+                cost.copy(adjustmentMicros = cost.adjustmentMicros - allocated)
+            }
             state = state.copy(positions = state.positions.mapNotNull {
                 if (it.id != position.id) it else if (rest == 0L) null
-                else it.copy(lotsHundredths = rest, entryFeeMicros = it.entryFeeMicros - entryFee)
-            }, trades = state.trades + ReplayTrade(part, entry, candle.timeMs, net, "反向减仓"))
+                else it.copy(lotsHundredths = rest, entryFeeMicros = it.entryFeeMicros - entryFee,
+                    entryPrice = remainingCost?.let { cost -> displayEntryPrice(spec, cost, rest) } ?: it.entryPrice,
+                    version = checkedAdd(it.version, 1))
+            }, trades = state.trades + ReplayTrade(part, entry, candle.timeMs, net, "反向减仓"),
+                entryCosts = if (remainingCost == null) state.entryCosts - position.id else state.entryCosts + (position.id to remainingCost))
             remaining -= closedLots
         }
         if (remaining == 0L) return state
         require(stop == null || stop > 0 && stop % spec.tickSize == 0L && (if (side == Side.BUY) stop < entry else stop > entry)) { "止损价格无效或方向不正确" }
         require(target == null || target > 0 && target % spec.tickSize == 0L && (if (side == Side.BUY) target > entry else target < entry)) { "止盈价格无效或方向不正确" }
         val fee = commission(spec, remaining)
-        val position = Position("replay-${state.nextId}", spec.executionSymbol ?: spec.symbol, side, remaining, entry, candle.timeMs,
+        val existing = state.positions.firstOrNull { it.symbol == symbol && it.side == side }
+        if (existing != null) {
+            val cost = state.entryCosts[existing.id] ?: ReplayEntryCost(existing.entryPrice, 0)
+            var total = checkedAdd(existing.lotsHundredths, remaining)
+            var fees = checkedAdd(existing.entryFeeMicros, fee)
+            var adjustment = checkedAdd(cost.adjustmentMicros, grossPnl(spec, Side.BUY, remaining, cost.anchor, entry))
+            // Earlier in-memory versions could have several positions. Combine only those with the
+            // same protection so an existing stop or target is never silently discarded.
+            val peers = state.positions.filter { it.id != existing.id && it.symbol == symbol && it.side == side &&
+                it.stopLoss == existing.stopLoss && it.takeProfit == existing.takeProfit }
+            for (peer in peers) {
+                val peerCost = state.entryCosts[peer.id] ?: ReplayEntryCost(peer.entryPrice, 0)
+                total = checkedAdd(total, peer.lotsHundredths)
+                fees = checkedAdd(fees, peer.entryFeeMicros)
+                adjustment = checkedAdd(adjustment, grossPnl(spec, Side.BUY, peer.lotsHundredths, cost.anchor, peerCost.anchor))
+                adjustment = checkedAdd(adjustment, peerCost.adjustmentMicros)
+            }
+            val nextCost = ReplayEntryCost(cost.anchor, adjustment)
+            val merged = existing.copy(lotsHundredths = total, entryPrice = displayEntryPrice(spec, nextCost, total),
+                stopLoss = stop ?: existing.stopLoss, takeProfit = target ?: existing.takeProfit,
+                entryFeeMicros = fees, version = checkedAdd(existing.version, 1))
+            val peerIds = peers.map { it.id }.toSet()
+            return state.copy(positions = state.positions.mapNotNull { if (it.id == existing.id) merged else it.takeUnless { p -> p.id in peerIds } },
+                entryCosts = (state.entryCosts - peerIds) + (existing.id to nextCost))
+        }
+        val position = Position("replay-${state.nextId}", symbol, side, remaining, entry, candle.timeMs,
             stopLoss = stop, takeProfit = target, marginMicros = 0, entryFeeMicros = fee)
-        return state.copy(positions = state.positions + position, nextId = state.nextId + 1)
+        return state.copy(positions = state.positions + position, nextId = checkedAdd(state.nextId, 1),
+            entryCosts = state.entryCosts + (position.id to ReplayEntryCost(entry, 0)))
     }
 
     fun protect(spec: Instrument, position: Position, current: Long, stop: Long?, target: Long?): ReplayState {
-        require(positions.any { it.id == position.id }) { "模拟仓位已平仓" }
+        val active = positions.firstOrNull { it.id == position.id } ?: error("模拟仓位已平仓")
         require(spec.tickSize > 0)
-        require(stop == null || stop > 0 && stop % spec.tickSize == 0L && (if (position.side == Side.BUY) stop < current else stop > current)) { "止损价格无效或方向不正确" }
-        require(target == null || target > 0 && target % spec.tickSize == 0L && (if (position.side == Side.BUY) target > current else target < current)) { "止盈价格无效或方向不正确" }
+        require(stop == null || stop > 0 && stop % spec.tickSize == 0L && (if (active.side == Side.BUY) stop < current else stop > current)) { "止损价格无效或方向不正确" }
+        require(target == null || target > 0 && target % spec.tickSize == 0L && (if (active.side == Side.BUY) target > current else target < current)) { "止盈价格无效或方向不正确" }
         return copy(positions = positions.map { if (it.id == position.id) it.copy(stopLoss = stop, takeProfit = target) else it })
     }
 
     fun close(spec: Instrument, position: Position, price: Long, timeMs: Long, reason: String): ReplayState {
-        require(positions.any { it.id == position.id }) { "模拟仓位已平仓" }
-        val gross = grossPnl(spec, position.side, position.lotsHundredths, position.entryPrice, price)
-        val fees = checkedAdd(position.entryFeeMicros, commission(spec, position.lotsHundredths))
-        val trade = ReplayTrade(position, price, timeMs, checkedAdd(gross, -fees), reason)
-        return copy(positions = positions.filterNot { it.id == position.id }, trades = trades + trade)
+        val active = positions.firstOrNull { it.id == position.id } ?: error("模拟仓位已平仓")
+        val gross = positionGrossPnl(spec, active, price)
+        val fees = checkedAdd(active.entryFeeMicros, commission(spec, active.lotsHundredths))
+        val trade = ReplayTrade(active, price, timeMs, checkedAdd(gross, -fees), reason)
+        return copy(positions = positions.filterNot { it.id == active.id }, trades = trades + trade,
+            entryCosts = entryCosts - active.id)
     }
 
     /** OHLC does not reveal the intrabar path: when both exits touch, assume the stop happens first. */
@@ -105,10 +171,13 @@ internal data class ReplayState(
                 else -> order.price
             }
             state = state.copy(pending = state.pending.filterNot { it.id == order.id })
-            val beforeIds = state.positions.map { it.id }.toSet()
+            val beforePositions = state.positions.associateBy { it.id }
             val opened = runCatching { state.open(spec, next.copy(close = fill), order.side, order.quantity, order.stop, order.target) }
             state = opened.getOrElse { state.copy(lastNotice = "挂单触发时保护价无效，已取消该模拟挂单") }
-            val newPosition = state.positions.firstOrNull { it.id !in beforeIds }
+            val newPosition = state.positions.firstOrNull { position ->
+                val before = beforePositions[position.id]
+                before == null || position.side == before.side && position.lotsHundredths > before.lotsHundredths
+            }
             if (newPosition != null) {
                 val openedAtBarOpen = when (order.kind) {
                     OrderKind.LIMIT -> if (order.side == Side.BUY) next.open <= order.price else next.open >= order.price

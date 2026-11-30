@@ -61,11 +61,20 @@ class ReplaySoftStopTest {
         assertEquals(9_850L, replaySoftStopPrice(spec, config, risk, before, after, bar))
     }
 
+    @Test fun fractionalAverageIsUsedWhenFindingTheSoftStop() {
+        val secondFill = start.copy(open = 10_025, high = 10_025, low = 10_025, close = 10_025)
+        val before = open().open(spec, secondFill, Side.BUY, 100, null, null)
+        val cfg = config.copy(maxDailyLossMicros = 1_250_000)
+        val bar = Candle(start.timeMs + 60_000, 10_025, 10_025, 10_000, 10_025)
+        assertEquals(10_000L, replaySoftStopBeforeAdvance(spec, cfg, ReplayRiskState.initial(cfg), before, bar))
+    }
+
     @Test fun aPendingAdditionBeforeTheStopRecalculatesTheAccountLimit() {
         val before = open().enqueue(spec, Side.BUY, OrderKind.LIMIT, 100, 9_950, null, null, start.close)
         val bar = Candle(start.timeMs + 60_000, 10_000, 10_500, 9_800, 10_500)
         val after = before.advance(spec, bar)
-        assertEquals(2, after.positions.size)
+        assertEquals(200L, after.positions.single().lotsHundredths)
+        assertEquals(9_975L, after.positions.single().entryPrice)
         assertEquals(9_925L, replaySoftStopPrice(spec, config, risk, before, after, bar))
     }
 
@@ -74,12 +83,27 @@ class ReplaySoftStopTest {
             .enqueue(spec, Side.BUY, OrderKind.LIMIT, 100, 9_900, null, null, start.close)
         val bar = Candle(start.timeMs + 60_000, 10_000, 10_500, 9_800, 10_500)
         val after = before.advance(spec, bar)
-        assertEquals(3, after.positions.size)
+        assertEquals(300L, after.positions.single().lotsHundredths)
+        assertEquals(9_950L, after.positions.single().entryPrice)
         val stop = assertNotNull(replaySoftStopAfterAdditions(spec, config, risk, before, after, bar))
         assertEquals(9_925L, stop.price)
-        assertEquals(2, stop.state.positions.size)
-        assertEquals(listOf(10_000L, 9_950L), stop.state.positions.map { it.entryPrice })
+        assertEquals(200L, stop.state.positions.single().lotsHundredths)
+        assertEquals(9_975L, stop.state.positions.single().entryPrice)
         assertTrue(stop.state.pending.isEmpty())
+    }
+
+    @Test fun shortAdditionsAreNettedBeforeTheSoftStopAndLaterOrdersCancelled() {
+        val before = open(Side.SELL).enqueue(spec, Side.SELL, OrderKind.LIMIT, 100, 10_050, null, null, start.close)
+            .enqueue(spec, Side.SELL, OrderKind.LIMIT, 100, 10_100, null, null, start.close)
+        val bar = Candle(start.timeMs + 60_000, 10_000, 10_200, 9_500, 9_500)
+        val after = before.advance(spec, bar)
+        val stop = assertNotNull(replaySoftStopAfterAdditions(spec, config, risk, before, after, bar))
+        assertEquals(10_075L, stop.price)
+        assertEquals(200L, stop.state.positions.single().lotsHundredths)
+        assertEquals(10_025L, stop.state.positions.single().entryPrice)
+        assertTrue(stop.state.pending.isEmpty())
+        val closed = stop.state.close(spec, stop.state.positions.single(), stop.price, bar.timeMs, "每日软止损")
+        assertEquals(-5_000_000L, closed.trades.single().pnlMicros)
     }
 
     @Test fun aPendingEntryAtTheOpenCanHitTheSoftStopBeforeItsLaterTakeProfit() {
