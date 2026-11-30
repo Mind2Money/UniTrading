@@ -174,16 +174,47 @@ class RemoteWorkbenchTest {
         compose.onAllNodesWithText("未知 / 服务器校验").onLast().assertExists()
         compose.onNodeWithText("取消").performClick()
     }
-    @Test fun everyRithmicEnvironmentFitsOnAPhoneDialog() {
+    @Test fun rithmicSystemsCanBeSearchedOnAPhoneInPaperAndLive() {
         val runtime = TradingRuntime(MemorySnapshotStore()).apply { paused.value = true }
+        var requestedGateway = ""
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.75f)) {
             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.requiredSize(androidx.compose.ui.unit.DpSize(360.dp, 700.dp))) {
-                TradingTheme { RithmicConnectionDialog(runtime, {}, {}) }
+                TradingTheme { RithmicConnectionDialog(runtime, {}, {}, systemLookup = { gateway ->
+                    requestedGateway = gateway
+                    listOf("LucidTrading", "LiveOnlyServerName")
+                }) }
             }
         } }
-        listOf("test", "paper", "live").forEach { compose.onNodeWithTag("rithmic-env-$it").assertIsDisplayed() }
+        compose.waitUntil(5_000) { requestedGateway.isNotEmpty() }
+        assertTrue(requestedGateway == "wss://rprotocol.rithmic.com:443")
+        listOf("paper", "live").forEach { compose.onNodeWithTag("rithmic-env-$it").assertIsDisplayed() }
+        compose.onNodeWithTag("rithmic-env-test").assertDoesNotExist()
+        compose.onNodeWithTag("rithmic-gateway").assertDoesNotExist()
+        compose.onNodeWithTag("rithmic-system").performClick()
+        compose.onNodeWithTag("rithmic-system-search").performTextInput("Lucid")
+        compose.onNodeWithTag("rithmic-system-option-LucidTrading").performClick()
+        compose.onNodeWithTag("rithmic-system").assertTextContains("LucidTrading")
         compose.onNodeWithTag("rithmic-env-live").performClick().assertIsSelected()
+        compose.onNodeWithTag("rithmic-system").assertTextContains("LucidTrading")
+        compose.onNodeWithTag("rithmic-system").performClick()
+        compose.onNodeWithTag("rithmic-system-search").performTextInput("LiveOnly")
+        compose.onNodeWithTag("rithmic-system-option-LiveOnlyServerName").assertExists().performClick()
+        compose.onNodeWithTag("rithmic-system").assertTextContains("LiveOnlyServerName")
         compose.onNodeWithText("Live：后续确认的订单会发送到真实账户。").assertExists()
+    }
+
+    @Test fun rithmicSystemFallbackAndCustomChoiceWorkWithoutNetwork() {
+        val runtime = TradingRuntime(MemorySnapshotStore())
+        compose.setContent { TradingTheme { RithmicConnectionDialog(runtime, {}, {}, systemLookup = { error("offline") }) } }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("暂时无法读取系统列表", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("rithmic-system").performClick()
+        compose.onNodeWithTag("rithmic-system-search").performTextInput("FundedFuturesNetwork")
+        compose.onNodeWithTag("rithmic-system-option-FundedFuturesNetwork").performClick()
+        compose.onNodeWithTag("rithmic-system").assertTextContains("FundedFuturesNetwork")
+        compose.onNodeWithTag("rithmic-system").performClick()
+        compose.onNodeWithTag("rithmic-system-search").performTextInput("CustomFirm")
+        compose.onNodeWithTag("rithmic-system-custom").performClick()
+        compose.onNodeWithTag("rithmic-system").assertTextContains("CustomFirm")
     }
     @Test fun capturedSessionProgressIsVisibleAndLoginCanBeCancelled() {
         val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply { paused.value = true }
