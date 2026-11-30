@@ -38,6 +38,11 @@ class TabletChartFullscreenUiTest {
             val before = runtime.desktopLayout.preferences.value
             onNodeWithTag("desktop-panel-rail").assertExists()
             onNodeWithTag("tablet-account-bar").assertExists()
+            onNodeWithTag("drawing-toolbar").assertDoesNotExist()
+            onNodeWithTag("chart-drawing-tools").performClick()
+            onNodeWithTag("drawing-toolbar").assertExists()
+            onNodeWithTag("chart-drawing-tools").performClick()
+            onNodeWithTag("drawing-toolbar").assertDoesNotExist()
             onNodeWithTag("chart-fullscreen").performScrollTo().performClick()
             onNodeWithTag("fullscreen-chart-workspace").assertExists()
             onNodeWithTag("desktop-panel-rail").assertDoesNotExist()
@@ -95,3 +100,4 @@ class TabletChartFullscreenUiTest {
         onNodeWithTag("chart-fullscreen").assertDoesNotExist()
     }
 }
+

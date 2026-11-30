@@ -38,7 +38,6 @@ import com.unitrading.broker.*
 import com.unitrading.chart.*
 import com.unitrading.chart.drawing.ChartDrawings
 import com.unitrading.chart.drawing.DrawingToolbar
-import com.unitrading.chart.drawing.TabletDrawingToolbar
 import com.unitrading.chart.drawing.DrawingLibrary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -174,7 +173,6 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     var orderToConfirm by remember { mutableStateOf<ReplayOrderIntent?>(null) }
     var sideTab by remember { mutableIntStateOf(0) }
     var panelOpen by remember { mutableStateOf(true) }
-    var accountStripOpen by remember { mutableStateOf(true) }
     val riskConfig = input.riskConfig
     var showFailure by remember { mutableStateOf(false) }
     var showSuccess by remember { mutableStateOf(false) }
@@ -648,9 +646,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         }
                     }, singleRow = true)
                 Row(Modifier.weight(1f).fillMaxWidth()) {
-                if (tablet) TabletDrawingToolbar(drawings, indicatorSettings.indicators.size,
-                    { scope.launch { indicatorController.apply(IndicatorSettings()) } }, "replay-tablet-drawing-toggle")
-                else DrawingToolbar(drawings, indicatorSettings.indicators.size, { scope.launch { indicatorController.apply(IndicatorSettings()) } })
+                if (!tablet || drawings.toolbarOpen) DrawingToolbar(drawings, indicatorSettings.indicators.size,
+                    { scope.launch { indicatorController.apply(IndicatorSettings()) } })
                 ChartSplitWorkspace(layout, activeChart, { id, cellModifier ->
                     val frame = frames[id] ?: input.timeframe
                     val cellDrawings = drawingsFor(id)
@@ -876,10 +873,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         Surface(Modifier.fillMaxWidth().padding(top = if (tablet) 3.dp else 8.dp).testTag("replay-account-strip"), shape = MaterialTheme.shapes.small,
             color = TradingColors.Surface, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (tablet) IconButton(onClick = { accountStripOpen = !accountStripOpen }, modifier = Modifier.size(40.dp).testTag("replay-account-strip-toggle")) {
-                Icon(if (accountStripOpen) AppIcons.ExpandMore else AppIcons.ExpandLess, if (accountStripOpen) "收起账户信息" else "展开账户信息")
-            }
-            if (!tablet || accountStripOpen) Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = if (tablet) 4.dp else 16.dp, vertical = 8.dp),
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = if (tablet) 4.dp else 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 val balance = realized?.let { runCatching { checkedAdd(riskConfig.initialMicros, it) }.getOrNull() }
                 val equity = if (balance != null && floating != null) runCatching { checkedAdd(balance, floating) }.getOrNull() else null
@@ -1118,3 +1112,4 @@ private fun ReplayMetric(label: String, value: String) {
         Text(value, style = MaterialTheme.typography.bodySmall)
     }
 }
+

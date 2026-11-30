@@ -47,14 +47,13 @@ class TabletReplayUiTest {
             assertTrue(abs(replay.width - width) < 2f && abs(replay.height - height) < 2f, "Replay should fill the available window: $replay")
             onNodeWithTag("replay-account-strip").assertExists()
             onNodeWithTag("replay-daily-pnl").assertExists()
-            onNodeWithTag("replay-account-strip-toggle").performClick()
-            onNodeWithTag("replay-daily-pnl").assertDoesNotExist()
-            onNodeWithTag("replay-account-strip-toggle").performClick()
-            onNodeWithTag("replay-daily-pnl").assertExists()
-            onNodeWithTag("replay-tablet-drawing-toggle").performClick()
+            onNodeWithTag("replay-account-strip-toggle").assertDoesNotExist()
             onNode(hasTestTag("drawing-toolbar") and hasAnyAncestor(hasTestTag("historical-replay"))).assertDoesNotExist()
-            onNodeWithTag("replay-tablet-drawing-toggle").performClick()
+            onNode(hasTestTag("chart-drawing-tools") and hasAnyAncestor(hasTestTag("historical-replay"))).performClick()
             onNode(hasTestTag("drawing-toolbar") and hasAnyAncestor(hasTestTag("historical-replay"))).assertExists()
+            onNode(hasTestTag("chart-drawing-tools") and hasAnyAncestor(hasTestTag("historical-replay"))).performClick()
+            onNode(hasTestTag("drawing-toolbar") and hasAnyAncestor(hasTestTag("historical-replay"))).assertDoesNotExist()
+            onNodeWithTag("replay-daily-pnl").assertExists()
             val controls = onNodeWithTag("replay-controls").fetchSemanticsNode().boundsInRoot
             val startButton = onNodeWithTag("replay-reset").fetchSemanticsNode().boundsInRoot
             val periodButton = onNodeWithTag("replay-period-menu").fetchSemanticsNode().boundsInRoot
@@ -111,3 +110,4 @@ class TabletReplayUiTest {
     @Test fun androidPortrait() = checkTablet(ChartPlatform.ANDROID, 800, 1200)
     @Test fun ipadLandscape() = checkTablet(ChartPlatform.IOS, 1024, 768)
 }
+

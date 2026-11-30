@@ -1259,7 +1259,8 @@ fun TradingChart(
                     }
                 }
                 drawingLayer?.let { DrawingChartOverlays(it, compact && !chrome.tabletCompactAxis, chrome.showDrawingFavorites,
-                    onObjects = { showObjectTree = true }, onPositionOrder = chrome.onDrawingPositionOrder) }
+                    onObjects = { showObjectTree = true }, onPositionOrder = chrome.onDrawingPositionOrder,
+                    showToolbarToggle = (compact && !chrome.tabletCompactAxis) || (chrome.tabletCompactAxis && chrome.showDrawingToolbarToggle)) }
                 if (showObjectTree && chrome.drawings != null) ChartObjectsDialog(chrome.drawings, chrome.allIndicators ?: indicators,
                     objectLayers, chrome.onIndicatorChanges, { showObjectTree = false }, phone = chrome.phoneContextMenu)
                 if (showTemplates && chrome.templates != null && chrome.onApplyTemplate != null) ChartTemplatesDialog(chrome.templates,
@@ -1343,6 +1344,8 @@ class ChartChrome(
     /** Tablets can use the desktop axis placement while retaining touch input. */
     val desktopAxisStyle: Boolean? = null,
     val tabletCompactAxis: Boolean = false,
+    /** Show the phone-style drawing toolbar toggle on a tablet chart. */
+    val showDrawingToolbarToggle: Boolean = true,
     val showNavigation: Boolean = true,
     val showWatermark: Boolean = false,
     val sessionNotice: String? = null,
@@ -1398,3 +1401,4 @@ fun parseChartTime(text: String, zoneId: String): Long? = runCatching {
 
 /** Chart crosshair: Beijing time intraday, trading date for daily and longer bars. */
 fun crosshairTimeLabel(timeMs: Long, timeframe: Timeframe, zoneId: String = "Asia/Shanghai"): String = chartBarDateTime(timeMs, timeframe, zoneId)
+
