@@ -139,7 +139,7 @@ class RangeWorkspaceUiTest {
         }
         onNodeWithTag("range-inline-10").performScrollTo().performClick()
         waitUntil(timeoutMillis = 5_000) { RangeSeries("TESTZ6", 10) in broker.rangeCharts.value }
-        onNodeWithTag("nav-4").performClick()
+        onNodeWithTag("nav-3").performClick()
         onNodeWithTag("settings-chart-session").performScrollTo().performClick()
         onNodeWithTag("settings-chart-session-REGULAR").performClick()
         onNodeWithTag("chart-session-range-notice").assertIsDisplayed()
