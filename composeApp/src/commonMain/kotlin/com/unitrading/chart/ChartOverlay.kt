@@ -224,18 +224,36 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
     Box {
         ToolbarPill(Modifier.height(32.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // The starred intervals arrive ordered by length. One shown without a star goes after them, so they keep their places.
-                val shown = if (timeframe in intervals.favorites) intervals.favorites else intervals.favorites + timeframe
-                shown.forEach { frame ->
-                    PillSegment(frame.shortLabel, frame == timeframe && range?.ticks == null, Modifier.testTag("interval-inline-${frame.id}")) { onTimeframe(frame) }
-                }
-                range?.let { options ->
-                    val ticks = options.ticks
-                    val tag = if (ticks != null) "range-interval-active" else "range-inline-menu"
-                    PillSegment(ticks?.let { "${it}r" } ?: "Range", ticks != null, Modifier.testTag(tag)) {
-                        showRanges = true
-                        expanded = true
+                val segments: @Composable () -> Unit = {
+                    range?.let { options ->
+                        val shown = (options.favorites + listOfNotNull(options.ticks)).distinct().sorted()
+                        shown.forEach { ticks ->
+                            val selected = ticks == options.ticks
+                            val tag = if (selected) "range-interval-active" else "range-inline-$ticks"
+                            PillSegment("${ticks}r", selected, Modifier.testTag(tag)) {
+                                if (selected) { showRanges = true; expanded = true } else options.onSelect(ticks)
+                            }
+                        }
                     }
+                    // The starred time intervals keep their order; an unstarred active interval follows them.
+                    val shown = if (timeframe in intervals.favorites) intervals.favorites else intervals.favorites + timeframe
+                    shown.forEach { frame ->
+                        PillSegment(frame.shortLabel, frame == timeframe && range?.ticks == null, Modifier.testTag("interval-inline-${frame.id}")) { onTimeframe(frame) }
+                    }
+                    range?.let {
+                        PillSegment("Range", false, Modifier.testTag("range-inline-menu")) {
+                            showRanges = true
+                            expanded = true
+                        }
+                    }
+                }
+                if (range != null) {
+                    // Keep the menu reachable even when many favorites need horizontal scrolling.
+                    Row(Modifier.widthIn(max = 440.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                        segments()
+                    }
+                } else {
+                    segments()
                 }
                 Box(Modifier.clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { expanded = true }
                     .semantics { contentDescription = "选择图表周期" }.testTag("interval-menu").padding(horizontal = 4.dp, vertical = 6.dp)) {

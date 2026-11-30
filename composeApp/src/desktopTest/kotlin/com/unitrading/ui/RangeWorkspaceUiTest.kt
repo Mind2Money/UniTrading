@@ -9,6 +9,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.app.ChartPreferencesController
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +50,55 @@ class RangeWorkspaceUiTest {
     @Test fun ipadRangeTabsShareDuplicatesAndRenderTheirOwnBars() = verify(ChartPlatform.IOS)
     @Test fun narrowPhoneCanSwitchBetweenRangeAndTime() = verifyNarrow(400, 800, ChartPlatform.ANDROID)
     @Test fun narrowTabletCanSwitchBetweenRangeAndTime() = verifyNarrow(800, 600, ChartPlatform.ANDROID)
+
+    @Test fun rangeFavoritesAreSortedBeforeTimeIntervalsAndSurviveRestart() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val store = MemorySnapshotStore()
+        val broker = Broker()
+        val runtime = TradingRuntime(store, listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+                Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
+            }
+        }
+        fun rangeLeft(ticks: Int) = onNodeWithTag("range-inline-$ticks").fetchSemanticsNode().boundsInRoot.left
+        val initial = listOf(10, 100, 500, 1000, 2000).map(::rangeLeft)
+        assertEquals(initial.sorted(), initial)
+        assertTrue(initial.last() < onNodeWithTag("interval-inline-5").fetchSemanticsNode().boundsInRoot.left)
+
+        onNodeWithTag("range-inline-100").performClick()
+        waitUntil(timeoutMillis = 5_000) { RangeSeries("TESTZ6", 100) in broker.rangeCharts.value }
+        onNodeWithTag("range-interval-active").assertTextContains("100r")
+        onNodeWithTag("range-inline-menu").performScrollTo().performClick()
+        onNodeWithTag("range-favorite-500").performScrollTo().performClick()
+        onNodeWithTag("range-favorite-4").performScrollTo().performClick()
+        onNodeWithTag("range-option-10").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 5_000) { RangeSeries("TESTZ6", 10) in broker.rangeCharts.value }
+        onNodeWithTag("range-inline-500").assertDoesNotExist()
+        assertTrue(rangeLeft(4) < onNodeWithTag("range-interval-active").fetchSemanticsNode().boundsInRoot.left)
+        assertTrue(onNodeWithTag("range-interval-active").fetchSemanticsNode().boundsInRoot.left < rangeLeft(100))
+        assertTrue(rangeLeft(2000) < onNodeWithTag("interval-inline-5").fetchSemanticsNode().boundsInRoot.left)
+        val restored = ChartPreferencesController(store).preferences.value.favoriteRangeTicks
+        assertTrue(4 in restored && 500 !in restored, "Range favorites should survive reopening")
+    }
+
+    @Test fun replayKeepsTimeIntervalsWithoutRangeOptions() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val broker = Broker()
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+                Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
+            }
+        }
+        onNodeWithTag("range-inline-100").assertExists()
+        onNodeWithTag("open-historical-replay").performScrollTo().performClick()
+        onNodeWithTag("replay-begin").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("historical-replay").fetchSemanticsNodes().isNotEmpty() }
+        onNode(hasTestTag("interval-menu") and hasAnyAncestor(hasTestTag("historical-replay"))).performClick()
+        onNodeWithTag("interval-group-range").assertDoesNotExist()
+        onNodeWithTag("range-option-100").assertDoesNotExist()
+        onNodeWithTag("interval-option-5").assertExists()
+        assertTrue(broker.timeBroker.placed.isEmpty())
+    }
 
     private fun verifyNarrow(width: Int, height: Int, platform: ChartPlatform) = runDesktopComposeUiTest(width = width, height = height) {
         val broker = Broker()

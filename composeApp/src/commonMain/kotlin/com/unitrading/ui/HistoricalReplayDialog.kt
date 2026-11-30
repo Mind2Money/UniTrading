@@ -3,6 +3,7 @@ package com.unitrading.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
@@ -13,7 +14,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -25,6 +33,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.ChartSession
 import com.unitrading.app.ChartUndoCoordinator
@@ -88,6 +99,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
             fineSnapshot = fineHistory.toList()
     }
     val raw = fineSnapshot ?: if (selected.symbol == input.instrument.symbol) input.raw else emptyList()
+    var fullscreen by remember(input) { mutableStateOf(false) }
     val rawFrame = input.rawFrame
     val prepared = remember(raw, selected, rawFrame) {
         if (raw.size <= 500) raw.sortedBy(Candle::timeMs) to null
@@ -100,8 +112,8 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     }
     }
     Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false, dismissOnClickOutside = false)) {
-        Surface((if (tablet) Modifier.fillMaxSize() else Modifier.fillMaxWidth(.96f).fillMaxHeight(.94f)).testTag("historical-replay"),
-            shape = if (tablet) RoundedCornerShape(0.dp) else MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+        Surface((if (tablet || fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth(.96f).fillMaxHeight(.94f)).testTag("historical-replay"),
+            shape = if (tablet || fullscreen) RoundedCornerShape(0.dp) else MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
             val bars = loaded?.first.orEmpty()
             if (loaded == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -118,7 +130,8 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
                         selected = it; fineSnapshot = null; watch(symbol, input.rawFrame)
                     } }, history = history, watch = watch, revision = revision, drawingDefaults = drawingDefaults, globalDrawings = globalDrawings, historyError = historyError,
                     historyBroker = historyBroker, useHistoryCache = useHistoryCache,
-                    records = records, temporaryRecords = temporaryRecords, intervals = intervals, tablet = tablet, phone = phone, onDismiss = onDismiss)
+                    records = records, temporaryRecords = temporaryRecords, intervals = intervals, tablet = tablet, phone = phone,
+                    fullscreen = fullscreen, onFullscreenChange = { fullscreen = it }, onDismiss = onDismiss)
             }
         }
     }
@@ -130,7 +143,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     history: (String, Timeframe) -> List<Candle>, watch: (String, Timeframe) -> Unit,
     revision: Long, drawingDefaults: DrawingLibrary?, globalDrawings: DrawingLibrary?, historyError: String?, records: ReplayRecords?,
     historyBroker: BrokerPlugin?, useHistoryCache: Boolean,
-    temporaryRecords: MutableList<ReplayRecord>, intervals: IntervalOptions, tablet: Boolean, phone: Boolean, onDismiss: () -> Unit) {
+    temporaryRecords: MutableList<ReplayRecord>, intervals: IntervalOptions, tablet: Boolean, phone: Boolean,
+    fullscreen: Boolean, onFullscreenChange: (Boolean) -> Unit, onDismiss: () -> Unit) {
     val spec = input.instrument
     var bars by remember { mutableStateOf(initialBars) }
     var sourceFrame by remember { mutableStateOf(initialFrame) }
@@ -173,6 +187,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     var orderToConfirm by remember { mutableStateOf<ReplayOrderIntent?>(null) }
     var sideTab by remember { mutableIntStateOf(0) }
     var panelOpen by remember { mutableStateOf(true) }
+    var fullscreenTicket by remember { mutableStateOf(false) }
+    fun setFullscreen(enabled: Boolean) {
+        onFullscreenChange(enabled)
+        if (!enabled) fullscreenTicket = false
+    }
     val riskConfig = input.riskConfig
     var showFailure by remember { mutableStateOf(false) }
     var showSuccess by remember { mutableStateOf(false) }
@@ -468,6 +487,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     val draftPreview = draftRequest?.let(::previewOrder)
     fun prepareDraft(side: Side, kind: OrderKind, price: Long?) {
         playing = false; sideTab = 0; panelOpen = true; showDraft = true
+        if (fullscreen) fullscreenTicket = true
         draft = OrderDraft(side, kind, draft.quantity, price?.takeUnless { kind == OrderKind.MARKET }?.let(spec::formatPrice).orEmpty())
         message = null
     }
@@ -591,199 +611,241 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             checkedAdd(sum, checkedAdd(gross, -checkedAdd(p.entryFeeMicros, commission(spec, p.lotsHundredths))))
         }
     }.getOrNull() }
-    Column(Modifier.fillMaxSize().padding(horizontal = if (tablet) 0.dp else 4.dp, vertical = if (tablet) 0.dp else 2.dp)) {
-        Surface(Modifier.fillMaxWidth().testTag("replay-header"), shape = MaterialTheme.shapes.small,
-            color = MaterialTheme.colorScheme.surfaceContainerLow, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(start = 4.dp, end = 2.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AppLogo(24.dp, Modifier.testTag("replay-header-logo"))
-                Text("历史回放 · 本地模拟", style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                Text("${spec.symbol} · 图表 ${chartFrame.label} · 推进 ${selectedStep.label}", Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                ActionIcon(AppIcons.Close, "关闭回放", "replay-close", modifier = Modifier.size(36.dp), iconSize = 18.dp) {
-                    playing = false; if (started) confirmExit = true else onDismiss()
+    val fullscreenFocus = remember { FocusRequester() }
+    LaunchedEffect(fullscreen) { if (fullscreen) fullscreenFocus.requestFocus() }
+    NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = fullscreen,
+        onBackCompleted = { setFullscreen(false) })
+    Column(Modifier.fillMaxSize().focusRequester(fullscreenFocus).onPreviewKeyEvent { event ->
+        if (fullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown) {
+            setFullscreen(false); true
+        } else false
+    }.focusable().padding(horizontal = if (tablet || fullscreen) 0.dp else 4.dp, vertical = if (tablet || fullscreen) 0.dp else 2.dp)) {
+        if (!fullscreen) {
+            Surface(Modifier.fillMaxWidth().testTag("replay-header"), shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainerLow, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(start = 4.dp, end = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AppLogo(24.dp, Modifier.testTag("replay-header-logo"))
+                    Text("历史回放 · 本地模拟", style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    Text("${spec.symbol} · 图表 ${chartFrame.label} · 推进 ${selectedStep.label}", Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    ActionIcon(AppIcons.Close, "关闭回放", "replay-close", modifier = Modifier.size(36.dp), iconSize = 18.dp) {
+                        playing = false; if (started) confirmExit = true else onDismiss()
+                    }
                 }
             }
+            Spacer(Modifier.height(4.dp))
         }
-        Spacer(Modifier.height(4.dp))
         visibleReplayHistoryError(historyError)?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("replay-history-error")) }
-        Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(if (tablet) 6.dp else 12.dp)) {
-            Column(Modifier.weight(1f).fillMaxHeight()) {
-                ChartToolbar(spec, input.instruments, { sym ->
-                    if (sym != spec.symbol) {
-                        if (started) { playing = false; switchTo = sym } else changeSymbol(sym)
-                    }
-                }, chartFrame, { frame ->
-                    if (regular && frame.seconds > Timeframe.DAY) message = "多日周期暂不支持常规时段"
-                    else {
-                        pendingSource = null; requestedRegularChart = null
-                        frames[activeChart] = frame
-                        if (regular && sourceFrame != chartSessionSource(spec.symbol, frame, true)) {
-                            requestFinerHistory(chartSessionSource(spec.symbol, frame, true), activeChart)
-                        } else if (frame.seconds < sourceFrame.seconds && sourceFrame.seconds % frame.seconds == 0) {
-                            requestFinerHistory(frame)
-                        } else message = null
-                    }
-                }, intervals, emptyList(), ChartToggle("指标 ${indicatorSettings.indicators.size}", true) { showIndicators = true },
-                    Modifier.fillMaxWidth(), additionalControls = {
-                        AssistChip(onClick = { showHistory = !showHistory }, modifier = Modifier.testTag("replay-history-toggle"),
-                            label = { Text("历史订单") }, leadingIcon = { Icon(AppIcons.History, null, Modifier.size(18.dp)) },
-                            colors = AssistChipDefaults.assistChipColors(containerColor = if (showHistory) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
-                        ChartLayoutMenu(layout) { next ->
-                            layout = next
-                            if (activeChart !in listOf("main", "split1", "split2", "split3").take(next.count)) activeChart = "main"
+        Box(Modifier.fillMaxWidth().weight(1f).then(if (fullscreen) Modifier.testTag("replay-fullscreen-workspace") else Modifier)) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(if (tablet) 6.dp else 12.dp)) {
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    ChartToolbar(spec, input.instruments, { sym ->
+                        if (sym != spec.symbol) {
+                            if (started) { playing = false; switchTo = sym } else changeSymbol(sym)
                         }
-                        ChartSessionControls(if (regular) ChartSession.REGULAR else ChartSession.ELECTRONIC) { selected ->
-                            pendingSource = null; requestedRegularChart = null
-                            val nextRegular = selected == ChartSession.REGULAR
-                            val unavailable = if (nextRegular) chartSessionCandles(emptyList(), spec.symbol, Timeframe.M1, true).second else null
-                            if (unavailable != null) message = unavailable
-                            else if (nextRegular && chartFrame.seconds > Timeframe.DAY) message = "多日周期暂不支持常规时段"
-                            else if (nextRegular && sourceFrame != chartSessionSource(spec.symbol, chartFrame, true)) {
-                                requestFinerHistory(chartSessionSource(spec.symbol, chartFrame, true), activeChart)
-                            } else { chartSessions[activeChart] = nextRegular; message = null }
-                        }
-                    }, singleRow = true)
-                Row(Modifier.weight(1f).fillMaxWidth()) {
-                if (!tablet || drawings.toolbarOpen) DrawingToolbar(drawings, indicatorSettings.indicators.size,
-                    { scope.launch { indicatorController.apply(IndicatorSettings()) } })
-                ChartSplitWorkspace(layout, activeChart, { id, cellModifier ->
-                    val frame = frames[id] ?: input.timeframe
-                    val cellDrawings = drawingsFor(id)
-                    val cellRegular = chartSessions[id] ?: input.regular
-                    val useSource = frame.seconds >= sourceFrame.seconds && frame.seconds % sourceFrame.seconds == 0 &&
-                        (frame.seconds < Timeframe.DAY || frame == sourceFrame || cellRegular && frame.seconds == Timeframe.DAY) &&
-                        (!cellRegular || sourceFrame == chartSessionSource(spec.symbol, frame, true))
-                    val brokerFrame = chartSessionSource(spec.symbol, frame, cellRegular)
-                    LaunchedEffect(spec.symbol, brokerFrame, useSource) { if (!useSource) watch(spec.symbol, brokerFrame) }
-                    val brokerBars = remember(revision, spec.symbol, brokerFrame, useSource) {
-                        if (useSource) emptyList() else history(spec.symbol, brokerFrame)
-                    }
-                    val cutoff = if (current.timeMs > Long.MAX_VALUE - sourceFrame.millis) Long.MAX_VALUE else current.timeMs + sourceFrame.millis
-                    val visible = remember(bars, state.index, sourceFrame, frame, cellRegular, brokerBars, cutoff, selectingBar) {
-                        if (useSource) runCatching { replayChartBars(bars, if (selectingBar) bars.lastIndex else state.index, sourceFrame, frame, spec.symbol, cellRegular) }.getOrElse { emptyList() }
+                    }, chartFrame, { frame ->
+                        if (regular && frame.seconds > Timeframe.DAY) message = "多日周期暂不支持常规时段"
                         else {
-                            val selectionCutoff = if (selectingBar) bars.last().timeMs + sourceFrame.millis else cutoff
-                            val completed = replayCompletedBrokerBars(brokerBars, brokerFrame, selectionCutoff)
-                            if (cellRegular && frame.seconds <= Timeframe.DAY)
-                                runCatching { chartSessionCandles(completed, spec.symbol, frame, true).first }.getOrElse { emptyList() }
-                            else completed
+                            pendingSource = null; requestedRegularChart = null
+                            frames[activeChart] = frame
+                            if (regular && sourceFrame != chartSessionSource(spec.symbol, frame, true)) {
+                                requestFinerHistory(chartSessionSource(spec.symbol, frame, true), activeChart)
+                            } else if (frame.seconds < sourceFrame.seconds && sourceFrame.seconds % frame.seconds == 0) {
+                                requestFinerHistory(frame)
+                            } else message = null
                         }
-                    }
-                    val olderHistory = remember(historyBroker, spec.symbol, frame, cellRegular, useHistoryCache) {
-                        historyBroker?.let { DesktopOlderHistory(it, spec.symbol, frame, cellRegular, scope, useHistoryCache) }
-                    }
-                    DisposableEffect(olderHistory) { onDispose { olderHistory?.dispose() } }
-                    val shown = remember(visible, olderHistory?.older, selectingBar) {
-                        if (selectingBar || visible.isEmpty()) visible
-                        else olderHistory?.displayed(visible) ?: visible
-                    }
-                    val earlier = remember(olderHistory, selectingBar) {
-                        olderHistory?.takeUnless { selectingBar }?.let { loader -> { before: Long -> loader.request(before) } }
-                    }
-                    val price = if (cellRegular && sourceFrame.seconds < Timeframe.DAY && !isRegularChartTime(current.timeMs))
-                        visible.lastOrNull()?.close else current.close
-                    Box(cellModifier.testTag("replay-chart-$id").semantics { contentDescription = "回放 ${spec.symbol} ${frame.label}" }.pointerInput(id) {
-                        awaitPointerEventScope { while (true) { if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) activeChart = id } }
-                    }) {
-                        TradingChart(accountKey = "local-historical-replay-$id", instrument = spec,
-                            quote = price?.let { Quote(it, it, cutoff) }, candles = shown, timeframe = frame,
-                            onTimeframe = { frames[id] = it }, positions = state.positions, trades = historyTrades, selectedPositionId = null,
-                            focusedTrade = null, draft = draftRequest.takeIf { showDraft }, preview = draftPreview.takeIf { showDraft }, orders = chartOrders, actions = localChartActions,
-                            executions = openExecutions,
-                            onSide = { side -> activeChart = id; playing = false; sideTab = 0; panelOpen = true; showDraft = true; draft = draft.withSide(side, ticketSpec, replayQuote) },
-                            modifier = Modifier.fillMaxSize(), indicators = if (cellDrawings.hideIndicators) emptyList() else indicatorSettings.indicators,
-                            chrome = ChartChrome(drawings = cellDrawings, showDrawingFavorites = false,
-                                priceAxis = priceAxis, onPriceAxis = { priceAxis = it }, sharedToolbar = true, showHistory = showHistory,
-                                allIndicators = indicatorSettings.indicators,
-                                onIndicatorChanges = { configs -> scope.launch { indicatorController.apply(IndicatorSettings(configs)) } },
-                                objectLayers = objectLayers,
-                                onDrawingPositionOrder = { drawing -> activeChart = id; orderFromDrawing(drawing) },
-                                desktopAxisStyle = true, tabletCompactAxis = tablet, phoneContextMenu = phone, compactContextMenu = tablet,
-                                onReplayStartSelection = if (selectingBar) { at ->
-                                    val index = bars.binarySearch { it.timeMs.compareTo(at) }.let { if (it < 0) -it - 1 else it }
-                                    chooseStartIndex(index)
-                                } else null,
-                                onNeedEarlierHistory = earlier, historyNotice = olderHistory?.notice,
-                                replayStartReferenceTime = if (selectingBar) current.timeMs else null,
-                                replayAxisSession = if (selectingBar) null else "$recordId:$start:$cellRegular",
-                                showNavigation = false, showWatermark = true, chartTimeZone = input.zone))
-                        if (!useSource && visible.isEmpty()) Surface(Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                            Text(if (brokerBars.isEmpty()) "正在向券商获取 ${frame.label} 历史…" else "当前回放时刻没有已完成的 ${frame.label} 历史",
-                                Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                    }, intervals.copy(range = null), emptyList(), ChartToggle("指标 ${indicatorSettings.indicators.size}", true) { showIndicators = true },
+                        Modifier.fillMaxWidth(), additionalControls = {
+                            AssistChip(onClick = { showHistory = !showHistory }, modifier = Modifier.testTag("replay-history-toggle"),
+                                label = { Text("历史订单") }, leadingIcon = { Icon(AppIcons.History, null, Modifier.size(18.dp)) },
+                                colors = AssistChipDefaults.assistChipColors(containerColor = if (showHistory) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
+                            ChartLayoutMenu(layout) { next ->
+                                layout = next
+                                if (activeChart !in listOf("main", "split1", "split2", "split3").take(next.count)) activeChart = "main"
+                            }
+                            ChartSessionControls(if (regular) ChartSession.REGULAR else ChartSession.ELECTRONIC) { selected ->
+                                pendingSource = null; requestedRegularChart = null
+                                val nextRegular = selected == ChartSession.REGULAR
+                                val unavailable = if (nextRegular) chartSessionCandles(emptyList(), spec.symbol, Timeframe.M1, true).second else null
+                                if (unavailable != null) message = unavailable
+                                else if (nextRegular && chartFrame.seconds > Timeframe.DAY) message = "多日周期暂不支持常规时段"
+                                else if (nextRegular && sourceFrame != chartSessionSource(spec.symbol, chartFrame, true)) {
+                                    requestFinerHistory(chartSessionSource(spec.symbol, chartFrame, true), activeChart)
+                                } else { chartSessions[activeChart] = nextRegular; message = null }
+                            }
+                            AssistChip(onClick = { setFullscreen(!fullscreen) }, modifier = Modifier.testTag("replay-fullscreen"),
+                                label = { Text(if (fullscreen) "退出全屏" else "图表全屏") },
+                                leadingIcon = { Icon(if (fullscreen) AppIcons.FullscreenExit else AppIcons.Fullscreen, null, Modifier.size(18.dp)) })
+                        }, singleRow = true)
+                    Row(Modifier.weight(1f).fillMaxWidth()) {
+                    if (!fullscreen && (!tablet || drawings.toolbarOpen)) DrawingToolbar(drawings, indicatorSettings.indicators.size,
+                        { scope.launch { indicatorController.apply(IndicatorSettings()) } })
+                    ChartSplitWorkspace(layout, activeChart, { id, cellModifier ->
+                        val frame = frames[id] ?: input.timeframe
+                        val cellDrawings = drawingsFor(id)
+                        val cellRegular = chartSessions[id] ?: input.regular
+                        val useSource = frame.seconds >= sourceFrame.seconds && frame.seconds % sourceFrame.seconds == 0 &&
+                            (frame.seconds < Timeframe.DAY || frame == sourceFrame || cellRegular && frame.seconds == Timeframe.DAY) &&
+                            (!cellRegular || sourceFrame == chartSessionSource(spec.symbol, frame, true))
+                        val brokerFrame = chartSessionSource(spec.symbol, frame, cellRegular)
+                        LaunchedEffect(spec.symbol, brokerFrame, useSource) { if (!useSource) watch(spec.symbol, brokerFrame) }
+                        val brokerBars = remember(revision, spec.symbol, brokerFrame, useSource) {
+                            if (useSource) emptyList() else history(spec.symbol, brokerFrame)
                         }
-                        if (!useSource && frame.seconds >= Timeframe.DAY && visible.isNotEmpty())
-                            Text("券商结算数据 · 仅显示已完成 K 线", Modifier.align(Alignment.BottomStart).padding(8.dp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                        val cutoff = if (current.timeMs > Long.MAX_VALUE - sourceFrame.millis) Long.MAX_VALUE else current.timeMs + sourceFrame.millis
+                        val visible = remember(bars, state.index, sourceFrame, frame, cellRegular, brokerBars, cutoff, selectingBar) {
+                            if (useSource) runCatching { replayChartBars(bars, if (selectingBar) bars.lastIndex else state.index, sourceFrame, frame, spec.symbol, cellRegular) }.getOrElse { emptyList() }
+                            else {
+                                val selectionCutoff = if (selectingBar) bars.last().timeMs + sourceFrame.millis else cutoff
+                                val completed = replayCompletedBrokerBars(brokerBars, brokerFrame, selectionCutoff)
+                                if (cellRegular && frame.seconds <= Timeframe.DAY)
+                                    runCatching { chartSessionCandles(completed, spec.symbol, frame, true).first }.getOrElse { emptyList() }
+                                else completed
+                            }
+                        }
+                        val olderHistory = remember(historyBroker, spec.symbol, frame, cellRegular, useHistoryCache) {
+                            historyBroker?.let { DesktopOlderHistory(it, spec.symbol, frame, cellRegular, scope, useHistoryCache) }
+                        }
+                        DisposableEffect(olderHistory) { onDispose { olderHistory?.dispose() } }
+                        val shown = remember(visible, olderHistory?.older, selectingBar) {
+                            if (selectingBar || visible.isEmpty()) visible
+                            else olderHistory?.displayed(visible) ?: visible
+                        }
+                        val earlier = remember(olderHistory, selectingBar) {
+                            olderHistory?.takeUnless { selectingBar }?.let { loader -> { before: Long -> loader.request(before) } }
+                        }
+                        val price = if (cellRegular && sourceFrame.seconds < Timeframe.DAY && !isRegularChartTime(current.timeMs))
+                            visible.lastOrNull()?.close else current.close
+                        Box(cellModifier.testTag("replay-chart-$id").semantics { contentDescription = "回放 ${spec.symbol} ${frame.label}" }.pointerInput(id) {
+                            awaitPointerEventScope { while (true) { if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) activeChart = id } }
+                        }) {
+                            TradingChart(accountKey = "local-historical-replay-$id", instrument = spec,
+                                quote = price?.let { Quote(it, it, cutoff) }, candles = shown, timeframe = frame,
+                                onTimeframe = { frames[id] = it }, positions = state.positions, trades = historyTrades, selectedPositionId = null,
+                                focusedTrade = null, draft = draftRequest.takeIf { showDraft }, preview = draftPreview.takeIf { showDraft }, orders = chartOrders, actions = localChartActions,
+                                executions = openExecutions,
+                                onSide = { side -> activeChart = id; playing = false; sideTab = 0; panelOpen = true; showDraft = true
+                                    if (fullscreen) fullscreenTicket = true
+                                    draft = draft.withSide(side, ticketSpec, replayQuote) },
+                                modifier = Modifier.fillMaxSize(), indicators = if (cellDrawings.hideIndicators) emptyList() else indicatorSettings.indicators,
+                                chrome = ChartChrome(drawings = cellDrawings, showDrawingFavorites = false,
+                                    priceAxis = priceAxis, onPriceAxis = { priceAxis = it }, sharedToolbar = true, showHistory = showHistory,
+                                    allIndicators = indicatorSettings.indicators,
+                                    onIndicatorChanges = { configs -> scope.launch { indicatorController.apply(IndicatorSettings(configs)) } },
+                                    objectLayers = objectLayers,
+                                    onDrawingPositionOrder = { drawing -> activeChart = id; orderFromDrawing(drawing) },
+                                    onOpenOrderAt = { price ->
+                                        activeChart = id; playing = false; sideTab = 0; panelOpen = true; showDraft = true
+                                        if (fullscreen) fullscreenTicket = true
+                                        draft = draft.copy(kind = OrderKind.LIMIT, entry = ticketSpec.formatPrice(price))
+                                        message = null
+                                    },
+                                    desktopAxisStyle = true, tabletCompactAxis = tablet, phoneContextMenu = phone, compactContextMenu = tablet,
+                                    onReplayStartSelection = if (selectingBar) { at ->
+                                        val index = bars.binarySearch { it.timeMs.compareTo(at) }.let { if (it < 0) -it - 1 else it }
+                                        chooseStartIndex(index)
+                                    } else null,
+                                    onNeedEarlierHistory = earlier, historyNotice = olderHistory?.notice,
+                                    replayStartReferenceTime = if (selectingBar) current.timeMs else null,
+                                    replayAxisSession = if (selectingBar) null else "$recordId:$start:$cellRegular",
+                                    showNavigation = false, showWatermark = true, chartTimeZone = input.zone))
+                            if (!useSource && visible.isEmpty()) Surface(Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                Text(if (brokerBars.isEmpty()) "正在向券商获取 ${frame.label} 历史…" else "当前回放时刻没有已完成的 ${frame.label} 历史",
+                                    Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (!useSource && frame.seconds >= Timeframe.DAY && visible.isNotEmpty())
+                                Text("券商结算数据 · 仅显示已完成 K 线", Modifier.align(Alignment.BottomStart).padding(8.dp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }, Modifier.weight(1f).fillMaxHeight(), favoriteDrawings = drawings)
                     }
-                }, Modifier.weight(1f).fillMaxHeight(), favoriteDrawings = drawings)
+
                 }
 
-            }
-
-            if (panelOpen) Surface(Modifier.widthIn(min = if (tablet) 240.dp else 260.dp, max = if (tablet) 272.dp else 310.dp).fillMaxHeight().testTag("replay-side-panel"),
-                shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                Column(Modifier.fillMaxSize().padding(if (tablet) 8.dp else 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (tablet) 6.dp else 10.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("本地模拟", style = MaterialTheme.typography.titleMedium)
-                            Text(spec.symbol, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    message?.let {
-                        Text(it, color = if (completionFinalized && it.startsWith("本次回放")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (sideTab == 0) {
-                        OrderTicket(ticketSpec, replayQuote, BrokerCapabilities(hedging = false), draft,
-                            onDraft = { draft = it; showDraft = true }, preview = draftPreview, busy = selectingBar,
-                            onSubmit = { requestOrder(draft.side, draft.kind, if (draft.kind == OrderKind.MARKET) null else ticketSpec.parsePrice(draft.entry)) },
-                            modifier = Modifier.weight(1f).fillMaxWidth().testTag("replay-order-ticket"), skipConfirmation = input.skipConfirmation,
-                            accountName = "回放模拟账户", showPriceExplanation = false, showEstimates = false, compactFloating = tablet,
-                            onClose = { panelOpen = false }, closeLabel = "收起下单面板", closeTag = "replay-order-collapse")
-                        if (state.pending.isNotEmpty()) Column(Modifier.fillMaxWidth().heightIn(max = 150.dp)
-                            .verticalScroll(rememberScrollState()).testTag("replay-pending-list")) {
-                            ReplaySection("模拟挂单") {
-                                state.pending.forEach { order -> Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("${if (order.side == Side.BUY) "买" else "卖"} ${if (order.kind == OrderKind.LIMIT) "限价" else "止损"} ${spec.formatPrice(order.price)}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                                    TextButton(onClick = { chartOrders.firstOrNull { it.id == "replay-order-${order.id}" }?.let { requestLine(LineAction.CancelOrder(it)) } }) { Text("撤单") }
-                                } }
+                if (!fullscreen && panelOpen) Surface(Modifier.widthIn(min = if (tablet) 240.dp else 260.dp, max = if (tablet) 272.dp else 310.dp).fillMaxHeight().testTag("replay-side-panel"),
+                    shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                    Column(Modifier.fillMaxSize().padding(if (tablet) 8.dp else 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (tablet) 6.dp else 10.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("本地模拟", style = MaterialTheme.typography.titleMedium)
+                                Text(spec.symbol, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                             }
                         }
-                    } else {
-                        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("回放分析", style = MaterialTheme.typography.titleLarge)
-                        Text("查看本次回放或选择已保存的记录。", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                        Button(onClick = { playing = false; report = currentRecord() }, modifier = Modifier.fillMaxWidth().testTag("replay-current-report")) { Text("查看本次回放分析") }
-                        OutlinedButton(onClick = {
-                            playing = false
-                            runCatching {
-                                val temporaryIds = temporaryRecords.map { it.id }.toSet()
-                                (records?.list().orEmpty().filterNot { it.id in temporaryIds } + temporaryRecords).sortedByDescending { it.savedAtMs }
-                            }
-                                .onSuccess { savedRecords = it; recordsExpanded = true }
-                                .onFailure {
-                                    message = "读取本地记录失败：${it.message ?: "请检查存储"}"
-                                    if (temporaryRecords.isNotEmpty()) {
-                                        savedRecords = temporaryRecords.sortedByDescending { it.savedAtMs }; recordsExpanded = true
-                                    }
+                        message?.let {
+                            Text(it, color = if (completionFinalized && it.startsWith("本次回放")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (sideTab == 0) {
+                            OrderTicket(ticketSpec, replayQuote, BrokerCapabilities(hedging = false), draft,
+                                onDraft = { draft = it; showDraft = true }, preview = draftPreview, busy = selectingBar,
+                                onSubmit = { requestOrder(draft.side, draft.kind, if (draft.kind == OrderKind.MARKET) null else ticketSpec.parsePrice(draft.entry)) },
+                                modifier = Modifier.weight(1f).fillMaxWidth().testTag("replay-order-ticket"), skipConfirmation = input.skipConfirmation,
+                                accountName = "回放模拟账户", showPriceExplanation = false, showEstimates = false, compactFloating = tablet,
+                                onClose = { panelOpen = false }, closeLabel = "收起下单面板", closeTag = "replay-order-collapse")
+                            if (state.pending.isNotEmpty()) Column(Modifier.fillMaxWidth().heightIn(max = 150.dp)
+                                .verticalScroll(rememberScrollState()).testTag("replay-pending-list")) {
+                                ReplaySection("模拟挂单") {
+                                    state.pending.forEach { order -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("${if (order.side == Side.BUY) "买" else "卖"} ${if (order.kind == OrderKind.LIMIT) "限价" else "止损"} ${spec.formatPrice(order.price)}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                        TextButton(onClick = { chartOrders.firstOrNull { it.id == "replay-order-${order.id}" }?.let { requestLine(LineAction.CancelOrder(it)) } }) { Text("撤单") }
+                                    } }
                                 }
-                        }, enabled = records != null || temporaryRecords.isNotEmpty(), modifier = Modifier.fillMaxWidth().testTag("replay-records-picker")) { Text("选择回放记录") }
+                            }
+                        } else {
+                            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("回放分析", style = MaterialTheme.typography.titleLarge)
+                            Text("查看本次回放或选择已保存的记录。", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            Button(onClick = { playing = false; report = currentRecord() }, modifier = Modifier.fillMaxWidth().testTag("replay-current-report")) { Text("查看本次回放分析") }
+                            OutlinedButton(onClick = {
+                                playing = false
+                                runCatching {
+                                    val temporaryIds = temporaryRecords.map { it.id }.toSet()
+                                    (records?.list().orEmpty().filterNot { it.id in temporaryIds } + temporaryRecords).sortedByDescending { it.savedAtMs }
+                                }
+                                    .onSuccess { savedRecords = it; recordsExpanded = true }
+                                    .onFailure {
+                                        message = "读取本地记录失败：${it.message ?: "请检查存储"}"
+                                        if (temporaryRecords.isNotEmpty()) {
+                                            savedRecords = temporaryRecords.sortedByDescending { it.savedAtMs }; recordsExpanded = true
+                                        }
+                                    }
+                            }, enabled = records != null || temporaryRecords.isNotEmpty(), modifier = Modifier.fillMaxWidth().testTag("replay-records-picker")) { Text("选择回放记录") }
+                            }
                         }
                     }
                 }
+                if (!fullscreen) {
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    NavigationRail(Modifier.width(if (tablet) 64.dp else 72.dp).fillMaxHeight().testTag("replay-panel-rail"), windowInsets = WindowInsets(0, 0, 0, 0)) {
+                        NavigationRailItem(selected = panelOpen && sideTab == 0, onClick = { panelOpen = !panelOpen || sideTab != 0; sideTab = 0 }, icon = { Icon(AppIcons.OrderEntry, null) },
+                            label = { Text("下单") }, modifier = Modifier.testTag("replay-tab-0"))
+                        NavigationRailItem(selected = panelOpen && sideTab == 1, onClick = { panelOpen = !panelOpen || sideTab != 1; sideTab = 1 }, icon = { Icon(AppIcons.Analytics, null) },
+                            label = { Text("分析") }, modifier = Modifier.testTag("replay-tab-1"))
+                    }
+                }
             }
-            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            NavigationRail(Modifier.width(if (tablet) 64.dp else 72.dp).fillMaxHeight().testTag("replay-panel-rail"), windowInsets = WindowInsets(0, 0, 0, 0)) {
-                NavigationRailItem(selected = panelOpen && sideTab == 0, onClick = { panelOpen = !panelOpen || sideTab != 0; sideTab = 0 }, icon = { Icon(AppIcons.OrderEntry, null) },
-                    label = { Text("下单") }, modifier = Modifier.testTag("replay-tab-0"))
-                NavigationRailItem(selected = panelOpen && sideTab == 1, onClick = { panelOpen = !panelOpen || sideTab != 1; sideTab = 1 }, icon = { Icon(AppIcons.Analytics, null) },
-                    label = { Text("分析") }, modifier = Modifier.testTag("replay-tab-1"))
+            if (fullscreen && fullscreenTicket) FullscreenOrderOverlay(spec.symbol, { fullscreenTicket = false }, compact = tablet || phone) { modifier ->
+                Column(modifier.padding(if (tablet || phone) 8.dp else 12.dp)) {
+                    message?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    OrderTicket(ticketSpec, replayQuote, BrokerCapabilities(hedging = false), draft,
+                        onDraft = { draft = it; showDraft = true }, preview = draftPreview, busy = selectingBar,
+                        onSubmit = { requestOrder(draft.side, draft.kind, if (draft.kind == OrderKind.MARKET) null else ticketSpec.parsePrice(draft.entry)) },
+                        modifier = Modifier.weight(1f).fillMaxWidth().testTag("replay-order-ticket"), skipConfirmation = input.skipConfirmation,
+                        accountName = "回放模拟账户", showPriceExplanation = false, showEstimates = false, compactFloating = tablet || phone,
+                        onClose = { fullscreenTicket = false }, closeLabel = "关闭下单面板", closeTag = "replay-order-collapse")
+                }
+            }
+            if (fullscreen && !fullscreenTicket) message?.let { notice ->
+                Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).testTag("replay-fullscreen-message"),
+                    shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.errorContainer) {
+                    Text(notice, Modifier.padding(8.dp), color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
         Surface(Modifier.fillMaxWidth().padding(top = 6.dp).testTag("replay-controls"),

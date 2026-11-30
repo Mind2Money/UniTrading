@@ -43,6 +43,9 @@ jobs:
         run: >
           xvfb-run -a ./gradlew :composeApp:desktopTest
           --tests com.unitrading.ui.RangeWorkspaceUiTest
+          --tests com.unitrading.ui.ReplayFullscreenUiTest
+          --tests com.unitrading.ui.HistoricalReplayUiTest
+          --tests com.unitrading.ui.TabletReplayUiTest
           --tests com.unitrading.ui.DesktopWorkspaceTabsUiTest
           --tests com.unitrading.ui.TabletWorkspaceTabsUiTest
           --tests com.unitrading.ui.ChartStyleColorUiTest
