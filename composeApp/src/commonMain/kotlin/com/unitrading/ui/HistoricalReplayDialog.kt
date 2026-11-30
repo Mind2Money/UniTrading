@@ -647,89 +647,95 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 frame.seconds % Timeframe.MINUTE == 0 -> "${frame.seconds / Timeframe.MINUTE}分"
                 else -> "${frame.seconds}秒"
             }
-            Row(verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (floatingReplayControls) Arrangement.Start else Arrangement.Center) {
-                if (floatingReplayControls) {
-                    Box(dragModifier.size(width = 20.dp, height = 40.dp).testTag("replay-controls-drag"), contentAlignment = Alignment.Center) {
-                        Icon(AppIcons.DragIndicator, "拖动回放控制栏", Modifier.size(16.dp), tint = TradingColors.Muted)
+            BoxWithConstraints {
+                val actionWidth = if (tablet) 44.dp else 36.dp
+                val leadingSpace = if (floatingReplayControls || replayControlsCollapsed) 0.dp
+                    else minOf(actionWidth * 2f, maxWidth / 4f)
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (floatingReplayControls) Arrangement.Start else Arrangement.Center) {
+                    if (leadingSpace > 0.dp) Spacer(Modifier.width(leadingSpace))
+                    if (floatingReplayControls) {
+                        Box(dragModifier.size(width = 20.dp, height = 40.dp).testTag("replay-controls-drag"), contentAlignment = Alignment.Center) {
+                            Icon(AppIcons.DragIndicator, "拖动回放控制栏", Modifier.size(16.dp), tint = TradingColors.Muted)
+                        }
                     }
-                }
-                if (!replayControlsCollapsed) Box(Modifier.weight(1f, fill = false).padding(horizontal = 6.dp, vertical = 3.dp), contentAlignment = Alignment.Center) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (tablet) 4.dp else 2.dp)) {
-                        Box {
-                            TextButton(onClick = { startMenu = true }, modifier = Modifier.height(buttonSize).testTag("replay-reset"),
-                                contentPadding = PaddingValues(horizontal = if (tablet) 12.dp else 8.dp)) {
-                                Icon(AppIcons.ArrowBack, null, Modifier.size(if (tablet) 22.dp else 19.dp))
-                                Spacer(Modifier.width(4.dp)); Text("选择K线", maxLines = 1)
-                                Icon(AppIcons.ExpandMore, null, Modifier.size(18.dp))
-                            }
-                            DropdownMenu(startMenu, { startMenu = false }, modifier = Modifier.widthIn(min = 200.dp)) {
-                                listOf(Triple("K线", ReplayStartChoice.BAR, "replay-start-bar"),
-                                    Triple("日期…", ReplayStartChoice.DATE, "replay-start-date"),
-                                    Triple("最早可用日期", ReplayStartChoice.EARLIEST, "replay-start-earliest"),
-                                    Triple("随机K线", ReplayStartChoice.RANDOM, "replay-start-random")).forEach { (label, choice, tag) ->
-                                    DropdownMenuItem(text = { Text(label) }, onClick = { startMenu = false; requestStartChoice(choice) },
-                                        modifier = Modifier.heightIn(min = if (tablet) 48.dp else 40.dp).testTag(tag))
+                    if (!replayControlsCollapsed) Box(Modifier.weight(1f, fill = false).padding(horizontal = 6.dp, vertical = 3.dp), contentAlignment = Alignment.Center) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(if (tablet) 4.dp else 2.dp)) {
+                            Box {
+                                TextButton(onClick = { startMenu = true }, modifier = Modifier.height(buttonSize).testTag("replay-reset"),
+                                    contentPadding = PaddingValues(horizontal = if (tablet) 12.dp else 8.dp)) {
+                                    Icon(AppIcons.ArrowBack, null, Modifier.size(if (tablet) 22.dp else 19.dp))
+                                    Spacer(Modifier.width(4.dp)); Text("选择K线", maxLines = 1)
+                                    Icon(AppIcons.ExpandMore, null, Modifier.size(18.dp))
+                                }
+                                DropdownMenu(startMenu, { startMenu = false }, modifier = Modifier.widthIn(min = 200.dp)) {
+                                    listOf(Triple("K线", ReplayStartChoice.BAR, "replay-start-bar"),
+                                        Triple("日期…", ReplayStartChoice.DATE, "replay-start-date"),
+                                        Triple("最早可用日期", ReplayStartChoice.EARLIEST, "replay-start-earliest"),
+                                        Triple("随机K线", ReplayStartChoice.RANDOM, "replay-start-random")).forEach { (label, choice, tag) ->
+                                        DropdownMenuItem(text = { Text(label) }, onClick = { startMenu = false; requestStartChoice(choice) },
+                                            modifier = Modifier.heightIn(min = if (tablet) 48.dp else 40.dp).testTag(tag))
+                                    }
                                 }
                             }
-                        }
-                        VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp), color = colors.outlineVariant)
-                        IconButton(onClick = { playing = !playing; started = true },
-                            enabled = stepChoices.isNotEmpty() && !selectingBar && state.index < bars.lastIndex && !risk.failed && !risk.targetReached,
-                            modifier = Modifier.size(buttonSize).testTag("replay-play")) {
-                            Icon(if (playing) AppIcons.Pause else AppIcons.PlayArrow, if (playing) "暂停" else "播放", Modifier.size(if (tablet) 24.dp else 21.dp))
-                        }
-                        IconButton(onClick = { playing = false; step() }, enabled = stepChoices.isNotEmpty() && !selectingBar && state.index < bars.lastIndex && !risk.failed && !risk.targetReached,
-                            modifier = Modifier.size(buttonSize).testTag("replay-next")) {
-                            Icon(AppIcons.ChevronRight, "前进一步", Modifier.size(if (tablet) 24.dp else 21.dp))
-                        }
-                        Box {
-                            TextButton(onClick = { speedMenu = true }, modifier = Modifier.height(buttonSize).testTag("replay-speed-menu"),
-                                contentPadding = PaddingValues(horizontal = if (tablet) 12.dp else 8.dp)) { Text(speedLabel(speed), fontWeight = FontWeight.SemiBold) }
-                            DropdownMenu(speedMenu, { speedMenu = false }, modifier = Modifier.widthIn(min = 220.dp).heightIn(max = if (tablet) 560.dp else 500.dp)) {
-                                speeds.forEach { value ->
-                                    val detail = if (value >= 1) "每1秒更新${value.toInt()}次" else "约每${(1.0 / value * 10).roundToLong() / 10.0}秒更新1次"
-                                    DropdownMenuItem(text = { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text(speedLabel(value), fontWeight = if (speed == value) FontWeight.SemiBold else FontWeight.Normal)
-                                        Text(detail, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                                    } }, onClick = { speed = value; speedMenu = false },
-                                        modifier = Modifier.heightIn(min = if (tablet) 48.dp else 40.dp).testTag("replay-speed-${if (value >= 1) value.toInt().toString() else value.toString()}"),
-                                        trailingIcon = if (speed == value) ({ Icon(AppIcons.Check, "当前速度", Modifier.size(18.dp)) }) else null)
+                            VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp), color = colors.outlineVariant)
+                            IconButton(onClick = { playing = !playing; started = true },
+                                enabled = stepChoices.isNotEmpty() && !selectingBar && state.index < bars.lastIndex && !risk.failed && !risk.targetReached,
+                                modifier = Modifier.size(buttonSize).testTag("replay-play")) {
+                                Icon(if (playing) AppIcons.Pause else AppIcons.PlayArrow, if (playing) "暂停" else "播放", Modifier.size(if (tablet) 24.dp else 21.dp))
+                            }
+                            IconButton(onClick = { playing = false; step() }, enabled = stepChoices.isNotEmpty() && !selectingBar && state.index < bars.lastIndex && !risk.failed && !risk.targetReached,
+                                modifier = Modifier.size(buttonSize).testTag("replay-next")) {
+                                Icon(AppIcons.ChevronRight, "前进一步", Modifier.size(if (tablet) 24.dp else 21.dp))
+                            }
+                            Box {
+                                TextButton(onClick = { speedMenu = true }, modifier = Modifier.height(buttonSize).testTag("replay-speed-menu"),
+                                    contentPadding = PaddingValues(horizontal = if (tablet) 12.dp else 8.dp)) { Text(speedLabel(speed), fontWeight = FontWeight.SemiBold) }
+                                DropdownMenu(speedMenu, { speedMenu = false }, modifier = Modifier.widthIn(min = 220.dp).heightIn(max = if (tablet) 560.dp else 500.dp)) {
+                                    speeds.forEach { value ->
+                                        val detail = if (value >= 1) "每1秒更新${value.toInt()}次" else "约每${(1.0 / value * 10).roundToLong() / 10.0}秒更新1次"
+                                        DropdownMenuItem(text = { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(speedLabel(value), fontWeight = if (speed == value) FontWeight.SemiBold else FontWeight.Normal)
+                                            Text(detail, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                                        } }, onClick = { speed = value; speedMenu = false },
+                                            modifier = Modifier.heightIn(min = if (tablet) 48.dp else 40.dp).testTag("replay-speed-${if (value >= 1) value.toInt().toString() else value.toString()}"),
+                                            trailingIcon = if (speed == value) ({ Icon(AppIcons.Check, "当前速度", Modifier.size(18.dp)) }) else null)
+                                    }
                                 }
                             }
-                        }
-                        Box {
-                            TextButton(onClick = { periodMenu = true }, modifier = Modifier.height(buttonSize).testTag("replay-period-menu"),
-                                contentPadding = PaddingValues(horizontal = if (tablet) 12.dp else 8.dp)) { Text(stepLabel(selectedStep), fontWeight = FontWeight.SemiBold) }
-                            DropdownMenu(periodMenu, { periodMenu = false }, modifier = Modifier.widthIn(min = 220.dp).heightIn(max = if (tablet) 560.dp else 500.dp)) {
-                                val options = replayStepCandidates(chartFrame)
-                                options.forEach { frame ->
-                                    val canLoadSecond = frame == Timeframe.ofSeconds(1) && input.secondHistory && sourceFrame.seconds > 1
-                                    val available = frame in stepChoices || canLoadSecond
-                                    DropdownMenuItem(text = { Text(stepLabel(frame) + if (available) "" else " · 不可用") },
-                                        onClick = { stepFrame = frame; autoStep = false; periodMenu = false; if (canLoadSecond) requestFinerHistory(frame) }, enabled = available,
-                                        modifier = Modifier.heightIn(min = if (tablet) 48.dp else 40.dp).testTag("replay-step-${frame.id}"),
-                                        trailingIcon = if (selectedStep == frame) ({ Icon(AppIcons.Check, "当前更新周期", Modifier.size(18.dp)) }) else null)
+                            Box {
+                                TextButton(onClick = { periodMenu = true }, modifier = Modifier.height(buttonSize).testTag("replay-period-menu"),
+                                    contentPadding = PaddingValues(horizontal = if (tablet) 12.dp else 8.dp)) { Text(stepLabel(selectedStep), fontWeight = FontWeight.SemiBold) }
+                                DropdownMenu(periodMenu, { periodMenu = false }, modifier = Modifier.widthIn(min = 220.dp).heightIn(max = if (tablet) 560.dp else 500.dp)) {
+                                    val options = replayStepCandidates(chartFrame)
+                                    options.forEach { frame ->
+                                        val canLoadSecond = frame == Timeframe.ofSeconds(1) && input.secondHistory && sourceFrame.seconds > 1
+                                        val available = frame in stepChoices || canLoadSecond
+                                        DropdownMenuItem(text = { Text(stepLabel(frame) + if (available) "" else " · 不可用") },
+                                            onClick = { stepFrame = frame; autoStep = false; periodMenu = false; if (canLoadSecond) requestFinerHistory(frame) }, enabled = available,
+                                            modifier = Modifier.heightIn(min = if (tablet) 48.dp else 40.dp).testTag("replay-step-${frame.id}"),
+                                            trailingIcon = if (selectedStep == frame) ({ Icon(AppIcons.Check, "当前更新周期", Modifier.size(18.dp)) }) else null)
+                                    }
+                                    HorizontalDivider()
+                                    DropdownMenuItem(text = { Text("自动选择周期") }, onClick = { autoStep = !autoStep },
+                                        trailingIcon = { Switch(checked = autoStep, onCheckedChange = { autoStep = it }, modifier = Modifier.testTag("replay-auto-step")) })
                                 }
-                                HorizontalDivider()
-                                DropdownMenuItem(text = { Text("自动选择周期") }, onClick = { autoStep = !autoStep },
-                                    trailingIcon = { Switch(checked = autoStep, onCheckedChange = { autoStep = it }, modifier = Modifier.testTag("replay-auto-step")) })
                             }
+                            if (selectingBar) TextButton(onClick = { selectingBar = false; message = null },
+                                modifier = Modifier.height(buttonSize).testTag("replay-cancel-bar")) { Text("取消选择") }
                         }
-                        if (selectingBar) TextButton(onClick = { selectingBar = false; message = null },
-                            modifier = Modifier.height(buttonSize).testTag("replay-cancel-bar")) { Text("取消选择") }
                     }
-                }
-                ActionIcon(if (replayControlsCollapsed) AppIcons.ChevronRight else AppIcons.ChevronLeft,
-                    if (replayControlsCollapsed) "展开回放控制栏" else "收起回放控制栏", "replay-controls-collapse",
-                    modifier = Modifier.size(if (tablet) 44.dp else 36.dp), iconSize = 18.dp) {
-                    replayControlsCollapsed = !replayControlsCollapsed
-                }
-                ActionIcon(if (floatingReplayControls) AppIcons.FullscreenExit else AppIcons.Fullscreen,
-                    if (floatingReplayControls) "停靠回放控制栏" else "浮动回放控制栏", "replay-controls-float",
-                    modifier = Modifier.size(if (tablet) 44.dp else 36.dp), iconSize = 18.dp) {
-                    floatingReplayControls = !floatingReplayControls
+                    ActionIcon(if (replayControlsCollapsed) AppIcons.ChevronRight else AppIcons.ChevronLeft,
+                        if (replayControlsCollapsed) "展开回放控制栏" else "收起回放控制栏", "replay-controls-collapse",
+                        modifier = Modifier.size(if (tablet) 44.dp else 36.dp), iconSize = 18.dp) {
+                        replayControlsCollapsed = !replayControlsCollapsed
+                    }
+                    ActionIcon(if (floatingReplayControls) AppIcons.FullscreenExit else AppIcons.Fullscreen,
+                        if (floatingReplayControls) "停靠回放控制栏" else "浮动回放控制栏", "replay-controls-float",
+                        modifier = Modifier.size(if (tablet) 44.dp else 36.dp), iconSize = 18.dp) {
+                        floatingReplayControls = !floatingReplayControls
+                    }
                 }
             }
         }
