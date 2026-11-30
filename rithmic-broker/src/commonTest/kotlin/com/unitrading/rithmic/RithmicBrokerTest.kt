@@ -1058,8 +1058,12 @@ class RithmicBrokerTest {
             }
         }
         broker.connect()
+        broker.searchInstruments("MES"); runCurrent()
         broker.watch("@MES", Timeframe.M1); runCurrent()
         broker.watch("@MES", two); runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_UPDATE).any {
+            it.str(Rf.SYMBOL) == "MESZ6" && it.int(Rf.BAR_PERIOD) == 2
+        }, "the continuous chart must subscribe on the resolved contract before the first trade")
         fun trade(offset: Long, price: Double, size: Int) = server.plant(RithmicEnums.INFRA_TICKER).push {
             int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6"); double(Rf.TRADE_PRICE, price)
             int32(Rf.TRADE_SIZE, size); int32(Rf.SSBOE, ((start + offset) / 1_000).toInt())
