@@ -20,6 +20,7 @@ import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
 import com.unitrading.app.ThemePreset
 import com.unitrading.app.ThemeSettings
+import com.unitrading.app.ChartStyle
 import com.unitrading.broker.BrokerCatalog
 import com.unitrading.broker.Timeframe
 import kotlinx.coroutines.runBlocking
@@ -45,8 +46,14 @@ class TabletWorkspaceTabsUiTest {
             val current = runtime
             key(current) { Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(current) } }
         } }
+        onNodeWithTag("chart-style-menu").performScrollTo().performClick()
+        onNodeWithTag("chart-style-LINE").performClick()
+        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.styleForChart("main") == ChartStyle.LINE }
         onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("chart-style-menu").performScrollTo().performClick()
+        onNodeWithTag("chart-style-HOLLOW").performClick()
+        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.styleForChart("c1") == ChartStyle.HOLLOW }
         onNodeWithTag("chart-symbol").performClick()
         onNodeWithTag("symbol-option-OTHRZ6").performClick()
         onNodeWithTag("interval-inline-1").performScrollTo().performClick()
@@ -68,6 +75,8 @@ class TabletWorkspaceTabsUiTest {
         runOnIdle { runtime = newRuntime() }
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c2").fetchSemanticsNodes().isNotEmpty() }
         waitUntil(timeoutMillis = 5_000) { broker.watched.lastOrNull()?.toSet() == expected }
+        assertEquals(ChartStyle.LINE, runtime.chartPreferences.preferences.value.styleForChart("main"))
+        assertEquals(ChartStyle.HOLLOW, runtime.chartPreferences.preferences.value.styleForChart("c1"))
         onNodeWithTag("workspace-tab-c1").performClick()
         onNodeWithTag("chart-symbol").assertTextContains("OTHRZ6", substring = true)
         onNodeWithTag("close-workspace-c2").performClick()
