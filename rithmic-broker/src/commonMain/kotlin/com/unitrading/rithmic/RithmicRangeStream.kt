@@ -28,11 +28,28 @@ internal class RithmicRangeStream(val request: RithmicRangeRequest, requestedAt:
             reject(RangeChartIssue.FORMAT_UNSUPPORTED)
             return
         }
+        val liveByOpening = book.candles.groupBy { openingStamp(it.key) }
+        val ambiguousOverlap = history.any { historical ->
+            liveByOpening[openingStamp(historical.key)].orEmpty().any { live ->
+                historical.key.startsWith("bar:") || live.key.startsWith("bar:")
+            }
+        }
+        val retainedHistory = if (ambiguousOverlap) {
+            // Keep the established live bars and the history strictly preceding them.
+            // The overlapping portion needs an identifier to distinguish its bars.
+            reject(RangeChartIssue.AMBIGUOUS_UPDATE)
+            val firstLive = liveByOpening.keys.filterNotNull().minWithOrNull(compareBy({ it.first }, { it.second }))
+            history.filter { bar ->
+                val stamp = openingStamp(bar.key)
+                firstLive != null && stamp != null &&
+                    (stamp.first < firstLive.first || stamp.first == firstLive.first && stamp.second < firstLive.second)
+            }
+        } else history
         // The live feed is started before replay. When they overlap, the live version wins, in the
         // position of the original bar, so multiple bars within one millisecond retain their order.
         val merged = LinkedHashMap<String, RangeCandle>()
         val unsequencedOccurrences = mutableMapOf<String, Int>()
-        for (bar in history) {
+        for (bar in retainedHistory) {
             // Some servers omit the optional trade sequence. Two distinct completed bars can
             // then have identical timestamps and OHLCV; preserve both replay records.
             val occurrence = if (bar.key.startsWith("bar:")) {
@@ -46,13 +63,22 @@ internal class RithmicRangeStream(val request: RithmicRangeRequest, requestedAt:
             reject(RangeChartIssue.INVALID_UPDATE)
             return
         }
-        snapshot = snapshot.copy(candles = book.candles, historyBars = history.size)
+        snapshot = snapshot.copy(candles = book.candles, historyBars = retainedHistory.size)
     }
 
     fun live(message: ProtoMessage, receivedAt: Long) {
         val bar = decodeRithmicRangeBar(message, request.spec)
         if (bar == null) {
             reject(RangeChartIssue.FORMAT_UNSUPPORTED)
+            return
+        }
+        val previous = book.candles.lastOrNull()
+        if (previous != null &&
+            (bar.key.startsWith("bar:") || previous.key.startsWith("bar:")) &&
+            openingStamp(bar.key) == openingStamp(previous.key)) {
+            // Without both opening sequences, two bars beginning in the same microsecond
+            // cannot be distinguished from two updates to one bar. Keep the known data.
+            reject(RangeChartIssue.AMBIGUOUS_UPDATE)
             return
         }
         if (!book.update(listOf(bar))) {
@@ -69,6 +95,12 @@ internal class RithmicRangeStream(val request: RithmicRangeRequest, requestedAt:
     fun historyFailed(code: Int?) {
         snapshot = snapshot.copy(issue = RangeChartIssue.HISTORY_UNAVAILABLE, serverCode = code)
     }
+}
+
+private fun openingStamp(key: String): Pair<Long, Long>? {
+    val fields = key.split(':', limit = 4)
+    if (fields.size != 4 || fields[0] !in setOf("bar", "seq")) return null
+    return (fields[1].toLongOrNull() ?: return null) to (fields[2].toLongOrNull() ?: return null)
 }
 
 internal fun List<ProtoMessage>.requireRangeSuccess(template: Int) {

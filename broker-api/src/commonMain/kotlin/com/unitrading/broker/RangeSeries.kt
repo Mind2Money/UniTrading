@@ -35,6 +35,7 @@ enum class RangeChartIssue(val label: String) {
     REQUEST_FAILED("券商未接受 Range 行情请求，请检查行情权限或重试"),
     HISTORY_UNAVAILABLE("未能读取券商 Range 历史，可重试"),
     FORMAT_UNSUPPORTED("券商返回的 Range 数据格式暂不支持"),
+    AMBIGUOUS_UPDATE("券商 Range 更新缺少唯一标识，无法区分同时间的 K 线"),
     INVALID_UPDATE("收到无法匹配的 Range 更新，可重试"),
 }
 
