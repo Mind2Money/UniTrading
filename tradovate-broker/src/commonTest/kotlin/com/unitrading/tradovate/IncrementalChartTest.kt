@@ -276,6 +276,48 @@ class IncrementalChartTest {
         assertEquals(1, broker.history("MESZ6", Timeframe.M1).size)
     }
 
+    @Test fun minuteUpdatesNeverEnterTheHourlyChartDuringOrAfterAnIntervalSwitch() = runTest {
+        val symbol = "MESZ6"
+        val one = symbol to Timeframe.M1
+        val hour = symbol to Timeframe.H1
+        val hourStart = CACHE_NOW / Timeframe.H1.millis * Timeframe.H1.millis - Timeframe.H1.millis
+        val store = Store()
+        val wire = Wire().apply { serverBars = listOf(hourStart) }
+        val broker = ready(wire, store)
+        broker.watchAll(listOf(one))
+        runCurrent()
+        val minuteLive = wire.realtimeId
+        val minuteHistory = wire.historicalId
+
+        broker.watchAll(listOf(hour, one))
+        runCurrent()
+        val hourlyLive = wire.realtimeId
+        assertNotEquals(minuteLive, hourlyLive)
+        assertEquals(60L, wire.charts.last().getValue("chartDescription").jsonObject.long("elementSize"))
+        val hourlyBefore = broker.history(symbol, Timeframe.H1)
+        assertEquals(listOf(hourStart), hourlyBefore.map(Candle::timeMs))
+        val at21 = hourStart + 21 * Timeframe.M1.millis
+        wire.bars(minuteLive, at21, "5500.75")
+        runCurrent()
+        assertEquals(at21, broker.history(symbol, Timeframe.M1).last().timeMs)
+        assertEquals(hourlyBefore, broker.history(symbol, Timeframe.H1))
+
+        broker.watchAll(listOf(hour))
+        runCurrent()
+        assertTrue(wire.cancelled.containsAll(listOf(minuteHistory.toString(), minuteLive.toString())))
+        wire.bars(minuteHistory, at21 + Timeframe.M1.millis, "5501")
+        wire.bars(minuteLive, at21 + 2 * Timeframe.M1.millis, "5501.5")
+        val nextHour = hourStart + Timeframe.H1.millis
+        wire.bars(hourlyLive, nextHour, "5502")
+        runCurrent()
+        val hourlyAfter = broker.history(symbol, Timeframe.H1)
+        assertEquals(listOf(hourStart, nextHour), hourlyAfter.map(Candle::timeMs))
+        assertEquals(5_502_000_000L, hourlyAfter.last().close)
+        broker.disconnect()
+        runCurrent()
+        assertEquals(hourlyAfter, CandleCache(store, NAMESPACE).read(hour, CACHE_NOW))
+    }
+
     @Test fun diskFailureDoesNotBreakStreamingOrInMemoryReuse() = runTest {
         val store = Store().apply { fail = true }
         val wire = Wire()
