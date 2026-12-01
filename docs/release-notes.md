@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 修复 Rithmic 小周期行情混入 1 小时 K 线的问题，旧小时线缓存将重新加载。
 - Rithmic 的 2 小时及以上日内 ETH K 线按芝加哥 17:00 开盘重新分组，末根在当日收盘时截断。
 - 修复 Rithmic 启动时部分后台图表停留在缓存旧 K 线的问题，合约资料就绪后会补历史并订阅实时 K 线。
 - Rithmic 登录默认选择 LucidTrading 和香港网关，网关下拉框提供 11 个地区。
@@ -12,6 +13,7 @@
 
 ## English
 
+- Prevent shorter Rithmic intervals from entering hourly charts and reload the old hourly cache.
 - Anchor Rithmic multi-hour ETH candles to the 17:00 Chicago session open and end the final candle at the session close.
 - Resume Rithmic history and live candle subscriptions for restored background charts once their contract details are available.
 - Rithmic login defaults to LucidTrading and Hong Kong, with 11 gateway locations available.

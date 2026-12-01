@@ -992,7 +992,7 @@ class RithmicBrokerTest {
     @Test fun cachedSeriesComeFromTheDiskAndAFailedOneStaysOffTheStatusLine() = runTest {
         val store = MemoryCandleStore()
         val saved = listOf(Candle(FAKE_TIME - 3_600_000, 550000, 550100, 549900, 550000, 7))
-        CandleCache(store, "rithmic-v2-${credentials().brokerId}", RITHMIC_CHART_BARS).write("MESZ6" to Timeframe.H1, saved)
+        CandleCache(store, "rithmic-eth-hourly-v2-${credentials().brokerId}", RITHMIC_CHART_BARS).write("MESZ6" to Timeframe.H1, saved)
         val server = FakeRithmicServer()
         val broker = chart(server, store)
         val replays = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
@@ -1135,6 +1135,72 @@ class RithmicBrokerTest {
         push(null, null, 5505.0); runCurrent()
         assertEquals(before15, broker.history("MESZ6", next))
         assertEquals(before5, broker.history("MESZ6", Timeframe.M5))
+    }
+
+    @Test fun hourlyChartRejectsLateMinuteBarsAndReloadsTheOldCache() = runTest {
+        val symbol = "MESZ6"
+        val series = symbol to Timeframe.H1
+        val hour = Timeframe.H1.millis
+        val open = FAKE_TIME / hour * hour
+        val end = open + hour
+        val offHour = end + 21 * Timeframe.M1.millis
+        val time = end + 25 * Timeframe.M1.millis
+        var officialClose = 5501.0
+        fun ProtoWriter.bar(marker: Long, period: String?, close: Double) {
+            string(Rf.SYMBOL, symbol)
+            int32(Rf.BAR_TYPE, RithmicEnums.BAR_MINUTE)
+            period?.let { string(Rf.BAR_PERIOD, it) }
+            int32(Rf.BAR_MARKER, (marker / 1_000).toInt())
+            double(Rf.OPEN_PRICE, 5500.0); double(Rf.HIGH_PRICE, 5505.0); double(Rf.LOW_PRICE, 5499.0)
+            double(Rf.CLOSE_PRICE, close); int64(Rf.BAR_VOLUME, 40)
+        }
+        val server = FakeRithmicServer().apply {
+            timeBarRows = { request ->
+                if (request.int(Rf.BAR_PERIOD) != 60) null else listOf(
+                    { bar(end, "60", officialClose) },
+                    { bar(end, "1", 5504.0) },
+                    { bar(offHour, "60", 5504.0) },
+                )
+            }
+        }
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v2-${credentials().brokerId}").write(series, listOf(
+            Candle(open + 21 * Timeframe.M1.millis, 550000, 550500, 549900, 550400, 40),
+        ))
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { time }, candleCacheStore = store)
+        assertTrue(broker.cachedHistory(symbol, Timeframe.H1).candles.isEmpty())
+        broker.connect()
+        broker.watch(symbol, Timeframe.M1)
+        runCurrent()
+        broker.watch(symbol, Timeframe.H1)
+        runCurrent()
+        val expected = Candle(open, 550000, 550500, 549900, 550100, 40)
+        assertEquals(listOf(expected), broker.history(symbol, Timeframe.H1))
+        assertEquals(listOf(expected), broker.historicalRange(symbol, Timeframe.H1, open, time).candles)
+
+        fun live(marker: Long, period: String?, close: Double) = server.plant(RithmicEnums.INFRA_HISTORY).push {
+            int32(Rf.TEMPLATE_ID, Rt.TIME_BAR)
+            bar(marker, period, close)
+        }
+        val previousRequests = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
+        live(offHour, null, 5504.0)
+        live(offHour, "60", 5504.0)
+        live(end, "1", 5504.0)
+        live(end, null, 5504.0)
+        live(end, null, 5504.0)
+        runCurrent()
+        assertEquals(listOf(expected), broker.history(symbol, Timeframe.H1))
+        officialClose = 5502.0
+        advanceTimeBy(1_500)
+        runCurrent()
+        assertEquals(previousRequests + 1, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size)
+        assertEquals(listOf(expected.copy(close = 550200)), broker.history(symbol, Timeframe.H1))
+        live(end, "60", 5503.0)
+        runCurrent()
+        assertEquals(listOf(expected.copy(close = 550300)), broker.history(symbol, Timeframe.H1))
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(listOf(expected.copy(close = 550300)), broker.cachedHistory(symbol, Timeframe.H1).candles)
     }
 
     /** Each open chart keeps its own live bars: a bar names its interval, and a trade extends every intraday chart of its contract. */
