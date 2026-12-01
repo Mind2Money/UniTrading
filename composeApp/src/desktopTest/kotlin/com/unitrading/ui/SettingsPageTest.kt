@@ -21,6 +21,7 @@ import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.assertTrue
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class SettingsPageTest {
     @get:Rule val compose = createComposeRule()
@@ -54,9 +55,10 @@ class SettingsPageTest {
             override fun openSession(accountId: String): AccountSession = error("unused")
             override fun history(symbol: String, timeframe: Timeframe) = emptyList<Candle>()
         }
-        val rim = ChartBroker("rim")
-        val tdv = ChartBroker("tdv")
-        val runtime = TradingRuntime(MemorySnapshotStore(), additionalPlugins = listOf(rim, tdv))
+        val rim = ChartBroker("rithmic-paper-rim")
+        val secondRim = ChartBroker("rithmic-live-other")
+        val tdv = ChartBroker("tradovate-demo-tdv")
+        val runtime = TradingRuntime(MemorySnapshotStore(), additionalPlugins = listOf(rim, secondRim, tdv))
         compose.setContent { TradingTheme {
             SettingsPage(runtime, rim, "", rim.market.value, false, onBroker = {}, onAccount = {}, onTheme = {},
                 onActivity = {}, onConnect = {}, onDisconnect = {}, onForgotten = {}, onSync = {}, onReset = {})
@@ -65,9 +67,10 @@ class SettingsPageTest {
         compose.onNodeWithTag("candle-cache-symbol-@MES").performClick()
         compose.onNodeWithTag("candle-cache-delete").performClick()
         compose.onNodeWithTag("candle-cache-confirm-delete").performClick()
-        compose.waitUntil(5_000) { rim.cleared != null && tdv.cleared != null }
+        compose.waitUntil(5_000) { rim.cleared != null && secondRim.cleared != null }
         assertEquals(setOf("@MES"), rim.cleared)
-        assertEquals(rim.cleared, tdv.cleared)
+        assertEquals(rim.cleared, secondRim.cleared)
+        assertNull(tdv.cleared)
     }
 
     @Test fun phoneCanEditCandleCacheAndRejectTooSmallValues() {
