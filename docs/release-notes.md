@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 修复 Rithmic 切换品种或周期时当前日内 K 线可能丢失开盘价及高低点的问题：先补齐本周期历史再接续实时成交；不完整的 K 线不进入缓存。
 - Rithmic 登录默认选择 LucidTrading 和香港网关，网关下拉框提供 11 个地区。
 
 - 桌面和平板打开的图表标签及分屏持续接收各自周期的实时 K 线，切回时可查看已接收的更新。
@@ -10,6 +11,7 @@
 
 ## English
 
+- Rebuild Rithmic's forming intraday candle from its verified history and live trades when changing charts or intervals, and keep incomplete candles out of the cache.
 - Rithmic login defaults to LucidTrading and Hong Kong, with 11 gateway locations available.
 
 - Keep the candle series for open desktop and tablet tabs and split charts updating while another tab is selected.

@@ -93,15 +93,19 @@ internal class RegularHistory(
     }
 
     /** Merge the live source into all active RTH display periods without replacing older history. */
-    fun sourceChanged(source: Pair<String, Timeframe>, bars: List<Candle>) {
+    fun sourceChanged(source: Pair<String, Timeframe>, bars: List<Candle>, allowForming: Boolean = true) {
         for (key in targets.filter { it.first == source.first && source.second == if (it.second.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1 }) {
             updateJobs.remove(key)?.cancel()
             updateJobs[key] = scope.launch {
                 val sourceSeconds = source.second.seconds
                 val needed = key.second.seconds / sourceSeconds + 2
                 val recent = aggregateRegularMinutes(key.first, key.second, bars.takeLast(needed))
-                if (recent.isNotEmpty()) guard.withLock {
-                    if (key in targets) mutable.value = mutable.value + (key to merge(mutable.value[key].orEmpty(), recent))
+                    .filter { allowForming || regularBucketEnd(it.timeMs, key.second) <= now() }
+                guard.withLock {
+                    if (key in targets) {
+                        val existing = mutable.value[key].orEmpty().filter { allowForming || regularBucketEnd(it.timeMs, key.second) <= now() }
+                        mutable.value = mutable.value + (key to merge(existing, recent))
+                    }
                 }
             }
         }

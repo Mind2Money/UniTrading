@@ -17,6 +17,8 @@ on:
       - 'tradovate-broker/src/commonMain/kotlin/com/unitrading/tradovate/TradovateRangeStream.kt'
       - 'tradovate-broker/src/commonTest/kotlin/com/unitrading/tradovate/RangeChartRequestTest.kt'
       - 'rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/RithmicBrokerTest.kt'
+      - 'rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/FormingBarJoin.kt'
+      - 'rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/FormingBarJoinTest.kt'
       - 'rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RangeBarRequest.kt'
       - 'rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RithmicRangeStream.kt'
       - 'rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/RangeBarRequestTest.kt'
@@ -73,7 +75,7 @@ jobs:
           --no-daemon
       - name: Test Tradovate and Rithmic chart subscriptions
         if: success() || failure()
-        run: ./gradlew :broker-api:desktopTest --tests com.unitrading.broker.RangeSeriesTest :tradovate-broker:desktopTest --tests com.unitrading.tradovate.IncrementalChartTest --tests com.unitrading.tradovate.RangeChartRequestTest :rithmic-broker:desktopTest --tests com.unitrading.rithmic.RithmicBrokerTest --tests com.unitrading.rithmic.RangeBarRequestTest --continue --no-daemon
+        run: ./gradlew :broker-api:desktopTest --tests com.unitrading.broker.RangeSeriesTest :tradovate-broker:desktopTest --tests com.unitrading.tradovate.IncrementalChartTest --tests com.unitrading.tradovate.RangeChartRequestTest :rithmic-broker:desktopTest --tests com.unitrading.rithmic.RithmicBrokerTest --tests com.unitrading.rithmic.FormingBarJoinTest --tests com.unitrading.rithmic.RegularHistoryTest --tests com.unitrading.rithmic.RangeBarRequestTest --continue --no-daemon
       - name: Print failures
         if: failure()
         run: |

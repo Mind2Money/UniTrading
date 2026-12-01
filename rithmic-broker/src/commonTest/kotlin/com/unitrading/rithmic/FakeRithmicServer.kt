@@ -1,5 +1,6 @@
 package com.unitrading.rithmic
 
+import com.unitrading.broker.Candle
 import kotlinx.coroutines.channels.Channel
 
 internal const val FAKE_GATEWAY = "wss://rituz00100.rithmic.com:443"
@@ -19,6 +20,10 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var bars = 3
     var filterHistoryRange = false
     var maxHistoryReplyBars = Int.MAX_VALUE
+    var historyNow: () -> Long = { FAKE_TIME }
+    var silentSecondReplay = false
+    /** Optional exact replay rows, or null to use the normal simulated response. */
+    var replayOverride: ((ProtoMessage) -> List<Candle>?)? = null
     var closed = false
     private var baskets = 0
     /** Snapshot order notifications pushed after a show-orders request; each lambda fills one 352 frame. */
@@ -30,6 +35,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     val knownSymbols = mutableMapOf("MESZ6" to "CME", "MESH7" to "CME")
     /** Rithmic Test answers the front-month request with rp_code 7 "no data". */
     var frontMonthNoData = false
+    var frontMonthSuffix = "Z6"
     /** Listings a product search returns ahead of [knownSymbols], as symbol to exchange. */
     var foreignListings = emptyMap<String, String>()
     /** Exchanges this login has no entitlement for. */
@@ -179,7 +185,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
             Rt.REQUEST_FRONT_MONTH -> when {
                 m.str(Rf.EXCHANGE) in deniedExchanges -> reply(Rt.RESPONSE_FRONT_MONTH, codes = listOf("13", "permission denied"))
                 frontMonthNoData -> reply(Rt.RESPONSE_FRONT_MONTH, codes = listOf("7", "no data"))
-                else -> reply(Rt.RESPONSE_FRONT_MONTH) { string(Rf.SYMBOL, m.str(Rf.SYMBOL) ?: ""); string(Rf.EXCHANGE, "CME"); string(Rf.TRADING_SYMBOL, "${m.str(Rf.SYMBOL)}Z6"); string(Rf.TRADING_EXCHANGE, "CME"); bool(Rf.IS_FRONT_MONTH, true) }
+                else -> reply(Rt.RESPONSE_FRONT_MONTH) { string(Rf.SYMBOL, m.str(Rf.SYMBOL) ?: ""); string(Rf.EXCHANGE, "CME"); string(Rf.TRADING_SYMBOL, "${m.str(Rf.SYMBOL)}$frontMonthSuffix"); string(Rf.TRADING_EXCHANGE, "CME"); bool(Rf.IS_FRONT_MONTH, true) }
             }
             Rt.REQUEST_PRODUCT_CODES -> parts(Rt.RESPONSE_PRODUCT_CODES, productCodes[m.str(Rf.EXCHANGE)].orEmpty().map { code -> { string(Rf.EXCHANGE, m.str(Rf.EXCHANGE) ?: ""); string(Rf.PRODUCT_CODE, code) } })
             Rt.REQUEST_PRODUCT_RMS_INFO -> parts(Rt.RESPONSE_PRODUCT_RMS_INFO, productMaxOrder.map { (code, limit) -> { string(Rf.PRODUCT_CODE, code); int32(Rf.MAX_ORDER_QUANTITY, limit); productCommission[code]?.let { double(Rf.COMMISSION_FILL_RATE, it) } } })
@@ -214,8 +220,22 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                 if (!alias && symbol !in knownSymbols) { reply(Rt.RESPONSE_TIME_BAR_REPLAY, codes = listOf("7", "reference data not available")); return }
                 // Second bars count their period in seconds, minute bars in minutes.
                 val seconds = m.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND
+                if (seconds && silentSecondReplay) return
                 val period = (m.int(Rf.BAR_PERIOD) ?: 1) * if (seconds) 1L else 60L
-                val lastClose = FAKE_TIME / 1_000 / period * period
+                val override = replayOverride?.invoke(m)
+                if (override != null) {
+                    parts(Rt.RESPONSE_TIME_BAR_REPLAY, override.map { bar -> {
+                        string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, "CME")
+                        int32(Rf.BAR_TYPE, m.int(Rf.BAR_TYPE) ?: RithmicEnums.BAR_MINUTE)
+                        string(Rf.BAR_PERIOD, (m.int(Rf.BAR_PERIOD) ?: 1).toString())
+                        int32(Rf.BAR_MARKER, (bar.timeMs / 1_000 + period).toInt())
+                        double(Rf.OPEN_PRICE, bar.open / 100.0); double(Rf.HIGH_PRICE, bar.high / 100.0)
+                        double(Rf.LOW_PRICE, bar.low / 100.0); double(Rf.CLOSE_PRICE, bar.close / 100.0)
+                        bar.volume?.let { int64(Rf.BAR_VOLUME, it) }
+                    } })
+                    return
+                }
+                val lastClose = historyNow() / 1_000 / period * period
                 val wanted = ((if (alias) aliasBars else bars) downTo 1).filter { back ->
                     val marker = lastClose - (back - 1) * period
                     !filterHistoryRange || marker in (m.int(Rf.START_INDEX) ?: 0).toLong()..(m.int(Rf.FINISH_INDEX) ?: Int.MAX_VALUE).toLong()

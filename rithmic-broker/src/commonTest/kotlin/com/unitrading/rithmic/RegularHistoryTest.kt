@@ -2,11 +2,13 @@ package com.unitrading.rithmic
 
 import com.unitrading.broker.*
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 import kotlin.time.Instant
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class RegularHistoryTest {
     private class Store : CandleCacheStore {
         val values = mutableMapOf<String, String>()
@@ -62,5 +64,22 @@ class RegularHistoryTest {
         regular.watch(listOf("OTHER" to Timeframe.M1), emptyList())
         runCurrent()
         assertTrue(store.values.isEmpty())
+    }
+
+    @Test fun losingVerifiedSourceHidesTheFormingRegularBar() = runTest {
+        val at = Instant.parse("2026-07-17T13:31:30Z").toEpochMilliseconds()
+        val gate = CompletableDeferred<Unit>()
+        val regular = RegularHistory(Store(), "test", 5, backgroundScope, { at }) { _, _, _, _ ->
+            gate.await()
+            HistoricalRangeResult(emptyList(), cacheable = false)
+        }
+        val key = "OTHER" to Timeframe.M1
+        regular.watch(listOf(key), emptyList()); runCurrent()
+        regular.sourceChanged(key, listOf(candle("2026-07-17T13:31:00Z")))
+        runCurrent()
+        assertEquals(1, regular.history.value[key]?.size)
+        regular.sourceChanged(key, emptyList(), allowForming = false)
+        runCurrent()
+        assertTrue(regular.history.value[key].isNullOrEmpty())
     }
 }
