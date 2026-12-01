@@ -19,6 +19,14 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var quote: Pair<Double, Double>? = 5500.0 to 5500.25
     var bars = 3
     var timeBarRows: ((ProtoMessage) -> List<ProtoWriter.() -> Unit>?)? = null
+    var holdTimeBarReply: (ProtoMessage) -> Boolean = { false }
+    private val heldTimeBarReplies = mutableListOf<() -> Unit>()
+    val heldTimeBarReplyCount get() = heldTimeBarReplies.size
+    fun releaseTimeBarReplies() {
+        val ready = heldTimeBarReplies.toList()
+        heldTimeBarReplies.clear()
+        ready.forEach { it() }
+    }
     var filterHistoryRange = false
     var maxHistoryReplyBars = Int.MAX_VALUE
     var closed = false
@@ -204,7 +212,10 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                     int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt()); int32(Rf.USECS, 250_000)
                 }
             }
-            Rt.REQUEST_TIME_BAR_UPDATE -> reply(Rt.RESPONSE_TIME_BAR_UPDATE)
+            Rt.REQUEST_TIME_BAR_UPDATE -> {
+                if (holdTimeBarReply(m)) heldTimeBarReplies += { reply(Rt.RESPONSE_TIME_BAR_UPDATE) }
+                else reply(Rt.RESPONSE_TIME_BAR_UPDATE)
+            }
             Rt.REQUEST_TICK_BAR_UPDATE -> reply(Rt.RESPONSE_TICK_BAR_UPDATE)
             Rt.REQUEST_TICK_BAR_REPLAY -> {
                 val symbol = m.str(Rf.SYMBOL) ?: ""
@@ -216,24 +227,27 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                 reply(Rt.RESPONSE_TICK_BAR_REPLAY)
             }
             Rt.REQUEST_TIME_BAR_REPLAY -> {
-                timeBarRows?.invoke(m)?.let { parts(Rt.RESPONSE_TIME_BAR_REPLAY, it); return }
-                val symbol = m.str(Rf.SYMBOL) ?: ""
-                val alias = frontMonthAlias && symbol == "MES"
-                // The answer the real server gives for an expired month, and on a system without an alias.
-                if (!alias && symbol !in knownSymbols) { reply(Rt.RESPONSE_TIME_BAR_REPLAY, codes = listOf("7", "reference data not available")); return }
-                // Second bars count their period in seconds, minute bars in minutes.
-                val seconds = m.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND
-                val period = (m.int(Rf.BAR_PERIOD) ?: 1) * if (seconds) 1L else 60L
-                val lastClose = FAKE_TIME / 1_000 / period * period
-                val wanted = ((if (alias) aliasBars else bars) downTo 1).filter { back ->
-                    val marker = lastClose - (back - 1) * period
-                    !filterHistoryRange || marker in (m.int(Rf.START_INDEX) ?: 0).toLong()..(m.int(Rf.FINISH_INDEX) ?: Int.MAX_VALUE).toLong()
-                }.take(maxHistoryReplyBars)
-                parts(Rt.RESPONSE_TIME_BAR_REPLAY, wanted.map { back -> {
-                    string(Rf.SYMBOL, m.str(Rf.SYMBOL) ?: ""); string(Rf.EXCHANGE, "CME"); int32(Rf.BAR_TYPE, if (seconds) RithmicEnums.BAR_SECOND else RithmicEnums.BAR_MINUTE); string(Rf.BAR_PERIOD, (if (seconds) period else period / 60).toString())
-                    int32(Rf.BAR_MARKER, (lastClose - (back - 1) * period).toInt()); int64(Rf.BAR_VOLUME, 100L * back)
-                    double(Rf.OPEN_PRICE, 5499.0); double(Rf.HIGH_PRICE, 5501.0); double(Rf.LOW_PRICE, 5498.5); double(Rf.CLOSE_PRICE, 5500.0)
-                } })
+                fun replay() {
+                    timeBarRows?.invoke(m)?.let { parts(Rt.RESPONSE_TIME_BAR_REPLAY, it); return }
+                    val symbol = m.str(Rf.SYMBOL) ?: ""
+                    val alias = frontMonthAlias && symbol == "MES"
+                    // The answer the real server gives for an expired month, and on a system without an alias.
+                    if (!alias && symbol !in knownSymbols) { reply(Rt.RESPONSE_TIME_BAR_REPLAY, codes = listOf("7", "reference data not available")); return }
+                    // Second bars count their period in seconds, minute bars in minutes.
+                    val seconds = m.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND
+                    val period = (m.int(Rf.BAR_PERIOD) ?: 1) * if (seconds) 1L else 60L
+                    val lastClose = FAKE_TIME / 1_000 / period * period
+                    val wanted = ((if (alias) aliasBars else bars) downTo 1).filter { back ->
+                        val marker = lastClose - (back - 1) * period
+                        !filterHistoryRange || marker in (m.int(Rf.START_INDEX) ?: 0).toLong()..(m.int(Rf.FINISH_INDEX) ?: Int.MAX_VALUE).toLong()
+                    }.take(maxHistoryReplyBars)
+                    parts(Rt.RESPONSE_TIME_BAR_REPLAY, wanted.map { back -> {
+                        string(Rf.SYMBOL, m.str(Rf.SYMBOL) ?: ""); string(Rf.EXCHANGE, "CME"); int32(Rf.BAR_TYPE, if (seconds) RithmicEnums.BAR_SECOND else RithmicEnums.BAR_MINUTE); string(Rf.BAR_PERIOD, (if (seconds) period else period / 60).toString())
+                        int32(Rf.BAR_MARKER, (lastClose - (back - 1) * period).toInt()); int64(Rf.BAR_VOLUME, 100L * back)
+                        double(Rf.OPEN_PRICE, 5499.0); double(Rf.HIGH_PRICE, 5501.0); double(Rf.LOW_PRICE, 5498.5); double(Rf.CLOSE_PRICE, 5500.0)
+                    } })
+                }
+                if (holdTimeBarReply(m)) heldTimeBarReplies += ::replay else replay()
             }
             Rt.REQUEST_NEW_ORDER, Rt.REQUEST_BRACKET_ORDER -> {
                 val response = if (m.templateId == Rt.REQUEST_NEW_ORDER) Rt.RESPONSE_NEW_ORDER else Rt.RESPONSE_BRACKET_ORDER

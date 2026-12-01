@@ -16,6 +16,7 @@ import kotlin.time.Clock
 /** History depth per series: twice the largest indicator period, like the Tradovate adapter. */
 const val RITHMIC_CHART_BARS = 2500
 private const val QUOTE_FRESH_MS = 15_000L
+private const val FIRST_CHART_PAGE_BARS = 240L
 /** Upper bound for the list loaded at login; anything beyond it stays reachable through search. */
 private const val PRODUCT_LIST_LIMIT = 200
 /** How often an idle background history reader looks for work without being woken. */
@@ -79,6 +80,7 @@ class RithmicBroker(
     private val commandLock = Mutex()
     private val connectLock = Mutex()
     private val chartLock = Mutex()
+    private val olderHistorySlot = Semaphore(1)
     private val quoteSyncLock = Mutex()
     private val specLocks = mutableMapOf<String, Mutex>()
     private val specSlots = Semaphore(4)
@@ -609,7 +611,7 @@ class RithmicBroker(
                 }
                 // Daily bars follow the exchange trading date, not the UTC calendar day; only the server closes them.
                 barSubscriptions.forEach { (series, source) ->
-                    if (source.spec.instrument.symbol == symbol && !series.second.isDaily) applyTrade(series, price, size, time)
+                    if (series in watched && source.spec.instrument.symbol == symbol && !series.second.isDaily) applyTrade(series, price, size, time)
                 }
             }
             Rt.ORDER_BOOK -> {
@@ -693,7 +695,7 @@ class RithmicBroker(
     private fun publishTimeBar(source: BarSource, bar: Candle) {
         var changed = false
         for ((series, subscribed) in barSubscriptions) {
-            if (subscribed != source) continue
+            if (subscribed != source || series !in watched) continue
             val tail = sessionBars[series]
             val displayed = if (tail == null) bar else tail.official(bar, now()) ?: continue
             history = history + (series to mergeBars(history[series].orEmpty(), listOf(displayed)))
@@ -1234,8 +1236,8 @@ class RithmicBroker(
                 (previous - next.toSet()).forEach(::stopWatch)
                 // An open chart can have cached bars before its live subscription is ready.
                 next.forEachIndexed { index, one ->
-                    val needsSubscription = one !in barSubscriptions && watchJobs[one]?.isActive != true
-                    if (index == 0 || one !in previous || (marketReady && needsSubscription)) startWatch(one)
+                    val idle = watchJobs[one]?.isActive != true
+                    if (idle && (index == 0 || one !in previous || marketReady && one !in barSubscriptions)) startWatch(one)
                 }
             }
         }
@@ -1257,59 +1259,108 @@ class RithmicBroker(
     private fun startWatch(series: Pair<String, Timeframe>) {
         val (symbol, timeframe) = series
         watchJobs[series]?.cancel()
-        watchJobs[series] = scope.launch {
-            chartLock.withLock {
-                val cached = history[series] ?: chartCache(series.second).read(series, now()).also { bars ->
-                    lock.withLock { history = history + (series to bars); publish() }
-                }
-                if (!marketReady) return@launch
-                if (symbol.startsWith("@") && lock.withLock { continuousRoutes[symbol]?.tradeSymbol == null }) {
-                    if (continuousJobs[symbol]?.isActive != true) continuousJobs[symbol] = scope.launch { refreshContinuous(symbol) }
-                    return@launch
-                }
-                val execution = lock.withLock { executionSymbol(symbol) } ?: return@launch
-                val route = lock.withLock { continuousRoutes[symbol] }
-                if (lock.withLock { execution !in specs }) hydrateSpecs(listOf(execution to ""))
-                val spec = lock.withLock {
-                    specs[execution] ?: run {
-                        // Let a concurrent reference-data load restart this watch as soon as it publishes the spec.
-                        if (watchJobs[series] === coroutineContext.job) watchJobs.remove(series)
-                        problem = "合约规格尚未加载，暂无法订阅 $symbol"
+        watchJobs[series] = scope.launch watch@ {
+            val cached = lock.withLock { history[series] } ?: run {
+                val disk = chartCache(timeframe).read(series, now())
+                lock.withLock {
+                    history[series] ?: disk.also {
+                        history = history + (series to it)
                         publish()
-                        null
                     }
-                } ?: return@launch
-                try { syncQuoteSubscriptions() } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) {}
-                val plant = historyPlant ?: return@launch
-                try {
-                    withContext(NonCancellable) { addBarSubscription(plant, series, spec) }
-                    val firstPage: suspend (List<Candle>) -> Unit = { page ->
-                        if (cached.isEmpty() && series in watched) lock.withLock {
-                            val current = history[series].orEmpty()
-                            history = history + (series to mergeBars(page, current))
-                            regular.sourceChanged(series, history[series].orEmpty())
-                            publish()
+                }
+            }
+            val plant = lock.withLock { historyPlant?.takeIf { marketReady && series in watched } } ?: return@watch
+            val route = lock.withLock { continuousRoutes[symbol] }
+            val execution = if (!symbol.startsWith("@")) symbol else route?.tradeSymbol
+            if (execution == null) {
+                lock.withLock {
+                    if (continuousJobs[symbol]?.isActive != true) continuousJobs[symbol] = scope.launch { refreshContinuous(symbol) }
+                }
+                return@watch
+            }
+            if (lock.withLock { execution !in specs }) hydrateSpecs(listOf(execution to ""))
+            val spec = lock.withLock {
+                specs[execution] ?: run {
+                    // A concurrent reference-data load can retry immediately when the spec arrives.
+                    if (watchJobs[series] === coroutineContext.job) watchJobs.remove(series)
+                    problem = "合约规格尚未加载，暂无法订阅 $symbol"
+                    publish()
+                    null
+                }
+            } ?: return@watch
+
+            // Broker acknowledgements and older history may be slow. Let the first history page
+            // reach the chart independently of them, while subscription mutations stay serialized.
+            launch(start = CoroutineStart.UNDISPATCHED) { subscribeChart(plant, series, spec) }
+            launch {
+                try { syncQuoteSubscriptions() }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { /* Historical bars are still available. */ }
+            }
+            try {
+                val replayedAt = now()
+                val firstPage: suspend (List<Candle>) -> Unit = { page ->
+                    lock.withLock {
+                        if (historyPlant === plant && series in watched) mergeChartPage(series, page, replayedAt)
+                    }
+                }
+                val seedSource: suspend (List<Candle>) -> Unit = { closed ->
+                    lock.withLock {
+                        if (historyPlant === plant && series in watched) {
+                            sessionBars.getOrPut(series) { RithmicSessionBars(timeframe) }.seed(closed, now())
                         }
                     }
-                    val seedSource: suspend (List<Candle>) -> Unit = { closed ->
-                        lock.withLock { if (historyPlant === plant && series in watched) sessionBars[series]?.seed(closed, now()) }
-                    }
-                    val replayedAt = now()
-                    val bars = if (route == null) loadBars(plant, spec.instrument.symbol, spec.exchange, spec, timeframe, cached, firstPage, seedSource)
-                        else continuousBars(plant, series, route, spec, cached, firstPage, seedSource)
-                    lock.withLock {
-                        if (historyPlant !== plant || series !in watched) return@launch
-                        val replayed = mergeBars(history[series].orEmpty(), bars)
-                        history = history + (series to mergeBars(replayed, sessionBars[series]?.updatedBuckets().orEmpty()))
-                        regular.sourceChanged(series, history[series].orEmpty())
+                }
+                val bars = if (route == null) loadBars(plant, spec.instrument.symbol, spec.exchange, spec, timeframe, cached, firstPage, seedSource)
+                    else continuousBars(plant, series, route, spec, cached, firstPage, seedSource)
+                lock.withLock {
+                    if (historyPlant !== plant || series !in watched) return@watch
+                    mergeChartPage(series, bars, replayedAt)
+                }
+                if (usesExtendedSessionBuckets(timeframe)) saveSessionHistory(series, bars, replayedAt) else saveCandleCache(series)
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) {
+                lock.withLock {
+                    if (historyPlant === plant && series in watched) {
+                        problem = "历史数据加载失败：${safeRithmicMessage(error.message ?: "")}"
                         publish()
                     }
-                    if (usesExtendedSessionBuckets(timeframe)) saveSessionHistory(series, bars, replayedAt) else saveCandleCache(series)
-                } catch (_: TimeoutCancellationException) { lock.withLock { problem = "历史数据请求超时，可重新选择品种或周期重试"; publish() } }
-                catch (cancel: CancellationException) { throw cancel }
-                catch (error: Exception) { lock.withLock { problem = "历史数据加载失败：${safeRithmicMessage(error.message ?: "")}"; publish() } }
+                }
             }
         }
+    }
+
+    private suspend fun subscribeChart(plant: RithmicPlant, series: Pair<String, Timeframe>, spec: RithmicSpec) {
+        for (retryDelay in listOf(0L, 1_000L, 4_000L)) {
+            if (retryDelay > 0) delay(retryDelay)
+            try {
+                chartLock.withLock {
+                    if (!lock.withLock { historyPlant === plant && series in watched && marketReady }) return
+                    withContext(NonCancellable) { addBarSubscription(plant, series, spec) }
+                }
+                return
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* A brief history-plant interruption can clear before the next attempt. */ }
+        }
+        lock.withLock {
+            if (historyPlant === plant && series in watched) {
+                problem = "实时 K 线订阅未确认，可重新选择品种或周期重试"
+                publish()
+            }
+        }
+    }
+
+    /** Caller holds the lock. A replay can finish after this chart has already received trades. */
+    private fun mergeChartPage(series: Pair<String, Timeframe>, page: List<Candle>, replayedAt: Long) {
+        if (page.isEmpty()) return
+        val current = history[series].orEmpty()
+        val frame = series.second
+        val live = sessionBars[series]?.updatedBuckets() ?: if (frame.isDaily) emptyList() else
+            current.takeLastWhile { it.timeMs >= barStart(replayedAt, frame) }
+        val replayed = mergeCandleHistory(current, page, chartCacheBars)
+        history = history + (series to mergeCandleHistory(replayed, live, chartCacheBars))
+        regular.sourceChanged(series, history[series].orEmpty())
+        publish()
     }
 
     override fun preloadHistory(series: List<Pair<String, Timeframe>>) {
@@ -1402,7 +1453,7 @@ class RithmicBroker(
             if (historyPlant !== plant || series !in watched) return
             val first = source !in barSubscriptions.values
             barSubscriptions[series] = source
-            if (source.frame != series.second) sessionBars[series] = RithmicSessionBars(series.second)
+            if (source.frame != series.second) sessionBars.getOrPut(series) { RithmicSessionBars(series.second) }
             first
         }
         if (!needsWire) return
@@ -1499,9 +1550,13 @@ class RithmicBroker(
         var until = end
         var emptyPages = 0
         while (until > floor && emptyPages < 8) {
-            val from = extendedChartHistoryStart(maxOf(floor, until - window), frame)
+            val first = until == end
+            val width = if (first) minOf(window, frame.millis * FIRST_CHART_PAGE_BARS) else window
+            val from = extendedChartHistoryStart(maxOf(floor, until - width), frame)
             if (from >= until) break
-            val raw = replayTimeBars(plant, symbol, exchange, spec, source, from, minOf(until, cutoff))
+            val to = minOf(until, cutoff)
+            val raw = if (first) replayTimeBars(plant, symbol, exchange, spec, source, from, to) else
+                olderHistorySlot.withPermit { replayTimeBars(plant, symbol, exchange, spec, source, from, to) }
             if (until >= end - 2 * Timeframe.DAY * 1_000L) seedSource(raw)
             val page = aggregateExtendedChartBars(frame, raw, from)
             if (page.isEmpty()) {
@@ -1529,32 +1584,35 @@ class RithmicBroker(
         val floor = (end - span * (chartCacheBars * 4L - 1)).coerceAtLeast(0L)
         val window = span * 899
         var until = end
-        val bars = mutableListOf<Candle>()
+        val bars = mutableMapOf<Long, Candle>()
         var pages = 0
         var delivered = false
         var overlapsCache = cached.isEmpty()
+        var freshOutsideCache = 0
+        var emptyPages = 0L
+        val maxEmptyPages = maxOf(8L, 4 * Timeframe.DAY * 1_000L / window + 1)
         val cachedTimes = cached.mapTo(mutableSetOf()) { it.timeMs }
         val maxPages = ((chartCacheBars.toLong() * 4 + 898) / 899 + 2).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        while (until > floor && pages++ < maxPages) {
-            val from = (until - window).coerceAtLeast(floor)
-            val reply = plant.request(Rt.REQUEST_TIME_BAR_REPLAY, 60_000) {
-                string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, exchange)
-                int32(Rf.BAR_TYPE, barType(timeframe)); int32(Rf.BAR_PERIOD, barPeriod(timeframe))
-                if (timeframe.isDaily) { int32(Rf.START_INDEX, yyyymmdd(from)); int32(Rf.FINISH_INDEX, yyyymmdd(until - 1)) }
-                else { int32(Rf.START_INDEX, (from / 1_000).toInt()); int32(Rf.FINISH_INDEX, ((until + span) / 1_000).toInt()) }
-                int32(Rf.TIME_ORDER, RithmicEnums.TIME_ORDER_FORWARDS)
+        while (until > floor && pages++ < maxPages && emptyPages < maxEmptyPages) {
+            val first = pages == 1
+            val width = if (first) span * FIRST_CHART_PAGE_BARS else window
+            val from = (until - width).coerceAtLeast(floor)
+            val page = if (first) replayTimeBars(plant, symbol, exchange, spec, timeframe, from, until) else
+                olderHistorySlot.withPermit { replayTimeBars(plant, symbol, exchange, spec, timeframe, from, until) }
+            emptyPages = if (page.isEmpty()) emptyPages + 1 else 0
+            for (bar in page) {
+                if (bars.put(bar.timeMs, bar) == null) {
+                    if (bar.timeMs in cachedTimes) overlapsCache = true else freshOutsideCache++
+                }
             }
-            bars.addAll(reply.mapNotNull { candleFrom(it, spec, timeframe) }.filter { it.timeMs in from until until })
-            if (!delivered && bars.isNotEmpty()) {
+            if (!delivered && page.isNotEmpty()) {
                 delivered = true
-                onFirstPage(bars.sortedBy(Candle::timeMs))
+                onFirstPage(page)
             }
-            if (!overlapsCache && bars.any { it.timeMs in cachedTimes }) overlapsCache = true
-            val freshCount = bars.distinctBy(Candle::timeMs).size
-            if (freshCount >= chartCacheBars || overlapsCache && (cached + bars).distinctBy(Candle::timeMs).size >= chartCacheBars) break
+            if (bars.size >= chartCacheBars || overlapsCache && cached.size + freshOutsideCache >= chartCacheBars) break
             until = from
         }
-        val result = bars.associateBy { it.timeMs }.values.sortedBy { it.timeMs }.takeLast(chartCacheBars)
+        val result = bars.values.sortedBy(Candle::timeMs).takeLast(chartCacheBars)
         check(overlapsCache || result.size >= chartCacheBars) { "历史未与已有缓存接续，请稍后重试" }
         return result
     }

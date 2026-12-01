@@ -888,6 +888,53 @@ class RithmicBrokerTest {
         assertEquals(3500, broker.cachedHistory("MESZ6", Timeframe.M5).candles.size)
     }
 
+    @Test fun recentDesktopBarsAppearWhileAnOlderPageAndASubscriptionAreWaiting() = runTest {
+        val symbol = "MESZ6"
+        val minute = Timeframe.M1.millis
+        val lastClosedMinute = barStart(FAKE_TIME, Timeframe.M1) - minute
+        val oldMinute = Candle(lastClosedMinute - 90 * minute, 549900, 550100, 549850, 550000, 100)
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v2-${credentials().brokerId}").write(symbol to Timeframe.M1, listOf(oldMinute))
+        val server = FakeRithmicServer().apply {
+            bars = 3_100
+            filterHistoryRange = true
+            holdTimeBarReply = { request ->
+                val period = request.int(Rf.BAR_PERIOD)
+                val replay = request.templateId == Rt.REQUEST_TIME_BAR_REPLAY
+                replay && period == 1 && request.int(Rf.FINISH_INDEX)!! < FAKE_TIME / 1_000 ||
+                    !replay && period == 5 && request.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE
+            }
+        }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { FAKE_TIME }, candleCacheStore = store,
+            chartCacheBars = 3_000)
+        broker.connect()
+        broker.watch(symbol, Timeframe.M1)
+        runCurrent()
+        assertEquals(lastClosedMinute, broker.history(symbol, Timeframe.M1).last().timeMs)
+        assertTrue(broker.history(symbol, Timeframe.M1).size < 3_000)
+        assertEquals(1, server.heldTimeBarReplyCount)
+
+        broker.watchAll(listOf(symbol to Timeframe.M5, symbol to Timeframe.M1))
+        runCurrent()
+        val lastClosedFive = barStart(FAKE_TIME, Timeframe.M5) - Timeframe.M5.millis
+        assertEquals(lastClosedFive, broker.history(symbol, Timeframe.M5).last().timeMs)
+        assertEquals(2, server.heldTimeBarReplyCount)
+        val currentMinute = barStart(FAKE_TIME, Timeframe.M1)
+        server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, symbol)
+            double(Rf.TRADE_PRICE, 5502.0); int32(Rf.TRADE_SIZE, 2); int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt())
+        }
+        runCurrent()
+        assertEquals(currentMinute, broker.history(symbol, Timeframe.M1).last().timeMs)
+
+        server.holdTimeBarReply = { false }
+        server.releaseTimeBarReplies()
+        runCurrent()
+        assertEquals(3_000, broker.history(symbol, Timeframe.M1).size)
+        assertEquals(3_000, broker.history(symbol, Timeframe.M5).size)
+        assertEquals(550200L, broker.history(symbol, Timeframe.M1).last().close)
+    }
+
     @Test fun pagedChartHistoryReachesTheNewestBarsOnABusySeries() = runTest {
         val server = FakeRithmicServer().apply { bars = 7200; filterHistoryRange = true; maxHistoryReplyBars = 1000 }
         val broker = broker(server)
