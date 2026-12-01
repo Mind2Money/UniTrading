@@ -8,9 +8,9 @@
 
 Rithmic 没有网页登录，应用通过 **R | Protocol API™**（WebSocket + Google Protocol Buffers）直接登录。在登录页点击“登录 Rithmic”，或在设置 / 账户切换中选择“连接 Rithmic”：
 
-1. 选择环境：**Rithmic Test**（开发测试系统，网关 `wss://rituz00100.rithmic.com:443`，系统列表只有 `Rithmic Test`）、**Rithmic Paper Trading** 或 **Rithmic Live**。后两者预填芝加哥生产网关 `wss://rprotocol.rithmic.com:443`：2026-11-05 用系统列表请求确认可达，列出 29 个系统，包括 `Rithmic 01`、`Rithmic 04 Colo`、`Rithmic Paper Trading` 以及 `Apex`、`TopstepTrader`、`TheTradingPit`、`Bulenox`、`Earn2Trade` 等 prop firm 系统。Rithmic 提供区域网关（公开客户端中出现过 `rprotocol-ie` / `-de` / `-sg` 等主机）时可替换。
-2. 网关地址只接受 `wss://<主机>.rithmic.com[:端口]`；其他主机被拒绝，凭据不会发往别处。
-3. 点击“查询”向网关请求系统列表（模板 16/17，不含凭据），确认系统名称；登录时系统名称必须在该列表内。
+1. 选择 **Paper** 或 **Live**，再选择开户机构提供的系统名称，例如 `LucidTrading`。
+2. 在“网关地区”下拉框选择接入点，默认 **Chicago Area**。可选地区还包括 Seoul、Mumbai、Hong Kong、São Paulo、Singapore、Sydney、Tokyo、Frankfurt、Europe（爱尔兰）和 Cape Town。
+3. 切换网关后，应用自动读取该地区的系统列表（模板 16/17）。选定地区用于登录、订单、盈亏、行情和历史数据，勾选记住登录后，自动重连也使用保存的地区。
 4. 输入 Rithmic 登录 ID 与密码。勾选“在本机加密保存密码”后，凭据与 Tradovate 会话一同写入 DPAPI / Keystore 加密文件，下次启动自动恢复；不勾选则仅本次运行有效。
 5. 登录成功后账户、行情和历史由服务器提供，连接后不会自动下单。
 

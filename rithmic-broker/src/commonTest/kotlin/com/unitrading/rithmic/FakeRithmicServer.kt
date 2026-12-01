@@ -6,7 +6,7 @@ internal const val FAKE_GATEWAY = "wss://rituz00100.rithmic.com:443"
 internal const val FAKE_TIME = 1_762_300_000_000L
 
 /** In-memory R | Protocol server: every plant is a socket; replies follow the real template ids and part/terminal rules. */
-internal class FakeRithmicServer : RithmicWire {
+internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : RithmicWire {
     val sockets = mutableListOf<FakeSocket>()
     val requests = mutableListOf<ProtoMessage>()
     var systemNames = listOf("Rithmic Test", "Rithmic Paper Trading")
@@ -66,7 +66,7 @@ internal class FakeRithmicServer : RithmicWire {
     var onCancel: (String) -> Unit = {}
 
     override suspend fun socket(url: String): RithmicWireSocket {
-        require(url == FAKE_GATEWAY) { "unexpected gateway $url" }
+        require(url == gateway) { "unexpected gateway $url" }
         return FakeSocket().also { sockets += it }
     }
     override fun close() { closed = true }

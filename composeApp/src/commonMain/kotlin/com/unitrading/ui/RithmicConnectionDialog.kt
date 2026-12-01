@@ -24,24 +24,27 @@ private val commonRithmicSystems = listOf(
     "ThriveTrading", "LegendsTrading", "Earn2Trade", "Profit Trade",
 )
 
-/** Direct R | Protocol login uses the fixed Rithmic production gateway. */
+/** System discovery and login use the same selected R | Protocol access point. */
 @Composable
 internal fun RithmicConnectionDialog(
     runtime: TradingRuntime,
     onConnected: (String) -> Unit,
     onDismiss: () -> Unit,
     systemLookup: suspend (String) -> List<String> = { rithmicSystemNames(it) },
+    signIn: suspend (RithmicCredentials, Boolean, (String) -> Unit) -> String = runtime.savedLogins::signInRithmic,
 ) {
     var environment by remember { mutableStateOf(RithmicEnvironment.PAPER) }
     var systemName by remember { mutableStateOf(RithmicEnvironment.PAPER.defaultSystemName) }
+    var gateway by remember { mutableStateOf(RithmicGateway.CHICAGO) }
+    var gatewayMenu by remember { mutableStateOf(false) }
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var remember by remember { mutableStateOf(false) }
-    var systems by remember { mutableStateOf<List<String>>(emptyList()) }
+    var systems by remember(gateway) { mutableStateOf<List<String>>(emptyList()) }
     var systemMenu by remember { mutableStateOf(false) }
     var systemSearch by remember { mutableStateOf("") }
-    var systemListUnavailable by remember { mutableStateOf(false) }
+    var systemListUnavailable by remember(gateway) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -49,9 +52,9 @@ internal fun RithmicConnectionDialog(
     val scope = rememberCoroutineScope()
     val restoring by runtime.savedLogins.restoring.collectAsState()
     val liveColor = MaterialTheme.colorScheme.error
-    LaunchedEffect(Unit) {
+    LaunchedEffect(gateway) {
         try {
-            systems = withTimeout(20_000) { systemLookup(PRODUCTION_GATEWAY) }
+            systems = withTimeout(20_000) { systemLookup(gateway.url) }
             systemListUnavailable = systems.isEmpty()
         } catch (cancel: TimeoutCancellationException) {
             systemListUnavailable = true
@@ -69,8 +72,8 @@ internal fun RithmicConnectionDialog(
         if (usesDefault) systemName = env.defaultSystemName
         error = null
     }
-    val credentials = remember(environment, systemName, user, password) {
-        runCatching { RithmicCredentials(environment, PRODUCTION_GATEWAY, systemName, user, password) }
+    val credentials = remember(environment, gateway, systemName, user, password) {
+        runCatching { RithmicCredentials(environment, gateway.url, systemName, user, password) }
     }
     AlertDialog(
         onDismissRequest = ::dismiss,
@@ -103,6 +106,24 @@ internal fun RithmicConnectionDialog(
                     }
                 }
             }
+            Text("网关地区", style = MaterialTheme.typography.labelMedium)
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { gatewayMenu = true }, enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().testTag("rithmic-gateway"), contentPadding = PaddingValues(horizontal = 16.dp)) {
+                    Text(gateway.label, Modifier.weight(1f))
+                    Icon(AppIcons.ExpandMore, contentDescription = null)
+                }
+                DropdownMenu(gatewayMenu && !busy, { gatewayMenu = false },
+                    Modifier.widthIn(min = 260.dp, max = 400.dp).heightIn(max = 400.dp)) {
+                    RithmicGateway.entries.forEach { region ->
+                        DropdownMenuItem(text = { Text(region.label) }, onClick = {
+                            gateway = region
+                            gatewayMenu = false
+                            error = null
+                        }, modifier = Modifier.testTag("rithmic-gateway-${region.name}"))
+                    }
+                }
+            }
             OutlinedTextField(user, { user = it }, label = { Text("用户名（Rithmic 登录 ID）") }, singleLine = true, enabled = !busy,
                 modifier = Modifier.fillMaxWidth().testTag("rithmic-user"))
             OutlinedTextField(password, { password = it }, label = { Text("密码") }, singleLine = true, enabled = !busy,
@@ -129,11 +150,11 @@ internal fun RithmicConnectionDialog(
         } },
         confirmButton = { Button({
             val value = credentials.getOrNull() ?: run { error = credentials.exceptionOrNull()?.message ?: "请检查输入"; return@Button }
-            busy = true; error = null; progress = "正在连接 Rithmic…"
+            busy = true; error = null; progress = "正在连接 Rithmic（${gateway.label}）…"
             attempt = scope.launch {
                 val report: (String) -> Unit = { message -> scope.launch { progress = message } }
                 try {
-                    val id = withTimeout(180_000) { runtime.savedLogins.signInRithmic(value, remember, report) }
+                    val id = withTimeout(180_000) { signIn(value, remember, report) }
                     onConnected(id)
                     onDismiss()
                 } catch (_: TimeoutCancellationException) {

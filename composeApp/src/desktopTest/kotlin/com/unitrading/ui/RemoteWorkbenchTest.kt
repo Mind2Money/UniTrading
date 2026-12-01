@@ -13,6 +13,8 @@ import com.unitrading.app.TradingRuntime
 import com.unitrading.app.CredentialStore
 import com.unitrading.broker.*
 import com.unitrading.chart.dateTime
+import com.unitrading.rithmic.RithmicCredentials
+import com.unitrading.rithmic.RithmicEnvironment
 import com.unitrading.tradovate.*
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +22,7 @@ import org.junit.Rule
 import org.junit.Test
 import java.io.File
 import javax.imageio.ImageIO
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class RemoteWorkbenchTest {
@@ -176,36 +179,71 @@ class RemoteWorkbenchTest {
     }
     @Test fun rithmicSystemsCanBeSearchedOnAPhoneInPaperAndLive() {
         val runtime = TradingRuntime(MemorySnapshotStore()).apply { paused.value = true }
-        var requestedGateway = ""
+        val chicago = "wss://rprotocol.rithmic.com:443"
+        val hongKong = "wss://rprotocol-hk.rithmic.com:443"
+        val submitted = mutableListOf<RithmicCredentials>()
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.75f)) {
             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.requiredSize(androidx.compose.ui.unit.DpSize(360.dp, 700.dp))) {
                 TradingTheme { RithmicConnectionDialog(runtime, {}, {}, systemLookup = { gateway ->
-                    requestedGateway = gateway
-                    listOf("LucidTrading", "LiveOnlyServerName")
+                    when (gateway) {
+                        chicago -> listOf("ChicagoOnly")
+                        hongKong -> listOf("HongKongOnly")
+                        else -> error("Unexpected gateway $gateway")
+                    }
+                }, signIn = { credentials, _, _ ->
+                    submitted += credentials
+                    credentials.brokerId
                 }) }
             }
         } }
-        compose.waitUntil(5_000) { requestedGateway.isNotEmpty() }
-        assertTrue(requestedGateway == "wss://rprotocol.rithmic.com:443")
         listOf("paper", "live").forEach { compose.onNodeWithTag("rithmic-env-$it").assertIsDisplayed() }
         compose.onNodeWithTag("rithmic-env-test").assertDoesNotExist()
-        compose.onNodeWithTag("rithmic-gateway").assertDoesNotExist()
+        compose.onNodeWithTag("rithmic-gateway").assertTextContains("Chicago Area")
+        compose.onNodeWithTag("rithmic-system").performClick()
+        compose.onNodeWithTag("rithmic-system-search").performTextInput("ChicagoOnly")
+        compose.onNodeWithTag("rithmic-system-option-ChicagoOnly").performClick()
         compose.onNodeWithTag("rithmic-system").performClick()
         compose.onNodeWithTag("rithmic-system-search").performTextInput("Lucid")
         compose.onNodeWithTag("rithmic-system-option-LucidTrading").performClick()
         compose.onNodeWithTag("rithmic-system").assertTextContains("LucidTrading")
-        compose.onNodeWithTag("rithmic-env-live").performClick().assertIsSelected()
+        compose.onNodeWithTag("rithmic-gateway").performScrollTo().performClick()
+        compose.onNodeWithTag("rithmic-gateway-HONG_KONG").performScrollTo().performClick()
+        compose.onNodeWithTag("rithmic-gateway").assertTextContains("Hong Kong")
+        compose.onNodeWithTag("rithmic-env-live").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithTag("rithmic-gateway").assertTextContains("Hong Kong")
         compose.onNodeWithTag("rithmic-system").assertTextContains("LucidTrading")
         compose.onNodeWithTag("rithmic-system").performClick()
-        compose.onNodeWithTag("rithmic-system-search").performTextInput("LiveOnly")
-        compose.onNodeWithTag("rithmic-system-option-LiveOnlyServerName").assertExists().performClick()
-        compose.onNodeWithTag("rithmic-system").assertTextContains("LiveOnlyServerName")
+        compose.onNodeWithTag("rithmic-system-search").performTextInput("Only")
+        compose.onNodeWithTag("rithmic-system-option-ChicagoOnly").assertDoesNotExist()
+        compose.onNodeWithTag("rithmic-system-option-HongKongOnly").performClick()
+        compose.onNodeWithTag("rithmic-user").performScrollTo().performTextInput("test-user")
+        compose.onNodeWithTag("rithmic-password").performScrollTo().performTextInput("test-password")
         compose.onNodeWithText("Live：后续确认的订单会发送到真实账户。").assertExists()
+        compose.onNodeWithTag("rithmic-connect").performClick()
+        compose.runOnIdle {
+            assertEquals(hongKong, submitted.single().normalizedGateway)
+            assertEquals(RithmicEnvironment.LIVE, submitted.single().environment)
+            assertEquals("HongKongOnly", submitted.single().systemName)
+        }
     }
 
     @Test fun rithmicSystemFallbackAndCustomChoiceWorkWithoutNetwork() {
         val runtime = TradingRuntime(MemorySnapshotStore())
-        compose.setContent { TradingTheme { RithmicConnectionDialog(runtime, {}, {}, systemLookup = { error("offline") }) } }
+        var cancelledChicago = false
+        var submittedGateway: String? = null
+        compose.setContent { TradingTheme {
+            RithmicConnectionDialog(runtime, {}, {}, systemLookup = { gateway ->
+                if (gateway == "wss://rprotocol.rithmic.com:443") {
+                    try { awaitCancellation() } finally { cancelledChicago = true }
+                }
+                error("offline")
+            }, signIn = { credentials, _, _ ->
+                submittedGateway = credentials.normalizedGateway
+                credentials.brokerId
+            })
+        } }
+        compose.onNodeWithTag("rithmic-gateway").performScrollTo().performClick()
+        compose.onNodeWithTag("rithmic-gateway-CAPE_TOWN").performScrollTo().performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("暂时无法读取系统列表", substring = true).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("rithmic-system").performClick()
         compose.onNodeWithTag("rithmic-system-search").performTextInput("FundedFuturesNetwork")
@@ -215,6 +253,13 @@ class RemoteWorkbenchTest {
         compose.onNodeWithTag("rithmic-system-search").performTextInput("CustomFirm")
         compose.onNodeWithTag("rithmic-system-custom").performClick()
         compose.onNodeWithTag("rithmic-system").assertTextContains("CustomFirm")
+        compose.onNodeWithTag("rithmic-user").performScrollTo().performTextInput("test-user")
+        compose.onNodeWithTag("rithmic-password").performScrollTo().performTextInput("test-password")
+        compose.onNodeWithTag("rithmic-connect").performClick()
+        compose.runOnIdle {
+            assertTrue(cancelledChicago)
+            assertEquals("wss://rprotocol-za.rithmic.com:443", submittedGateway)
+        }
     }
     @Test fun capturedSessionProgressIsVisibleAndLoginCanBeCancelled() {
         val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply { paused.value = true }

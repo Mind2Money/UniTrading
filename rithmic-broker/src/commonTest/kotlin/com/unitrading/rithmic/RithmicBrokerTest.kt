@@ -76,6 +76,21 @@ class RithmicBrokerTest {
         assertTrue(result.candles.all { it.timeMs in start until end })
     }
 
+    @Test fun regionalGatewayIsUsedForDiscoveryAndAllFourPlantLogins() = runTest {
+        val server = FakeRithmicServer(gateway = "wss://rprotocol-hk.rithmic.com:443")
+        val credentials = RithmicCredentials(RithmicEnvironment.PAPER, RithmicGateway.HONG_KONG.url,
+            "Rithmic Paper Trading", "test-user", "test-password")
+        val broker = RithmicBroker(credentials, server, backgroundScope, { FAKE_TIME })
+        try {
+            broker.connect()
+            assertEquals(listOf(0, RithmicEnums.INFRA_ORDER, RithmicEnums.INFRA_PNL,
+                RithmicEnums.INFRA_TICKER, RithmicEnums.INFRA_HISTORY), server.sockets.map { it.infra })
+            assertEquals(listOf("ACC1"), broker.accounts.map { it.id })
+        } finally {
+            broker.disconnect()
+        }
+    }
+
     @Test fun connectLogsEveryPlantInAndLoadsAccountsRoutesSpecsQuotesAndBars() = runTest {
         val server = FakeRithmicServer()
         val broker = ready(server)

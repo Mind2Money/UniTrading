@@ -2,12 +2,7 @@ package com.unitrading.rithmic
 
 import kotlinx.serialization.Serializable
 
-/**
- * Which Rithmic system a login targets. "Rithmic Test" has its own development gateway; the
- * Chicago-area R | Protocol gateway serves every production system (Rithmic 01, Paper Trading and
- * the prop-firm systems; checked 2026-11-05 with the system-list request). Rithmic may hand out a
- * regional gateway after conformance, which the user can type instead.
- */
+/** Paper and live systems share regional production gateways. The test system has a dedicated gateway. */
 @Serializable
 enum class RithmicEnvironment(val wire: String, val label: String, val defaultSystemName: String, val defaultGateway: String?, val live: Boolean) {
     TEST("test", "Rithmic Test", "Rithmic Test", "wss://rituz00100.rithmic.com:443", false),
@@ -17,6 +12,23 @@ enum class RithmicEnvironment(val wire: String, val label: String, val defaultSy
 
 /** Chicago-area production gateway; the public R | Protocol clients use the same host. */
 const val PRODUCTION_GATEWAY = "wss://rprotocol.rithmic.com:443"
+
+/** Public R | Protocol WebSocket access points for paper and live systems. */
+enum class RithmicGateway(val label: String, private val site: String? = null) {
+    CHICAGO("Chicago Area"),
+    SEOUL("Seoul", "kr"),
+    MUMBAI("Mumbai", "in"),
+    HONG_KONG("Hong Kong", "hk"),
+    SAO_PAULO("São Paulo", "br"),
+    SINGAPORE("Singapore", "sg"),
+    SYDNEY("Sydney", "au"),
+    TOKYO("Tokyo", "jp"),
+    FRANKFURT("Frankfurt", "de"),
+    EUROPE("Europe", "ie"),
+    CAPE_TOWN("Cape Town", "za");
+
+    val url: String = site?.let { "wss://rprotocol-$it.rithmic.com:443" } ?: PRODUCTION_GATEWAY
+}
 
 /** Everything a plant login needs. The password is only persisted when the user asks to remember it. */
 @Serializable
