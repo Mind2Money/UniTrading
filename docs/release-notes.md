@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 修复 Rithmic 启动时部分后台图表停留在缓存旧 K 线的问题，合约资料就绪后会补历史并订阅实时 K 线。
 - Rithmic 登录可选择香港、芝加哥、开普敦等 11 个网关地区。
 - Rithmic 盘中切换多分钟周期时，补取当前 K 线开盘以来的行情，收盘后核对开高低收和成交量。
 
@@ -11,6 +12,7 @@
 
 ## English
 
+- Resume Rithmic history and live candle subscriptions for restored background charts once their contract details are available.
 - Choose from 11 regional gateways at Rithmic login, including Hong Kong, Chicago and Cape Town.
 - Recover the current Rithmic intraday multi-minute candle when switching intervals and reconcile its prices and volume after close.
 

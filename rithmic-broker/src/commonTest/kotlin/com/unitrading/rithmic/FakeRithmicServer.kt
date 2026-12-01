@@ -1,6 +1,7 @@
 package com.unitrading.rithmic
 
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 
 internal const val FAKE_GATEWAY = "wss://rituz00100.rithmic.com:443"
 internal const val FAKE_TIME = 1_762_300_000_000L
@@ -42,6 +43,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var fillHistoryListed = true
     /** Products answering the product-code request, by exchange. */
     var productCodes = emptyMap<String, List<String>>()
+    var productCodesDelayMs = 0L
     /** Per-product order limits answering the product RMS request. */
     var productMaxOrder = emptyMap<String, Int>()
     var productCommission = emptyMap<String, Double>()
@@ -93,7 +95,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
 
     private fun productOf(symbol: String) = if (symbol == "MES" || symbol == "MES2") "MES" else symbol.dropLast(2)
 
-    private fun handle(socket: FakeSocket, m: ProtoMessage) {
+    private suspend fun handle(socket: FakeSocket, m: ProtoMessage) {
         requests += m
         val id = m.userMsg()
         fun reply(template: Int, terminal: Boolean = true, codes: List<String> = listOf("0"), build: ProtoWriter.() -> Unit = {}) = socket.push {
@@ -182,7 +184,12 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                 frontMonthNoData -> reply(Rt.RESPONSE_FRONT_MONTH, codes = listOf("7", "no data"))
                 else -> reply(Rt.RESPONSE_FRONT_MONTH) { string(Rf.SYMBOL, m.str(Rf.SYMBOL) ?: ""); string(Rf.EXCHANGE, "CME"); string(Rf.TRADING_SYMBOL, "${m.str(Rf.SYMBOL)}Z6"); string(Rf.TRADING_EXCHANGE, "CME"); bool(Rf.IS_FRONT_MONTH, true) }
             }
-            Rt.REQUEST_PRODUCT_CODES -> parts(Rt.RESPONSE_PRODUCT_CODES, productCodes[m.str(Rf.EXCHANGE)].orEmpty().map { code -> { string(Rf.EXCHANGE, m.str(Rf.EXCHANGE) ?: ""); string(Rf.PRODUCT_CODE, code) } })
+            Rt.REQUEST_PRODUCT_CODES -> {
+                if (productCodesDelayMs > 0) delay(productCodesDelayMs)
+                parts(Rt.RESPONSE_PRODUCT_CODES, productCodes[m.str(Rf.EXCHANGE)].orEmpty().map { code ->
+                    { string(Rf.EXCHANGE, m.str(Rf.EXCHANGE) ?: ""); string(Rf.PRODUCT_CODE, code) }
+                })
+            }
             Rt.REQUEST_PRODUCT_RMS_INFO -> parts(Rt.RESPONSE_PRODUCT_RMS_INFO, productMaxOrder.map { (code, limit) -> { string(Rf.PRODUCT_CODE, code); int32(Rf.MAX_ORDER_QUANTITY, limit); productCommission[code]?.let { double(Rf.COMMISSION_FILL_RATE, it) } } })
             Rt.REQUEST_MARKET_DATA_UPDATE -> {
                 if (silentDepth && m.long(Rf.UPDATE_BITS) == RithmicEnums.UPDATE_ORDER_BOOK.toLong() && m.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE) return

@@ -1265,6 +1265,57 @@ class RithmicBrokerTest {
         assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size <= replays + 1, "only the chart being worked on may be read again")
     }
 
+    @Test fun restoredBackgroundChartLoadsLiveBarsWhenItsContinuousContractIsDiscovered() = runTest {
+        val server = FakeRithmicServer().apply {
+            knownSymbols["MNQZ6"] = "CME"
+            knownSymbols["MNQ"] = "CME" // Historical alias in the history plant.
+            productCodes = mapOf("CME" to listOf("MNQ"))
+            productCodesDelayMs = 100
+        }
+        val store = MemoryCandleStore()
+        val series = "@MNQ" to Timeframe.M5
+        val start = FAKE_TIME / Timeframe.M5.millis * Timeframe.M5.millis
+        val cached = Candle(start - 2 * Timeframe.M5.millis, 540000, 540025, 539975, 540000, 10)
+        CandleCache(store, "rithmic-v2-${credentials().brokerId}", RITHMIC_CHART_BARS).write(series, listOf(cached))
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { FAKE_TIME }, candleCacheStore = store)
+        broker.watchAll(listOf("@MES" to Timeframe.M1, series))
+        runCurrent()
+        assertEquals(listOf(cached), broker.history(series.first, series.second))
+        broker.connect()
+        runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_PRODUCT_CODES).isNotEmpty())
+        assertEquals(listOf(cached), broker.history(series.first, series.second))
+
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals(start - Timeframe.M5.millis, broker.history(series.first, series.second).last().timeMs)
+        assertEquals(1, server.requests(Rt.REQUEST_TIME_BAR_UPDATE).count {
+            it.str(Rf.SYMBOL) == "MNQZ6" && it.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE
+        })
+        server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MNQZ6")
+            double(Rf.TRADE_PRICE, 5502.0); int32(Rf.TRADE_SIZE, 1); int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt() + 1)
+        }
+        runCurrent()
+        assertEquals(550200L, broker.history(series.first, series.second).last().close)
+    }
+
+    @Test fun reapplyingOpenChartsRetriesOnlyTheBackgroundSubscriptionsThatWereMissing() = runTest {
+        val server = FakeRithmicServer().apply { knownSymbols["MNQZ6"] = "CME" }
+        val broker = ready(server)
+        val series = listOf("MESZ6" to Timeframe.M5, "MNQZ6" to Timeframe.M1, "MCLF7" to Timeframe.M15)
+        broker.watchAll(series)
+        runCurrent()
+        assertTrue(broker.history("MCLF7", Timeframe.M15).isEmpty())
+
+        server.knownSymbols["MCLF7"] = "CME"
+        broker.watchAll(series)
+        runCurrent()
+        assertTrue(broker.history("MCLF7", Timeframe.M15).isNotEmpty())
+        val subscribed = server.requests(Rt.REQUEST_TIME_BAR_UPDATE).filter { it.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE }
+        assertEquals(listOf("MESZ6", "MNQZ6", "MCLF7"), subscribed.map { it.str(Rf.SYMBOL) })
+    }
+
     @Test fun threeSymbolsStayLiveWhenTheFocusedTabChanges() = runTest {
         val server = FakeRithmicServer().apply { knownSymbols["MNQZ6"] = "CME"; knownSymbols["MCLF7"] = "CME" }
         val broker = ready(server)

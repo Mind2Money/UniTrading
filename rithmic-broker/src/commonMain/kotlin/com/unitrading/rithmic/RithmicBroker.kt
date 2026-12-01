@@ -229,7 +229,7 @@ class RithmicBroker(
             catch (_: Exception) { /* The manual search page stays available. */ }
         }
         onProgress(problem)
-        watched.forEach(::startWatch)
+        lock.withLock { if (!stopped) watched.forEach(::startWatch) }
         reconcileRangeCharts()
         refreshQuoteWatch()
         preloadWake.trySend(Unit)
@@ -453,9 +453,11 @@ class RithmicBroker(
         scope.launch {
             lock.withLock {
                 connected = false; marketReady = false; problem = "已断开"
+                watchJobs.values.forEach { it.cancel() }
+                watchJobs.clear()
                 resetRangeCharts(); resetOrderFlow("已断开，逐笔窗口已清空"); publish()
             }
-            maintenance?.cancel(); reconnectJob?.cancel(); watchJobs.values.toList().forEach { it.cancel() }; quoteWatchJob?.cancel(); recoveryJob?.cancel(); continuousJobs.values.toList().forEach { it.cancel() }; productListJob?.cancel()
+            maintenance?.cancel(); reconnectJob?.cancel(); quoteWatchJob?.cancel(); recoveryJob?.cancel(); continuousJobs.values.toList().forEach { it.cancel() }; productListJob?.cancel()
             lock.withLock { preloadJob }?.cancel()
             closePlants(logout = true)
             saveCandleCache()
@@ -745,6 +747,9 @@ class RithmicBroker(
             val route = continuousRoutes[key] ?: ContinuousRoute(product, listing, null, null, null)
             continuousRoutes[key] = route.copy(exchange = listing, tradeSymbol = contract, checkedAt = now(), status = null)
             rebuild()
+            if (route.tradeSymbol == null && marketReady && !stopped) {
+                watched.filter { it.first == key && it !in barSubscriptions }.forEach(::startWatch)
+            }
         }
     }
 
@@ -763,7 +768,16 @@ class RithmicBroker(
                                 val data = plant.request(Rt.REQUEST_REFERENCE_DATA) { string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, candidate) }
                                     .lastOrNull { it.has(Rf.SYMBOL) && it.has(Rf.MIN_FPRICE_CHANGE) } ?: continue
                                 val spec = mapInstrument(data) ?: continue
-                                lock.withLock { if (symbol !in specs) { specs[symbol] = spec; rebuild() } }
+                                lock.withLock {
+                                    if (symbol !in specs) {
+                                        specs[symbol] = spec
+                                        rebuild()
+                                        if (marketReady && !stopped) watched.filter { series ->
+                                            executionSymbol(series.first) == symbol && series !in barSubscriptions &&
+                                                watchJobs[series]?.isActive != true
+                                        }.forEach(::startWatch)
+                                    }
+                                }
                                 break
                             }
                         } catch (cancel: CancellationException) { throw cancel }
@@ -804,7 +818,12 @@ class RithmicBroker(
             rebuild()
         }
         if (requestedOrderFlow == symbol) syncOrderFlow()
-        if (resolved != null) { refreshQuoteWatch(); watched.filter { it.first == symbol }.forEach(::startWatch) }
+        if (resolved != null) {
+            refreshQuoteWatch()
+            lock.withLock {
+                if (marketReady && !stopped) watched.filter { it.first == symbol }.forEach(::startWatch)
+            }
+        }
     }
 
     /** The dated contract the server names for a product on one exchange, with its specification loaded. */
@@ -1150,28 +1169,35 @@ class RithmicBroker(
     }
 
     override fun watchAll(series: List<Pair<String, Timeframe>>) {
-        if (stopped) return
         val next = series.distinct()
-        val previous = watched
-        watched = next
-        (previous - next.toSet()).forEach(::stopWatch)
-        // The chart the user works on is asked for again on every call, as before; the others only when they are new.
-        next.forEachIndexed { index, one -> if (index == 0 || one !in previous) startWatch(one) }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            lock.withLock {
+                if (stopped) return@withLock
+                val previous = watched
+                watched = next
+                (previous - next.toSet()).forEach(::stopWatch)
+                // An open chart can have cached bars before its live subscription is ready.
+                next.forEachIndexed { index, one ->
+                    val needsSubscription = one !in barSubscriptions && watchJobs[one]?.isActive != true
+                    if (index == 0 || one !in previous || (marketReady && needsSubscription)) startWatch(one)
+                }
+            }
+        }
     }
 
-    /** Ends the live bars of a series no window shows any more. */
+    /** Caller holds lock. Ends the live bars of a series no window shows any more. */
     private fun stopWatch(series: Pair<String, Timeframe>) {
         watchJobs.remove(series)?.cancel()
         scope.launch {
             chartLock.withLock {
                 // Asked for again while this waited: the new watch owns the subscription.
-                if (stopped || series in watched) return@launch
-                val plant = historyPlant ?: return@launch
+                val plant = lock.withLock { historyPlant?.takeIf { !stopped && series !in watched } } ?: return@launch
                 withContext(NonCancellable) { dropBarSubscription(plant, series) }
             }
         }
     }
 
+    /** Caller holds lock. */
     private fun startWatch(series: Pair<String, Timeframe>) {
         val (symbol, timeframe) = series
         watchJobs[series]?.cancel()
@@ -1188,7 +1214,15 @@ class RithmicBroker(
                 val execution = lock.withLock { executionSymbol(symbol) } ?: return@launch
                 val route = lock.withLock { continuousRoutes[symbol] }
                 if (lock.withLock { execution !in specs }) hydrateSpecs(listOf(execution to ""))
-                val spec = lock.withLock { specs[execution] } ?: run { lock.withLock { problem = "合约规格尚未加载，暂无法订阅 $symbol"; publish() }; return@launch }
+                val spec = lock.withLock {
+                    specs[execution] ?: run {
+                        // Let a concurrent reference-data load restart this watch as soon as it publishes the spec.
+                        if (watchJobs[series] === coroutineContext.job) watchJobs.remove(series)
+                        problem = "合约规格尚未加载，暂无法订阅 $symbol"
+                        publish()
+                        null
+                    }
+                } ?: return@launch
                 try { syncQuoteSubscriptions() } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) {}
                 val plant = historyPlant ?: return@launch
                 try {
