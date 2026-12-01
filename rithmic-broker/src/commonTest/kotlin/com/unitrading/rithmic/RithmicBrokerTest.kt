@@ -1447,6 +1447,23 @@ class RithmicBrokerTest {
         broker.disconnect(); runCurrent()
     }
 
+    @Test fun malformedReplayIsNotTreatedAsAnEmptyMarketGapOrSaved() = runTest {
+        val frame = Timeframe.M5
+        val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
+        val old = listOf(Candle(latest - 100 * frame.millis, 549900, 550100, 549850, 550000, 100))
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 3_000).write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { malformedTimeReplay = { it.int(Rf.BAR_PERIOD) == 5 } }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 3_000)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).any { it.int(Rf.BAR_PERIOD) == 5 })
+        assertEquals(old, broker.cachedHistory("MESZ6", frame).candles, "a malformed row must not certify the gap")
+        broker.disconnect(); runCurrent()
+        assertEquals(old, CandleCache(store, "rithmic-v4-${credentials().brokerId}", 3_000)
+            .read("MESZ6" to frame, FAKE_TIME))
+    }
+
     @Test fun restoredContinuousSymbolIsResolvedEvenWhenDatedSpecsAlreadyExist() = runTest {
         val server = FakeRithmicServer().apply { frontMonthAlias = true }
         val broker = broker(server)

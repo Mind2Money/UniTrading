@@ -23,6 +23,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var historyNow: () -> Long = { FAKE_TIME }
     var silentSecondReplay = false
     var silentTimeReplay: ((ProtoMessage) -> Boolean)? = null
+    var malformedTimeReplay: ((ProtoMessage) -> Boolean)? = null
     var silentReferenceData: ((ProtoMessage) -> Boolean)? = null
     var rangeReplayRows: List<Pair<Int, String>>? = null
     var silentRangeReplay: ((ProtoMessage) -> Boolean)? = null
@@ -239,6 +240,16 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                 val seconds = m.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND
                 if (seconds && silentSecondReplay) return
                 val period = (m.int(Rf.BAR_PERIOD) ?: 1) * if (seconds) 1L else 60L
+                if (malformedTimeReplay?.invoke(m) == true) {
+                    val lastClose = historyNow() / 1_000 / period * period
+                    parts(Rt.RESPONSE_TIME_BAR_REPLAY, listOf(
+                        { int32(Rf.BAR_MARKER, (lastClose - period).toInt()); double(Rf.OPEN_PRICE, 5499.0)
+                          double(Rf.HIGH_PRICE, 5501.0); double(Rf.CLOSE_PRICE, 5500.0) },
+                        { int32(Rf.BAR_MARKER, lastClose.toInt()); double(Rf.OPEN_PRICE, 5499.0)
+                          double(Rf.HIGH_PRICE, 5501.0); double(Rf.LOW_PRICE, 5498.5); double(Rf.CLOSE_PRICE, 5500.0) }
+                    ))
+                    return
+                }
                 val override = replayOverride?.invoke(m)
                 if (override != null) {
                     parts(Rt.RESPONSE_TIME_BAR_REPLAY, override.map { bar -> {

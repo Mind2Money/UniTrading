@@ -1058,7 +1058,7 @@ class RithmicBroker(
                 else { int32(Rf.START_INDEX, (from / 1_000).toInt()); int32(Rf.FINISH_INDEX, ((until + timeframe.millis) / 1_000).toInt()) }
                 int32(Rf.TIME_ORDER, RithmicEnums.TIME_ORDER_FORWARDS)
             }
-            bars.addAll(reply.mapNotNull { candleFrom(it, spec, timeframe) }.filter { it.timeMs in startMs until endMs })
+            bars.addAll(timeBarReplay(reply, spec, timeframe).filter { it.timeMs in startMs until endMs })
             from = until
         }
         return HistoricalRangeResult(bars.associateBy { it.timeMs }.values.sortedBy { it.timeMs },
@@ -1639,7 +1639,7 @@ class RithmicBroker(
                     int32(Rf.TIME_ORDER, RithmicEnums.TIME_ORDER_FORWARDS)
                 }
                 val previousCount = completedTimes.size
-                val received = reply.mapNotNull { candleFrom(it, spec, timeframe) }.filter { it.timeMs in from until until }
+                val received = timeBarReplay(reply, spec, timeframe).filter { it.timeMs in from until until }
                 bars.addAll(received)
                 previousWindowWasEmpty = received.isEmpty()
                 received.forEach { bar ->
@@ -1693,6 +1693,15 @@ class RithmicBroker(
         check(overlapsCache) { "历史未与已有缓存接续，请稍后重试" }
         return result
     }
+
+    /** A malformed historical row is not evidence of an empty trading interval. */
+    private fun timeBarReplay(reply: List<ProtoMessage>, spec: RithmicSpec, timeframe: Timeframe): List<Candle> =
+        reply.mapNotNull { message ->
+            val hasBar = message.long(Rf.BAR_MARKER) != null ||
+                listOf(Rf.OPEN_PRICE, Rf.HIGH_PRICE, Rf.LOW_PRICE, Rf.CLOSE_PRICE).any { message.double(it) != null }
+            if (!hasBar) null
+            else checkNotNull(candleFrom(message, spec, timeframe)) { "券商返回不完整的历史 K 线，请稍后重试" }
+        }
 
     private fun candleFrom(bar: ProtoMessage, spec: RithmicSpec, timeframe: Timeframe): Candle? {
         val marker = bar.long(Rf.BAR_MARKER) ?: return null
