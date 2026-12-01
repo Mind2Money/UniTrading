@@ -1215,14 +1215,19 @@ class RithmicBroker(
                 val seconds = read(Timeframe.ofSeconds(1), split, join.boundary)
                 // Some systems do not provide second history. Never treat an unsupported or
                 // truncated tail as a complete minute; use the minute-boundary fallback instead.
-                if (join.start < split && (minutes.firstOrNull()?.timeMs != join.start || minutes.lastOrNull()?.timeMs != split - 60_000L)) return false
+                if (join.start < split && (minutes.firstOrNull()?.timeMs != join.start || minutes.lastOrNull()?.timeMs != split - 60_000L ||
+                        minutes.zipWithNext().any { (a, b) -> b.timeMs - a.timeMs != 60_000L })) return false
                 if (split < join.boundary) {
                     if (seconds.firstOrNull()?.timeMs != split || seconds.lastOrNull()?.timeMs != join.boundary - 1_000L ||
                         seconds.zipWithNext().any { (a, b) -> b.timeMs - a.timeMs != 1_000L }) return false
                     expectedLast = join.boundary - 1_000L
                 }
                 minutes + seconds
-            } else read(join.sourceFrame, join.start, join.boundary)
+            } else {
+                val bars = read(join.sourceFrame, join.start, join.boundary)
+                if (bars.zipWithNext().any { (a, b) -> b.timeMs - a.timeMs != join.sourceFrame.millis }) return false
+                bars
+            }
             return lock.withLock {
                 if (!marketReady || series !in watched || joiningBars[series] !== bootstrap || executionSymbol(series.first) != execution) return@withLock true
                 val bars = join.finish(prefix, expectedLast) ?: return@withLock false
@@ -1247,7 +1252,9 @@ class RithmicBroker(
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { /* Keep the forming bar hidden and retry; never cache an unverified prefix. */ }
                 if (fast && ++attempts >= 3) break
-                if (join.overflow) {
+                // A missing source bar may also be a no-trade interval. Never guess; once this
+                // period ends, start a fresh join for the next period instead of waiting forever.
+                if (join.overflow || now() - join.start >= series.second.millis) {
                     lock.withLock {
                         if (joiningBars[series] === bootstrap) { joiningBars.remove(series); joiningJobs.remove(series) }
                     }

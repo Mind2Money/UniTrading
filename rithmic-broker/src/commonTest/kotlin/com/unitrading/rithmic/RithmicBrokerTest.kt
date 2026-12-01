@@ -1251,6 +1251,32 @@ class RithmicBrokerTest {
         broker.disconnect(); runCurrent()
     }
 
+    @Test fun aMissingMinuteInsideTheHourCannotProduceOrCacheAnIncompleteCandle() = runTest {
+        val start = barStart(FAKE_TIME, Timeframe.H1)
+        val initial = start + 42 * 60_000 + 10_000
+        val origin = testScheduler.currentTime
+        val clock = { initial + testScheduler.currentTime - origin }
+        val minutes = (0..42).filter { it != 7 }.map { i -> Candle(start + i * 60_000, 2717600, 2718200, 2717000, 2717500, 10) }
+        val seconds = (0..10).map { i -> Candle(start + 42 * 60_000 + i * 1_000L, 2717500, 2718000, 2717000, 2717500, 2) }
+        val server = FakeRithmicServer().apply {
+            historyNow = clock
+            replayOverride = { request -> when {
+                request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && request.int(Rf.BAR_PERIOD) == 1 -> minutes
+                request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND && request.int(Rf.BAR_PERIOD) == 1 -> seconds
+                else -> null
+            } }
+        }
+        val store = MemoryCandleStore()
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, clock, candleCacheStore = store)
+        broker.connect(); broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        advanceTimeBy(61_001); runCurrent()
+        assertTrue(broker.history("MESZ6", Timeframe.H1).none { it.timeMs == start })
+        assertTrue(broker.cachedHistory("MESZ6", Timeframe.H1).candles.none { it.timeMs == start })
+        assertTrue(broker.market.value.statusMessage.contains("补齐"))
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun rapidPeriodChangesCancelTheOldJoinAndRebuildTheReopenedHour() = runTest {
         val start = barStart(FAKE_TIME, Timeframe.H1)
         var clock = start + 42 * 60_000 + 10_000
