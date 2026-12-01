@@ -23,6 +23,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var historyNow: () -> Long = { FAKE_TIME }
     var silentSecondReplay = false
     var silentTimeReplay: ((ProtoMessage) -> Boolean)? = null
+    var silentReferenceData: ((ProtoMessage) -> Boolean)? = null
     /** Optional exact replay rows, or null to use the normal simulated response. */
     var replayOverride: ((ProtoMessage) -> List<Candle>?)? = null
     var closed = false
@@ -161,6 +162,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
             }
             Rt.REQUEST_PNL_UPDATES -> reply(Rt.RESPONSE_PNL_UPDATES)
             Rt.REQUEST_REFERENCE_DATA -> {
+                if (silentReferenceData?.invoke(m) == true) return
                 val symbol = m.str(Rf.SYMBOL) ?: ""
                 val exchange = knownSymbols[symbol]
                 if (m.str(Rf.EXCHANGE) in deniedExchanges) reply(Rt.RESPONSE_REFERENCE_DATA, codes = listOf("13", "permission denied"))

@@ -139,3 +139,39 @@ jobs:
           path: dist/*
           compression-level: 0
           if-no-files-found: error
+
+  android-test-apk:
+    name: Package PR28 Android test APK
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 28
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Build side-by-side Android test app
+        run: ./gradlew :androidApp:assembleStandardDebug -PstandaloneTestApk=true --no-daemon
+      - name: Verify test identity and signature
+        run: |
+          set -euo pipefail
+          apk=androidApp/build/outputs/apk/standard/debug/androidApp-standard-debug.apk
+          tools_dir="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
+          "$tools_dir/aapt2" dump badging "$apk" | grep -F "package: name='com.unitrading.demo.test'"
+          "$tools_dir/apksigner" verify --verbose "$apk"
+          mkdir -p dist
+          cp "$apk" dist/UniTrading-1.8.4-PR28-RithmicFastLoad-Android-Test.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: UniTrading-PR28-RithmicFastLoad-Android-Test
+          path: dist/*.apk
+          if-no-files-found: error
