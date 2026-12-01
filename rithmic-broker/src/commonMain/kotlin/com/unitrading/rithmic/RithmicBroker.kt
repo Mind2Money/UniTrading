@@ -668,7 +668,9 @@ class RithmicBroker(
                     publishOrderFlow()
                 }
                 // Daily bars follow the exchange trading date, not the UTC calendar day; only the server closes them.
-                barSubscriptions.filter { executionSymbol(it.first) == symbol && !it.second.isDaily }.forEach { applyTrade(it, price, size, time) }
+                // The ticker can already cover the candle while the history plant changes its subscriptions.
+                watched.filter { !it.second.isDaily && executionSymbol(it.first) == symbol &&
+                    (it in joiningBars || it in verifiedStreams) }.forEach { applyTrade(it, price, size, time) }
             }
             Rt.ORDER_BOOK -> {
                 val symbol = message.str(Rf.SYMBOL)?.trim() ?: return@withLock
@@ -2041,7 +2043,6 @@ class RithmicBroker(
             joiningJobs.remove(series)?.cancel()
             verifiedStreams.add(series)
         }
-        if (series !in verifiedStreams) return
         val bars = history[series] ?: emptyList()
         val last = bars.lastOrNull()
         val next = when {
