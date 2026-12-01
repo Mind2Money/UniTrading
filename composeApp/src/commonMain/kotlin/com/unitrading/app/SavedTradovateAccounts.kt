@@ -45,14 +45,14 @@ class SavedTradovateAccounts(
     chartCacheBars: Int = 2_500,
     cacheSize: () -> Int = { chartCacheBars },
     private val connectRithmic: suspend (RithmicCredentials, (String) -> Unit) -> BrokerPlugin = { credentials, progress ->
-        val shared = candleCacheStore?.let { CrossAccountCandleCacheStore(it, credentials.brokerId,
+        val shared = candleCacheStore?.newSession()?.let { CrossAccountCandleCacheStore(it, credentials.brokerId,
             "rithmic-${credentials.environment.wire}-${credentials.systemName.trim().lowercase().encodeToByteArray().hexKey()}-${credentials.normalizedGateway.encodeToByteArray().hexKey()}") }
         val broker = RithmicBroker(credentials, candleCacheStore = shared, chartCacheBars = chartCacheBars, chartCacheCapacity = cacheSize())
         try { broker.connect(progress); broker }
         catch (error: Exception) { broker.disconnect(); throw error }
     },
     private val connect: suspend (TradovateSession, suspend (TradovateSession) -> Unit, (String) -> Unit) -> BrokerPlugin = { session, renewed, progress ->
-        val shared = candleCacheStore?.let { CrossAccountCandleCacheStore(it, "${session.environment.wire}-${session.userId}", "${session.environment.wire}-shared") }
+        val shared = candleCacheStore?.newSession()?.let { CrossAccountCandleCacheStore(it, "${session.environment.wire}-${session.userId}", "${session.environment.wire}-shared") }
         val broker = TradovateBroker(session, onSessionRenewed = renewed, candleCacheStore = shared, chartCacheBars = chartCacheBars, chartCacheCapacity = cacheSize())
         try { broker.connect(progress); broker }
         catch (error: Exception) { broker.disconnect(); throw error }
@@ -72,6 +72,9 @@ class SavedTradovateAccounts(
     private var state = SavedConnections()
     // Prevent callbacks from a replaced/disconnected connection from restoring old credentials.
     private val generations = mutableMapOf<String, Any>()
+
+    /** A cache reset must see a stable set of logins, including connections being established. */
+    internal suspend fun <T> withStableConnections(action: suspend () -> T): T = operations.withLock { action() }
 
     fun selectedAccount(brokerId: String): String? = state.accounts[brokerId]
 

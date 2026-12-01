@@ -5,6 +5,7 @@ import com.unitrading.demo.DemoBroker
 import com.unitrading.demo.DemoConfigs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -26,6 +27,15 @@ class MemorySnapshotStore : SnapshotStore {
     override fun write(key: String, value: String) { values[key] = value }
     override fun keys(): List<String> = values.keys.toList()
     override fun delete(key: String) { values.remove(key) }
+}
+
+internal data class CandleResetRevision(val generation: Long = 0, val all: Long = 0, val symbols: Map<String, Long> = emptyMap()) {
+    fun forSymbol(symbol: String): Long = maxOf(all, symbols[symbol] ?: 0)
+    fun next(selection: Set<String>?): CandleResetRevision {
+        val next = generation + 1
+        return if (selection == null) CandleResetRevision(next, next)
+        else copy(generation = next, symbols = symbols + selection.associateWith { next })
+    }
 }
 
 class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 10_000, chartCacheMaximum: Int = 50_000) {
@@ -134,6 +144,40 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     val registry = BrokerRegistry(brokers + additionalPlugins)
     val savedLogins = SavedTradovateAccounts(registry, credentialStore, candleCacheStore = candleCacheSettings.cacheStore,
         chartCacheBars = chartCacheBars, cacheSize = { candleCacheSettings.size.value })
+    private val candleReset = Mutex()
+    internal val candleResetRevision = MutableStateFlow(CandleResetRevision())
+
+    /** An older page started before clearing cannot save its result after the reset. */
+    internal suspend fun saveChartHistoryIfCurrent(symbol: String, revision: Long, save: suspend () -> Unit) = candleReset.withLock {
+        if (candleResetRevision.value.forSymbol(symbol) == revision) save()
+    }
+
+    /** Clear both persisted history and every connected chart, without touching account state. */
+    suspend fun clearCandleCache(selection: Set<String>?): Boolean = candleReset.withLock {
+        withContext(NonCancellable) {
+            savedLogins.withStableConnections {
+                val plugins = registry.plugins
+                val effective = selection?.let { requested ->
+                    var related = requested
+                    do {
+                        val before = related
+                        for (plugin in plugins) related = plugin.relatedChartSymbols(related)
+                    } while (related != before)
+                    related
+                }
+                replayHistory.invalidate(effective)
+                if (!candleCacheSettings.clear(effective)) return@withStableConnections false
+                candleResetRevision.value = candleResetRevision.value.next(effective)
+                var failed = false
+                plugins.forEach { plugin ->
+                    try { plugin.clearChartHistory(effective) }
+                    catch (_: Exception) { failed = true }
+                }
+                if (failed) candleCacheSettings.error.value = "缓存已删除，但部分图表未能刷新，请重试或重新登录。"
+                !failed
+            }
+        }
+    }
     /**
      * Trims the trades cached for the analytics page as the runtime is created, in the background, whatever the start
      * shows next: the license screen, the login page or a login that never updates the cache. Declared last, so the file

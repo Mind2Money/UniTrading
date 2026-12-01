@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import com.unitrading.broker.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -16,12 +17,17 @@ class DesktopOlderHistoryTest {
         override val market = MutableStateFlow(MarketSnapshot())
         var calls = 0
         var available = true
+        var gate: CompletableDeferred<Unit>? = null
+        var writes = 0
         var saved = CachedCandleHistory()
         override suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean) = saved
         override fun openSession(accountId: String): AccountSession = error("not used")
         override fun history(symbol: String, timeframe: Timeframe) = emptyList<Candle>()
+        override suspend fun cacheHistory(symbol: String, timeframe: Timeframe, span: CandleHistorySpan,
+            candles: List<Candle>, regular: Boolean) { writes++ }
         override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
             calls++
+            gate?.await()
             if (!available) return HistoricalRangeResult(emptyList(), "历史不可用", cacheable = false)
             return HistoricalRangeResult(listOf(bar(endMs - 120_000), bar(endMs - 60_000)), cacheable = true)
         }
@@ -70,5 +76,16 @@ class DesktopOlderHistoryTest {
         runCurrent()
         assertTrue(loader.older.isEmpty())
         assertNotNull(loader.notice)
+    }
+
+    @Test fun disposingAnOlderPageDuringClearCancelsItsWriteAndDisplay() = runTest {
+        val broker = Broker().apply { gate = CompletableDeferred() }
+        val loader = DesktopOlderHistory(broker, "@ES", Timeframe.M1, false, backgroundScope)
+        loader.request(1_000_000_000); runCurrent()
+        loader.dispose()
+        broker.gate?.complete(Unit)
+        runCurrent()
+        assertTrue(loader.older.isEmpty())
+        assertEquals(0, broker.writes)
     }
 }

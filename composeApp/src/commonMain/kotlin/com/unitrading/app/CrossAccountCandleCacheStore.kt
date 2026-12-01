@@ -36,4 +36,7 @@ internal class CrossAccountCandleCacheStore(
         val legacy = if (target != key) delegate.read(key) else null
         delegate.update(target) { current -> transform(current ?: legacy) }
     }
+
+    override suspend fun newSession(): CandleCacheStore =
+        CrossAccountCandleCacheStore(delegate.newSession(), accountNamespace, sharedNamespace)
 }

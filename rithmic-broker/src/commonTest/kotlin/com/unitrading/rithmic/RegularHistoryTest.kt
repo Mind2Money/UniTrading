@@ -10,6 +10,32 @@ import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RegularHistoryTest {
+    @Test fun clearingARegularSymbolDropsAllItsPeriodsBeforeRefetching() = runTest {
+        val store = Store()
+        val time = Instant.parse("2026-07-17T14:00:00Z").toEpochMilliseconds()
+        var gate: CompletableDeferred<Unit>? = null
+        val regular = RegularHistory(store, "test", 2, backgroundScope, { time }) { _, _, _, _ ->
+            gate?.await()
+            HistoricalRangeResult(listOf(candle("2026-07-17T13:30:00Z"), candle("2026-07-17T13:31:00Z")), cacheable = true)
+        }
+        val one = "MES" to Timeframe.M1
+        val five = "MES" to Timeframe.M5
+        val other = "MNQ" to Timeframe.M1
+        regular.watch(listOf(one, five, other), emptyList()); runCurrent()
+        assertTrue(regular.history.value[one].orEmpty().isNotEmpty())
+        assertTrue(regular.history.value[five].orEmpty().isNotEmpty())
+        val retained = regular.history.value[other]
+        assertTrue(retained.orEmpty().isNotEmpty())
+        store.values.keys.removeAll { "-4d4553-" in it }
+        gate = CompletableDeferred()
+        regular.clearHistory(setOf("MES"), store); runCurrent()
+        assertTrue(regular.history.value[one].isNullOrEmpty())
+        assertTrue(regular.history.value[five].isNullOrEmpty())
+        assertEquals(retained, regular.history.value[other])
+        gate.complete(Unit); runCurrent()
+        assertTrue(regular.history.value[one].orEmpty().isNotEmpty())
+        assertTrue(regular.history.value[five].orEmpty().isNotEmpty())
+    }
     private class Store : CandleCacheStore {
         val values = mutableMapOf<String, String>()
         override suspend fun read(key: String) = values[key]

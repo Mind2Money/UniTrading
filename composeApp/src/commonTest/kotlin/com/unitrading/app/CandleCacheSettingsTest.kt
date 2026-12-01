@@ -5,6 +5,52 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class CandleCacheSettingsTest {
+    @Test fun deletingWhileChartIsOpenDoesNotAllowOldConnectionToRestoreIt() = runTest {
+        val disk = MemorySnapshotStore()
+        val settings = CandleCacheSettings(disk, 10_000)
+        val old = CrossAccountCandleCacheStore(settings.cacheStore.newSession(), "demo-1", "demo-shared")
+        val accountKey = "candles-v1-v2-demo-1-404d4553-1"
+        val sharedKey = "candles-v1-v2-demo-shared-404d4553-1"
+        old.write(accountKey, "old chart")
+        assertTrue(settings.clear(setOf("@MES")))
+        // Disconnect and delayed chart saves are both allowed to complete after deletion.
+        old.update(accountKey) { "old chart" }
+        assertNull(disk.read(sharedKey))
+        val fresh = old.newSession()
+        fresh.write(accountKey, "reloaded chart")
+        old.write(accountKey, "old chart again")
+        assertEquals("reloaded chart", disk.read(sharedKey))
+    }
+
+    @Test fun resetFencesAllOldProvidersAndRangeButLeavesOtherSymbolsWritable() = runTest {
+        val disk = MemorySnapshotStore()
+        val settings = CandleCacheSettings(disk, 10_000)
+        val rim = CrossAccountCandleCacheStore(settings.cacheStore.newSession(), "rim-one", "rim-shared")
+        val tdv = CrossAccountCandleCacheStore(settings.cacheStore.newSession(), "demo-1", "demo-shared")
+        val mes = "candles-v1-rim-one-404d4553-60"
+        val range = "range-candles-v1-demo-1-404d4553-8"
+        val mnq = "candles-v1-demo-1-404d4e51-5"
+        rim.write(mes, "bad hour")
+        tdv.write(range, "bad range")
+        tdv.write(mnq, "keep")
+        assertTrue(settings.clear(setOf("@MES")))
+        rim.write(mes, "late hour")
+        tdv.update(range) { "late range" }
+        tdv.write(mnq, "other update")
+        assertNull(disk.read("candles-v1-rim-shared-404d4553-60"))
+        assertNull(disk.read("range-candles-v1-demo-shared-404d4553-8"))
+        assertEquals("other update", disk.read("candles-v1-demo-shared-404d4e51-5"))
+        val fresh = rim.newSession()
+        fresh.write(mes, "broker history")
+        assertEquals("broker history", disk.read("candles-v1-rim-shared-404d4553-60"))
+        assertTrue(settings.clear(null))
+        fresh.write(mes, "late history")
+        tdv.write(mnq, "late other")
+        assertTrue(disk.keys().isEmpty())
+        tdv.newSession().write(mnq, "fresh other")
+        assertEquals("fresh other", disk.read("candles-v1-demo-shared-404d4e51-5"))
+    }
+
     @Test fun limitsPersistAndCannotGoBelowDeviceMinimum() = runTest {
         val store = MemorySnapshotStore()
         val settings = CandleCacheSettings(store, 50_000)

@@ -2,13 +2,29 @@ package com.unitrading.app
 
 import com.unitrading.broker.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 private const val DAY = 86_400_000L
 
 class ReplayHistoryCacheTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun clearingDuringReplayCannotRestoreOldHistory() = runTest {
+        val disk = MemorySnapshotStore()
+        val cache = CandleCache(SnapshotCandleCacheStore(disk), "demo")
+        val broker = Broker(cache, now)
+        val loader = ReplayHistoryCache { now }
+        val pending = async { runCatching { loader.load(broker, series.first, series.second, DAY, 2 * DAY) } }
+        runCurrent()
+        loader.invalidate(setOf(series.first))
+        advanceTimeBy(10); runCurrent()
+        assertTrue(pending.await().isFailure)
+        assertTrue(cache.read(series, now).isEmpty())
+    }
     private class Broker(private val cache: CandleCache, private val clock: Long) : BrokerPlugin {
         override val descriptor = BrokerDescriptor("test-replay", "Test", "", true, BrokerEnvironment.REMOTE_DEMO)
         override val capabilities = BrokerCapabilities()

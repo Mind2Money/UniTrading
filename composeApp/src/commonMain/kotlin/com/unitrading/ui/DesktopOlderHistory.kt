@@ -18,7 +18,8 @@ import kotlinx.coroutines.launch
 
 /** Additional pages are temporary: the broker's recent, bounded cache stays anchored to the latest bars. */
 internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val symbol: String, private val frame: Timeframe,
-    private val regular: Boolean, private val scope: CoroutineScope, private val useCache: Boolean = true) {
+    private val regular: Boolean, private val scope: CoroutineScope, private val useCache: Boolean = true,
+    private val writeCache: (suspend (CandleHistorySpan, List<Candle>, Boolean) -> Unit)? = null) {
     var older by mutableStateOf(emptyList<Candle>())
         private set
     var notice by mutableStateOf<String?>(null)
@@ -73,7 +74,11 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                     if (found.isNotEmpty()) {
                         val closed = if (regularIntraday) found.filter { regularBucketEnd(it.timeMs, frame) <= end } else found
                         if (regularIntraday) found = closed
-                        try { broker.cacheHistory(symbol, frame, CandleHistorySpan(start, end), closed, regularIntraday) }
+                        try {
+                            val span = CandleHistorySpan(start, end)
+                            if (writeCache != null) writeCache.invoke(span, closed, regularIntraday)
+                            else broker.cacheHistory(symbol, frame, span, closed, regularIntraday)
+                        }
                         catch (cancel: CancellationException) { throw cancel }
                         catch (_: Exception) { /* The page can still be displayed. */ }
                     }

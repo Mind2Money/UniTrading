@@ -41,7 +41,7 @@ class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int, va
 
     /** Null removes all chart candles; a set removes the listed symbols for both sessions and all periods. */
     suspend fun clear(selection: Set<String>?): Boolean = try {
-        cacheStore.deleteWhere { key -> symbolForCacheKey(key)?.let { selection == null || it in selection } == true }
+        cacheStore.deleteCharts(selection)
         refresh()
         true
     } catch (cancel: CancellationException) { throw cancel }

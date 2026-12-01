@@ -135,6 +135,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     LaunchedEffect(runtime) { runtime.accountRisk.monitor(runtime.registry) }
     val theme by runtime.theme.settings.collectAsState()
     val aliases by runtime.accountAliases.aliases.collectAsState()
+    val candleResetRevision by runtime.candleResetRevision.collectAsState()
     /** The notice of [failure]. One shows at a time, so they share an id, below zero where no other notice has one. */
     fun failureNotice(failure: FlattenFailure) = TradingNotice(-1, aliases.account(failure.login, failure.account) +
         (if (failure.interrupted) " 自动平仓被中断，结果待核对" else " 自动平仓未完成") + "，请检查券商持仓和挂单。", NoticeTone.ATTENTION, persistent = true)
@@ -1381,8 +1382,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val regularSession = rangeTicks == null && chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
                     val sessionResult = if (rangeBars == null) displayedChartHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, market.revision)
                     else SessionResult(remember(rangeBars) { rangeBars.map(RangeCandle::asCandle) }, rangeNotice)
-                    val olderHistory = if (rangeBars != null) null else remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession) {
-                        DesktopOlderHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, scope)
+                    val resetRevision = candleResetRevision.forSymbol(shownInstrument.symbol)
+                    val olderHistory = if (rangeBars != null) null else remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession, resetRevision) {
+                        DesktopOlderHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, scope, writeCache = { span, bars, regular ->
+                            runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision) {
+                                plugin.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
+                            }
+                        })
                     }
                     if (olderHistory != null) {
                         DisposableEffect(olderHistory) { onDispose { olderHistory.dispose() } }

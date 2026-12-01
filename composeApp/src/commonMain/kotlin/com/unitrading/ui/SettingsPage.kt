@@ -88,12 +88,15 @@ internal fun SettingsPage(
     val candleSettings = runtime.candleCacheSettings
     val candleCount by candleSettings.size.collectAsState()
     val cacheUsage by candleSettings.usage.collectAsState()
+    val connectedPlugins by runtime.registry.state.collectAsState()
+    val cacheSymbols = (cacheUsage.keys + connectedPlugins.flatMap { it.chartSymbols() }).sorted()
     val candleError by candleSettings.error.collectAsState()
     var manageCandleCache by remember { mutableStateOf(false) }
     var countInput by remember { mutableStateOf("") }
     var selectedSymbols by remember { mutableStateOf(setOf<String>()) }
     var clearAllCandles by remember { mutableStateOf(false) }
     var confirmCleanCandles by remember { mutableStateOf(false) }
+    var clearingCandles by remember { mutableStateOf(false) }
 
     Column(modifier.background(colors.Surface).testTag("settings-page")) {
         PageTopBar("设置", actions = {
@@ -305,7 +308,7 @@ internal fun SettingsPage(
                 }
                 HorizontalDivider()
                 Text("本机 K 线缓存", style = MaterialTheme.typography.titleSmall)
-                if (cacheUsage.isEmpty()) Text("当前没有可清理的图表缓存。", style = MaterialTheme.typography.bodySmall)
+                if (cacheSymbols.isEmpty()) Text("当前没有可清理的图表缓存。", style = MaterialTheme.typography.bodySmall)
                 else {
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .toggleable(clearAllCandles, role = Role.Checkbox, onValueChange = { clearAllCandles = it })
@@ -315,7 +318,8 @@ internal fun SettingsPage(
                         Text("全部品种", Modifier.weight(1f))
                         Text(candleCacheSizeLabel(cacheUsage.values.sum()), color = colors.Muted)
                     }
-                    cacheUsage.forEach { (symbol, bytes) ->
+                    cacheSymbols.forEach { symbol ->
+                        val bytes = cacheUsage[symbol] ?: 0L
                         val checked = clearAllCandles || symbol in selectedSymbols
                         Row(Modifier.fillMaxWidth().heightIn(min = 44.dp)
                             .toggleable(checked, enabled = !clearAllCandles, role = Role.Checkbox,
@@ -334,21 +338,28 @@ internal fun SettingsPage(
         confirmButton = { TextButton(onClick = { manageCandleCache = false }) { Text("关闭") } },
         dismissButton = {
             TextButton(onClick = { confirmCleanCandles = true },
-                enabled = cacheUsage.isNotEmpty() && (clearAllCandles || selectedSymbols.any { it in cacheUsage }),
+                enabled = cacheSymbols.isNotEmpty() && !clearingCandles && (clearAllCandles || selectedSymbols.any { it in cacheSymbols }),
                 modifier = Modifier.testTag("candle-cache-delete")) { Text("清理所选") }
         },
     )
     if (confirmCleanCandles) AlertDialog(
         onDismissRequest = { confirmCleanCandles = false },
         title = { Text("确认清理缓存？") },
-        text = { Text(if (clearAllCandles) "将删除本机所有品种的图表 K 线缓存。" else "将删除 ${selectedSymbols.sorted().joinToString("、")} 的图表 K 线缓存。") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text((if (clearAllCandles) "将清理所有品种" else "将清理 ${selectedSymbols.sorted().joinToString("、")}") +
+                "的本机 K 线缓存及所有标签页中的图表，包含各周期、时段和 Range；Rithmic 与 Tradovate 同品种都会清理。已关联的连续合约与当前月份也会一并清理，已打开的图表将重新加载。")
+            candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
+        } },
         confirmButton = { TextButton(onClick = { preferenceScope.launch {
-            if (candleSettings.clear(if (clearAllCandles) null else selectedSymbols)) {
-                selectedSymbols = emptySet()
-                clearAllCandles = false
-                confirmCleanCandles = false
-            }
-        } }, modifier = Modifier.testTag("candle-cache-confirm-delete")) { Text("确认清理") } },
+            clearingCandles = true
+            try {
+                if (runtime.clearCandleCache(if (clearAllCandles) null else selectedSymbols)) {
+                    selectedSymbols = emptySet()
+                    clearAllCandles = false
+                    confirmCleanCandles = false
+                }
+            } finally { clearingCandles = false }
+        } }, enabled = !clearingCandles, modifier = Modifier.testTag("candle-cache-confirm-delete")) { Text(if (clearingCandles) "正在清理…" else "确认清理") } },
         dismissButton = { TextButton(onClick = { confirmCleanCandles = false }) { Text("取消") } },
     )
     if (chooseChartTimeZone) AlertDialog(

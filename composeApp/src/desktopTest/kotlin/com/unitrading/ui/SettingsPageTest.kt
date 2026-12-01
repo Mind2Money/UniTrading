@@ -12,9 +12,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.*
-import com.unitrading.broker.OrderKind
-import com.unitrading.broker.OrderRequest
-import com.unitrading.broker.Side
+import com.unitrading.broker.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
@@ -40,6 +38,36 @@ class SettingsPageTest {
     private fun capture(name: String) {
         val target = File("../artifacts/$name.png"); target.parentFile.mkdirs()
         ImageIO.write(compose.onNodeWithTag("settings-page").captureToImage().toAwtImage(), "png", target)
+    }
+
+    @Test fun anOpenChartCanBeClearedEvenBeforeItHasADiskCache() {
+        class ChartBroker(id: String) : BrokerPlugin {
+            override val descriptor = BrokerDescriptor(id, id, "", true, BrokerEnvironment.REMOTE_DEMO)
+            override val capabilities = BrokerCapabilities()
+            override val instruments = emptyList<Instrument>()
+            override val accounts = emptyList<AccountInfo>()
+            override val catalog = MutableStateFlow(BrokerCatalog(instruments, accounts))
+            override val market = MutableStateFlow(MarketSnapshot())
+            var cleared: Set<String>? = null
+            override fun chartSymbols() = setOf("@MES")
+            override suspend fun clearChartHistory(symbols: Set<String>?) { cleared = symbols }
+            override fun openSession(accountId: String): AccountSession = error("unused")
+            override fun history(symbol: String, timeframe: Timeframe) = emptyList<Candle>()
+        }
+        val rim = ChartBroker("rim")
+        val tdv = ChartBroker("tdv")
+        val runtime = TradingRuntime(MemorySnapshotStore(), additionalPlugins = listOf(rim, tdv))
+        compose.setContent { TradingTheme {
+            SettingsPage(runtime, rim, "", rim.market.value, false, onBroker = {}, onAccount = {}, onTheme = {},
+                onActivity = {}, onConnect = {}, onDisconnect = {}, onForgotten = {}, onSync = {}, onReset = {})
+        } }
+        compose.onNodeWithTag("settings-candle-cache").performScrollTo().performClick()
+        compose.onNodeWithTag("candle-cache-symbol-@MES").performClick()
+        compose.onNodeWithTag("candle-cache-delete").performClick()
+        compose.onNodeWithTag("candle-cache-confirm-delete").performClick()
+        compose.waitUntil(5_000) { rim.cleared != null && tdv.cleared != null }
+        assertEquals(setOf("@MES"), rim.cleared)
+        assertEquals(rim.cleared, tdv.cleared)
     }
 
     @Test fun phoneCanEditCandleCacheAndRejectTooSmallValues() {

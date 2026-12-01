@@ -70,6 +70,10 @@ jobs:
           --tests com.unitrading.ui.ChartPriceLineUiTest
           --tests com.unitrading.app.ChartPreferencesTest
           --tests com.unitrading.app.CandleCacheSettingsTest
+          --tests com.unitrading.app.CandleCacheResetTest
+          --tests com.unitrading.app.ReplayHistoryCacheTest
+          --tests com.unitrading.ui.DesktopOlderHistoryTest
+          --tests com.unitrading.ui.SettingsPageTest
           --tests com.unitrading.app.MarketWatchPreferencesTest
           --tests com.unitrading.chart.drawing.DrawingGeometryTest
           --tests 'com.unitrading.ui.ChartWindowsUiTest.aNewChartWindowOpensOnTheWorkingChartAndKeepsASymbolAndIntervalOfItsOwn'

@@ -17,6 +17,34 @@ private const val NAMESPACE = "v2-demo-42"
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class IncrementalChartTest {
+    @Test fun clearingRangeDropsAllOpenSizesAndRejectsOldPackets() = runTest {
+        val wire = Wire().apply {
+            stableRangeIds = true
+            serverBars = listOf(CACHE_NOW - 3_000, CACHE_NOW - 2_000, CACHE_NOW - 1_000)
+        }
+        val store = Store()
+        val broker = ready(wire, store, cacheBars = 20)
+        val four = RangeSeries("MESZ6", 4)
+        val eight = RangeSeries("MESZ6", 8)
+        broker.watchRangeCharts(linkedSetOf(four, eight)); runCurrent()
+        assertTrue(broker.rangeCharts.value.getValue(four).candles.isNotEmpty())
+        assertTrue(broker.rangeCharts.value.getValue(eight).candles.isNotEmpty())
+        val oldIds = wire.liveSubscriptions.map { it.third }
+        store.values.keys.removeAll { "-4d45535a36-" in it }
+        wire.automatic = false
+        broker.clearChartHistory(setOf("MESZ6")); runCurrent()
+        assertTrue(broker.rangeCharts.value[four]?.candles.orEmpty().isEmpty())
+        assertTrue(broker.rangeCharts.value[eight]?.candles.orEmpty().isEmpty())
+        oldIds.forEach { wire.bars(it, CACHE_NOW - 1_000, "5501.00") }
+        runCurrent()
+        assertTrue(broker.rangeCharts.value[four]?.candles.orEmpty().isEmpty())
+        assertTrue(broker.rangeCharts.value[eight]?.candles.orEmpty().isEmpty())
+        wire.automatic = true
+        broker.clearChartHistory(setOf("MESZ6")); runCurrent()
+        assertTrue(broker.rangeCharts.value.getValue(four).candles.isNotEmpty())
+        assertTrue(broker.rangeCharts.value.getValue(eight).candles.isNotEmpty())
+        broker.disconnect(); runCurrent()
+    }
     private class Store : CandleCacheStore {
         val values = mutableMapOf<String, String>()
         var fail = false

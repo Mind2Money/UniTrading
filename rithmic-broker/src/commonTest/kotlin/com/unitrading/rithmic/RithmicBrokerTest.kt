@@ -11,6 +11,42 @@ private fun credentials(environment: RithmicEnvironment = RithmicEnvironment.TES
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RithmicBrokerTest {
+    @Test fun clearingOneSymbolResetsEveryOpenPeriodAndRangeWithoutClearingOtherCharts() = runTest {
+        val server = FakeRithmicServer().apply { knownSymbols["MNQZ6"] = "CME" }
+        val store = MemoryCandleStore()
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { FAKE_TIME }, candleCacheStore = store)
+        broker.connect()
+        broker.searchInstruments("MNQZ6")
+        val five = "MESZ6" to Timeframe.M5
+        val hour = "MESZ6" to Timeframe.H1
+        val other = "MNQZ6" to Timeframe.M5
+        val range = RangeSeries("MESZ6", 4)
+        broker.watchAll(listOf(five, hour, other))
+        broker.watchRangeCharts(setOf(range))
+        runCurrent()
+        assertTrue(broker.history(five.first, five.second).isNotEmpty())
+        assertTrue(broker.history(hour.first, hour.second).isNotEmpty())
+        val otherBefore = broker.history(other.first, other.second)
+        assertTrue(otherBefore.isNotEmpty())
+        assertTrue(broker.rangeCharts.value.getValue(range).candles.isNotEmpty())
+        store.values.keys.removeAll { "-4d45535a36-" in it }
+        server.silentTimeReplay = { it.str(Rf.SYMBOL) == "MESZ6" }
+        server.silentRangeReplay = { true }
+        broker.clearChartHistory(setOf("MESZ6"))
+        runCurrent()
+        assertTrue(broker.history(five.first, five.second).isEmpty())
+        assertTrue(broker.history(hour.first, hour.second).isEmpty())
+        assertEquals(otherBefore, broker.history(other.first, other.second))
+        assertTrue(broker.rangeCharts.value[range]?.candles.orEmpty().isEmpty())
+        server.silentTimeReplay = null
+        server.silentRangeReplay = null
+        broker.clearChartHistory(setOf("MESZ6"))
+        runCurrent()
+        assertTrue(broker.history(five.first, five.second).isNotEmpty())
+        assertTrue(broker.history(hour.first, hour.second).isNotEmpty())
+        assertTrue(broker.rangeCharts.value.getValue(range).candles.isNotEmpty())
+        broker.disconnect(); runCurrent()
+    }
     private fun TestScope.broker(server: FakeRithmicServer, environment: RithmicEnvironment = RithmicEnvironment.TEST) =
         RithmicBroker(credentials(environment), server, backgroundScope, { FAKE_TIME })
 

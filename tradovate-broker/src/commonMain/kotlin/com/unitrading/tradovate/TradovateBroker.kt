@@ -31,7 +31,7 @@ class TradovateBroker(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val onSessionRenewed: suspend (TradovateSession) -> Unit = {},
-    candleCacheStore: CandleCacheStore? = null,
+    private val candleCacheStore: CandleCacheStore? = null,
     private val chartCacheBars: Int = CHART_BARS,
     private val chartCacheCapacity: Int = chartCacheBars,
 ) : BrokerPlugin, RegularChartHistory, RangeChartFeed {
@@ -119,10 +119,10 @@ class TradovateBroker(
     private val quoteSides = mutableMapOf<String, QuoteSides>()
     private var history = emptyMap<Pair<String, Timeframe>, List<Candle>>()
     // v2: older entries stopped at the first page, about a month of intraday bars, and a cached series only ever grows at its end.
-    private val candleCache = CandleCache(candleCacheStore, "v2-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
+    private var candleCache = CandleCache(candleCacheStore, "v2-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
     private val cachedHistory = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
     private val dirtyHistory = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
-    private val regularCache = CandleCache(candleCacheStore, "rth-chi0830-1515-v1-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
+    private var regularCache = CandleCache(candleCacheStore, "rth-chi0830-1515-v1-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
     private data class RegularTargets(val visible: List<Pair<String, Timeframe>> = emptyList(),
         val prefetch: List<Pair<String, Timeframe>> = emptyList()) {
         val all = (visible + prefetch).distinct()
@@ -163,7 +163,7 @@ class TradovateBroker(
     private val rangePageChannels = mutableMapOf<String, TradovateRangeStream>()
     /** Only one Range historical page may be in flight; live time-bar charts do not use this slot. */
     private val rangeHistorySlots = Semaphore(1)
-    private val rangeCache = RangeHistoryCache(candleCacheStore, "tradovate-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
+    private var rangeCache = RangeHistoryCache(candleCacheStore, "tradovate-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
     private var priceMonitorJob: Job? = null
     private val priceMonitorRetryAt = mutableMapOf<String, Long>()
     // Arrival times, not candle timestamps: the latter stay fixed throughout the bar.
@@ -197,6 +197,13 @@ class TradovateBroker(
     private var marketSocket: TradovateSocket? = null
     private var connected = false
     private var marketReady = false
+    private data class CacheResetState(val active: Boolean = false, val symbols: Set<String>? = emptySet())
+    private val cacheResetState = MutableStateFlow(CacheResetState())
+    private val cacheResetting get() = cacheResetState.value.active
+    private fun isResetting(symbol: String): Boolean {
+        val state = cacheResetState.value
+        return state.active && (state.symbols == null || symbol in state.symbols)
+    }
     private var synchronizing = true
     private var connecting = false
     private var stopped = false
@@ -1340,6 +1347,92 @@ class TradovateBroker(
     }
     override fun watch(symbol: String, timeframe: Timeframe) = watchAll(listOf(symbol to timeframe))
 
+    override fun chartSymbols(): Set<String> = watched.mapTo(mutableSetOf()) { it.first } +
+        rangeTargets.value.map { it.symbol } + regularTargets.value.visible.map { it.first }
+
+    override suspend fun relatedChartSymbols(symbols: Set<String>): Set<String> = lock.withLock {
+        val result = symbols.toMutableSet()
+        continuousRoutes.forEach { (alias, route) ->
+            route.spec.tradeSymbol?.let { contract -> if (alias in symbols || contract in symbols) { result.add(alias); result.add(contract) } }
+        }
+        result
+    }
+
+    override suspend fun clearChartHistory(symbols: Set<String>?) {
+        fun selected(symbol: String) = symbols == null || symbol in symbols
+        val freshStore = candleCacheStore?.newSession()
+        val (jobs, oldIds) = lock.withLock {
+            cacheResetState.value = CacheResetState(true, symbols)
+            val streams = rangeSubscriptions.filterKeys { selected(it.symbol) }.values.toList()
+            val allJobs = watchJobs.filterKeys { selected(it.first) }.values.toList() +
+                chartBackfillJobs.filterKeys { selected(it.first) }.values.toList() +
+                minuteRecoveryJobs.filterKeys { selected(it.first) }.values.toList() +
+                preloadRunning.values.toList() + listOfNotNull(preloadJob, cacheSaveJob) +
+                streams.flatMap { listOfNotNull(it.gapJob, it.historyTimeout) }
+            allJobs.forEach { it.cancel() }
+            val retired = charts.filterValues { selected(it.page.series.first) && !it.page.priceMonitor }
+            val ids = retired.values.map { it.wireId } + streams.mapNotNull { it.cancelId }
+            cancelledChartIds.addAll(retired.keys)
+            retired.keys.forEach(charts::remove)
+            for (stream in streams) {
+                listOfNotNull(stream.historicalId, stream.realtimeId).forEach { id ->
+                    cancelledChartIds.add(id); rangeChannels.remove(id)
+                }
+            }
+            rangeSubscriptions.keys.removeAll { selected(it.symbol) }
+            mutableRangeCharts.value = mutableRangeCharts.value.filterKeys { !selected(it.symbol) }
+            history = history.filterKeys { !selected(it.first) }
+            cachedHistory.keys.removeAll { selected(it.first) }
+            dirtyHistory.keys.removeAll { selected(it.first) }
+            regularSeries.keys.removeAll { selected(it.first) }
+            regularDirty.keys.removeAll { selected(it.first) }
+            regularRetryAt.keys.removeAll { selected(it.first) }
+            mutableRegularHistory.value = mutableRegularHistory.value.filterKeys { !selected(it.first) }
+            preloadRetryAt.keys.removeAll { selected(it.first) }
+            preloadDeepRetryAt.keys.removeAll { selected(it.first) }
+            preloadFailures.keys.removeAll { selected(it.first) }
+            preloadDeepPending.removeAll { selected(it.first) }
+            continuousChartProgress.keys.removeAll { selected(it.first) }
+            continuousChartLiveBar.keys.removeAll { selected(it.first) }
+            continuousChartRetryAfter.keys.removeAll { selected(it.first) }
+            candleCache = CandleCache(freshStore, "v2-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
+            regularCache = CandleCache(freshStore, "rth-chi0830-1515-v1-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
+            rangeCache = RangeHistoryCache(freshStore, "tradovate-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
+            publish()
+            allJobs to ids
+        }
+        jobs.joinAll()
+        chartWatchLock.withLock {
+            // Any non-cancellable chart acknowledgement has now finished binding its IDs.
+            val late = lock.withLock {
+                val retired = charts.filterValues { selected(it.page.series.first) && !it.page.priceMonitor }
+                cancelledChartIds.addAll(retired.keys)
+                retired.keys.forEach(charts::remove)
+                history = history.filterKeys { !selected(it.first) }
+                cachedHistory.keys.removeAll { selected(it.first) }
+                dirtyHistory.keys.removeAll { selected(it.first) }
+                regularSeries.keys.removeAll { selected(it.first) }
+                regularDirty.keys.removeAll { selected(it.first) }
+                mutableRegularHistory.value = mutableRegularHistory.value.filterKeys { !selected(it.first) }
+                retired.values.map { it.wireId }
+            }
+            val socket = marketSocket
+            if (socket != null && marketReady && !stopped && (oldIds.isNotEmpty() || late.isNotEmpty()))
+                cancelExtraCharts(socket, (oldIds + late).distinct())
+        }
+        lock.withLock {
+            cacheResetState.value = CacheResetState()
+            preloadJob = null
+            cacheSaveJob = null
+            if (dirtyHistory.isNotEmpty() || regularDirty.isNotEmpty()) scheduleCandleCacheSave()
+            publish()
+        }
+        watched.filter { selected(it.first) }.forEach { startWatch(it, forceRefresh = true) }
+        reconcileRangeCharts()
+        startPreload()
+        wakePreload()
+    }
+
     override fun watchRangeCharts(series: Set<RangeSeries>) {
         if (!stopped && rangeTargets.value != series) {
             rangeTargets.value = series.toSet()
@@ -1352,6 +1445,7 @@ class TradovateBroker(
     }
 
     private fun reconcileRangeCharts(retry: RangeSeries? = null) {
+        if (cacheResetting) return
         if (rangeTargets.value.isEmpty() && mutableRangeCharts.value.isEmpty()) return
         scope.launch {
             chartWatchLock.withLock watchLock@ {
@@ -1374,10 +1468,10 @@ class TradovateBroker(
                 if (socket == null || !marketReady || stopped) return@watchLock
                 if (ids.isNotEmpty()) cancelExtraCharts(socket, ids)
                 for (series in desired) {
-                    if (series !in rangeTargets.value || !marketReady || marketSocket !== socket || stopped) continue
+                    if (cacheResetting || series !in rangeTargets.value || !marketReady || marketSocket !== socket || stopped) continue
                     val cached = rangeCache.read(series, now())
                     val stream = lock.withLock {
-                        if (series in rangeSubscriptions || mutableRangeCharts.value[series]?.issue == RangeChartIssue.REQUEST_FAILED) null
+                        if (cacheResetting || series in rangeSubscriptions || mutableRangeCharts.value[series]?.issue == RangeChartIssue.REQUEST_FAILED) null
                         else TradovateRangeStream(series, now(), cached, chartCacheCapacity).also {
                             rangeSubscriptions[series] = it
                             setRangeSnapshot(series, it.snapshot)
@@ -1469,6 +1563,7 @@ class TradovateBroker(
     /** Read older native Range pages until the latest history joins a verified cached bar. */
     private suspend fun fillRangeGap(socket: TradovateSocket, stream: TradovateRangeStream, refreshed: List<RangeCandle>? = null) {
         val series = stream.series
+        val cache = rangeCache
         try {
             if (refreshed == null) stream.historyEnded.await()
             var replay = refreshed ?: stream.verifiedHistory ?: return
@@ -1521,7 +1616,7 @@ class TradovateBroker(
                 val completed = if (rangeHasFallbackKeys(replay)) replay.drop(1).dropLast(1) else replay.dropLast(1)
                 val verified = mergeRangeCandles(stream.cached, completed, chartCacheCapacity)
                 if (verified.isNotEmpty() && lock.withLock { marketSocket === socket && rangeSubscriptions[series] === stream && stream.snapshot.issue == null }) {
-                    rangeCache.writeVerified(series, verified, now())
+                    cache.writeVerified(series, verified, now())
                     lock.withLock { if (rangeSubscriptions[series] === stream) stream.cachedThrough(verified) }
                 }
             } else lock.withLock {
@@ -1620,6 +1715,7 @@ class TradovateBroker(
     }
 
     private fun startWatch(series: Pair<String, Timeframe>, forceRefresh: Boolean = false) {
+        if (isResetting(series.first)) return
         val (symbol, timeframe) = series
         if (!forceRefresh && watchJobs[series]?.isActive == true) return
         watchJobs[series]?.cancel()
@@ -1880,6 +1976,7 @@ class TradovateBroker(
 
     /** Disk reads happen before market/leader checks, so a saved chart can be shown immediately. */
     private suspend fun loadRegularDisk(key: Pair<String, Timeframe>) {
+        if (isResetting(key.first)) return
         if (lock.withLock { key in regularSeries }) return
         val bars = lock.withLock { regularDirty[key] } ?: regularCache.read(key, now())
         lock.withLock {
@@ -2001,9 +2098,9 @@ class TradovateBroker(
 
     /** One reader per connection: a reconnect ends the old one before the new connection starts its own. */
     private fun startPreload() {
-        if (stopped || preloadTargets.value.isEmpty() && regularTargets.value.all.isEmpty()) return
+        if (stopped || cacheResetting || preloadTargets.value.isEmpty() && regularTargets.value.all.isEmpty()) return
         scope.launch {
-            lock.withLock { if (!stopped && preloadJob?.isActive != true) preloadJob = scope.launch { preloadLoop() } }
+            lock.withLock { if (!stopped && !cacheResetting && preloadJob?.isActive != true) preloadJob = scope.launch { preloadLoop() } }
             wakePreload()
         }
     }
@@ -2237,7 +2334,7 @@ class TradovateBroker(
 
     /** Coalesce streaming updates; failed writes stay dirty for the next update or disconnect. */
     private fun scheduleCandleCacheSave() {
-        if (cacheSaveJob?.isActive == true) return
+        if (cacheResetting || cacheSaveJob?.isActive == true) return
         cacheSaveJob = scope.launch {
             delay(1_000)
             val revision = lock.withLock { cacheRevision }
@@ -2250,18 +2347,18 @@ class TradovateBroker(
     }
 
     private suspend fun saveCandleCache() {
-        val regular = lock.withLock { regularDirty.toMap() }
+        val (regular, pending, writers) = lock.withLock { Triple(regularDirty.toMap(), dirtyHistory.toMap(), regularCache to candleCache) }
+        val (regularWriter, writer) = writers
         for ((series, bars) in regular) {
             try {
-                regularCache.saveChart(series, bars, now())
+                regularWriter.saveChart(series, bars, now())
                 lock.withLock { if (regularDirty[series] === bars) regularDirty.remove(series) }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* Keep failed snapshots for the next save. */ }
         }
-        val pending = lock.withLock { dirtyHistory.toMap() }
         for ((series, bars) in pending) {
             try {
-                candleCache.saveChart(series, bars, now())
+                writer.saveChart(series, bars, now())
                 lock.withLock { if (dirtyHistory[series] === bars) dirtyHistory.remove(series) }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* Disposable cache failure must not interrupt market data. */ }
@@ -2423,6 +2520,7 @@ class TradovateBroker(
             return
         }
         val page = channel.page
+        if (isResetting(page.series.first)) return
         if (page.historyOnly && page.ended) return
         val key = page.series
         val incoming = chartBars(chart)

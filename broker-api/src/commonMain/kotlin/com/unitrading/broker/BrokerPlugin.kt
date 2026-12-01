@@ -40,6 +40,12 @@ interface BrokerPlugin {
      * that opens one of them then only fetches the bars since. Never changes the chart or sends trade commands.
      */
     fun preloadHistory(series: List<Pair<String, Timeframe>>) {}
+    /** Symbols represented by the broker's open charts, including Range charts. */
+    fun chartSymbols(): Set<String> = emptySet()
+    /** Include a resolved continuous contract and the dated symbol used by its Range chart. */
+    suspend fun relatedChartSymbols(symbols: Set<String>): Set<String> = symbols
+    /** Discard in-memory chart history after its persistent cache was cleared, then reload watched charts. */
+    suspend fun clearChartHistory(symbols: Set<String>?) {}
     /** Refresh authoritative day P&L for one account when the adapter provides it. */
     suspend fun refreshDailyPnl(accountId: String) {}
     suspend fun resynchronize() {}

@@ -17,6 +17,31 @@ private val H1 = Timeframe.H1
 /** The watch list's history is read whole in the background, so that a chart opens from the cache. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class HistoryPreloadTest {
+    @Test fun clearingOneSymbolReloadsAllOpenPeriodsAndKeepsOtherSymbols() = runTest {
+        val wire = Wire()
+        val store = Store()
+        val broker = ready(wire, store, target = 20)
+        val five = "MESZ6" to M5
+        val hour = "MESZ6" to H1
+        val other = "MNQZ6" to M5
+        broker.watchAll(listOf(five, hour, other)); runCurrent()
+        assertTrue(broker.history(five.first, five.second).isNotEmpty())
+        assertTrue(broker.history(hour.first, hour.second).isNotEmpty())
+        val otherBefore = broker.history(other.first, other.second)
+        assertTrue(otherBefore.isNotEmpty())
+        store.values.keys.removeAll { "-4d45535a36-" in it }
+        wire.stalled += five
+        wire.stalled += hour
+        broker.clearChartHistory(setOf("MESZ6")); runCurrent()
+        assertTrue(broker.history(five.first, five.second).isEmpty())
+        assertTrue(broker.history(hour.first, hour.second).isEmpty())
+        assertEquals(otherBefore, broker.history(other.first, other.second))
+        wire.stalled.clear()
+        broker.clearChartHistory(setOf("MESZ6")); runCurrent()
+        assertTrue(broker.history(five.first, five.second).isNotEmpty())
+        assertTrue(broker.history(hour.first, hour.second).isNotEmpty())
+        broker.disconnect(); runCurrent()
+    }
     private class Store : CandleCacheStore {
         val values = mutableMapOf<String, String>()
         override suspend fun read(key: String) = values[key]
@@ -182,6 +207,29 @@ class HistoryPreloadTest {
         val shown = broker.history(key.first, key.second)
         assertEquals(eth.drop(1), shown.dropLast(1))
         assertEquals(recent, shown.last().timeMs, "a forming bar may be visible without entering the cache")
+    }
+
+    @Test fun clearingRegularChartsDropsAllSelectedPeriodsWhileOtherSymbolsStayVisible() = runTest {
+        val recent = Instant.parse("2026-12-29T17:00:00Z").toEpochMilliseconds()
+        val wire = Wire().apply { lastBar = recent; pageLimit = 500 }
+        val store = Store()
+        val broker = ready(wire, store, target = 3, now = { recent })
+        val five = "MESZ6" to M5
+        val hour = "MESZ6" to H1
+        val other = "MNQZ6" to M5
+        broker.watchRegularHistory(listOf(five, hour, other), emptyList())
+        runCurrent(); advanceTimeBy(1_100); runCurrent()
+        assertTrue(broker.regularHistory.value[five].orEmpty().isNotEmpty())
+        assertTrue(broker.regularHistory.value[hour].orEmpty().isNotEmpty())
+        val before = broker.regularHistory.value[other]
+        assertTrue(before.orEmpty().isNotEmpty())
+        store.values.keys.removeAll { "-4d45535a36-" in it }
+        wire.stalled += "MESZ6" to Timeframe.M1
+        broker.clearChartHistory(setOf("MESZ6")); runCurrent()
+        assertTrue(broker.regularHistory.value[five].isNullOrEmpty())
+        assertTrue(broker.regularHistory.value[hour].isNullOrEmpty())
+        assertEquals(before, broker.regularHistory.value[other])
+        broker.disconnect(); runCurrent()
     }
 
     @Test fun listedSeriesAreReadWholeAndCachedWithoutTouchingTheChart() = runTest {

@@ -9,12 +9,12 @@ import kotlinx.coroutines.sync.withLock
 
 /** RTH bars have their own per-period cache and are built only from verified source ranges. */
 internal class RegularHistory(
-    store: CandleCacheStore?, namespace: String, private val capacity: Int,
+    store: CandleCacheStore?, private val namespace: String, private val capacity: Int,
     private val scope: CoroutineScope, private val now: () -> Long,
     private val cacheLimit: Int = capacity,
     private val read: suspend (String, Timeframe, Long, Long) -> HistoricalRangeResult,
 ) {
-    private val cache = CandleCache(store, "rth-chi0830-1515-v1-$namespace", cacheLimit)
+    private var cache = CandleCache(store, "rth-chi0830-1515-v1-$namespace", cacheLimit)
     private val guard = Mutex()
     private val mutable = MutableStateFlow<Map<Pair<String, Timeframe>, List<Candle>>>(emptyMap())
     val history = mutable.asStateFlow()
@@ -23,6 +23,28 @@ internal class RegularHistory(
     private var targets = emptyList<Pair<String, Timeframe>>()
     private var job: Job? = null
     private val updateJobs = mutableMapOf<Pair<String, Timeframe>, Job>()
+    private val resetState = MutableStateFlow(false)
+    private var resetting: Boolean
+        get() = resetState.value
+        set(value) { resetState.value = value }
+
+    fun symbols(): Set<String> = targets.mapTo(mutableSetOf()) { it.first }
+
+    suspend fun clearHistory(symbols: Set<String>?, store: CandleCacheStore?) {
+        resetting = true
+        val jobs = listOfNotNull(job) + updateJobs.values.toList()
+        jobs.forEach { it.cancel() }
+        jobs.joinAll()
+        updateJobs.clear()
+        job = null
+        guard.withLock {
+            verified.keys.removeAll { symbols == null || it.first in symbols }
+            mutable.value = mutable.value.filterKeys { symbols != null && it.first !in symbols }
+            cache = CandleCache(store, "rth-chi0830-1515-v1-$namespace", cacheLimit)
+        }
+        resetting = false
+        reconnected()
+    }
 
     suspend fun cached(key: Pair<String, Timeframe>) = cache.history(key, now())
     suspend fun saveRange(key: Pair<String, Timeframe>, bars: List<Candle>, span: CandleHistorySpan) =
@@ -45,9 +67,10 @@ internal class RegularHistory(
 
     fun watch(visible: List<Pair<String, Timeframe>>, prefetch: List<Pair<String, Timeframe>>) {
         val next = (visible + prefetch).distinct().filter { supportsRegularHistory(it.first, it.second) }
-        if (next == targets) return
+        if (next == targets && !resetting) return
         targets = next
         job?.cancel()
+        if (resetting) return
         job = scope.launch {
             // Disk cache is shown before any network requests.
             for (key in next) {
@@ -117,6 +140,7 @@ internal class RegularHistory(
 
     /** Merge the live source into all active RTH display periods without replacing older history. */
     fun sourceChanged(source: Pair<String, Timeframe>, bars: List<Candle>, allowForming: Boolean = true) {
+        if (resetting) return
         for (key in targets.filter { it.first == source.first && source.second == if (it.second.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1 }) {
             updateJobs.remove(key)?.cancel()
             updateJobs[key] = scope.launch {
