@@ -198,6 +198,12 @@ class RemoteWorkbenchTest {
         } }
         listOf("paper", "live").forEach { compose.onNodeWithTag("rithmic-env-$it").assertIsDisplayed() }
         compose.onNodeWithTag("rithmic-env-test").assertDoesNotExist()
+        compose.onNodeWithTag("rithmic-env-paper").assertIsSelected()
+        compose.onNodeWithText("自营公司名称").assertIsDisplayed()
+        compose.onNodeWithTag("rithmic-system").assertTextContains("LucidTrading")
+        compose.onNodeWithTag("rithmic-gateway").assertTextContains("Hong Kong")
+        compose.onNodeWithTag("rithmic-gateway").performScrollTo().performClick()
+        compose.onNodeWithTag("rithmic-gateway-CHICAGO").performScrollTo().performClick()
         compose.onNodeWithTag("rithmic-gateway").assertTextContains("Chicago Area")
         compose.onNodeWithTag("rithmic-system").performClick()
         compose.onNodeWithTag("rithmic-system-search").performTextInput("ChicagoOnly")
@@ -229,12 +235,12 @@ class RemoteWorkbenchTest {
 
     @Test fun rithmicSystemFallbackAndCustomChoiceWorkWithoutNetwork() {
         val runtime = TradingRuntime(MemorySnapshotStore())
-        var cancelledChicago = false
+        var cancelledHongKong = false
         var submittedGateway: String? = null
         compose.setContent { TradingTheme {
             RithmicConnectionDialog(runtime, {}, {}, systemLookup = { gateway ->
-                if (gateway == "wss://rprotocol.rithmic.com:443") {
-                    try { awaitCancellation() } finally { cancelledChicago = true }
+                if (gateway == "wss://rprotocol-hk.rithmic.com:443") {
+                    try { awaitCancellation() } finally { cancelledHongKong = true }
                 }
                 error("offline")
             }, signIn = { credentials, _, _ ->
@@ -257,7 +263,7 @@ class RemoteWorkbenchTest {
         compose.onNodeWithTag("rithmic-password").performScrollTo().performTextInput("test-password")
         compose.onNodeWithTag("rithmic-connect").performClick()
         compose.runOnIdle {
-            assertTrue(cancelledChicago)
+            assertTrue(cancelledHongKong)
             assertEquals("wss://rprotocol-za.rithmic.com:443", submittedGateway)
         }
     }

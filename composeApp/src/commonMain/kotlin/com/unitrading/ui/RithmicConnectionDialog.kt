@@ -34,8 +34,8 @@ internal fun RithmicConnectionDialog(
     signIn: suspend (RithmicCredentials, Boolean, (String) -> Unit) -> String = runtime.savedLogins::signInRithmic,
 ) {
     var environment by remember { mutableStateOf(RithmicEnvironment.PAPER) }
-    var systemName by remember { mutableStateOf(RithmicEnvironment.PAPER.defaultSystemName) }
-    var gateway by remember { mutableStateOf(RithmicGateway.CHICAGO) }
+    var systemName by remember { mutableStateOf("LucidTrading") }
+    var gateway by remember { mutableStateOf(RithmicGateway.HONG_KONG) }
     var gatewayMenu by remember { mutableStateOf(false) }
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -67,9 +67,7 @@ internal fun RithmicConnectionDialog(
     fun dismiss() { attempt?.cancel(); onDismiss() }
     fun choose(env: RithmicEnvironment) {
         if (busy || env == environment) return
-        val usesDefault = systemName == environment.defaultSystemName
         environment = env
-        if (usesDefault) systemName = env.defaultSystemName
         error = null
     }
     val credentials = remember(environment, gateway, systemName, user, password) {
@@ -81,7 +79,7 @@ internal fun RithmicConnectionDialog(
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SegmentedChoice(listOf(RithmicEnvironment.PAPER, RithmicEnvironment.LIVE), environment, { it.label.removePrefix("Rithmic ").substringBefore(' ') }, { "rithmic-env-${it.wire}" },
                 ::choose, Modifier.fillMaxWidth(), enabled = !busy, activeColor = { env -> liveColor.takeIf { env.live } })
-            Text("系统名称", style = MaterialTheme.typography.labelMedium)
+            Text("自营公司名称", style = MaterialTheme.typography.labelMedium)
             Box(Modifier.fillMaxWidth()) {
                 OutlinedButton(onClick = { systemSearch = ""; systemMenu = true }, enabled = !busy,
                     modifier = Modifier.fillMaxWidth().testTag("rithmic-system"), contentPadding = PaddingValues(horizontal = 16.dp)) {
@@ -90,7 +88,7 @@ internal fun RithmicConnectionDialog(
                 }
                 DropdownMenu(systemMenu && !busy, { systemMenu = false },
                     Modifier.widthIn(min = 260.dp, max = 400.dp).heightIn(max = 400.dp).testTag("rithmic-system-menu")) {
-                    OutlinedTextField(systemSearch, { systemSearch = it }, label = { Text("搜索系统") },
+                    OutlinedTextField(systemSearch, { systemSearch = it }, label = { Text("搜索公司或系统") },
                         singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).testTag("rithmic-system-search"))
                     // Server spellings take precedence; fallback names make the menu usable while offline.
                     val available = (systems + commonRithmicSystems).map { it.trim() }.filter { it.isNotEmpty() && !it.equals("Rithmic Test", true) }
@@ -101,7 +99,7 @@ internal fun RithmicConnectionDialog(
                     }
                     val custom = systemSearch.trim()
                     if (custom.isNotEmpty() && available.none { it.equals(custom, ignoreCase = true) }) {
-                        DropdownMenuItem(text = { Text("使用系统：$custom") }, onClick = { systemName = custom; systemMenu = false; error = null },
+                        DropdownMenuItem(text = { Text("使用：$custom") }, onClick = { systemName = custom; systemMenu = false; error = null },
                             modifier = Modifier.testTag("rithmic-system-custom"))
                     }
                 }
