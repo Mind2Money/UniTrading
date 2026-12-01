@@ -2,8 +2,6 @@ package com.unitrading.app
 
 import com.unitrading.broker.CandleCacheStore
 
-internal fun ByteArray.hexKey(): String = joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
-
 /** Share chart candles only between logins on the same provider and data environment.
  *  Account-specific state such as continuous-contract matching retains its original key. */
 internal class CrossAccountCandleCacheStore(

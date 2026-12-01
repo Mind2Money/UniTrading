@@ -74,7 +74,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                     if (found.isNotEmpty()) {
                         val closed = if (regularIntraday) found.filter { regularBucketEnd(it.timeMs, frame) <= end } else found
                         if (regularIntraday) found = closed
-                        try {
+                        if (useCache) try {
                             val span = CandleHistorySpan(start, end)
                             if (writeCache != null) writeCache.invoke(span, closed, regularIntraday)
                             else broker.cacheHistory(symbol, frame, span, closed, regularIntraday)

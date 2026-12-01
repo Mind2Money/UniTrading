@@ -14,7 +14,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.ChartTimeZone
+import com.unitrading.app.CandleCacheProvider
 import com.unitrading.app.ReplayHistoryCache
+import com.unitrading.app.candleCacheProviderForBroker
 import com.unitrading.broker.*
 import com.unitrading.chart.parseChartTime
 import com.unitrading.chart.IntervalOptions
@@ -95,7 +97,8 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
     val selected = remember { mutableStateMapOf<String, Instrument>().also { if (isReplayFuture(initial)) it[initial.symbol] = initial } }
     var error by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableStateOf<String?>(null) }
-    var useCache by remember { mutableStateOf(true) }
+    val cacheAllowed = candleCacheProviderForBroker(broker.descriptor.id) != CandleCacheProvider.RITHMIC
+    var useCache by remember(broker) { mutableStateOf(cacheAllowed) }
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }
     val loading = progress != null
@@ -206,9 +209,11 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                             enabled = !loading, tag = "replay-use-cache", onCheckedChange = { useCache = it }, modifier = modifier)
                     }
                     if (maxWidth >= 540.dp) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OvernightOption(Modifier.weight(1f)); CacheOption(Modifier.weight(1f))
+                        OvernightOption(Modifier.weight(1f))
+                        if (cacheAllowed) CacheOption(Modifier.weight(1f))
                     } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OvernightOption(Modifier.fillMaxWidth()); CacheOption(Modifier.fillMaxWidth())
+                        OvernightOption(Modifier.fillMaxWidth())
+                        if (cacheAllowed) CacheOption(Modifier.fillMaxWidth())
                     }
                 }
                 if (!allowOvernight) OutlinedTextField(cutoffText, { cutoffText = it }, label = { Text("每日平仓时间（芝加哥）") }, singleLine = true, enabled = !loading, modifier = Modifier.fillMaxWidth().testTag("replay-overnight-cutoff"))

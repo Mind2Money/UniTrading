@@ -47,7 +47,8 @@ internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.n
         progress: (finished: Int, total: Int, cached: Int) -> Unit = { _, _, _ -> }): ReplayLoadedHistory = coroutineScope {
         require(start >= 0 && start < end) { "历史数据日期范围无效" }
         val started = resetLock.withLock { generation }
-        val saved = if (enabled) broker.cachedHistory(symbol, frame) else CachedCandleHistory()
+        val cacheAllowed = candleCacheProviderForBroker(broker.descriptor.id) != CandleCacheProvider.RITHMIC
+        val saved = if (cacheAllowed && enabled) broker.cachedHistory(symbol, frame) else CachedCandleHistory()
         val completeTime = now() - frame.millis
         val slices = withContext(Dispatchers.Default) {
             val missing = mutableListOf<CandleHistorySpan>()
@@ -109,14 +110,16 @@ internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.n
             batch = null
             batchBars.clear()
         }
-        for ((span, response) in results) {
-            if (batch?.end != span.start) flush()
-            if (response.cacheable) {
-                batch = CandleHistorySpan(batch?.start ?: span.start, span.end)
-                batchBars.addAll(response.candles)
-            } else flush()
+        if (cacheAllowed) {
+            for ((span, response) in results) {
+                if (batch?.end != span.start) flush()
+                if (response.cacheable) {
+                    batch = CandleHistorySpan(batch?.start ?: span.start, span.end)
+                    batchBars.addAll(response.candles)
+                } else flush()
+            }
+            flush()
         }
-        flush()
         check(resetLock.withLock { current(broker.descriptor.id, symbol, started) }) { "该品种的 K 线已清理，请重新加载回放" }
         withContext(Dispatchers.Default) {
             val fresh = results.flatMap { it.second.candles }

@@ -889,6 +889,50 @@ class RithmicBrokerTest {
         override suspend fun write(key: String, value: String) { values[key] = value }
     }
 
+    @Test fun onDemandChartsSkipUnopenedPeriodsAndRefetchWhenReopened() = runTest {
+        val series = "MESZ6" to Timeframe.M5
+        val start = barStart(FAKE_TIME, series.second) - series.second.millis
+        var candle = Candle(start, 549900, 550100, 549850, 550000, 100)
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request ->
+                if (request.int(Rf.BAR_PERIOD) == 5 && request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE) listOf(candle)
+                else emptyList()
+            }
+        }
+        val broker = broker(server)
+        val range = RangeSeries("MESZ6", 4)
+        broker.connect()
+        broker.preloadHistory(listOf(series))
+        broker.watchRegularHistory(emptyList(), listOf(series))
+        runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).isEmpty())
+        assertTrue(broker.history(series.first, series.second).isEmpty())
+
+        broker.watchAll(listOf(series))
+        broker.watchRangeCharts(setOf(range))
+        runCurrent()
+        assertEquals(candle, broker.history(series.first, series.second).last())
+        assertTrue(broker.rangeCharts.value.getValue(range).candles.isNotEmpty())
+        val before = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
+        val rangeBefore = server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size
+        broker.watchAll(emptyList())
+        broker.watchRangeCharts(emptySet())
+        runCurrent()
+
+        candle = candle.copy(open = 549950, high = 550150, volume = 180)
+        broker.watchAll(listOf(series))
+        broker.watchRangeCharts(setOf(range))
+        runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size > before)
+        assertTrue(server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size > rangeBefore)
+        assertEquals(candle, broker.history(series.first, series.second).last())
+        broker.cacheHistory(series.first, series.second, CandleHistorySpan(start, start + series.second.millis), listOf(candle))
+        assertTrue(broker.cachedHistory(series.first, series.second).candles.isEmpty())
+        assertTrue(broker.cachedHistory(series.first, series.second, regular = true).candles.isEmpty())
+        broker.disconnect()
+        runCurrent()
+    }
+
     @Test fun existingTwoThousandBarCacheCanGrowToTheNewChartDepth() = runTest {
         val store = MemoryCandleStore()
         val span = Timeframe.M5.millis
@@ -1664,7 +1708,7 @@ class RithmicBrokerTest {
         val m10 = Timeframe.ofMinutes(10)
         server.silentTimeReplay = { it.int(Rf.BAR_PERIOD) in listOf(3, 10) }
         val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
-        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, chartCacheBars = 20)
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = MemoryCandleStore(), chartCacheBars = 20)
         broker.connect(); broker.preloadHistory(listOf("MESZ6" to m3, "MESZ6" to m10, "MESZ6" to Timeframe.M15)); runCurrent()
         assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).any { it.int(Rf.BAR_PERIOD) == 3 })
         assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).none { it.int(Rf.BAR_PERIOD) == 10 })
@@ -1682,7 +1726,7 @@ class RithmicBrokerTest {
             period in listOf(3, 5) && server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == period } >= 4
         }
         val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
-        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, chartCacheBars = 3_000)
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = MemoryCandleStore(), chartCacheBars = 3_000)
         broker.connect(); broker.preloadHistory(frames.map { "MESZ6" to it }); runCurrent()
         assertTrue(broker.history("MESZ6", frames[2]).size >= 2_000, "the third interval gets its recent bars before deep pages wait")
         broker.disconnect(); runCurrent()

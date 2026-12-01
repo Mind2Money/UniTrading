@@ -1397,7 +1397,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val sessionResult = if (rangeBars == null) displayedChartHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, market.revision)
                     else SessionResult(remember(rangeBars) { rangeBars.map(RangeCandle::asCandle) }, rangeNotice)
                     val olderHistory = if (rangeBars != null) null else remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession, resetRevision) {
-                        DesktopOlderHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, scope, writeCache = { span, bars, regular ->
+                        DesktopOlderHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, scope,
+                            useCache = cacheProvider == CandleCacheProvider.TRADOVATE, writeCache = { span, bars, regular ->
                             runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
                                 plugin.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
                             }

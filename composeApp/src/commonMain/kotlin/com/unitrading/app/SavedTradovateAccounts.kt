@@ -49,9 +49,7 @@ class SavedTradovateAccounts(
     rithmicHistoryScheduler: HistoryReplayScheduler = HistoryReplayScheduler(),
     tradovateHistoryScheduler: HistoryReplayScheduler = HistoryReplayScheduler(),
     private val connectRithmic: suspend (RithmicCredentials, (String) -> Unit) -> BrokerPlugin = { credentials, progress ->
-        val shared = candleCacheStore?.newSession()?.let { CrossAccountCandleCacheStore(it, credentials.brokerId,
-            "rithmic-${credentials.environment.wire}-${credentials.systemName.trim().lowercase().encodeToByteArray().hexKey()}-${credentials.normalizedGateway.encodeToByteArray().hexKey()}") }
-        val broker = RithmicBroker(credentials, candleCacheStore = shared, chartCacheBars = chartCacheBars, chartCacheCapacity = cacheSize(),
+        val broker = RithmicBroker(credentials, chartCacheBars = chartCacheBars,
             automaticHistoryLimit = automaticHistoryLimit, sharedHistoryScheduler = rithmicHistoryScheduler)
         try { broker.connect(progress); broker }
         catch (error: Exception) { broker.disconnect(); throw error }

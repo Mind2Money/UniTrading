@@ -41,7 +41,7 @@ class SettingsPageTest {
         ImageIO.write(compose.onNodeWithTag("settings-page").captureToImage().toAwtImage(), "png", target)
     }
 
-    @Test fun anOpenChartCanBeClearedEvenBeforeItHasADiskCache() {
+    @Test fun cacheSettingsClearOnlyTradovateEvenWhenRithmicIsSelected() {
         class ChartBroker(id: String) : BrokerPlugin {
             override val descriptor = BrokerDescriptor(id, id, "", true, BrokerEnvironment.REMOTE_DEMO)
             override val capabilities = BrokerCapabilities()
@@ -56,9 +56,9 @@ class SettingsPageTest {
             override fun history(symbol: String, timeframe: Timeframe) = emptyList<Candle>()
         }
         val rim = ChartBroker("rithmic-paper-rim")
-        val secondRim = ChartBroker("rithmic-live-other")
         val tdv = ChartBroker("tradovate-demo-tdv")
-        val runtime = TradingRuntime(MemorySnapshotStore(), additionalPlugins = listOf(rim, secondRim, tdv))
+        val secondTdv = ChartBroker("tradovate-live-other")
+        val runtime = TradingRuntime(MemorySnapshotStore(), additionalPlugins = listOf(rim, tdv, secondTdv))
         compose.setContent { TradingTheme {
             SettingsPage(runtime, rim, "", rim.market.value, false, onBroker = {}, onAccount = {}, onTheme = {},
                 onActivity = {}, onConnect = {}, onDisconnect = {}, onForgotten = {}, onSync = {}, onReset = {})
@@ -67,10 +67,10 @@ class SettingsPageTest {
         compose.onNodeWithTag("candle-cache-symbol-@MES").performClick()
         compose.onNodeWithTag("candle-cache-delete").performClick()
         compose.onNodeWithTag("candle-cache-confirm-delete").performClick()
-        compose.waitUntil(5_000) { rim.cleared != null && secondRim.cleared != null }
-        assertEquals(setOf("@MES"), rim.cleared)
-        assertEquals(rim.cleared, secondRim.cleared)
-        assertNull(tdv.cleared)
+        compose.waitUntil(5_000) { tdv.cleared != null && secondTdv.cleared != null }
+        assertEquals(setOf("@MES"), tdv.cleared)
+        assertEquals(tdv.cleared, secondTdv.cleared)
+        assertNull(rim.cleared)
     }
 
     @Test fun phoneCanEditCandleCacheAndRejectTooSmallValues() {
