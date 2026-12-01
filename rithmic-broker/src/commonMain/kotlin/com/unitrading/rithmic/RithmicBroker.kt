@@ -114,9 +114,9 @@ class RithmicBroker(
     private var history = emptyMap<Pair<String, Timeframe>, List<Candle>>()
     /** Only completed broker replays may become disk checkpoints. */
     private val confirmedHistory = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
-    // v3 does not reuse v2: a v2 cache could contain a forming candle assembled after a late subscription.
-    private val candleCache = CandleCache(candleCacheStore, "rithmic-v3-${credentials.brokerId}", chartCacheCapacity)
-    private val regular = RegularHistory(candleCacheStore, "rithmic-v3-${credentials.brokerId}", chartCacheBars, scope, now, chartCacheCapacity, ::historicalRange)
+    // v4 does not reuse older caches, which could include unverified forming bars or unfinished pages.
+    private val candleCache = CandleCache(candleCacheStore, "rithmic-v4-${credentials.brokerId}", chartCacheCapacity)
+    private val regular = RegularHistory(candleCacheStore, "rithmic-v4-${credentials.brokerId}", chartCacheBars, scope, now, chartCacheCapacity, ::historicalRange)
     override val regularHistory = regular.history
     override fun watchRegularHistory(visible: List<Pair<String, Timeframe>>, prefetch: List<Pair<String, Timeframe>>) = regular.watch(visible, prefetch)
     /** Continuous series showing their dated contract alone because the alias had no bars. They stay out of the cache, so the next run asks the alias again. */
@@ -1321,7 +1321,6 @@ class RithmicBroker(
                             if (executionSymbol(symbol) != execution) return@withLock
                             val current = history[series].orEmpty()
                             val closed = completedBars(timeframe, page, replayStarted)
-                            confirmHistory(series, closed)
                             history = history + (series to mergeBars(closed, current))
                             regular.sourceChanged(series, history[series].orEmpty(), allowForming = series in verifiedStreams)
                             publish()

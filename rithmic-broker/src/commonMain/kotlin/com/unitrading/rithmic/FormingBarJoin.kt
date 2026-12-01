@@ -49,8 +49,10 @@ internal class FormingBarJoin(val frame: Timeframe, startedAt: Long, fastBoundar
     }
 
     private fun append(first: Candle, last: Candle): Candle {
-        val volume = if (first.volume == null || last.volume == null || Long.MAX_VALUE - first.volume < last.volume) null
-            else first.volume + last.volume
+        val firstVolume = first.volume
+        val lastVolume = last.volume
+        val volume = if (firstVolume == null || lastVolume == null || Long.MAX_VALUE - firstVolume < lastVolume) null
+            else firstVolume + lastVolume
         return first.copy(high = maxOf(first.high, last.high), low = minOf(first.low, last.low), close = last.close, volume = volume)
     }
 }

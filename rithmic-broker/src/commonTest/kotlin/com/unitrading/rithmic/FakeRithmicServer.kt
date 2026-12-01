@@ -22,6 +22,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var maxHistoryReplyBars = Int.MAX_VALUE
     var historyNow: () -> Long = { FAKE_TIME }
     var silentSecondReplay = false
+    var silentTimeReplay: ((ProtoMessage) -> Boolean)? = null
     /** Optional exact replay rows, or null to use the normal simulated response. */
     var replayOverride: ((ProtoMessage) -> List<Candle>?)? = null
     var closed = false
@@ -214,6 +215,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                 reply(Rt.RESPONSE_TICK_BAR_REPLAY)
             }
             Rt.REQUEST_TIME_BAR_REPLAY -> {
+                if (silentTimeReplay?.invoke(m) == true) return
                 val symbol = m.str(Rf.SYMBOL) ?: ""
                 val alias = frontMonthAlias && symbol == "MES"
                 // The answer the real server gives for an expired month, and on a system without an alias.
