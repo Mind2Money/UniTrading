@@ -296,12 +296,7 @@ fun TradingChart(
         }
     }
     val nowMs = if (remote) wallClockMs.takeIf { it > 0 } else quote?.timeMs
-    val countdown = if (rangeBars != null) null else candles.lastOrNull()?.let { last ->
-        val duration = if (chrome.extendedSessionBuckets && !chrome.regularSession && usesExtendedSessionBuckets(timeframe)) {
-            extendedChartBucketEnd(last.timeMs, timeframe) - last.timeMs
-        } else periodMs
-        nowMs?.let { barCountdown(last.timeMs, duration, it) }
-    }
+    val countdown = if (rangeBars != null) null else candles.lastOrNull()?.let { last -> nowMs?.let { barCountdown(last.timeMs, periodMs, it) } }
     val connectedAt = remember(accountKey, instrument.symbol, connected) { if (remote) Clock.System.now().toEpochMilliseconds() else quote?.timeMs ?: 0L }
     val marketState = marketSessionState(instrument, chrome.statusQuote ?: quote, connected, nowMs ?: 0L, connectedAt)
     // This quote is only painted; order previews, gestures and trading still use `quote`.
@@ -1497,7 +1492,6 @@ class ChartChrome(
     val replayAxisSession: String? = null,
     /** The live chart requests the next page when the user pans near the oldest loaded candle. */
     val onNeedEarlierHistory: ((Long) -> Unit)? = null,
-    val extendedSessionBuckets: Boolean = false,
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */

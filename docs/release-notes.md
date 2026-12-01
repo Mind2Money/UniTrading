@@ -2,10 +2,6 @@
 
 ## 简体中文
 
-- Rithmic 打开或切换图表时先显示近期 K 线，较早的历史在后台补齐。
-- 修复 Rithmic 切换周期后低周期行情混入高周期 K 线的问题，日内多分钟缓存将重新加载。
-- Rithmic 的 2 小时及以上日内 ETH K 线按芝加哥 17:00 开盘重新分组，末根在当日收盘时截断。
-- 修复 Rithmic 启动时部分后台图表停留在缓存旧 K 线的问题，合约资料就绪后会补历史并订阅实时 K 线。
 - Rithmic 登录默认选择 LucidTrading 和香港网关，网关下拉框提供 11 个地区。
 
 - 桌面和平板打开的图表标签及分屏持续接收各自周期的实时 K 线，切回时可查看已接收的更新。
@@ -14,10 +10,6 @@
 
 ## English
 
-- Show recent bars first when opening or switching Rithmic charts and load older history in the background.
-- Prevent shorter Rithmic intervals from entering longer intraday charts after a switch and reload affected caches.
-- Anchor Rithmic multi-hour ETH candles to the 17:00 Chicago session open and end the final candle at the session close.
-- Resume Rithmic history and live candle subscriptions for restored background charts once their contract details are available.
 - Rithmic login defaults to LucidTrading and Hong Kong, with 11 gateway locations available.
 
 - Keep the candle series for open desktop and tablet tabs and split charts updating while another tab is selected.

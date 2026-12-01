@@ -1,7 +1,6 @@
 package com.unitrading.rithmic
 
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 
 internal const val FAKE_GATEWAY = "wss://rituz00100.rithmic.com:443"
 internal const val FAKE_TIME = 1_762_300_000_000L
@@ -18,15 +17,6 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var maxOrderQuantity: Long? = 10
     var quote: Pair<Double, Double>? = 5500.0 to 5500.25
     var bars = 3
-    var timeBarRows: ((ProtoMessage) -> List<ProtoWriter.() -> Unit>?)? = null
-    var holdTimeBarReply: (ProtoMessage) -> Boolean = { false }
-    private val heldTimeBarReplies = mutableListOf<() -> Unit>()
-    val heldTimeBarReplyCount get() = heldTimeBarReplies.size
-    fun releaseTimeBarReplies() {
-        val ready = heldTimeBarReplies.toList()
-        heldTimeBarReplies.clear()
-        ready.forEach { it() }
-    }
     var filterHistoryRange = false
     var maxHistoryReplyBars = Int.MAX_VALUE
     var closed = false
@@ -51,7 +41,6 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var fillHistoryListed = true
     /** Products answering the product-code request, by exchange. */
     var productCodes = emptyMap<String, List<String>>()
-    var productCodesDelayMs = 0L
     /** Per-product order limits answering the product RMS request. */
     var productMaxOrder = emptyMap<String, Int>()
     var productCommission = emptyMap<String, Double>()
@@ -103,7 +92,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
 
     private fun productOf(symbol: String) = if (symbol == "MES" || symbol == "MES2") "MES" else symbol.dropLast(2)
 
-    private suspend fun handle(socket: FakeSocket, m: ProtoMessage) {
+    private fun handle(socket: FakeSocket, m: ProtoMessage) {
         requests += m
         val id = m.userMsg()
         fun reply(template: Int, terminal: Boolean = true, codes: List<String> = listOf("0"), build: ProtoWriter.() -> Unit = {}) = socket.push {
@@ -192,12 +181,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                 frontMonthNoData -> reply(Rt.RESPONSE_FRONT_MONTH, codes = listOf("7", "no data"))
                 else -> reply(Rt.RESPONSE_FRONT_MONTH) { string(Rf.SYMBOL, m.str(Rf.SYMBOL) ?: ""); string(Rf.EXCHANGE, "CME"); string(Rf.TRADING_SYMBOL, "${m.str(Rf.SYMBOL)}Z6"); string(Rf.TRADING_EXCHANGE, "CME"); bool(Rf.IS_FRONT_MONTH, true) }
             }
-            Rt.REQUEST_PRODUCT_CODES -> {
-                if (productCodesDelayMs > 0) delay(productCodesDelayMs)
-                parts(Rt.RESPONSE_PRODUCT_CODES, productCodes[m.str(Rf.EXCHANGE)].orEmpty().map { code ->
-                    { string(Rf.EXCHANGE, m.str(Rf.EXCHANGE) ?: ""); string(Rf.PRODUCT_CODE, code) }
-                })
-            }
+            Rt.REQUEST_PRODUCT_CODES -> parts(Rt.RESPONSE_PRODUCT_CODES, productCodes[m.str(Rf.EXCHANGE)].orEmpty().map { code -> { string(Rf.EXCHANGE, m.str(Rf.EXCHANGE) ?: ""); string(Rf.PRODUCT_CODE, code) } })
             Rt.REQUEST_PRODUCT_RMS_INFO -> parts(Rt.RESPONSE_PRODUCT_RMS_INFO, productMaxOrder.map { (code, limit) -> { string(Rf.PRODUCT_CODE, code); int32(Rf.MAX_ORDER_QUANTITY, limit); productCommission[code]?.let { double(Rf.COMMISSION_FILL_RATE, it) } } })
             Rt.REQUEST_MARKET_DATA_UPDATE -> {
                 if (silentDepth && m.long(Rf.UPDATE_BITS) == RithmicEnums.UPDATE_ORDER_BOOK.toLong() && m.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE) return
@@ -212,10 +196,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                     int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt()); int32(Rf.USECS, 250_000)
                 }
             }
-            Rt.REQUEST_TIME_BAR_UPDATE -> {
-                if (holdTimeBarReply(m)) heldTimeBarReplies += { reply(Rt.RESPONSE_TIME_BAR_UPDATE) }
-                else reply(Rt.RESPONSE_TIME_BAR_UPDATE)
-            }
+            Rt.REQUEST_TIME_BAR_UPDATE -> reply(Rt.RESPONSE_TIME_BAR_UPDATE)
             Rt.REQUEST_TICK_BAR_UPDATE -> reply(Rt.RESPONSE_TICK_BAR_UPDATE)
             Rt.REQUEST_TICK_BAR_REPLAY -> {
                 val symbol = m.str(Rf.SYMBOL) ?: ""
@@ -227,27 +208,23 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                 reply(Rt.RESPONSE_TICK_BAR_REPLAY)
             }
             Rt.REQUEST_TIME_BAR_REPLAY -> {
-                fun replay() {
-                    timeBarRows?.invoke(m)?.let { parts(Rt.RESPONSE_TIME_BAR_REPLAY, it); return }
-                    val symbol = m.str(Rf.SYMBOL) ?: ""
-                    val alias = frontMonthAlias && symbol == "MES"
-                    // The answer the real server gives for an expired month, and on a system without an alias.
-                    if (!alias && symbol !in knownSymbols) { reply(Rt.RESPONSE_TIME_BAR_REPLAY, codes = listOf("7", "reference data not available")); return }
-                    // Second bars count their period in seconds, minute bars in minutes.
-                    val seconds = m.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND
-                    val period = (m.int(Rf.BAR_PERIOD) ?: 1) * if (seconds) 1L else 60L
-                    val lastClose = FAKE_TIME / 1_000 / period * period
-                    val wanted = ((if (alias) aliasBars else bars) downTo 1).filter { back ->
-                        val marker = lastClose - (back - 1) * period
-                        !filterHistoryRange || marker in (m.int(Rf.START_INDEX) ?: 0).toLong()..(m.int(Rf.FINISH_INDEX) ?: Int.MAX_VALUE).toLong()
-                    }.take(maxHistoryReplyBars)
-                    parts(Rt.RESPONSE_TIME_BAR_REPLAY, wanted.map { back -> {
-                        string(Rf.SYMBOL, m.str(Rf.SYMBOL) ?: ""); string(Rf.EXCHANGE, "CME"); int32(Rf.BAR_TYPE, if (seconds) RithmicEnums.BAR_SECOND else RithmicEnums.BAR_MINUTE); string(Rf.BAR_PERIOD, (if (seconds) period else period / 60).toString())
-                        int32(Rf.BAR_MARKER, (lastClose - (back - 1) * period).toInt()); int64(Rf.BAR_VOLUME, 100L * back)
-                        double(Rf.OPEN_PRICE, 5499.0); double(Rf.HIGH_PRICE, 5501.0); double(Rf.LOW_PRICE, 5498.5); double(Rf.CLOSE_PRICE, 5500.0)
-                    } })
-                }
-                if (holdTimeBarReply(m)) heldTimeBarReplies += ::replay else replay()
+                val symbol = m.str(Rf.SYMBOL) ?: ""
+                val alias = frontMonthAlias && symbol == "MES"
+                // The answer the real server gives for an expired month, and on a system without an alias.
+                if (!alias && symbol !in knownSymbols) { reply(Rt.RESPONSE_TIME_BAR_REPLAY, codes = listOf("7", "reference data not available")); return }
+                // Second bars count their period in seconds, minute bars in minutes.
+                val seconds = m.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND
+                val period = (m.int(Rf.BAR_PERIOD) ?: 1) * if (seconds) 1L else 60L
+                val lastClose = FAKE_TIME / 1_000 / period * period
+                val wanted = ((if (alias) aliasBars else bars) downTo 1).filter { back ->
+                    val marker = lastClose - (back - 1) * period
+                    !filterHistoryRange || marker in (m.int(Rf.START_INDEX) ?: 0).toLong()..(m.int(Rf.FINISH_INDEX) ?: Int.MAX_VALUE).toLong()
+                }.take(maxHistoryReplyBars)
+                parts(Rt.RESPONSE_TIME_BAR_REPLAY, wanted.map { back -> {
+                    string(Rf.SYMBOL, m.str(Rf.SYMBOL) ?: ""); string(Rf.EXCHANGE, "CME"); int32(Rf.BAR_TYPE, if (seconds) RithmicEnums.BAR_SECOND else RithmicEnums.BAR_MINUTE); string(Rf.BAR_PERIOD, (if (seconds) period else period / 60).toString())
+                    int32(Rf.BAR_MARKER, (lastClose - (back - 1) * period).toInt()); int64(Rf.BAR_VOLUME, 100L * back)
+                    double(Rf.OPEN_PRICE, 5499.0); double(Rf.HIGH_PRICE, 5501.0); double(Rf.LOW_PRICE, 5498.5); double(Rf.CLOSE_PRICE, 5500.0)
+                } })
             }
             Rt.REQUEST_NEW_ORDER, Rt.REQUEST_BRACKET_ORDER -> {
                 val response = if (m.templateId == Rt.REQUEST_NEW_ORDER) Rt.RESPONSE_NEW_ORDER else Rt.RESPONSE_BRACKET_ORDER

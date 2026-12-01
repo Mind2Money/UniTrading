@@ -291,14 +291,6 @@ internal fun barPeriod(timeframe: Timeframe): Int = when {
     else -> timeframe.seconds / Timeframe.MINUTE
 }
 
-internal fun requiresBarPeriod(timeframe: Timeframe): Boolean =
-    timeframe.seconds > Timeframe.MINUTE && !timeframe.isDaily
-
-/** Present metadata must match. Correlated replay rows may omit metadata the request already supplies. */
-internal fun timeBarMatches(bar: ProtoMessage, timeframe: Timeframe): Boolean =
-    (!bar.has(Rf.BAR_TYPE) || bar.int(Rf.BAR_TYPE) == barType(timeframe)) &&
-        (!bar.has(Rf.BAR_PERIOD) || parseTicks(bar, Rf.BAR_PERIOD) == barPeriod(timeframe).toLong())
-
 /**
  * Minute bars arrive with their close time; daily bars carry a YYYYMMDD date. Both become the bar's open time. Second
  * bars are read like minute bars; that their marker is the close time too has not been seen on a live server.
