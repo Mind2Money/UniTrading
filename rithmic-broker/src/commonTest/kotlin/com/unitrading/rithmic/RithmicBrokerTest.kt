@@ -1557,7 +1557,7 @@ class RithmicBrokerTest {
             replayOverride = { request ->
                 when {
                     request.int(Rf.BAR_PERIOD) == 1 && request.int(Rf.START_INDEX)?.toLong() == start / 1_000 -> source
-                    request.int(Rf.BAR_PERIOD) == 60 && request.int(Rf.START_INDEX)?.toLong() == start / 1_000 -> emptyList()
+                    request.int(Rf.BAR_PERIOD) == 60 && request.int(Rf.START_INDEX)?.toLong() == (start - Timeframe.H1.millis) / 1_000 -> emptyList()
                     else -> null
                 }
             }
@@ -1943,6 +1943,89 @@ class RithmicBrokerTest {
         }
         runCurrent()
         assertEquals(forming, broker.history("MESZ6", Timeframe.M5).last())
+    }
+
+    @Test fun theNativeMinuteCloseUpdatesTheChartBeforeHistoricalReplay() = runTest {
+        val symbol = "MESZ6"
+        val frame = Timeframe.M5
+        val fiveHours = Timeframe.ofMinutes(300)
+        val start = barStart(FAKE_TIME, frame)
+        val end = start + frame.millis
+        var clock = end - 30_000L
+        val server = FakeRithmicServer().apply { replayOverride = { emptyList() } }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { clock })
+        broker.connect()
+        broker.watchAll(listOf(symbol to frame, symbol to fiveHours))
+        runCurrent()
+
+        val historyPlant = server.plant(RithmicEnums.INFRA_HISTORY)
+        fun nativeClose(exchange: String = "CME", snapshot: Boolean = false) = historyPlant.push {
+            int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, exchange)
+            int32(Rf.BAR_TYPE, RithmicEnums.BAR_MINUTE); string(Rf.BAR_PERIOD, "300")
+            int32(Rf.BAR_MARKER, (end / 1_000).toInt()); bool(Rf.IS_SNAPSHOT, snapshot)
+            double(Rf.OPEN_PRICE, 7417.75); double(Rf.HIGH_PRICE, 7419.25); double(Rf.LOW_PRICE, 7416.75)
+            double(Rf.CLOSE_PRICE, 7418.5); int64(Rf.BAR_VOLUME, 579)
+        }
+        nativeClose(); runCurrent()
+        assertTrue(broker.history(symbol, frame).isEmpty(), "a client must not publish a forming snapshot as a close")
+        clock = end - 1_200L
+        nativeClose(exchange = "CBOT"); nativeClose(snapshot = true); runCurrent()
+        assertTrue(broker.history(symbol, frame).isEmpty())
+        nativeClose(); runCurrent()
+        val closed = Candle(start, 741775, 741925, 741675, 741850, 579)
+        assertEquals(listOf(closed), broker.history(symbol, frame))
+        assertTrue(broker.history(symbol, fiveHours).isEmpty(), "the native 300 seconds are not 300 minutes")
+        assertTrue(broker.cachedHistory(symbol, frame).candles.isEmpty())
+
+        val ticker = server.plant(RithmicEnums.INFRA_TICKER)
+        fun trade(at: Long) = ticker.push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, symbol); int32(Rf.SSBOE, (at / 1_000).toInt())
+            double(Rf.TRADE_PRICE, 7419.0); int32(Rf.TRADE_SIZE, 2)
+        }
+        trade(end - 1_000L); runCurrent()
+        assertEquals(listOf(closed), broker.history(symbol, frame), "a late trade cannot rewrite the native close")
+        clock = end
+        trade(end); runCurrent()
+        assertEquals(listOf(closed, Candle(end, 741900, 741900, 741900, 741900, 2)), broker.history(symbol, frame))
+        val minuteRequests = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 }
+        advanceTimeBy(6_000); runCurrent()
+        assertEquals(minuteRequests, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun theFirstTradeStartsTheNewBucketWhileTheMissedCloseIsRetried() = runTest {
+        val symbol = "MESZ6"
+        val frame = Timeframe.M5
+        val start = barStart(FAKE_TIME, frame)
+        val end = start + frame.millis
+        var clock = end - 3_000L
+        val closed = Candle(start, 741775, 741925, 741675, 741850, 579)
+        var retries = 0
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request ->
+                if (request.int(Rf.BAR_PERIOD) == 5 && request.int(Rf.START_INDEX)?.toLong() == (start - frame.millis) / 1_000 &&
+                    ++retries == 3) listOf(closed) else emptyList()
+            }
+        }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { clock })
+        broker.connect(); broker.watch(symbol, frame); runCurrent()
+        assertTrue(broker.history(symbol, frame).isEmpty())
+        clock = end + 1_000L
+        server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, symbol); int32(Rf.SSBOE, (clock / 1_000).toInt())
+            double(Rf.TRADE_PRICE, 7419.0); int32(Rf.TRADE_SIZE, 2)
+        }
+        runCurrent()
+        val forming = Candle(end, 741900, 741900, 741900, 741900, 2)
+        assertEquals(listOf(forming), broker.history(symbol, frame))
+        advanceTimeBy(5_001); runCurrent()
+        assertEquals(2, retries)
+        assertEquals(listOf(forming), broker.history(symbol, frame))
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals(listOf(closed, forming), broker.history(symbol, frame))
+        advanceTimeBy(40_000); runCurrent()
+        assertEquals(3, retries)
+        broker.disconnect(); runCurrent()
     }
 
     /** Each open chart keeps its own live bars: a bar names its interval, and a trade extends every intraday chart of its contract. */

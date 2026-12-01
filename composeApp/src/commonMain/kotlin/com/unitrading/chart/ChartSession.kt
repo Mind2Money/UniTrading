@@ -5,6 +5,8 @@ import com.unitrading.broker.Quote
 import com.unitrading.broker.Timeframe
 import com.unitrading.broker.aggregateRegularMinutes
 import com.unitrading.broker.isRegularSessionTime
+import com.unitrading.broker.regularBucketEnd
+import com.unitrading.broker.regularChartBucket
 import com.unitrading.broker.supportsRegularHistory
 import com.unitrading.broker.supportsRegularSymbol
 import kotlinx.datetime.TimeZone
@@ -16,6 +18,15 @@ internal fun isRegularChartTime(timeMs: Long): Boolean = isRegularSessionTime(ti
 /** Restrict background warming to weekday session hours; holidays follow the broker's data availability. */
 internal fun isRegularWarmTime(timeMs: Long): Boolean = isRegularSessionTime(timeMs) &&
     Instant.fromEpochMilliseconds(timeMs).toLocalDateTime(TimeZone.of("America/Chicago")).date.dayOfWeek.ordinal < 5
+
+/** The live clock can enter a new bucket before its first candle is available. */
+internal fun rithmicIntradayCountdown(symbol: String, timeframe: Timeframe, regular: Boolean, nowMs: Long): String? {
+    if (timeframe.isDaily) return null
+    if (!regular) return barCountdown(nowMs - nowMs % timeframe.millis, timeframe.millis, nowMs)
+    if (!isRegularWarmTime(nowMs)) return null
+    val start = regularChartBucket(symbol, timeframe, nowMs) ?: return null
+    return barCountdown(start, regularBucketEnd(start, timeframe) - start, nowMs)
+}
 
 /** The chart's reference line is separate from the bid and ask used by trading. */
 internal data class ChartPriceDisplay(val bid: Long, val ask: Long?, val rthClose: Boolean)

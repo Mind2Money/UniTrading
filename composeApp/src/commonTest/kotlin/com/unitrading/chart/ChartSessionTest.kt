@@ -8,6 +8,16 @@ import kotlin.test.*
 import kotlin.time.Instant
 
 class ChartSessionTest {
+    @Test fun rithmicCountdownFollowsTheLiveBucketAndRegularSessionClose() {
+        fun at(time: String, timeframe: Timeframe, regular: Boolean = false) =
+            rithmicIntradayCountdown("@MES", timeframe, regular, Instant.parse(time).toEpochMilliseconds())
+        assertEquals("00:01", at("2026-12-02T19:29:59Z", Timeframe.M5))
+        assertEquals("05:00", at("2026-12-02T19:30:00Z", Timeframe.M5))
+        assertEquals("00:10", at("2026-12-02T21:14:50Z", Timeframe.H1, regular = true))
+        assertNull(at("2026-12-02T21:15:00Z", Timeframe.H1, regular = true))
+        assertNull(at("2026-12-02T19:30:00Z", Timeframe.D1))
+    }
+
     @Test fun backgroundWarmFollowsWeekdaySessionAcrossDaylightSaving() {
         fun warm(value: String) = isRegularWarmTime(Instant.parse(value).toEpochMilliseconds())
         assertFalse(warm("2026-03-06T14:29:59Z"))

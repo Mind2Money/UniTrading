@@ -296,9 +296,18 @@ fun TradingChart(
         }
     }
     val nowMs = if (remote) wallClockMs.takeIf { it > 0 } else quote?.timeMs
-    val countdown = if (rangeBars != null) null else candles.lastOrNull()?.let { last -> nowMs?.let { barCountdown(last.timeMs, periodMs, it) } }
     val connectedAt = remember(accountKey, instrument.symbol, connected) { if (remote) Clock.System.now().toEpochMilliseconds() else quote?.timeMs ?: 0L }
     val marketState = marketSessionState(instrument, chrome.statusQuote ?: quote, connected, nowMs ?: 0L, connectedAt)
+    val rithmic = when (environment) {
+        BrokerEnvironment.RITHMIC_TEST, BrokerEnvironment.RITHMIC_PAPER, BrokerEnvironment.RITHMIC_LIVE -> true
+        else -> false
+    }
+    val countdown = when {
+        rangeBars != null || nowMs == null -> null
+        rithmic && chrome.replayAxisSession == null && !timeframe.isDaily ->
+            if (marketState == MarketSessionState.OPEN) rithmicIntradayCountdown(instrument.symbol, timeframe, chrome.regularSession, nowMs) else null
+        else -> candles.lastOrNull()?.let { barCountdown(it.timeMs, periodMs, nowMs) }
+    }
     // This quote is only painted; order previews, gestures and trading still use `quote`.
     val displayQuote = quote ?: chrome.statusQuote
     val chartPrice = chartPriceDisplay(chrome.regularSession, nowMs, candles.lastOrNull()?.close, displayQuote)
@@ -592,7 +601,11 @@ fun TradingChart(
                 toolbar(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp))
                 DividerLine()
             }
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { EmptyState("暂无行情", chrome.sessionNotice ?: "等待交易商提供历史 K 线。", icon = com.unitrading.ui.AppIcons.Candlestick) }
+            val waiting = chrome.sessionNotice ?: "等待交易商提供历史 K 线。"
+            val message = if (axis.showCountdown && countdown != null) "$waiting 距离收线 $countdown" else waiting
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                EmptyState("暂无行情", message, icon = com.unitrading.ui.AppIcons.Candlestick)
+            }
         } else {
             // The toolbar, legend and navigation float over the plot instead of taking their own banner above it.
             val crosshairState = crosshair?.let { index -> "$index@" + (crosshairY?.takeIf { it in top..plotBottom }?.let { scale.price(it, instrument.tickSize).toString() } ?: "none") } ?: "none"

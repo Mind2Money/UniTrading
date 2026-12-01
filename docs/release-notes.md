@@ -7,6 +7,7 @@
 - Rithmic 的图表、Range 和回放按需向券商读取历史，跳过旧的本机缓存。历史加载先分批显示最近 2,000 根已完成 K 线，再补充更早的历史。断线后重新取数，恢复实时订阅。
 - Tradovate 为打开图表的品种预加载 1、5、15、60 分钟 K 线，并从缓存末端补取缺失历史。每个数据源最多同时运行两个历史请求，并为当前图表保留名额。Range 历史按打开的图表逐个请求。
 - Rithmic 切换品种或周期时先补齐当前日内 K 线的历史，再接续实时成交。
+- Rithmic 日内图表根据实时报价和周期显示倒计时。分钟 K 线优先用券商原生收线推送校正，未收到时补查该根历史。已连续订阅成交时，新周期的第一笔成交即可画出新 K 线。
 - Rithmic 登录默认选择 LucidTrading 和香港网关，网关下拉框提供 11 个地区。
 
 - 桌面和平板打开的图表标签及分屏持续接收各自周期的实时 K 线，切回时可查看已接收的更新。
@@ -20,6 +21,7 @@
 - Rithmic time charts, Range charts and replay request history from the broker on demand, skipping older on-disk caches. Recent history appears in batches before older pages load. On reconnect the charts request fresh history and restore live subscriptions.
 - Tradovate preloads 1, 5, 15 and 60-minute candles for open chart symbols and fetches missing history from its cached endpoint. Each provider has up to two simultaneous historical requests, with a slot reserved for the focused chart. Open Range charts request their history one at a time.
 - Rithmic rebuilds the forming intraday candle from verified history and live trades when changing symbols or intervals.
+- Rithmic intraday charts count down from the live quote and interval. Native minute-bar closes update the chart immediately, with a targeted replay if the close is missing. A continuously subscribed stream can start the new candle from its first trade.
 - Rithmic login defaults to LucidTrading and Hong Kong, with 11 gateway locations available.
 
 - Keep the candle series for open desktop and tablet tabs and split charts updating while another tab is selected.
