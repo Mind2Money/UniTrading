@@ -1526,6 +1526,7 @@ class RithmicBroker(
         val cachedTimes = cached.mapTo(mutableSetOf()) { it.timeMs }
         val trustedTimes = trustedCache.mapTo(mutableSetOf()) { it.timeMs }
         var skippedTrustedCache = false
+        var previousWindowWasEmpty = false
         val maxPages = ((chartCacheBars.toLong() * 4 + 898) / 899 + 2).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         var holdsBackfill = false
         try {
@@ -1538,7 +1539,7 @@ class RithmicBroker(
                 }
                 val pageBars = when {
                     pages == 1 && cached.isEmpty() -> RITHMIC_FIRST_PAGE_BARS
-                    cached.isEmpty() && recentMissing > 0 -> minOf(899, recentMissing)
+                    cached.isEmpty() && recentMissing > 0 -> if (previousWindowWasEmpty) 899 else minOf(899, recentMissing)
                     else -> 899
                 }
                 val from = (until - minOf(window, span * pageBars)).coerceAtLeast(floor)
@@ -1552,6 +1553,7 @@ class RithmicBroker(
                 val previousCount = completedTimes.size
                 val received = reply.mapNotNull { candleFrom(it, spec, timeframe) }.filter { it.timeMs in from until until }
                 bars.addAll(received)
+                previousWindowWasEmpty = received.isEmpty()
                 received.forEach { bar ->
                     receivedTimes.add(bar.timeMs)
                     if (bar.timeMs <= end - span) completedTimes.add(bar.timeMs)
@@ -1565,7 +1567,11 @@ class RithmicBroker(
                 if (received.isNotEmpty() && (cached.isEmpty() && (!delivered || previousCount < RITHMIC_RECENT_BARS) ||
                         cached.isNotEmpty() && overlapsCache && !delivered)) {
                     delivered = true
-                    onFirstPage(bars.distinctBy(Candle::timeMs).sortedBy(Candle::timeMs))
+                    val ordered = bars.distinctBy(Candle::timeMs).sortedBy(Candle::timeMs)
+                    val visible = if (cached.isEmpty())
+                        ordered.filter { it.timeMs <= end - span }.takeLast(RITHMIC_RECENT_BARS) + ordered.filter { it.timeMs > end - span }
+                    else ordered
+                    onFirstPage(visible)
                 }
                 val freshCount = receivedTimes.size
                 if (freshCount >= chartCacheBars || overlapsCache && (cachedTimes + receivedTimes).size >= chartCacheBars) break

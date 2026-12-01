@@ -1422,6 +1422,31 @@ class RithmicBrokerTest {
         broker.disconnect(); runCurrent()
     }
 
+    @Test fun emptySessionGapNearTwoThousandDoesNotPreventFindingTheOlderBars() = runTest {
+        val frame = Timeframe.M5
+        val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
+        val recent = List(1_999) { i -> Candle(latest - (1_998 - i) * frame.millis, 549900, 550100, 549850, 550000, 100) }
+        val older = recent.first().copy(timeMs = recent.first().timeMs - 1_000 * frame.millis)
+        val source = listOf(older) + recent
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request -> if (request.int(Rf.BAR_PERIOD) == 5) {
+                val from = request.int(Rf.START_INDEX)!!.toLong() * 1_000
+                val until = request.int(Rf.FINISH_INDEX)!!.toLong() * 1_000
+                source.filter { it.timeMs + frame.millis in from..until }
+            } else null }
+        }
+        server.silentTimeReplay = { request -> request.int(Rf.BAR_PERIOD) == 5 &&
+            server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 } >= 7 }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, chartCacheBars = 10_000)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        assertEquals(2_000, broker.history("MESZ6", frame).size)
+        assertEquals(older.timeMs, broker.history("MESZ6", frame).first().timeMs)
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 } < 30,
+            "after an empty narrow window the search must widen across the session break")
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun olderBackfillTimeoutDoesNotStopAnAlreadyVerifiedLiveCandle() = runTest {
         val origin = testScheduler.currentTime
         val clock = { FAKE_TIME + testScheduler.currentTime - origin }
