@@ -130,7 +130,6 @@ class TradovateBroker(
     private val regularTargets = MutableStateFlow(RegularTargets())
     private val regularSeries = mutableMapOf<Pair<String, Timeframe>, RegularSeries>()
     private val regularRetryAt = mutableMapOf<Pair<String, Timeframe>, Long>()
-    private var readingRegular: Pair<String, Timeframe>? = null
     private val minuteRecoveryJobs = mutableMapOf<Pair<String, Timeframe>, Job>()
     private val regularDirty = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
     private val mutableRegularHistory = MutableStateFlow<Map<Pair<String, Timeframe>, List<Candle>>>(emptyMap())
@@ -171,10 +170,14 @@ class TradovateBroker(
     private val continuousChartRetryAfter = mutableMapOf<Pair<String, Timeframe>, Long>()
     /** Series read whole in the background so that their charts open from the cache, most wanted first. */
     private val preloadTargets = MutableStateFlow<List<Pair<String, Timeframe>>>(emptyList())
-    private val preloadWake = Channel<Unit>(Channel.CONFLATED)
+    private val preloadWake = Channel<Unit>(2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private fun wakePreload() { repeat(2) { preloadWake.trySend(Unit) } }
     private var preloadJob: Job? = null
-    private var preloading: Pair<String, Timeframe>? = null
-    private var preloadSeriesJob: Job? = null
+    /** Work is keyed by series and session type; at most two background readers run per connection. */
+    private val preloadRunning = mutableMapOf<Pair<Pair<String, Timeframe>, Boolean>, Job>()
+    private val preloadDeepRunning = mutableSetOf<Pair<String, Timeframe>>()
+    private val preloadDeepPending = mutableSetOf<Pair<String, Timeframe>>()
+    private val preloadDeepRetryAt = mutableMapOf<Pair<String, Timeframe>, Long>()
     private val preloadRetryAt = mutableMapOf<Pair<String, Timeframe>, Long>()
     private val preloadFailures = mutableMapOf<Pair<String, Timeframe>, Int>()
     private var preloadFailureStreak = 0
@@ -641,7 +644,7 @@ class TradovateBroker(
                         if (symbol in continuousRoutes) refreshContinuous(symbol)
                         syncWatchQuotes()
                         schedulePriceMonitors()
-                        preloadWake.trySend(Unit)
+                        wakePreload()
                     }
                 }
             }
@@ -1601,8 +1604,8 @@ class TradovateBroker(
         watchJobs[series] = scope.launch {
             chartWatchLock.withLock watchLock@ {
                 // The chart reads the series it shows itself; the background read of it would repeat every request.
-                lock.withLock { if (preloading == series) preloadSeriesJob?.cancel() }
-                preloadWake.trySend(Unit)
+                lock.withLock { preloadRunning[series to false]?.cancel() }
+                wakePreload()
                 val socket = marketSocket ?: return@launch
                 if (!marketReady) return@launch
                 val monitors = lock.withLock { charts.values.map { it.page }.filter { it.priceMonitor && it.series.first == symbol }.distinct() }
@@ -1839,11 +1842,13 @@ class TradovateBroker(
                     regularRetryAt.remove(key)
                     regularSeries[key]?.let { it.restart(); seedRegular(key, it) }
                 }
-                // A new foreground chart can take the one reader away from speculative preloading.
+                // A new regular-session chart takes priority over speculative preloading.
                 val foregroundChanged = next.visible.any { it !in previous.visible }
-                if ((foregroundChanged && readingRegular !in next.visible) || readingRegular?.let { it !in next.all } == true)
-                    preloadSeriesJob?.cancel()
-                preloadWake.trySend(Unit)
+                preloadRunning.forEach { (work, job) ->
+                    val (series, isRegular) = work
+                    if (foregroundChanged && (!isRegular || series !in next.visible) || isRegular && series !in next.all) job.cancel()
+                }
+                wakePreload()
             }
             // An unrelated historical range can still be in flight in the one network reader.
             for (key in next.visible) loadRegularDisk(key)
@@ -1961,8 +1966,15 @@ class TradovateBroker(
 
     override fun preloadHistory(series: List<Pair<String, Timeframe>>) {
         if (stopped) return
+        val previous = preloadTargets.value
         preloadTargets.value = series.distinct()
-        startPreload()
+        scope.launch {
+            lock.withLock {
+                preloadRunning.filterKeys { (work, regular) -> !regular && work !in preloadTargets.value }.values.forEach { it.cancel() }
+                if (preloadTargets.value.any { it !in previous }) preloadDeepRunning.mapNotNull { preloadRunning[it to false] }.forEach { it.cancel() }
+            }
+            startPreload()
+        }
     }
 
     /** One reader per connection: a reconnect ends the old one before the new connection starts its own. */
@@ -1970,12 +1982,16 @@ class TradovateBroker(
         if (stopped || preloadTargets.value.isEmpty() && regularTargets.value.all.isEmpty()) return
         scope.launch {
             lock.withLock { if (!stopped && preloadJob?.isActive != true) preloadJob = scope.launch { preloadLoop() } }
-            preloadWake.trySend(Unit)
+            wakePreload()
         }
     }
 
-    /** The disk first, so that every listed chart opens from memory; then the series the cache lacks, one at a time. */
-    private suspend fun preloadLoop() {
+    /** Two bounded background readers share work without disturbing live subscriptions. */
+    private suspend fun preloadLoop() = coroutineScope {
+        repeat(2) { launch { preloadWorker() } }
+    }
+
+    private suspend fun preloadWorker() = supervisorScope {
         while (!stopped) {
             val targets = preloadTargets.value
             val regular = regularTargets.value
@@ -1995,14 +2011,27 @@ class TradovateBroker(
                 if (!marketReady || marketSocket == null || time < preloadPausedUntil || regular != regularTargets.value) null
                 else {
                     val verifying = quoteWatchJobs.values.any { it.isActive } || continuousJob?.isActive == true
-                    val foreground = regular.visible.firstOrNull { (regularRetryAt[it] ?: 0) <= time }
-                    val eth = targets.firstOrNull { it !in watched && cachedHistory[it]?.isEmpty() == true && (preloadRetryAt[it] ?: 0) <= time }
-                    val rth = regular.prefetch.firstOrNull { (regularRetryAt[it] ?: 0) <= time }
+                    val foreground = regular.visible.firstOrNull { (it to true) !in preloadRunning && (regularRetryAt[it] ?: 0) <= time }
+                    val eth = targets.firstOrNull { series ->
+                        val bars = cachedHistory[series]
+                        series !in watched && (series to false) !in preloadRunning && bars != null &&
+                            (bars.isEmpty() || bars.last().timeMs <= time - 2 * series.second.millis) &&
+                            (preloadRetryAt[series] ?: 0) <= time
+                    }
+                    val rth = regular.prefetch.firstOrNull { (it to true) !in preloadRunning && (regularRetryAt[it] ?: 0) <= time }
+                    val primaryRunning = preloadRunning.keys.any { (series, isRegular) -> !isRegular && series in targets && series !in preloadDeepRunning }
+                    val deep = if (eth == null && !primaryRunning) targets.firstOrNull { series ->
+                        val bars = cachedHistory[series].orEmpty()
+                        series !in watched && (series to false) !in preloadRunning &&
+                            (series in preloadDeepPending || bars.size >= RECENT_GAP_BARS) &&
+                            bars.isNotEmpty() && bars.size < chartCacheBars && (preloadDeepRetryAt[series] ?: 0) <= time
+                    } else null
                     when {
-                        foreground != null -> foreground to true
+                        foreground != null -> Triple(foreground, true, false)
                         verifying -> null
-                        eth != null -> eth to false
-                        rth != null -> rth to true
+                        eth != null -> Triple(eth, false, false)
+                        rth != null -> Triple(rth, true, false)
+                        deep != null -> Triple(deep, false, true)
                         else -> null
                     }
                 }
@@ -2011,29 +2040,31 @@ class TradovateBroker(
                 withTimeoutOrNull(PRELOAD_IDLE_MS) { preloadWake.receive() }
                 continue
             }
-            val (next, isRegular) = work
-            try {
-                coroutineScope {
-                    val reader = launch(start = CoroutineStart.LAZY) { if (isRegular) fillRegular(next) else preloadSeries(next) }
-                    val owned = lock.withLock {
-                        val eligible = if (isRegular) regularTargets.value == regular && next in regular.all else next !in watched
-                        if (eligible) {
-                            preloading = if (isRegular) null else next
-                            readingRegular = if (isRegular) next else null
-                            preloadSeriesJob = reader
-                        }
-                        eligible
-                    }
-                    if (owned) reader.join() else reader.cancel()
-                }
-            } finally {
-                withContext(NonCancellable) { lock.withLock { preloading = null; readingRegular = null; preloadSeriesJob = null } }
+            val (next, isRegular, deep) = work
+            val reader = launch(start = CoroutineStart.LAZY) { if (isRegular) fillRegular(next) else preloadSeries(next, deep) }
+            val owned = lock.withLock {
+                val eligible = (next to isRegular) !in preloadRunning &&
+                    if (isRegular) regularTargets.value == regular && next in regular.all else next !in watched && next in preloadTargets.value
+                if (eligible) { preloadRunning[next to isRegular] = reader; if (deep) preloadDeepRunning.add(next) }
+                eligible
+            }
+            if (!owned) { reader.cancel(); continue }
+            try { reader.start(); reader.join() }
+            finally {
+                withContext(NonCancellable) { lock.withLock {
+                    if (preloadRunning[next to isRegular] === reader) preloadRunning.remove(next to isRegular)
+                    if (deep) preloadDeepRunning.remove(next)
+                } }
+                wakePreload()
             }
         }
     }
 
-    private suspend fun preloadSeries(series: Pair<String, Timeframe>) {
-        val bars = try { readSeries(series) }
+    private suspend fun preloadSeries(series: Pair<String, Timeframe>, deep: Boolean) {
+        val replayStarted = now()
+        val before = lock.withLock { cachedHistory[series].orEmpty() }
+        val depth = if (deep) chartCacheBars else minOf(chartCacheBars, RECENT_GAP_BARS)
+        val bars = try { readSeries(series, before, replayStarted, depth) }
             catch (_: TimeoutCancellationException) { null }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { null }
@@ -2046,40 +2077,67 @@ class TradovateBroker(
                     val failures = (preloadFailures[series] ?: 0) + 1
                     preloadFailures[series] = failures
                     preloadRetryAt[series] = time + PRELOAD_RETRY_MS * minOf(failures, 6)
+                    if (deep) preloadDeepRetryAt[series] = time + PRELOAD_RETRY_MS * minOf(failures, 6)
                     preloadPausedUntil = maxOf(preloadPausedUntil, time + minOf(PRELOAD_PAUSE_MS shl minOf(preloadFailureStreak++, 5), 2 * PRELOAD_RETRY_MS))
+                    preloadRunning.forEach { (work, job) -> if (!work.second && work.first != series) job.cancel() }
                 }
                 // The server has no bars for it; asking again at once would never end.
-                bars.isEmpty() -> { preloadFailureStreak = 0; preloadRetryAt[series] = time + PRELOAD_EMPTY_RETRY_MS }
+                bars.isEmpty() -> { preloadFailureStreak = 0; preloadRetryAt[series] = time + PRELOAD_EMPTY_RETRY_MS; if (deep) preloadDeepRetryAt[series] = time + PRELOAD_EMPTY_RETRY_MS }
                 else -> {
                     preloadFailureStreak = 0
                     preloadFailures.remove(series)
-                    preloadRetryAt.remove(series)
+                    preloadRetryAt[series] = time + if (bars.lastOrNull()?.timeMs == before.lastOrNull()?.timeMs)
+                        PRELOAD_EMPTY_RETRY_MS else maxOf(60_000L, series.second.millis)
                     // Opened meanwhile: the chart has its own load of this series, and shows that.
                     if (series in watched) return
-                    cachedHistory[series] = bars
-                    history = history + (series to bars)
-                    dirtyHistory[series] = bars
-                    cacheRevision++
-                    scheduleCandleCacheSave()
+                    val closed = bars.filter { it.timeMs <= replayStarted - series.second.millis }
+                        .let { if (before.isEmpty() || deep && before.size <= chartCacheBars) it.takeLast(depth) else it }
+                    cachedHistory[series] = closed
+                    history = history + (series to bars.takeLast(chartCacheBars))
+                    if (!deep && before.isEmpty() && closed.size >= depth && depth < chartCacheBars) preloadDeepPending.add(series)
+                    if (deep) {
+                        if (closed.size >= chartCacheBars) preloadDeepPending.remove(series)
+                        else preloadDeepRetryAt[series] = time + PRELOAD_EMPTY_RETRY_MS
+                    }
+                    if (closed.isNotEmpty()) {
+                        dirtyHistory[series] = closed
+                        cacheRevision++
+                        scheduleCandleCacheSave()
+                    }
                 }
             }
         }
     }
 
-    /** The requests a fresh chart makes, without the chart. Null when the series could not be read whole. */
-    private suspend fun readSeries(series: Pair<String, Timeframe>): List<Candle>? {
-        val load = ChartLoad(emptyList(), chartHistoryFloor(series.second, now(), chartCacheBars), maxFreshPages = if (chartCacheBars > CHART_BARS) 240 else MAX_FRESH_HISTORY_PAGES, targetBars = chartCacheBars)
-        var range = chartTimeRange(emptyList())
-        var historyOnly = false
+    /** Backfill a saved series from its verified end, never checkpointing an unjoined or forming candle. */
+    private suspend fun readSeries(series: Pair<String, Timeframe>, previous: List<Candle>, startedAt: Long, depth: Int): List<Candle>? {
+        val cached = previous.filter { it.timeMs <= startedAt - series.second.millis }
+        // Request one extra, since the newest returned candle may still be forming.
+        val target = depth + 1
+        val load = ChartLoad(cached, chartHistoryFloor(series.second, startedAt, depth),
+            maxFreshPages = if (chartCacheBars > CHART_BARS) 240 else MAX_FRESH_HISTORY_PAGES,
+            targetBars = target, gapCapacity = if (cached.isEmpty()) target else chartCacheCapacity)
+        var from: Long? = cached.lastOrNull()?.let { recentGapStart(series.second, it.timeMs, startedAt) }
+        var range = from?.let { chartBackfillRange(it, startedAt) } ?: chartTimeRange(emptyList())
+        var historyOnly = from != null
         while (true) {
-            lock.withLock { load.beginPage() }
+            lock.withLock { load.beginPage(from) }
             preloadPage(series, load, range, historyOnly)
             val before = lock.withLock {
                 if (load.failed) return null
+                load.takeJoinedCheckpoint(series.second, startedAt)?.let { checkpoint ->
+                    if (series !in watched) {
+                        cachedHistory[series] = checkpoint
+                        dirtyHistory[series] = checkpoint
+                        cacheRevision++
+                        scheduleCandleCacheSave()
+                    }
+                }
                 if (load.complete) return load.candles
                 load.nextPageBefore ?: return null
             }
-            range = chartBackfillRange(requireNotNull(load.floor), before)
+            from = requireNotNull(load.floor)
+            range = chartBackfillRange(from, before)
             historyOnly = true
         }
     }

@@ -33,6 +33,15 @@ class MarketWatchPreferencesTest {
         assertTrue(historyPreloadSeries(emptyList(), "@MES", Timeframe.M5, starred).isEmpty())
     }
 
+    @Test fun openTabSymbolsReadTheSevenTimeIntervalsFirstWithoutDuplicates() {
+        val frames = listOf(1, 3, 5, 10, 15, 30, 60).map(Timeframe::ofMinutes)
+        val preloads = historyPreloadSeries(listOf("@ES"), "MESZ6", Timeframe.M5, listOf(Timeframe.M1),
+            listOf("MESZ6", "MNQZ6", "MESZ6"))
+        assertEquals(frames.flatMap { listOf("MESZ6" to it, "MNQZ6" to it) }, preloads.take(14))
+        assertEquals(preloads.size, preloads.distinct().size)
+        assertTrue(preloads.contains("@ES" to Timeframe.M5))
+    }
+
     @Test fun futuresDefaultsAreAddedOnlyForANewBrokerList() {
         val store = MemorySnapshotStore()
         val prefs = MarketWatchPreferences(store)

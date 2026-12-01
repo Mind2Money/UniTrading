@@ -143,8 +143,13 @@ class RithmicBroker(
     private val rangeSubscriptions = mutableMapOf<RangeSeries, RithmicRangeStream>()
     /** Series read whole in the background so that their charts open from the cache, most wanted first. */
     private val preloadTargets = MutableStateFlow<List<Pair<String, Timeframe>>>(emptyList())
-    private val preloadWake = Channel<Unit>(Channel.CONFLATED)
+    private val preloadWake = Channel<Unit>(2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private fun wakePreload() { repeat(2) { preloadWake.trySend(Unit) } }
     private var preloadJob: Job? = null
+    private val preloadRunning = mutableMapOf<Pair<String, Timeframe>, Job>()
+    private val preloadDeepRunning = mutableSetOf<Pair<String, Timeframe>>()
+    private val preloadDeepPending = mutableSetOf<Pair<String, Timeframe>>()
+    private val preloadDeepRetryAt = mutableMapOf<Pair<String, Timeframe>, Long>()
     private val preloadRetryAt = mutableMapOf<Pair<String, Timeframe>, Long>()
     private val preloadFailures = mutableMapOf<Pair<String, Timeframe>, Int>()
     private var accountFlows = emptyMap<String, MutableStateFlow<AccountSnapshot>>()
@@ -245,7 +250,7 @@ class RithmicBroker(
         watched.forEach { startWatch(it, restart = true) }
         reconcileRangeCharts()
         refreshQuoteWatch()
-        preloadWake.trySend(Unit)
+        wakePreload()
         scope.launch { syncOrderFlow() }
         startMaintenance()
         productListJob?.cancel()
@@ -1244,6 +1249,7 @@ class RithmicBroker(
         val previous = watched
         watched = next
         (previous - next.toSet()).forEach(::stopWatch)
+        scope.launch { lock.withLock { next.mapNotNull { preloadRunning[it] } }.forEach { it.cancel() } }
         // A change of focus refreshes that chart, but an in-flight request is not restarted.
         next.forEachIndexed { index, one -> if (index == 0 || one !in previous) startWatch(one) }
     }
@@ -1471,16 +1477,24 @@ class RithmicBroker(
 
     override fun preloadHistory(series: List<Pair<String, Timeframe>>) {
         if (stopped) return
+        val previous = preloadTargets.value
         preloadTargets.value = series.distinct()
-        if (series.isEmpty()) return
         scope.launch {
-            lock.withLock { if (!stopped && preloadJob?.isActive != true) preloadJob = scope.launch { preloadLoop() } }
-            preloadWake.trySend(Unit)
+            lock.withLock {
+                preloadRunning.filterKeys { it !in preloadTargets.value }.values.forEach { it.cancel() }
+                if (preloadTargets.value.any { it !in previous }) preloadDeepRunning.mapNotNull { preloadRunning[it] }.forEach { it.cancel() }
+                if (!stopped && preloadTargets.value.isNotEmpty() && preloadJob?.isActive != true) preloadJob = scope.launch { preloadLoop() }
+            }
+            wakePreload()
         }
     }
 
-    /** The disk first, so that every listed chart opens from memory; then the series the cache lacks, one at a time. */
-    private suspend fun preloadLoop() {
+    /** Two bounded background readers. Foreground chart subscriptions remain independent. */
+    private suspend fun preloadLoop() = coroutineScope {
+        repeat(2) { launch { preloadWorker() } }
+    }
+
+    private suspend fun preloadWorker() = supervisorScope {
         while (!stopped) {
             val targets = preloadTargets.value
             for (series in targets) {
@@ -1488,36 +1502,70 @@ class RithmicBroker(
                 val bars = candleCache.read(series, now())
                 lock.withLock { if (series !in history) history = history + (series to bars) }
             }
-            val next = lock.withLock {
+            val work = lock.withLock {
                 val time = now()
                 if (!marketReady) null
-                else targets.firstOrNull { it !in watched && history[it]?.let { bars -> bars.isEmpty() || chartCacheBars > RITHMIC_CHART_BARS && bars.size < chartCacheBars } == true && (preloadRetryAt[it] ?: 0) <= time }
+                else {
+                    val primary = targets.firstOrNull { series ->
+                        val bars = history[series]
+                        series !in watched && series !in preloadRunning && bars != null &&
+                            (bars.isEmpty() || bars.last().timeMs <= time - 2 * series.second.millis) && (preloadRetryAt[series] ?: 0) <= time
+                    }
+                    val primaryRunning = preloadRunning.keys.any { it in targets && it !in preloadDeepRunning }
+                    val deep = if (primary == null && !primaryRunning) targets.firstOrNull { series ->
+                        val bars = history[series].orEmpty()
+                        series !in watched && series !in preloadRunning && bars.isNotEmpty() && bars.size < chartCacheBars &&
+                            (series in preloadDeepPending || bars.size >= RITHMIC_RECENT_BARS) &&
+                            (preloadDeepRetryAt[series] ?: 0) <= time
+                    } else null
+                    primary?.let { it to false } ?: deep?.let { it to true }
+                }
             }
-            if (next == null) {
+            if (work == null) {
                 withTimeoutOrNull(PRELOAD_IDLE_MS) { preloadWake.receive() }
                 continue
             }
-            val wait = try { preloadSeries(next) }
+            val (next, deep) = work
+            val reader = async(start = CoroutineStart.LAZY) {
+                try { preloadSeries(next, deep) }
                 catch (_: TimeoutCancellationException) { null }
                 catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { null }
-            lock.withLock {
-                when (wait) {
-                    0L -> { preloadFailures.remove(next); preloadRetryAt.remove(next) }
-                    // A failed series lets the others go first, and waits longer each time it fails.
-                    null -> {
-                        val failures = (preloadFailures[next] ?: 0) + 1
-                        preloadFailures[next] = failures
-                        preloadRetryAt[next] = now() + PRELOAD_RETRY_MS * minOf(failures, 6)
+            }
+            val claimed = lock.withLock {
+                if (next in watched || next in preloadRunning || next !in preloadTargets.value) false
+                else { preloadRunning[next] = reader; if (deep) preloadDeepRunning.add(next); true }
+            }
+            if (!claimed) { reader.cancel(); continue }
+            try {
+                reader.start()
+                val wait = try { reader.await() }
+                    catch (cancel: CancellationException) { if (!currentCoroutineContext().isActive) throw cancel else 0L }
+                lock.withLock {
+                    if (deep) preloadDeepRetryAt[next] = now() + when (wait) { null -> PRELOAD_RETRY_MS; 0L -> PRELOAD_IDLE_MS; else -> wait }
+                    else when (wait) {
+                        0L -> { preloadFailures.remove(next); preloadRetryAt[next] = now() + PRELOAD_IDLE_MS }
+                        // A failed series lets the others go first, and waits longer each time it fails.
+                        null -> {
+                            val failures = (preloadFailures[next] ?: 0) + 1
+                            preloadFailures[next] = failures
+                            preloadRetryAt[next] = now() + PRELOAD_RETRY_MS * minOf(failures, 6)
+                        }
+                        else -> preloadRetryAt[next] = now() + wait
                     }
-                    else -> preloadRetryAt[next] = now() + wait
                 }
+            } finally {
+                withContext(NonCancellable) { lock.withLock {
+                    if (preloadRunning[next] === reader) preloadRunning.remove(next)
+                    preloadDeepRunning.remove(next)
+                } }
+                wakePreload()
             }
         }
     }
 
     /** Reads [series] whole and caches it. Returns how long to wait before asking again; 0 once it is stored or the chart has taken it over. */
-    private suspend fun preloadSeries(series: Pair<String, Timeframe>): Long {
+    private suspend fun preloadSeries(series: Pair<String, Timeframe>, deep: Boolean): Long {
         val (symbol, timeframe) = series
         val plant = historyPlant ?: return PRELOAD_ROUTE_RETRY_MS
         // A continuous series waits for the front month, which the watch list resolves.
@@ -1529,8 +1577,16 @@ class RithmicBroker(
         val cached = lock.withLock { history[series].orEmpty() }
         val trustedCache = candleCache.read(series, now())
         val replayStarted = now()
-        val bars = if (route == null) loadBars(plant, spec.instrument.symbol, spec.exchange, spec, timeframe, cached, trustedCache = trustedCache)
-            else loadBars(plant, route.productCode, route.exchange, spec, timeframe, cached, trustedCache = trustedCache)
+        val onJoined: suspend (List<Candle>) -> Unit = { page ->
+            val accepted = lock.withLock {
+                if (series in watched || history[series].orEmpty() != cached) false
+                else { confirmHistory(series, verifiedReplay(trustedCache, completedBars(timeframe, page, replayStarted))); true }
+            }
+            if (accepted) saveCandleCache(series)
+        }
+        val target = if (deep) chartCacheBars else minOf(chartCacheBars, RITHMIC_RECENT_BARS)
+        val bars = if (route == null) loadBars(plant, spec.instrument.symbol, spec.exchange, spec, timeframe, cached, trustedCache = trustedCache, onJoined = onJoined, targetBars = target)
+            else loadBars(plant, route.productCode, route.exchange, spec, timeframe, cached, trustedCache = trustedCache, onJoined = onJoined, targetBars = target)
         if (bars.isEmpty()) return PRELOAD_EMPTY_RETRY_MS
         // Opened or changed meanwhile: the foreground chart owns its own load.
         var count = 0
@@ -1543,11 +1599,17 @@ class RithmicBroker(
                     val merged = mergeBars(cached, verified)
                     count = merged.size
                     history = history + (series to merged)
+                    if (!deep && count >= target && count < chartCacheBars) preloadDeepPending.add(series)
+                    if (deep && count >= chartCacheBars) preloadDeepPending.remove(series)
                 }
             }
         }
         if (stored) saveCandleCache(series)
-        return if (stored && count < chartCacheBars) PRELOAD_EMPTY_RETRY_MS else 0
+        return when {
+            !stored -> 0
+            count < chartCacheBars || bars.lastOrNull()?.timeMs == cached.lastOrNull()?.timeMs -> PRELOAD_EMPTY_RETRY_MS
+            else -> maxOf(60_000L, timeframe.millis)
+        }
     }
 
     /** Subscribes the series' live bars once. The subscriptions of series that no chart shows any more end first. */
@@ -1593,7 +1655,8 @@ class RithmicBroker(
     /** Read bounded windows newest first on every platform, showing the first verified page early. */
     private suspend fun loadBars(plant: RithmicPlant, symbol: String, exchange: String, spec: RithmicSpec,
         timeframe: Timeframe, cached: List<Candle>, onFirstPage: suspend (List<Candle>, Boolean) -> Unit = { _, _ -> },
-        trustedCache: List<Candle> = emptyList(), onJoined: suspend (List<Candle>) -> Unit = {}): List<Candle> {
+        trustedCache: List<Candle> = emptyList(), onJoined: suspend (List<Candle>) -> Unit = {},
+        targetBars: Int = chartCacheBars): List<Candle> {
         val span = timeframe.millis
         val end = now()
         val defaultFloor = (end - span * (chartCacheBars * 4L - 1)).coerceAtLeast(0L)
@@ -1677,7 +1740,7 @@ class RithmicBroker(
                     onJoined(bars.associateBy { it.timeMs }.values.sortedBy { it.timeMs })
                 }
                 val freshCount = receivedTimes.size
-                if (overlapsCache && (freshCount >= chartCacheBars || (cachedTimes + receivedTimes).size >= chartCacheBars)) break
+                if (overlapsCache && (completedTimes.size >= targetBars || (cachedTimes + completedTimes).size >= targetBars)) break
                 check(overlapsCache || freshCount < chartCacheCapacity) { "历史缺口超过当前缓存容量，请增大缓存后重试" }
                 // Disk cache is one verified contiguous span. Once the replay touches it, jump
                 // straight to its older edge instead of downloading that entire span again.
@@ -1689,7 +1752,7 @@ class RithmicBroker(
             if (holdsBackfill) chartBackfillLock.unlock()
         }
         val result = bars.associateBy { it.timeMs }.values.sortedBy { it.timeMs }
-            .takeLast(if (cached.isEmpty()) chartCacheBars else chartCacheCapacity)
+            .takeLast(if (cached.isEmpty()) targetBars + 1 else chartCacheCapacity)
         check(overlapsCache) { "历史未与已有缓存接续，请稍后重试" }
         return result
     }

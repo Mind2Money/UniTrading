@@ -70,13 +70,14 @@ jobs:
           --tests com.unitrading.ui.ChartPriceLineUiTest
           --tests com.unitrading.app.ChartPreferencesTest
           --tests com.unitrading.app.CandleCacheSettingsTest
+          --tests com.unitrading.app.MarketWatchPreferencesTest
           --tests com.unitrading.chart.drawing.DrawingGeometryTest
           --tests 'com.unitrading.ui.ChartWindowsUiTest.aNewChartWindowOpensOnTheWorkingChartAndKeepsASymbolAndIntervalOfItsOwn'
           --tests 'com.unitrading.ui.ChartWindowsUiTest.noMoreChartWindowsOpenThanTheBrokerCanKeepLive'
           --no-daemon
       - name: Test Tradovate and Rithmic chart subscriptions
         if: success() || failure()
-        run: ./gradlew :broker-api:desktopTest --tests com.unitrading.broker.RangeSeriesTest :tradovate-broker:desktopTest --tests com.unitrading.tradovate.IncrementalChartTest --tests com.unitrading.tradovate.CandleCacheTest --tests com.unitrading.tradovate.RangeChartRequestTest :rithmic-broker:desktopTest --tests com.unitrading.rithmic.RithmicBrokerTest --tests com.unitrading.rithmic.FormingBarJoinTest --tests com.unitrading.rithmic.RegularHistoryTest --tests com.unitrading.rithmic.RangeBarRequestTest --continue --no-daemon
+        run: ./gradlew :broker-api:desktopTest --tests com.unitrading.broker.RangeSeriesTest :tradovate-broker:desktopTest --tests com.unitrading.tradovate.IncrementalChartTest --tests com.unitrading.tradovate.CandleCacheTest --tests com.unitrading.tradovate.RangeChartRequestTest --tests com.unitrading.tradovate.HistoryPreloadTest :rithmic-broker:desktopTest --tests com.unitrading.rithmic.RithmicBrokerTest --tests com.unitrading.rithmic.FormingBarJoinTest --tests com.unitrading.rithmic.RegularHistoryTest --tests com.unitrading.rithmic.RangeBarRequestTest --continue --no-daemon
       - name: Print failures
         if: failure()
         run: |

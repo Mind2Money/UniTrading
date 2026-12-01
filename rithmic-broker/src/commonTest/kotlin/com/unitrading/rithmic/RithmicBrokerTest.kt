@@ -1447,6 +1447,89 @@ class RithmicBrokerTest {
         broker.disconnect(); runCurrent()
     }
 
+    @Test fun backgroundRefreshFillsAStaleCacheWithoutCachingTheFormingCandle() = runTest {
+        val frame = Timeframe.ofMinutes(3)
+        val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
+        val anchor = latest - 100 * frame.millis
+        val old = List(5) { i -> Candle(anchor - (4 - i) * frame.millis, 549900, 550100, 549850, 550000, 100) }
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 3_000).write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { bars = 1_000; filterHistoryRange = true }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 3_000)
+        broker.connect(); broker.preloadHistory(listOf("MESZ6" to frame)); runCurrent()
+        val saved = broker.cachedHistory("MESZ6", frame).candles
+        assertTrue(saved.any { it.timeMs == old.first().timeMs }, "the previous cache remains connected")
+        assertEquals(latest, saved.last().timeMs)
+        assertTrue(saved.zipWithNext().all { (a, b) -> b.timeMs - a.timeMs == frame.millis })
+        assertTrue(saved.none { it.timeMs > FAKE_TIME - frame.millis })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun twoBackgroundRequestsDoNotBlockTheVisibleChart() = runTest {
+        val server = FakeRithmicServer().apply { bars = 20; filterHistoryRange = true }
+        val m3 = Timeframe.ofMinutes(3)
+        val m10 = Timeframe.ofMinutes(10)
+        server.silentTimeReplay = { it.int(Rf.BAR_PERIOD) in listOf(3, 10) }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, chartCacheBars = 20)
+        broker.connect(); broker.preloadHistory(listOf("MESZ6" to m3, "MESZ6" to m10, "MESZ6" to Timeframe.M15)); runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).any { it.int(Rf.BAR_PERIOD) == 3 })
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).any { it.int(Rf.BAR_PERIOD) == 10 })
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).none { it.int(Rf.BAR_PERIOD) == 15 }, "only two background readers")
+        broker.watch("MESZ6", Timeframe.M5); runCurrent()
+        assertTrue(broker.history("MESZ6", Timeframe.M5).isNotEmpty(), "the open chart bypasses background work")
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun allRecentTimeframesStartBeforeDeepBackgroundBackfill() = runTest {
+        val frames = listOf(3, 5, 10).map(Timeframe::ofMinutes)
+        val server = FakeRithmicServer().apply { bars = 5_000; filterHistoryRange = true }
+        server.silentTimeReplay = { request ->
+            val period = request.int(Rf.BAR_PERIOD)
+            period in listOf(3, 5) && server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == period } >= 4
+        }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, chartCacheBars = 3_000)
+        broker.connect(); broker.preloadHistory(frames.map { "MESZ6" to it }); runCurrent()
+        assertTrue(broker.history("MESZ6", frames[2]).size >= 2_000, "the third interval gets its recent bars before deep pages wait")
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun interruptedBackgroundGapKeepsThePreviousCache() = runTest {
+        val frame = Timeframe.M5
+        val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
+        val anchor = latest - 3_200 * frame.millis
+        val old = List(5) { i -> Candle(anchor - (4 - i) * frame.millis, 549900, 550100, 549850, 550000, 100) }
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 6_000).write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { bars = 5_000; filterHistoryRange = true }
+        server.silentTimeReplay = { it.int(Rf.BAR_PERIOD) == 5 && server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { q -> q.int(Rf.BAR_PERIOD) == 5 } >= 4 }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store,
+            chartCacheBars = 2_500, chartCacheCapacity = 6_000)
+        broker.connect(); broker.preloadHistory(listOf("MESZ6" to frame)); runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 } >= 4)
+        assertEquals(old, broker.cachedHistory("MESZ6", frame).candles)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun backgroundRefreshDoesNotCreateBarsAfterAnEarlyClose() = runTest {
+        val frame = Timeframe.M5
+        val old = listOf(Candle(FAKE_TIME - 12 * 3_600_000L, 549900, 550100, 549850, 550000, 100))
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 3_000).write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { bars = 0; filterHistoryRange = true }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 3_000)
+        broker.connect(); broker.preloadHistory(listOf("MESZ6" to frame)); runCurrent()
+        assertEquals(old, broker.cachedHistory("MESZ6", frame).candles)
+        val count = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(count, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size, "an empty session is not polled continuously")
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun malformedReplayIsNotTreatedAsAnEmptyMarketGapOrSaved() = runTest {
         val frame = Timeframe.M5
         val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
