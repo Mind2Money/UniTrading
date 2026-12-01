@@ -112,7 +112,7 @@ class IncrementalChartTest {
             }
             delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$id,"bars":[$bars]}]}}]""")
         }
-        suspend fun eoh() { delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$historicalId,"eoh":true}]}}]""") }
+        suspend fun eoh(id: Int = historicalId) { delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$id,"eoh":true}]}}]""") }
         override fun close() = delegate.close()
     }
 
@@ -342,6 +342,43 @@ class IncrementalChartTest {
             broker.disconnect()
             runCurrent()
         }
+    }
+
+    @Test fun rangeHistoriesAreSerialWithoutHoldingUpTimeCharts() = runTest {
+        val wire = Wire().apply { automatic = false }
+        val broker = ready(wire)
+        val first = RangeSeries("MESZ6", 4)
+        val second = RangeSeries("MESZ6", 8)
+        broker.watchRangeCharts(linkedSetOf(first, second)); runCurrent()
+        fun rangeRequests() = wire.charts.filter { it.getValue("chartDescription").jsonObject.str("elementSizeUnit") == "Range" }
+        assertEquals(1, rangeRequests().size)
+        val firstHistoryId = wire.historicalId
+        broker.watch("MNQZ6", Timeframe.M5); runCurrent()
+        assertTrue(wire.charts.any { it.getValue("chartDescription").jsonObject.str("elementSizeUnit") != "Range" },
+            "a pending Range replay must not hold the time-chart lock")
+        assertEquals(1, rangeRequests().size)
+        wire.automatic = true
+        wire.eoh(firstHistoryId); runCurrent()
+        assertEquals(2, rangeRequests().size)
+        assertTrue(broker.rangeCharts.value.getValue(second).subscribed)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun closingAWaitingRangeChartReleasesTheNextHistory() = runTest {
+        val wire = Wire().apply { automatic = false }
+        val broker = ready(wire)
+        val first = RangeSeries("MESZ6", 4)
+        val second = RangeSeries("MESZ6", 8)
+        broker.watchRangeCharts(linkedSetOf(first, second)); runCurrent()
+        assertEquals(1, wire.charts.size)
+        val firstLiveId = wire.realtimeId
+        wire.automatic = true
+        broker.watchRangeCharts(setOf(second)); runCurrent()
+        assertTrue(firstLiveId.toString() in wire.cancelled)
+        assertEquals(2, wire.charts.size)
+        assertFalse(first in broker.rangeCharts.value)
+        assertTrue(broker.rangeCharts.value.getValue(second).subscribed)
+        broker.disconnect(); runCurrent()
     }
 
     @Test fun threeBackgroundSymbolsContinueReceivingTheirOwnLiveBars() = runTest {

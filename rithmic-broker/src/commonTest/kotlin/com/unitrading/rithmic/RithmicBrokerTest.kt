@@ -1810,6 +1810,35 @@ class RithmicBrokerTest {
         broker.disconnect(); runCurrent()
     }
 
+    @Test fun openRangeChartsReplayOneAtATimeWithoutStoppingTheirLiveSubscriptions() = runTest {
+        val server = FakeRithmicServer()
+        server.silentRangeReplay = { server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size == 1 }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME })
+        broker.connect(); broker.watchRangeCharts(linkedSetOf(RangeSeries("MESZ6", 4), RangeSeries("MESZ6", 8))); runCurrent()
+        assertEquals(1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        assertEquals(2, server.requests(Rt.REQUEST_TICK_BAR_UPDATE).count { it.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE })
+        advanceTimeBy(45_001); runCurrent()
+        assertEquals(2, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun closingAWaitingRangeChartReleasesTheNextReplay() = runTest {
+        val server = FakeRithmicServer()
+        server.silentRangeReplay = { server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size == 1 }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME })
+        val first = RangeSeries("MESZ6", 4)
+        val second = RangeSeries("MESZ6", 8)
+        broker.connect(); broker.watchRangeCharts(linkedSetOf(first, second)); runCurrent()
+        assertEquals(1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        broker.watchRangeCharts(setOf(second)); runCurrent()
+        assertEquals(2, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        assertTrue(broker.rangeCharts.value.getValue(second).historyBars != null)
+        assertFalse(first in broker.rangeCharts.value)
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun nativeRangeCanReuseUnsequencedBarsWhenOpeningTimesAreUnique() = runTest {
         val series = RangeSeries("MESZ6", 4)
         val end = (FAKE_TIME / 1_000).toInt()

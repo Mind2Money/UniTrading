@@ -138,7 +138,8 @@ class RithmicBroker(
     private val mutableRangeCharts = MutableStateFlow(emptyMap<RangeSeries, RangeChartSnapshot>())
     override val rangeCharts = mutableRangeCharts.asStateFlow()
     private val rangeChartLock = Mutex()
-    private val rangeReplaySlots = Semaphore(2)
+    /** Range histories are requested only for open charts and replayed one at a time. */
+    private val rangeReplaySlots = Semaphore(1)
     private val rangeCache = RangeHistoryCache(candleCacheStore, "rithmic-${credentials.brokerId}", chartCacheCapacity)
     private val rangeSubscriptions = mutableMapOf<RangeSeries, RithmicRangeStream>()
     /** Series read whole in the background so that their charts open from the cache, most wanted first. */
