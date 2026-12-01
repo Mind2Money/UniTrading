@@ -114,10 +114,10 @@ class RithmicBroker(
     private var history = emptyMap<Pair<String, Timeframe>, List<Candle>>()
     // v2: continuous series now hold the alias's history. Older entries hold one dated contract, and a cached series only ever grows at its end.
     private val candleCache = CandleCache(candleCacheStore, "rithmic-v2-${credentials.brokerId}", chartCacheCapacity)
-    // Earlier hourly data could contain an unlabeled bar from another interval.
-    private val sessionCache = CandleCache(candleCacheStore, "rithmic-eth-hourly-v2-${credentials.brokerId}", chartCacheCapacity)
+    // Earlier intraday data could contain an unlabeled bar from another interval.
+    private val intradayCache = CandleCache(candleCacheStore, "rithmic-intraday-v3-${credentials.brokerId}", chartCacheCapacity)
     private fun chartCache(frame: Timeframe) =
-        if (frame == Timeframe.H1 || usesExtendedSessionBuckets(frame)) sessionCache else candleCache
+        if (requiresBarPeriod(frame)) intradayCache else candleCache
     private val regular = RegularHistory(candleCacheStore, "rithmic-${credentials.brokerId}", chartCacheBars, scope, now, chartCacheCapacity, ::historicalRange)
     override val regularHistory = regular.history
     override fun watchRegularHistory(visible: List<Pair<String, Timeframe>>, prefetch: List<Pair<String, Timeframe>>) = regular.watch(visible, prefetch)
@@ -126,7 +126,7 @@ class RithmicBroker(
     private data class BarSource(val spec: RithmicSpec, val frame: Timeframe)
     private val barSubscriptions = mutableMapOf<Pair<String, Timeframe>, BarSource>()
     private val sessionBars = mutableMapOf<Pair<String, Timeframe>, RithmicSessionBars>()
-    private val hourlyReplayCloses = mutableMapOf<String, Long>()
+    private val lastBarCloseBySource = mutableMapOf<BarSource, Long>()
     private val rangeTargets = MutableStateFlow(emptySet<RangeSeries>())
     private val mutableRangeCharts = MutableStateFlow(emptyMap<RangeSeries, RangeChartSnapshot>())
     override val rangeCharts = mutableRangeCharts.asStateFlow()
@@ -388,7 +388,7 @@ class RithmicBroker(
     private suspend fun closePlants(logout: Boolean) {
         val plants = listOfNotNull(ticker, orderPlant, pnlPlant, historyPlant)
         ticker = null; orderPlant = null; pnlPlant = null; historyPlant = null
-        lock.withLock { barSubscriptions.clear(); sessionBars.clear(); hourlyReplayCloses.clear() }
+        lock.withLock { barSubscriptions.clear(); sessionBars.clear(); lastBarCloseBySource.clear() }
         plants.forEach { runCatching { it.close(logout) } }
     }
 
@@ -646,38 +646,38 @@ class RithmicBroker(
             Rt.TIME_BAR -> {
                 val symbol = message.str(Rf.SYMBOL)?.trim() ?: return@withLock
                 // Several charts may hold one contract at different intervals; the bar says which interval it belongs to.
-                val type = message.int(Rf.BAR_TYPE)
-                val period = parseTicks(message, Rf.BAR_PERIOD)
                 val sources = barSubscriptions.values.filter {
-                    it.spec.instrument.symbol == symbol && (type == null || barType(it.frame) == type) &&
-                        (period == null || barPeriod(it.frame).toLong() == period)
+                    it.spec.instrument.symbol == symbol && timeBarMatches(message, it.frame)
                 }.distinct()
-                if (period == null) {
-                    val hourSource = sources.firstOrNull { it.frame == Timeframe.H1 }
-                    val marker = message.long(Rf.BAR_MARKER)
-                    if (hourSource != null && marker != null) confirmUnlabeledHour(hourSource, marker)
+                val marker = message.long(Rf.BAR_MARKER) ?: return@withLock
+                val hasPeriod = message.has(Rf.BAR_PERIOD)
+                if (!hasPeriod) {
+                    for (source in sources) if (requiresBarPeriod(source.frame)) confirmUnlabeledBar(source, marker)
                 }
                 val source = sources.singleOrNull() ?: return@withLock
-                if (source.frame == Timeframe.H1 && period == null) return@withLock
+                if (requiresBarPeriod(source.frame) && !hasPeriod) return@withLock
                 val bar = candleFrom(message, source.spec, source.frame) ?: return@withLock
+                if (requiresBarPeriod(source.frame)) {
+                    lastBarCloseBySource[source] = maxOf(lastBarCloseBySource[source] ?: Long.MIN_VALUE, marker * 1_000L)
+                }
                 publishTimeBar(source, bar)
             }
             Rt.FORCED_LOGOUT -> { problem = "Rithmic 服务器强制登出了历史数据连接"; publish() }
         }
     }
 
-    /** Caller holds lock. Untagged updates can prompt a replay, but cannot supply hourly OHLCV. */
-    private fun confirmUnlabeledHour(source: BarSource, marker: Long) {
+    /** Caller holds lock. An untagged update can prompt a replay at a known bar boundary. */
+    private fun confirmUnlabeledBar(source: BarSource, marker: Long) {
         val frame = source.frame
         val start = barOpenTimeMs(marker, frame) ?: return
-        if (start != barStart(start, frame)) return
+        if (start != barStart(start, frame) && extendedChartBucket(start, frame) != start) return
         val end = start + frame.millis
         if (now() - end !in -1_500L..frame.millis) return
         val spec = source.spec
         val symbol = spec.instrument.symbol
-        if (end <= (hourlyReplayCloses[symbol] ?: Long.MIN_VALUE)) return
+        if (end <= (lastBarCloseBySource[source] ?: Long.MIN_VALUE)) return
         val plant = historyPlant ?: return
-        hourlyReplayCloses[symbol] = end
+        lastBarCloseBySource[source] = end
         scope.launch {
             delay(1_500)
             if (!lock.withLock { historyPlant === plant && source in barSubscriptions.values }) return@launch
@@ -689,7 +689,7 @@ class RithmicBroker(
         }
     }
 
-    /** Caller holds lock. A native hour can feed several display periods. */
+    /** Caller holds lock. One native period can feed several display periods. */
     private fun publishTimeBar(source: BarSource, bar: Candle) {
         var changed = false
         for ((series, subscribed) in barSubscriptions) {
@@ -1421,7 +1421,7 @@ class RithmicBroker(
     private suspend fun dropBarSubscription(plant: RithmicPlant, series: Pair<String, Timeframe>) {
         val released = lock.withLock {
             sessionBars.remove(series)
-            barSubscriptions.remove(series)?.takeIf { it !in barSubscriptions.values }
+            barSubscriptions.remove(series)?.takeIf { it !in barSubscriptions.values }?.also { lastBarCloseBySource.remove(it) }
         } ?: return
         runCatching {
             withTimeoutOrNull(5_000) { plant.request(Rt.REQUEST_TIME_BAR_UPDATE) { timeBar(released.spec, released.frame, RithmicEnums.REQUEST_UNSUBSCRIBE) } }
@@ -1562,10 +1562,9 @@ class RithmicBroker(
     private fun candleFrom(bar: ProtoMessage, spec: RithmicSpec, timeframe: Timeframe): Candle? {
         val marker = bar.long(Rf.BAR_MARKER) ?: return null
         val time = barOpenTimeMs(marker, timeframe) ?: return null
-        if (timeframe == Timeframe.H1) {
-            if (time != barStart(time, timeframe)) return null
-            if (bar.has(Rf.BAR_TYPE) && bar.int(Rf.BAR_TYPE) != barType(timeframe)) return null
-            if (bar.has(Rf.BAR_PERIOD) && parseTicks(bar, Rf.BAR_PERIOD) != barPeriod(timeframe).toLong()) return null
+        if (requiresBarPeriod(timeframe)) {
+            if (!timeBarMatches(bar, timeframe)) return null
+            if (Timeframe.HOUR % timeframe.seconds == 0 && time != barStart(time, timeframe)) return null
         }
         val o = bar.double(Rf.OPEN_PRICE)?.let(spec.scale::units) ?: return null
         val h = bar.double(Rf.HIGH_PRICE)?.let(spec.scale::units) ?: return null
@@ -1623,7 +1622,7 @@ class RithmicBroker(
         val closed = replayed.filter { extendedChartBucketEnd(it.timeMs, series.second) <= replayedAt }
         if (closed.isEmpty()) return
         val span = CandleHistorySpan(closed.first().timeMs, extendedChartBucketEnd(closed.last().timeMs, series.second))
-        sessionCache.saveRange(series, closed, span, time)
+        intradayCache.saveRange(series, closed, span, time)
     }
 
     // ───────────────────────────── snapshot ─────────────────────────────
