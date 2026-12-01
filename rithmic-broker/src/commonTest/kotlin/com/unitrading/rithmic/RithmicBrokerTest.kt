@@ -5,6 +5,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.*
 import kotlin.test.*
+import kotlin.time.Instant
 
 private fun credentials(environment: RithmicEnvironment = RithmicEnvironment.TEST) =
     RithmicCredentials(environment, FAKE_GATEWAY, environment.defaultSystemName, "tester@example.com", "test-password")
@@ -1081,83 +1082,6 @@ class RithmicBrokerTest {
         assertFalse(session.preview(request).valid)
     }
 
-    @Test fun switchingToTwoMinutesRepairsTheSubscriptionCandleFromTheDatedContract() = runTest {
-        val start = kotlin.time.Instant.parse("2026-11-30T20:16:00Z").toEpochMilliseconds()
-        val server = FakeRithmicServer().apply { frontMonthAlias = true }
-        val clock = { start + 100_000 + testScheduler.currentTime }
-        val broker = RithmicBroker(credentials(), server, backgroundScope, clock)
-        val two = Timeframe.ofMinutes(2)
-        val minutes = listOf(Candle(start, 735750, 735800, 735600, 735725, 2220),
-            Candle(start + 60_000, 735725, 736050, 735675, 735950, 3420))
-        fun row(c: Candle, seconds: Int): ProtoWriter.() -> Unit = {
-            int32(Rf.BAR_MARKER, ((c.timeMs / 1_000) + seconds).toInt())
-            double(Rf.OPEN_PRICE, c.open / 100.0); double(Rf.HIGH_PRICE, c.high / 100.0)
-            double(Rf.LOW_PRICE, c.low / 100.0); double(Rf.CLOSE_PRICE, c.close / 100.0)
-            int64(Rf.BAR_VOLUME, c.volume!!)
-        }
-        var releaseLastMinute = false
-        server.timeBarRows = { request ->
-            when {
-                request.str(Rf.SYMBOL) != "MESZ6" -> null
-                request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND ->
-                    listOf(row(Candle(start + 100_000, 735725, 735925, 735675, 735925, 400), 1))
-                request.int(Rf.BAR_PERIOD) == 1 ->
-                    minutes.take(if (releaseLastMinute) 2 else 1).map { row(it, 60) }
-                else -> null
-            }
-        }
-        broker.connect()
-        broker.searchInstruments("MES"); runCurrent()
-        broker.watch("@MES", Timeframe.M1); runCurrent()
-        broker.watch("@MES", two); runCurrent()
-        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_UPDATE).any {
-            it.str(Rf.SYMBOL) == "MESZ6" && it.int(Rf.BAR_PERIOD) == 2
-        }, "the continuous chart must subscribe on the resolved contract before the first trade")
-        fun trade(offset: Long, price: Double, size: Int) = server.plant(RithmicEnums.INFRA_TICKER).push {
-            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6"); double(Rf.TRADE_PRICE, price)
-            int32(Rf.TRADE_SIZE, size); int32(Rf.SSBOE, ((start + offset) / 1_000).toInt())
-        }
-        trade(100_000, 7359.25, 7) // already covered by second replay
-        trade(101_000, 7359.50, 10) // exactly at the exclusive replay cutoff
-        runCurrent()
-        advanceTimeBy(2_001); runCurrent()
-        assertEquals(Candle(start, 735750, 735950, 735600, 735950, 2630), broker.history("@MES", two).last())
-        // Simulate a late partial native snapshot while the opening candle is being repaired.
-        fun partial() = server.plant(RithmicEnums.INFRA_HISTORY).push {
-            int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, "MESZ6")
-            int32(Rf.BAR_TYPE, RithmicEnums.BAR_MINUTE); string(Rf.BAR_PERIOD, "2")
-            row(Candle(start, 735925, 735950, 735925, 735950, 10), 120).invoke(this)
-        }
-        partial(); runCurrent()
-        assertEquals(2630L, broker.history("@MES", two).last().volume)
-        advanceTimeBy(19_000); runCurrent()
-        // 04:17 is late on the history plant. A single minute cannot finalize this candle.
-        assertEquals(2630L, broker.history("@MES", two).last().volume)
-        releaseLastMinute = true
-        advanceTimeBy(3_001); runCurrent()
-        val confirmed = Candle(start, 735750, 736050, 735600, 735950, 5640)
-        assertEquals(confirmed, broker.history("@MES", two).last())
-        partial(); partial(); runCurrent()
-        assertEquals(listOf(confirmed), broker.history("@MES", two).filter { it.timeMs == start })
-        broker.disconnect(); runCurrent()
-    }
-
-    @Test fun unavailableSecondHistoryRecoversOnTheNextMinuteWithoutRecountingLateTrades() {
-        val start = 0L
-        val bar = RithmicSubscriptionBar("MESZ6", start, 900_000, 100_500)
-        val first = Candle(start, 100, 105, 98, 102, 25)
-        val second = Candle(60_000, 102, 110, 99, 108, 45)
-        assertFalse(bar.seed(listOf(first), emptyList()))
-        bar.trade(101_000, 104, 3)
-        bar.trade(120_000, 107, 2)
-        assertFalse(bar.seedClosedMinutes(listOf(second)))
-        assertTrue(bar.seedClosedMinutes(listOf(first, second)))
-        bar.trade(119_500, 108, 5) // the minute replay includes this late trade
-        assertEquals(Candle(start, 100, 110, 98, 107, 72), bar.candle)
-        assertTrue(bar.seedClosedMinutes(listOf(first, second)))
-        assertEquals(72L, bar.candle?.volume)
-    }
-
     @Test fun tradesExtendTheFormingBarUntilTheServerClosesIt() = runTest {
         val server = FakeRithmicServer()
         val broker = ready(server)
@@ -1314,6 +1238,89 @@ class RithmicBrokerTest {
         assertTrue(broker.history("MCLF7", Timeframe.M15).isNotEmpty())
         val subscribed = server.requests(Rt.REQUEST_TIME_BAR_UPDATE).filter { it.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE }
         assertEquals(listOf("MESZ6", "MNQZ6", "MCLF7"), subscribed.map { it.str(Rf.SYMBOL) })
+    }
+
+    @Test fun multiHourEthCandlesStartAtTheChicagoOpenInSummerAndWinter() {
+        val h2 = Timeframe.ofMinutes(120)
+        val h3 = Timeframe.ofMinutes(180)
+        val h4 = Timeframe.ofMinutes(240)
+        val hour = Timeframe.H1.millis
+        for (value in listOf("2026-07-15T22:00:00Z", "2026-12-01T23:00:00Z")) {
+            val open = Instant.parse(value).toEpochMilliseconds()
+            for (frame in listOf(h2, h3, h4)) {
+                assertEquals(open, extendedChartBucket(open + hour, frame))
+                assertEquals(open + frame.millis, extendedChartBucket(open + frame.millis, frame))
+                val last = assertNotNull(extendedChartBucket(open + 22 * hour, frame))
+                assertEquals(open + 23 * hour, extendedChartBucketEnd(last, frame))
+                assertNull(extendedChartBucket(open + 23 * hour, frame))
+                assertEquals(open + 24 * hour, extendedChartBucket(open + 24 * hour, frame))
+            }
+            val first = Candle(open, 100, 115, 95, 110, 8)
+            val second = Candle(open + hour, 110, 120, 105, 115, 12)
+            val nextDay = Candle(open + 24 * hour, 120, 130, 115, 125, 3)
+            assertEquals(listOf(Candle(open, 100, 120, 95, 115, 20), nextDay),
+                aggregateExtendedChartBars(h2, listOf(first, second, nextDay), open))
+        }
+        assertNull(extendedChartBucket(Instant.parse("2026-12-05T00:00:00Z").toEpochMilliseconds(), h2))
+    }
+
+    @Test fun restoredMultiHourHistoryAndLiveUpdatesShareOneHourlySubscription() = runTest {
+        val symbol = "MESZ6"
+        val hour = Timeframe.H1.millis
+        val h2 = Timeframe.ofMinutes(120)
+        val h3 = Timeframe.ofMinutes(180)
+        val open = Instant.parse("2026-07-15T22:00:00Z").toEpochMilliseconds()
+        var time = open + 2 * hour + 1_000
+        fun ProtoWriter.hourBar(start: Long, openPrice: Double, close: Double, volume: Long) {
+            string(Rf.SYMBOL, symbol); int32(Rf.BAR_TYPE, RithmicEnums.BAR_MINUTE); string(Rf.BAR_PERIOD, "60")
+            int32(Rf.BAR_MARKER, ((start + hour) / 1_000).toInt())
+            double(Rf.OPEN_PRICE, openPrice); double(Rf.HIGH_PRICE, maxOf(openPrice, close) + 1)
+            double(Rf.LOW_PRICE, minOf(openPrice, close) - 1); double(Rf.CLOSE_PRICE, close); int64(Rf.BAR_VOLUME, volume)
+        }
+        val server = FakeRithmicServer().apply {
+            timeBarRows = { request ->
+                if (request.str(Rf.SYMBOL) != symbol || request.int(Rf.BAR_PERIOD) != 60) null
+                else listOf(0L, 1L).filter { n ->
+                    val marker = ((open + (n + 1) * hour) / 1_000).toInt()
+                    marker in request.int(Rf.START_INDEX)!!..request.int(Rf.FINISH_INDEX)!!
+                }.map { n -> { hourBar(open + n * hour, 5500.0 + n, 5501.0 + n, 10 + n) } }
+            }
+        }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { time })
+        broker.connect()
+        broker.watchAll(listOf(symbol to h2, symbol to h3))
+        runCurrent()
+        val first = Candle(open, 550000, 550300, 549900, 550200, 21)
+        assertEquals(listOf(first), broker.history(symbol, h2))
+        assertEquals(listOf(first), broker.history(symbol, h3))
+        assertEquals(listOf(first), broker.historicalRange(symbol, h2, open, open + 2 * hour).candles)
+        val updates = { server.requests(Rt.REQUEST_TIME_BAR_UPDATE) }
+        assertEquals(60, updates().single().int(Rf.BAR_PERIOD))
+
+        server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, symbol)
+            double(Rf.TRADE_PRICE, 5504.0); int32(Rf.TRADE_SIZE, 3); int32(Rf.SSBOE, (time / 1_000).toInt())
+        }
+        runCurrent()
+        assertEquals(open + 2 * hour, broker.history(symbol, h2).last().timeMs)
+        assertEquals(24L, broker.history(symbol, h3).single().volume)
+        time = open + 3 * hour
+        server.plant(RithmicEnums.INFRA_HISTORY).push {
+            int32(Rf.TEMPLATE_ID, Rt.TIME_BAR)
+            hourBar(open + 2 * hour, 5502.0, 5503.0, 25)
+        }
+        runCurrent()
+        assertEquals(25L, broker.history(symbol, h2).last().volume)
+        assertEquals(46L, broker.history(symbol, h3).single().volume)
+        assertEquals(550300L, broker.history(symbol, h3).single().close)
+
+        broker.watchAll(listOf(symbol to h3))
+        runCurrent()
+        assertEquals(1, updates().size)
+        broker.watchAll(emptyList())
+        runCurrent()
+        assertEquals(RithmicEnums.REQUEST_UNSUBSCRIBE, updates().last().int(Rf.REQUEST))
+        assertEquals(2, updates().size)
     }
 
     @Test fun threeSymbolsStayLiveWhenTheFocusedTabChanges() = runTest {

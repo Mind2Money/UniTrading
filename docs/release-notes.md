@@ -2,9 +2,9 @@
 
 ## 简体中文
 
+- Rithmic 的 2 小时及以上日内 ETH K 线按芝加哥 17:00 开盘重新分组，末根在当日收盘时截断。
 - 修复 Rithmic 启动时部分后台图表停留在缓存旧 K 线的问题，合约资料就绪后会补历史并订阅实时 K 线。
 - Rithmic 登录可选择香港、芝加哥、开普敦等 11 个网关地区。
-- Rithmic 盘中切换多分钟周期时，补取当前 K 线开盘以来的行情，收盘后核对开高低收和成交量。
 
 - 桌面和平板打开的图表标签及分屏持续接收各自周期的实时 K 线，切回时可查看已接收的更新。
 - 图表支持美国线、空心和成交量蜡烛、线图、面积图、基准线、柱状图、高低图及平均 K 线；各标签保存各自的图表样式并沿用 K 线颜色设置。
@@ -12,9 +12,9 @@
 
 ## English
 
+- Anchor Rithmic multi-hour ETH candles to the 17:00 Chicago session open and end the final candle at the session close.
 - Resume Rithmic history and live candle subscriptions for restored background charts once their contract details are available.
 - Choose from 11 regional gateways at Rithmic login, including Hong Kong, Chicago and Cape Town.
-- Recover the current Rithmic intraday multi-minute candle when switching intervals and reconcile its prices and volume after close.
 
 - Keep the candle series for open desktop and tablet tabs and split charts updating while another tab is selected.
 - Add OHLC bars, hollow and volume candles, line and area variants, baseline, columns, high-low and Heikin-Ashi displays; each chart remembers its style and uses the configured candle colors.
