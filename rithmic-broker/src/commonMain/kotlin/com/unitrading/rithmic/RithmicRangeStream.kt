@@ -8,27 +8,41 @@ import kotlinx.coroutines.Job
 
 internal const val RANGE_HISTORY_BARS = 2_000
 
-internal class RithmicRangeStream(val request: RithmicRangeRequest, requestedAt: Long) {
-    private val book = RangeCandleBook(RANGE_HISTORY_BARS)
+internal class RithmicRangeStream(val request: RithmicRangeRequest, requestedAt: Long,
+    cached: List<RangeCandle> = emptyList(), capacity: Int = RANGE_HISTORY_BARS) {
+    var cached: List<RangeCandle> = cached
+        private set
+    fun cachedThrough(bars: List<RangeCandle>) { cached = bars }
+    private val book = RangeCandleBook(capacity).also { require(it.replace(cached)) }
+    private val liveKeys = mutableSetOf<String>()
+    private val cachedKeys = cached.mapTo(mutableSetOf()) { it.key }
+    private var joined = cached.isEmpty()
+    private var sawReplay = false
+    private fun visible(): List<RangeCandle> {
+        if (joined || !sawReplay) return book.candles
+        return book.candles.filter { it.key !in cachedKeys }.ifEmpty { cached }
+    }
+    fun markJoined() { joined = true; snapshot = snapshot.copy(candles = book.candles) }
     var replayJob: Job? = null
-    var snapshot = RangeChartSnapshot(requestedAtMs = requestedAt)
+    var snapshot = RangeChartSnapshot(candles = cached, requestedAtMs = requestedAt)
         private set
 
     fun subscribed() {
         snapshot = snapshot.copy(subscribed = true)
     }
 
-    fun completeHistory(parts: List<ProtoMessage>) {
+    fun replayRows(parts: List<ProtoMessage>): List<RangeCandle>? {
         val rows = parts.filter { it.has(RangeBarFields.BAR_SECONDS) || it.has(Rf.OPEN_PRICE) }
         val history = rows.mapNotNull { message ->
             message.takeIf { it.templateId == Rt.RESPONSE_TICK_BAR_REPLAY && request.matches(it, historical = true) }
                 ?.let { decodeRithmicRangeBar(it, request.spec) }
         }
-        if (history.size != rows.size) {
-            reject(RangeChartIssue.FORMAT_UNSUPPORTED)
-            return
-        }
-        val liveByOpening = book.candles.groupBy { openingStamp(it.key) }
+        return history.takeIf { it.size == rows.size }
+    }
+
+    fun completeHistory(parts: List<ProtoMessage>) {
+        val history = replayRows(parts) ?: run { reject(RangeChartIssue.FORMAT_UNSUPPORTED); return }
+        val liveByOpening = book.candles.filter { it.key in liveKeys }.groupBy { openingStamp(it.key) }
         val ambiguousOverlap = history.any { historical ->
             liveByOpening[openingStamp(historical.key)].orEmpty().any { live ->
                 historical.key.startsWith("bar:") || live.key.startsWith("bar:")
@@ -63,7 +77,8 @@ internal class RithmicRangeStream(val request: RithmicRangeRequest, requestedAt:
             reject(RangeChartIssue.INVALID_UPDATE)
             return
         }
-        snapshot = snapshot.copy(candles = book.candles, historyBars = retainedHistory.size)
+        if (history.isNotEmpty()) sawReplay = true
+        snapshot = snapshot.copy(candles = visible(), historyBars = retainedHistory.size)
     }
 
     fun live(message: ProtoMessage, receivedAt: Long) {
@@ -85,7 +100,8 @@ internal class RithmicRangeStream(val request: RithmicRangeRequest, requestedAt:
             reject(RangeChartIssue.INVALID_UPDATE)
             return
         }
-        snapshot = snapshot.copy(candles = book.candles, liveUpdates = snapshot.liveUpdates + 1, lastLiveAtMs = receivedAt)
+        liveKeys.add(bar.key)
+        snapshot = snapshot.copy(candles = visible(), liveUpdates = snapshot.liveUpdates + 1, lastLiveAtMs = receivedAt)
     }
 
     fun reject(issue: RangeChartIssue) {

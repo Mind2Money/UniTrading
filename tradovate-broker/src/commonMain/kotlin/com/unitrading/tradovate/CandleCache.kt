@@ -12,6 +12,11 @@ internal typealias CandleCache = com.unitrading.broker.CandleCache
 
 /** Enough bars for the first visible viewport before older pages arrive. */
 internal const val INITIAL_VISIBLE_BARS = 256
+/** Upper bound for the first recent time-bar gap, before paging towards the cached anchor. */
+internal const val RECENT_GAP_BARS = 2_000
+
+internal fun recentGapStart(frame: Timeframe, anchor: Long, now: Long): Long =
+    maxOf(anchor, now - frame.millis * RECENT_GAP_BARS)
 
 internal fun chartTimeRange(cached: List<Candle>, initialBars: Int = CHART_BARS) = buildJsonObject {
     // Cached subscriptions only establish the live stream; history is backfilled separately.
@@ -93,8 +98,10 @@ internal const val PRELOAD_EMPTY_RETRY_MS = 60 * 60_000L
  */
 internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val extended: Boolean = false,
     private val maxFreshPages: Int = if (extended) 240 else MAX_FRESH_HISTORY_PAGES,
-    private val requireRangeCoverage: Boolean = false, private val targetBars: Int = CHART_BARS) {
-    private val maxBars = if (extended) Int.MAX_VALUE else targetBars
+    private val requireRangeCoverage: Boolean = false, private val targetBars: Int = CHART_BARS,
+    private val gapCapacity: Int = targetBars) {
+    private val maxBars = if (extended) Int.MAX_VALUE else maxOf(targetBars, gapCapacity)
+    private val cachedSnapshot = cached
     val anchor = cached.lastOrNull()?.timeMs
     private val cachedOldest = cached.firstOrNull()?.timeMs
     private val expandingCache = !extended && cached.isNotEmpty() && cached.size < targetBars &&
@@ -103,6 +110,17 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
     val floor = if (expandingCache) freshFloor else anchor ?: freshFloor
     var candles = cached
         private set
+    private var historyJoined = anchor == null
+    private var joinedCheckpointAvailable = false
+    fun takeJoinedCheckpoint(frame: Timeframe, asOf: Long): List<Candle>? {
+        if (!joinedCheckpointAvailable) return null
+        joinedCheckpointAvailable = false
+        val lastClosed = asOf - frame.millis
+        return mergeCandles(cachedSnapshot.filter { it.timeMs <= lastClosed },
+            history.filter { it.timeMs <= lastClosed }, maxBars).takeIf { it.isNotEmpty() }
+    }
+    fun visibleCandles(): List<Candle> = if (!historyJoined && (history.isNotEmpty() || realtime.isNotEmpty()))
+        mergeCandles(history, realtime, maxBars) else candles
     var complete = false
         private set
     var nextPageBefore: Long? = null
@@ -113,12 +131,14 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
     private var history = emptyList<Candle>()
     private var realtime = emptyList<Candle>()
     private var pageOldest: Long? = null
+    private var requestedFrom: Long? = null
     private var previousPageOldest: Long? = null
     private var freshPages = 0
     private var expansionStarted = false
 
-    fun beginPage() {
+    fun beginPage(from: Long? = null) {
         pageOldest = null
+        requestedFrom = from
         nextPageBefore = null
     }
 
@@ -140,8 +160,19 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
         candles = if (shareHistory) history else mergeCandles(mergeCandles(candles, incoming, maxBars), realtime, maxBars)
         if (!historical || !endOfHistory || !countForBackfill || failed) return
 
-        val joinedAnchor = anchor == null || history.firstOrNull()?.let { it.timeMs <= anchor } == true
-        val enough = if (expandingCache) joinedAnchor && candles.size >= targetBars else history.size >= targetBars
+        val coveredEmptyAnchor = anchor != null && pageOldest == null && requestedFrom?.let { it <= anchor } == true
+        val joinedAnchor = anchor == null || history.firstOrNull()?.let { it.timeMs <= anchor } == true || coveredEmptyAnchor
+        if (joinedAnchor && !historyJoined) {
+            historyJoined = true
+            joinedCheckpointAvailable = true
+        }
+        val enough = if (anchor != null) joinedAnchor && (!expandingCache || candles.size >= targetBars) else history.size >= targetBars
+        if (!joinedAnchor && history.size >= maxBars) {
+            // Reaching the retention limit is not proof that a stale cache was joined.
+            failed = true
+            nextPageBefore = null
+            return
+        }
         if (floor == null || history.firstOrNull()?.let { it.timeMs <= floor } == true || (!extended && enough)) {
             complete = true
             nextPageBefore = null
@@ -151,7 +182,7 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
             val oldest = if (expandingCache && joinedAnchor && !expansionStarted) {
                 expansionStarted = true
                 requireNotNull(cachedOldest)
-            } else pageOldest
+            } else pageOldest ?: requestedFrom?.takeIf { anchor != null && it > anchor }
             val previous = previousPageOldest
             val advanced = oldest != null && (previous == null || oldest < previous)
             if (advanced && (anchor != null && !expandingCache || ++freshPages < maxFreshPages)) {

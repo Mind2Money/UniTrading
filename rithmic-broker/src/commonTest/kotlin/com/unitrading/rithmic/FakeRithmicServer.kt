@@ -24,6 +24,8 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var silentSecondReplay = false
     var silentTimeReplay: ((ProtoMessage) -> Boolean)? = null
     var silentReferenceData: ((ProtoMessage) -> Boolean)? = null
+    var rangeReplayRows: List<Pair<Int, String>>? = null
+    var silentRangeReplay: ((ProtoMessage) -> Boolean)? = null
     /** Optional exact replay rows, or null to use the normal simulated response. */
     var replayOverride: ((ProtoMessage) -> List<Candle>?)? = null
     var closed = false
@@ -208,11 +210,22 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
             Rt.REQUEST_TIME_BAR_UPDATE -> reply(Rt.RESPONSE_TIME_BAR_UPDATE)
             Rt.REQUEST_TICK_BAR_UPDATE -> reply(Rt.RESPONSE_TICK_BAR_UPDATE)
             Rt.REQUEST_TICK_BAR_REPLAY -> {
+                if (silentRangeReplay?.invoke(m) == true) return
                 val symbol = m.str(Rf.SYMBOL) ?: ""
                 val width = m.str(RangeBarFields.SPECIFIER) ?: ""
-                // Two bars open within the same millisecond but have separate first-trade sequences.
-                for (index in 0..1) reply(Rt.RESPONSE_TICK_BAR_REPLAY, terminal = false) {
-                    rangeTestBar(symbol, width, (FAKE_TIME / 1_000).toInt() - 65, index, "history$index", 5500.75)
+                val provided = rangeReplayRows
+                if (provided == null) {
+                    // Two bars open within the same millisecond but have separate first-trade sequences.
+                    for (index in 0..1) reply(Rt.RESPONSE_TICK_BAR_REPLAY, terminal = false) {
+                        rangeTestBar(symbol, width, (FAKE_TIME / 1_000).toInt() - 65, index, "history$index", 5500.75)
+                    }
+                } else {
+                    val start = m.int(Rf.START_INDEX) ?: 0
+                    val end = m.int(Rf.FINISH_INDEX) ?: Int.MAX_VALUE
+                    val max = m.int(Rf.USER_MAX_COUNT) ?: Int.MAX_VALUE
+                    provided.filter { it.first in start..end }.takeLast(max).forEach { (seconds, sequence) ->
+                        reply(Rt.RESPONSE_TICK_BAR_REPLAY, terminal = false) { rangeTestBar(symbol, width, seconds, 0, sequence, 5500.75) }
+                    }
                 }
                 reply(Rt.RESPONSE_TICK_BAR_REPLAY)
             }

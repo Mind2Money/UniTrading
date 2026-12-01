@@ -1,5 +1,7 @@
 package com.unitrading.broker
 
+import kotlinx.serialization.Serializable
+
 /** Identifies a broker's range subscription separately from a time-based chart. */
 data class RangeSeries(val symbol: String, val ticks: Int) {
     init {
@@ -43,6 +45,7 @@ enum class RangeChartIssue(val label: String) {
  * [key] identifies the bar within its subscription, not its timestamp. A broker adapter is responsible for
  * ensuring its keys remain stable across updates; bars can have the same timestamp, even at microsecond precision.
  */
+@Serializable
 data class RangeCandle(val key: String, val timeMs: Long, val open: Long, val high: Long, val low: Long,
     val close: Long, val volume: Long? = null) {
     fun asCandle() = Candle(timeMs, open, high, low, close, volume)

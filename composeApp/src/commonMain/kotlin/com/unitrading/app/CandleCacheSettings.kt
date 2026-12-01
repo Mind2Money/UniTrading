@@ -54,7 +54,7 @@ class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int, va
 
 /** CandleCache keys end in a UTF-8 symbol encoded as hex, followed by the timeframe id. */
 internal fun symbolForCacheKey(key: String): String? {
-    if (!key.startsWith("candles-v1-")) return null
+    if (!key.startsWith("candles-v1-") && !key.startsWith("range-candles-v1-")) return null
     val pieces = key.split('-')
     if (pieces.size < 4) return null
     val hex = pieces[pieces.lastIndex - 1]

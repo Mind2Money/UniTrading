@@ -25,14 +25,14 @@ class CandleCacheSettingsTest {
         val mes = "404d4553"
         val es = "404553"
         val keys = listOf("candles-v1-v2-demo-shared-$mes-1", "candles-v1-rth-demo-shared-$mes-5",
-            "candles-v1-v2-demo-shared-$es-1")
+            "candles-v1-v2-demo-shared-$es-1", "range-candles-v1-tradovate-demo-shared-$mes-8")
         keys.forEach { store.write(it, "data") }
         store.write("account-data", "keep")
         val settings = CandleCacheSettings(store, 10_000)
         settings.refresh()
-        assertEquals(mapOf("@ES" to 4L, "@MES" to 8L), settings.usage.value)
+        assertEquals(mapOf("@ES" to 4L, "@MES" to 12L), settings.usage.value)
         assertTrue(settings.clear(setOf("@MES")))
-        assertNull(store.read(keys[0])); assertNull(store.read(keys[1]))
+        assertNull(store.read(keys[0])); assertNull(store.read(keys[1])); assertNull(store.read(keys[3]))
         assertEquals("data", store.read(keys[2])); assertEquals("keep", store.read("account-data"))
         assertTrue(settings.clear(null))
         assertNull(store.read(keys[2])); assertEquals("keep", store.read("account-data"))
@@ -52,6 +52,8 @@ class CandleCacheSettingsTest {
         base.write(a, "legacy candles")
         assertEquals("legacy candles", first.read(a))
         assertEquals("legacy candles", second.read(b))
+        first.write("range-candles-v1-tradovate-demo-1-404d4553-8", "range candles")
+        assertEquals("range candles", second.read("range-candles-v1-tradovate-demo-2-404d4553-8"))
         first.write("daily-match-demo-1", "account one")
         assertNull(second.read("daily-match-demo-2"))
     }

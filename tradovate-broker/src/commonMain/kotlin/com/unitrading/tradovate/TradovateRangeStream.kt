@@ -6,6 +6,8 @@ import com.unitrading.broker.RangeChartIssue
 import com.unitrading.broker.RangeChartSnapshot
 import com.unitrading.broker.RangeSeries
 import com.unitrading.broker.checkedAdd
+import com.unitrading.broker.mergeRangeCandles
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -14,9 +16,25 @@ import kotlin.time.Instant
 
 internal const val RANGE_HISTORY_BARS = 2_000
 
-internal class TradovateRangeStream(val series: RangeSeries, requestedAt: Long) {
+internal class TradovateRangeStream(val series: RangeSeries, requestedAt: Long,
+    cached: List<RangeCandle> = emptyList(), private val capacity: Int = RANGE_HISTORY_BARS) {
+    var cached: List<RangeCandle> = cached
+        private set
+    fun cachedThrough(bars: List<RangeCandle>) { cached = bars }
     private data class Row(val stamp: Instant, val candle: RangeCandle, val hasId: Boolean)
-    private val book = RangeCandleBook(RANGE_HISTORY_BARS)
+    private val book = RangeCandleBook(capacity).also { require(it.replace(cached)) }
+    private val cachedKeys = cached.mapTo(mutableSetOf()) { it.key }
+    private var joined = cached.isEmpty()
+    private var sawReplay = false
+    private fun visible(): List<RangeCandle> {
+        if (joined || !sawReplay) return book.candles
+        return book.candles.filter { it.key !in cachedKeys }.ifEmpty { cached }
+    }
+    fun markJoined() { joined = true; snapshot = snapshot.copy(candles = book.candles) }
+    val historyEnded = CompletableDeferred<Unit>()
+    var verifiedHistory: List<RangeCandle>? = null
+        private set
+    var gapJob: Job? = null
     private val history = mutableListOf<Row>()
     private val earlyLive = mutableListOf<Pair<List<Row>, Long>>()
     private var bufferedLiveBars = 0
@@ -27,7 +45,7 @@ internal class TradovateRangeStream(val series: RangeSeries, requestedAt: Long) 
     var cancelId: JsonPrimitive? = null
         private set
     var historyTimeout: Job? = null
-    var snapshot = RangeChartSnapshot(requestedAtMs = requestedAt)
+    var snapshot = RangeChartSnapshot(candles = cached, requestedAtMs = requestedAt)
         private set
 
     fun bind(response: JsonObject) {
@@ -53,7 +71,7 @@ internal class TradovateRangeStream(val series: RangeSeries, requestedAt: Long) 
         } else if (rows.isNotEmpty()) {
             if (historical && snapshot.historyBars == null) {
                 history.addAll(rows)
-                if (history.size > RANGE_HISTORY_BARS * 2) {
+                if (history.size > RANGE_HISTORY_BARS) {
                     // A response can arrive in pages out of order. Retain the most recent window.
                     val latest = history.sortedBy { it.stamp }.takeLast(RANGE_HISTORY_BARS)
                     history.clear()
@@ -67,36 +85,55 @@ internal class TradovateRangeStream(val series: RangeSeries, requestedAt: Long) 
                 } else applyLive(rows, receivedAt)
             }
         }
-        if (eoh && historical && snapshot.historyBars == null) finishHistory()
+        if (eoh && historical && snapshot.historyBars == null) finishHistory(complete = true)
     }
 
     fun historyFailed() {
         if (snapshot.historyBars != null) return
         if (snapshot.issue == null) snapshot = snapshot.copy(issue = RangeChartIssue.HISTORY_UNAVAILABLE)
-        finishHistory()
+        finishHistory(complete = false)
     }
 
-    private fun finishHistory() {
+    private fun finishHistory(complete: Boolean) {
         historyTimeout?.cancel()
         val ordered = LinkedHashMap<String, RangeCandle>()
         val occurrences = mutableMapOf<String, Int>()
+        var conflictingId = false
         for (row in history.sortedBy { it.stamp }) {
             val candle = if (row.hasId) row.candle else {
                 val next = (occurrences[row.candle.key] ?: 0) + 1
                 occurrences[row.candle.key] = next
                 row.candle.copy(key = row.candle.key + next)
             }
+            val previous = ordered[candle.key]
+            if (row.hasId && previous != null && previous != candle) conflictingId = true
             ordered[candle.key] = candle
         }
-        if (book.replace(ordered.values.sortedBy { it.timeMs })) {
-            // If history timed out, retain usable rows and distinguish a partial history from a complete response.
-            snapshot = snapshot.copy(candles = book.candles, historyBars = ordered.size)
+        if (conflictingId) reject(RangeChartIssue.AMBIGUOUS_UPDATE)
+        val historical = ordered.values.sortedBy { it.timeMs }
+        if (book.replace(mergeRangeCandles(cached, historical, capacity))) {
+            if (complete && snapshot.issue == null) verifiedHistory = historical
+            if (historical.isNotEmpty()) sawReplay = true
+            snapshot = snapshot.copy(candles = visible(), historyBars = ordered.size)
         } else reject(RangeChartIssue.INVALID_UPDATE)
         history.clear()
         earlyLive.forEach { (rows, receivedAt) -> applyLive(rows, receivedAt) }
         earlyLive.clear()
         bufferedLiveBars = 0
+        historyEnded.complete(Unit)
     }
+
+    /** Older replay pages merge by broker ID while already received live bars keep their latest values. */
+    fun prependHistory(older: List<RangeCandle>): Boolean {
+        if (!book.replace(mergeRangeCandles(older, book.candles, capacity))) {
+            reject(RangeChartIssue.INVALID_UPDATE)
+            return false
+        }
+        snapshot = snapshot.copy(candles = visible())
+        return true
+    }
+
+    fun gapFailed() { reject(RangeChartIssue.AMBIGUOUS_UPDATE) }
 
     private fun applyLive(rows: List<Row>, receivedAt: Long) {
         val before = book.candles
@@ -137,7 +174,7 @@ internal class TradovateRangeStream(val series: RangeSeries, requestedAt: Long) 
             reject(RangeChartIssue.INVALID_UPDATE)
             return
         }
-        snapshot = snapshot.copy(candles = book.candles, liveUpdates = snapshot.liveUpdates + 1, lastLiveAtMs = receivedAt)
+        snapshot = snapshot.copy(candles = visible(), liveUpdates = snapshot.liveUpdates + 1, lastLiveAtMs = receivedAt)
     }
 
     private fun reject(issue: RangeChartIssue) {

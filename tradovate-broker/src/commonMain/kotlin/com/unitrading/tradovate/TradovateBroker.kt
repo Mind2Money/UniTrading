@@ -161,6 +161,8 @@ class TradovateBroker(
     override val rangeCharts = mutableRangeCharts.asStateFlow()
     private val rangeSubscriptions = mutableMapOf<RangeSeries, TradovateRangeStream>()
     private val rangeChannels = mutableMapOf<String, TradovateRangeStream>()
+    private val rangePageChannels = mutableMapOf<String, TradovateRangeStream>()
+    private val rangeCache = RangeHistoryCache(candleCacheStore, "tradovate-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
     private var priceMonitorJob: Job? = null
     private val priceMonitorRetryAt = mutableMapOf<String, Long>()
     // Arrival times, not candle timestamps: the latter stay fixed throughout the bar.
@@ -1356,6 +1358,7 @@ class TradovateBroker(
                     (changes.unsubscribe + listOfNotNull(retry)).mapNotNull { series ->
                         val stream = rangeSubscriptions.remove(series) ?: return@mapNotNull null
                         stream.historyTimeout?.cancel()
+                        stream.gapJob?.cancel()
                         for (id in listOfNotNull(stream.historicalId, stream.realtimeId)) {
                             cancelledChartIds.add(id)
                             rangeChannels.remove(id)
@@ -1367,16 +1370,19 @@ class TradovateBroker(
                 if (ids.isNotEmpty()) cancelExtraCharts(socket, ids)
                 for (series in desired) {
                     if (series !in rangeTargets.value || !marketReady || marketSocket !== socket || stopped) continue
+                    val cached = rangeCache.read(series, now())
                     val stream = lock.withLock {
                         if (series in rangeSubscriptions || mutableRangeCharts.value[series]?.issue == RangeChartIssue.REQUEST_FAILED) null
-                        else TradovateRangeStream(series, now()).also {
+                        else TradovateRangeStream(series, now(), cached, chartCacheCapacity).also {
                             rangeSubscriptions[series] = it
                             setRangeSnapshot(series, it.snapshot)
                         }
                     } ?: continue
                     try {
                         val overflow = lock.withLock { earlyChartOverflow }
-                        val response = requestMarketChart(socket, rangeChartRequest(series, RANGE_HISTORY_BARS))
+                        val lowerAnchor = if (rangeHasFallbackKeys(cached)) cached.getOrNull(cached.lastIndex - 1) else cached.lastOrNull()
+                        val firstRange = lowerAnchor?.let { chartBackfillRange(it.timeMs, now()) }
+                        val response = requestMarketChart(socket, rangeChartRequest(series, RANGE_HISTORY_BARS, firstRange))
                         lock.withLock {
                             if (marketSocket !== socket || rangeSubscriptions[series] !== stream) return@withLock
                             stream.bind(response)
@@ -1394,6 +1400,24 @@ class TradovateBroker(
                                     if (rangeSubscriptions[series] === stream && marketReady) {
                                         stream.historyFailed()
                                         setRangeSnapshot(series, stream.snapshot)
+                                    }
+                                }
+                            }
+                            stream.gapJob = scope.launch {
+                                fillRangeGap(socket, stream)
+                                var liveRevision = lock.withLock { stream.snapshot.liveUpdates }
+                                while (isActive && !stopped) {
+                                    delay(5 * 60_000L)
+                                    val next = lock.withLock { stream.snapshot.liveUpdates }
+                                    if (next != liveRevision) {
+                                        val cachedNow = lock.withLock { stream.cached }
+                                        val lower = if (rangeHasFallbackKeys(cachedNow)) cachedNow.getOrNull(cachedNow.lastIndex - 1) else cachedNow.lastOrNull()
+                                        if (lower != null) try {
+                                            val page = readRangePage(socket, series, lower.timeMs, now())
+                                            if (page != null) fillRangeGap(socket, stream, page)
+                                        } catch (cancel: CancellationException) { throw cancel }
+                                        catch (_: Exception) { /* Keep the last verified cache for the next retry. */ }
+                                        liveRevision = next
                                     }
                                 }
                             }
@@ -1417,15 +1441,120 @@ class TradovateBroker(
         }
     }
 
+    /** Read older native Range pages until the latest history joins a verified cached bar. */
+    private suspend fun fillRangeGap(socket: TradovateSocket, stream: TradovateRangeStream, refreshed: List<RangeCandle>? = null) {
+        val series = stream.series
+        try {
+            if (refreshed == null) stream.historyEnded.await()
+            var replay = refreshed ?: stream.verifiedHistory ?: return
+            if (replay.isEmpty()) {
+                // The exchange may have closed early; keep the cache unchanged and visible.
+                lock.withLock { if (rangeSubscriptions[series] === stream) { stream.markJoined(); setRangeSnapshot(series, stream.snapshot) } }
+                return
+            }
+            if (!rangeReplayKeysSafe(replay)) {
+                if (stream.cached.isNotEmpty()) lock.withLock { if (rangeSubscriptions[series] === stream) { stream.gapFailed(); setRangeSnapshot(series, stream.snapshot) } }
+                return
+            }
+            val anchor = stream.cached.lastOrNull()
+            val fallback = rangeHasFallbackKeys(stream.cached)
+            val previousAnchor = if (fallback) stream.cached.getOrNull(stream.cached.lastIndex - 1) else null
+            val lowerAnchor = previousAnchor ?: anchor
+            fun joined(byKey: Map<String, RangeCandle>) = anchor == null ||
+                stream.cached.all { cached -> byKey[cached.key]?.let { it == cached } ?: true } &&
+                byKey[anchor.key] == anchor && (!fallback || previousAnchor != null && byKey[previousAnchor.key] == previousAnchor)
+            var joined = joined(replay.associateBy { it.key })
+            var before = replay.first().timeMs
+            var pages = 0
+            while (!joined && pages++ < minOf(chartCacheCapacity + 3, 1_000) && replay.size < chartCacheCapacity) {
+                if (anchor == null || lowerAnchor == null || before < lowerAnchor.timeMs) break
+                val rows = readRangePage(socket, series, lowerAnchor.timeMs, before) ?: break
+                if (rows.isEmpty()) {
+                    // A completed empty interval strictly between the cached and returned bars is a market gap.
+                    joined = !fallback && before > anchor.timeMs
+                    break
+                }
+                val replayByKey = replay.associateBy { it.key }
+                val overlap = rows.filter { it.key in replayByKey }
+                if (!rangeReplayKeysSafe(rows) || overlap.isEmpty() || overlap.any { replayByKey[it.key] != it }) break
+                val merged = mergeRangeCandles(rows, replay, chartCacheCapacity)
+                joined = joined(merged.associateBy { it.key })
+                lock.withLock {
+                    if (marketSocket === socket && rangeSubscriptions[series] === stream && series in rangeTargets.value) {
+                        stream.prependHistory(rows)
+                        setRangeSnapshot(series, stream.snapshot)
+                    }
+                }
+                val next = rows.first().timeMs
+                replay = merged
+                if (!joined && next >= before) break // Same-time boundary cannot be paged safely.
+                before = next
+            }
+            if (joined) {
+                lock.withLock { if (rangeSubscriptions[series] === stream) { stream.markJoined(); setRangeSnapshot(series, stream.snapshot) } }
+                // The latest replay bar may still be forming. Keep only completed broker bars.
+                val completed = if (rangeHasFallbackKeys(replay)) replay.drop(1).dropLast(1) else replay.dropLast(1)
+                val verified = mergeRangeCandles(stream.cached, completed, chartCacheCapacity)
+                if (verified.isNotEmpty() && lock.withLock { marketSocket === socket && rangeSubscriptions[series] === stream && stream.snapshot.issue == null }) {
+                    rangeCache.writeVerified(series, verified, now())
+                    lock.withLock { if (rangeSubscriptions[series] === stream) stream.cachedThrough(verified) }
+                }
+            } else lock.withLock {
+                if (rangeSubscriptions[series] === stream) { stream.gapFailed(); setRangeSnapshot(series, stream.snapshot) }
+            }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) {
+            lock.withLock { if (rangeSubscriptions[series] === stream) { stream.gapFailed(); setRangeSnapshot(series, stream.snapshot) } }
+        }
+    }
+
+    /** One history-only page; the extra chart IDs are retired after its terminal packet. */
+    private suspend fun readRangePage(socket: TradovateSocket, series: RangeSeries, start: Long, end: Long): List<RangeCandle>? {
+        val page = TradovateRangeStream(series, now(), capacity = chartCacheCapacity)
+        var ids = emptyList<JsonPrimitive>()
+        try {
+            withContext(NonCancellable) {
+                check(marketReady && marketSocket === socket && series in rangeTargets.value)
+                val overflow = lock.withLock { earlyChartOverflow }
+                val response = try { requestMarketChart(socket, rangeChartRequest(series, RANGE_HISTORY_BARS, chartBackfillRange(start, end))) }
+                    catch (error: Exception) {
+                        if (error is TimeoutCancellationException || error is TradovateRemoteException && error.status == 0) resetChartConnection(socket)
+                        throw error
+                    }
+                ids = listOfNotNull(response["historicalId"] as? JsonPrimitive, response["realtimeId"] as? JsonPrimitive).distinct()
+                lock.withLock {
+                    page.bind(response)
+                    ids.mapNotNull(::chartSubscriptionKey).forEach { key ->
+                        rangePageChannels[key] = page
+                        cancelledChartIds.remove(key)
+                        pendingChartCancellations.remove(key)
+                    }
+                    drainEarlyCharts()
+                    if (overflow != earlyChartOverflow) page.historyFailed()
+                }
+            }
+            withTimeout(PRELOAD_PAGE_TIMEOUT_MS) { page.historyEnded.await() }
+            return page.verifiedHistory
+        } finally {
+            withContext(NonCancellable) {
+                lock.withLock { ids.mapNotNull(::chartSubscriptionKey).forEach { key ->
+                    if (rangePageChannels[key] === page) { rangePageChannels.remove(key); cancelledChartIds.add(key) }
+                } }
+                if (ids.isNotEmpty()) cancelExtraCharts(socket, ids)
+            }
+        }
+    }
+
     /** Protected by the broker lock; market state and time-bar caches never carry range data. */
     private fun setRangeSnapshot(series: RangeSeries, snapshot: RangeChartSnapshot) {
         if (series in rangeTargets.value) mutableRangeCharts.value = mutableRangeCharts.value + (series to snapshot)
     }
 
     private fun resetRangeCharts() {
-        rangeSubscriptions.values.forEach { it.historyTimeout?.cancel() }
+        rangeSubscriptions.values.forEach { it.historyTimeout?.cancel(); it.gapJob?.cancel() }
         rangeSubscriptions.clear()
         rangeChannels.clear()
+        rangePageChannels.clear()
         mutableRangeCharts.value = mutableRangeCharts.value.filterKeys { it in rangeTargets.value }.mapValues { (_, snapshot) ->
             snapshot.copy(subscribed = false, issue = RangeChartIssue.DISCONNECTED)
         }
@@ -1467,6 +1596,7 @@ class TradovateBroker(
 
     private fun startWatch(series: Pair<String, Timeframe>, forceRefresh: Boolean = false) {
         val (symbol, timeframe) = series
+        if (!forceRefresh && watchJobs[series]?.isActive == true) return
         watchJobs[series]?.cancel()
         watchJobs[series] = scope.launch {
             chartWatchLock.withLock watchLock@ {
@@ -1499,13 +1629,17 @@ class TradovateBroker(
                         // This series' own stale charts, and those of series that no chart shows any more.
                         cancelCharts(socket, keep = watched.filter { it != series })
                         if (series !in watched || stopped || !marketReady) return@withContext
-                        val load = ChartLoad(cached, if (deep) 0L else chartHistoryFloor(timeframe, now(), chartCacheBars), extended = deep, maxFreshPages = if (deep || chartCacheBars > CHART_BARS) 240 else MAX_FRESH_HISTORY_PAGES, targetBars = chartCacheBars)
+                        val load = ChartLoad(cached, if (deep) 0L else chartHistoryFloor(timeframe, now(), chartCacheBars), extended = deep,
+                            maxFreshPages = if (deep || chartCacheBars > CHART_BARS) 240 else MAX_FRESH_HISTORY_PAGES,
+                            targetBars = chartCacheBars, gapCapacity = chartCacheCapacity)
                         val firstRange = chartTimeRange(cached, if (deep) chartCacheBars else INITIAL_VISIBLE_BARS)
                         requestChart(socket, ChartPage(series, load, now(), liveOnly = cached.isNotEmpty(), historyOnly = false, sourceSymbol = source), firstRange)
                         if (cached.isNotEmpty() && series in watched && !stopped) {
-                            lock.withLock { load.beginPage() }
-                            requestChart(socket, ChartPage(series, load, now(), liveOnly = false, historyOnly = true, sourceSymbol = source),
-                                chartBackfillRange(cached.last().timeMs, now()))
+                            val end = now()
+                            val start = recentGapStart(timeframe, cached.last().timeMs, end)
+                            lock.withLock { load.beginPage(start) }
+                            requestChart(socket, ChartPage(series, load, end, liveOnly = false, historyOnly = true, sourceSymbol = source),
+                                chartBackfillRange(start, end))
                         }
                     }
                 } catch (_: TimeoutCancellationException) {
@@ -1667,10 +1801,11 @@ class TradovateBroker(
                     if (!marketReady) return@withContext
                     val before = lock.withLock { page.load.nextPageBefore }
                     if (before != null && !page.load.failed && page.series in watched && !stopped) {
-                        lock.withLock { page.load.beginPage() }
+                        val from = requireNotNull(page.load.floor)
+                        lock.withLock { page.load.beginPage(from) }
                         try {
                             requestChart(socket, ChartPage(page.series, page.load, page.startedAt, liveOnly = false, historyOnly = true, sourceSymbol = page.sourceSymbol),
-                                chartBackfillRange(requireNotNull(page.load.floor), before))
+                                chartBackfillRange(from, before))
                         } catch (_: Exception) {
                             lock.withLock {
                                 page.load.accept(emptyList(), historical = true, endOfHistory = false, validPacket = false)
@@ -2159,7 +2294,10 @@ class TradovateBroker(
         }
         if (frame.str("e") == "chart") {
             val packets = data.array("charts")
-            val rangeOnly = packets.isNotEmpty() && packets.all { chartSubscriptionKey(it["id"]) in rangeChannels }
+            val rangeOnly = packets.isNotEmpty() && packets.all {
+                val key = chartSubscriptionKey(it["id"])
+                key in rangeChannels || key in rangePageChannels
+            }
             packets.forEach(::chartEvent)
             // Range charts have their own state flow. Their faster snapshots need no account rebuild.
             if (rangeOnly) return@withLock
@@ -2170,6 +2308,11 @@ class TradovateBroker(
     private fun chartEvent(chart: JsonObject) {
         val subscription = chartSubscriptionKey(chart["id"])
         if (subscription in cancelledChartIds) return
+        val rangePage = subscription?.let(rangePageChannels::get)
+        if (rangePage != null) {
+            rangePage.accept(subscription, chart, now())
+            return
+        }
         val rangeStream = subscription?.let(rangeChannels::get)
         if (rangeStream != null) {
             if (marketReady && rangeStream.series in rangeTargets.value) {
@@ -2227,6 +2370,15 @@ class TradovateBroker(
         if (page.priceMonitor) return
         page.load.accept(incoming, historical, endOfHistory, incoming.size == chart.array("bars").size, countForBackfill = !page.liveOnly)
         val bars = page.load.candles
+        if (endOfHistory && !page.load.failed && !page.load.extended) {
+            page.load.takeJoinedCheckpoint(key.second, page.startedAt)?.let { checkpoint ->
+                val cacheKey = chartCacheKey(key, page.sourceSymbol)
+                cachedHistory[cacheKey] = checkpoint
+                dirtyHistory[cacheKey] = checkpoint
+                cacheRevision++
+                scheduleCandleCacheSave()
+            }
+        }
         if (page.load.failed) retryRegularSource(page)
         if ((key.second == Timeframe.M1 || key.second == Timeframe.ofSeconds(1)) && !page.load.failed && !page.load.extended) {
             if (endOfHistory && !page.historyOnly && page.load.anchor == null) page.confirmedColdStart = bars.firstOrNull()?.timeMs
@@ -2236,9 +2388,9 @@ class TradovateBroker(
             }
         }
         // A cached chart still reading the bars it lacks would draw the live bar right after its stale last one.
-        val joining = page.load.anchor != null && !page.load.complete && !page.load.failed && now() - page.startedAt < CHART_JOIN_HOLD_MS
+        val joining = page.load.anchor != null && !page.load.complete && !page.load.failed && !endOfHistory && now() - page.startedAt < CHART_JOIN_HOLD_MS
         // The server replays a page newest day first; shown packet by packet, a chart would fill from right to left.
-        if (!joining && (chart.str("s") != "db" || chart.bool("eoh") == true)) history = history + (key to bars)
+        if (!joining && (chart.str("s") != "db" || chart.bool("eoh") == true)) history = history + (key to page.load.visibleCandles())
         if (page.load.complete && bars.isNotEmpty() && !page.load.extended) {
             val cacheKey = chartCacheKey(key, page.sourceSymbol)
             cachedHistory[cacheKey] = bars

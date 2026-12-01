@@ -433,10 +433,10 @@ class CandleCacheTest {
         assertEquals(expected.takeLast(CHART_BARS), load.candles)
     }
 
-    @Test fun aFullSetOfDistinctHistoricalBarsCanCompleteWithoutReachingTheAnchor() {
+    @Test fun aFullSetOfRecentBarsDoesNotCertifyAnUnjoinedCachedAnchor() {
         val anchor = CACHE_TIME - (CHART_BARS + 1) * CACHE_STEP
         val bars = List(CHART_BARS) { candle(CACHE_TIME - (CHART_BARS - 1 - it) * CACHE_STEP) }
-        val load = ChartLoad(listOf(candle(anchor)))
+        val load = ChartLoad(listOf(candle(anchor)), gapCapacity = CHART_BARS + 2)
         val split = CHART_BARS / 2
         val firstPage = bars.drop(split)
         load.beginPage()
@@ -455,11 +455,14 @@ class CandleCacheTest {
         load.beginPage()
         load.accept(listOf(bars.first()), historical = true, endOfHistory = true, validPacket = true)
         assertTrue(bars.first().timeMs > anchor)
+        assertFalse(load.complete)
+        assertFalse(load.failed)
+        assertNotNull(load.nextPageBefore)
+        load.beginPage(anchor)
+        load.accept(listOf(candle(anchor)), historical = true, endOfHistory = true, validPacket = true)
         assertTrue(load.complete)
         assertFalse(load.failed)
-        assertNull(load.nextPageBefore)
-        assertEquals(anchor, load.anchor)
-        assertEquals(bars, load.candles)
+        assertEquals(listOf(candle(anchor)) + bars, load.candles)
     }
 
     @Test fun realtimeBarsCannotSatisfyHistoricalCountOrAnchorCoverage() {

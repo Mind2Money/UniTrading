@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- Tradovate 与 Rithmic 图表优先补取缓存末端至当前的缺失 K 线；缺口较大时先显示最近 2,000 根，再向缓存端分页接续。休市和提前收盘期间不生成虚构 K 线。Range 图使用独立缓存，并仅在可可靠识别和接续时保存已确认的历史。
 - 优化 Rithmic 登录后各平台的 K 线加载：优先分批显示最近 2,000 根已完成 K 线，随后补充缺少的历史；已有可靠缓存直接显示，并避免重复下载已缓存区间。
 - 修复 Rithmic 切换品种或周期时当前日内 K 线可能丢失开盘价及高低点的问题：先补齐本周期历史再接续实时成交；不完整的 K 线不进入缓存。
 - Rithmic 登录默认选择 LucidTrading 和香港网关，网关下拉框提供 11 个地区。
@@ -12,6 +13,7 @@
 
 ## English
 
+- Backfill Tradovate and Rithmic charts from their cached endpoint toward the present; show the latest 2,000 bars first for large gaps, then page back to the cache. Do not synthesize bars during early closes or breaks. Keep native Range history in its own cache and save it only when its identifiers and replay continuity are reliable.
 - Speed up Rithmic charts on all platforms by displaying the latest 2,000 completed candles in batches before backfilling missing history, while reusing verified cached ranges.
 - Rebuild Rithmic's forming intraday candle from its verified history and live trades when changing charts or intervals, and keep incomplete candles out of the cache.
 - Rithmic login defaults to LucidTrading and Hong Kong, with 11 gateway locations available.
