@@ -40,6 +40,7 @@ class IncrementalChartTest {
         var historicalId = 0
         var realtimeId = 0
         var liveId = 0
+        var liveHistoricalId = 0
         var serverBars: List<Long>? = null
         var pageLimit = 2_000
         var failBackfillAfter: Int? = null
@@ -77,6 +78,7 @@ class IncrementalChartTest {
                     realtimeId = if (sameId) historicalId else nextId++
                     if (range["asMuchAsElements"] != null) {
                         liveId = realtimeId
+                        liveHistoricalId = historicalId
                         liveSubscriptions += Triple(body.getValue("symbol").jsonPrimitive.content,
                             body.getValue("chartDescription").jsonObject.long("elementSize")!!, realtimeId)
                     }
@@ -286,12 +288,12 @@ class IncrementalChartTest {
         val broker = ready(wire, store)
         broker.watchAll(listOf(one))
         runCurrent()
-        val minuteLive = wire.realtimeId
-        val minuteHistory = wire.historicalId
+        val minuteLive = wire.liveId
+        val minuteHistory = wire.liveHistoricalId
 
         broker.watchAll(listOf(hour, one))
         runCurrent()
-        val hourlyLive = wire.realtimeId
+        val hourlyLive = wire.liveId
         assertNotEquals(minuteLive, hourlyLive)
         assertEquals(60L, wire.charts.last().getValue("chartDescription").jsonObject.long("elementSize"))
         val hourlyBefore = broker.history(symbol, Timeframe.H1)
