@@ -18,6 +18,8 @@ internal class RegularHistory(
     private val guard = Mutex()
     private val mutable = MutableStateFlow<Map<Pair<String, Timeframe>, List<Candle>>>(emptyMap())
     val history = mutable.asStateFlow()
+    /** Verified historical snapshots; sourceChanged may also show live-only bars. */
+    private val verified = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
     private var targets = emptyList<Pair<String, Timeframe>>()
     private var job: Job? = null
     private val updateJobs = mutableMapOf<Pair<String, Timeframe>, Job>()
@@ -25,6 +27,21 @@ internal class RegularHistory(
     suspend fun cached(key: Pair<String, Timeframe>) = cache.history(key, now())
     suspend fun saveRange(key: Pair<String, Timeframe>, bars: List<Candle>, span: CandleHistorySpan) =
         cache.saveRange(key, bars, span, now())
+
+    /** Discard live-only RTH bars when coverage is lost, regardless of their wall-clock age. */
+    suspend fun connectionLost() {
+        job?.cancel()
+        job = null
+        updateJobs.values.forEach { it.cancel() }
+        updateJobs.clear()
+        guard.withLock { mutable.value = mutable.value.mapValues { (key, _) -> verified[key].orEmpty() } }
+    }
+
+    fun reconnected() {
+        val wanted = targets
+        targets = emptyList()
+        if (wanted.isNotEmpty()) watch(wanted, emptyList())
+    }
 
     fun watch(visible: List<Pair<String, Timeframe>>, prefetch: List<Pair<String, Timeframe>>) {
         val next = (visible + prefetch).distinct().filter { supportsRegularHistory(it.first, it.second) }
@@ -35,7 +52,12 @@ internal class RegularHistory(
             // Disk cache is shown before any network requests.
             for (key in next) {
                 val saved = cache.read(key, now())
-                guard.withLock { if (key in targets && saved.isNotEmpty()) mutable.value = mutable.value + (key to merge(saved, mutable.value[key].orEmpty())) }
+                guard.withLock {
+                    if (key in targets && saved.isNotEmpty()) {
+                        verified[key] = saved
+                        mutable.value = mutable.value + (key to merge(saved, mutable.value[key].orEmpty()))
+                    }
+                }
             }
             val completed = mutableSetOf<Pair<String, Timeframe>>()
             while (next == targets) {
@@ -79,6 +101,7 @@ internal class RegularHistory(
                     // Live data always wins when a historical page and a live candle overlap.
                     val merged = merge(fresh, mutable.value[key].orEmpty().filter { regularBucketEnd(it.timeMs, frame) > now() })
                     mutable.value = mutable.value + (key to merged)
+                    verified[key] = fresh
                     // The forming live bar is display-only; only confirmed closed buckets are checkpoints.
                     cache.saveChart(key, fresh, now())
                 }

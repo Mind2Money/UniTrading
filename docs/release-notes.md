@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 修复 Rithmic 断线重连时未确认的实时 K 线可能被保留、旧连接历史回复可能污染缓存的问题。重连从已验证历史重新补缺，并重建跨断线 K 线的开、高、低、收；心跳发送失败也会触发重连。
 - Tradovate 和 Rithmic 为所有打开图表的品种后台预加载 1、3、5、10、15、30、60 分钟 K 线，同品种去重；普通行情的预加载队列每个连接最多两个任务，先处理各周期近期数据，再补更早历史。当前图表、RTH 和 Range 的请求单独调度；Range 仅按已打开图表订阅，历史请求逐个进行。
 - Tradovate 与 Rithmic 图表优先补取缓存末端至当前的缺失 K 线；缺口较大时先显示最近 2,000 根，再向缓存端分页接续。休市和提前收盘期间不生成虚构 K 线。Range 图使用独立缓存，并仅在可可靠识别和接续时保存已确认的历史。
 - 优化 Rithmic 登录后各平台的 K 线加载：优先分批显示最近 2,000 根已完成 K 线，随后补充缺少的历史；已有可靠缓存直接显示，并避免重复下载已缓存区间。
@@ -14,6 +15,7 @@
 
 ## English
 
+- Recover Rithmic charts from verified history after disconnects, discard unconfirmed live bars and late replies from old connections, and rebuild the affected candle prices. A failed heartbeat send now triggers reconnection.
 - Preload 1, 3, 5, 10, 15, 30 and 60-minute candles for symbols in open Tradovate and Rithmic charts, deduplicating symbols and limiting the extended-hours preload queue to two tasks per connection. Load recent candles for each interval before older history. Active-chart, RTH and Range requests are scheduled separately; Range subscriptions remain limited to open charts and their historical requests run one at a time.
 - Backfill Tradovate and Rithmic charts from their cached endpoint toward the present; show the latest 2,000 bars first for large gaps, then page back to the cache. Do not synthesize bars during early closes or breaks. Keep native Range history in its own cache and save it only when its identifiers and replay continuity are reliable.
 - Speed up Rithmic charts on all platforms by displaying the latest 2,000 completed candles in batches before backfilling missing history, while reusing verified cached ranges.

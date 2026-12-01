@@ -13,6 +13,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var systemNames = listOf("Rithmic Test", "Rithmic Paper Trading")
     var accounts = listOf("ACC1")
     var loginRejection: String? = null
+    var afterPlantLogin: ((Int) -> Unit)? = null
     enum class OrderReply { ACCEPT, ACCEPT_WITHOUT_BASKET, REJECT, SILENT }
     var orderReply = OrderReply.ACCEPT
     var maxOrderQuantity: Long? = 10
@@ -92,8 +93,12 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
         private val inbound = Channel<ByteArray>(Channel.UNLIMITED)
         var infra = 0
         var closedByClient = false
+        var failHeartbeatSend = false
         val sent = mutableListOf<ProtoMessage>()
-        override suspend fun send(bytes: ByteArray) { for (message in unframeMessages(bytes)) { sent += message; handle(this, message) } }
+        override suspend fun send(bytes: ByteArray) { for (message in unframeMessages(bytes)) {
+            if (failHeartbeatSend && message.templateId == Rt.REQUEST_HEARTBEAT) error("heartbeat send failed")
+            sent += message; handle(this, message)
+        } }
         override suspend fun receive(): ByteArray? = inbound.receiveCatching().getOrNull()
         override suspend fun close() { closedByClient = true; inbound.close() }
         fun push(build: ProtoWriter.() -> Unit) { inbound.trySend(frameMessage(ProtoWriter().apply(build).toByteArray())) }
@@ -123,6 +128,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                 val rejection = loginRejection
                 if (rejection != null) reply(Rt.RESPONSE_LOGIN, codes = listOf("7", rejection))
                 else reply(Rt.RESPONSE_LOGIN) { double(Rf.HEARTBEAT_INTERVAL, 30.0); string(Rf.FCM_ID, "FCM1"); string(Rf.IB_ID, "IB1") }
+                afterPlantLogin?.invoke(socket.infra)
             }
             Rt.REQUEST_HEARTBEAT -> socket.push { int32(Rf.TEMPLATE_ID, Rt.RESPONSE_HEARTBEAT); int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt()) }
             Rt.REQUEST_LOGOUT -> reply(Rt.RESPONSE_LOGOUT)

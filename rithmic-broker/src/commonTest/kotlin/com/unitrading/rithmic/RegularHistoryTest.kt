@@ -82,4 +82,26 @@ class RegularHistoryTest {
         runCurrent()
         assertTrue(regular.history.value[key].isNullOrEmpty())
     }
+
+    @Test fun delayedDisconnectDropsLiveOnlyRegularBarsAndReplaysTheirExtremes() = runTest {
+        var at = Instant.parse("2026-07-17T13:31:30Z").toEpochMilliseconds()
+        val gate = CompletableDeferred<Unit>()
+        val repaired = candle("2026-07-17T13:31:00Z").copy(high = 110, low = 90)
+        val store = Store()
+        val regular = RegularHistory(store, "test", 2, backgroundScope, { at }) { _, _, _, _ ->
+            gate.await()
+            HistoricalRangeResult(listOf(repaired), cacheable = true)
+        }
+        val key = "OTHER" to Timeframe.M1
+        regular.watch(listOf(key), emptyList()); runCurrent()
+        regular.sourceChanged(key, listOf(candle("2026-07-17T13:31:00Z"))); runCurrent()
+        assertEquals(102L, regular.history.value[key]?.last()?.high)
+        at += 2 * 3_600_000L
+        regular.connectionLost(); runCurrent()
+        assertTrue(regular.history.value[key].isNullOrEmpty(), "wall time cannot certify a live-only bar")
+        gate.complete(Unit)
+        regular.reconnected(); runCurrent()
+        assertEquals(repaired, regular.history.value[key]?.last())
+        assertEquals(repaired, CandleCache(store, "rth-chi0830-1515-v1-test", 2).read(key, at).last())
+    }
 }

@@ -134,7 +134,12 @@ internal class RithmicPlant(
                     val seconds = now() / 1_000
                     send(Rt.REQUEST_HEARTBEAT) { int32(Rf.SSBOE, seconds.toInt()); int32(Rf.USECS, ((now() - seconds * 1_000) * 1_000).toInt()) }
                 } catch (cancel: CancellationException) { throw cancel }
-                catch (_: Exception) { return@launch }
+                catch (_: Exception) {
+                    // A failed send can leave receive() hanging. Close the socket so the reader
+                    // reports the lost connection and chart history is recovered on reconnect.
+                    runCatching { wire.close() }
+                    return@launch
+                }
             }
         }
     }

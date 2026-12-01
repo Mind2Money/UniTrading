@@ -1094,6 +1094,137 @@ class RithmicBrokerTest {
         assertTrue(broker.market.value.quotes.containsKey("MESZ6"))
     }
 
+    @Test fun heartbeatSendFailureClosesTheSilentSocketAndReconnects() = runTest {
+        val server = FakeRithmicServer()
+        val broker = ready(server)
+        val ticker = server.plant(RithmicEnums.INFRA_TICKER)
+        ticker.failHeartbeatSend = true
+        advanceTimeBy(15_001); runCurrent()
+        assertTrue(ticker.closedByClient)
+        assertFalse(broker.market.value.connected)
+        advanceTimeBy(3_100); runCurrent()
+        assertTrue(broker.market.value.connected, broker.market.value.statusMessage)
+        assertNotSame(ticker, server.plant(RithmicEnums.INFRA_TICKER))
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun aPlantLostDuringLoginCannotProduceAConnectedState() = runTest {
+        val server = FakeRithmicServer()
+        server.afterPlantLogin = { if (it == RithmicEnums.INFRA_HISTORY) server.plant(RithmicEnums.INFRA_TICKER).drop() }
+        val broker = broker(server)
+        assertFailsWith<IllegalStateException> { broker.connect() }
+        runCurrent()
+        assertFalse(broker.market.value.connected)
+        assertFalse(broker.market.value.tradingReady)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun aLiveBarDoesNotBecomeTrustedJustBecauseTheDisconnectWasDetectedLate() = runTest {
+        var clockJump = 0L
+        val clock = { FAKE_TIME + testScheduler.currentTime + clockJump }
+        val server = FakeRithmicServer().apply { bars = 120; filterHistoryRange = true; historyNow = clock }
+        val store = MemoryCandleStore()
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, clock, candleCacheStore = store, chartCacheBars = 200)
+        broker.connect(); broker.watchAll(listOf("MESZ6" to Timeframe.H1, "MESZ6" to Timeframe.M5)); runCurrent()
+        advanceTimeBy(62_000); runCurrent()
+        val start = barStart(clock(), Timeframe.H1)
+        val fiveStart = barStart(clock(), Timeframe.M5)
+        val tradeAt = clock()
+        server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6")
+            double(Rf.TRADE_PRICE, 5600.0); int32(Rf.TRADE_SIZE, 2); int32(Rf.SSBOE, (tradeAt / 1_000).toInt())
+        }
+        runCurrent()
+        assertEquals(560000L, broker.history("MESZ6", Timeframe.H1).last { it.timeMs == start }.high)
+        assertEquals(560000L, broker.history("MESZ6", Timeframe.M5).last { it.timeMs == fiveStart }.high)
+        // Simulate a connection that was silent for two hours before its socket finally closed.
+        clockJump += 2 * Timeframe.H1.millis
+        server.plant(RithmicEnums.INFRA_TICKER).drop(); runCurrent()
+        assertTrue(broker.history("MESZ6", Timeframe.H1).none { it.timeMs == start },
+            "an unverified live bar must not become complete merely because wall time advanced")
+        assertTrue(broker.cachedHistory("MESZ6", Timeframe.H1).candles.none { it.timeMs == start })
+        assertTrue(broker.history("MESZ6", Timeframe.M5).none { it.timeMs == fiveStart })
+        val repaired = listOf(
+            Candle(start, 550000, 561000, 535000, 552000, 321),
+            Candle(start + Timeframe.H1.millis, 552000, 568000, 538000, 553000, 654),
+        )
+        val five = Candle(fiveStart, 550000, 565000, 532500, 553000, 222)
+        server.replayOverride = { request -> when (request.int(Rf.BAR_PERIOD)) {
+            60 -> repaired
+            5 -> listOf(five)
+            else -> null
+        } }
+        advanceTimeBy(3_100); runCurrent()
+        assertTrue(broker.market.value.connected, broker.market.value.statusMessage)
+        for (bar in repaired) {
+            assertEquals(bar, broker.history("MESZ6", Timeframe.H1).single { it.timeMs == bar.timeMs })
+            assertEquals(bar, broker.cachedHistory("MESZ6", Timeframe.H1).candles.single { it.timeMs == bar.timeMs })
+        }
+        assertEquals(five, broker.history("MESZ6", Timeframe.M5).single { it.timeMs == fiveStart })
+        assertEquals(five, broker.cachedHistory("MESZ6", Timeframe.M5).candles.single { it.timeMs == fiveStart })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun aLateHistoryReplyFromBeforeTheDisconnectCannotUpdateTheCache() = runTest {
+        val frame = Timeframe.H1
+        val anchor = barStart(FAKE_TIME, frame) - 3 * frame.millis
+        val old = listOf(Candle(anchor, 549900, 550100, 549850, 550000, 100))
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 200).write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { silentTimeReplay = { it.int(Rf.BAR_PERIOD) == 60 } }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 200)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        val replay = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).last { it.int(Rf.BAR_PERIOD) == 60 }
+        val requestId = requireNotNull(replay.userMsg())
+        server.plant(RithmicEnums.INFRA_TICKER).drop(); runCurrent()
+        assertFalse(broker.market.value.connected)
+        val hist = server.plant(RithmicEnums.INFRA_HISTORY)
+        for (time in listOf(anchor, anchor + frame.millis)) hist.push {
+            int32(Rf.TEMPLATE_ID, Rt.RESPONSE_TIME_BAR_REPLAY); string(Rf.USER_MSG, requestId)
+            string(Rf.RQ_HANDLER_RP_CODE, "0"); int32(Rf.BAR_MARKER, ((time + frame.millis) / 1_000).toInt())
+            double(Rf.OPEN_PRICE, 5500.0); double(Rf.HIGH_PRICE, 5501.0)
+            double(Rf.LOW_PRICE, 5499.0); double(Rf.CLOSE_PRICE, 5500.0)
+        }
+        hist.push { int32(Rf.TEMPLATE_ID, Rt.RESPONSE_TIME_BAR_REPLAY); string(Rf.USER_MSG, requestId); strings(Rf.RP_CODE, listOf("0")) }
+        runCurrent()
+        assertEquals(old, broker.cachedHistory("MESZ6", frame).candles, "a reply from the old connection cannot certify the gap")
+        assertTrue(broker.history("MESZ6", frame).none { it.timeMs == anchor + frame.millis })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun reconnectInsideTheSameHourRebuildsExtremesFromTheMissingMinutes() = runTest {
+        val start = barStart(FAKE_TIME, Timeframe.H1)
+        val initial = start + 10 * 60_000L + 10_000L
+        var clockJump = 0L
+        val clock = { initial + testScheduler.currentTime + clockJump }
+        val minutes = List(31) { i -> Candle(start + i * 60_000L,
+            if (i == 0) 550000 else 550100, if (i == 15) 560000 else 550200,
+            if (i == 15) 540000 else 549900, 550000, 5) }
+        val server = FakeRithmicServer().apply {
+            bars = 120; filterHistoryRange = true; historyNow = clock
+            replayOverride = { request -> if (request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && request.int(Rf.BAR_PERIOD) == 1) minutes else null }
+        }
+        val store = MemoryCandleStore()
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, clock, candleCacheStore = store, chartCacheBars = 200)
+        broker.connect(); broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        advanceTimeBy(2_100); runCurrent()
+        assertTrue(broker.history("MESZ6", Timeframe.H1).any { it.timeMs == start })
+        server.plant(RithmicEnums.INFRA_TICKER).drop(); runCurrent()
+        clockJump += 10 * 60_000L
+        advanceTimeBy(5_100); runCurrent()
+        assertTrue(broker.market.value.connected, broker.market.value.statusMessage)
+        val bar = broker.history("MESZ6", Timeframe.H1).last { it.timeMs == start }
+        assertEquals(550000L, bar.open)
+        assertEquals(560000L, bar.high)
+        assertEquals(540000L, bar.low)
+        assertTrue(broker.cachedHistory("MESZ6", Timeframe.H1).candles.none { it.timeMs == start },
+            "the reconstructed current hour remains display-only until it has closed and been replayed")
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun staleOrClearedQuotesNeverAllowTrading() = runTest {
         val server = FakeRithmicServer()
         var clock = FAKE_TIME
