@@ -145,11 +145,11 @@ class IncrementalChartTest {
     }
 
     private suspend fun TestScope.ready(wire: Wire, store: Store = Store(), cacheBars: Int = CHART_BARS,
-        capacity: Int = cacheBars, now: () -> Long = { CACHE_NOW }): TradovateBroker {
+        capacity: Int = cacheBars, automaticLimit: Int = Int.MAX_VALUE, now: () -> Long = { CACHE_NOW }): TradovateBroker {
         val session = TradovateSession(TradovateEnvironment.DEMO, "synthetic-cache-test-token-123456", null, 42, "test", 4_102_444_800_000)
         val scope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext[Job]))
         return TradovateBroker(session, wire, scope, now = now, candleCacheStore = store,
-            chartCacheBars = cacheBars, chartCacheCapacity = capacity).also { it.connect() }
+            chartCacheBars = cacheBars, chartCacheCapacity = capacity, automaticHistoryLimit = automaticLimit).also { it.connect() }
     }
 
     private fun lastRange(wire: Wire) = wire.charts.last().getValue("timeRange").jsonObject
@@ -174,6 +174,23 @@ class IncrementalChartTest {
         assertTrue(shown.all { it.timeMs > anchor }, "a disconnected old cache must not look joined")
         assertEquals(2_000, shown.count { it.timeMs > anchor })
         assertEquals(old, CandleCache(store, NAMESPACE, 6_000).read("MESZ6" to Timeframe.M5, CACHE_NOW))
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun automaticTimeHistoryStopsAtDesktopLimitWithoutSavingAnUnjoinedTail() = runTest {
+        val anchor = CACHE_NOW - 3_200 * BAR_STEP
+        val old = listOf(Candle(anchor, 5_500_000_000, 5_502_000_000, 5_499_000_000, 5_500_250_000))
+        val store = Store()
+        val cache = CandleCache(store, NAMESPACE, 6_000)
+        cache.write("MESZ6" to Timeframe.M5, old)
+        val wire = Wire().apply { serverBars = (0..3_200).map { anchor + it * BAR_STEP }; pageLimit = 2_000 }
+        val broker = ready(wire, store, cacheBars = 2_000, capacity = 6_000, automaticLimit = 2_000)
+        broker.watch("MESZ6", Timeframe.M5); runCurrent()
+        val visible = broker.history("MESZ6", Timeframe.M5)
+        assertTrue(visible.isNotEmpty() && visible.size <= 2_000)
+        assertTrue(visible.all { it.timeMs > anchor })
+        assertEquals(old, cache.read("MESZ6" to Timeframe.M5, CACHE_NOW))
+        assertFalse(wire.charts.any { it.getValue("timeRange").jsonObject.str("asFarAsTimestamp") == Instant.fromEpochMilliseconds(anchor).toString() })
         broker.disconnect(); runCurrent()
     }
 
@@ -235,6 +252,29 @@ class IncrementalChartTest {
         val saved = cache.read(series, CACHE_NOW)
         assertEquals(old.first().key, saved.first().key)
         assertEquals(key(CACHE_NOW - 1_000), saved.last().key)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun rangeAutomaticLimitKeepsOldCacheUntilUserRequestsOlderPage() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val anchor = CACHE_NOW - 3_200_000
+        val key = "id:${chartSubscriptionKey(JsonPrimitive(anchor.toString()))}"
+        val old = listOf(RangeCandle(key, anchor, 5_500_000_000, 5_502_000_000, 5_499_000_000, 5_500_250_000, 5))
+        val store = Store()
+        val cache = RangeHistoryCache(store, "tradovate-demo-42", 6_000)
+        cache.writeVerified(series, old, CACHE_NOW)
+        val wire = Wire().apply { stableRangeIds = true; serverBars = (0..3_200).map { anchor + it * 1_000L }; pageLimit = 2_000 }
+        val broker = ready(wire, store, cacheBars = 2_000, capacity = 6_000, automaticLimit = 2_000)
+        broker.watchRangeCharts(setOf(series)); runCurrent()
+        val visible = broker.rangeCharts.value.getValue(series).candles
+        assertTrue(visible.size <= 2_000)
+        assertTrue(visible.none { it.key == key })
+        assertEquals(old, cache.read(series, CACHE_NOW))
+        val count = wire.charts.size
+        val older = broker.olderRange(series, visible.take(2))
+        assertEquals(count + 1, wire.charts.size)
+        assertEquals(key, older.first().key)
+        assertEquals(old, cache.read(series, CACHE_NOW))
         broker.disconnect(); runCurrent()
     }
 

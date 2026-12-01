@@ -32,15 +32,14 @@ class MarketWatchPreferences(private val store: SnapshotStore) {
 }
 
 /**
- * Read ahead for open-chart symbols first, alternating symbols at each common time interval. The existing
- * watch-list and starred-interval targets follow; an empty openSymbols list preserves their original order.
+ * Read ahead for open-chart symbols first, alternating symbols at each supported background interval.
  */
+@Suppress("UNUSED_PARAMETER")
 internal fun historyPreloadSeries(watch: List<String>, symbol: String, timeframe: Timeframe, favorites: List<Timeframe>,
     openSymbols: List<String> = emptyList()): List<Pair<String, Timeframe>> {
-    val others = favorites.filter { it != timeframe }.sortedBy { it.seconds }
-    // Visit each open symbol once per interval, so a second tab does not wait for every interval of the first.
-    val frames = listOf(1, 3, 5, 10, 15, 30, 60).map(Timeframe::ofMinutes)
-    val openCharts = frames.flatMap { frame -> openSymbols.filter(String::isNotBlank).distinct().map { it to frame } }
-    return (openCharts + watch.map { it to timeframe } + others.filter { symbol in watch }.map { symbol to it } +
-        others.flatMap { frame -> watch.map { it to frame } }).distinct()
+    val frames = listOf(Timeframe.M1, Timeframe.M5, Timeframe.M15, Timeframe.H1)
+    val ordered = listOfNotNull(timeframe.takeIf { it in frames }) + frames.filter { it != timeframe }
+    val open = openSymbols.filter(String::isNotBlank).distinct()
+    val rest = watch.filter(String::isNotBlank).distinct().filter { it !in open }
+    return ordered.flatMap { frame -> open.map { it to frame } } + ordered.flatMap { frame -> rest.map { it to frame } }
 }

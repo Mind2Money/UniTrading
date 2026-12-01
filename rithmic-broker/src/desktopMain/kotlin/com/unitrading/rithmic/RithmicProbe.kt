@@ -205,7 +205,7 @@ internal class RithmicProbe(
         val credentials = credentials ?: return null
         if (name !in plants) return null
         return step(name, "login (10, infra $infraType)") {
-            val plant = RithmicPlant(name, wire.socket(gateway), scope, now, { event(name, it) }) { reason -> out("[$name] connection closed: $reason") }
+            val plant = RithmicPlant(name, wire.socket(gateway), scope, now, { event(name, it) }, { reason -> out("[$name] connection closed: $reason") })
             plant.start()
             open += plant
             val reply = plant.login(credentials, infraType, aggregatedQuotes)

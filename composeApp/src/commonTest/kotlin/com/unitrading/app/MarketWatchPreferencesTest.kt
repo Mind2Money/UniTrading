@@ -22,22 +22,21 @@ class MarketWatchPreferencesTest {
         assertTrue(empty.lists.value.getValue("demo").isEmpty())
     }
 
-    @Test fun historyIsReadAheadForTheShownIntervalFirstThenTheShownSymbolThenTheRest() {
+    @Test fun backgroundUsesOnlyFourPeriodsAndTheSelectedPeriodFirst() {
         val starred = listOf(Timeframe.H1, Timeframe.M1, Timeframe.M5)
         assertEquals(
-            listOf("@ES" to Timeframe.M5, "@MES" to Timeframe.M5, "@MES" to Timeframe.M1, "@MES" to Timeframe.H1, "@ES" to Timeframe.M1, "@ES" to Timeframe.H1),
+            listOf(Timeframe.M5, Timeframe.M1, Timeframe.M15, Timeframe.H1).flatMap { listOf("@ES" to it, "@MES" to it) },
             historyPreloadSeries(listOf("@ES", "@MES"), "@MES", Timeframe.M5, starred))
-        // An interval that is not starred still leads; a chart outside the list adds no series of its own.
-        assertEquals(listOf("@ES" to Timeframe.M15, "@ES" to Timeframe.M1),
+        assertEquals(listOf(Timeframe.M15, Timeframe.M1, Timeframe.M5, Timeframe.H1).map { "@ES" to it },
             historyPreloadSeries(listOf("@ES"), "MESZ6", Timeframe.M15, listOf(Timeframe.M1)))
         assertTrue(historyPreloadSeries(emptyList(), "@MES", Timeframe.M5, starred).isEmpty())
     }
 
-    @Test fun openTabSymbolsReadTheSevenTimeIntervalsFirstWithoutDuplicates() {
-        val frames = listOf(1, 3, 5, 10, 15, 30, 60).map(Timeframe::ofMinutes)
+    @Test fun openTabSymbolsReadTheFourTimeIntervalsFirstWithoutDuplicates() {
+        val frames = listOf(5, 1, 15, 60).map(Timeframe::ofMinutes)
         val preloads = historyPreloadSeries(listOf("@ES"), "MESZ6", Timeframe.M5, listOf(Timeframe.M1),
             listOf("MESZ6", "MNQZ6", "MESZ6"))
-        assertEquals(frames.flatMap { listOf("MESZ6" to it, "MNQZ6" to it) }, preloads.take(14))
+        assertEquals(frames.flatMap { listOf("MESZ6" to it, "MNQZ6" to it) }, preloads.take(8))
         assertEquals(preloads.size, preloads.distinct().size)
         assertTrue(preloads.contains("@ES" to Timeframe.M5))
     }

@@ -26,6 +26,9 @@ internal class RegularSeries(private val symbol: String, private val frame: Time
 
     fun beginBackfill() { liveDuringRead = emptyList() }
 
+    /** Keep an unjoined recent tail visible without changing the verified checkpoint. */
+    fun showUnjoined(bars: List<Candle>) { display = mergeCandles(bars, stream, maxBars) }
+
     /** Historical chunks replace the verified snapshot. Keep the more recent stream on top. */
     fun backfill(bars: List<Candle>) {
         val revised = liveDuringRead.orEmpty()

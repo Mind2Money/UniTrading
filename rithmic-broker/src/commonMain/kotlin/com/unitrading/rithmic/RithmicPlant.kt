@@ -1,5 +1,7 @@
 package com.unitrading.rithmic
 
+import com.unitrading.broker.HistoryReplayScheduler
+import com.unitrading.broker.HistoryRequestContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -16,9 +18,12 @@ internal class RithmicPlant(
     private val now: () -> Long,
     private val onEvent: suspend (ProtoMessage) -> Unit,
     private val onClosed: (String) -> Unit,
+    private val historyScheduler: HistoryReplayScheduler? = null,
 ) {
-    private class Pending(val parts: MutableList<ProtoMessage> = mutableListOf(), val waiter: CompletableDeferred<List<ProtoMessage>> = CompletableDeferred())
+    private class Pending(val key: String? = null, val leases: List<HistoryReplayScheduler.Lease> = emptyList(),
+        val parts: MutableList<ProtoMessage> = mutableListOf(), val waiter: CompletableDeferred<List<ProtoMessage>> = CompletableDeferred())
     private val pending = mutableMapOf<String, Pending>()
+    private val replayByKey = mutableMapOf<String, Pending>()
     private val lock = Mutex()
     private val sendLock = Mutex()
     private var sequence = 0L
@@ -26,6 +31,8 @@ internal class RithmicPlant(
     private var heartbeat: Job? = null
     private var intentionallyClosed = false
     private var lastInbound = now()
+    /** A cache reset must not attach new readers to a replay started before the reset. */
+    suspend fun forgetReplayKeys() = lock.withLock { replayByKey.clear() }
     var heartbeatIntervalMs = 30_000L
         private set
     val connected: Boolean get() = reader?.isActive == true
@@ -47,7 +54,8 @@ internal class RithmicPlant(
             finally {
                 withContext(NonCancellable) {
                     val error = RithmicRemoteException("closed", reason)
-                    lock.withLock { pending.values.forEach { it.waiter.completeExceptionally(error) }; pending.clear() }
+                    val abandoned = lock.withLock { pending.values.toList().also { pending.clear(); replayByKey.clear() } }
+                    abandoned.forEach { it.waiter.completeExceptionally(error); it.leases.forEach { lease -> lease.release() } }
                     heartbeat?.cancel()
                     if (!intentionallyClosed) onClosed(reason)
                 }
@@ -65,30 +73,72 @@ internal class RithmicPlant(
         val waiting = if (id != null) lock.withLock { pending[id] } else null
         if (waiting == null) { onEvent(message); return false }
         if (message.templateId == Rt.REJECT) {
-            lock.withLock { pending.remove(id) }
+            lock.withLock { pending.remove(id); waiting.key?.let { if (replayByKey[it] === waiting) replayByKey.remove(it) } }
             waiting.waiter.completeExceptionally(RithmicRemoteException(message.rpCode().firstOrNull() ?: "reject", "Rithmic 拒绝了请求：${message.failureMessage()}"))
+            waiting.leases.forEach { it.release() }
             return false
         }
         waiting.parts.add(message)
         if (message.isTerminal()) {
-            lock.withLock { pending.remove(id) }
+            lock.withLock { pending.remove(id); waiting.key?.let { if (replayByKey[it] === waiting) replayByKey.remove(it) } }
             if (message.succeeded()) waiting.waiter.complete(waiting.parts.toList())
             else waiting.waiter.completeExceptionally(RithmicRemoteException(message.rpCode().first(), message.failureMessage()))
+            waiting.leases.forEach { it.release() }
         }
         return false
     }
 
     /** Sends one request and returns every reply part, the terminal part included; "no data" replies are empty. */
     suspend fun request(templateId: Int, timeoutMs: Long = 15_000, build: ProtoWriter.() -> Unit): List<ProtoMessage> {
-        val entry = Pending()
-        val id = lock.withLock { "ut${++sequence}".also { pending[it] = entry } }
+        val scheduler = historyScheduler?.takeIf { templateId == Rt.REQUEST_TIME_BAR_REPLAY || templateId == Rt.REQUEST_TICK_BAR_REPLAY }
+        val key = if (scheduler == null) null else ProtoWriter().int32(Rf.TEMPLATE_ID, templateId).apply(build).toByteArray()
+            .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+        suspend fun await(entry: Pending): List<ProtoMessage> = try { withTimeout(timeoutMs) { entry.waiter.await() } }
+            catch (_: TimeoutCancellationException) { throw RithmicRemoteException("timeout", "Rithmic $name 请求超时，结果未知") }
+        if (key != null) lock.withLock { replayByKey[key] }?.let { return await(it).filter { part -> part.templateId != Rt.REJECT } }
+        val priority = currentCoroutineContext()[HistoryRequestContext]?.priority ?: { 1 }
+        val lease = scheduler?.acquire(range = templateId == Rt.REQUEST_TICK_BAR_REPLAY, priority = priority)
+        val leases = listOfNotNull(lease)
+        val (id, entry, duplicate) = try { lock.withLock {
+            val same = key?.let { replayByKey[it] }
+            if (same != null) Triple("", same, true)
+            else {
+                val next = Pending(key, leases)
+                val id = "ut${++sequence}"
+                pending[id] = next
+                if (key != null) replayByKey[key] = next
+                Triple(id, next, false)
+            }
+        } } catch (error: Throwable) { leases.forEach { it.release() }; throw error }
+        if (duplicate) { leases.forEach { it.release() }; return await(entry).filter { it.templateId != Rt.REJECT } }
+        var submitted = false
         try {
             val payload = ProtoWriter().int32(Rf.TEMPLATE_ID, templateId).string(Rf.USER_MSG, id).apply(build).toByteArray()
-            sendLock.withLock { wire.send(frameMessage(payload)) }
-            val parts = try { withTimeout(timeoutMs) { entry.waiter.await() } }
-                catch (_: TimeoutCancellationException) { throw RithmicRemoteException("timeout", "Rithmic $name 请求超时，结果未知") }
+            sendLock.withLock { submitted = true; wire.send(frameMessage(payload)) }
+            val parts = await(entry)
             return parts.filter { it.templateId != Rt.REJECT }
-        } finally { lock.withLock { pending.remove(id) } }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) {
+            if (submitted && error !is RithmicRemoteException) runCatching { withContext(NonCancellable) { wire.close() } }
+            throw error
+        } finally {
+            withContext(NonCancellable) {
+                val finished = lock.withLock {
+                    if (!submitted || leases.isEmpty()) {
+                        if (pending[id] === entry) pending.remove(id)
+                        key?.let { if (replayByKey[it] === entry) replayByKey.remove(it) }
+                        true
+                    } else pending[id] !== entry
+                }
+                if (finished) leases.forEach { it.release() }
+                else scope.launch {
+                    // Local cancellation does not cancel a replay at the server. Keep its slot
+                    // until a terminal response; a silent socket is eventually reconnected.
+                    delay(timeoutMs)
+                    if (lock.withLock { pending[id] === entry } && connected) runCatching { wire.close() }
+                }
+            }
+        }
     }
 
     /** Fire-and-forget frame; heartbeats and logouts expect no correlated reply. */

@@ -22,6 +22,7 @@ private const val DAY_MS = 86_400_000L
 internal suspend fun readRegularHistory(symbol: String, timeframe: Timeframe, now: Long, cached: List<Candle>,
     readRange: suspend (start: Long, end: Long) -> List<Candle>,
     targetBars: Int = CHART_BARS,
+    publishUnjoined: suspend (bars: List<Candle>) -> Unit = {},
     publish: suspend (bars: List<Candle>, complete: Boolean) -> Unit): Boolean {
     require(supportsRegularHistory(symbol, timeframe))
     val context = currentCoroutineContext()
@@ -54,11 +55,15 @@ internal suspend fun readRegularHistory(symbol: String, timeframe: Timeframe, no
         }
 
         // Keep an older verified on-disk range while a reconnect traverses the gap.
-        // If it is never reached, only an independently full new series supersedes it.
+        // A full recent tail is useful for display, but it does not prove the old cache joined.
         val full = history.size >= targetBars
-        if (closed.isNotEmpty() && (!rejoin || full)) {
+        if (closed.isNotEmpty() && !rejoin) {
             publish(history, full)
             if (full) return true
+        }
+        if (closed.isNotEmpty() && rejoin && full) {
+            publishUnjoined(history)
+            return true
         }
         emptyRanges = if (closed.isEmpty()) emptyRanges + 1 else 0
         // A holiday weekend can empty the small opening read. Two additional two-week ranges

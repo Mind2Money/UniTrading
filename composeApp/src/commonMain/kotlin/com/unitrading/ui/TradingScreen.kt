@@ -492,7 +492,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val preload = remember(watchLists[plugin.descriptor.id], symbol, timeframe, chartPreferences.favorites, openPreloadSymbols) {
             historyPreloadSeries(watchLists[plugin.descriptor.id].orEmpty(), symbol, timeframe, chartPreferences.favorites, openPreloadSymbols)
         }
-        LaunchedEffect(plugin, preload) { plugin.preloadHistory(preload) }
         DisposableEffect(plugin) { onDispose { plugin.preloadHistory(emptyList()) } }
         val hedging = plugin.capabilities.hedging
         val orderRule = riskRule ?: AccountRiskRule()
@@ -564,6 +563,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             RangeDiagnosticTarget(slot.symbol, series, ticks, spec?.priceDecimals ?: 0)
         }
         val rangeSeries = rangeCharts.mapNotNull { it.series }.toSet()
+        val focusedSlot = watchedCharts.firstOrNull()
+        val focusedRange = if (focusedSlot != null && rangeTicksFor(focusedSlot.id) != null) rangeCharts.firstOrNull()?.series else null
+        LaunchedEffect(plugin, focusedSlot, focusedRange) {
+            if (focusedSlot != null) plugin.focusHistory(focusedSlot.symbol,
+                focusedSlot.timeframe.takeIf { rangeTicksFor(focusedSlot.id) == null }, focusedRange)
+        }
+        DisposableEffect(plugin) { onDispose { plugin.blurHistory() } }
         LaunchedEffect(rangeFeed, rangeSeries) { rangeFeed?.watchRangeCharts(rangeSeries) }
         DisposableEffect(rangeFeed) { onDispose { rangeFeed?.watchRangeCharts(emptySet()) } }
         if (rangeFeed != null && showRangeDiagnostics) {
@@ -595,6 +601,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             .map { it.symbol to chartSessionSource(it.symbol, it.timeframe, true) }
             .filter { it.second == Timeframe.M1 || it.second == Timeframe.ofSeconds(1) }.toSet()
         LaunchedEffect(plugin, executionSymbol, liveSeries, extendedSeries) { plugin.watchAllWithExtendedHistory(liveSeries, extendedSeries) }
+        LaunchedEffect(plugin, preload) { plugin.preloadHistory(preload) }
         if (regularHistory != null) {
             val regularPreload = remember(preload) { preload.filter { (name, frame) -> supportsRegularHistory(name, frame) } }
             LaunchedEffect(regularHistory, regularTargets, regularPreload) {
@@ -1369,7 +1376,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         val updates = remember(rangeFeed, rangeKey) { rangeFeed.rangeCharts.map { it[rangeKey] }.distinctUntilChanged() }
                         updates.collectAsState(rangeFeed.rangeCharts.value[rangeKey]).value
                     } else null
-                    val rangeBars = if (rangeTicks != null) rangeSnapshot?.candles.orEmpty() else null
+                    val cacheProvider = com.unitrading.app.candleCacheProviderForBroker(plugin.descriptor.id)
+                    val resetRevision = candleResetRevision.forSymbol(shownInstrument.symbol, cacheProvider)
+                    val recentRange = rangeSnapshot?.candles.orEmpty()
+                    val olderRange = if (rangeFeed != null && rangeKey != null) remember(rangeFeed, rangeKey, resetRevision) {
+                        DesktopOlderRangeHistory(rangeFeed, rangeKey, scope)
+                    } else null
+                    if (olderRange != null) DisposableEffect(olderRange) { onDispose { olderRange.dispose() } }
+                    val rangeBars = if (rangeTicks != null) olderRange?.displayed(recentRange) ?: recentRange else null
                     val rangeIssue = rangeSnapshot?.issue
                     val rangeNotice = if (rangeTicks == null) null else when {
                         shownExecution == null -> "等待连续合约匹配实际月份"
@@ -1382,10 +1396,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val regularSession = rangeTicks == null && chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
                     val sessionResult = if (rangeBars == null) displayedChartHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, market.revision)
                     else SessionResult(remember(rangeBars) { rangeBars.map(RangeCandle::asCandle) }, rangeNotice)
-                    val resetRevision = candleResetRevision.forSymbol(shownInstrument.symbol)
                     val olderHistory = if (rangeBars != null) null else remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession, resetRevision) {
                         DesktopOlderHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, scope, writeCache = { span, bars, regular ->
-                            runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision) {
+                            runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
                                 plugin.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
                             }
                         })
@@ -1397,8 +1410,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val shownCandles = remember(sessionResult.candles, olderHistory?.older) {
                         olderHistory?.displayed(sessionResult.candles) ?: sessionResult.candles
                     }
-                    val requestOlder = remember(olderHistory, sessionResult.notice) {
-                        olderHistory?.takeIf { !regularSession || sessionResult.notice == null }?.let { loader -> { before: Long -> loader.request(before) } }
+                    val requestOlder = remember(olderHistory, olderRange, recentRange, sessionResult.notice) {
+                        if (olderRange != null && rangeIssue == null) { _: Long -> olderRange.request(recentRange) }
+                        else olderHistory?.takeIf { !regularSession || sessionResult.notice == null }?.let { loader -> { before: Long -> loader.request(before) } }
                     }
                     /** A step that belongs to the active chart. On any other chart it only makes that chart the active one, and the user repeats the step. */
                     fun onActive(block: () -> Unit) {

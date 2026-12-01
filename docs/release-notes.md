@@ -2,9 +2,10 @@
 
 ## 简体中文
 
-- 清理 Tradovate 或 Rithmic 品种的 K 线缓存时，同步清空该品种所有已打开图表的各周期、交易时段和 Range 历史，再从券商重新加载；旧连接和未完成请求不会把已清理的内容写回。
+- 清理当前 Tradovate 或 Rithmic 数据源的 K 线缓存时，同步清空该数据源同品种所有已打开图表的各周期、交易时段和 Range 历史，再从券商重新加载；不影响另一数据源，旧连接和未完成请求不会把已清理的内容写回。
+- 桌面缓存设置调整为 10,000 至 100,000 根，自动加载最多 10,000 根，向左拖动可请求更早历史；手机和平板缓存数量设置保持不变。
 - 修复 Rithmic 断线重连时未确认的实时 K 线可能被保留、旧连接历史回复可能污染缓存的问题。重连从已验证历史重新补缺，并重建跨断线 K 线的开、高、低、收；心跳发送失败也会触发重连。
-- Tradovate 和 Rithmic 为所有打开图表的品种后台预加载 1、3、5、10、15、30、60 分钟 K 线，同品种去重；普通行情的预加载队列每个连接最多两个任务，先处理各周期近期数据，再补更早历史。当前图表、RTH 和 Range 的请求单独调度；Range 仅按已打开图表订阅，历史请求逐个进行。
+- Tradovate 和 Rithmic 为打开图表的品种后台预加载 1、5、15、60 分钟 K 线，同品种去重；本机每个数据源最多两个历史请求，并为当前图表保留名额。Range 仅按已打开图表订阅，历史请求逐个进行。
 - Tradovate 与 Rithmic 图表优先补取缓存末端至当前的缺失 K 线；缺口较大时先显示最近 2,000 根，再向缓存端分页接续。休市和提前收盘期间不生成虚构 K 线。Range 图使用独立缓存，并仅在可可靠识别和接续时保存已确认的历史。
 - 优化 Rithmic 登录后各平台的 K 线加载：优先分批显示最近 2,000 根已完成 K 线，随后补充缺少的历史；已有可靠缓存直接显示，并避免重复下载已缓存区间。
 - 修复 Rithmic 切换品种或周期时当前日内 K 线可能丢失开盘价及高低点的问题：先补齐本周期历史再接续实时成交；不完整的 K 线不进入缓存。
@@ -16,9 +17,10 @@
 
 ## English
 
-- Clear a Tradovate or Rithmic symbol's open chart history across intervals, sessions and Range charts along with its disk cache, then reload it from the broker. Fence late writes from old connections and requests.
+- Clear the current Tradovate or Rithmic provider's disk cache and open chart history across intervals, sessions and Range charts, without clearing the other provider. Fence late writes from old connections and requests.
+- Set desktop chart retention from 10,000 to 100,000 candles, automatically load up to 10,000, and request older history when panning left. Phone and tablet cache limits remain unchanged.
 - Recover Rithmic charts from verified history after disconnects, discard unconfirmed live bars and late replies from old connections, and rebuild the affected candle prices. A failed heartbeat send now triggers reconnection.
-- Preload 1, 3, 5, 10, 15, 30 and 60-minute candles for symbols in open Tradovate and Rithmic charts, deduplicating symbols and limiting the extended-hours preload queue to two tasks per connection. Load recent candles for each interval before older history. Active-chart, RTH and Range requests are scheduled separately; Range subscriptions remain limited to open charts and their historical requests run one at a time.
+- Preload 1, 5, 15 and 60-minute candles for open Tradovate and Rithmic charts, deduplicating symbols. Limit each provider on this device to two historical requests and reserve a slot for an open chart. Range subscriptions are limited to open charts and their historical requests run one at a time.
 - Backfill Tradovate and Rithmic charts from their cached endpoint toward the present; show the latest 2,000 bars first for large gaps, then page back to the cache. Do not synthesize bars during early closes or breaks. Keep native Range history in its own cache and save it only when its identifiers and replay continuity are reliable.
 - Speed up Rithmic charts on all platforms by displaying the latest 2,000 completed candles in batches before backfilling missing history, while reusing verified cached ranges.
 - Rebuild Rithmic's forming intraday candle from its verified history and live trades when changing charts or intervals, and keep incomplete candles out of the cache.

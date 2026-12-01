@@ -17,6 +17,8 @@ interface RangeChartFeed {
     val rangeCharts: kotlinx.coroutines.flow.StateFlow<Map<RangeSeries, RangeChartSnapshot>>
     fun watchRangeCharts(series: Set<RangeSeries>)
     fun retryRangeChart(series: RangeSeries)
+    /** A user-panned chart may request an older page; [boundary] proves how it joins the visible page. */
+    suspend fun olderRange(series: RangeSeries, boundary: List<RangeCandle>): List<RangeCandle> = emptyList()
 }
 
 data class RangeChartSnapshot(

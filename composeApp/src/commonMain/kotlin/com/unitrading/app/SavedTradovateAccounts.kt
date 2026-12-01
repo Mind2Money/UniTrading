@@ -3,6 +3,7 @@ package com.unitrading.app
 import com.unitrading.broker.BrokerPlugin
 import com.unitrading.broker.BrokerRegistry
 import com.unitrading.broker.CandleCacheStore
+import com.unitrading.broker.HistoryReplayScheduler
 import com.unitrading.rithmic.RithmicBroker
 import com.unitrading.rithmic.RithmicCredentials
 import com.unitrading.rithmic.RithmicRemoteException
@@ -44,16 +45,21 @@ class SavedTradovateAccounts(
     candleCacheStore: CandleCacheStore? = null,
     chartCacheBars: Int = 2_500,
     cacheSize: () -> Int = { chartCacheBars },
+    automaticHistoryLimit: Int = Int.MAX_VALUE,
+    rithmicHistoryScheduler: HistoryReplayScheduler = HistoryReplayScheduler(),
+    tradovateHistoryScheduler: HistoryReplayScheduler = HistoryReplayScheduler(),
     private val connectRithmic: suspend (RithmicCredentials, (String) -> Unit) -> BrokerPlugin = { credentials, progress ->
         val shared = candleCacheStore?.newSession()?.let { CrossAccountCandleCacheStore(it, credentials.brokerId,
             "rithmic-${credentials.environment.wire}-${credentials.systemName.trim().lowercase().encodeToByteArray().hexKey()}-${credentials.normalizedGateway.encodeToByteArray().hexKey()}") }
-        val broker = RithmicBroker(credentials, candleCacheStore = shared, chartCacheBars = chartCacheBars, chartCacheCapacity = cacheSize())
+        val broker = RithmicBroker(credentials, candleCacheStore = shared, chartCacheBars = chartCacheBars, chartCacheCapacity = cacheSize(),
+            automaticHistoryLimit = automaticHistoryLimit, sharedHistoryScheduler = rithmicHistoryScheduler)
         try { broker.connect(progress); broker }
         catch (error: Exception) { broker.disconnect(); throw error }
     },
     private val connect: suspend (TradovateSession, suspend (TradovateSession) -> Unit, (String) -> Unit) -> BrokerPlugin = { session, renewed, progress ->
         val shared = candleCacheStore?.newSession()?.let { CrossAccountCandleCacheStore(it, "${session.environment.wire}-${session.userId}", "${session.environment.wire}-shared") }
-        val broker = TradovateBroker(session, onSessionRenewed = renewed, candleCacheStore = shared, chartCacheBars = chartCacheBars, chartCacheCapacity = cacheSize())
+        val broker = TradovateBroker(session, onSessionRenewed = renewed, candleCacheStore = shared, chartCacheBars = chartCacheBars, chartCacheCapacity = cacheSize(),
+            automaticHistoryLimit = automaticHistoryLimit, sharedHistoryScheduler = tradovateHistoryScheduler)
         try { broker.connect(progress); broker }
         catch (error: Exception) { broker.disconnect(); throw error }
     },

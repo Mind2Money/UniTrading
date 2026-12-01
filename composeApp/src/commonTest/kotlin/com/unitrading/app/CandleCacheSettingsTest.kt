@@ -5,6 +5,26 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class CandleCacheSettingsTest {
+    @Test fun clearingOneProviderDoesNotDeleteOrFenceTheOtherProvider() = runTest {
+        val disk = MemorySnapshotStore()
+        val settings = CandleCacheSettings(disk, 10_000, 100_000)
+        val old = settings.cacheStore.newSession()
+        val rim = "candles-v1-rithmic-v4-rithmic-paper-shared-404d4553-5"
+        val tdv = "candles-v1-v2-demo-shared-404d4553-5"
+        val rimRange = "range-candles-v1-rithmic-shared-404d4553-8"
+        val tdvRange = "range-candles-v1-tradovate-demo-shared-404d4553-8"
+        listOf(rim, tdv, rimRange, tdvRange).forEach { old.write(it, "old") }
+        assertTrue(settings.clear(setOf("@MES"), CandleCacheProvider.RITHMIC))
+        assertNull(disk.read(rim)); assertNull(disk.read(rimRange))
+        assertEquals("old", disk.read(tdv)); assertEquals("old", disk.read(tdvRange))
+        old.write(rim, "late"); old.write(tdv, "still current")
+        assertNull(disk.read(rim)); assertEquals("still current", disk.read(tdv))
+        val fresh = old.newSession()
+        fresh.write(rim, "fresh")
+        assertTrue(settings.clear(null, CandleCacheProvider.TRADOVATE))
+        assertEquals("fresh", disk.read(rim)); assertNull(disk.read(tdv)); assertNull(disk.read(tdvRange))
+        assertTrue(settings.setSize(100_000)); assertFalse(settings.setSize(100_001)); assertFalse(settings.setSize(9_999))
+    }
     @Test fun deletingWhileChartIsOpenDoesNotAllowOldConnectionToRestoreIt() = runTest {
         val disk = MemorySnapshotStore()
         val settings = CandleCacheSettings(disk, 10_000)

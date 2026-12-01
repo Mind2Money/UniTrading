@@ -44,6 +44,8 @@ internal class TradovateRangeStream(val series: RangeSeries, requestedAt: Long,
         private set
     var cancelId: JsonPrimitive? = null
         private set
+    var cancelIds: List<JsonPrimitive> = emptyList()
+        private set
     var historyTimeout: Job? = null
     var snapshot = RangeChartSnapshot(candles = cached, requestedAtMs = requestedAt)
         private set
@@ -53,6 +55,8 @@ internal class TradovateRangeStream(val series: RangeSeries, requestedAt: Long,
         realtimeId = chartSubscriptionKey(response["realtimeId"])
         cancelId = (response[if (realtimeId == null) "historicalId" else "realtimeId"] as? JsonPrimitive)
             ?.takeIf { chartSubscriptionKey(it) != null }
+        cancelIds = listOfNotNull(response["historicalId"] as? JsonPrimitive, response["realtimeId"] as? JsonPrimitive)
+            .filter { chartSubscriptionKey(it) != null }.distinct()
         snapshot = snapshot.copy(subscribed = realtimeId != null)
         if (historicalId == null) historyFailed()
         else if (realtimeId == null) reject(RangeChartIssue.REQUEST_FAILED)

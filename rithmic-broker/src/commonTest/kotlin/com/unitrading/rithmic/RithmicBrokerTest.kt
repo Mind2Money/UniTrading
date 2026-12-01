@@ -42,6 +42,9 @@ class RithmicBrokerTest {
         server.silentRangeReplay = null
         broker.clearChartHistory(setOf("MESZ6"))
         runCurrent()
+        // Canceled local readers cannot release server slots before the old replies terminate.
+        assertTrue(broker.history(five.first, five.second).isEmpty())
+        server.finishHeldReplays(); runCurrent()
         assertTrue(broker.history(five.first, five.second).isNotEmpty())
         assertTrue(broker.history(hour.first, hour.second).isNotEmpty())
         assertTrue(broker.rangeCharts.value.getValue(range).candles.isNotEmpty())
@@ -1556,6 +1559,28 @@ class RithmicBrokerTest {
         broker.disconnect(); runCurrent()
     }
 
+    @Test fun automaticTimeHistoryStopsAtTheDesktopLimitWithoutSavingAnUnjoinedTail() = runTest {
+        val frame = Timeframe.M5
+        val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
+        val anchor = latest - 3_200 * frame.millis
+        val old = listOf(Candle(anchor, 549900, 550100, 549850, 550000, 100))
+        val store = MemoryCandleStore()
+        val cache = CandleCache(store, "rithmic-v4-${credentials().brokerId}", 6_000)
+        cache.write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { bars = 5_000; filterHistoryRange = true }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { FAKE_TIME }, candleCacheStore = store,
+            chartCacheBars = 2_000, chartCacheCapacity = 6_000, automaticHistoryLimit = 2_000)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        val visible = broker.history("MESZ6", frame)
+        assertTrue(visible.isNotEmpty() && visible.size <= 2_001)
+        assertTrue(visible.all { it.timeMs > anchor })
+        assertEquals(old, cache.read("MESZ6" to frame, FAKE_TIME))
+        val oldestRequest = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).filter { it.int(Rf.BAR_PERIOD) == 5 }
+            .minOf { it.int(Rf.START_INDEX)!! }
+        assertTrue(oldestRequest > anchor / 1_000)
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun joinedRecentGapIsCachedBeforeSlowOlderHistoryCompletes() = runTest {
         val frame = Timeframe.M5
         val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
@@ -1633,7 +1658,7 @@ class RithmicBrokerTest {
         broker.disconnect(); runCurrent()
     }
 
-    @Test fun twoBackgroundRequestsDoNotBlockTheVisibleChart() = runTest {
+    @Test fun oneBackgroundRequestReservesTheOtherSlotForTheVisibleChart() = runTest {
         val server = FakeRithmicServer().apply { bars = 20; filterHistoryRange = true }
         val m3 = Timeframe.ofMinutes(3)
         val m10 = Timeframe.ofMinutes(10)
@@ -1642,10 +1667,10 @@ class RithmicBrokerTest {
         val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, chartCacheBars = 20)
         broker.connect(); broker.preloadHistory(listOf("MESZ6" to m3, "MESZ6" to m10, "MESZ6" to Timeframe.M15)); runCurrent()
         assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).any { it.int(Rf.BAR_PERIOD) == 3 })
-        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).any { it.int(Rf.BAR_PERIOD) == 10 })
-        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).none { it.int(Rf.BAR_PERIOD) == 15 }, "only two background readers")
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).none { it.int(Rf.BAR_PERIOD) == 10 })
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).none { it.int(Rf.BAR_PERIOD) == 15 }, "one background slot is reserved")
         broker.watch("MESZ6", Timeframe.M5); runCurrent()
-        assertTrue(broker.history("MESZ6", Timeframe.M5).isNotEmpty(), "the open chart bypasses background work")
+        assertTrue(broker.history("MESZ6", Timeframe.M5).isNotEmpty(), "the open chart uses the reserved slot")
         broker.disconnect(); runCurrent()
     }
 
@@ -1977,6 +2002,30 @@ class RithmicBrokerTest {
         broker.disconnect(); runCurrent()
     }
 
+    @Test fun rangeAutomaticLimitLeavesTheCheckpointIntactUntilTheUserRequestsOlderBars() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val nowSeconds = (FAKE_TIME / 1_000).toInt()
+        val anchor = nowSeconds - 3_200
+        val old = listOf(RangeCandle("seq:$anchor:0:s$anchor", anchor * 1_000L, 550000, 550300, 549900, 550075, 120))
+        val store = MemoryCandleStore()
+        val cache = RangeHistoryCache(store, "rithmic-${credentials().brokerId}", 6_000)
+        cache.writeVerified(series, old, FAKE_TIME)
+        val server = FakeRithmicServer().apply { rangeReplayRows = (anchor..nowSeconds - 1).map { it to "s$it" } }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { FAKE_TIME }, candleCacheStore = store,
+            chartCacheBars = 2_000, chartCacheCapacity = 6_000, automaticHistoryLimit = 2_000)
+        broker.connect(); broker.watchRangeCharts(setOf(series)); runCurrent()
+        val visible = broker.rangeCharts.value.getValue(series).candles
+        assertTrue(visible.size <= 2_000)
+        assertTrue(visible.none { it.key == old.first().key })
+        assertEquals(old, cache.read(series, FAKE_TIME))
+        val count = server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size
+        val older = broker.olderRange(series, visible.take(2))
+        assertEquals(count + 1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        assertEquals(old.first().key, older.first().key)
+        assertEquals(old, cache.read(series, FAKE_TIME), "manual display must not turn an unjoined range into a cache checkpoint")
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun openRangeChartsReplayOneAtATimeWithoutStoppingTheirLiveSubscriptions() = runTest {
         val server = FakeRithmicServer()
         server.silentRangeReplay = { server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size == 1 }
@@ -1986,6 +2035,9 @@ class RithmicBrokerTest {
         assertEquals(1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
         assertEquals(2, server.requests(Rt.REQUEST_TICK_BAR_UPDATE).count { it.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE })
         advanceTimeBy(45_001); runCurrent()
+        assertEquals(1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size, "a timeout does not cancel the server replay")
+        server.silentRangeReplay = null
+        server.finishHeldReplays(); runCurrent()
         assertEquals(2, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
         broker.disconnect(); runCurrent()
     }
@@ -2000,6 +2052,9 @@ class RithmicBrokerTest {
         broker.connect(); broker.watchRangeCharts(linkedSetOf(first, second)); runCurrent()
         assertEquals(1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
         broker.watchRangeCharts(setOf(second)); runCurrent()
+        assertEquals(1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        server.silentRangeReplay = null
+        server.finishHeldReplays(); runCurrent()
         assertEquals(2, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
         assertTrue(broker.rangeCharts.value.getValue(second).historyBars != null)
         assertFalse(first in broker.rangeCharts.value)

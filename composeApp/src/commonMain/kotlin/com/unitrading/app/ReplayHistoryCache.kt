@@ -24,15 +24,23 @@ internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.n
     private var generation = 0L
     private var allResetAt = 0L
     private val symbolResetAt = mutableMapOf<String, Long>()
+    private val brokerResetAt = mutableMapOf<String, Long>()
+    private val brokerSymbolResetAt = mutableMapOf<Pair<String, String>, Long>()
 
-    suspend fun invalidate(symbols: Set<String>?) = resetLock.withLock {
+    suspend fun invalidate(symbols: Set<String>?, brokers: Set<String>? = null) = resetLock.withLock {
         generation++
-        if (symbols == null) { allResetAt = generation; symbolResetAt.clear() }
-        else symbols.forEach { symbolResetAt[it] = generation }
+        if (brokers == null) {
+            if (symbols == null) { allResetAt = generation; symbolResetAt.clear(); brokerResetAt.clear(); brokerSymbolResetAt.clear() }
+            else symbols.forEach { symbolResetAt[it] = generation }
+        } else for (broker in brokers) {
+            if (symbols == null) brokerResetAt[broker] = generation
+            else symbols.forEach { brokerSymbolResetAt[broker to it] = generation }
+        }
     }
 
-    private fun current(symbol: String, started: Long) =
-        started >= allResetAt && started >= (symbolResetAt[symbol] ?: 0L)
+    private fun current(broker: String, symbol: String, started: Long) =
+        started >= allResetAt && started >= (symbolResetAt[symbol] ?: 0L) &&
+            started >= (brokerResetAt[broker] ?: 0L) && started >= (brokerSymbolResetAt[broker to symbol] ?: 0L)
 
     suspend fun load(broker: BrokerPlugin, symbol: String, frame: Timeframe, start: Long, end: Long,
         enabled: Boolean = true,
@@ -93,7 +101,7 @@ internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.n
                 val confirmed = batchBars.subList(0, lowerBound(batchBars, confirmedEnd))
                 try {
                     resetLock.withLock {
-                        if (current(symbol, started)) broker.cacheHistory(symbol, frame, CandleHistorySpan(span.start, confirmedEnd), confirmed)
+                        if (current(broker.descriptor.id, symbol, started)) broker.cacheHistory(symbol, frame, CandleHistorySpan(span.start, confirmedEnd), confirmed)
                     }
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { /* A failed cache write must not discard the downloaded history. */ }
@@ -109,7 +117,7 @@ internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.n
             } else flush()
         }
         flush()
-        check(resetLock.withLock { current(symbol, started) }) { "该品种的 K 线已清理，请重新加载回放" }
+        check(resetLock.withLock { current(broker.descriptor.id, symbol, started) }) { "该品种的 K 线已清理，请重新加载回放" }
         withContext(Dispatchers.Default) {
             val fresh = results.flatMap { it.second.candles }
             val candles = mergeCandleHistory(cached, fresh)

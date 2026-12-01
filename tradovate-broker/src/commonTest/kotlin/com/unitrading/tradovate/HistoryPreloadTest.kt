@@ -126,6 +126,9 @@ class HistoryPreloadTest {
         suspend fun live(id: Int, time: Long, close: String) {
             markets.last().queue.send("""a[{"e":"chart","d":{"charts":[{"id":$id,"s":"","bars":[{"timestamp":"${Instant.fromEpochMilliseconds(time)}","open":5500,"high":5502,"low":5499,"close":$close,"upVolume":3,"downVolume":2}]}]}}]""")
         }
+        suspend fun endHistory(id: Int) {
+            markets.last().queue.send("""a[{"e":"chart","d":{"charts":[{"id":$id,"eoh":true}]}}]""")
+        }
         fun of(timeframe: Timeframe, symbol: String = "MESZ6") = charts.filter { it.symbol == symbol && it.minutes == (timeframe.seconds / Timeframe.MINUTE).toLong() }
         override fun close() = delegate.close()
     }
@@ -374,19 +377,38 @@ class HistoryPreloadTest {
         assertTrue(saved.first().timeMs < old.first().timeMs)
     }
 
-    @Test fun twoBackgroundRequestsYieldToAnOpenedChart() = runTest {
+    @Test fun oneBackgroundRequestLeavesTheOtherSlotForAnOpenedChart() = runTest {
         val m3 = Timeframe.ofMinutes(3)
         val m10 = Timeframe.ofMinutes(10)
         val wire = Wire().apply { stalled += "MESZ6" to m3; stalled += "MESZ6" to m10 }
         val broker = ready(wire)
         broker.preloadHistory(listOf("MESZ6" to m3, "MESZ6" to m10, "MESZ6" to H1)); runCurrent()
         assertEquals(1, wire.of(m3).size)
-        assertEquals(1, wire.of(m10).size)
-        assertTrue(wire.of(H1).isEmpty(), "only two background readers")
+        assertEquals(0, wire.of(m10).size)
+        assertTrue(wire.of(H1).isEmpty(), "one background slot is reserved")
         wire.stalled.remove("MESZ6" to m3)
         broker.watch("MESZ6", m3); runCurrent()
         assertTrue(wire.of(m3).first().ids.all { it in wire.cancelled })
         assertTrue(broker.history("MESZ6", m3).isNotEmpty())
+    }
+
+    @Test fun multipleTabsAndBackgroundShareTwoServerHistorySlotsAndFocusWinsTheQueue() = runTest {
+        val one = "MESZ6" to Timeframe.M1
+        val five = "MESZ6" to Timeframe.M5
+        val hour = "MESZ6" to Timeframe.H1
+        val wire = Wire().apply { stalled += listOf(one, five, hour, "MESZ6" to Timeframe.M15) }
+        val broker = ready(wire)
+        broker.watchAll(listOf(one, five, hour)); runCurrent()
+        broker.preloadHistory(listOf("MESZ6" to Timeframe.M15)); runCurrent()
+        assertEquals(2, wire.charts.size)
+        assertTrue(wire.of(Timeframe.H1).isEmpty())
+        assertTrue(wire.of(Timeframe.M15).isEmpty())
+        broker.watchAll(listOf(hour, one, five)); runCurrent()
+        assertEquals(2, wire.charts.size, "switching tabs cannot exceed the limit while old replies are pending")
+        wire.endHistory(wire.of(Timeframe.M5).first().historicalId); runCurrent()
+        assertEquals(1, wire.of(Timeframe.H1).size, "the selected tab is dispatched before background work")
+        assertTrue(wire.of(Timeframe.M15).isEmpty())
+        broker.disconnect(); runCurrent()
     }
 
     @Test fun allRecentTimeframesStartBeforeDeepBackgroundBackfill() = runTest {

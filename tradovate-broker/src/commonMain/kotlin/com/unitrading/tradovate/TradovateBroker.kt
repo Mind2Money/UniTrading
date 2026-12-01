@@ -34,6 +34,8 @@ class TradovateBroker(
     private val candleCacheStore: CandleCacheStore? = null,
     private val chartCacheBars: Int = CHART_BARS,
     private val chartCacheCapacity: Int = chartCacheBars,
+    private val automaticHistoryLimit: Int = Int.MAX_VALUE,
+    private val sharedHistoryScheduler: HistoryReplayScheduler? = null,
 ) : BrokerPlugin, RegularChartHistory, RangeChartFeed {
     override val descriptor = BrokerDescriptor("tradovate-${credentials.environment.wire}-${credentials.userId}",
         "Tradovate ${credentials.environment.wire.replaceFirstChar(Char::uppercaseChar)}", "服务器行情与净额期货账户", credentials.environment == TradovateEnvironment.DEMO,
@@ -137,8 +139,55 @@ class TradovateBroker(
     private var cacheSaveJob: Job? = null
     private var cacheRevision = 0L
     private val chartWatchLock = Mutex()
+    private val historyScheduler = sharedHistoryScheduler ?: HistoryReplayScheduler()
+    private val historyLeases = mutableMapOf<String, Pair<TradovateSocket, List<HistoryReplayScheduler.Lease>>>()
+    private data class HistoryFocus(val symbol: String, val timeframe: Timeframe?, val range: RangeSeries?)
+    private val focusedHistory = MutableStateFlow<HistoryFocus?>(null)
+    private val foregroundHistory = MutableStateFlow(true)
+    override fun focusHistory(symbol: String, timeframe: Timeframe?, range: RangeSeries?) {
+        foregroundHistory.value = true
+        focusedHistory.value = HistoryFocus(symbol, timeframe, range)
+        scope.launch { historyScheduler.reconsider() }
+    }
+    override fun blurHistory() {
+        foregroundHistory.value = false
+        scope.launch { historyScheduler.reconsider() }
+    }
+    private fun historyPriority(series: Pair<String, Timeframe>, background: Boolean): Int {
+        if (background) return 2
+        if (!foregroundHistory.value) return 1
+        val focus = focusedHistory.value
+        return if (focus == null && watched.firstOrNull() == series || focus != null && focus.range == null &&
+            focus.symbol == series.first && focus.timeframe == series.second) 0 else 1
+    }
+    private fun rangePriority(series: RangeSeries): Int = if (foregroundHistory.value && focusedHistory.value?.range == series) 0 else 1
+    /** Called under lock. A completed history does not terminate its separate live subscription. */
+    private fun retireHistoryLease(key: String?) {
+        if (key == null) return
+        historyLeases.remove(key)?.second?.let { leases -> scope.launch { leases.forEach { it.release() } } }
+    }
+    private suspend fun retireHistorySocket(socket: TradovateSocket) {
+        val leases = lock.withLock {
+            val matching = historyLeases.filterValues { it.first === socket }
+            matching.keys.forEach(historyLeases::remove)
+            matching.values.flatMap { it.second }
+        }
+        leases.forEach { it.release() }
+    }
     private val cancelledChartIds = mutableSetOf<String>()
     private val pendingChartCancellations = mutableMapOf<String, JsonPrimitive>()
+    private var chartCancellationRetry: Job? = null
+    private fun retryChartCancellations(socket: TradovateSocket) {
+        if (chartCancellationRetry?.isActive == true) return
+        chartCancellationRetry = scope.launch {
+            while (!stopped && marketReady && marketSocket === socket) {
+                delay(3_000)
+                val ids = lock.withLock { pendingChartCancellations.values.toList() }
+                if (ids.isEmpty()) return@launch
+                cancelExtraCharts(socket, ids)
+            }
+        }
+    }
     private val chartBackfillJobs = mutableMapOf<Pair<String, Timeframe>, Job>()
     private class ChartPage(val series: Pair<String, Timeframe>, val load: ChartLoad, val startedAt: Long,
         val liveOnly: Boolean, val historyOnly: Boolean, var ended: Boolean = false,
@@ -161,8 +210,6 @@ class TradovateBroker(
     private val rangeSubscriptions = mutableMapOf<RangeSeries, TradovateRangeStream>()
     private val rangeChannels = mutableMapOf<String, TradovateRangeStream>()
     private val rangePageChannels = mutableMapOf<String, TradovateRangeStream>()
-    /** Only one Range historical page may be in flight; live time-bar charts do not use this slot. */
-    private val rangeHistorySlots = Semaphore(1)
     private var rangeCache = RangeHistoryCache(candleCacheStore, "tradovate-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
     private var priceMonitorJob: Job? = null
     private val priceMonitorRetryAt = mutableMapOf<String, Long>()
@@ -501,10 +548,11 @@ class TradovateBroker(
             mutableOrderFlow.value = OrderFlowSnapshot(statusMessage = "行情重连，等待深度订阅")
         }
         try {
-            val socket = TradovateSocket(wire.socket(credentials.hosts.marketUrl), scope, ::marketEvent) {
+            lateinit var socket: TradovateSocket
+            socket = TradovateSocket(wire.socket(credentials.hosts.marketUrl), scope, ::marketEvent) {
                 marketReady = false; problem = "行情已断开，交易已暂停"; publish()
                 mutableOrderFlow.value = OrderFlowSnapshot(statusMessage = "行情已断开，深度已清空")
-                scope.launch { lock.withLock { if (!marketReady) resetRangeCharts() } }
+                scope.launch { retireHistorySocket(socket); lock.withLock { if (!marketReady) resetRangeCharts() } }
                 scheduleReconnect()
             }
             marketSocket = socket
@@ -535,7 +583,7 @@ class TradovateBroker(
                     lock.withLock { preloadJob }?.cancelAndJoin()
                     cancelledChartIds.clear()
                     pendingChartCancellations.clear()
-                    accountSocket?.close(); marketSocket?.close(); marketReady = false
+                    accountSocket?.close(); marketSocket?.let { it.close(); retireHistorySocket(it) }; marketReady = false
                     charts.clear(); priceMonitorRetryAt.clear(); continuousChartProgress.clear(); continuousChartLiveBar.clear(); continuousChartRetryAfter.clear(); preloadCharts.clear(); subscribedQuotes.clear(); discardedCharts.clear(); earlyCharts.clear()
                     lock.withLock { resetRangeCharts() }
                     volumeCharts.values.forEach { it.result.completeExceptionally(IllegalStateException("行情已重连")) }; volumeCharts.clear()
@@ -561,7 +609,7 @@ class TradovateBroker(
             watchJobs.values.toList().joinAll()
             chartBackfillJobs.values.toList().forEach { it.cancelAndJoin() }
             lock.withLock { preloadJob }?.cancelAndJoin()
-            runCatching { accountSocket?.close() }; runCatching { marketSocket?.close() }
+            runCatching { accountSocket?.close() }; marketSocket?.let { runCatching { it.close() }; retireHistorySocket(it) }
             cacheSaveJob?.cancelAndJoin()
             saveCandleCache()
             if (lock.withLock { dailyMatches.hasMatches() }) saveDailyMatches()
@@ -1064,7 +1112,7 @@ class TradovateBroker(
             put("chartDescription", chartDescription(Timeframe.D1))
             put("timeRange", dailyVolumeRange(session))
         }
-        val response = requestMarketChart(socket, body)
+        val response = requestMarketChart(socket, body, priority = { 2 })
         val ids = listOfNotNull(response["historicalId"] as? JsonPrimitive, response["realtimeId"] as? JsonPrimitive).distinct()
         try {
             require(response.str("mode") == null || response.str("mode") == "RealTime") { "日成交量行情权限或模式不可用" }
@@ -1092,7 +1140,10 @@ class TradovateBroker(
                     ids.mapNotNull(::chartSubscriptionKey).forEach { volumeCharts.remove(it); discardedCharts.add(it) }
                     if (discardedCharts.size > 1024) discardedCharts.clear()
                 }
-                for (id in ids) withTimeoutOrNull(2_000) { runCatching { socket.request("md/cancelChart", buildJsonObject { put("subscriptionId", id) }) } }
+                for (id in ids) withTimeoutOrNull(2_000) { runCatching {
+                    socket.request("md/cancelChart", buildJsonObject { put("subscriptionId", id) })
+                    lock.withLock { retireHistoryLease(chartSubscriptionKey(id)) }
+                } }
             }
         }
     }
@@ -1371,7 +1422,7 @@ class TradovateBroker(
                 streams.flatMap { listOfNotNull(it.gapJob, it.historyTimeout) }
             allJobs.forEach { it.cancel() }
             val retired = charts.filterValues { selected(it.page.series.first) && !it.page.priceMonitor }
-            val ids = retired.values.map { it.wireId } + streams.mapNotNull { it.cancelId }
+            val ids = retired.values.map { it.wireId } + streams.flatMap { it.cancelIds }
             cancelledChartIds.addAll(retired.keys)
             retired.keys.forEach(charts::remove)
             for (stream in streams) {
@@ -1444,6 +1495,27 @@ class TradovateBroker(
         if (!stopped && series in rangeTargets.value) reconcileRangeCharts(retry = series)
     }
 
+    override suspend fun olderRange(series: RangeSeries, boundary: List<RangeCandle>): List<RangeCandle> =
+        withContext(HistoryRequestContext { rangePriority(series) }) {
+            val edge = boundary.firstOrNull() ?: return@withContext emptyList()
+            val socket = marketSocket ?: return@withContext emptyList()
+            val stream = lock.withLock { rangeSubscriptions[series] } ?: return@withContext emptyList()
+            val start = (edge.timeMs - 30L * 86_400_000L).coerceAtLeast(0L)
+            val end = (boundary.getOrNull(1)?.timeMs ?: edge.timeMs) + 1_000L
+            val rows = readRangePage(socket, series, start, end) ?: return@withContext emptyList()
+            val byKey = rows.associateBy { it.key }
+            if (!rangeReplayKeysSafe(rows) || byKey[edge.key] != edge ||
+                boundary.any { byKey[it.key]?.let { row -> row != it } == true } ||
+                !lock.withLock { marketSocket === socket && rangeSubscriptions[series] === stream && series in rangeTargets.value })
+                return@withContext emptyList()
+            val saved = rangeCache.read(series, now())
+            val last = saved.lastOrNull()
+            val previous = saved.getOrNull(saved.lastIndex - 1)
+            if (last != null && byKey[last.key] == last &&
+                (!rangeHasFallbackKeys(saved) || previous != null && byKey[previous.key] == previous))
+                mergeRangeCandles(saved, rows, Int.MAX_VALUE) else rows
+        }
+
     private fun reconcileRangeCharts(retry: RangeSeries? = null) {
         if (cacheResetting) return
         if (rangeTargets.value.isEmpty() && mutableRangeCharts.value.isEmpty()) return
@@ -1454,15 +1526,15 @@ class TradovateBroker(
                 val ids = lock.withLock {
                     val changes = rangeSubscriptionChange(rangeSubscriptions.keys, desired)
                     mutableRangeCharts.value = mutableRangeCharts.value.filterKeys { it in desired && it != retry }
-                    (changes.unsubscribe + listOfNotNull(retry)).mapNotNull { series ->
-                        val stream = rangeSubscriptions.remove(series) ?: return@mapNotNull null
+                    (changes.unsubscribe + listOfNotNull(retry)).flatMap { series ->
+                        val stream = rangeSubscriptions.remove(series) ?: return@flatMap emptyList()
                         stream.historyTimeout?.cancel()
                         stream.gapJob?.cancel()
                         for (id in listOfNotNull(stream.historicalId, stream.realtimeId)) {
                             cancelledChartIds.add(id)
                             rangeChannels.remove(id)
                         }
-                        stream.cancelId
+                        stream.cancelIds
                     }
                 }
                 if (socket == null || !marketReady || stopped) return@watchLock
@@ -1478,7 +1550,7 @@ class TradovateBroker(
                         }
                     } ?: continue
                     // Queue the initial page without holding chartWatchLock while another Range chart loads.
-                    val job = scope.launch(start = CoroutineStart.LAZY) { startRangeStream(socket, stream, cached) }
+                    val job = scope.launch(HistoryRequestContext { rangePriority(series) }, start = CoroutineStart.LAZY) { startRangeStream(socket, stream, cached) }
                     lock.withLock { stream.gapJob = job }
                     job.start()
                 }
@@ -1488,8 +1560,11 @@ class TradovateBroker(
 
     private suspend fun startRangeStream(socket: TradovateSocket, stream: TradovateRangeStream, cached: List<RangeCandle>) {
         val series = stream.series
+        val owner = currentCoroutineContext().job
         try {
-            val started = rangeHistorySlots.withPermit {
+            val rangeLease = historyScheduler.acquire(range = true) { rangePriority(series) }
+            var transferred = false
+            val started = try {
                 val active = chartWatchLock.withLock {
                     if (!marketReady || marketSocket !== socket || series !in rangeTargets.value ||
                         lock.withLock { rangeSubscriptions[series] !== stream }) return@withLock false
@@ -1498,7 +1573,9 @@ class TradovateBroker(
                     val firstRange = lower?.let { chartBackfillRange(it.timeMs, now()) }
                     // A cancelled request can still receive an acknowledgement; retire IDs if the chart closed meanwhile.
                     withContext(NonCancellable) {
-                        val response = requestMarketChart(socket, rangeChartRequest(series, RANGE_HISTORY_BARS, firstRange))
+                        val response = requestMarketChart(socket, rangeChartRequest(series, RANGE_HISTORY_BARS, firstRange),
+                            owner = owner, preacquiredHistoryLease = rangeLease)
+                        transferred = true
                         val ids = listOfNotNull(response["historicalId"] as? JsonPrimitive, response["realtimeId"] as? JsonPrimitive).distinct()
                         val bound = lock.withLock {
                             if (marketSocket !== socket || rangeSubscriptions[series] !== stream || series !in rangeTargets.value) false
@@ -1527,7 +1604,7 @@ class TradovateBroker(
                 }
                 if (active) withTimeout(PRELOAD_PAGE_TIMEOUT_MS + 1_000) { stream.historyEnded.await() }
                 active
-            }
+            } finally { if (!transferred) rangeLease.release() }
             if (!started) return
             fillRangeGap(socket, stream)
             var liveRevision = lock.withLock { stream.snapshot.liveUpdates }
@@ -1586,7 +1663,9 @@ class TradovateBroker(
             var joined = joined(replay.associateBy { it.key })
             var before = replay.first().timeMs
             var pages = 0
-            while (!joined && pages++ < minOf(chartCacheCapacity + 3, 1_000) && replay.size < chartCacheCapacity) {
+            val automaticLimit = minOf(chartCacheCapacity, automaticHistoryLimit)
+            while (!joined && pages++ < minOf(chartCacheCapacity + 3, 1_000) && replay.size < chartCacheCapacity &&
+                (automaticHistoryLimit == Int.MAX_VALUE || replay.size <= automaticLimit - RANGE_HISTORY_BARS)) {
                 if (anchor == null || lowerAnchor == null || before < lowerAnchor.timeMs) break
                 val rows = readRangePage(socket, series, lowerAnchor.timeMs, before) ?: break
                 if (rows.isEmpty()) {
@@ -1619,7 +1698,7 @@ class TradovateBroker(
                     cache.writeVerified(series, verified, now())
                     lock.withLock { if (rangeSubscriptions[series] === stream) stream.cachedThrough(verified) }
                 }
-            } else lock.withLock {
+            } else if (automaticHistoryLimit == Int.MAX_VALUE || replay.size <= automaticLimit - RANGE_HISTORY_BARS) lock.withLock {
                 if (rangeSubscriptions[series] === stream) { stream.gapFailed(); setRangeSnapshot(series, stream.snapshot) }
             }
         } catch (cancel: CancellationException) { throw cancel }
@@ -1629,14 +1708,15 @@ class TradovateBroker(
     }
 
     /** One history-only page; the extra chart IDs are retired after its terminal packet. */
-    private suspend fun readRangePage(socket: TradovateSocket, series: RangeSeries, start: Long, end: Long): List<RangeCandle>? = rangeHistorySlots.withPermit {
+    private suspend fun readRangePage(socket: TradovateSocket, series: RangeSeries, start: Long, end: Long): List<RangeCandle>? {
+        val owner = currentCoroutineContext().job
         val page = TradovateRangeStream(series, now(), capacity = chartCacheCapacity)
         var ids = emptyList<JsonPrimitive>()
         try {
             withContext(NonCancellable) {
                 check(marketReady && marketSocket === socket && series in rangeTargets.value)
                 val overflow = lock.withLock { earlyChartOverflow }
-                val response = try { requestMarketChart(socket, rangeChartRequest(series, RANGE_HISTORY_BARS, chartBackfillRange(start, end))) }
+                val response = try { requestMarketChart(socket, rangeChartRequest(series, RANGE_HISTORY_BARS, chartBackfillRange(start, end)), owner = owner) }
                     catch (error: Exception) {
                         if (error is TimeoutCancellationException || error is TradovateRemoteException && error.status == 0) resetChartConnection(socket)
                         throw error
@@ -1654,7 +1734,7 @@ class TradovateBroker(
                 }
             }
             withTimeout(PRELOAD_PAGE_TIMEOUT_MS) { page.historyEnded.await() }
-            return@withPermit page.verifiedHistory
+            return page.verifiedHistory
         } finally {
             withContext(NonCancellable) {
                 lock.withLock { ids.mapNotNull(::chartSubscriptionKey).forEach { key ->
@@ -1691,11 +1771,18 @@ class TradovateBroker(
         extendedHistory = extended.intersect(next.toSet())
         if (previous.firstOrNull()?.first != next.firstOrNull()?.first) { continuousJob?.cancel(); continuousJob = null }
         watched = next
+        val previousFocus = previous.firstOrNull()?.takeIf { it != next.firstOrNull() && it in next }
+        if (previousFocus != null) {
+            // A queued older tab must not hold the chart lock in front of the newly selected tab.
+            watchJobs.remove(previousFocus)?.cancel()
+            chartBackfillJobs.remove(previousFocus)?.cancel()
+        }
         (previous - next.toSet()).forEach(::stopWatch)
         schedulePriceMonitors()
         // The chart the user works on is asked for again on every call, as before; the others only when they are new.
         next.forEachIndexed { index, one ->
-            if (index == 0 || one !in previous || one in changedDepth) startWatch(one, forceRefresh = one in changedDepth || index == 0 && previous.isNotEmpty() && previous.first() != one)
+            if (index == 0 || one !in previous || one in changedDepth || one == previousFocus)
+                startWatch(one, forceRefresh = one in changedDepth || index == 0 && previous.isNotEmpty() && previous.first() != one)
         }
     }
 
@@ -1719,7 +1806,8 @@ class TradovateBroker(
         val (symbol, timeframe) = series
         if (!forceRefresh && watchJobs[series]?.isActive == true) return
         watchJobs[series]?.cancel()
-        watchJobs[series] = scope.launch {
+        watchJobs[series] = scope.launch(HistoryRequestContext { historyPriority(series, false) }) {
+            val owner = currentCoroutineContext().job
             chartWatchLock.withLock watchLock@ {
                 // The chart reads the series it shows itself; the background read of it would repeat every request.
                 lock.withLock { preloadRunning[series to false]?.cancel() }
@@ -1752,15 +1840,15 @@ class TradovateBroker(
                         if (series !in watched || stopped || !marketReady) return@withContext
                         val load = ChartLoad(cached, if (deep) 0L else chartHistoryFloor(timeframe, now(), chartCacheBars), extended = deep,
                             maxFreshPages = if (deep || chartCacheBars > CHART_BARS) 240 else MAX_FRESH_HISTORY_PAGES,
-                            targetBars = chartCacheBars, gapCapacity = chartCacheCapacity)
+                            targetBars = chartCacheBars, gapCapacity = minOf(chartCacheCapacity, automaticHistoryLimit))
                         val firstRange = chartTimeRange(cached, if (deep) chartCacheBars else INITIAL_VISIBLE_BARS)
-                        requestChart(socket, ChartPage(series, load, now(), liveOnly = cached.isNotEmpty(), historyOnly = false, sourceSymbol = source), firstRange)
+                        requestChart(socket, ChartPage(series, load, now(), liveOnly = cached.isNotEmpty(), historyOnly = false, sourceSymbol = source), firstRange, owner)
                         if (cached.isNotEmpty() && series in watched && !stopped) {
                             val end = now()
                             val start = recentGapStart(timeframe, cached.last().timeMs, end)
                             lock.withLock { load.beginPage(start) }
                             requestChart(socket, ChartPage(series, load, end, liveOnly = false, historyOnly = true, sourceSymbol = source),
-                                chartBackfillRange(start, end))
+                                chartBackfillRange(start, end), owner)
                         }
                     }
                 } catch (_: TimeoutCancellationException) {
@@ -1811,39 +1899,77 @@ class TradovateBroker(
     }
 
     /** Both continuous history and volume history share the server's chart request budget. */
-    private suspend fun requestMarketChart(socket: TradovateSocket, body: JsonObject): JsonObject {
+    private suspend fun requestMarketChart(socket: TradovateSocket, body: JsonObject, historical: Boolean = true,
+        priority: (() -> Int)? = null, owner: Job? = null, preacquiredHistoryLease: HistoryReplayScheduler.Lease? = null): JsonObject {
+        val rank = priority ?: currentCoroutineContext()[HistoryRequestContext]?.priority ?: { 1 }
+        val isRange = (body["chartDescription"] as? JsonObject)?.str("elementSizeUnit") == "Range"
+        val lease = if (!historical) null else preacquiredHistoryLease ?: if (owner != null)
+            withContext(owner) { historyScheduler.acquire(range = isRange, priority = rank) }
+            else historyScheduler.acquire(range = isRange, priority = rank)
+        val leases = listOfNotNull(lease)
+        var registered = false
+        var sent = false
+        var rejected = false
+        var penaltyWithoutSubscription = false
+        try {
+        owner?.ensureActive()
         suspend fun request(value: JsonObject): JsonObject {
             // A rejected request creates no subscription; slots free up as other charts are cancelled.
             for (wait in listOf(2_000L, 4_000L)) {
-                try { return socket.request("md/getChart", value) }
+                try { sent = true; return socket.request("md/getChart", value) }
                 catch (error: TradovateRemoteException) {
                     if (error.message?.contains("simultaneous chart", ignoreCase = true) != true) throw error
                 }
                 delay(wait)
             }
+            sent = true
             return socket.request("md/getChart", value)
         }
         var response = request(body)
         response.str("p-ticket")?.let { ticket ->
+            penaltyWithoutSubscription = true
             require(response.bool("p-captcha") != true) { "历史行情查询限流，需要稍后在官方应用重试" }
             val seconds = requireNotNull(response.long("p-time")?.takeIf { it in 0..30 }) { "历史行情查询限流，等待服务端恢复" }
             delay(seconds * 1_000)
+            penaltyWithoutSubscription = false
             response = request(JsonObject(body + ("p-ticket" to JsonPrimitive(ticket))))
+            penaltyWithoutSubscription = response.str("p-ticket") != null
         }
         require(response.str("p-ticket") == null) { "历史行情查询仍受限，请稍后重试" }
         require(chartSubscriptionKey(response["historicalId"]) != null || chartSubscriptionKey(response["realtimeId"]) != null) { "历史行情通道缺失" }
+        if (leases.isNotEmpty()) {
+            val key = chartSubscriptionKey(response["historicalId"]) ?: chartSubscriptionKey(response["realtimeId"])
+            lock.withLock {
+                check(marketSocket === socket && marketReady) { "行情连接已变化" }
+                check(key != null && key !in historyLeases) { "历史订阅标识重复" }
+                historyLeases[key] = socket to leases
+                registered = true
+            }
+        }
         return response
+        } catch (error: Throwable) {
+            // An explicit server rejection creates no chart. Only an unknown outcome requires
+            // closing the socket to ensure the unacknowledged subscription cannot outlive its slot.
+            if (error is TradovateRemoteException && error.status != 0) rejected = true
+            throw error
+        } finally {
+            if (leases.isNotEmpty() && !registered) withContext(NonCancellable) {
+                // The request may have reached the server even if its acknowledgement did not.
+                if (sent && !rejected && !penaltyWithoutSubscription && marketSocket === socket) { runCatching { socket.close() }; retireHistorySocket(socket); scheduleReconnect() }
+                leases.forEach { it.release() }
+            }
+        }
     }
 
     /** Called under chartWatchLock and NonCancellable, including response-to-ID registration. */
-    private suspend fun requestChart(socket: TradovateSocket, page: ChartPage, range: JsonObject) {
+    private suspend fun requestChart(socket: TradovateSocket, page: ChartPage, range: JsonObject, owner: Job? = null) {
         val overflow = lock.withLock { earlyChartOverflow }
         val response = try {
             requestMarketChart(socket, buildJsonObject {
                 put("symbol", page.sourceSymbol)
                 put("chartDescription", chartDescription(page.series.second))
                 put("timeRange", range)
-            })
+            }, historical = !page.liveOnly && !page.priceMonitor, owner = owner)
         } catch (error: Exception) {
             lock.withLock { page.load.accept(emptyList(), historical = true, endOfHistory = false, validPacket = false) }
             // An ACK arriving after request timeout cannot be correlated. Closing the socket
@@ -1893,7 +2019,7 @@ class TradovateBroker(
                 for ((key, id) in pending) {
                     try {
                         socket.request("md/cancelChart", buildJsonObject { put("subscriptionId", id) })
-                        lock.withLock { pendingChartCancellations.remove(key) }
+                        lock.withLock { pendingChartCancellations.remove(key); retireHistoryLease(key) }
                     } catch (cancel: CancellationException) { throw cancel }
                     catch (_: Exception) { /* Keep failed IDs for the next cleanup; attempt the other IDs too. */ }
                 }
@@ -1902,17 +2028,20 @@ class TradovateBroker(
             // Bound the whole cleanup, rather than waiting 15 seconds for each old ID.
             resetChartConnection(socket)
         }
+        if (lock.withLock { pendingChartCancellations.isNotEmpty() } && marketReady) retryChartCancellations(socket)
     }
 
     private suspend fun resetChartConnection(socket: TradovateSocket) {
         if (marketSocket !== socket) return
         lock.withLock { marketReady = false; resetRangeCharts(); problem = "历史订阅超时，正在重建行情连接"; publish() }
         runCatching { socket.close() }
+        retireHistorySocket(socket)
         scheduleReconnect()
     }
 
     private fun continueChartHistory(page: ChartPage) {
-        chartBackfillJobs[page.series] = scope.launch {
+        chartBackfillJobs[page.series] = scope.launch(HistoryRequestContext { historyPriority(page.series, false) }) {
+            val owner = currentCoroutineContext().job
             chartWatchLock.withLock {
                 val socket = marketSocket ?: return@launch
                 if (stopped || !marketReady || page.series !in watched || lock.withLock { charts.values.none { it.page === page } }) return@launch
@@ -1926,8 +2055,9 @@ class TradovateBroker(
                         lock.withLock { page.load.beginPage(from) }
                         try {
                             requestChart(socket, ChartPage(page.series, page.load, page.startedAt, liveOnly = false, historyOnly = true, sourceSymbol = page.sourceSymbol),
-                                chartBackfillRange(from, before))
-                        } catch (_: Exception) {
+                                chartBackfillRange(from, before), owner)
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (_: Exception) {
                             lock.withLock {
                                 page.load.accept(emptyList(), historical = true, endOfHistory = false, validPacket = false)
                                 retryRegularSource(page)
@@ -2020,7 +2150,14 @@ class TradovateBroker(
                 val result = historicalRange(key.first, sourceFrame, start, end)
                 check(result.cacheable)
                 result.candles
-            }, targetBars = chartCacheBars, publish = { bars, _ ->
+            }, targetBars = chartCacheBars, publishUnjoined = { bars ->
+                lock.withLock {
+                    if (marketSocket === socket && marketReady && regularSeries[key] === series && key in regularTargets.value.all) {
+                        series.showUnjoined(bars)
+                        publishRegular(key, series)
+                    }
+                }
+            }, publish = { bars, _ ->
                 lock.withLock {
                     if (marketSocket === socket && marketReady && regularSeries[key] === series && key in regularTargets.value.all) {
                         confirmed = true
@@ -2160,7 +2297,8 @@ class TradovateBroker(
                 continue
             }
             val (next, isRegular, deep) = work
-            val reader = launch(start = CoroutineStart.LAZY) { if (isRegular) fillRegular(next) else preloadSeries(next, deep) }
+            val reader = launch(HistoryRequestContext { historyPriority(next, !isRegular || next !in regularTargets.value.visible) },
+                start = CoroutineStart.LAZY) { if (isRegular) fillRegular(next) else preloadSeries(next, deep) }
             val owned = lock.withLock {
                 val eligible = (next to isRegular) !in preloadRunning &&
                     if (isRegular) regularTargets.value == regular && next in regular.all else next !in watched && next in preloadTargets.value
@@ -2235,7 +2373,7 @@ class TradovateBroker(
         val target = depth + 1
         val load = ChartLoad(cached, chartHistoryFloor(series.second, startedAt, depth),
             maxFreshPages = if (chartCacheBars > CHART_BARS) 240 else MAX_FRESH_HISTORY_PAGES,
-            targetBars = target, gapCapacity = if (cached.isEmpty()) target else chartCacheCapacity)
+            targetBars = target, gapCapacity = if (cached.isEmpty()) target else minOf(chartCacheCapacity, automaticHistoryLimit))
         var from: Long? = cached.lastOrNull()?.let { recentGapStart(series.second, it.timeMs, startedAt) }
         var range = from?.let { chartBackfillRange(it, startedAt) } ?: chartTimeRange(emptyList())
         var historyOnly = from != null
@@ -2263,6 +2401,7 @@ class TradovateBroker(
 
     /** One page of a background read. Whatever ends the page, its subscription does not outlive it. */
     private suspend fun preloadPage(series: Pair<String, Timeframe>, load: ChartLoad, range: JsonObject, historyOnly: Boolean) {
+        val owner = currentCoroutineContext().job
         val socket = checkNotNull(marketSocket) { "行情连接不可用" }
         val page = PreloadPage(load, historyOnly)
         var ids = emptyList<JsonPrimitive>()
@@ -2277,7 +2416,7 @@ class TradovateBroker(
                         put("symbol", series.first)
                         put("chartDescription", chartDescription(series.second))
                         put("timeRange", range)
-                    })
+                    }, owner = owner)
                 } catch (error: Exception) {
                     // As for a chart: only closing the socket releases a subscription whose identifiers never arrived.
                     // The quotes and orders use that connection too, so the reader then stays away from it for a while.
@@ -2324,12 +2463,14 @@ class TradovateBroker(
             for ((key, id) in pending) {
                 try {
                     socket.request("md/cancelChart", buildJsonObject { put("subscriptionId", id) })
-                    lock.withLock { pendingChartCancellations.remove(key) }
+                    lock.withLock { pendingChartCancellations.remove(key); retireHistoryLease(key) }
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { /* Stays pending. */ }
             }
         }
-        lock.withLock { ids.none { chartSubscriptionKey(it) in pendingChartCancellations } }
+        val retired = lock.withLock { ids.none { chartSubscriptionKey(it) in pendingChartCancellations } }
+        if (!retired && marketReady) retryChartCancellations(socket)
+        retired
     }
 
     /** Coalesce streaming updates; failed writes stay dirty for the next update or disconnect. */
@@ -2484,6 +2625,7 @@ class TradovateBroker(
 
     private fun chartEvent(chart: JsonObject) {
         val subscription = chartSubscriptionKey(chart["id"])
+        if (chart.bool("eoh") == true) retireHistoryLease(subscription)
         if (subscription in cancelledChartIds) return
         val rangePage = subscription?.let(rangePageChannels::get)
         if (rangePage != null) {

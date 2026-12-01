@@ -28,6 +28,12 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var silentReferenceData: ((ProtoMessage) -> Boolean)? = null
     var rangeReplayRows: List<Pair<Int, String>>? = null
     var silentRangeReplay: ((ProtoMessage) -> Boolean)? = null
+    private val heldReplays = mutableListOf<Pair<FakeSocket, ProtoMessage>>()
+    fun finishHeldReplays() {
+        val waiting = heldReplays.toList()
+        heldReplays.clear()
+        waiting.forEach { (socket, request) -> handle(socket, request, record = false) }
+    }
     /** Optional exact replay rows, or null to use the normal simulated response. */
     var replayOverride: ((ProtoMessage) -> List<Candle>?)? = null
     var closed = false
@@ -108,8 +114,8 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
 
     private fun productOf(symbol: String) = if (symbol == "MES" || symbol == "MES2") "MES" else symbol.dropLast(2)
 
-    private fun handle(socket: FakeSocket, m: ProtoMessage) {
-        requests += m
+    private fun handle(socket: FakeSocket, m: ProtoMessage, record: Boolean = true) {
+        if (record) requests += m
         val id = m.userMsg()
         fun reply(template: Int, terminal: Boolean = true, codes: List<String> = listOf("0"), build: ProtoWriter.() -> Unit = {}) = socket.push {
             int32(Rf.TEMPLATE_ID, template)
@@ -217,7 +223,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
             Rt.REQUEST_TIME_BAR_UPDATE -> reply(Rt.RESPONSE_TIME_BAR_UPDATE)
             Rt.REQUEST_TICK_BAR_UPDATE -> reply(Rt.RESPONSE_TICK_BAR_UPDATE)
             Rt.REQUEST_TICK_BAR_REPLAY -> {
-                if (silentRangeReplay?.invoke(m) == true) return
+                if (silentRangeReplay?.invoke(m) == true) { heldReplays.add(socket to m); return }
                 val symbol = m.str(Rf.SYMBOL) ?: ""
                 val width = m.str(RangeBarFields.SPECIFIER) ?: ""
                 val provided = rangeReplayRows
@@ -237,7 +243,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                 reply(Rt.RESPONSE_TICK_BAR_REPLAY)
             }
             Rt.REQUEST_TIME_BAR_REPLAY -> {
-                if (silentTimeReplay?.invoke(m) == true) return
+                if (silentTimeReplay?.invoke(m) == true) { heldReplays.add(socket to m); return }
                 val symbol = m.str(Rf.SYMBOL) ?: ""
                 val alias = frontMonthAlias && symbol == "MES"
                 // The answer the real server gives for an expired month, and on a system without an alias.

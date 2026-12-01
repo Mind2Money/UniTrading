@@ -40,6 +40,9 @@ interface BrokerPlugin {
      * that opens one of them then only fetches the bars since. Never changes the chart or sends trade commands.
      */
     fun preloadHistory(series: List<Pair<String, Timeframe>>) {}
+    /** The chart currently in focus; request schedulers may prioritize its history. */
+    fun focusHistory(symbol: String, timeframe: Timeframe?, range: RangeSeries? = null) {}
+    fun blurHistory() {}
     /** Symbols represented by the broker's open charts, including Range charts. */
     fun chartSymbols(): Set<String> = emptySet()
     /** Include a resolved continuous contract and the dated symbol used by its Range chart. */

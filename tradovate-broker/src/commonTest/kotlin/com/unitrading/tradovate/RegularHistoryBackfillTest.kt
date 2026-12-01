@@ -70,6 +70,17 @@ class RegularHistoryBackfillTest {
         assertEquals("connection lost", result.exceptionOrNull()?.message)
     }
 
+    @Test fun fullUnjoinedTailIsShownWithoutPublishingAReplacementCheckpoint() = runTest {
+        val old = session(jan8 - 28 * day, 2)
+        val current = session(jan8, 5)
+        var visible = emptyList<Candle>()
+        val full = readRegularHistory("@ES", Timeframe.M1, jan8 + 5 * minute, old,
+            readRange = { start, end -> current.filter { it.timeMs in start until end } }, targetBars = 2,
+            publishUnjoined = { visible = it }) { _, _ -> throw AssertionError("unjoined history must not be cached") }
+        assertTrue(full)
+        assertEquals(current.takeLast(2), visible)
+    }
+
     @Test fun repeatedNonemptyBrokerPageCannotConfirmAMinuteRange() {
         val load = ChartLoad(emptyList(), jan8 - day, extended = true, requireRangeCoverage = true)
         val minutes = session(jan8, 5)

@@ -10,6 +10,20 @@ import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RegularHistoryTest {
+    @Test fun anUnjoinedRecentTailIsDisplayedButNeverReplacesTheOlderCheckpoint() = runTest {
+        val store = Store()
+        val at = Instant.parse("2026-07-17T14:00:00Z").toEpochMilliseconds()
+        val key = "OTHER" to Timeframe.M1
+        val old = listOf(candle("2026-07-10T13:30:00Z"))
+        val cache = CandleCache(store, "rth-chi0830-1515-v1-test", 20)
+        cache.write(key, old)
+        val regular = RegularHistory(store, "test", 2, backgroundScope, { at }, cacheLimit = 20) { _, _, _, _ ->
+            HistoricalRangeResult(listOf(candle("2026-07-17T13:30:00Z"), candle("2026-07-17T13:31:00Z")), cacheable = true)
+        }
+        regular.watch(listOf(key), emptyList()); runCurrent()
+        assertEquals(2, regular.history.value[key]?.size)
+        assertEquals(old, cache.read(key, at))
+    }
     @Test fun clearingARegularSymbolDropsAllItsPeriodsBeforeRefetching() = runTest {
         val store = Store()
         val time = Instant.parse("2026-07-17T14:00:00Z").toEpochMilliseconds()

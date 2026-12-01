@@ -29,16 +29,18 @@ class MemorySnapshotStore : SnapshotStore {
     override fun delete(key: String) { values.remove(key) }
 }
 
-internal data class CandleResetRevision(val generation: Long = 0, val all: Long = 0, val symbols: Map<String, Long> = emptyMap()) {
-    fun forSymbol(symbol: String): Long = maxOf(all, symbols[symbol] ?: 0)
-    fun next(selection: Set<String>?): CandleResetRevision {
+internal data class CandleResetRevision(val generation: Long = 0, val all: Map<CandleCacheProvider?, Long> = emptyMap(),
+    val symbols: Map<Pair<CandleCacheProvider?, String>, Long> = emptyMap()) {
+    fun forSymbol(symbol: String, provider: CandleCacheProvider? = null): Long = maxOf(all[null] ?: 0,
+        all[provider] ?: 0, symbols[null to symbol] ?: 0, symbols[provider to symbol] ?: 0)
+    fun next(selection: Set<String>?, provider: CandleCacheProvider? = null): CandleResetRevision {
         val next = generation + 1
-        return if (selection == null) CandleResetRevision(next, next)
-        else copy(generation = next, symbols = symbols + selection.associateWith { next })
+        return if (selection == null) copy(generation = next, all = all + (provider to next))
+        else copy(generation = next, symbols = symbols + selection.associate { (provider to it) to next })
     }
 }
 
-class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 10_000, chartCacheMaximum: Int = 50_000) {
+class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 10_000, chartCacheMaximum: Int = 50_000, automaticHistoryLimit: Int = Int.MAX_VALUE) {
     val candleCacheSettings = CandleCacheSettings(store, chartCacheBars, chartCacheMaximum)
     internal var startupUpdateAttempted = false
     internal var startupUpdateWaiting = false
@@ -143,20 +145,21 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     }
     val registry = BrokerRegistry(brokers + additionalPlugins)
     val savedLogins = SavedTradovateAccounts(registry, credentialStore, candleCacheStore = candleCacheSettings.cacheStore,
-        chartCacheBars = chartCacheBars, cacheSize = { candleCacheSettings.size.value })
+        chartCacheBars = chartCacheBars, cacheSize = { candleCacheSettings.size.value }, automaticHistoryLimit = automaticHistoryLimit)
     private val candleReset = Mutex()
     internal val candleResetRevision = MutableStateFlow(CandleResetRevision())
 
     /** An older page started before clearing cannot save its result after the reset. */
-    internal suspend fun saveChartHistoryIfCurrent(symbol: String, revision: Long, save: suspend () -> Unit) = candleReset.withLock {
-        if (candleResetRevision.value.forSymbol(symbol) == revision) save()
+    internal suspend fun saveChartHistoryIfCurrent(symbol: String, revision: Long, provider: CandleCacheProvider? = null, save: suspend () -> Unit) = candleReset.withLock {
+        if (candleResetRevision.value.forSymbol(symbol, provider) == revision) save()
     }
 
     /** Clear both persisted history and every connected chart, without touching account state. */
-    suspend fun clearCandleCache(selection: Set<String>?): Boolean = candleReset.withLock {
+    suspend fun clearCandleCache(selection: Set<String>?, provider: CandleCacheProvider? = null, activeBrokerId: String? = null): Boolean = candleReset.withLock {
         withContext(NonCancellable) {
             savedLogins.withStableConnections {
-                val plugins = registry.plugins
+                val plugins = registry.plugins.filter { provider == null || candleCacheProviderForBroker(it.descriptor.id) == provider }
+                    .sortedBy { if (it.descriptor.id == activeBrokerId) 0 else 1 }
                 val effective = selection?.let { requested ->
                     var related = requested
                     do {
@@ -165,9 +168,9 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
                     } while (related != before)
                     related
                 }
-                replayHistory.invalidate(effective)
-                if (!candleCacheSettings.clear(effective)) return@withStableConnections false
-                candleResetRevision.value = candleResetRevision.value.next(effective)
+                replayHistory.invalidate(effective, if (provider == null) null else plugins.map { it.descriptor.id }.toSet())
+                if (!candleCacheSettings.clear(effective, provider)) return@withStableConnections false
+                candleResetRevision.value = candleResetRevision.value.next(effective, provider)
                 var failed = false
                 plugins.forEach { plugin ->
                     try { plugin.clearChartHistory(effective) }

@@ -30,6 +30,7 @@ import com.unitrading.app.OrderPanelLayout
 import com.unitrading.app.TradingKeys
 import com.unitrading.app.TradingPreferences
 import com.unitrading.app.TradingRuntime
+import com.unitrading.app.candleCacheProviderForBroker
 import com.unitrading.broker.*
 
 /** Shared settings destination; account details are expanded only when switching accounts. */
@@ -89,7 +90,9 @@ internal fun SettingsPage(
     val candleCount by candleSettings.size.collectAsState()
     val cacheUsage by candleSettings.usage.collectAsState()
     val connectedPlugins by runtime.registry.state.collectAsState()
-    val cacheSymbols = (cacheUsage.keys + connectedPlugins.flatMap { it.chartSymbols() }).sorted()
+    val cacheProvider = candleCacheProviderForBroker(plugin.descriptor.id)
+    val cacheSymbols = if (cacheProvider == null) emptyList() else
+        (cacheUsage.keys + connectedPlugins.filter { candleCacheProviderForBroker(it.descriptor.id) == cacheProvider }.flatMap { it.chartSymbols() }).sorted()
     val candleError by candleSettings.error.collectAsState()
     var manageCandleCache by remember { mutableStateOf(false) }
     var countInput by remember { mutableStateOf("") }
@@ -205,7 +208,7 @@ internal fun SettingsPage(
                         selectedSymbols = emptySet()
                         clearAllCandles = false
                         manageCandleCache = true
-                        preferenceScope.launch { candleSettings.refresh() }
+                        if (cacheProvider != null) preferenceScope.launch { candleSettings.refresh(cacheProvider) }
                     }, navigates = true)
                 ListItem(headlineContent = { Text("商品代码与周期水印") },
                     supportingContent = { Text("在图表背景显示当前品种和周期") },
@@ -347,13 +350,13 @@ internal fun SettingsPage(
         title = { Text("确认清理缓存？") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text((if (clearAllCandles) "将清理所有品种" else "将清理 ${selectedSymbols.sorted().joinToString("、")}") +
-                "的本机 K 线缓存及所有标签页中的图表，包含各周期、时段和 Range；Rithmic 与 Tradovate 同品种都会清理。已关联的连续合约与当前月份也会一并清理，已打开的图表将重新加载。")
+                "的当前数据源本机 K 线缓存及所有标签页中的图表，包含各周期、时段和 Range。已关联的连续合约与当前月份也会一并清理，已打开的图表将重新加载。")
             candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
         } },
         confirmButton = { TextButton(onClick = { preferenceScope.launch {
             clearingCandles = true
             try {
-                if (runtime.clearCandleCache(if (clearAllCandles) null else selectedSymbols)) {
+                if (runtime.clearCandleCache(if (clearAllCandles) null else selectedSymbols, cacheProvider, plugin.descriptor.id)) {
                     selectedSymbols = emptySet()
                     clearAllCandles = false
                     confirmCleanCandles = false

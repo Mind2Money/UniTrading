@@ -12,6 +12,8 @@ internal class SnapshotCandleCacheStore(private val store: SnapshotStore) : Cand
     private var generation = 0L
     private var allClearedAt = 0L
     private val symbolClearedAt = mutableMapOf<String, Long>()
+    private val providerClearedAt = mutableMapOf<CandleCacheProvider, Long>()
+    private val providerSymbolClearedAt = mutableMapOf<Pair<CandleCacheProvider, String>, Long>()
 
     /** Old connections and their delayed saves cannot recreate a cache after it was cleared. */
     override suspend fun newSession(): CandleCacheStore = mutex.withLock {
@@ -31,7 +33,10 @@ internal class SnapshotCandleCacheStore(private val store: SnapshotStore) : Cand
     /** Caller holds [mutex]. Non-chart state remains account-specific and is never fenced. */
     private fun isCurrent(key: String, started: Long): Boolean {
         val symbol = symbolForCacheKey(key) ?: return true
-        return started >= allClearedAt && started >= (symbolClearedAt[symbol] ?: 0L)
+        val provider = candleCacheProviderForKey(key)
+        return started >= allClearedAt && started >= (symbolClearedAt[symbol] ?: 0L) &&
+            (provider == null || started >= (providerClearedAt[provider] ?: 0L) &&
+                started >= (providerSymbolClearedAt[provider to symbol] ?: 0L))
     }
     override suspend fun read(key: String): String? = withContext(Dispatchers.Default) { mutex.withLock { store.read(key) } }
     override suspend fun write(key: String, value: String) = withContext(Dispatchers.Default) { mutex.withLock { store.write(key, value) } }
@@ -43,12 +48,16 @@ internal class SnapshotCandleCacheStore(private val store: SnapshotStore) : Cand
     suspend fun sizes(matches: (String) -> Boolean): List<Pair<String, Long>> = withContext(Dispatchers.Default) {
         mutex.withLock { store.keys().filter(matches).mapNotNull { key -> store.sizeBytes(key)?.let { key to it } } }
     }
-    suspend fun deleteCharts(selection: Set<String>?) = withContext(Dispatchers.Default) {
+    suspend fun deleteCharts(selection: Set<String>?, provider: CandleCacheProvider? = null) = withContext(Dispatchers.Default) {
         mutex.withLock {
             generation++
-            if (selection == null) { allClearedAt = generation; symbolClearedAt.clear() }
-            else selection.forEach { symbolClearedAt[it] = generation }
-            store.keys().filter { key -> symbolForCacheKey(key)?.let { selection == null || it in selection } == true }
+            if (provider == null) {
+                if (selection == null) { allClearedAt = generation; symbolClearedAt.clear(); providerClearedAt.clear(); providerSymbolClearedAt.clear() }
+                else selection.forEach { symbolClearedAt[it] = generation }
+            } else if (selection == null) providerClearedAt[provider] = generation
+            else selection.forEach { providerSymbolClearedAt[provider to it] = generation }
+            store.keys().filter { key -> (provider == null || candleCacheProviderForKey(key) == provider) &&
+                symbolForCacheKey(key)?.let { selection == null || it in selection } == true }
                 .forEach(store::delete)
         }
     }

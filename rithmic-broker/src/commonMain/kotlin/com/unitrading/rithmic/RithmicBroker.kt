@@ -47,6 +47,8 @@ class RithmicBroker(
     private val candleCacheStore: CandleCacheStore? = null,
     private val chartCacheBars: Int = RITHMIC_CHART_BARS,
     private val chartCacheCapacity: Int = chartCacheBars,
+    private val automaticHistoryLimit: Int = Int.MAX_VALUE,
+    private val sharedHistoryScheduler: HistoryReplayScheduler? = null,
 ) : BrokerPlugin, RegularChartHistory, RangeChartFeed {
     override val descriptor = BrokerDescriptor(credentials.brokerId,
         if (credentials.systemName.trim().startsWith("Rithmic", ignoreCase = true)) credentials.systemName.trim() else "Rithmic · ${credentials.systemName.trim()}",
@@ -85,6 +87,10 @@ class RithmicBroker(
     private val chartLock = Mutex()
     /** The recent pages of every chart bypass this; only deeper background history is serialized. */
     private val chartBackfillLock = Mutex()
+    private val historyScheduler = sharedHistoryScheduler ?: HistoryReplayScheduler()
+    private data class HistoryFocus(val symbol: String, val timeframe: Timeframe?, val range: RangeSeries?)
+    private val focusedHistory = MutableStateFlow<HistoryFocus?>(null)
+    private val foregroundHistory = MutableStateFlow(true)
     private val quoteSyncLock = Mutex()
     private val specLocks = mutableMapOf<String, Mutex>()
     private val specSlots = Semaphore(4)
@@ -124,7 +130,8 @@ class RithmicBroker(
     private val trustedChartCache = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
     // v4 does not reuse older caches, which could include unverified forming bars or unfinished pages.
     private var candleCache = CandleCache(candleCacheStore, "rithmic-v4-${credentials.brokerId}", chartCacheCapacity)
-    private val regular = RegularHistory(candleCacheStore, "rithmic-v4-${credentials.brokerId}", chartCacheBars, scope, now, chartCacheCapacity, ::historicalRange)
+    private val regular = RegularHistory(candleCacheStore, "rithmic-v4-${credentials.brokerId}", chartCacheBars, scope, now, chartCacheCapacity,
+        ::historyPriority, ::historicalRange)
     override val regularHistory = regular.history
     override fun watchRegularHistory(visible: List<Pair<String, Timeframe>>, prefetch: List<Pair<String, Timeframe>>) = regular.watch(visible, prefetch)
     /** Continuous series showing their dated contract alone because the alias had no bars. They stay out of the cache, so the next run asks the alias again. */
@@ -141,7 +148,6 @@ class RithmicBroker(
     override val rangeCharts = mutableRangeCharts.asStateFlow()
     private val rangeChartLock = Mutex()
     /** Range histories are requested only for open charts and replayed one at a time. */
-    private val rangeReplaySlots = Semaphore(1)
     private var rangeCache = RangeHistoryCache(candleCacheStore, "rithmic-${credentials.brokerId}", chartCacheCapacity)
     private val rangeSubscriptions = mutableMapOf<RangeSeries, RithmicRangeStream>()
     /** Series read whole in the background so that their charts open from the cache, most wanted first. */
@@ -278,7 +284,7 @@ class RithmicBroker(
 
     private suspend fun openPlant(name: String, gateway: String, onEvent: suspend (ProtoMessage) -> Unit): RithmicPlant {
         lateinit var plant: RithmicPlant
-        plant = RithmicPlant(name, wire.socket(gateway), scope, now, onEvent) { reason ->
+        plant = RithmicPlant(name, wire.socket(gateway), scope, now, onEvent, { reason ->
             scope.launch {
                 val active = lock.withLock {
                     val current = when (name) {
@@ -301,7 +307,7 @@ class RithmicBroker(
                 }
                 if (active) { regular.connectionLost(); scheduleReconnect() }
             }
-        }
+        }, historyScheduler = historyScheduler.takeIf { name == "history" })
         plant.start()
         when (name) { "order" -> orderPlant = plant; "pnl" -> pnlPlant = plant; "ticker" -> ticker = plant; "history" -> historyPlant = plant }
         return plant
@@ -1073,6 +1079,9 @@ class RithmicBroker(
     }
 
     override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
+        if (currentCoroutineContext()[HistoryRequestContext] == null) return withContext(
+            HistoryRequestContext { historyPriority(symbol to timeframe, false) }
+        ) { historicalRange(symbol, timeframe, startMs, endMs) }
         require(startMs >= 0 && startMs < endMs) { "历史数据日期范围无效" }
         require(timeframe.isDaily || endMs <= Int.MAX_VALUE.toLong() * 1_000 - timeframe.millis) { "所选日期超出券商历史接口范围" }
         val (plant, generation) = lock.withLock {
@@ -1109,6 +1118,35 @@ class RithmicBroker(
     }
 
     override fun watch(symbol: String, timeframe: Timeframe) = watchAll(listOf(symbol to timeframe))
+
+    override fun focusHistory(symbol: String, timeframe: Timeframe?, range: RangeSeries?) {
+        foregroundHistory.value = true
+        focusedHistory.value = HistoryFocus(symbol, timeframe, range)
+        scope.launch { historyScheduler.reconsider() }
+    }
+
+    override fun blurHistory() {
+        foregroundHistory.value = false
+        scope.launch { historyScheduler.reconsider() }
+    }
+
+    private fun historyPriority(series: Pair<String, Timeframe>, background: Boolean): Int {
+        if (background) return 2
+        if (!foregroundHistory.value) return 1
+        val focus = focusedHistory.value
+        return when {
+            focus != null && focus.symbol == series.first && focus.timeframe == series.second -> 0
+            focus == null && watched.firstOrNull() == series -> 0
+            series in watched -> 1
+            else -> 2
+        }
+    }
+
+    private fun rangePriority(series: RangeSeries): Int {
+        if (!foregroundHistory.value) return 1
+        val focus = focusedHistory.value
+        return if (focus?.range == series || focus == null && rangeTargets.value.firstOrNull() == series) 0 else 1
+    }
 
     override fun chartSymbols(): Set<String> =
         watched.mapTo(mutableSetOf()) { it.first } + rangeTargets.value.map { it.symbol } + regular.symbols()
@@ -1149,6 +1187,7 @@ class RithmicBroker(
             allJobs to retired
         }
         jobs.joinAll()
+        historyPlant?.forgetReplayKeys()
         regular.clearHistory(symbols, freshStore)
         rangeChartLock.withLock {
             val plant = historyPlant
@@ -1179,6 +1218,30 @@ class RithmicBroker(
     override fun retryRangeChart(series: RangeSeries) {
         if (!stopped && series in rangeTargets.value) reconcileRangeCharts(retry = series)
     }
+
+    override suspend fun olderRange(series: RangeSeries, boundary: List<RangeCandle>): List<RangeCandle> =
+        withContext(HistoryRequestContext { rangePriority(series) }) {
+                val edge = boundary.firstOrNull() ?: return@withContext emptyList()
+                val plant = historyPlant ?: return@withContext emptyList()
+                val stream = lock.withLock { rangeSubscriptions[series] } ?: return@withContext emptyList()
+                val end = ((boundary.getOrNull(1)?.timeMs ?: edge.timeMs) / 1_000 + 1).coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
+                val start = (edge.timeMs / 1_000 - 30 * 86_400L).coerceAtLeast(1).toInt()
+                val parts = plant.request(Rt.REQUEST_TICK_BAR_REPLAY, 45_000) {
+                    stream.request.replay(this, start, end, RANGE_HISTORY_BARS)
+                }
+                val rows = stream.replayRows(parts) ?: return@withContext emptyList()
+                val byKey = rows.associateBy { it.key }
+                if (!rangeReplayKeysSafe(rows) || byKey[edge.key] != edge ||
+                    boundary.any { byKey[it.key]?.let { row -> row != it } == true } ||
+                    !lock.withLock { historyPlant === plant && rangeSubscriptions[series] === stream && series in rangeTargets.value })
+                    return@withContext emptyList()
+                val saved = rangeCache.read(series, now())
+                val last = saved.lastOrNull()
+                val previous = saved.getOrNull(saved.lastIndex - 1)
+                if (last != null && byKey[last.key] == last &&
+                    (!rangeHasFallbackKeys(saved) || previous != null && byKey[previous.key] == previous))
+                    mergeRangeCandles(saved, rows, Int.MAX_VALUE) else rows
+        }
 
     /** Chart subscriptions are reconciled serially. Each replay runs independently on the history plant. */
     private fun reconcileRangeCharts(retry: RangeSeries? = null) {
@@ -1217,7 +1280,7 @@ class RithmicBroker(
                             if (rangeSubscriptions[series] === stream && historyPlant === plant && marketReady && series in rangeTargets.value) {
                                 stream.subscribed()
                                 publishRange(stream)
-                                stream.replayJob = scope.launch {
+                                stream.replayJob = scope.launch(HistoryRequestContext { rangePriority(series) }) {
                                     loadRangeHistory(plant, stream)
                                     var liveRevision = lock.withLock { stream.snapshot.liveUpdates }
                                     while (isActive && !stopped) {
@@ -1250,7 +1313,7 @@ class RithmicBroker(
         catch (_: Exception) { /* A dead plant releases all of its subscriptions. */ }
     }
 
-    private suspend fun loadRangeHistory(plant: RithmicPlant, stream: RithmicRangeStream) = rangeReplaySlots.withPermit {
+    private suspend fun loadRangeHistory(plant: RithmicPlant, stream: RithmicRangeStream) {
         val series = stream.request.series
         val cache = rangeCache
         try {
@@ -1265,9 +1328,11 @@ class RithmicBroker(
             var joined = anchor == null
             var emptyRange = false
             var pages = 0
+            val automaticLimit = minOf(chartCacheCapacity, automaticHistoryLimit)
             while (pages++ < minOf(chartCacheCapacity + 3, 1_000)) {
+                val count = minOf(RANGE_HISTORY_BARS, (automaticLimit - replay.size + 1).coerceAtLeast(1))
                 val parts = plant.request(Rt.REQUEST_TICK_BAR_REPLAY, 45_000) {
-                    stream.request.replay(this, start, end, RANGE_HISTORY_BARS)
+                    stream.request.replay(this, start, end, count)
                 }
                 check(parts.lastOrNull()?.templateId == Rt.RESPONSE_TICK_BAR_REPLAY)
                 val rows = stream.replayRows(parts) ?: error("Range 历史格式不完整")
@@ -1276,7 +1341,7 @@ class RithmicBroker(
                         if (it) { stream.completeHistory(parts); publishRange(stream) }
                     }
                 }
-                if (!active) return@withPermit
+                if (!active) return
                 if (rows.isEmpty()) {
                     // An empty first range can be an early close; no new bars are needed.
                     if (replay.isEmpty()) {
@@ -1296,7 +1361,7 @@ class RithmicBroker(
                     (!fallback || previousAnchor != null && byKey[previousAnchor.key] == previousAnchor)) {
                     joined = true; break
                 }
-                if (replay.size >= chartCacheCapacity) break
+                if (replay.size >= automaticLimit || count == 1) break
                 val next = (rows.minOf { it.timeMs } / 1_000 + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 if (next >= end || next <= start) break // Same-second boundary cannot prove progress.
                 end = next
@@ -1311,7 +1376,7 @@ class RithmicBroker(
                     cache.writeVerified(series, verified, now())
                     lock.withLock { if (rangeSubscriptions[series] === stream) stream.cachedThrough(verified) }
                 }
-            } else if (anchor != null && !joined && !emptyRange) {
+            } else if (anchor != null && !joined && !emptyRange && replay.size < automaticLimit) {
                 lock.withLock {
                     if (rangeSubscriptions[series] === stream) { stream.reject(RangeChartIssue.AMBIGUOUS_UPDATE); publishRange(stream) }
                 }
@@ -1409,7 +1474,10 @@ class RithmicBroker(
     private suspend fun joinCurrentBar(series: Pair<String, Timeframe>, execution: String, bootstrap: FormingBarBootstrap) {
         suspend fun read(frame: Timeframe, start: Long, end: Long): List<Candle> {
             if (start >= end) return emptyList()
-            val result = historicalRange(execution, frame, start, end)
+            val optionalSeconds = frame.isSeconds && !series.second.isSeconds
+            val result = withContext(HistoryRequestContext { historyPriority(series, optionalSeconds) }) {
+                historicalRange(execution, frame, start, end)
+            }
             check(result.cacheable) { result.warning ?: "历史范围未确认" }
             return result.candles
         }
@@ -1493,7 +1561,7 @@ class RithmicBroker(
         val (symbol, timeframe) = series
         if (!restart && watchJobs[series]?.isActive == true) return
         watchJobs[series]?.cancel()
-        watchJobs[series] = scope.launch {
+        watchJobs[series] = scope.launch(HistoryRequestContext { historyPriority(series, false) }) {
             var subscribed = false
             val startedGeneration = lock.withLock { marketGeneration }
             try {
@@ -1655,7 +1723,7 @@ class RithmicBroker(
                 continue
             }
             val (next, deep) = work
-            val reader = async(start = CoroutineStart.LAZY) {
+            val reader = async(HistoryRequestContext { historyPriority(next, true) }, start = CoroutineStart.LAZY) {
                 try { preloadSeries(next, deep) }
                 catch (_: TimeoutCancellationException) { null }
                 catch (cancel: CancellationException) { throw cancel }
@@ -1824,12 +1892,14 @@ class RithmicBroker(
                     chartBackfillLock.lock()
                     holdsBackfill = true
                 }
-                val pageBars = when {
+                val requestedPageBars = when {
                     pages == 1 -> RITHMIC_FIRST_PAGE_BARS
                     !overlapsCache && recentMissing > 0 || cached.isEmpty() && recentMissing > 0 ->
                         if (previousWindowWasEmpty) 899 else minOf(899, recentMissing)
                     else -> 899
                 }
+                val remaining = (automaticHistoryLimit - completedTimes.size).coerceAtLeast(1)
+                val pageBars = minOf(requestedPageBars, remaining)
                 val requestedFrom = (until - minOf(window, span * pageBars)).coerceAtLeast(floor)
                 val cacheAnchor = trustedCache.lastOrNull()?.timeMs ?: cached.lastOrNull()?.timeMs
                 val from = if (!overlapsCache && cacheAnchor != null) maxOf(requestedFrom, cacheAnchor) else requestedFrom
@@ -1882,6 +1952,11 @@ class RithmicBroker(
                 }
                 val freshCount = receivedTimes.size
                 if (overlapsCache && (completedTimes.size >= targetBars || (cachedTimes + completedTimes).size >= targetBars)) break
+                if (!overlapsCache && completedTimes.size >= automaticHistoryLimit) {
+                    val visible = bars.distinctBy(Candle::timeMs).sortedBy(Candle::timeMs).takeLast(automaticHistoryLimit + 1)
+                    onFirstPage(visible, false)
+                    break
+                }
                 check(overlapsCache || freshCount < chartCacheCapacity) { "历史缺口超过当前缓存容量，请增大缓存后重试" }
                 // Disk cache is one verified contiguous span. Once the replay touches it, jump
                 // straight to its older edge instead of downloading that entire span again.

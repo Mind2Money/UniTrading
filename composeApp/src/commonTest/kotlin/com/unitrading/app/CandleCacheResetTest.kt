@@ -26,6 +26,25 @@ class CandleCacheResetTest {
         }
     }
 
+    @Test fun clearingRithmicLeavesTradovateChartsAndOlderPagesAlone() = runTest {
+        val disk = MemorySnapshotStore()
+        val rim = ChartBroker("rithmic-paper-test", disk)
+        val tdv = ChartBroker("tradovate-demo-test", disk)
+        val runtime = TradingRuntime(disk, additionalPlugins = listOf(rim, tdv))
+        val rimKey = "candles-v1-rithmic-v4-paper-404d4553-5"
+        val tdvKey = "candles-v1-v2-demo-shared-404d4553-5"
+        disk.write(rimKey, "rim"); disk.write(tdvKey, "tdv")
+        val oldRim = runtime.candleResetRevision.value.forSymbol("@MES", CandleCacheProvider.RITHMIC)
+        val oldTdv = runtime.candleResetRevision.value.forSymbol("@MES", CandleCacheProvider.TRADOVATE)
+        assertTrue(runtime.clearCandleCache(setOf("@MES"), CandleCacheProvider.RITHMIC))
+        assertEquals(setOf("@MES", "MESZ6"), rim.cleared)
+        assertNull(tdv.cleared)
+        assertNull(disk.read(rimKey)); assertEquals("tdv", disk.read(tdvKey))
+        runtime.saveChartHistoryIfCurrent("@MES", oldRim, CandleCacheProvider.RITHMIC) { disk.write(rimKey, "late") }
+        runtime.saveChartHistoryIfCurrent("@MES", oldTdv, CandleCacheProvider.TRADOVATE) { disk.write(tdvKey, "updated") }
+        assertNull(disk.read(rimKey)); assertEquals("updated", disk.read(tdvKey))
+    }
+
     @Test fun bothBrokersAndAllLinkedChartsAreClearedAfterDiskAndOldPagesCannotSave() = runTest {
         val disk = MemorySnapshotStore()
         val rim = ChartBroker("rim", disk)
