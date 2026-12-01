@@ -107,6 +107,8 @@ class RithmicBroker(
     private val brackets = mutableMapOf<String, BracketLevels>()
     private data class QuoteSides(val bid: Long?, val ask: Long?, val time: Long, val bidSize: Long? = null, val askSize: Long? = null)
     private val quoteSides = mutableMapOf<String, QuoteSides>()
+    private data class QuoteTrade(val price: Long?, val reference: Long?, val time: Long)
+    private val quoteTrades = mutableMapOf<String, QuoteTrade>()
     private var quotes = emptyMap<String, Quote>()
     private val subscribedQuotes = mutableSetOf<String>()
     private var history = emptyMap<Pair<String, Timeframe>, List<Candle>>()
@@ -197,7 +199,7 @@ class RithmicBroker(
                 onProgress("正在登录行情服务…")
                 val tick = openPlant("ticker", gateway, ::tickerEvent)
                 tick.login(credentials, RithmicEnums.INFRA_TICKER, aggregatedQuotes = false)
-                lock.withLock { quoteSides.clear(); quotes = emptyMap(); subscribedQuotes.clear() }
+                lock.withLock { quoteSides.clear(); quoteTrades.clear(); quotes = emptyMap(); subscribedQuotes.clear() }
                 onProgress("正在登录历史数据服务…")
                 val hist = openPlant("history", gateway, ::historyEvent)
                 hist.login(credentials, RithmicEnums.INFRA_HISTORY)
@@ -572,18 +574,35 @@ class RithmicBroker(
                 val a = next.ask
                 // One side gone (cleared or never seen) means no tradable quote; stale prices never linger.
                 if (b == null || a == null || a < b) { if (symbol in quotes) { quotes = quotes - symbol; publish() }; return@withLock }
-                quotes = quotes + (symbol to Quote(b, a, time))
+                val trade = quoteTrades[symbol]
+                quotes = quotes + (symbol to Quote(b, a, time, trade?.price, trade?.reference))
                 publish()
             }
             Rt.LAST_TRADE -> {
                 val symbol = message.str(Rf.SYMBOL)?.trim() ?: return@withLock
                 val spec = specs[symbol] ?: return@withLock
-                if (message.bool(Rf.IS_SNAPSHOT) == true) return@withLock
-                if ((message.long(Rf.CLEAR_BITS) ?: 0L) and RithmicEnums.PRESENCE_LAST_TRADE.toLong() != 0L) return@withLock
-                val price = message.double(Rf.TRADE_PRICE)?.let(spec.scale::units) ?: return@withLock
-                val size = message.size(Rf.TRADE_SIZE_64, Rf.TRADE_SIZE)?.takeIf { it >= 0 } ?: 0
                 val time = message.timeMs() ?: now()
-                if (price <= 0 || price % spec.instrument.tickSize != 0L) return@withLock
+                val previous = quoteTrades[symbol]
+                if (previous != null && time < previous.time) return@withLock
+                val cleared = message.long(Rf.CLEAR_BITS) ?: 0L
+                val tradeCleared = cleared and RithmicEnums.PRESENCE_LAST_TRADE.toLong() != 0L
+                val changeCleared = cleared and RithmicEnums.PRESENCE_NET_CHANGE.toLong() != 0L
+                val price = if (tradeCleared) null else message.double(Rf.TRADE_PRICE)?.let(spec.scale::units)
+                    ?.takeIf { it > 0 && it % spec.instrument.tickSize == 0L }
+                val current = if (tradeCleared) null else price ?: previous?.price
+                val netChange = if (changeCleared) null else message.double(Rf.NET_CHANGE)?.let(spec.scale::units)
+                // Rithmic's net change is measured from the exchange reference used for the session.
+                val reference = if (changeCleared || tradeCleared) null else if (netChange != null && current != null)
+                    (current - netChange).takeIf { it > 0 }
+                else previous?.reference
+                quoteTrades[symbol] = QuoteTrade(current, reference, time)
+                quotes[symbol]?.let { quote ->
+                    quotes = quotes + (symbol to quote.copy(lastTrade = current, settlement = reference))
+                    publish()
+                }
+                // A subscription snapshot seeds the quote but must not be counted as a new trade.
+                if (message.bool(Rf.IS_SNAPSHOT) == true || price == null) return@withLock
+                val size = message.size(Rf.TRADE_SIZE_64, Rf.TRADE_SIZE)?.takeIf { it >= 0 } ?: 0
                 if (collectingOrderFlow(symbol) && size > 0) {
                     flowWindow.trade(price, size, time, message.int(Rf.TRANSACTION_TYPE))
                     publishOrderFlow()
@@ -849,7 +868,7 @@ class RithmicBroker(
         for (symbol in remove) {
             val spec = lock.withLock { specs[symbol] } ?: continue
             runCatching { plant.request(Rt.REQUEST_MARKET_DATA_UPDATE) { marketData(symbol, spec.exchange, RithmicEnums.REQUEST_UNSUBSCRIBE) } }
-            lock.withLock { subscribedQuotes.remove(symbol); quoteSides.remove(symbol); quotes = quotes - symbol }
+            lock.withLock { subscribedQuotes.remove(symbol); quoteSides.remove(symbol); quoteTrades.remove(symbol); quotes = quotes - symbol }
         }
         for (symbol in add) {
             val spec = lock.withLock { specs[symbol] } ?: continue

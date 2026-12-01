@@ -25,6 +25,40 @@ class RithmicBrokerTest {
         return broker
     }
 
+    @Test fun quoteChangeUsesTradeSnapshotsAndPreservesReferenceAcrossBidAskUpdates() = runTest {
+        val server = FakeRithmicServer()
+        val broker = ready(server)
+        val ticker = server.plant(RithmicEnums.INFRA_TICKER)
+        fun trade(price: Double?, change: Double?, clear: Int = 0, snapshot: Boolean = false) = ticker.push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6")
+            int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt()); int32(Rf.CLEAR_BITS, clear)
+            bool(Rf.IS_SNAPSHOT, snapshot)
+            price?.let { double(Rf.TRADE_PRICE, it) }
+            change?.let { double(Rf.NET_CHANGE, it) }
+        }
+        trade(5500.0, 25.0, snapshot = true); runCurrent()
+        assertEquals(550000L, broker.market.value.quotes["MESZ6"]?.lastTrade)
+        assertEquals(547500L, broker.market.value.quotes["MESZ6"]?.settlement)
+        trade(5501.0, 26.0); runCurrent()
+        assertEquals(550100L, broker.market.value.quotes["MESZ6"]?.lastTrade)
+        assertEquals(547500L, broker.market.value.quotes["MESZ6"]?.settlement)
+        ticker.push {
+            int32(Rf.TEMPLATE_ID, Rt.BEST_BID_OFFER); string(Rf.SYMBOL, "MESZ6")
+            uint32(Rf.PRESENCE_BITS, 3); double(Rf.BID_PRICE, 5501.0); double(Rf.ASK_PRICE, 5501.25)
+            int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt())
+        }
+        runCurrent()
+        assertEquals(547500L, broker.market.value.quotes["MESZ6"]?.settlement)
+        trade(null, null, clear = RithmicEnums.PRESENCE_NET_CHANGE); runCurrent()
+        assertNull(broker.market.value.quotes["MESZ6"]?.settlement)
+        trade(5490.0, -10.0); runCurrent()
+        assertEquals(550000L, broker.market.value.quotes["MESZ6"]?.settlement)
+        trade(null, null, clear = RithmicEnums.PRESENCE_LAST_TRADE); runCurrent()
+        assertNull(broker.market.value.quotes["MESZ6"]?.lastTrade)
+        assertNull(broker.market.value.quotes["MESZ6"]?.settlement)
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun replayHistoryRequestsTheEntireRangeInBoundedWindows() = runTest {
         val server = FakeRithmicServer()
         val broker = ready(server)

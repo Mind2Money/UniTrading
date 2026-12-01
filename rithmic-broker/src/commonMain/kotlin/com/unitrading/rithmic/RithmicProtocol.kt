@@ -71,6 +71,7 @@ internal object Rf {
     const val ASK_PRICE = 100025
     const val ASK_SIZE = 100031
     const val ASK_SIZE_64 = 159002
+    const val NET_CHANGE = 100011
     const val TRADE_PRICE = 100006
     const val TRADE_SIZE = 100178
     const val TRADE_SIZE_64 = 159008
@@ -286,6 +287,7 @@ internal object RithmicEnums {
     const val BOOK_SOLO = 7
     const val PRESENCE_BID = 1
     const val PRESENCE_ASK = 2
+    const val PRESENCE_NET_CHANGE = 2
     const val PRESENCE_LAST_TRADE = 1
     const val BAR_SECOND = 1
     const val BAR_MINUTE = 2
