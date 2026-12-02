@@ -1,5 +1,13 @@
 # Unreleased
 
+## 简体中文
+
+- 桌面和平板为 Tradovate 和 Rithmic 使用独立的回放 K 线缓存。回放优先读取本机已有历史，可在设置中调整保留根数并按品种清理。
+
+## English
+
+- Desktop and tablet replay use a separate historical candle cache for Tradovate and Rithmic. Replay reads saved ranges first, with per-series retention and per-instrument clearing in Settings.
+
 # v1.8.5
 
 ## 简体中文
