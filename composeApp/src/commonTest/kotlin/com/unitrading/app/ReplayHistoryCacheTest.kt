@@ -3,8 +3,10 @@ package com.unitrading.app
 import com.unitrading.broker.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlin.test.*
 
 class ReplayHistoryCacheTest {
@@ -128,6 +130,52 @@ class ReplayHistoryCacheTest {
         assertEquals(4, broker.requests.size)
     }
 
+    @Test fun longTradovateMinuteRangesArePaginatedInFifteenDaySegments() = runTest {
+        val start = 1_767_225_600_000L
+        val day = Timeframe.D1.millis
+        val end = start + 31 * day
+        val loader = ReplayHistoryCache { end + day }
+        val tradovate = Broker()
+        val rithmic = Broker("rithmic-paper-test")
+
+        val history = loader.load(tradovate, series.first, Timeframe.M1, start, end, cacheEnabled = false)
+        assertEquals(listOf(15 * day, 15 * day, day), tradovate.requests.map { it.end - it.start })
+        assertEquals(listOf(start, start + 15 * day, start + 30 * day), tradovate.requests.map { it.start })
+        assertEquals(44_640, history.result.candles.size)
+        assertEquals(HistoricalRequestStatistics(3, 21_600), history.counts.requests)
+
+        loader.load(rithmic, series.first, Timeframe.M1, start, end, cacheEnabled = false)
+        assertEquals(listOf(30 * day, day), rithmic.requests.map { it.end - it.start })
+    }
+
+    @Test fun timeoutReportsTheFailedSegmentAndRetryReusesTheConfirmedPrefix() = runTest {
+        val start = 1_767_225_600_000L
+        val day = Timeframe.D1.millis
+        val boundary = start + 15 * day
+        val end = start + 16 * day
+        val disk = MemorySnapshotStore()
+        val broker = Broker().apply {
+            beforeReply = { span -> if (span.start == boundary) withTimeout(1) { delay(100) } }
+        }
+        val loader = ReplayHistoryCache(disk) { end + day }
+
+        val failure = assertFailsWith<ReplayHistorySegmentFailure> {
+            loader.load(broker, series.first, series.second, start, end, useCache = false)
+        }
+        assertContains(failure.message.orEmpty(), "第 2/2 段")
+        assertContains(failure.message.orEmpty(), "2026-01-16T00:00:00Z")
+        assertContains(failure.message.orEmpty(), "券商历史请求超时")
+        assertEquals(ReplayHistoryCounts(0, 21_600, HistoricalRequestStatistics(1, 21_600)), failure.counts)
+
+        broker.beforeReply = {}
+        broker.requests.clear()
+        val reopened = ReplayHistoryCache(disk) { end + day }
+        val retry = reopened.load(broker, series.first, series.second, start, end)
+        assertEquals(listOf(CandleHistorySpan(boundary, end)), broker.requests)
+        assertEquals(ReplayHistoryCounts(21_600, 1_440, HistoricalRequestStatistics(1, 1_440)), retry.counts)
+        assertEquals(23_040, retry.result.candles.size)
+    }
+
     private class Broker(id: String = "tradovate-demo-test") : BrokerPlugin {
         override val descriptor = BrokerDescriptor(id, "Test", "", true, BrokerEnvironment.REMOTE_DEMO)
         override val capabilities = BrokerCapabilities()
@@ -137,7 +185,7 @@ class ReplayHistoryCacheTest {
         override val market = MutableStateFlow(MarketSnapshot())
         val requests = mutableListOf<CandleHistorySpan>()
         var cacheable = true
-        var beforeReply: suspend () -> Unit = {}
+        var beforeReply: suspend (CandleHistorySpan) -> Unit = {}
         override fun openSession(accountId: String): AccountSession = error("not used")
         override fun history(symbol: String, timeframe: Timeframe) = emptyList<Candle>()
         override suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean): CachedCandleHistory =
@@ -145,8 +193,9 @@ class ReplayHistoryCacheTest {
         override suspend fun cacheHistory(symbol: String, timeframe: Timeframe, span: CandleHistorySpan,
             candles: List<Candle>, regular: Boolean) = error("Replay wrote the chart cache")
         override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
-            requests += CandleHistorySpan(startMs, endMs)
-            beforeReply()
+            val span = CandleHistorySpan(startMs, endMs)
+            requests += span
+            beforeReply(span)
             val bars = (startMs until endMs step timeframe.millis).map { bar(it) }
             return HistoricalRangeResult(bars, cacheable = cacheable, requestStatistics = HistoricalRequestStatistics(1, bars.size))
         }
