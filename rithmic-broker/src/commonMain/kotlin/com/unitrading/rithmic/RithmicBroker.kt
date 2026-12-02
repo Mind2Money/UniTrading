@@ -665,8 +665,16 @@ class RithmicBroker(
                 // A subscription snapshot seeds the quote but must not be counted as a new trade.
                 if (message.bool(Rf.IS_SNAPSHOT) == true || price == null) return@withLock
                 val size = message.size(Rf.TRADE_SIZE_64, Rf.TRADE_SIZE)?.takeIf { it >= 0 } ?: 0
-                if (collectingOrderFlow(symbol) && size > 0) {
-                    flowWindow.trade(price, size, time, message.int(Rf.TRANSACTION_TYPE))
+                val hasPrint = message.long(Rf.PRESENCE_BITS)?.let {
+                    it and RithmicEnums.PRESENCE_LAST_TRADE.toLong() != 0L
+                } ?: true
+                if (collectingOrderFlow(symbol) && size > 0 && hasPrint) {
+                    val seconds = message.long(Rf.SOURCE_SECONDS)?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }
+                    val nanos = message.long(Rf.SOURCE_NSECS)?.takeIf { it in 0L..999_999_999L }
+                        ?: message.long(Rf.SOURCE_USECS)?.takeIf { it in 0L..999_999L }?.times(1000)
+                    val stamp = if (seconds != null && nanos != null) seconds * 1_000_000_000L + nanos else null
+                    flowWindow.trade(price, size, time, message.int(Rf.TRANSACTION_TYPE),
+                        message.str(Rf.AGGRESSOR_ORDER_ID)?.trim()?.takeUnless { it.isEmpty() || it == "0" }, stamp)
                     publishOrderFlow()
                 }
                 // Daily bars follow the exchange trading date, not the UTC calendar day; only the server closes them.

@@ -73,6 +73,10 @@ internal object Rf {
     const val ASK_SIZE_64 = 159002
     const val NET_CHANGE = 100011
     const val TRADE_PRICE = 100006
+    const val AGGRESSOR_ORDER_ID = 154641
+    const val SOURCE_SECONDS = 150400
+    const val SOURCE_USECS = 150401
+    const val SOURCE_NSECS = 150404
     const val TRADE_SIZE = 100178
     const val TRADE_SIZE_64 = 159008
     const val BOOK_UPDATE_TYPE = 157608

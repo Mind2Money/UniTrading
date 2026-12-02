@@ -9,6 +9,7 @@ private const val ORDER_FLOW_DEPTH_LIMIT = 10_000
 internal class RithmicOrderFlow {
     var symbol: String? = null
         private set
+    private var bubbleTape = TradeBubbleTape()
     private val trades = ArrayDeque<MarketTrade>()
     private var bids = mutableMapOf<Long, Long>()
     private var asks = mutableMapOf<Long, Long>()
@@ -23,6 +24,7 @@ internal class RithmicOrderFlow {
 
     fun reset(symbol: String?, message: String) {
         this.symbol = symbol
+        bubbleTape = TradeBubbleTape()
         trades.clear(); clearBook(); bestBid = null; bestAsk = null
         truncated = false; aggregateUnsupported = false; depthStatus = DepthStatus.WAITING; status = message
     }
@@ -32,13 +34,15 @@ internal class RithmicOrderFlow {
         bestAsk = if (ask != null && askSize != null) DepthLevel(ask, askSize) else null
     }
 
-    fun trade(price: Long, size: Long, time: Long, side: Int?) {
+    fun trade(price: Long, size: Long, time: Long, side: Int?, orderId: String? = null, sourceNanos: Long? = null) {
         if (size <= 0) return
-        trades.addLast(MarketTrade(time, price, size, when (side) {
+        val aggressor = when (side) {
             RithmicEnums.BUY -> Side.BUY
             RithmicEnums.SELL -> Side.SELL
             else -> null
-        }))
+        }
+        trades.addLast(MarketTrade(time, price, size, aggressor))
+        bubbleTape.add(time, price, size, aggressor, orderId, sourceNanos)
         if (trades.size > ORDER_FLOW_TRADE_LIMIT) { trades.removeFirst(); truncated = true }
     }
 
@@ -100,6 +104,7 @@ internal class RithmicOrderFlow {
     fun snapshot(connected: Boolean) = OrderFlowSnapshot(
         symbol = symbol,
         trades = trades.toList(),
+        bubbles = bubbleTape.snapshot(),
         bids = bids.entries.sortedByDescending { it.key }.map { DepthLevel(it.key, it.value) },
         asks = asks.entries.sortedBy { it.key }.map { DepthLevel(it.key, it.value) },
         bestBid = bestBid, bestAsk = bestAsk,
