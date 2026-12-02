@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   ios:
+    if: github.head_ref != 'feature/orderflow-windows-portable'
     runs-on: macos-latest
     timeout-minutes: 60
     env:

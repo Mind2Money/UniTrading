@@ -1,0 +1,59 @@
+name: Order flow Windows portable preview
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orderflow-windows-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Test and package Windows x64
+    if: github.head_ref == 'feature/orderflow-windows-portable' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Run order-flow tests and build the portable application
+        shell: pwsh
+        run: .\scripts\build-orderflow-windows.ps1
+      - name: Verify the preview archive
+        shell: pwsh
+        env:
+          PR_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $revision = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -ne $env:PR_SOURCE_SHA) { throw 'Unexpected pull request checkout' }
+          $source = git rev-parse --short=7 HEAD
+          if ($LASTEXITCODE -ne 0 -or $source -notmatch '^[a-f0-9]{7,}$') { throw 'Source revision could not be read' }
+          $outputs = @(Get-ChildItem -LiteralPath dist -Filter 'UniTrading-*-orderflow-windows-x64.zip')
+          if ($outputs.Count -ne 1) { throw 'Expected a single portable archive' }
+          $preview = Join-Path 'dist' ($outputs[0].Name -replace '-orderflow-windows-x64\.zip$', "-OrderFlow-$source-Windows-x64-Portable.zip")
+          Move-Item -LiteralPath $outputs[0].FullName -Destination $preview
+          python -m zipfile -t $preview
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid portable archive' }
+          Get-FileHash -Algorithm SHA256 $preview | Format-List
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: UniTrading-OrderFlow-Windows-x64-Portable
+          path: dist/*-Windows-x64-Portable.zip
+          compression-level: 0
+          if-no-files-found: error
