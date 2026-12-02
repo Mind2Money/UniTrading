@@ -3,10 +3,12 @@
 ## 简体中文
 
 - 桌面和平板为 Tradovate 和 Rithmic 使用独立的回放 K 线缓存。回放优先读取本机已有历史，可在设置中调整保留根数并按品种清理。
+- Tradovate 的 1 分钟回放历史按每段最多 15 天读取。长区间请求中途失败时，已确认的分段可在重试时复用，界面会显示失败区间和已返回的根数。
 
 ## English
 
 - Desktop and tablet replay use a separate historical candle cache for Tradovate and Rithmic. Replay reads saved ranges first, with per-series retention and per-instrument clearing in Settings.
+- Tradovate 1-minute replay history is fetched in segments of up to 15 days. Completed segments can be reused on retry, and the replay setup reports the failed interval and the bar count already received.
 
 # v1.8.5
 
