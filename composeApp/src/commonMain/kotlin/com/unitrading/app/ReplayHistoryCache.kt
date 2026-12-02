@@ -3,9 +3,9 @@ package com.unitrading.app
 import com.unitrading.broker.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,13 +15,24 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlin.time.Clock
+import kotlin.time.Instant
 
 private const val DAY_MS = 86_400_000L
+private const val TRADOVATE_MINUTE_SEGMENT_MS = 15 * DAY_MS
 private const val LIMIT_KEY = "replay-history-limit-v1"
 private const val REPLAY_PREFIX = "replay-"
 
 internal data class ReplayHistoryCounts(val fromCache: Int, val fromBroker: Int, val requests: HistoricalRequestStatistics?)
 internal data class ReplayLoadedHistory(val result: HistoricalRangeResult, val counts: ReplayHistoryCounts)
+
+internal class ReplayHistorySegmentFailure(
+    val counts: ReplayHistoryCounts, symbol: String, frame: Timeframe, span: CandleHistorySpan,
+    completed: Int, total: Int, cause: Exception,
+) : IllegalStateException(
+    "$symbol ${frame.label} 第 ${completed + 1}/$total 段读取失败。" +
+        "区间 ${Instant.fromEpochMilliseconds(span.start)} 至 ${Instant.fromEpochMilliseconds(span.end)}（结束时间不含）。" +
+        "已完成 $completed 段。${cause.message ?: "请重试"}", cause,
+)
 
 /** The replay clock consumes ETH source bars even when a chart displays RTH, so a session toggle can reuse the same clock. */
 internal class ReplayHistoryCache(
@@ -107,7 +118,7 @@ internal class ReplayHistoryCache(
 
     suspend fun load(broker: BrokerPlugin, symbol: String, frame: Timeframe, start: Long, end: Long,
         cacheEnabled: Boolean = true, useCache: Boolean = true,
-        progress: (finished: Int, total: Int, cached: Int) -> Unit = { _, _, _ -> }): ReplayLoadedHistory = coroutineScope {
+        progress: (finished: Int, total: Int, cached: Int) -> Unit = { _, _, _ -> }): ReplayLoadedHistory {
         require(start >= 0 && start < end) { "历史数据日期范围无效" }
         val asOf = now()
         val namespace = if (cacheEnabled) namespace(broker) else null
@@ -132,7 +143,12 @@ internal class ReplayHistoryCache(
                 hits++
             }
             if (cursor < end) missing.add(CandleHistorySpan(cursor, end))
-            val chunkSize = if (frame.isSeconds) 6 * 60 * 60 * 1000L else 30 * DAY_MS
+            val chunkSize = when {
+                frame.isSeconds -> 6 * 60 * 60 * 1000L
+                frame == Timeframe.M1 && candleCacheProviderForBroker(broker.descriptor.id) == CandleCacheProvider.TRADOVATE ->
+                    TRADOVATE_MINUTE_SEGMENT_MS
+                else -> 30 * DAY_MS
+            }
             val chunks = missing.flatMap { span ->
                 buildList {
                     var from = span.start
@@ -146,19 +162,30 @@ internal class ReplayHistoryCache(
             Triple(saved.candles.subList(lowerBound(saved.candles, start), lowerBound(saved.candles, end)), hits, chunks)
         }
         val (cached, hits, chunks) = slices
-        val progressLock = Mutex()
-        var finished = 0
         progress(0, chunks.size, hits)
-        val results = chunks.map { span -> async {
-            val response = permits.withPermit { broker.historicalRange(symbol, frame, span.start, span.end) }
+        val results = mutableListOf<Pair<CandleHistorySpan, HistoricalRangeResult>>()
+        var failed: Pair<CandleHistorySpan, Exception>? = null
+        for (span in chunks) {
+            val response = try {
+                permits.withPermit { broker.historicalRange(symbol, frame, span.start, span.end) }
+            } catch (timeout: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                failed = span to IllegalStateException("券商历史请求超时", timeout)
+                break
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                failed = span to failure
+                break
+            }
             val result = withContext(Dispatchers.Default) {
                 val raw = response.candles.filter { it.timeMs in span.start until span.end }
                     .distinctBy(Candle::timeMs).sortedBy(Candle::timeMs)
                 response.copy(candles = raw)
             }
-            progressLock.withLock { finished++; progress(finished, chunks.size, hits) }
-            span to result
-        } }.awaitAll()
+            results.add(span to result)
+            progress(results.size, chunks.size, hits)
+        }
 
         // Save adjacent successful pages together, so one large replay does not rewrite the series for every page.
         var batch: CandleHistorySpan? = null
@@ -193,7 +220,7 @@ internal class ReplayHistoryCache(
             flush()
             check(diskLock.withLock { revision == (symbolRevisions[symbol] ?: 0L) }) { "该品种的回放缓存已清理，请重新加载回放" }
         }
-        withContext(Dispatchers.Default) {
+        return withContext(Dispatchers.Default) {
             val fresh = results.flatMap { it.second.candles }
             val candles = mergeCandleHistory(cached, fresh)
             val warnings = results.mapNotNull { it.second.warning }.distinct()
@@ -201,9 +228,11 @@ internal class ReplayHistoryCache(
             val requests = replies.takeIf { it.isNotEmpty() }?.let {
                 HistoricalRequestStatistics(it.sumOf { reply -> reply.requests }, it.maxOf { reply -> reply.largestReply })
             }
+            val counts = ReplayHistoryCounts(candles.size - fresh.size, fresh.size, requests)
+            failed?.let { (span, cause) -> throw ReplayHistorySegmentFailure(counts, symbol, frame, span, results.size, chunks.size, cause) }
             ReplayLoadedHistory(HistoricalRangeResult(candles, warnings.takeIf { it.isNotEmpty() }?.joinToString("；"),
                 cacheable = results.all { it.second.cacheable }, requestStatistics = requests),
-                ReplayHistoryCounts(candles.size - fresh.size, fresh.size, requests))
+                counts)
         }
     }
 }
