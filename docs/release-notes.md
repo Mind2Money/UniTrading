@@ -1,36 +1,24 @@
 # Unreleased
 
+# v1.8.5
+
 ## 简体中文
 
-- K 线缓存设置仅管理 Tradovate，清理时会从券商重新加载对应图表的各周期、交易时段和 Range 历史。旧连接和未完成请求受到清理版本检查。
-- 桌面 Tradovate 缓存可设置 10,000 至 100,000 根，自动加载最多 10,000 根。向左拖动可请求更早历史。
-- Rithmic 的图表、Range 和回放按需向券商读取历史，跳过旧的本机缓存。历史加载先分批显示最近 2,000 根已完成 K 线，再补充更早的历史。断线后重新取数，恢复实时订阅。
-- Tradovate 为打开图表的品种预加载 1、5、15、60 分钟 K 线，并从缓存末端补取缺失历史。每个数据源最多同时运行两个历史请求，并为当前图表保留名额。Range 历史按打开的图表逐个请求。
-- Rithmic 切换品种或周期时先补齐当前日内 K 线的历史，再接续实时成交。
-- Rithmic 日内图表根据实时报价和周期显示倒计时。分钟 K 线优先用券商原生收线推送校正，未收到时补查该根历史。已连续订阅成交时，新周期的第一笔成交即可画出新 K 线。
-- Rithmic 的 CME 股指、WTI 原油和黄金日内大周期按芝加哥时间 17:00 开盘起算，自动适配夏令时。收盘时截断当日最后一根 K 线，历史、实时、回放和倒计时采用相同边界。
-- 图表与外观设置可开启交易日分割线，并保存颜色、线宽和线型。
-- Rithmic 登录默认选择 LucidTrading 和香港网关，网关下拉框提供 11 个地区。
-
-- 桌面和平板打开的图表标签及分屏持续接收各自周期的实时 K 线，切回时可查看已接收的更新。
-- 图表支持美国线、空心和成交量蜡烛、线图、面积图、基准线、柱状图、高低图及平均 K 线；各标签保存各自的图表样式并沿用 K 线颜色设置。
-- Tradovate 和 Rithmic 图表可选择 Range 周期，按实际月份订阅券商的历史和实时范围 K 线。图表按 K 线顺序排列，时间标签显示实际时刻，各标签保留独立周期并提供只读行情诊断。
+- 桌面和平板上，已打开的图表标签和分屏可同时接收各自品种和周期的实时行情，切回标签即可查看最新 K 线。
+- 新增美国线、空心和成交量蜡烛、线形、面积、基准线、柱状、高低及平均 K 线等图表样式。每张图表可分别保存样式，并可设置交易日分割线的颜色、粗细和线型。
+- Tradovate 和 Rithmic 新增券商原生 Range K 线，可按品种选择范围大小、收藏周期并查看行情订阅状态。
+- Rithmic 历史行情按需向券商读取。CME 股指、WTI 原油和黄金的日内大周期按交易日开盘对齐并自动适配夏令时。登录页可选择区域网关。
+- Tradovate 可对已打开的品种预加载常用周期，并可单独调整和清理历史缓存。
+- 回放支持按品种合并净持仓，平板可使用全屏图表和独立的回放下单界面。
 
 ## English
 
-- The candle cache settings apply to Tradovate. Clearing the cache reloads affected charts across intervals, sessions and Range charts. Late writes are checked against the reset generation.
-- Desktop Tradovate retention can be set from 10,000 to 100,000 candles. Charts automatically load up to 10,000 candles and request older history when panning left.
-- Rithmic time charts, Range charts and replay request history from the broker on demand, skipping older on-disk caches. Recent history appears in batches before older pages load. On reconnect the charts request fresh history and restore live subscriptions.
-- Tradovate preloads 1, 5, 15 and 60-minute candles for open chart symbols and fetches missing history from its cached endpoint. Each provider has up to two simultaneous historical requests, with a slot reserved for the focused chart. Open Range charts request their history one at a time.
-- Rithmic rebuilds the forming intraday candle from verified history and live trades when changing symbols or intervals.
-- Rithmic intraday charts count down from the live quote and interval. Native minute-bar closes update the chart immediately, with a targeted replay if the close is missing. A continuously subscribed stream can start the new candle from its first trade.
-- Rithmic's longer intraday CME equity index, WTI crude oil and gold candles start at 17:00 Chicago time and follow daylight saving time. The last candle ends at the session close. Live charts, history, replay, and countdowns use the same boundaries.
-- Chart appearance settings can display trading-day dividers and save their color, width, and line pattern.
-- Rithmic login defaults to LucidTrading and Hong Kong, with 11 gateway locations available.
-
-- Keep the candle series for open desktop and tablet tabs and split charts updating while another tab is selected.
-- Add OHLC bars, hollow and volume candles, line and area variants, baseline, columns, high-low and Heikin-Ashi displays; each chart remembers its style and uses the configured candle colors.
-- Add broker-native Range charts for Tradovate and Rithmic. Each tab keeps its own interval, plots bars by sequence with their actual timestamps, and can display read-only subscription diagnostics.
+- Open desktop and tablet tabs and split charts receive live updates for their individual instruments and intervals.
+- Add OHLC bars, hollow and volume candles, line and area charts, baseline, columns, high-low, and Heikin-Ashi. Save styles per chart and customize the color, width, and pattern of trading-day dividers.
+- Tradovate and Rithmic support broker-native Range bars, with selectable widths, favorites, and subscription status.
+- Rithmic requests historical data on demand. Longer intraday bars for CME equity indices, WTI crude oil, and gold align to the trading session and follow daylight saving time. The login screen offers regional gateways.
+- Tradovate can preload common intervals for open instruments, and its historical cache can be managed separately.
+- Replay nets positions by instrument and offers a fullscreen chart and a separate replay order panel on tablets.
 
 # v1.8.4
 
