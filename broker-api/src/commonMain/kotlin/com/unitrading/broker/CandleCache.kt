@@ -43,8 +43,8 @@ class CandleCache(private val store: CandleCacheStore?, private val namespace: S
     private fun key(series: Pair<String, Timeframe>): String =
         "candles-v1-$namespace-${series.first.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }}-${series.second.id}"
 
-    private fun decode(text: String?, frame: Timeframe, now: Long): CachedCandleHistory {
-        val saved = text?.let { Json.decodeFromString<CachedCandles>(it) } ?: return CachedCandleHistory()
+    private fun decode(saved: CachedCandles?, frame: Timeframe, now: Long): CachedCandleHistory {
+        if (saved == null) return CachedCandleHistory()
         if (saved.version != 1 || !validBars(saved.candles, now)) return CachedCandleHistory()
         val bars = saved.candles.takeLast(maxBars)
         val oldest = bars.firstOrNull()?.timeMs ?: return CachedCandleHistory()
@@ -57,8 +57,10 @@ class CandleCache(private val store: CandleCacheStore?, private val namespace: S
         return CachedCandleHistory(bars, retained)
     }
 
+    private fun decodeSnapshot(text: String?): CachedCandles? = text?.let { Json.decodeFromString<CachedCandles>(it) }
+
     suspend fun history(series: Pair<String, Timeframe>, now: Long): CachedCandleHistory = try {
-        decode(store?.read(key(series)), series.second, now)
+        decode(decodeSnapshot(store?.read(key(series))), series.second, now)
     } catch (cancel: CancellationException) { throw cancel }
     catch (_: Exception) { CachedCandleHistory() }
 
@@ -83,10 +85,21 @@ class CandleCache(private val store: CandleCacheStore?, private val namespace: S
         merge(series, bars, span, now)
     }
 
+    /** Persist the configured limit and discard coverage for candles removed from the oldest edge. */
+    suspend fun trim(series: Pair<String, Timeframe>, now: Long) {
+        store?.update(key(series)) { text ->
+            val snapshot = try { decodeSnapshot(text) } catch (_: IllegalArgumentException) { null } ?: return@update null
+            if (snapshot.candles.size <= maxBars) return@update null
+            val saved = decode(snapshot, series.second, now)
+            if (saved.candles.isEmpty()) null
+            else Json.encodeToString(CachedCandles(candles = saved.candles, coverage = saved.coverage))
+        }
+    }
+
     private suspend fun merge(series: Pair<String, Timeframe>, bars: List<Candle>, span: CandleHistorySpan, now: Long) {
         if (bars.isEmpty() || !validBars(bars, now)) return
         store?.update(key(series)) { text ->
-            val saved = try { decode(text, series.second, now) } catch (_: Exception) { CachedCandleHistory() }
+            val saved = try { decode(decodeSnapshot(text), series.second, now) } catch (_: Exception) { CachedCandleHistory() }
             if (saved.candles.size >= maxBars && bars.last().timeMs < saved.candles.first().timeMs) return@update null
             val merged = mergeCandleHistory(saved.candles, bars, maxBars)
             val truncated = lowerBound(saved.candles, merged.first().timeMs) > 0 || bars.first().timeMs < merged.first().timeMs

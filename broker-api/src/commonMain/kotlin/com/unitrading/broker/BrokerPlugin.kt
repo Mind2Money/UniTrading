@@ -4,10 +4,14 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 
+/** Completed requests and the largest number of decoded bars in a single broker reply or history subscription. */
+data class HistoricalRequestStatistics(val requests: Int, val largestReply: Int)
+
 /** A separate, bounded replay download. End is exclusive; no live order account is involved. */
 data class HistoricalRangeResult(val candles: List<Candle>, val warning: String? = null,
     /** True only when the broker completed the requested history read; cache is not a completeness guarantee. */
-    val cacheable: Boolean = false)
+    val cacheable: Boolean = false,
+    val requestStatistics: HistoricalRequestStatistics? = null)
 
 interface BrokerPlugin {
     val descriptor: BrokerDescriptor
