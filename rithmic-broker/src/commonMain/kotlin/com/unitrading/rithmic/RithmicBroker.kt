@@ -1149,6 +1149,8 @@ class RithmicBroker(
         val source = route?.productCode ?: spec.instrument.symbol
         val exchange = route?.exchange ?: spec.exchange
         val bars = mutableListOf<Candle>()
+        var requests = 0
+        var largestReply = 0
         var from = startMs
         // A bounded wall-clock window stays below the server's reply cap even in a continuously trading market.
         val window = timeframe.millis.coerceAtMost(Long.MAX_VALUE / 899) * 899
@@ -1163,11 +1165,16 @@ class RithmicBroker(
                 int32(Rf.TIME_ORDER, RithmicEnums.TIME_ORDER_FORWARDS)
             }
             check(lock.withLock { historySessionIsCurrent(plant, generation) }) { "行情连接已变化，历史数据需要重新补取" }
-            bars.addAll(timeBarReplay(reply, spec, timeframe).filter { it.timeMs in startMs until endMs })
+            val received = timeBarReplay(reply, spec, timeframe)
+            requests++
+            largestReply = maxOf(largestReply, received.size)
+            bars.addAll(received.filter { it.timeMs in startMs until endMs })
             from = until
         }
         return HistoricalRangeResult(bars.associateBy { it.timeMs }.values.sortedBy { it.timeMs },
-            if (symbol.startsWith("@") && route == null) "券商未提供连续合约路由，历史只包含当前合约" else null, cacheable = !symbol.startsWith("@") || route != null)
+            if (symbol.startsWith("@") && route == null) "券商未提供连续合约路由，历史只包含当前合约" else null,
+            cacheable = !symbol.startsWith("@") || route != null,
+            requestStatistics = HistoricalRequestStatistics(requests, largestReply))
     }
 
     override fun watch(symbol: String, timeframe: Timeframe) = watchAll(listOf(symbol to timeframe))
