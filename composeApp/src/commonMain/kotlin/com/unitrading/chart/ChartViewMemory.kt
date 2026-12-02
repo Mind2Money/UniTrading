@@ -2,6 +2,7 @@ package com.unitrading.chart
 
 import com.unitrading.app.SnapshotStore
 import com.unitrading.broker.Candle
+import com.unitrading.broker.RangeCandle
 import com.unitrading.broker.Timeframe
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -29,15 +30,17 @@ data class SavedChartView(
     val edgeCut: Double = 0.0,
     val low: Double? = null,
     val high: Double? = null,
+    val edgeRangeKey: String? = null,
 ) {
     internal fun valid(): Boolean = count.isFinite() && count in MIN_BARS..MAX_BARS && offset.isFinite() && edgeCut.isFinite() && edgeCut in 0.0..1.0 &&
         (edgeTimeMs == null || offset == 0.0) && ((low == null && high == null) ||
             (low != null && high != null && low.isFinite() && high.isFinite() && low >= 0.0 && low < high))
 
     /** The view over [candles]; a view of the past finds its right edge among them by time. */
-    fun viewport(candles: List<Candle>): ChartViewport {
+    fun viewport(candles: List<Candle>, rangeCandles: List<RangeCandle>? = null): ChartViewport {
         val edge = edgeTimeMs ?: return ChartViewport(count, offset).bounded(candles.size)
-        val index = candles.indexOfLast { it.timeMs <= edge }.takeIf { it >= 0 } ?: 0
+        val index = edgeRangeKey?.let { key -> rangeCandles?.indexOfFirst { it.key == key && it.timeMs == edge } }
+            ?.takeIf { it >= 0 } ?: candles.indexOfLast { it.timeMs <= edge }.coerceAtLeast(0)
         return ChartViewport(count, candles.size - 1 - index + edgeCut).bounded(candles.size)
     }
 
@@ -49,13 +52,13 @@ data class SavedChartView(
         const val MAX_BARS = MAX_VISIBLE_CANDLES
 
         /** What to keep of [viewport] over [candles] (not empty) and of a price axis set by hand. */
-        fun of(viewport: ChartViewport, candles: List<Candle>, manual: PriceScale?): SavedChartView {
+        fun of(viewport: ChartViewport, candles: List<Candle>, manual: PriceScale?, rangeCandles: List<RangeCandle>? = null): SavedChartView {
             val (low, high) = manual?.let { it.low to it.high } ?: (null to null)
             if (viewport.offset <= 0.0 || candles.isEmpty()) return SavedChartView(viewport.count, viewport.offset, low = low, high = high)
             val edge = ceil(candles.size - viewport.offset)
             val index = (edge.toInt() - 1).coerceIn(0, candles.lastIndex)
             return SavedChartView(viewport.count, edgeTimeMs = candles[index].timeMs, edgeCut = (edge - (candles.size - viewport.offset)).coerceIn(0.0, 1.0),
-                low = low, high = high)
+                low = low, high = high, edgeRangeKey = rangeCandles?.getOrNull(index)?.key)
         }
     }
 }

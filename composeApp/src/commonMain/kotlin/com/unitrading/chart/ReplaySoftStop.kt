@@ -4,6 +4,7 @@ import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.OrderKind
 import com.unitrading.broker.Side
+import com.unitrading.broker.checkedAdd
 
 /** First executable price at which the current position reaches the daily soft-loss limit. */
 internal fun replaySoftStopPrice(spec: Instrument, config: ReplayRiskConfig, risk: ReplayRiskState,
@@ -15,7 +16,12 @@ internal fun replaySoftStopPrice(spec: Instrument, config: ReplayRiskConfig, ris
     if (day.failed || day.targetReached) return null
     val line = if (day.dayOpeningBalance < Long.MIN_VALUE + loss) Long.MIN_VALUE else day.dayOpeningBalance - loss
     fun equity(price: Long) = after.closingEquity(spec, config, price)
-    val samePositions = before.positions == after.positions && before.trades == after.trades
+    val samePositions = before.positions == after.positions && before.entryCosts == after.entryCosts && before.trades == after.trades
+    // A netted same-side fill changes an existing position rather than creating another ID.
+    // Reconstruct the fills first so a later bar extreme is applied to the right quantity.
+    if (!samePositions && before.positions.isNotEmpty() && after.index == before.index + 1) {
+        replaySoftStopAfterAdditions(spec, config, risk, before, after, bar)?.let { return it.price }
+    }
     val newPositions = after.positions.all { it.openedAtMs == bar.timeMs && it.entryPrice == after.positions.first().entryPrice }
     val oldIds = before.positions.map { it.id }.toSet()
     val added = after.positions.filter { it.id !in oldIds }
@@ -93,24 +99,30 @@ internal fun replaySoftStopAfterAdditions(spec: Instrument, config: ReplayRiskCo
         after.index != before.index + 1 || before.positions.isEmpty() || before.trades != after.trades) return null
     val side = before.positions.first().side
     if (before.positions.any { it.side != side } || after.positions.any { it.side != side }) return null
-    val oldIds = before.positions.map { it.id }.toSet()
-    if (after.positions.filter { it.id in oldIds } != before.positions) return null
-    val additions = after.positions.filter { it.id !in oldIds }
-    if (additions.isEmpty() || additions.any { it.openedAtMs != bar.timeMs }) return null
-    fun atOpen(position: com.unitrading.broker.Position) = before.pending.any { order ->
-        if (order.side != position.side || order.quantity != position.lotsHundredths) false else when (order.kind) {
-            OrderKind.LIMIT -> position.entryPrice == order.price &&
-                if (side == Side.BUY) bar.open <= order.price else bar.open >= order.price
-            OrderKind.STOP -> position.entryPrice == (if (side == Side.BUY) maxOf(bar.open, order.price) else minOf(bar.open, order.price)) &&
-                if (side == Side.BUY) bar.open >= order.price else bar.open <= order.price
-            OrderKind.MARKET -> false
-        }
+    val pendingIds = after.pending.map { it.id }.toSet()
+    val additions = before.pending.filter { it.id !in pendingIds && it.side == side }
+    val beforeQuantity = before.positions.fold(0L) { sum, position -> checkedAdd(sum, position.lotsHundredths) }
+    val afterQuantity = after.positions.fold(0L) { sum, position -> checkedAdd(sum, position.lotsHundredths) }
+    val addedQuantity = additions.fold(0L) { sum, order -> checkedAdd(sum, order.quantity) }
+    if (additions.isEmpty() || afterQuantity != checkedAdd(beforeQuantity, addedQuantity)) return null
+    fun atOpen(order: ReplayPending) = when (order.kind) {
+        OrderKind.LIMIT -> if (side == Side.BUY) bar.open <= order.price else bar.open >= order.price
+        OrderKind.STOP -> if (side == Side.BUY) bar.open >= order.price else bar.open <= order.price
+        OrderKind.MARKET -> false
+    }
+    fun fill(order: ReplayPending) = when (order.kind) {
+        OrderKind.LIMIT -> order.price
+        OrderKind.STOP -> if (side == Side.BUY) maxOf(bar.open, order.price) else minOf(bar.open, order.price)
+        OrderKind.MARKET -> order.price
     }
     val opened = additions.filter(::atOpen)
     val adverse = additions.filterNot(::atOpen).filter {
-        if (side == Side.BUY) it.entryPrice <= bar.open else it.entryPrice >= bar.open
-    }.groupBy { it.entryPrice }.toList().let { rows -> if (side == Side.BUY) rows.sortedByDescending { it.first } else rows.sortedBy { it.first } }
-    var active = before.copy(positions = before.positions + opened)
+        if (side == Side.BUY) fill(it) <= bar.open else fill(it) >= bar.open
+    }.groupBy(::fill).toList().let { rows -> if (side == Side.BUY) rows.sortedByDescending { it.first } else rows.sortedBy { it.first } }
+    fun add(state: ReplayState, order: ReplayPending): ReplayState =
+        state.open(spec, bar.copy(close = fill(order)), order.side, order.quantity, order.stop, order.target)
+    var active = before
+    for (order in opened) active = add(active, order)
     var cursor = bar.open
     fun check(end: Long): ReplaySoftStopExecution? {
         val segment = bar.copy(open = cursor, high = maxOf(cursor, end), low = minOf(cursor, end), close = end)
@@ -119,7 +131,7 @@ internal fun replaySoftStopAfterAdditions(spec: Instrument, config: ReplayRiskCo
     }
     for ((price, group) in adverse) {
         check(price)?.let { return it }
-        active = active.copy(positions = active.positions + group)
+        for (order in group) active = add(active, order)
         cursor = price
     }
     return check(if (side == Side.BUY) bar.low else bar.high)

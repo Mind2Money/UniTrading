@@ -20,12 +20,35 @@ internal data class ReplayLoadedHistory(val result: HistoricalRangeResult, val c
 /** The replay clock consumes ETH source bars even when a chart displays RTH, so a session toggle can reuse the same clock. */
 internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() }) {
     private val permits = Semaphore(2)
+    private val resetLock = Mutex()
+    private var generation = 0L
+    private var allResetAt = 0L
+    private val symbolResetAt = mutableMapOf<String, Long>()
+    private val brokerResetAt = mutableMapOf<String, Long>()
+    private val brokerSymbolResetAt = mutableMapOf<Pair<String, String>, Long>()
+
+    suspend fun invalidate(symbols: Set<String>?, brokers: Set<String>? = null) = resetLock.withLock {
+        generation++
+        if (brokers == null) {
+            if (symbols == null) { allResetAt = generation; symbolResetAt.clear(); brokerResetAt.clear(); brokerSymbolResetAt.clear() }
+            else symbols.forEach { symbolResetAt[it] = generation }
+        } else for (broker in brokers) {
+            if (symbols == null) brokerResetAt[broker] = generation
+            else symbols.forEach { brokerSymbolResetAt[broker to it] = generation }
+        }
+    }
+
+    private fun current(broker: String, symbol: String, started: Long) =
+        started >= allResetAt && started >= (symbolResetAt[symbol] ?: 0L) &&
+            started >= (brokerResetAt[broker] ?: 0L) && started >= (brokerSymbolResetAt[broker to symbol] ?: 0L)
 
     suspend fun load(broker: BrokerPlugin, symbol: String, frame: Timeframe, start: Long, end: Long,
         enabled: Boolean = true,
         progress: (finished: Int, total: Int, cached: Int) -> Unit = { _, _, _ -> }): ReplayLoadedHistory = coroutineScope {
         require(start >= 0 && start < end) { "历史数据日期范围无效" }
-        val saved = if (enabled) broker.cachedHistory(symbol, frame) else CachedCandleHistory()
+        val started = resetLock.withLock { generation }
+        val cacheAllowed = candleCacheProviderForBroker(broker.descriptor.id) != CandleCacheProvider.RITHMIC
+        val saved = if (cacheAllowed && enabled) broker.cachedHistory(symbol, frame) else CachedCandleHistory()
         val completeTime = now() - frame.millis
         val slices = withContext(Dispatchers.Default) {
             val missing = mutableListOf<CandleHistorySpan>()
@@ -78,21 +101,26 @@ internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.n
             if (span.start < confirmedEnd) {
                 val confirmed = batchBars.subList(0, lowerBound(batchBars, confirmedEnd))
                 try {
-                    broker.cacheHistory(symbol, frame, CandleHistorySpan(span.start, confirmedEnd), confirmed)
+                    resetLock.withLock {
+                        if (current(broker.descriptor.id, symbol, started)) broker.cacheHistory(symbol, frame, CandleHistorySpan(span.start, confirmedEnd), confirmed)
+                    }
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { /* A failed cache write must not discard the downloaded history. */ }
             }
             batch = null
             batchBars.clear()
         }
-        for ((span, response) in results) {
-            if (batch?.end != span.start) flush()
-            if (response.cacheable) {
-                batch = CandleHistorySpan(batch?.start ?: span.start, span.end)
-                batchBars.addAll(response.candles)
-            } else flush()
+        if (cacheAllowed) {
+            for ((span, response) in results) {
+                if (batch?.end != span.start) flush()
+                if (response.cacheable) {
+                    batch = CandleHistorySpan(batch?.start ?: span.start, span.end)
+                    batchBars.addAll(response.candles)
+                } else flush()
+            }
+            flush()
         }
-        flush()
+        check(resetLock.withLock { current(broker.descriptor.id, symbol, started) }) { "该品种的 K 线已清理，请重新加载回放" }
         withContext(Dispatchers.Default) {
             val fresh = results.flatMap { it.second.candles }
             val candles = mergeCandleHistory(cached, fresh)

@@ -185,7 +185,10 @@ enum class DrawingTimeVisibility { ALL, CURRENT, CURRENT_AND_ABOVE, CURRENT_AND_
 
 /** Absolute bar time and price in the instrument's integer price units; freehand strokes keep fractions of both. */
 @Serializable
-data class DrawingPoint(val timeMs: Long, val price: Double)
+data class DrawingPoint(val timeMs: Long, val price: Double, val rangeAnchor: RangeDrawingAnchor? = null)
+
+@Serializable
+data class RangeDrawingAnchor(val seriesKey: String, val barKey: String, val offset: Double = 0.0)
 
 /** One level of a Fibonacci or Gann tool; [value2] is the second ratio of a Gann fan line or arc. */
 @Serializable

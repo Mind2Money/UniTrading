@@ -223,8 +223,14 @@ class ReplayDailyLossUiTest {
         compose.onNodeWithTag("replay-realized").assertTextContains("-1100.00", substring = true)
         compose.onNodeWithTag("replay-floating").assertTextContains("0.00", substring = true)
         compose.onNodeWithTag("review-order").assertIsNotEnabled()
-        compose.waitUntil(5_000) { records.list().singleOrNull()?.trades?.size == 2 }
-        compose.runOnIdle { assertTrue(records.list().single().trades.all { it.reason == "每日软止损自动平仓" }) }
+        compose.waitUntil(5_000) { records.list().singleOrNull()?.trades?.size == 1 }
+        compose.runOnIdle {
+            val trade = records.list().single().trades.single()
+            assertEquals("每日软止损自动平仓", trade.reason)
+            assertEquals(20_000L, trade.lotsHundredths)
+            assertEquals(8_239L, trade.exitPrice)
+            assertEquals(-1_100_000_000L, trade.netPnlMicros)
+        }
     }
 
     @Test fun pendingEntryAtTheOpenHitsConsistencyBeforeALaterTakeProfit() {

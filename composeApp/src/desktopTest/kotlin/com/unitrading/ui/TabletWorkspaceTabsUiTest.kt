@@ -20,6 +20,9 @@ import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
 import com.unitrading.app.ThemePreset
 import com.unitrading.app.ThemeSettings
+import com.unitrading.app.ChartStyle
+import com.unitrading.broker.BrokerCatalog
+import com.unitrading.broker.Timeframe
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.File
@@ -29,6 +32,61 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class TabletWorkspaceTabsUiTest {
+    private fun verifyLiveBackgroundTabs(platform: ChartPlatform) = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val store = MemorySnapshotStore()
+        val broker = OfflineOrderBroker()
+        val third = broker.spec.copy(symbol = "THRDZ6", name = "Third offline future")
+        broker.catalog.value = BrokerCatalog(listOf(broker.spec, broker.other, third), broker.accounts)
+        broker.market.value = broker.market.value.copy(quotes = broker.market.value.quotes +
+            (third.symbol to broker.market.value.quotes.getValue(broker.spec.symbol)))
+        fun newRuntime() = TradingRuntime(store, listOf(broker)).apply { paused.value = true }
+        var runtime by mutableStateOf(newRuntime())
+        runtime.marketWatch.update(broker.descriptor.id, listOf("TESTZ6", "OTHRZ6", "THRDZ6"))
+        setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform) {
+            val current = runtime
+            key(current) { Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(current) } }
+        } }
+        onNodeWithTag("chart-style-menu").performScrollTo().performClick()
+        onNodeWithTag("chart-style-LINE").performClick()
+        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.styleForChart("main") == ChartStyle.LINE }
+        onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("chart-style-menu").performScrollTo().performClick()
+        onNodeWithTag("chart-style-HOLLOW").performClick()
+        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.styleForChart("c1") == ChartStyle.HOLLOW }
+        onNodeWithTag("chart-symbol").performClick()
+        onNodeWithTag("symbol-option-OTHRZ6").performClick()
+        onNodeWithTag("interval-inline-1").performScrollTo().performClick()
+        onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c2").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("chart-symbol").performClick()
+        onNodeWithTag("symbol-option-THRDZ6").performClick()
+        onNodeWithTag("interval-inline-15").performScrollTo().performClick()
+        val expected = setOf("TESTZ6" to Timeframe.M5, "OTHRZ6" to Timeframe.M1, "THRDZ6" to Timeframe.M15)
+        onNodeWithTag("workspace-tab-main").performClick()
+        waitUntil(timeoutMillis = 5_000) { broker.watched.lastOrNull()?.toSet() == expected }
+        runOnIdle {
+            assertTrue(broker.deliverBar("OTHRZ6" to Timeframe.M1, 800000))
+            assertTrue(broker.deliverBar("THRDZ6" to Timeframe.M15, 810000))
+            assertEquals(800000L, broker.history("OTHRZ6", Timeframe.M1).last().close)
+            assertEquals(810000L, broker.history("THRDZ6", Timeframe.M15).last().close)
+        }
+        assertTrue(runBlocking { runtime.desktopWorkspaceSaver!!.invoke() })
+        runOnIdle { runtime = newRuntime() }
+        waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c2").fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 5_000) { broker.watched.lastOrNull()?.toSet() == expected }
+        assertEquals(ChartStyle.LINE, runtime.chartPreferences.preferences.value.styleForChart("main"))
+        assertEquals(ChartStyle.HOLLOW, runtime.chartPreferences.preferences.value.styleForChart("c1"))
+        onNodeWithTag("workspace-tab-c1").performClick()
+        onNodeWithTag("chart-symbol").assertTextContains("OTHRZ6", substring = true)
+        onNodeWithTag("close-workspace-c2").performClick()
+        waitUntil(timeoutMillis = 5_000) { ("THRDZ6" to Timeframe.M15) !in broker.watched.lastOrNull().orEmpty() }
+        runOnIdle { assertTrue(!broker.deliverBar("THRDZ6" to Timeframe.M15, 820000)) }
+    }
+
+    @Test fun androidTabletKeepsInactiveTabsLiveAcrossRestore() = verifyLiveBackgroundTabs(ChartPlatform.ANDROID)
+    @Test fun ipadKeepsInactiveTabsLiveAcrossRestore() = verifyLiveBackgroundTabs(ChartPlatform.IOS)
+
     private fun verifySeparatedTabletActions(platform: ChartPlatform, width: Int, height: Int) =
         runDesktopComposeUiTest(width = width, height = height) {
             val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply {

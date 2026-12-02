@@ -1,0 +1,196 @@
+name: Live chart tabs verification
+on:
+  push:
+    branches: [feature/live-background-tabs]
+  pull_request:
+    paths:
+      - 'composeApp/src/commonMain/kotlin/com/unitrading/ui/TradingScreen.kt'
+      - 'composeApp/src/desktopTest/kotlin/com/unitrading/ui/**'
+      - 'broker-api/src/commonMain/kotlin/com/unitrading/broker/RangeSeries.kt'
+      - 'broker-api/src/commonTest/kotlin/com/unitrading/broker/RangeSeriesTest.kt'
+      - 'composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartGeometry.kt'
+      - 'composeApp/src/commonMain/kotlin/com/unitrading/chart/RangeChartControls.kt'
+      - 'composeApp/src/commonMain/kotlin/com/unitrading/chart/TradingChart.kt'
+      - 'composeApp/src/commonTest/kotlin/com/unitrading/chart/ChartGeometryTest.kt'
+      - 'tradovate-broker/src/commonTest/kotlin/com/unitrading/tradovate/IncrementalChartTest.kt'
+      - 'tradovate-broker/src/commonMain/kotlin/com/unitrading/tradovate/RangeChartRequest.kt'
+      - 'tradovate-broker/src/commonMain/kotlin/com/unitrading/tradovate/TradovateRangeStream.kt'
+      - 'tradovate-broker/src/commonTest/kotlin/com/unitrading/tradovate/RangeChartRequestTest.kt'
+      - 'rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/RithmicBrokerTest.kt'
+      - 'rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/FormingBarJoin.kt'
+      - 'rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/FormingBarJoinTest.kt'
+      - 'rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RangeBarRequest.kt'
+      - 'rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RithmicRangeStream.kt'
+      - 'rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/RangeBarRequestTest.kt'
+      - '.github/workflows/pr28-live-tabs.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Test desktop and tablet tabs, split charts and regular sessions
+        run: >
+          xvfb-run -a ./gradlew :composeApp:desktopTest
+          --tests com.unitrading.ui.RangeWorkspaceUiTest
+          --tests 'com.unitrading.ui.RemoteWorkbenchTest.rithmicSystemsCanBeSearchedOnAPhoneInPaperAndLive'
+          --tests 'com.unitrading.ui.RemoteWorkbenchTest.rithmicSystemFallbackAndCustomChoiceWorkWithoutNetwork'
+          --tests com.unitrading.ui.ReplayFullscreenUiTest
+          --tests com.unitrading.ui.HistoricalReplayUiTest
+          --tests com.unitrading.ui.TabletReplayUiTest
+          --tests com.unitrading.ui.ReplayDailyLossUiTest
+          --tests com.unitrading.chart.HistoricalReplayTest
+          --tests com.unitrading.chart.ReplayNetPositionTest
+          --tests com.unitrading.chart.OrderLinesTest
+          --tests com.unitrading.ui.ReplayNetPositionUiTest
+          --tests com.unitrading.chart.ReplayRiskTest
+          --tests com.unitrading.chart.ReplayProfitTest
+          --tests com.unitrading.chart.ReplaySoftStopTest
+          --tests com.unitrading.ui.DesktopWorkspaceTabsUiTest
+          --tests com.unitrading.ui.TabletWorkspaceTabsUiTest
+          --tests com.unitrading.ui.ChartStyleColorUiTest
+          --tests com.unitrading.ui.MarketWatchLifecycleTest
+          --tests com.unitrading.chart.HeikinAshiTest
+          --tests com.unitrading.chart.ChartGeometryTest
+          --tests com.unitrading.chart.ChartSessionTest
+          --tests com.unitrading.chart.ChartPriceDisplayTest
+          --tests com.unitrading.chart.ChartStyleIconsTest
+          --tests com.unitrading.ui.ChartPriceLineUiTest
+          --tests com.unitrading.app.ChartPreferencesTest
+          --tests com.unitrading.app.CandleCacheSettingsTest
+          --tests com.unitrading.app.CandleCacheResetTest
+          --tests com.unitrading.app.ReplayHistoryCacheTest
+          --tests com.unitrading.ui.DesktopOlderHistoryTest
+          --tests com.unitrading.ui.DesktopOlderRangeHistoryTest
+          --tests com.unitrading.ui.SettingsPageTest
+          --tests com.unitrading.app.MarketWatchPreferencesTest
+          --tests com.unitrading.chart.drawing.DrawingGeometryTest
+          --tests 'com.unitrading.ui.ChartWindowsUiTest.aNewChartWindowOpensOnTheWorkingChartAndKeepsASymbolAndIntervalOfItsOwn'
+          --tests 'com.unitrading.ui.ChartWindowsUiTest.noMoreChartWindowsOpenThanTheBrokerCanKeepLive'
+          --no-daemon
+      - name: Test Tradovate and Rithmic chart subscriptions
+        if: success() || failure()
+        run: ./gradlew :broker-api:desktopTest --tests com.unitrading.broker.RangeSeriesTest --tests com.unitrading.broker.HistoryReplaySchedulerTest :tradovate-broker:desktopTest --tests com.unitrading.tradovate.IncrementalChartTest --tests com.unitrading.tradovate.CandleCacheTest --tests com.unitrading.tradovate.RangeChartRequestTest --tests com.unitrading.tradovate.HistoryPreloadTest --tests com.unitrading.tradovate.RegularHistoryBackfillTest :rithmic-broker:desktopTest --tests com.unitrading.rithmic.RithmicBrokerTest --tests com.unitrading.rithmic.RithmicPlantTest --tests com.unitrading.rithmic.FormingBarJoinTest --tests com.unitrading.rithmic.RegularHistoryTest --tests com.unitrading.rithmic.RangeBarRequestTest --continue --no-daemon
+      - name: Print failures
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for path in glob.glob('*/build/test-results/desktopTest/*.xml'):
+              root = ET.parse(path).getroot()
+              for case in root.findall('testcase'):
+                  for failure in case.findall('failure'):
+                      print(f"{case.get('classname')}.{case.get('name')}: {failure.get('message')}\n{failure.text}")
+          PY
+
+  windows:
+    name: Package PR28 Range K for Windows
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 28
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Check the application version
+        shell: pwsh
+        run: |
+          $result = python scripts/check-release-versions.py
+          if ($LASTEXITCODE -ne 0) { throw 'Could not verify the application version' }
+          if ($result -match '^Release versions match: ([0-9]+\.[0-9]+\.[0-9]+)$') {
+            "VERIFIED_APP_VERSION=$($Matches[1])" >> $env:GITHUB_ENV
+          } else {
+            throw 'Missing verified application version'
+          }
+      - name: Package portable app
+        run: ./gradlew.bat :composeApp:createDistributable --no-daemon
+      - name: Verify app and Tradovate login host
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = 'composeApp/build/compose/binaries/main/app/UniTrading'
+          if ((Get-Item "$app/UniTrading.exe").VersionInfo.ProductVersion -ne $env:VERIFIED_APP_VERSION) { throw 'Unexpected application version' }
+          if (-not (Test-Path "$app/app/resources/tradovate-login/1.1.1/UniTrading.TradovateLogin.exe")) { throw 'Tradovate login host missing' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path $app -DestinationPath "dist/UniTrading-${env:VERIFIED_APP_VERSION}-PR28-RangeK-Windows-x64.zip"
+      - name: Build optional MSI
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+            $wix = Get-ChildItem 'C:/Program Files (x86)/WiX Toolset*/bin/candle.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($wix) { $env:PATH = "$($wix.DirectoryName);$env:PATH" }
+          }
+          ./gradlew.bat :composeApp:packageMsi --no-daemon
+          if ($LASTEXITCODE -ne 0) { throw 'MSI packaging failed' }
+          $msi = Get-ChildItem 'composeApp/build/compose/binaries/main/msi/*.msi' | Select-Object -First 1
+          if (-not $msi) { throw 'MSI missing' }
+          Copy-Item $msi.FullName "dist/UniTrading-${env:VERIFIED_APP_VERSION}-PR28-RangeK-Windows-x64.msi"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: UniTrading-PR28-RangeK-Windows
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+
+  android-test-apk:
+    name: Package PR28 Android test APK
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 28
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Build side-by-side Android test app
+        run: ./gradlew :androidApp:assembleStandardDebug -PstandaloneTestApk=true --no-daemon
+      - name: Verify test identity and signature
+        run: |
+          set -euo pipefail
+          apk=androidApp/build/outputs/apk/standard/debug/androidApp-standard-debug.apk
+          tools_dir="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
+          badging="$("$tools_dir/aapt2" dump badging "$apk")"
+          grep -F "package: name='com.unitrading.demo.test'" <<< "$badging"
+          version="$(sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p" <<< "$badging")"
+          test -n "$version"
+          "$tools_dir/apksigner" verify --verbose "$apk"
+          mkdir -p dist
+          cp "$apk" "dist/UniTrading-${version}-PR28-RithmicFastLoad-Android-Test.apk"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: UniTrading-PR28-RithmicFastLoad-Android-Test
+          path: dist/*.apk
+          if-no-files-found: error

@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.*
+import com.unitrading.app.ChartStyle
 import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
 import com.unitrading.ui.SegmentedChoice
@@ -51,6 +52,7 @@ data class IntervalOptions(
     val custom: List<Timeframe> = emptyList(),
     val onToggleFavorite: (Timeframe) -> Unit = {},
     val onAddCustom: (Timeframe) -> Unit = {},
+    val range: RangeIntervalOptions? = null,
 )
 
 /** Close against the previous close (or the bar's own open when there is no previous bar); percent kept as integer basis points. */
@@ -110,14 +112,16 @@ internal fun ChartToolbar(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     trailing: @Composable () -> Unit = {},
+    chartStyleControl: @Composable () -> Unit = {},
     additionalControls: @Composable () -> Unit = {},
     singleRow: Boolean = false,
 ) {
     val controls: @Composable () -> Unit = {
         SymbolChip(instrument, instruments, onSymbol)
-        IntervalControl(timeframe, onTimeframe, intervals)
+        IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow)
         indicators?.let { IndicatorChip(it, compact) }
         if (layers.isNotEmpty()) LayerMenu(layers, compact)
+        chartStyleControl()
         additionalControls()
     }
     if (compact || singleRow) Row(modifier.height(48.dp).padding(start = 8.dp, end = 4.dp).testTag("chart-toolbar"),
@@ -211,47 +215,86 @@ private val Timeframe.shortLabel: String get() = when {
 
 /** Starred intervals inline plus a dropdown with second / minute / hour / day presets, favourites and custom intervals. */
 @Composable
-internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> Unit, intervals: IntervalOptions) {
+internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> Unit, intervals: IntervalOptions, toolbarScrolls: Boolean = false) {
     val colors = TradingColors
     val type = MaterialTheme.typography
     var expanded by remember { mutableStateOf(false) }
+    var showRanges by remember { mutableStateOf(false) }
+    val range = intervals.range
     Box {
         ToolbarPill(Modifier.height(32.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // The starred intervals arrive ordered by length. One shown without a star goes after them, so they keep their places.
-                val shown = if (timeframe in intervals.favorites) intervals.favorites else intervals.favorites + timeframe
-                shown.forEach { frame -> PillSegment(frame.shortLabel, frame == timeframe, Modifier.testTag("interval-inline-${frame.id}")) { onTimeframe(frame) } }
+                val segments: @Composable () -> Unit = {
+                    range?.let { options ->
+                        val shown = (options.favorites + listOfNotNull(options.ticks)).distinct().sorted()
+                        shown.forEach { ticks ->
+                            val selected = ticks == options.ticks
+                            val tag = if (selected) "range-interval-active" else "range-inline-$ticks"
+                            PillSegment("${ticks}r", selected, Modifier.testTag(tag)) {
+                                if (selected) { showRanges = true; expanded = true } else options.onSelect(ticks)
+                            }
+                        }
+                    }
+                    // The starred time intervals keep their order; an unstarred active interval follows them.
+                    val shown = if (timeframe in intervals.favorites) intervals.favorites else intervals.favorites + timeframe
+                    shown.forEach { frame ->
+                        PillSegment(frame.shortLabel, frame == timeframe && range?.ticks == null, Modifier.testTag("interval-inline-${frame.id}")) { onTimeframe(frame) }
+                    }
+                    range?.let {
+                        PillSegment("Range", false, Modifier.testTag("range-inline-menu")) {
+                            showRanges = true
+                            expanded = true
+                        }
+                    }
+                }
+                if (range != null && !toolbarScrolls) {
+                    // Keep the menu reachable even when many favorites need horizontal scrolling.
+                    Row(Modifier.widthIn(max = 440.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                        segments()
+                    }
+                } else {
+                    segments()
+                }
                 Box(Modifier.clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { expanded = true }
-                    .semantics { contentDescription = "选择时间周期" }.testTag("interval-menu").padding(horizontal = 4.dp, vertical = 6.dp)) {
+                    .semantics { contentDescription = "选择图表周期" }.testTag("interval-menu").padding(horizontal = 4.dp, vertical = 6.dp)) {
                     Icon(AppIcons.ExpandMore, contentDescription = null, Modifier.size(18.dp), tint = colors.Muted)
                 }
             }
         }
         DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 220.dp)) {
-            CustomIntervalRow { frame -> intervals.onAddCustom(frame); onTimeframe(frame); expanded = false }
-            val listed = (Timeframe.presets + intervals.custom + intervals.favorites + timeframe).distinct().sortedBy { it.seconds }
-            // Grouped by unit like TradingView. An interval that is not a whole number of minutes counts as seconds whatever its length.
-            listOf<Pair<String, (Timeframe) -> Boolean>>(
-                "秒" to { it.isSeconds },
-                "分钟" to { !it.isSeconds && it.seconds < Timeframe.HOUR },
-                "小时" to { !it.isSeconds && it.seconds in Timeframe.HOUR until Timeframe.DAY },
-                "天" to { !it.isSeconds && it.seconds >= Timeframe.DAY },
-            ).forEach { (title, belongs) ->
-                val members = listed.filter(belongs)
-                if (members.isEmpty()) return@forEach
-                Text(title, Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp), style = type.labelMedium, color = colors.Muted)
-                members.forEach { frame ->
-                    val starred = frame in intervals.favorites
-                    val current = frame == timeframe
-                    DropdownMenuItem(
-                        text = { Text(frame.label, style = if (current) type.titleSmall else type.bodyMedium, color = if (current) colors.Accent else colors.Ink) },
-                        onClick = { expanded = false; onTimeframe(frame) },
-                        trailingIcon = {
-                            ActionIcon(if (starred) AppIcons.Star else AppIcons.StarBorder, if (starred) "取消收藏 ${frame.label}" else "收藏 ${frame.label}",
-                                "interval-favorite-${frame.id}", tint = if (starred) colors.Accent else colors.Muted) { intervals.onToggleFavorite(frame) }
-                        },
-                        modifier = Modifier.testTag("interval-option-${frame.id}"),
-                    )
+            if (range != null) {
+                SegmentedChoice(listOf(false, true), showRanges, { if (it) "Range" else "时间" },
+                    { if (it) "interval-group-range" else "interval-group-time" }, { showRanges = it },
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), height = 32.dp)
+            }
+            if (range != null && showRanges) {
+                RangeIntervalSection(range) { expanded = false }
+            } else {
+                CustomIntervalRow { frame -> intervals.onAddCustom(frame); onTimeframe(frame); expanded = false }
+                val listed = (Timeframe.presets + intervals.custom + intervals.favorites + timeframe).distinct().sortedBy { it.seconds }
+                // Grouped by unit like TradingView. An interval that is not a whole number of minutes counts as seconds whatever its length.
+                listOf<Pair<String, (Timeframe) -> Boolean>>(
+                    "秒" to { it.isSeconds },
+                    "分钟" to { !it.isSeconds && it.seconds < Timeframe.HOUR },
+                    "小时" to { !it.isSeconds && it.seconds in Timeframe.HOUR until Timeframe.DAY },
+                    "天" to { !it.isSeconds && it.seconds >= Timeframe.DAY },
+                ).forEach { (title, belongs) ->
+                    val members = listed.filter(belongs)
+                    if (members.isEmpty()) return@forEach
+                    Text(title, Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp), style = type.labelMedium, color = colors.Muted)
+                    members.forEach { frame ->
+                        val starred = frame in intervals.favorites
+                        val current = frame == timeframe && range?.ticks == null
+                        DropdownMenuItem(
+                            text = { Text(frame.label, style = if (current) type.titleSmall else type.bodyMedium, color = if (current) colors.Accent else colors.Ink) },
+                            onClick = { expanded = false; onTimeframe(frame) },
+                            trailingIcon = {
+                                ActionIcon(if (starred) AppIcons.Star else AppIcons.StarBorder, if (starred) "取消收藏 ${frame.label}" else "收藏 ${frame.label}",
+                                    "interval-favorite-${frame.id}", tint = if (starred) colors.Accent else colors.Muted) { intervals.onToggleFavorite(frame) }
+                            },
+                            modifier = Modifier.testTag("interval-option-${frame.id}"),
+                        )
+                    }
                 }
             }
         }
@@ -341,6 +384,7 @@ internal fun ChartLegend(
     keysLive: Boolean = false,
     zoneId: String = "Asia/Shanghai",
     zoneLabel: String = "北京时间",
+    rangeTicks: Int? = null,
 ) {
     val colors = TradingColors
     val type = MaterialTheme.typography
@@ -352,7 +396,7 @@ internal fun ChartLegend(
     Column(modifier.background(colors.Surface.copy(alpha = .9f), MaterialTheme.shapes.small)
         .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp).testTag("chart-legend"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("${instrument.name} · ${timeframe.label} · ${instrument.category}", Modifier.weight(1f, fill = false), style = type.labelMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text("${instrument.name} · ${rangeTicks?.let { "${it}r" } ?: timeframe.label} · ${instrument.category}", Modifier.weight(1f, fill = false), style = type.labelMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             StatusDot(if (connected) colors.Profit else colors.Loss, Modifier.semantics { contentDescription = if (connected) "行情已连接" else "行情未连接" })
             MarketSessionBadge(marketState)
             ActionIcon(if (collapsed) AppIcons.ExpandMore else AppIcons.ExpandLess, if (collapsed) "展开图例" else "收起图例", "legend-toggle", Modifier.size(28.dp), tint = colors.Muted, iconSize = 20.dp, onClick = onToggleCollapsed)
@@ -368,7 +412,8 @@ internal fun ChartLegend(
                     listOf("开" to bar.open, "高" to bar.high, "低" to bar.low, "收" to bar.close).forEach { (label, value) -> Figure(label, instrument.formatPrice(value), tone) }
                     Text(change.label(instrument), style = type.labelSmall, color = if (change.diff >= 0) colors.UpText else colors.DownText)
                     Figure("量", formatVolume(bar.volume), colors.Ink)
-                    Text("${chartBarDateTime(bar.timeMs, timeframe, zoneId)} ${if (timeframe.seconds >= Timeframe.DAY) "交易日" else zoneLabel}", style = type.labelSmall, color = colors.Muted)
+                    val barTime = if (rangeTicks != null) rangeDateTime(bar.timeMs, zoneId) else chartBarDateTime(bar.timeMs, timeframe, zoneId)
+                    Text("$barTime ${if (rangeTicks == null && timeframe.isDaily) "交易日" else zoneLabel}", style = type.labelSmall, color = colors.Muted)
                 }
             }
             if (!compact) Row(Modifier.padding(top = 4.dp, bottom = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -397,7 +442,7 @@ private fun PillSegment(label: String, selected: Boolean, modifier: Modifier = M
 }
 
 @Composable
-private fun MenuTextField(value: String, onValue: (String) -> Unit, placeholder: String, tag: String, modifier: Modifier = Modifier) {
+internal fun MenuTextField(value: String, onValue: (String) -> Unit, placeholder: String, tag: String, modifier: Modifier = Modifier) {
     val colors = TradingColors
     val scheme = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodyMedium

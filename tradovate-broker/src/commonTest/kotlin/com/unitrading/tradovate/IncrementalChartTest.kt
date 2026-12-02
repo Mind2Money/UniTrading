@@ -1,6 +1,9 @@
 package com.unitrading.tradovate
 
 import com.unitrading.broker.Candle
+import com.unitrading.broker.RangeSeries
+import com.unitrading.broker.RangeCandle
+import com.unitrading.broker.RangeHistoryCache
 import com.unitrading.broker.Timeframe
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -14,6 +17,34 @@ private const val NAMESPACE = "v2-demo-42"
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class IncrementalChartTest {
+    @Test fun clearingRangeDropsAllOpenSizesAndRejectsOldPackets() = runTest {
+        val wire = Wire().apply {
+            stableRangeIds = true
+            serverBars = listOf(CACHE_NOW - 3_000, CACHE_NOW - 2_000, CACHE_NOW - 1_000)
+        }
+        val store = Store()
+        val broker = ready(wire, store, cacheBars = 20)
+        val four = RangeSeries("MESZ6", 4)
+        val eight = RangeSeries("MESZ6", 8)
+        broker.watchRangeCharts(linkedSetOf(four, eight)); runCurrent()
+        assertTrue(broker.rangeCharts.value.getValue(four).candles.isNotEmpty())
+        assertTrue(broker.rangeCharts.value.getValue(eight).candles.isNotEmpty())
+        val oldIds = wire.liveSubscriptions.map { it.third }
+        store.values.keys.removeAll { "-4d45535a36-" in it }
+        wire.automatic = false
+        broker.clearChartHistory(setOf("MESZ6")); runCurrent()
+        assertTrue(broker.rangeCharts.value[four]?.candles.orEmpty().isEmpty())
+        assertTrue(broker.rangeCharts.value[eight]?.candles.orEmpty().isEmpty())
+        oldIds.forEach { wire.bars(it, CACHE_NOW - 1_000, "5501.00") }
+        runCurrent()
+        assertTrue(broker.rangeCharts.value[four]?.candles.orEmpty().isEmpty())
+        assertTrue(broker.rangeCharts.value[eight]?.candles.orEmpty().isEmpty())
+        wire.automatic = true
+        broker.clearChartHistory(setOf("MESZ6")); runCurrent()
+        assertTrue(broker.rangeCharts.value.getValue(four).candles.isNotEmpty())
+        assertTrue(broker.rangeCharts.value.getValue(eight).candles.isNotEmpty())
+        broker.disconnect(); runCurrent()
+    }
     private class Store : CandleCacheStore {
         val values = mutableMapOf<String, String>()
         var fail = false
@@ -24,6 +55,7 @@ class IncrementalChartTest {
     private class Wire : TradovateWire {
         val delegate = MockTradovateWire()
         val charts = mutableListOf<JsonObject>()
+        val liveSubscriptions = mutableListOf<Triple<String, Long, Int>>()
         val cancelled = mutableListOf<String>()
         var sameId = false
         var automatic = true
@@ -38,8 +70,10 @@ class IncrementalChartTest {
         var historicalId = 0
         var realtimeId = 0
         var liveId = 0
+        var liveHistoricalId = 0
         var serverBars: List<Long>? = null
         var pageLimit = 2_000
+        var stableRangeIds = false
         var failBackfillAfter: Int? = null
         private var backfillRequests = 0
         override suspend fun request(hosts: TradovateHosts, token: String, method: String, path: String, body: JsonObject?) =
@@ -73,14 +107,21 @@ class IncrementalChartTest {
                     }
                     historicalId = nextId++
                     realtimeId = if (sameId) historicalId else nextId++
-                    if (range["asMuchAsElements"] != null) liveId = realtimeId
+                    if (range["asMuchAsElements"] != null) {
+                        liveId = realtimeId
+                        liveHistoricalId = historicalId
+                        liveSubscriptions += Triple(body.getValue("symbol").jsonPrimitive.content,
+                            body.getValue("chartDescription").jsonObject.long("elementSize")!!, realtimeId)
+                    }
                     repeat(earlyPackets) { bars(historicalId, CACHE_NOW - BAR_STEP) }
                     delegate.market.queue.send("""a[{"i":$requestId,"s":200,"d":{"historicalId":$historicalId,"realtimeId":$realtimeId}}]""")
                     if (automatic) {
                         val start = range.str("asFarAsTimestamp")?.let { Instant.parse(it).toEpochMilliseconds() } ?: 0
                         val end = range.str("closestTimestamp")?.let { Instant.parse(it).toEpochMilliseconds() } ?: CACHE_NOW
                         val count = minOf(range.long("asMuchAsElements")?.toInt() ?: Int.MAX_VALUE, pageLimit)
-                        page(historicalId, (serverBars ?: listOf(CACHE_NOW - BAR_STEP)).filter { it in start..end }.sorted().takeLast(count))
+                        val nativeRange = body.getValue("chartDescription").jsonObject.str("elementSizeUnit") == "Range"
+                        page(historicalId, (serverBars ?: listOf(CACHE_NOW - BAR_STEP)).filter { it in start..end }.sorted().takeLast(count),
+                            withRangeIds = stableRangeIds && nativeRange)
                         eoh()
                     }
                 }
@@ -91,22 +132,344 @@ class IncrementalChartTest {
             delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$id,${status}"bars":[{"timestamp":"${Instant.fromEpochMilliseconds(time)}","open":5500,"high":5502,"low":5499,"close":$close,"upVolume":3,"downVolume":2}]}]}}]""")
         }
         /** One frame, as the real server batches a page. */
-        suspend fun page(id: Int, times: List<Long>) {
+        suspend fun page(id: Int, times: List<Long>, withRangeIds: Boolean = false) {
             if (times.isEmpty()) return
-            val bars = times.joinToString(",") { time -> """{"timestamp":"${Instant.fromEpochMilliseconds(time)}","open":5500,"high":5502,"low":5499,"close":5500.25,"upVolume":3,"downVolume":2}""" }
+            val bars = times.joinToString(",") { time ->
+                val barId = if (withRangeIds) "\"barId\":\"$time\"," else ""
+                """{${barId}"timestamp":"${Instant.fromEpochMilliseconds(time)}","open":5500,"high":5502,"low":5499,"close":5500.25,"upVolume":3,"downVolume":2}"""
+            }
             delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$id,"bars":[$bars]}]}}]""")
         }
-        suspend fun eoh() { delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$historicalId,"eoh":true}]}}]""") }
+        suspend fun eoh(id: Int = historicalId) { delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$id,"eoh":true}]}}]""") }
         override fun close() = delegate.close()
     }
 
-    private suspend fun TestScope.ready(wire: Wire, store: Store = Store(), now: () -> Long = { CACHE_NOW }): TradovateBroker {
+    private suspend fun TestScope.ready(wire: Wire, store: Store = Store(), cacheBars: Int = CHART_BARS,
+        capacity: Int = cacheBars, automaticLimit: Int = Int.MAX_VALUE, now: () -> Long = { CACHE_NOW }): TradovateBroker {
         val session = TradovateSession(TradovateEnvironment.DEMO, "synthetic-cache-test-token-123456", null, 42, "test", 4_102_444_800_000)
         val scope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext[Job]))
-        return TradovateBroker(session, wire, scope, now = now, candleCacheStore = store).also { it.connect() }
+        return TradovateBroker(session, wire, scope, now = now, candleCacheStore = store,
+            chartCacheBars = cacheBars, chartCacheCapacity = capacity, automaticHistoryLimit = automaticLimit).also { it.connect() }
     }
 
     private fun lastRange(wire: Wire) = wire.charts.last().getValue("timeRange").jsonObject
+
+    @Test fun cachedTimeChartShowsRecentTwoThousandBeforeAnUnjoinedLongGap() = runTest {
+        val anchor = CACHE_NOW - 3_200 * BAR_STEP
+        val old = listOf(Candle(anchor, 5_500_000_000, 5_502_000_000, 5_499_000_000, 5_500_250_000))
+        val store = Store()
+        CandleCache(store, NAMESPACE, 6_000).write("MESZ6" to Timeframe.M5, old)
+        val wire = Wire().apply {
+            serverBars = (0..3_200).map { anchor + it * BAR_STEP }
+            pageLimit = 2_000
+            failBackfillAfter = 1
+        }
+        val broker = ready(wire, store, cacheBars = 5_000, capacity = 6_000)
+        broker.watch("MESZ6", Timeframe.M5); runCurrent()
+        val page = wire.charts.first { it.getValue("timeRange").jsonObject.str("asFarAsTimestamp") != null }
+        assertEquals(Instant.fromEpochMilliseconds(CACHE_NOW - 2_000 * BAR_STEP).toString(),
+            page.getValue("timeRange").jsonObject.str("asFarAsTimestamp"))
+        val shown = broker.history("MESZ6", Timeframe.M5)
+        assertEquals(CACHE_NOW, shown.last().timeMs)
+        assertTrue(shown.all { it.timeMs > anchor }, "a disconnected old cache must not look joined")
+        assertEquals(2_000, shown.count { it.timeMs > anchor })
+        assertEquals(old, CandleCache(store, NAMESPACE, 6_000).read("MESZ6" to Timeframe.M5, CACHE_NOW))
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun automaticTimeHistoryStopsAtDesktopLimitWithoutSavingAnUnjoinedTail() = runTest {
+        val anchor = CACHE_NOW - 3_200 * BAR_STEP
+        val old = listOf(Candle(anchor, 5_500_000_000, 5_502_000_000, 5_499_000_000, 5_500_250_000))
+        val store = Store()
+        val cache = CandleCache(store, NAMESPACE, 6_000)
+        cache.write("MESZ6" to Timeframe.M5, old)
+        val wire = Wire().apply { serverBars = (0..3_200).map { anchor + it * BAR_STEP }; pageLimit = 2_000 }
+        val broker = ready(wire, store, cacheBars = 2_000, capacity = 6_000, automaticLimit = 2_000)
+        broker.watch("MESZ6", Timeframe.M5); runCurrent()
+        val visible = broker.history("MESZ6", Timeframe.M5)
+        assertTrue(visible.isNotEmpty() && visible.size <= 2_000)
+        assertTrue(visible.all { it.timeMs > anchor })
+        assertEquals(old, cache.read("MESZ6" to Timeframe.M5, CACHE_NOW))
+        assertFalse(wire.charts.any { it.getValue("timeRange").jsonObject.str("asFarAsTimestamp") == Instant.fromEpochMilliseconds(anchor).toString() })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun joinedRecentGapIsCachedBeforeOlderBackfillFinishes() = runTest {
+        val anchor = CACHE_NOW - 100 * BAR_STEP
+        val old = List(2_000) { i -> Candle(anchor - (1_999 - i) * BAR_STEP,
+            5_500_000_000, 5_502_000_000, 5_499_000_000, 5_500_250_000, 5) }
+        val store = Store()
+        CandleCache(store, NAMESPACE, 3_000).write("MESZ6" to Timeframe.M5, old)
+        val wire = Wire().apply {
+            serverBars = (0..100).map { anchor + it * BAR_STEP }
+            failBackfillAfter = 1
+        }
+        val broker = ready(wire, store, cacheBars = 3_000)
+        broker.watch("MESZ6", Timeframe.M5); runCurrent()
+        advanceTimeBy(1_001); runCurrent()
+        val saved = CandleCache(store, NAMESPACE, 3_000).read("MESZ6" to Timeframe.M5, CACHE_NOW)
+        assertEquals(old.first().timeMs, saved.first().timeMs)
+        assertEquals(CACHE_NOW - BAR_STEP, saved.last().timeMs)
+        assertTrue(saved.zipWithNext().all { (a, b) -> b.timeMs - a.timeMs == BAR_STEP })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun cachedTimeChartTreatsAnEmptyEarlyCloseAsAnEmptyInterval() = runTest {
+        val anchor = CACHE_NOW - 12 * 3_600_000L
+        val old = listOf(Candle(anchor, 5_500_000_000, 5_502_000_000, 5_499_000_000, 5_500_250_000))
+        val store = Store()
+        CandleCache(store, NAMESPACE).write("MESZ6" to Timeframe.M5, old)
+        val wire = Wire().apply { serverBars = emptyList() }
+        val broker = ready(wire, store)
+        broker.watch("MESZ6", Timeframe.M5); runCurrent()
+        assertEquals(old, broker.history("MESZ6", Timeframe.M5))
+        assertEquals(old, CandleCache(store, NAMESPACE).read("MESZ6" to Timeframe.M5, CACHE_NOW))
+        assertFalse(broker.market.value.statusMessage.contains("未接上缓存"))
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun nativeRangeLoadsTheMissingIntervalAndJoinsAPagedCache() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val anchor = CACHE_NOW - 3_200_000
+        fun key(at: Long) = "id:${chartSubscriptionKey(JsonPrimitive(at.toString()))}"
+        val old = (2 downTo 0).map { n ->
+            val at = anchor - n * 1_000L
+            RangeCandle(key(at), at, 5_500_000_000, 5_502_000_000, 5_499_000_000, 5_500_250_000, 5)
+        }
+        val store = Store()
+        val cache = RangeHistoryCache(store, "tradovate-demo-42", 6_000)
+        cache.writeVerified(series, old, CACHE_NOW)
+        val wire = Wire().apply { stableRangeIds = true; serverBars = (0..3_200).map { anchor + it * 1_000L } }
+        val broker = ready(wire, store, cacheBars = 5_000, capacity = 6_000)
+        broker.watchRangeCharts(setOf(series)); runCurrent()
+        val requests = wire.charts.filter { it.getValue("chartDescription").jsonObject.str("elementSizeUnit") == "Range" }
+        assertTrue(requests.size >= 2)
+        assertEquals(Instant.fromEpochMilliseconds(anchor).toString(), requests.first().getValue("timeRange").jsonObject.str("asFarAsTimestamp"))
+        val shown = broker.rangeCharts.value.getValue(series).candles
+        assertEquals(old.first().key, shown.first().key)
+        assertEquals(key(CACHE_NOW), shown.last().key)
+        assertEquals(shown.size, shown.map { it.key }.distinct().size)
+        val saved = cache.read(series, CACHE_NOW)
+        assertEquals(old.first().key, saved.first().key)
+        assertEquals(key(CACHE_NOW - 1_000), saved.last().key)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun rangeAutomaticLimitKeepsOldCacheUntilUserRequestsOlderPage() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val anchor = CACHE_NOW - 3_200_000
+        val key = "id:${chartSubscriptionKey(JsonPrimitive(anchor.toString()))}"
+        val old = listOf(RangeCandle(key, anchor, 5_500_000_000, 5_502_000_000, 5_499_000_000, 5_500_250_000, 5))
+        val store = Store()
+        val cache = RangeHistoryCache(store, "tradovate-demo-42", 6_000)
+        cache.writeVerified(series, old, CACHE_NOW)
+        val wire = Wire().apply { stableRangeIds = true; serverBars = (0..3_200).map { anchor + it * 1_000L }; pageLimit = 2_000 }
+        val broker = ready(wire, store, cacheBars = 2_000, capacity = 6_000, automaticLimit = 2_000)
+        broker.watchRangeCharts(setOf(series)); runCurrent()
+        val visible = broker.rangeCharts.value.getValue(series).candles
+        assertTrue(visible.size <= 2_000)
+        assertTrue(visible.none { it.key == key })
+        assertEquals(old, cache.read(series, CACHE_NOW))
+        val count = wire.charts.size
+        val older = broker.olderRange(series, visible.take(2))
+        assertEquals(count + 1, wire.charts.size)
+        assertEquals(key, older.first().key)
+        assertEquals(old, cache.read(series, CACHE_NOW))
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun rangeBackfillFailureKeepsTheOldCheckpointAndDoesNotShowAFalseJoin() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val anchor = CACHE_NOW - 3_200_000
+        val key = "id:${chartSubscriptionKey(JsonPrimitive(anchor.toString()))}"
+        val old = listOf(RangeCandle(key, anchor, 5_500_000_000, 5_502_000_000, 5_499_000_000, 5_500_250_000, 5))
+        val store = Store()
+        val cache = RangeHistoryCache(store, "tradovate-demo-42", 6_000)
+        cache.writeVerified(series, old, CACHE_NOW)
+        val wire = Wire().apply {
+            stableRangeIds = true
+            serverBars = (0..3_200).map { anchor + it * 1_000L }
+            failBackfillAfter = 1
+        }
+        val broker = ready(wire, store, cacheBars = 5_000, capacity = 6_000)
+        broker.watchRangeCharts(setOf(series)); runCurrent()
+        val visible = broker.rangeCharts.value.getValue(series).candles
+        assertEquals(2_000, visible.size)
+        assertTrue(visible.none { it.key == key })
+        assertEquals(old, cache.read(series, CACHE_NOW))
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun nativeRangeReusesTimestampKeysWhenTheTimesAreUnique() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val store = Store()
+        val cache = RangeHistoryCache(store, "tradovate-demo-42", 2_500)
+        val firstWire = Wire().apply { serverBars = (10..30).map { CACHE_NOW - it * 1_000L } }
+        val first = ready(firstWire, store)
+        first.watchRangeCharts(setOf(series)); runCurrent()
+        val old = cache.read(series, CACHE_NOW)
+        assertTrue(old.size >= 2 && old.all { it.key.startsWith("time:") })
+        first.disconnect(); runCurrent()
+        val nextWire = Wire().apply { serverBars = (1..30).map { CACHE_NOW - it * 1_000L } }
+        val second = ready(nextWire, store)
+        second.watchRangeCharts(setOf(series)); runCurrent()
+        val request = nextWire.charts.first { it.getValue("chartDescription").jsonObject.str("elementSizeUnit") == "Range" }
+        assertEquals(Instant.fromEpochMilliseconds(old[old.lastIndex - 1].timeMs).toString(),
+            request.getValue("timeRange").jsonObject.str("asFarAsTimestamp"))
+        val saved = cache.read(series, CACHE_NOW)
+        assertTrue(saved.size > old.size)
+        assertTrue(saved.zipWithNext().all { (a, b) -> a.timeMs < b.timeMs })
+        second.disconnect(); runCurrent()
+    }
+
+    @Test fun activeRangePeriodicallyVerifiesClosedBarsWithoutPollingAClosedMarket() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val store = Store()
+        val cache = RangeHistoryCache(store, "tradovate-demo-42", 2_500)
+        val wire = Wire().apply { stableRangeIds = true; serverBars = (10..30).map { CACHE_NOW - it * 1_000L } }
+        val broker = ready(wire, store)
+        broker.watchRangeCharts(setOf(series)); runCurrent()
+        val old = cache.read(series, CACHE_NOW)
+        val requests = wire.charts.size
+        advanceTimeBy(300_001); runCurrent()
+        assertEquals(requests, wire.charts.size)
+        wire.serverBars = (1..30).map { CACHE_NOW - it * 1_000L }
+        wire.bars(wire.liveId, CACHE_NOW - 1_000L, source = "s")
+        runCurrent(); advanceTimeBy(300_001); runCurrent()
+        assertTrue(cache.read(series, CACHE_NOW).size > old.size)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun nativeRangeDoesNotCacheTimestampOnlyBarsWithTheSameTime() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val store = Store()
+        val cache = RangeHistoryCache(store, "tradovate-demo-42", 2_500)
+        val wire = Wire().apply { serverBars = listOf(CACHE_NOW - BAR_STEP, CACHE_NOW - BAR_STEP) }
+        val broker = ready(wire, store)
+        broker.watchRangeCharts(setOf(series)); runCurrent()
+        assertEquals(2, broker.rangeCharts.value.getValue(series).candles.size)
+        assertTrue(cache.read(series, CACHE_NOW).isEmpty())
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun closedMarketKeepsItsCachedRangeWithoutInventingBars() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val anchor = CACHE_NOW - 12 * 3_600_000L
+        val old = listOf(RangeCandle("id:$anchor", anchor, 5_500_000_000, 5_502_000_000,
+            5_499_000_000, 5_500_250_000, 5))
+        val store = Store()
+        val cache = RangeHistoryCache(store, "tradovate-demo-42", 2_500)
+        cache.writeVerified(series, old, CACHE_NOW)
+        val wire = Wire().apply { stableRangeIds = true; serverBars = emptyList() }
+        val broker = ready(wire, store)
+        broker.watchRangeCharts(setOf(series)); runCurrent()
+        assertEquals(old, broker.rangeCharts.value.getValue(series).candles)
+        assertEquals(old, cache.read(series, CACHE_NOW))
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun nativeRangeSubscriptionsSurviveTabFocusAndRemainIndependentOfTimeBars() = runTest {
+        for (shared in listOf(false, true)) {
+            val wire = Wire().apply {
+                sameId = shared
+                serverBars = listOf(CACHE_NOW - BAR_STEP, CACHE_NOW - BAR_STEP)
+            }
+            val broker = ready(wire)
+            val mes4 = RangeSeries("MESZ6", 4)
+            val mes8 = RangeSeries("MESZ6", 8)
+            val mcl = RangeSeries("MCLF7", 12)
+            broker.watch("MNQZ6", Timeframe.M5)
+            runCurrent()
+            broker.watchRangeCharts(linkedSetOf(mes4, mes8, mcl))
+            runCurrent()
+            val ids = listOf(mes4, mes8, mcl).associateWith { series ->
+                wire.liveSubscriptions.single { it.first == series.symbol && it.second == series.ticks.toLong() }.third
+            }
+            val history = broker.rangeCharts.value.getValue(mes4)
+            assertEquals(2, history.candles.size)
+            assertEquals(2, history.candles.map { it.key }.distinct().size)
+            assertEquals(1, history.candles.map { it.timeMs }.distinct().size)
+            val before = wire.charts.count { it["chartDescription"]?.jsonObject?.str("elementSizeUnit") == "Range" }
+            broker.watchRangeCharts(linkedSetOf(mcl, mes4, mes8))
+            for ((i, series) in ids.keys.withIndex()) {
+                wire.bars(ids.getValue(series), CACHE_NOW + i, "550${i}.00", source = "s")
+            }
+            runCurrent()
+            assertEquals(before, wire.charts.count { it["chartDescription"]?.jsonObject?.str("elementSizeUnit") == "Range" })
+            ids.keys.forEachIndexed { i, series ->
+                val snapshot = broker.rangeCharts.value.getValue(series)
+                assertEquals(1, snapshot.liveUpdates)
+                assertEquals(5_500_000_000L + i * 1_000_000L, snapshot.candles.last().close)
+            }
+            broker.watchRangeCharts(setOf(mes4, mcl))
+            runCurrent()
+            assertTrue(ids.getValue(mes8).toString() in wire.cancelled)
+            assertFalse(ids.getValue(mes4).toString() in wire.cancelled)
+            assertFalse(mes8 in broker.rangeCharts.value)
+            assertTrue(broker.history("MNQZ6", Timeframe.M5).isNotEmpty())
+            broker.disconnect()
+            runCurrent()
+        }
+    }
+
+    @Test fun rangeHistoriesAreSerialWithoutHoldingUpTimeCharts() = runTest {
+        val wire = Wire().apply { automatic = false }
+        val broker = ready(wire)
+        val first = RangeSeries("MESZ6", 4)
+        val second = RangeSeries("MESZ6", 8)
+        broker.watchRangeCharts(linkedSetOf(first, second)); runCurrent()
+        fun rangeRequests() = wire.charts.filter { it.getValue("chartDescription").jsonObject.str("elementSizeUnit") == "Range" }
+        assertEquals(1, rangeRequests().size)
+        val firstHistoryId = wire.historicalId
+        broker.watch("MNQZ6", Timeframe.M5); runCurrent()
+        assertTrue(wire.charts.any { it.getValue("chartDescription").jsonObject.str("elementSizeUnit") != "Range" },
+            "a pending Range replay must not hold the time-chart lock")
+        assertEquals(1, rangeRequests().size)
+        wire.automatic = true
+        wire.eoh(firstHistoryId); runCurrent()
+        assertEquals(2, rangeRequests().size)
+        assertTrue(broker.rangeCharts.value.getValue(second).subscribed)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun closingAWaitingRangeChartReleasesTheNextHistory() = runTest {
+        val wire = Wire().apply { automatic = false }
+        val broker = ready(wire)
+        val first = RangeSeries("MESZ6", 4)
+        val second = RangeSeries("MESZ6", 8)
+        broker.watchRangeCharts(linkedSetOf(first, second)); runCurrent()
+        assertEquals(1, wire.charts.size)
+        val firstLiveId = wire.realtimeId
+        wire.automatic = true
+        broker.watchRangeCharts(setOf(second)); runCurrent()
+        assertTrue(firstLiveId.toString() in wire.cancelled)
+        assertEquals(2, wire.charts.size)
+        assertFalse(first in broker.rangeCharts.value)
+        assertTrue(broker.rangeCharts.value.getValue(second).subscribed)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun threeBackgroundSymbolsContinueReceivingTheirOwnLiveBars() = runTest {
+        val wire = Wire()
+        val broker = ready(wire)
+        val series = listOf("MESZ6" to Timeframe.M5, "MNQZ6" to Timeframe.M1, "MCLF7" to Timeframe.M15)
+        broker.watchAll(series); runCurrent()
+        assertTrue(series.all { (symbol, frame) -> wire.liveSubscriptions.any { it.first == symbol && it.second == (frame.seconds / 60).toLong() } })
+        // Focusing another tab must retain all three streams.
+        broker.watchAll(listOf(series[1], series[0], series[2])); runCurrent()
+        val ids = series.map { (symbol, frame) -> wire.liveSubscriptions.last { it.first == symbol && it.second == (frame.seconds / 60).toLong() }.third }
+        wire.bars(ids[0], CACHE_NOW - BAR_STEP, "5500.50")
+        wire.bars(ids[1], CACHE_NOW - BAR_STEP, "5501.00")
+        wire.bars(ids[2], CACHE_NOW - BAR_STEP, "5501.50")
+        runCurrent()
+        assertEquals(5_500_500_000L, broker.history(series[0].first, series[0].second).last().close)
+        assertEquals(5_501_000_000L, broker.history(series[1].first, series[1].second).last().close)
+        assertEquals(5_501_500_000L, broker.history(series[2].first, series[2].second).last().close)
+        broker.watchAll(listOf(series[1], series[0])); runCurrent()
+        val closed = broker.history(series[2].first, series[2].second)
+        wire.bars(ids[2], CACHE_NOW - BAR_STEP, "5501.75"); runCurrent()
+        assertEquals(closed, broker.history(series[2].first, series[2].second))
+    }
 
     @Test fun activatingAlreadyWatchedIntervalRefreshesItsSubscription() = runTest {
         val wire = Wire()
@@ -202,6 +565,48 @@ class IncrementalChartTest {
         assertTrue(wire.cancelled.containsAll(listOf("100", "101")))
         wire.bars(100, CACHE_NOW); runCurrent()
         assertEquals(1, broker.history("MESZ6", Timeframe.M1).size)
+    }
+
+    @Test fun minuteUpdatesNeverEnterTheHourlyChartDuringOrAfterAnIntervalSwitch() = runTest {
+        val symbol = "MESZ6"
+        val one = symbol to Timeframe.M1
+        val hour = symbol to Timeframe.H1
+        val hourStart = CACHE_NOW / Timeframe.H1.millis * Timeframe.H1.millis - Timeframe.H1.millis
+        val store = Store()
+        val wire = Wire().apply { serverBars = listOf(hourStart) }
+        val broker = ready(wire, store)
+        broker.watchAll(listOf(one))
+        runCurrent()
+        val minuteLive = wire.liveId
+        val minuteHistory = wire.liveHistoricalId
+
+        broker.watchAll(listOf(hour, one))
+        runCurrent()
+        val hourlyLive = wire.liveId
+        assertNotEquals(minuteLive, hourlyLive)
+        assertEquals(60L, wire.charts.last().getValue("chartDescription").jsonObject.long("elementSize"))
+        val hourlyBefore = broker.history(symbol, Timeframe.H1)
+        assertEquals(listOf(hourStart), hourlyBefore.map(Candle::timeMs))
+        val at21 = hourStart + 21 * Timeframe.M1.millis
+        wire.bars(minuteLive, at21, "5500.75")
+        runCurrent()
+        assertEquals(at21, broker.history(symbol, Timeframe.M1).last().timeMs)
+        assertEquals(hourlyBefore, broker.history(symbol, Timeframe.H1))
+
+        broker.watchAll(listOf(hour))
+        runCurrent()
+        assertTrue(wire.cancelled.containsAll(listOf(minuteHistory.toString(), minuteLive.toString())))
+        wire.bars(minuteHistory, at21 + Timeframe.M1.millis, "5501")
+        wire.bars(minuteLive, at21 + 2 * Timeframe.M1.millis, "5501.5")
+        val nextHour = hourStart + Timeframe.H1.millis
+        wire.bars(hourlyLive, nextHour, "5502")
+        runCurrent()
+        val hourlyAfter = broker.history(symbol, Timeframe.H1)
+        assertEquals(listOf(hourStart, nextHour), hourlyAfter.map(Candle::timeMs))
+        assertEquals(5_502_000_000L, hourlyAfter.last().close)
+        broker.disconnect()
+        runCurrent()
+        assertEquals(hourlyAfter, CandleCache(store, NAMESPACE).read(hour, CACHE_NOW))
     }
 
     @Test fun diskFailureDoesNotBreakStreamingOrInMemoryReuse() = runTest {
@@ -314,7 +719,7 @@ class IncrementalChartTest {
         assertEquals(5_502_000_000L, broker.history("MESZ6", Timeframe.M5).last().close)
     }
 
-    @Test fun cachedChartStopsWaitingForBarsThatDoNotArrive() = runTest {
+    @Test fun cachedChartShowsLiveWithoutPretendingTheGapIsJoined() = runTest {
         val store = Store()
         val anchor = CACHE_NOW - 3 * BAR_STEP
         CandleCache(store, NAMESPACE).write("MESZ6" to Timeframe.M5, listOf(Candle(anchor, 5_500_000_000, 5_502_000_000, 5_499_000_000, 5_500_250_000)))
@@ -328,7 +733,8 @@ class IncrementalChartTest {
         assertEquals(listOf(3L), times())
         time += 1
         wire.bars(wire.liveId, CACHE_NOW, "5502"); runCurrent()
-        assertEquals(listOf(3L, 0L), times())
+        assertEquals(listOf(0L), times())
+        assertEquals(listOf(anchor), CandleCache(store, NAMESPACE).read("MESZ6" to Timeframe.M5, CACHE_NOW).map { it.timeMs })
     }
 
     @Test fun switchingWhileCancellingStillCleansEveryOldIdAndRetriesFailures() = runTest {

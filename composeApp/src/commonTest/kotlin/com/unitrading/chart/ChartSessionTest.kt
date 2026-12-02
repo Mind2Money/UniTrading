@@ -8,6 +8,48 @@ import kotlin.test.*
 import kotlin.time.Instant
 
 class ChartSessionTest {
+    @Test fun electronicCountdownStartsAtChicagoOpenAndStopsAtTheMaintenanceBreak() {
+        val four = Timeframe.ofMinutes(240)
+        fun at(value: String) = rithmicIntradayCountdown("@MES", four, false, Instant.parse(value).toEpochMilliseconds())
+        assertEquals("4:00:00", at("2026-03-05T23:00:00Z"))
+        assertEquals("4:00:00", at("2026-03-08T22:00:00Z"))
+        assertEquals("00:01", at("2026-03-09T20:59:59Z"))
+        assertNull(at("2026-03-09T21:00:00Z"))
+    }
+
+    @Test fun dividersFollowSessionOpenAcrossTheWeekendAndNotMidnight() {
+        val bars = listOf(candle("2026-03-06T21:00:00Z"), candle("2026-03-08T22:00:00Z"),
+            candle("2026-03-09T00:00:00Z"), candle("2026-03-09T22:00:00Z"))
+        assertEquals(listOf(1, 3), tradingDayDividerSlots(bars, bars.indices, "@MNQ", regular = false))
+        assertEquals(listOf(3), tradingDayDividerSlots(bars, 2..3, "MNQH6", regular = false))
+        val regular = listOf(candle("2026-03-06T14:30:00Z"), candle("2026-03-06T18:30:00Z"),
+            candle("2026-03-09T13:30:00Z"))
+        assertEquals(listOf(2), tradingDayDividerSlots(regular, regular.indices, "@MES", regular = true))
+    }
+
+    @Test fun rithmicCountdownFollowsTheLiveBucketAndRegularSessionClose() {
+        fun at(time: String, timeframe: Timeframe, regular: Boolean = false) =
+            rithmicIntradayCountdown("@MES", timeframe, regular, Instant.parse(time).toEpochMilliseconds())
+        assertEquals("00:01", at("2026-12-02T19:29:59Z", Timeframe.M5))
+        assertEquals("05:00", at("2026-12-02T19:30:00Z", Timeframe.M5))
+        assertEquals("00:10", at("2026-12-02T21:14:50Z", Timeframe.H1, regular = true))
+        assertNull(at("2026-12-02T21:15:00Z", Timeframe.H1, regular = true))
+        assertNull(at("2026-12-02T19:30:00Z", Timeframe.D1))
+    }
+
+    @Test fun backgroundWarmFollowsWeekdaySessionAcrossDaylightSaving() {
+        fun warm(value: String) = isRegularWarmTime(Instant.parse(value).toEpochMilliseconds())
+        assertFalse(warm("2026-03-06T14:29:59Z"))
+        assertTrue(warm("2026-03-06T14:30:00Z"))
+        assertTrue(warm("2026-03-06T21:14:59Z"))
+        assertFalse(warm("2026-03-06T21:15:00Z"))
+        assertFalse(warm("2026-03-07T14:30:00Z"))
+        assertFalse(warm("2026-03-08T13:30:00Z"))
+        assertFalse(warm("2026-03-09T13:29:59Z"))
+        assertTrue(warm("2026-03-09T13:30:00Z"))
+        assertTrue(warm("2026-03-09T20:14:59Z"))
+        assertFalse(warm("2026-03-09T20:15:00Z"))
+    }
     @Test fun priceSessionFollowsChicagoTimeEachDay() {
         fun active(value: String) = isRegularChartTime(Instant.parse(value).toEpochMilliseconds())
         assertFalse(active("2026-01-15T14:29:59Z"))

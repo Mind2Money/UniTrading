@@ -11,6 +11,8 @@ interface CandleCacheStore {
     suspend fun update(key: String, transform: (String?) -> String?) {
         transform(read(key))?.let { write(key, it) }
     }
+    /** A fresh writer may follow an explicit chart-cache reset. Stores without reset fencing share themselves. */
+    suspend fun newSession(): CandleCacheStore = this
 }
 
 @Serializable

@@ -32,12 +32,14 @@ class MarketWatchPreferences(private val store: SnapshotStore) {
 }
 
 /**
- * Series a broker reads ahead and caches so that their charts open without a wait, most wanted first: the watch
- * list on the shown interval, then the shown symbol on the other starred intervals, then the list on each of
- * those, shortest interval first.
+ * Read ahead for open-chart symbols first, alternating symbols at each supported background interval.
  */
-internal fun historyPreloadSeries(watch: List<String>, symbol: String, timeframe: Timeframe, favorites: List<Timeframe>): List<Pair<String, Timeframe>> {
-    val others = favorites.filter { it != timeframe }.sortedBy { it.seconds }
-    return (watch.map { it to timeframe } + others.filter { symbol in watch }.map { symbol to it } +
-        others.flatMap { frame -> watch.map { it to frame } }).distinct()
+@Suppress("UNUSED_PARAMETER")
+internal fun historyPreloadSeries(watch: List<String>, symbol: String, timeframe: Timeframe, favorites: List<Timeframe>,
+    openSymbols: List<String> = emptyList()): List<Pair<String, Timeframe>> {
+    val frames = listOf(Timeframe.M1, Timeframe.M5, Timeframe.M15, Timeframe.H1)
+    val ordered = listOfNotNull(timeframe.takeIf { it in frames }) + frames.filter { it != timeframe }
+    val open = openSymbols.filter(String::isNotBlank).distinct()
+    val rest = watch.filter(String::isNotBlank).distinct().filter { it !in open }
+    return ordered.flatMap { frame -> open.map { it to frame } } + ordered.flatMap { frame -> rest.map { it to frame } }
 }

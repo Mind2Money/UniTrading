@@ -614,7 +614,7 @@ class ChartDrawings internal constructor(
         var fresh = defaultsFor(value, newDrawing(value, newId(), points, if (value == DrawingTool.ICON) iconGlyph else null)).copy(syncScope = newDrawingSyncScope)
         if (value == DrawingTool.TABLE) {
             val plot = ctx.coords.plot
-            val x = ctx.coords.x(first.timeMs)
+            val x = ctx.coords.x(first)
             val y = ctx.coords.y(first.price)
             fresh = fresh.copy(params = fresh.params + ("screenX" to ((x - plot.left) / plot.width).toDouble()) + ("screenY" to ((y - plot.top) / plot.height).toDouble()))
         }

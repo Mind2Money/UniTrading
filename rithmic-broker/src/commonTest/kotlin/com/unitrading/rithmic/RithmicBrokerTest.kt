@@ -5,12 +5,104 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.*
 import kotlin.test.*
+import kotlin.time.Instant
 
 private fun credentials(environment: RithmicEnvironment = RithmicEnvironment.TEST) =
     RithmicCredentials(environment, FAKE_GATEWAY, environment.defaultSystemName, "tester@example.com", "test-password")
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RithmicBrokerTest {
+    @Test fun electronicChartsShareHourlyQuotesAndRestartAtTheExchangeOpen() = runTest {
+        val symbol = "MESZ6"
+        val twoHours = Timeframe.ofMinutes(120)
+        val fourHours = Timeframe.ofMinutes(240)
+        val open = Instant.parse("2026-12-01T23:00:00Z").toEpochMilliseconds()
+        val hour = Timeframe.H1.millis
+        val clock = open + 5 * hour
+        val tail = open - 4 * hour
+        fun hourly(time: Long, openPrice: Long, high: Long, low: Long, close: Long) =
+            Candle(time, openPrice, high, low, close, 10)
+        val source = listOf(hourly(tail, 550000, 550100, 549900, 550050),
+            hourly(tail + hour, 550050, 550200, 550000, 550100),
+            hourly(tail + 2 * hour, 550100, 550150, 549850, 550050),
+            hourly(tail + 3 * hour, 559000, 560000, 550000, 559000),
+            hourly(open, 550500, 550600, 550400, 550550),
+            hourly(open + hour, 550550, 550800, 550475, 550600),
+            hourly(open + 2 * hour, 550600, 551000, 550500, 550700),
+            hourly(open + 3 * hour, 550700, 550800, 550200, 550300))
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request ->
+                if (request.int(Rf.BAR_PERIOD) == 60 && request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE) {
+                    val from = request.int(Rf.START_INDEX)!!.toLong() * 1_000L
+                    val until = request.int(Rf.FINISH_INDEX)!!.toLong() * 1_000L
+                    source.filter { it.timeMs + hour in from..until }
+                } else emptyList()
+            }
+        }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { clock })
+        broker.connect()
+        broker.watchAll(listOf(symbol to fourHours, symbol to twoHours, symbol to Timeframe.H1))
+        runCurrent()
+        val expected = listOf(Candle(tail, 550000, 550200, 549850, 550050, 30),
+            Candle(open, 550500, 551000, 550200, 550300, 40))
+        assertEquals(expected, broker.history(symbol, fourHours))
+        assertEquals(listOf(open, open + 2 * hour), broker.history(symbol, twoHours).takeLast(2).map { it.timeMs })
+        assertEquals(listOf(60), server.requests(Rt.REQUEST_TIME_BAR_UPDATE).map { it.int(Rf.BAR_PERIOD) })
+        assertEquals(expected, broker.historicalRange(symbol, fourHours, tail, open + hour).candles)
+
+        server.plant(RithmicEnums.INFRA_HISTORY).push {
+            int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, "CME")
+            int32(Rf.BAR_TYPE, RithmicEnums.BAR_MINUTE); string(Rf.BAR_PERIOD, "3600")
+            int32(Rf.BAR_MARKER, ((open + 4 * hour) / 1_000L).toInt())
+            double(Rf.OPEN_PRICE, 5507.0); double(Rf.HIGH_PRICE, 5511.0); double(Rf.LOW_PRICE, 5501.0)
+            double(Rf.CLOSE_PRICE, 5503.25); int64(Rf.BAR_VOLUME, 15)
+        }
+        runCurrent()
+        assertEquals(listOf(expected.first(), expected.last().copy(high = 551100, low = 550100, close = 550325, volume = 45)),
+            broker.history(symbol, fourHours))
+        assertEquals(2, broker.history(symbol, twoHours).count { it.timeMs >= open })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun clearingOneSymbolResetsEveryOpenPeriodAndRangeWithoutClearingOtherCharts() = runTest {
+        val server = FakeRithmicServer().apply { knownSymbols["MNQZ6"] = "CME" }
+        val store = MemoryCandleStore()
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { FAKE_TIME }, candleCacheStore = store)
+        broker.connect()
+        broker.searchInstruments("MNQZ6")
+        val five = "MESZ6" to Timeframe.M5
+        val hour = "MESZ6" to Timeframe.H1
+        val other = "MNQZ6" to Timeframe.M5
+        val range = RangeSeries("MESZ6", 4)
+        broker.watchAll(listOf(five, hour, other))
+        broker.watchRangeCharts(setOf(range))
+        runCurrent()
+        assertTrue(broker.history(five.first, five.second).isNotEmpty())
+        assertTrue(broker.history(hour.first, hour.second).isNotEmpty())
+        val otherBefore = broker.history(other.first, other.second)
+        assertTrue(otherBefore.isNotEmpty())
+        assertTrue(broker.rangeCharts.value.getValue(range).candles.isNotEmpty())
+        store.values.keys.removeAll { "-4d45535a36-" in it }
+        server.silentTimeReplay = { it.str(Rf.SYMBOL) == "MESZ6" }
+        server.silentRangeReplay = { true }
+        broker.clearChartHistory(setOf("MESZ6"))
+        runCurrent()
+        assertTrue(broker.history(five.first, five.second).isEmpty())
+        assertTrue(broker.history(hour.first, hour.second).isEmpty())
+        assertEquals(otherBefore, broker.history(other.first, other.second))
+        assertTrue(broker.rangeCharts.value[range]?.candles.orEmpty().isEmpty())
+        server.silentTimeReplay = null
+        server.silentRangeReplay = null
+        broker.clearChartHistory(setOf("MESZ6"))
+        runCurrent()
+        // Canceled local readers cannot release server slots before the old replies terminate.
+        assertTrue(broker.history(five.first, five.second).isEmpty())
+        server.finishHeldReplays(); runCurrent()
+        assertTrue(broker.history(five.first, five.second).isNotEmpty())
+        assertTrue(broker.history(hour.first, hour.second).isNotEmpty())
+        assertTrue(broker.rangeCharts.value.getValue(range).candles.isNotEmpty())
+        broker.disconnect(); runCurrent()
+    }
     private fun TestScope.broker(server: FakeRithmicServer, environment: RithmicEnvironment = RithmicEnvironment.TEST) =
         RithmicBroker(credentials(environment), server, backgroundScope, { FAKE_TIME })
 
@@ -23,6 +115,54 @@ class RithmicBrokerTest {
         runCurrent()
         assertTrue(broker.market.value.quotes.containsKey("MESZ6"), broker.market.value.statusMessage)
         return broker
+    }
+
+    private suspend fun TestScope.verifiedCharts(server: FakeRithmicServer, series: List<Pair<String, Timeframe>>): RithmicBroker {
+        val origin = testScheduler.currentTime
+        val clock = { FAKE_TIME + testScheduler.currentTime - origin }
+        server.historyNow = clock
+        server.bars = 120
+        val broker = RithmicBroker(credentials(), server, backgroundScope, clock)
+        broker.connect()
+        for (symbol in series.map { it.first }.distinct()) broker.searchInstruments(symbol)
+        broker.watchAll(series)
+        runCurrent()
+        advanceTimeBy(62_000); runCurrent()
+        return broker
+    }
+
+    @Test fun quoteChangeUsesTradeSnapshotsAndPreservesReferenceAcrossBidAskUpdates() = runTest {
+        val server = FakeRithmicServer()
+        val broker = ready(server)
+        val ticker = server.plant(RithmicEnums.INFRA_TICKER)
+        fun trade(price: Double?, change: Double?, clear: Int = 0, snapshot: Boolean = false) = ticker.push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6")
+            int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt()); int32(Rf.CLEAR_BITS, clear)
+            bool(Rf.IS_SNAPSHOT, snapshot)
+            price?.let { double(Rf.TRADE_PRICE, it) }
+            change?.let { double(Rf.NET_CHANGE, it) }
+        }
+        trade(5500.0, 25.0, snapshot = true); runCurrent()
+        assertEquals(550000L, broker.market.value.quotes["MESZ6"]?.lastTrade)
+        assertEquals(547500L, broker.market.value.quotes["MESZ6"]?.settlement)
+        trade(5501.0, 26.0); runCurrent()
+        assertEquals(550100L, broker.market.value.quotes["MESZ6"]?.lastTrade)
+        assertEquals(547500L, broker.market.value.quotes["MESZ6"]?.settlement)
+        ticker.push {
+            int32(Rf.TEMPLATE_ID, Rt.BEST_BID_OFFER); string(Rf.SYMBOL, "MESZ6")
+            uint32(Rf.PRESENCE_BITS, 3); double(Rf.BID_PRICE, 5501.0); double(Rf.ASK_PRICE, 5501.25)
+            int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt())
+        }
+        runCurrent()
+        assertEquals(547500L, broker.market.value.quotes["MESZ6"]?.settlement)
+        trade(null, null, clear = RithmicEnums.PRESENCE_NET_CHANGE); runCurrent()
+        assertNull(broker.market.value.quotes["MESZ6"]?.settlement)
+        trade(5490.0, -10.0); runCurrent()
+        assertEquals(550000L, broker.market.value.quotes["MESZ6"]?.settlement)
+        trade(null, null, clear = RithmicEnums.PRESENCE_LAST_TRADE); runCurrent()
+        assertNull(broker.market.value.quotes["MESZ6"]?.lastTrade)
+        assertNull(broker.market.value.quotes["MESZ6"]?.settlement)
+        broker.disconnect(); runCurrent()
     }
 
     @Test fun replayHistoryRequestsTheEntireRangeInBoundedWindows() = runTest {
@@ -40,6 +180,21 @@ class RithmicBrokerTest {
         assertTrue(requests.zipWithNext().all { (a, b) -> a.int(Rf.FINISH_INDEX)!! >= b.int(Rf.START_INDEX)!! })
         assertEquals(1_801, result.candles.size)
         assertTrue(result.candles.all { it.timeMs in start until end })
+    }
+
+    @Test fun regionalGatewayIsUsedForDiscoveryAndAllFourPlantLogins() = runTest {
+        val server = FakeRithmicServer(gateway = "wss://rprotocol-hk.rithmic.com:443")
+        val credentials = RithmicCredentials(RithmicEnvironment.PAPER, RithmicGateway.HONG_KONG.url,
+            "Rithmic Paper Trading", "test-user", "test-password")
+        val broker = RithmicBroker(credentials, server, backgroundScope, { FAKE_TIME })
+        try {
+            broker.connect()
+            assertEquals(listOf(0, RithmicEnums.INFRA_ORDER, RithmicEnums.INFRA_PNL,
+                RithmicEnums.INFRA_TICKER, RithmicEnums.INFRA_HISTORY), server.sockets.map { it.infra })
+            assertEquals(listOf("ACC1"), broker.accounts.map { it.id })
+        } finally {
+            broker.disconnect()
+        }
     }
 
     @Test fun connectLogsEveryPlantInAndLoadsAccountsRoutesSpecsQuotesAndBars() = runTest {
@@ -65,9 +220,9 @@ class RithmicBrokerTest {
         assertEquals(Quote(550000, 550025, FAKE_TIME + 250), broker.market.value.quotes["MESZ6"])
         server.requests(Rt.REQUEST_MARKET_DATA_UPDATE).single().let { assertEquals("CME", it.str(Rf.EXCHANGE)); assertEquals(3, it.long(Rf.UPDATE_BITS)); assertEquals(RithmicEnums.REQUEST_SUBSCRIBE, it.int(Rf.REQUEST)) }
         server.requests(Rt.REQUEST_TIME_BAR_UPDATE).single().let { assertEquals(RithmicEnums.BAR_MINUTE, it.int(Rf.BAR_TYPE)); assertEquals(5, it.int(Rf.BAR_PERIOD)) }
-        val replay = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).single()
+        val replay = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).first()
         assertEquals(RithmicEnums.TIME_ORDER_FORWARDS, replay.int(Rf.TIME_ORDER))
-        assertEquals((FAKE_TIME / 1_000).toInt(), replay.int(Rf.FINISH_INDEX))
+        assertEquals(((FAKE_TIME + Timeframe.M5.millis) / 1_000).toInt(), replay.int(Rf.FINISH_INDEX))
         val bars = broker.history("MESZ6", Timeframe.M5)
         assertEquals(3, bars.size)
         val lastClose = FAKE_TIME / 1_000 / 300 * 300 * 1_000
@@ -754,22 +909,31 @@ class RithmicBrokerTest {
     /** Pushes name the dated contract; a continuous chart must follow them. */
     @Test fun continuousChartFollowsTradesAndBarsOfItsDatedContract() = runTest {
         val server = FakeRithmicServer()
-        val broker = broker(server)
-        broker.connect()
-        broker.searchInstruments("MES")
+        val broker = verifiedCharts(server, listOf("@MES" to Timeframe.M5))
+        val tradeTime = FAKE_TIME + testScheduler.currentTime + 1_000
+        server.plant(RithmicEnums.INFRA_TICKER).push { int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6"); double(Rf.TRADE_PRICE, 5502.0); int32(Rf.TRADE_SIZE, 3); int32(Rf.SSBOE, (tradeTime / 1_000).toInt()) }
         runCurrent()
-        broker.watch("@MES", Timeframe.M5)
-        runCurrent()
-        val lastClose = FAKE_TIME / 1_000 / 300 * 300 * 1_000
-        server.plant(RithmicEnums.INFRA_TICKER).push { int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6"); double(Rf.TRADE_PRICE, 5502.0); int32(Rf.TRADE_SIZE, 3); int32(Rf.SSBOE, ((lastClose + 60_000) / 1_000).toInt()) }
-        runCurrent()
-        assertEquals(Candle(lastClose, 550200, 550200, 550200, 550200, 3), broker.history("@MES", Timeframe.M5).last())
+        val live = broker.history("@MES", Timeframe.M5).last()
+        assertEquals(550200L, live.close)
         server.plant(RithmicEnums.INFRA_HISTORY).push {
-            int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, "MESZ6"); int32(Rf.BAR_MARKER, ((lastClose + 300_000) / 1_000).toInt())
+            int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, "MESZ6"); int32(Rf.BAR_MARKER, ((live.timeMs + 300_000) / 1_000).toInt())
             double(Rf.OPEN_PRICE, 5501.0); double(Rf.HIGH_PRICE, 5503.0); double(Rf.LOW_PRICE, 5500.0); double(Rf.CLOSE_PRICE, 5502.5); int64(Rf.BAR_VOLUME, 40)
         }
         runCurrent()
-        assertEquals(Candle(lastClose, 550100, 550300, 550000, 550250, 40), broker.history("@MES", Timeframe.M5).last())
+        assertEquals(live, broker.history("@MES", Timeframe.M5).last(), "an unverified server push cannot replace the joined bar")
+    }
+
+    @Test fun aContinuousContractRollInvalidatesTheOldLiveBarAndResubscribes() = runTest {
+        val server = FakeRithmicServer()
+        val broker = verifiedCharts(server, listOf("@MES" to Timeframe.M5))
+        server.frontMonthSuffix = "H7"
+        broker.refreshContinuous("@MES"); runCurrent()
+        val requests = server.requests(Rt.REQUEST_TIME_BAR_UPDATE)
+        assertTrue(requests.any { it.int(Rf.REQUEST) == RithmicEnums.REQUEST_UNSUBSCRIBE && it.str(Rf.SYMBOL) == "MESZ6" })
+        assertTrue(requests.any { it.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE && it.str(Rf.SYMBOL) == "MESH7" })
+        val current = barStart(FAKE_TIME + testScheduler.currentTime, Timeframe.M5)
+        assertTrue(broker.history("@MES", Timeframe.M5).none { it.timeMs >= current })
+        assertTrue(broker.market.value.statusMessage.contains("补齐"))
     }
 
     private class MemoryCandleStore : CandleCacheStore {
@@ -778,12 +942,56 @@ class RithmicBrokerTest {
         override suspend fun write(key: String, value: String) { values[key] = value }
     }
 
+    @Test fun onDemandChartsSkipUnopenedPeriodsAndRefetchWhenReopened() = runTest {
+        val series = "MESZ6" to Timeframe.M5
+        val start = barStart(FAKE_TIME, series.second) - series.second.millis
+        var candle = Candle(start, 549900, 550100, 549850, 550000, 100)
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request ->
+                if (request.int(Rf.BAR_PERIOD) == 5 && request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE) listOf(candle)
+                else emptyList()
+            }
+        }
+        val broker = broker(server)
+        val range = RangeSeries("MESZ6", 4)
+        broker.connect()
+        broker.preloadHistory(listOf(series))
+        broker.watchRegularHistory(emptyList(), listOf(series))
+        runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).isEmpty())
+        assertTrue(broker.history(series.first, series.second).isEmpty())
+
+        broker.watchAll(listOf(series))
+        broker.watchRangeCharts(setOf(range))
+        runCurrent()
+        assertEquals(candle, broker.history(series.first, series.second).last())
+        assertTrue(broker.rangeCharts.value.getValue(range).candles.isNotEmpty())
+        val before = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
+        val rangeBefore = server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size
+        broker.watchAll(emptyList())
+        broker.watchRangeCharts(emptySet())
+        runCurrent()
+
+        candle = candle.copy(open = 549950, high = 550150, volume = 180)
+        broker.watchAll(listOf(series))
+        broker.watchRangeCharts(setOf(range))
+        runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size > before)
+        assertTrue(server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size > rangeBefore)
+        assertEquals(candle, broker.history(series.first, series.second).last())
+        broker.cacheHistory(series.first, series.second, CandleHistorySpan(start, start + series.second.millis), listOf(candle))
+        assertTrue(broker.cachedHistory(series.first, series.second).candles.isEmpty())
+        assertTrue(broker.cachedHistory(series.first, series.second, regular = true).candles.isEmpty())
+        broker.disconnect()
+        runCurrent()
+    }
+
     @Test fun existingTwoThousandBarCacheCanGrowToTheNewChartDepth() = runTest {
         val store = MemoryCandleStore()
         val span = Timeframe.M5.millis
         val latest = FAKE_TIME / span * span - span
         val old = List(2000) { i -> Candle(latest - (1999 - i) * span, 549900, 550100, 549850, 550000, 100) }
-        CandleCache(store, "rithmic-v2-${credentials().brokerId}", RITHMIC_CHART_BARS).write("MESZ6" to Timeframe.M5, old)
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", RITHMIC_CHART_BARS).write("MESZ6" to Timeframe.M5, old)
         val server = FakeRithmicServer().apply { bars = 3000; filterHistoryRange = true }
         val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
         val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store)
@@ -793,6 +1001,10 @@ class RithmicBrokerTest {
         assertEquals(latest, bars.last().timeMs)
         assertEquals(latest - (RITHMIC_CHART_BARS - 1) * span, bars.first().timeMs)
         assertTrue(bars.zipWithNext().all { (a, b) -> b.timeMs - a.timeMs == span })
+        val replay = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).filter { it.int(Rf.BAR_PERIOD) == 5 }
+        assertTrue(replay.size >= 2)
+        assertTrue(replay[1].int(Rf.FINISH_INDEX)!!.toLong() <= (old.first().timeMs + span) / 1_000,
+            "the verified cache should be skipped while fetching older bars")
     }
 
     @Test fun desktopPreloadExpandsAStoredHistoryWithoutOpeningTheChart() = runTest {
@@ -800,7 +1012,7 @@ class RithmicBrokerTest {
         val span = Timeframe.M5.millis
         val latest = FAKE_TIME / span * span - span
         val old = List(2000) { i -> Candle(latest - (1999 - i) * span, 549900, 550100, 549850, 550000, 100) }
-        CandleCache(store, "rithmic-v2-${credentials().brokerId}", 3000).write("MESZ6" to Timeframe.M5, old)
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 3000).write("MESZ6" to Timeframe.M5, old)
         val server = FakeRithmicServer().apply { bars = 4000; filterHistoryRange = true; maxHistoryReplyBars = 1000 }
         val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
         val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 3000)
@@ -809,7 +1021,7 @@ class RithmicBrokerTest {
         assertEquals(3000, result.size)
         assertEquals(latest, result.last().timeMs)
         assertTrue(result.zipWithNext().all { (a, b) -> b.timeMs - a.timeMs == span })
-        assertEquals(result, CandleCache(store, "rithmic-v2-${credentials().brokerId}", 3000).read("MESZ6" to Timeframe.M5, FAKE_TIME))
+        assertEquals(result, CandleCache(store, "rithmic-v4-${credentials().brokerId}", 3000).read("MESZ6" to Timeframe.M5, FAKE_TIME))
     }
 
     @Test fun backgroundDepthStaysAtMinimumAndExplicitHistoryCanGrowToCapacity() = runTest {
@@ -817,7 +1029,7 @@ class RithmicBrokerTest {
         val span = Timeframe.M5.millis
         val latest = FAKE_TIME / span * span - span
         val old = List(2000) { i -> Candle(latest - (1999 - i) * span, 549900, 550100, 549850, 550000, 100) }
-        CandleCache(store, "rithmic-v2-${credentials().brokerId}", 4000).write("MESZ6" to Timeframe.M5, old)
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 4000).write("MESZ6" to Timeframe.M5, old)
         val server = FakeRithmicServer().apply { bars = 4500; filterHistoryRange = true; maxHistoryReplyBars = 1000 }
         val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
         val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store,
@@ -847,7 +1059,7 @@ class RithmicBrokerTest {
         assertEquals(RITHMIC_CHART_BARS, bars.size)
         assertEquals(latest, bars.last().timeMs)
         assertTrue(bars.zipWithNext().all { (a, b) -> b.timeMs - a.timeMs == span })
-        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size > 6)
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size >= 3)
     }
 
     private suspend fun TestScope.chart(server: FakeRithmicServer, store: CandleCacheStore): RithmicBroker {
@@ -867,7 +1079,8 @@ class RithmicBrokerTest {
         val server = FakeRithmicServer().apply { frontMonthAlias = true }
         val broker = chart(server, MemoryCandleStore())
         assertEquals(5, broker.history("@MES", Timeframe.M5).size)
-        val replay = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).single()
+        val replay = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).first()
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).all { it.str(Rf.SYMBOL) == "MES" })
         assertEquals("MES", replay.str(Rf.SYMBOL))
         assertEquals("CME", replay.str(Rf.EXCHANGE))
         assertEquals("MESZ6", server.requests(Rt.REQUEST_TIME_BAR_UPDATE).single().str(Rf.SYMBOL))
@@ -884,7 +1097,9 @@ class RithmicBrokerTest {
         // Back on a series that fell back in this session: straight to the dated contract, so its tail still loads.
         first.watch("@MES", Timeframe.M5)
         runCurrent()
-        assertEquals(listOf("MES", "MESZ6", "MES", "MESZ6", "MESZ6"), server.requests(Rt.REQUEST_TIME_BAR_REPLAY).map { it.str(Rf.SYMBOL) })
+        val replaySources = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).map { it.str(Rf.SYMBOL) }
+        assertEquals(listOf("MES", "MES"), replaySources.filter { it == "MES" })
+        assertTrue(replaySources.first() == "MES" && replaySources.last() == "MESZ6")
         first.disconnect()
         runCurrent()
         assertTrue(store.values.isEmpty(), store.values.keys.joinToString())
@@ -915,7 +1130,7 @@ class RithmicBrokerTest {
         val later = FakeRithmicServer().apply { frontMonthAlias = true; aliasBars = 0 }
         val broker = chart(later, store)
         assertEquals(5, broker.history("@MES", Timeframe.M5).size)
-        assertEquals(listOf("MES"), later.requests(Rt.REQUEST_TIME_BAR_REPLAY).map { it.str(Rf.SYMBOL) })
+        assertTrue(later.requests(Rt.REQUEST_TIME_BAR_REPLAY).all { it.str(Rf.SYMBOL) == "MES" })
     }
 
     /** The watch list's history is read whole in the background, so a chart opens from the cache and asks only for the bars since. */
@@ -928,21 +1143,23 @@ class RithmicBrokerTest {
         assertEquals(5, broker.history("@MES", Timeframe.M15).size)
         assertEquals(3, broker.history("MESZ6", Timeframe.H1).size)
         // The shown series stays the chart's; a continuous one replays its alias, as it does on the chart.
-        assertEquals(listOf("MES" to 5, "MES" to 15, "MESZ6" to 60), server.requests(Rt.REQUEST_TIME_BAR_REPLAY).map { it.str(Rf.SYMBOL) to it.int(Rf.BAR_PERIOD) })
+        assertEquals(listOf("MES" to 5, "MES" to 15, "MESZ6" to 60), server.requests(Rt.REQUEST_TIME_BAR_REPLAY).map { it.str(Rf.SYMBOL) to it.int(Rf.BAR_PERIOD) }.distinct())
         assertEquals(1, server.requests(Rt.REQUEST_TIME_BAR_UPDATE).size)
         assertEquals(3, store.values.size)
 
+        val previousReplays = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
         broker.watch("@MES", Timeframe.M15)
         runCurrent()
         assertEquals(5, broker.history("@MES", Timeframe.M15).size)
-        val tail = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).last()
-        assertEquals((broker.history("@MES", Timeframe.M15).last().timeMs / 1_000).toInt(), tail.int(Rf.START_INDEX))
+        val newest = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).drop(previousReplays).first()
+        assertTrue(newest.int(Rf.START_INDEX)!! <= broker.history("@MES", Timeframe.M15).last().timeMs / 1_000)
+        assertTrue(newest.int(Rf.FINISH_INDEX)!! >= broker.history("@MES", Timeframe.M15).last().timeMs / 1_000)
     }
 
     @Test fun cachedSeriesComeFromTheDiskAndAFailedOneStaysOffTheStatusLine() = runTest {
         val store = MemoryCandleStore()
         val saved = listOf(Candle(FAKE_TIME - 3_600_000, 550000, 550100, 549900, 550000, 7))
-        CandleCache(store, "rithmic-v2-${credentials().brokerId}", RITHMIC_CHART_BARS).write("MESZ6" to Timeframe.H1, saved)
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", RITHMIC_CHART_BARS).write("MESZ6" to Timeframe.H1, saved)
         val server = FakeRithmicServer()
         val broker = chart(server, store)
         val replays = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
@@ -967,7 +1184,7 @@ class RithmicBrokerTest {
         broker.watch("@MES", Timeframe.M5)
         runCurrent()
         assertEquals(3, broker.history("@MES", Timeframe.M5).size)
-        assertEquals(listOf("MES", "MESZ6"), server.requests(Rt.REQUEST_TIME_BAR_REPLAY).map { it.str(Rf.SYMBOL) })
+        assertEquals(listOf("MES", "MESZ6"), server.requests(Rt.REQUEST_TIME_BAR_REPLAY).map { it.str(Rf.SYMBOL) }.distinct())
         assertTrue(broker.market.value.quotes.containsKey("MESZ6"))
         val session = broker.openSession("ACC1")
         assertFalse(session.preview(OrderRequest("@MES", Side.BUY, OrderKind.MARKET, 100)).valid)
@@ -1013,6 +1230,137 @@ class RithmicBrokerTest {
         assertTrue(broker.market.value.quotes.containsKey("MESZ6"))
     }
 
+    @Test fun heartbeatSendFailureClosesTheSilentSocketAndReconnects() = runTest {
+        val server = FakeRithmicServer()
+        val broker = ready(server)
+        val ticker = server.plant(RithmicEnums.INFRA_TICKER)
+        ticker.failHeartbeatSend = true
+        advanceTimeBy(15_001); runCurrent()
+        assertTrue(ticker.closedByClient)
+        assertFalse(broker.market.value.connected)
+        advanceTimeBy(3_100); runCurrent()
+        assertTrue(broker.market.value.connected, broker.market.value.statusMessage)
+        assertNotSame(ticker, server.plant(RithmicEnums.INFRA_TICKER))
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun aPlantLostDuringLoginCannotProduceAConnectedState() = runTest {
+        val server = FakeRithmicServer()
+        server.afterPlantLogin = { if (it == RithmicEnums.INFRA_HISTORY) server.plant(RithmicEnums.INFRA_TICKER).drop() }
+        val broker = broker(server)
+        assertFailsWith<IllegalStateException> { broker.connect() }
+        runCurrent()
+        assertFalse(broker.market.value.connected)
+        assertFalse(broker.market.value.tradingReady)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun aLiveBarDoesNotBecomeTrustedJustBecauseTheDisconnectWasDetectedLate() = runTest {
+        var clockJump = 0L
+        val clock = { FAKE_TIME + testScheduler.currentTime + clockJump }
+        val server = FakeRithmicServer().apply { bars = 120; filterHistoryRange = true; historyNow = clock }
+        val store = MemoryCandleStore()
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, clock, candleCacheStore = store, chartCacheBars = 200)
+        broker.connect(); broker.watchAll(listOf("MESZ6" to Timeframe.H1, "MESZ6" to Timeframe.M5)); runCurrent()
+        advanceTimeBy(62_000); runCurrent()
+        val start = barStart(clock(), Timeframe.H1)
+        val fiveStart = barStart(clock(), Timeframe.M5)
+        val tradeAt = clock()
+        server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6")
+            double(Rf.TRADE_PRICE, 5600.0); int32(Rf.TRADE_SIZE, 2); int32(Rf.SSBOE, (tradeAt / 1_000).toInt())
+        }
+        runCurrent()
+        assertEquals(560000L, broker.history("MESZ6", Timeframe.H1).last { it.timeMs == start }.high)
+        assertEquals(560000L, broker.history("MESZ6", Timeframe.M5).last { it.timeMs == fiveStart }.high)
+        // Simulate a connection that was silent for two hours before its socket finally closed.
+        clockJump += 2 * Timeframe.H1.millis
+        server.plant(RithmicEnums.INFRA_TICKER).drop(); runCurrent()
+        assertTrue(broker.history("MESZ6", Timeframe.H1).none { it.timeMs == start },
+            "an unverified live bar must not become complete merely because wall time advanced")
+        assertTrue(broker.cachedHistory("MESZ6", Timeframe.H1).candles.none { it.timeMs == start })
+        assertTrue(broker.history("MESZ6", Timeframe.M5).none { it.timeMs == fiveStart })
+        val repaired = listOf(
+            Candle(start, 550000, 561000, 535000, 552000, 321),
+            Candle(start + Timeframe.H1.millis, 552000, 568000, 538000, 553000, 654),
+        )
+        val five = Candle(fiveStart, 550000, 565000, 532500, 553000, 222)
+        server.replayOverride = { request -> when (request.int(Rf.BAR_PERIOD)) {
+            60 -> repaired
+            5 -> listOf(five)
+            else -> null
+        } }
+        advanceTimeBy(3_100); runCurrent()
+        assertTrue(broker.market.value.connected, broker.market.value.statusMessage)
+        for (bar in repaired) {
+            assertEquals(bar, broker.history("MESZ6", Timeframe.H1).single { it.timeMs == bar.timeMs })
+            assertEquals(bar, broker.cachedHistory("MESZ6", Timeframe.H1).candles.single { it.timeMs == bar.timeMs })
+        }
+        assertEquals(five, broker.history("MESZ6", Timeframe.M5).single { it.timeMs == fiveStart })
+        assertEquals(five, broker.cachedHistory("MESZ6", Timeframe.M5).candles.single { it.timeMs == fiveStart })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun aLateHistoryReplyFromBeforeTheDisconnectCannotUpdateTheCache() = runTest {
+        val frame = Timeframe.H1
+        val anchor = barStart(FAKE_TIME, frame) - 3 * frame.millis
+        val old = listOf(Candle(anchor, 549900, 550100, 549850, 550000, 100))
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 200).write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { silentTimeReplay = { it.int(Rf.BAR_PERIOD) == 60 } }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 200)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        val replay = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).last { it.int(Rf.BAR_PERIOD) == 60 }
+        val requestId = requireNotNull(replay.userMsg())
+        server.plant(RithmicEnums.INFRA_TICKER).drop(); runCurrent()
+        assertFalse(broker.market.value.connected)
+        val hist = server.plant(RithmicEnums.INFRA_HISTORY)
+        for (time in listOf(anchor, anchor + frame.millis)) hist.push {
+            int32(Rf.TEMPLATE_ID, Rt.RESPONSE_TIME_BAR_REPLAY); string(Rf.USER_MSG, requestId)
+            string(Rf.RQ_HANDLER_RP_CODE, "0"); int32(Rf.BAR_MARKER, ((time + frame.millis) / 1_000).toInt())
+            double(Rf.OPEN_PRICE, 5500.0); double(Rf.HIGH_PRICE, 5501.0)
+            double(Rf.LOW_PRICE, 5499.0); double(Rf.CLOSE_PRICE, 5500.0)
+        }
+        hist.push { int32(Rf.TEMPLATE_ID, Rt.RESPONSE_TIME_BAR_REPLAY); string(Rf.USER_MSG, requestId); strings(Rf.RP_CODE, listOf("0")) }
+        runCurrent()
+        assertEquals(old, broker.cachedHistory("MESZ6", frame).candles, "a reply from the old connection cannot certify the gap")
+        assertTrue(broker.history("MESZ6", frame).none { it.timeMs == anchor + frame.millis })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun reconnectInsideTheSameHourRebuildsExtremesFromTheMissingMinutes() = runTest {
+        val start = barStart(FAKE_TIME, Timeframe.H1)
+        val initial = start + 10 * 60_000L + 10_000L
+        var clockJump = 0L
+        val clock = { initial + testScheduler.currentTime + clockJump }
+        val minutes = List(31) { i -> Candle(start + i * 60_000L,
+            if (i == 0) 550000 else 550100, if (i == 15) 560000 else 550200,
+            if (i == 15) 540000 else 549900, 550000, 5) }
+        val server = FakeRithmicServer().apply {
+            bars = 120; filterHistoryRange = true; historyNow = clock
+            replayOverride = { request -> if (request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && request.int(Rf.BAR_PERIOD) == 1) minutes else null }
+        }
+        val store = MemoryCandleStore()
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, clock, candleCacheStore = store, chartCacheBars = 200)
+        broker.connect(); broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        advanceTimeBy(2_100); runCurrent()
+        assertTrue(broker.history("MESZ6", Timeframe.H1).any { it.timeMs == start })
+        server.plant(RithmicEnums.INFRA_TICKER).drop(); runCurrent()
+        clockJump += 10 * 60_000L
+        advanceTimeBy(5_100); runCurrent()
+        assertTrue(broker.market.value.connected, broker.market.value.statusMessage)
+        val bar = broker.history("MESZ6", Timeframe.H1).last { it.timeMs == start }
+        assertEquals(550000L, bar.open)
+        assertEquals(560000L, bar.high)
+        assertEquals(540000L, bar.low)
+        assertTrue(broker.cachedHistory("MESZ6", Timeframe.H1).candles.none { it.timeMs == start },
+            "the reconstructed current hour remains display-only until it has closed and been replayed")
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun staleOrClearedQuotesNeverAllowTrading() = runTest {
         val server = FakeRithmicServer()
         var clock = FAKE_TIME
@@ -1032,53 +1380,735 @@ class RithmicBrokerTest {
         assertFalse(session.preview(request).valid)
     }
 
-    @Test fun tradesExtendTheFormingBarUntilTheServerClosesIt() = runTest {
+    @Test fun switchingToAnHourRebuildsItsFullPrefixAndNeverCachesTheFormingBar() = runTest {
+        val start = barStart(FAKE_TIME, Timeframe.H1)
+        var clock = start + 42 * 60_000 + 10_000
+        val boundary = barStart(clock, Timeframe.M1) + 60_000
+        val source = (0..42).map { i -> Candle(start + i * 60_000,
+            if (i == 0) 2717600 else 2717500, if (i == 4) 2718200 else 2718000,
+            if (i == 7) 2711675 else 2717000, 2717500, 10) }
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request -> if (request.int(Rf.BAR_PERIOD) == 1 && request.int(Rf.START_INDEX)?.toLong() == start / 1_000) source else null }
+        }
+        val store = MemoryCandleStore()
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { clock }, candleCacheStore = store)
+        broker.connect(); broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        assertTrue(broker.history("MESZ6", Timeframe.H1).none { it.timeMs == start }, "an unverified active bar is hidden")
+
+        // The live trade arrives while the historical prefix is still being joined.
+        clock = boundary + 500
+        server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6"); double(Rf.TRADE_PRICE, 27173.0)
+            int32(Rf.TRADE_SIZE, 3); int32(Rf.SSBOE, (boundary / 1_000).toInt())
+        }
+        runCurrent()
+        assertTrue(broker.history("MESZ6", Timeframe.H1).none { it.timeMs == start })
+        advanceTimeBy(boundary - (start + 42 * 60_000 + 10_000) + 1_001); runCurrent()
+        val expected = Candle(start, 2717600, 2718200, 2711675, 2717300, 433)
+        assertEquals(expected, broker.history("MESZ6", Timeframe.H1).last())
+
+        // A later, partial native time-bar update must not erase the verified opening or low.
+        server.plant(RithmicEnums.INFRA_HISTORY).push {
+            int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, "MESZ6"); int32(Rf.BAR_TYPE, RithmicEnums.BAR_MINUTE)
+            string(Rf.BAR_PERIOD, "60"); int32(Rf.BAR_MARKER, ((start + 3_600_000) / 1_000).toInt())
+            double(Rf.OPEN_PRICE, 27177.25); double(Rf.HIGH_PRICE, 27182.0); double(Rf.LOW_PRICE, 27172.75)
+            double(Rf.CLOSE_PRICE, 27173.0); int64(Rf.BAR_VOLUME, 353)
+        }
+        runCurrent()
+        assertEquals(expected, broker.history("MESZ6", Timeframe.H1).last())
+        assertTrue(broker.cachedHistory("MESZ6", Timeframe.H1).candles.none { it.timeMs == start })
+        broker.disconnect(); runCurrent()
+        assertTrue(CandleCache(store, "rithmic-v4-${credentials().brokerId}", RITHMIC_CHART_BARS)
+            .read("MESZ6" to Timeframe.H1, clock).none { it.timeMs == start })
+    }
+
+    @Test fun secondHistoryJoinsAnHourWithoutWaitingForTheNextMinute() = runTest {
+        val start = barStart(FAKE_TIME, Timeframe.H1)
+        var clock = start + 42 * 60_000 + 10_000
+        val initial = clock
+        val boundary = barStart(clock, Timeframe.ofSeconds(1)) + 1_000
+        val minuteStart = start + 42 * 60_000
+        val minutes = (0 until 42).map { i -> Candle(start + i * 60_000, 2717600, 2718200, 2711675, 2717500, 10) }
+        val seconds = (0..10).map { i -> Candle(minuteStart + i * 1_000L, 2717500, 2718000, 2717000, 2717500, 2) }
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request -> when {
+                request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && request.int(Rf.BAR_PERIOD) == 1 &&
+                    request.int(Rf.START_INDEX)?.toLong() == start / 1_000 -> minutes
+                request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND && request.int(Rf.BAR_PERIOD) == 1 &&
+                    request.int(Rf.START_INDEX)?.toLong() == minuteStart / 1_000 -> seconds
+                else -> null
+            } }
+        }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { clock })
+        broker.connect(); broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        clock = boundary + 500
+        server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6"); double(Rf.TRADE_PRICE, 27173.0)
+            int32(Rf.TRADE_SIZE, 3); int32(Rf.SSBOE, (boundary / 1_000).toInt())
+        }
+        runCurrent(); advanceTimeBy(boundary - initial + 1_001); runCurrent()
+        assertEquals(Candle(start, 2717600, 2718200, 2711675, 2717300, 445), broker.history("MESZ6", Timeframe.H1).last())
+        assertTrue(testScheduler.currentTime < 60_000)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun aGapInSecondHistoryFallsBackToCompletedMinutes() = runTest {
+        val start = barStart(FAKE_TIME, Timeframe.H1)
+        var clock = start + 42 * 60_000 + 10_000
+        val initial = clock
+        val boundary = barStart(clock, Timeframe.M1) + 60_000
+        val minutes = (0..42).map { i -> Candle(start + i * 60_000, 2717600, 2718200, 2711675, 2717500, 10) }
+        val seconds = (0..10).filter { it != 5 }.map { i -> Candle(start + 42 * 60_000 + i * 1_000L, 2717500, 2718000, 2717000, 2717500, 2) }
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request -> when {
+                request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && request.int(Rf.BAR_PERIOD) == 1 -> minutes
+                request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND && request.int(Rf.BAR_PERIOD) == 1 -> seconds
+                else -> null
+            } }
+        }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { clock })
+        broker.connect(); broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        clock = initial + 5_000
+        advanceTimeBy(5_000); runCurrent()
+        assertTrue(broker.history("MESZ6", Timeframe.H1).none { it.timeMs == start }, "missing seconds cannot produce a verified candle")
+        clock = boundary + 500
+        server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6"); double(Rf.TRADE_PRICE, 27173.0)
+            int32(Rf.TRADE_SIZE, 3); int32(Rf.SSBOE, (boundary / 1_000).toInt())
+        }
+        runCurrent(); advanceTimeBy(boundary - initial - 5_000 + 1_001); runCurrent()
+        assertEquals(Candle(start, 2717600, 2718200, 2711675, 2717300, 433), broker.history("MESZ6", Timeframe.H1).last())
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun silentSecondHistoryDoesNotBlockTheMinuteFallback() = runTest {
+        val start = barStart(FAKE_TIME, Timeframe.H1)
+        val initial = start + 42 * 60_000 + 10_000
+        val origin = testScheduler.currentTime
+        val clock = { initial + testScheduler.currentTime - origin }
+        val minutes = (0..42).map { i -> Candle(start + i * 60_000, 2717600, 2718200, 2711675, 2717500, 10) }
+        val server = FakeRithmicServer().apply {
+            silentSecondReplay = true
+            historyNow = clock
+            replayOverride = { request -> if (request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && request.int(Rf.BAR_PERIOD) == 1) minutes else null }
+        }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, clock)
+        broker.connect(); broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        advanceTimeBy(61_001); runCurrent()
+        assertEquals(Candle(start, 2717600, 2718200, 2711675, 2717500, 430), broker.history("MESZ6", Timeframe.H1).last())
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun missingPrefixStaysHiddenEvenWhenLiveBarsAndTradesArrive() = runTest {
+        val start = barStart(FAKE_TIME, Timeframe.H1)
+        var clock = start + 42 * 60_000 + 10_000
+        val initial = clock
+        val boundary = barStart(clock, Timeframe.M1) + 60_000
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request -> if (request.int(Rf.BAR_PERIOD) == 1 && request.int(Rf.START_INDEX)?.toLong() == start / 1_000) emptyList() else null }
+        }
+        val store = MemoryCandleStore()
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { clock }, candleCacheStore = store)
+        broker.connect(); broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        clock = boundary + 1_000
+        server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6"); double(Rf.TRADE_PRICE, 5502.0)
+            int32(Rf.TRADE_SIZE, 3); int32(Rf.SSBOE, (boundary / 1_000).toInt())
+        }
+        runCurrent(); advanceTimeBy(boundary - initial + 1_001); runCurrent()
+        assertTrue(broker.history("MESZ6", Timeframe.H1).none { it.timeMs == start })
+        assertTrue(broker.cachedHistory("MESZ6", Timeframe.H1).candles.none { it.timeMs == start })
+        assertTrue(broker.market.value.statusMessage.contains("补齐"))
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun aMissingMinuteInsideTheHourCannotProduceOrCacheAnIncompleteCandle() = runTest {
+        val start = barStart(FAKE_TIME, Timeframe.H1)
+        val initial = start + 42 * 60_000 + 10_000
+        val origin = testScheduler.currentTime
+        val clock = { initial + testScheduler.currentTime - origin }
+        val minutes = (0..42).filter { it != 7 }.map { i -> Candle(start + i * 60_000, 2717600, 2718200, 2717000, 2717500, 10) }
+        val seconds = (0..10).map { i -> Candle(start + 42 * 60_000 + i * 1_000L, 2717500, 2718000, 2717000, 2717500, 2) }
+        val server = FakeRithmicServer().apply {
+            historyNow = clock
+            replayOverride = { request -> when {
+                request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && request.int(Rf.BAR_PERIOD) == 1 -> minutes
+                request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND && request.int(Rf.BAR_PERIOD) == 1 -> seconds
+                else -> null
+            } }
+        }
+        val store = MemoryCandleStore()
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, clock, candleCacheStore = store)
+        broker.connect(); broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        advanceTimeBy(61_001); runCurrent()
+        assertTrue(broker.history("MESZ6", Timeframe.H1).none { it.timeMs == start })
+        assertTrue(broker.cachedHistory("MESZ6", Timeframe.H1).candles.none { it.timeMs == start })
+        assertTrue(broker.market.value.statusMessage.contains("补齐"))
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun rapidPeriodChangesCancelTheOldJoinAndRebuildTheReopenedHour() = runTest {
+        val start = barStart(FAKE_TIME, Timeframe.H1)
+        var clock = start + 42 * 60_000 + 10_000
+        val initial = clock
+        val boundary = barStart(clock, Timeframe.M1) + 60_000
+        val source = (0..42).map { i -> Candle(start + i * 60_000,
+            if (i == 0) 2717600 else 2717500, if (i == 4) 2718200 else 2718000,
+            if (i == 7) 2711675 else 2717000, 2717500, 10) }
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request ->
+                if (request.int(Rf.BAR_PERIOD) == 1) source.filter {
+                    it.timeMs / 1_000 >= (request.int(Rf.START_INDEX) ?: 0) &&
+                        it.timeMs / 1_000 < (request.int(Rf.FINISH_INDEX) ?: Int.MAX_VALUE)
+                } else null
+            }
+        }
+        val store = MemoryCandleStore()
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { clock }, candleCacheStore = store)
+        broker.connect(); broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        clock += 2_000; broker.watch("MESZ6", Timeframe.M5); runCurrent()
+        clock += 2_000; broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        clock = boundary + 500
+        server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6"); double(Rf.TRADE_PRICE, 27173.0)
+            int32(Rf.TRADE_SIZE, 3); int32(Rf.SSBOE, (boundary / 1_000).toInt())
+        }
+        runCurrent(); advanceTimeBy(boundary - initial + 1_001); runCurrent()
+        assertEquals(Candle(start, 2717600, 2718200, 2711675, 2717300, 433), broker.history("MESZ6", Timeframe.H1).last())
+        assertTrue(broker.cachedHistory("MESZ6", Timeframe.H1).candles.none { it.timeMs == start })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun legacyCacheWithAnUnverifiedFormingBarIsNotReused() = runTest {
+        val store = MemoryCandleStore()
+        val start = barStart(FAKE_TIME, Timeframe.H1)
+        val partial = Candle(start, 2717725, 2718200, 2717275, 2717300, 353)
+        for (oldVersion in listOf("v2", "v3"))
+            CandleCache(store, "rithmic-$oldVersion-${credentials().brokerId}", RITHMIC_CHART_BARS).write("MESZ6" to Timeframe.H1, listOf(partial))
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), FakeRithmicServer(), scope, { FAKE_TIME }, candleCacheStore = store)
+        broker.connect(); broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        assertFalse(partial in broker.history("MESZ6", Timeframe.H1))
+        assertTrue(broker.cachedHistory("MESZ6", Timeframe.H1).candles.none { it.timeMs == start })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun aClosedLiveBarIsNotCachedWhenItsAuthoritativeReplayIsUnavailable() = runTest {
+        val start = barStart(FAKE_TIME, Timeframe.H1)
+        var clock = start + 42 * 60_000 + 10_000
+        val initial = clock
+        val boundary = barStart(clock, Timeframe.M1) + 60_000
+        val source = (0..42).map { i -> Candle(start + i * 60_000, 2717600, 2718200, 2711675, 2717500, 10) }
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request ->
+                when {
+                    request.int(Rf.BAR_PERIOD) == 1 && request.int(Rf.START_INDEX)?.toLong() == start / 1_000 -> source
+                    request.int(Rf.BAR_PERIOD) == 60 && request.int(Rf.START_INDEX)?.toLong() == (start - Timeframe.H1.millis) / 1_000 -> emptyList()
+                    else -> null
+                }
+            }
+        }
+        val store = MemoryCandleStore()
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { clock }, candleCacheStore = store)
+        broker.connect(); broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        clock = boundary + 1_000
+        advanceTimeBy(boundary - initial + 1_001); runCurrent()
+        assertEquals(start, broker.history("MESZ6", Timeframe.H1).last().timeMs)
+        clock = start + 3_600_000 + 1_000
+        server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6"); double(Rf.TRADE_PRICE, 27190.0)
+            int32(Rf.TRADE_SIZE, 1); int32(Rf.SSBOE, (clock / 1_000).toInt())
+        }
+        runCurrent(); advanceTimeBy(2_001); runCurrent()
+        assertTrue(broker.cachedHistory("MESZ6", Timeframe.H1).candles.none { it.timeMs == start })
+        broker.disconnect(); runCurrent()
+        assertTrue(CandleCache(store, "rithmic-v4-${credentials().brokerId}", RITHMIC_CHART_BARS)
+            .read("MESZ6" to Timeframe.H1, clock).none { it.timeMs == start })
+    }
+
+    @Test fun cachedTimeChartShowsLatestTwoThousandBeforeJoiningALargeGap() = runTest {
+        val frame = Timeframe.M5
+        val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
+        val anchor = latest - 3_200 * frame.millis
+        val old = List(10) { i -> Candle(anchor - (9 - i) * frame.millis, 549900, 550100, 549850, 550000, 100) }
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 6_000).write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { bars = 5_000; filterHistoryRange = true }
+        server.silentTimeReplay = { request -> request.int(Rf.BAR_PERIOD) == 5 &&
+            server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 } >= 4 }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store,
+            chartCacheBars = 5_000, chartCacheCapacity = 6_000)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        val visible = broker.history("MESZ6", frame)
+        assertEquals(latest, visible.last().timeMs)
+        assertTrue(visible.all { it.timeMs > anchor }, "a disconnected old cache must not look joined")
+        assertTrue(visible.count { it.timeMs > anchor } >= 1_999)
+        assertEquals(old, broker.cachedHistory("MESZ6", frame).candles, "an unjoined gap must not overwrite the cache")
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun automaticTimeHistoryStopsAtTheDesktopLimitWithoutSavingAnUnjoinedTail() = runTest {
+        val frame = Timeframe.M5
+        val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
+        val anchor = latest - 3_200 * frame.millis
+        val old = listOf(Candle(anchor, 549900, 550100, 549850, 550000, 100))
+        val store = MemoryCandleStore()
+        val cache = CandleCache(store, "rithmic-v4-${credentials().brokerId}", 6_000)
+        cache.write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { bars = 5_000; filterHistoryRange = true }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { FAKE_TIME }, candleCacheStore = store,
+            chartCacheBars = 2_000, chartCacheCapacity = 6_000, automaticHistoryLimit = 2_000)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        val visible = broker.history("MESZ6", frame)
+        assertTrue(visible.isNotEmpty() && visible.size <= 2_001)
+        assertTrue(visible.all { it.timeMs > anchor })
+        assertEquals(old, cache.read("MESZ6" to frame, FAKE_TIME))
+        val oldestRequest = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).filter { it.int(Rf.BAR_PERIOD) == 5 }
+            .minOf { it.int(Rf.START_INDEX)!! }
+        assertTrue(oldestRequest > anchor / 1_000)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun joinedRecentGapIsCachedBeforeSlowOlderHistoryCompletes() = runTest {
+        val frame = Timeframe.M5
+        val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
+        val anchor = latest - 100 * frame.millis
+        val old = List(5) { i -> Candle(anchor - (4 - i) * frame.millis, 549900, 550100, 549850, 550000, 100) }
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 3_000).write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { bars = 5_000; filterHistoryRange = true }
+        server.silentTimeReplay = { request -> request.int(Rf.BAR_PERIOD) == 5 &&
+            server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 } >= 2 }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 3_000)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 } >= 2)
+        val saved = broker.cachedHistory("MESZ6", frame).candles
+        assertEquals(old.first().timeMs, saved.first().timeMs)
+        assertEquals(latest, saved.last().timeMs)
+        assertTrue(saved.zipWithNext().all { (a, b) -> b.timeMs - a.timeMs == frame.millis })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun aGapLargerThanTheInitialChartDepthIsSavedThroughTheCachedAnchor() = runTest {
+        val frame = Timeframe.M5
+        val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
+        val anchor = latest - 3_200 * frame.millis
+        val old = List(5) { i -> Candle(anchor - (4 - i) * frame.millis, 549900, 550100, 549850, 550000, 100) }
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 6_000).write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { bars = 5_000; filterHistoryRange = true }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store,
+            chartCacheBars = 2_500, chartCacheCapacity = 6_000)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        val saved = broker.cachedHistory("MESZ6", frame).candles
+        assertEquals(old.first().timeMs, saved.first().timeMs)
+        assertEquals(latest, saved.last().timeMs)
+        assertTrue(saved.size > 3_200)
+        assertTrue(saved.zipWithNext().all { (a, b) -> b.timeMs - a.timeMs == frame.millis })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun cachedTimeChartDoesNotInventBarsAfterAnEarlyMarketClose() = runTest {
+        val frame = Timeframe.M5
+        val anchor = FAKE_TIME - 12 * 3_600_000L
+        val old = listOf(Candle(anchor, 549900, 550100, 549850, 550000, 100))
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 3_000).write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { bars = 0; filterHistoryRange = true }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 3_000)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        assertEquals(old, broker.history("MESZ6", frame))
+        assertEquals(old, broker.cachedHistory("MESZ6", frame).candles)
+        val first = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).first { it.int(Rf.BAR_PERIOD) == 5 }
+        assertEquals((anchor / 1_000).toInt(), first.int(Rf.START_INDEX))
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun backgroundRefreshFillsAStaleCacheWithoutCachingTheFormingCandle() = runTest {
+        val frame = Timeframe.ofMinutes(3)
+        val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
+        val anchor = latest - 100 * frame.millis
+        val old = List(5) { i -> Candle(anchor - (4 - i) * frame.millis, 549900, 550100, 549850, 550000, 100) }
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 3_000).write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { bars = 1_000; filterHistoryRange = true }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 3_000)
+        broker.connect(); broker.preloadHistory(listOf("MESZ6" to frame)); runCurrent()
+        val saved = broker.cachedHistory("MESZ6", frame).candles
+        assertTrue(saved.any { it.timeMs == old.first().timeMs }, "the previous cache remains connected")
+        assertEquals(latest, saved.last().timeMs)
+        assertTrue(saved.zipWithNext().all { (a, b) -> b.timeMs - a.timeMs == frame.millis })
+        assertTrue(saved.none { it.timeMs > FAKE_TIME - frame.millis })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun oneBackgroundRequestReservesTheOtherSlotForTheVisibleChart() = runTest {
+        val server = FakeRithmicServer().apply { bars = 20; filterHistoryRange = true }
+        val m3 = Timeframe.ofMinutes(3)
+        val m10 = Timeframe.ofMinutes(10)
+        server.silentTimeReplay = { it.int(Rf.BAR_PERIOD) in listOf(3, 10) }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = MemoryCandleStore(), chartCacheBars = 20)
+        broker.connect(); broker.preloadHistory(listOf("MESZ6" to m3, "MESZ6" to m10, "MESZ6" to Timeframe.M15)); runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).any { it.int(Rf.BAR_PERIOD) == 3 })
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).none { it.int(Rf.BAR_PERIOD) == 10 })
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).none { it.int(Rf.BAR_PERIOD) == 15 }, "one background slot is reserved")
+        broker.watch("MESZ6", Timeframe.M5); runCurrent()
+        assertTrue(broker.history("MESZ6", Timeframe.M5).isNotEmpty(), "the open chart uses the reserved slot")
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun allRecentTimeframesStartBeforeDeepBackgroundBackfill() = runTest {
+        val frames = listOf(3, 5, 10).map(Timeframe::ofMinutes)
+        val server = FakeRithmicServer().apply { bars = 5_000; filterHistoryRange = true }
+        server.silentTimeReplay = { request ->
+            val period = request.int(Rf.BAR_PERIOD)
+            period in listOf(3, 5) && server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == period } >= 4
+        }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = MemoryCandleStore(), chartCacheBars = 3_000)
+        broker.connect(); broker.preloadHistory(frames.map { "MESZ6" to it }); runCurrent()
+        assertTrue(broker.history("MESZ6", frames[2]).size >= 2_000, "the third interval gets its recent bars before deep pages wait")
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun interruptedBackgroundGapKeepsThePreviousCache() = runTest {
+        val frame = Timeframe.M5
+        val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
+        val anchor = latest - 3_200 * frame.millis
+        val old = List(5) { i -> Candle(anchor - (4 - i) * frame.millis, 549900, 550100, 549850, 550000, 100) }
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 6_000).write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { bars = 5_000; filterHistoryRange = true }
+        server.silentTimeReplay = { it.int(Rf.BAR_PERIOD) == 5 && server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { q -> q.int(Rf.BAR_PERIOD) == 5 } >= 4 }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store,
+            chartCacheBars = 2_500, chartCacheCapacity = 6_000)
+        broker.connect(); broker.preloadHistory(listOf("MESZ6" to frame)); runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 } >= 4)
+        assertEquals(old, broker.cachedHistory("MESZ6", frame).candles)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun backgroundRefreshDoesNotCreateBarsAfterAnEarlyClose() = runTest {
+        val frame = Timeframe.M5
+        val old = listOf(Candle(FAKE_TIME - 12 * 3_600_000L, 549900, 550100, 549850, 550000, 100))
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 3_000).write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { bars = 0; filterHistoryRange = true }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 3_000)
+        broker.connect(); broker.preloadHistory(listOf("MESZ6" to frame)); runCurrent()
+        assertEquals(old, broker.cachedHistory("MESZ6", frame).candles)
+        val count = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(count, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size, "an empty session is not polled continuously")
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun malformedReplayIsNotTreatedAsAnEmptyMarketGapOrSaved() = runTest {
+        val frame = Timeframe.M5
+        val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
+        val old = listOf(Candle(latest - 100 * frame.millis, 549900, 550100, 549850, 550000, 100))
+        val store = MemoryCandleStore()
+        CandleCache(store, "rithmic-v4-${credentials().brokerId}", 3_000).write("MESZ6" to frame, old)
+        val server = FakeRithmicServer().apply { malformedTimeReplay = { it.int(Rf.BAR_PERIOD) == 5 } }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 3_000)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).any { it.int(Rf.BAR_PERIOD) == 5 })
+        assertEquals(old, broker.cachedHistory("MESZ6", frame).candles, "a malformed row must not certify the gap")
+        broker.disconnect(); runCurrent()
+        assertEquals(old, CandleCache(store, "rithmic-v4-${credentials().brokerId}", 3_000)
+            .read("MESZ6" to frame, FAKE_TIME))
+    }
+
+    @Test fun restoredContinuousSymbolIsResolvedEvenWhenDatedSpecsAlreadyExist() = runTest {
+        val server = FakeRithmicServer().apply { frontMonthAlias = true }
+        val broker = broker(server)
+        broker.connect()
+        assertTrue(broker.instruments.any { it.symbol == "MESZ6" })
+        assertTrue(broker.instruments.none { it.symbol == "@MES" })
+        broker.watch("@MES", Timeframe.M5); runCurrent()
+        assertTrue(broker.history("@MES", Timeframe.M5).isNotEmpty())
+        assertTrue(server.requests(Rt.REQUEST_FRONT_MONTH).any { it.str(Rf.SYMBOL) == "MES" })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun defaultLoginDoesNotWaitForUnrelatedContractSpecifications() = runTest {
+        val server = FakeRithmicServer().apply {
+            frontMonthAlias = true
+            fillHistoryListed = false
+            silentReferenceData = { it.str(Rf.SYMBOL) == "MESH7" }
+        }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME })
+        val login = async { broker.connect() }
+        runCurrent()
+        assertTrue(login.isCompleted, "a slow unrelated contract must not hold up login")
+        assertTrue(broker.instruments.any { it.symbol == "@MES" })
+        broker.watch("@MES", Timeframe.M5); runCurrent()
+        assertTrue(broker.history("@MES", Timeframe.M5).isNotEmpty())
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun newestTwoThousandBarsArriveBeforeBackfillAndOtherChartsAreNotBlocked() = runTest {
+        val origin = testScheduler.currentTime
+        val clock = { FAKE_TIME + testScheduler.currentTime - origin }
+        val server = FakeRithmicServer().apply { bars = 5_000; filterHistoryRange = true; historyNow = clock }
+        server.silentTimeReplay = { request -> request.int(Rf.BAR_PERIOD) == 60 &&
+            server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 60 } >= 4 }
+        val store = MemoryCandleStore()
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, clock, candleCacheStore = store, chartCacheBars = 3_000)
+        broker.connect()
+        val hour = "MESZ6" to Timeframe.H1
+        val five = "MESZ6" to Timeframe.M5
+        broker.watchAll(listOf(hour)); runCurrent()
+        assertEquals(2_000, broker.history(hour.first, hour.second).size)
+        val before = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 60 }
+        assertEquals(4, before, "the older backfill is waiting for the server")
+        val first = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).first { it.int(Rf.BAR_PERIOD) == 60 }
+        assertEquals(321 * 3_600, first.int(Rf.FINISH_INDEX)!! - first.int(Rf.START_INDEX)!!)
+        broker.watchAll(listOf(hour, five)); broker.watchAll(listOf(hour, five)); runCurrent()
+        assertEquals(before, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 60 },
+            "repeated focus notifications must not restart the ongoing backfill")
+        assertTrue(broker.history(five.first, five.second).isNotEmpty(), "another chart must not wait for this backfill")
+        assertTrue(broker.cachedHistory(hour.first, hour.second).candles.isEmpty(), "unfinished history is not a cache checkpoint")
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun emptySessionGapNearTwoThousandDoesNotPreventFindingTheOlderBars() = runTest {
+        val frame = Timeframe.M5
+        val latest = FAKE_TIME / frame.millis * frame.millis - frame.millis
+        val recent = List(1_999) { i -> Candle(latest - (1_998 - i) * frame.millis, 549900, 550100, 549850, 550000, 100) }
+        val older = recent.first().copy(timeMs = recent.first().timeMs - 1_000 * frame.millis)
+        val source = listOf(older) + recent
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request -> if (request.int(Rf.BAR_PERIOD) == 5) {
+                val from = request.int(Rf.START_INDEX)!!.toLong() * 1_000
+                val until = request.int(Rf.FINISH_INDEX)!!.toLong() * 1_000
+                source.filter { it.timeMs + frame.millis in from..until }
+            } else null }
+        }
+        server.silentTimeReplay = { request -> request.int(Rf.BAR_PERIOD) == 5 &&
+            server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 } >= 7 }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, chartCacheBars = 10_000)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        assertEquals(2_000, broker.history("MESZ6", frame).size)
+        assertEquals(older.timeMs, broker.history("MESZ6", frame).first().timeMs)
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 } < 30,
+            "after an empty narrow window the search must widen across the session break")
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun olderBackfillTimeoutDoesNotStopAnAlreadyVerifiedLiveCandle() = runTest {
+        val origin = testScheduler.currentTime
+        val clock = { FAKE_TIME + testScheduler.currentTime - origin }
+        val server = FakeRithmicServer().apply { bars = 5_000; filterHistoryRange = true; historyNow = clock }
+        server.silentTimeReplay = { request -> request.int(Rf.BAR_PERIOD) == 60 &&
+            server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 60 } >= 4 }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, clock, chartCacheBars = 3_000)
+        broker.connect(); broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        advanceTimeBy(62_000); runCurrent()
+        val tradeTime = clock() + 1_000
+        server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6")
+            double(Rf.TRADE_PRICE, 5504.0); int32(Rf.TRADE_SIZE, 2); int32(Rf.SSBOE, (tradeTime / 1_000).toInt())
+        }
+        runCurrent()
+        assertEquals(550400L, broker.history("MESZ6", Timeframe.H1).last().close)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun mobileHistoryShowsTheRecentTwoThousandBeforeTheOlderBackfillCompletes() = runTest {
+        val origin = testScheduler.currentTime
+        val clock = { FAKE_TIME + testScheduler.currentTime - origin }
+        val server = FakeRithmicServer().apply { bars = 5_000; filterHistoryRange = true; historyNow = clock }
+        server.silentTimeReplay = { request -> request.int(Rf.BAR_PERIOD) == 5 &&
+            server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 } >= 4 }
+        val store = MemoryCandleStore()
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, clock, candleCacheStore = store,
+            chartCacheBars = 10_000)
+        broker.connect(); broker.watch("MESZ6", Timeframe.M5); runCurrent()
+        val visible = broker.history("MESZ6", Timeframe.M5)
+        assertEquals(2_000, visible.size)
+        assertTrue(visible.zipWithNext().all { (a, b) -> b.timeMs - a.timeMs == Timeframe.M5.millis })
+        assertTrue(broker.cachedHistory("MESZ6", Timeframe.M5).candles.isEmpty())
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun unavailableContinuousAliasFallsBackWithoutScanningEveryHistoricalWindow() = runTest {
         val server = FakeRithmicServer()
-        val broker = ready(server)
-        val lastClose = FAKE_TIME / 1_000 / 300 * 300 * 1_000
-        val tradeTime = lastClose + 60_000
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, chartCacheBars = 3_000)
+        broker.connect(); broker.searchInstruments("MES"); broker.watch("@MES", Timeframe.M5); runCurrent()
+        assertTrue(broker.history("@MES", Timeframe.M5).isNotEmpty())
+        assertEquals(1, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.str(Rf.SYMBOL) == "MES" })
+        assertTrue(broker.cachedHistory("@MES", Timeframe.M5).candles.isEmpty())
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun aFirstPageIsNotCachedWhileTheRemainingHistoryIsUnconfirmed() = runTest {
+        val origin = testScheduler.currentTime
+        val clock = { FAKE_TIME + testScheduler.currentTime - origin }
+        val server = FakeRithmicServer().apply { bars = 5_000; filterHistoryRange = true; historyNow = clock }
+        server.silentTimeReplay = { request -> request.int(Rf.BAR_PERIOD) == 60 &&
+            server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 60 } >= 2 }
+        val store = MemoryCandleStore()
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, clock, candleCacheStore = store, chartCacheBars = 3_000)
+        broker.connect(); broker.watch("MESZ6", Timeframe.H1); runCurrent()
+        assertTrue(broker.history("MESZ6", Timeframe.H1).isNotEmpty(), "the first page may be displayed")
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 60 } >= 2)
+        advanceTimeBy(6_000); runCurrent()
+        assertTrue(broker.cachedHistory("MESZ6", Timeframe.H1).candles.isEmpty(), "an unfinished replay is not a cache checkpoint")
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun tradesExtendTheVerifiedFormingBarAndPartialServerUpdatesCannotReplaceIt() = runTest {
+        val server = FakeRithmicServer()
+        val broker = verifiedCharts(server, listOf("MESZ6" to Timeframe.M5))
+        val tradeTime = FAKE_TIME + testScheduler.currentTime + 1_000
         server.plant(RithmicEnums.INFRA_TICKER).push { int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6"); double(Rf.TRADE_PRICE, 5502.0); int32(Rf.TRADE_SIZE, 3); int32(Rf.SSBOE, (tradeTime / 1_000).toInt()) }
         runCurrent()
         val forming = broker.history("MESZ6", Timeframe.M5).last()
-        assertEquals(Candle(lastClose, 550200, 550200, 550200, 550200, 3), forming)
+        assertEquals(550200L, forming.close)
         server.plant(RithmicEnums.INFRA_HISTORY).push {
-            int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, "MESZ6"); int32(Rf.BAR_MARKER, ((lastClose + 300_000) / 1_000).toInt())
+            int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, "MESZ6"); int32(Rf.BAR_MARKER, ((forming.timeMs + 300_000) / 1_000).toInt())
             double(Rf.OPEN_PRICE, 5501.0); double(Rf.HIGH_PRICE, 5503.0); double(Rf.LOW_PRICE, 5500.0); double(Rf.CLOSE_PRICE, 5502.5); int64(Rf.BAR_VOLUME, 40)
         }
         runCurrent()
-        assertEquals(Candle(lastClose, 550100, 550300, 550000, 550250, 40), broker.history("MESZ6", Timeframe.M5).last())
-        assertEquals(4, broker.history("MESZ6", Timeframe.M5).size)
+        assertEquals(forming, broker.history("MESZ6", Timeframe.M5).last())
+    }
+
+    @Test fun theNativeMinuteCloseUpdatesTheChartBeforeHistoricalReplay() = runTest {
+        val symbol = "MESZ6"
+        val frame = Timeframe.M5
+        val fiveHours = Timeframe.ofMinutes(300)
+        val start = barStart(FAKE_TIME, frame)
+        val end = start + frame.millis
+        var clock = end - 30_000L
+        val server = FakeRithmicServer().apply { replayOverride = { emptyList() } }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { clock })
+        broker.connect()
+        broker.watchAll(listOf(symbol to frame, symbol to fiveHours))
+        runCurrent()
+
+        val historyPlant = server.plant(RithmicEnums.INFRA_HISTORY)
+        fun nativeClose(exchange: String = "CME", snapshot: Boolean = false) = historyPlant.push {
+            int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, exchange)
+            int32(Rf.BAR_TYPE, RithmicEnums.BAR_MINUTE); string(Rf.BAR_PERIOD, "300")
+            int32(Rf.BAR_MARKER, (end / 1_000).toInt()); bool(Rf.IS_SNAPSHOT, snapshot)
+            double(Rf.OPEN_PRICE, 7417.75); double(Rf.HIGH_PRICE, 7419.25); double(Rf.LOW_PRICE, 7416.75)
+            double(Rf.CLOSE_PRICE, 7418.5); int64(Rf.BAR_VOLUME, 579)
+        }
+        nativeClose(); runCurrent()
+        assertTrue(broker.history(symbol, frame).isEmpty(), "a client must not publish a forming snapshot as a close")
+        clock = end - 1_200L
+        nativeClose(exchange = "CBOT"); nativeClose(snapshot = true); runCurrent()
+        assertTrue(broker.history(symbol, frame).isEmpty())
+        nativeClose(); runCurrent()
+        val closed = Candle(start, 741775, 741925, 741675, 741850, 579)
+        assertEquals(listOf(closed), broker.history(symbol, frame))
+        assertTrue(broker.history(symbol, fiveHours).isEmpty(), "the native 300 seconds are not 300 minutes")
+        assertTrue(broker.cachedHistory(symbol, frame).candles.isEmpty())
+
+        val ticker = server.plant(RithmicEnums.INFRA_TICKER)
+        fun trade(at: Long) = ticker.push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, symbol); int32(Rf.SSBOE, (at / 1_000).toInt())
+            double(Rf.TRADE_PRICE, 7419.0); int32(Rf.TRADE_SIZE, 2)
+        }
+        trade(end - 1_000L); runCurrent()
+        assertEquals(listOf(closed), broker.history(symbol, frame), "a late trade cannot rewrite the native close")
+        clock = end
+        trade(end); runCurrent()
+        assertEquals(listOf(closed, Candle(end, 741900, 741900, 741900, 741900, 2)), broker.history(symbol, frame))
+        val minuteRequests = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 }
+        advanceTimeBy(6_000); runCurrent()
+        assertEquals(minuteRequests, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 })
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun theFirstTradeStartsTheNewBucketWhileTheMissedCloseIsRetried() = runTest {
+        val symbol = "MESZ6"
+        val frame = Timeframe.M5
+        val start = barStart(FAKE_TIME, frame)
+        val end = start + frame.millis
+        var clock = end - 3_000L
+        val closed = Candle(start, 741775, 741925, 741675, 741850, 579)
+        var retries = 0
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request ->
+                if (request.int(Rf.BAR_PERIOD) == 5 && request.int(Rf.START_INDEX)?.toLong() == (start - frame.millis) / 1_000 &&
+                    ++retries == 3) listOf(closed) else emptyList()
+            }
+        }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { clock })
+        broker.connect(); broker.watch(symbol, frame); runCurrent()
+        assertTrue(broker.history(symbol, frame).isEmpty())
+        clock = end + 1_000L
+        server.plant(RithmicEnums.INFRA_TICKER).push {
+            int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, symbol); int32(Rf.SSBOE, (clock / 1_000).toInt())
+            double(Rf.TRADE_PRICE, 7419.0); int32(Rf.TRADE_SIZE, 2)
+        }
+        runCurrent()
+        val forming = Candle(end, 741900, 741900, 741900, 741900, 2)
+        assertEquals(listOf(forming), broker.history(symbol, frame))
+        advanceTimeBy(5_001); runCurrent()
+        assertEquals(2, retries)
+        assertEquals(listOf(forming), broker.history(symbol, frame))
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals(listOf(closed, forming), broker.history(symbol, frame))
+        advanceTimeBy(40_000); runCurrent()
+        assertEquals(3, retries)
+        broker.disconnect(); runCurrent()
     }
 
     /** Each open chart keeps its own live bars: a bar names its interval, and a trade extends every intraday chart of its contract. */
     @Test fun severalChartsStayLiveAtOnceAndEachGetsItsOwnBars() = runTest {
         val server = FakeRithmicServer()
-        val broker = ready(server)
         val m15 = Timeframe.M15
         val s30 = Timeframe.ofSeconds(30)
-        broker.watchAll(listOf("MESZ6" to Timeframe.M5, "MESZ6" to m15, "MESZ6" to s30))
-        runCurrent()
+        val broker = verifiedCharts(server, listOf("MESZ6" to Timeframe.M5, "MESZ6" to m15, "MESZ6" to s30))
         fun updates() = server.requests(Rt.REQUEST_TIME_BAR_UPDATE).map { Triple(it.int(Rf.REQUEST), it.int(Rf.BAR_TYPE), it.int(Rf.BAR_PERIOD)) }
         assertEquals(listOf(Triple(RithmicEnums.REQUEST_SUBSCRIBE, RithmicEnums.BAR_MINUTE, 5), Triple(RithmicEnums.REQUEST_SUBSCRIBE, RithmicEnums.BAR_MINUTE, 15),
             Triple(RithmicEnums.REQUEST_SUBSCRIBE, RithmicEnums.BAR_SECOND, 30)), updates(), "the chart already open is not subscribed again")
-        assertEquals(3, broker.history("MESZ6", m15).size)
-        assertEquals(3, broker.history("MESZ6", s30).size)
+        assertTrue(broker.history("MESZ6", m15).isNotEmpty())
+        assertTrue(broker.history("MESZ6", s30).isNotEmpty())
         assertTrue(broker.history("MESZ6", s30).zipWithNext().all { (a, b) -> b.timeMs - a.timeMs == 30_000L }, "second bars are timed by their own period")
 
-        // A closed 15 minute bar goes to the 15 minute chart alone.
+        // A native update with unknown coverage must not overwrite either verified chart.
         val before5 = broker.history("MESZ6", Timeframe.M5)
-        val close15 = FAKE_TIME / 1_000 / 900 * 900 * 1_000 + 900_000
+        val before15 = broker.history("MESZ6", m15)
+        val close15 = before15.last().timeMs + m15.millis
         server.plant(RithmicEnums.INFRA_HISTORY).push {
             int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, "MESZ6"); int32(Rf.BAR_TYPE, RithmicEnums.BAR_MINUTE); string(Rf.BAR_PERIOD, "15")
             int32(Rf.BAR_MARKER, (close15 / 1_000).toInt())
             double(Rf.OPEN_PRICE, 5501.0); double(Rf.HIGH_PRICE, 5503.0); double(Rf.LOW_PRICE, 5500.0); double(Rf.CLOSE_PRICE, 5502.5); int64(Rf.BAR_VOLUME, 40)
         }
         runCurrent()
-        assertEquals(Candle(close15 - 900_000, 550100, 550300, 550000, 550250, 40), broker.history("MESZ6", m15).last())
+        assertEquals(before15, broker.history("MESZ6", m15))
         assertEquals(before5, broker.history("MESZ6", Timeframe.M5))
 
         // A trade extends the forming bar of every intraday chart of the contract.
-        val tradeTime = FAKE_TIME / 1_000 / 300 * 300 * 1_000 + 70_000
+        val tradeTime = FAKE_TIME + testScheduler.currentTime + 1_000
         server.plant(RithmicEnums.INFRA_TICKER).push { int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6"); double(Rf.TRADE_PRICE, 5504.0); int32(Rf.TRADE_SIZE, 2); int32(Rf.SSBOE, (tradeTime / 1_000).toInt()) }
         runCurrent()
         assertEquals(550400L, broker.history("MESZ6", Timeframe.M5).last().close)
@@ -1099,7 +2129,243 @@ class RithmicBrokerTest {
         runCurrent()
         assertEquals(550500L, broker.history("MESZ6", s30).last().close)
         assertEquals(closed, broker.history("MESZ6", m15), "a chart that is closed keeps what it had and takes no more trades")
-        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size <= replays + 1, "only the chart being worked on may be read again")
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).drop(replays).none { it.int(Rf.BAR_PERIOD) == 15 },
+            "the closed chart must not be read again")
+    }
+
+    @Test fun threeSymbolsStayLiveWhenTheFocusedTabChanges() = runTest {
+        val server = FakeRithmicServer().apply { knownSymbols["MNQZ6"] = "CME"; knownSymbols["MCLF7"] = "CME" }
+        val series = listOf("MESZ6" to Timeframe.M5, "MNQZ6" to Timeframe.M1, "MCLF7" to Timeframe.M15)
+        val broker = verifiedCharts(server, series)
+        assertTrue(series.all { (symbol, frame) -> broker.history(symbol, frame).isNotEmpty() })
+        broker.watchAll(listOf(series[1], series[0], series[2])); runCurrent()
+        series.forEachIndexed { index, (symbol, frame) ->
+            val tradeTime = FAKE_TIME + testScheduler.currentTime + 1_000
+            server.plant(RithmicEnums.INFRA_TICKER).push {
+                int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, symbol)
+                double(Rf.TRADE_PRICE, 5501.0 + index); int32(Rf.TRADE_SIZE, 1); int32(Rf.SSBOE, (tradeTime / 1_000).toInt())
+            }
+        }
+        runCurrent()
+        series.forEachIndexed { index, (symbol, frame) -> assertEquals(550100L + index * 100L, broker.history(symbol, frame).last().close) }
+        broker.watchAll(listOf(series[1], series[0])); runCurrent()
+        val removals = server.requests(Rt.REQUEST_TIME_BAR_UPDATE).filter { it.int(Rf.REQUEST) == RithmicEnums.REQUEST_UNSUBSCRIBE }
+        assertTrue(removals.any { it.str(Rf.SYMBOL) == "MCLF7" && it.int(Rf.BAR_PERIOD) == 15 })
+        assertTrue(removals.none { it.str(Rf.SYMBOL) == "MNQZ6" || it.str(Rf.SYMBOL) == "MESZ6" })
+    }
+
+    @Test fun nativeRangeReplaysOnlyTheGapAndBridgesMoreThanTwoThousandBars() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val nowSeconds = (FAKE_TIME / 1_000).toInt()
+        val anchor = nowSeconds - 3_200
+        val old = (anchor - 2..anchor).map { seconds ->
+            RangeCandle("seq:$seconds:0:s$seconds", seconds * 1_000L, 550000, 550300, 549900, 550075, 120)
+        }
+        val store = MemoryCandleStore()
+        val cache = RangeHistoryCache(store, "rithmic-${credentials().brokerId}", 6_000)
+        cache.writeVerified(series, old, FAKE_TIME)
+        val server = FakeRithmicServer().apply { rangeReplayRows = (anchor..nowSeconds - 1).map { it to "s$it" } }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store,
+            chartCacheBars = 5_000, chartCacheCapacity = 6_000)
+        broker.connect(); broker.watchRangeCharts(setOf(series)); runCurrent()
+        val requests = server.requests(Rt.REQUEST_TICK_BAR_REPLAY)
+        assertTrue(requests.size >= 2)
+        assertTrue(requests.all { it.int(Rf.START_INDEX) == anchor && it.int(Rf.USER_MAX_COUNT) == 2_000 })
+        val shown = broker.rangeCharts.value.getValue(series).candles
+        assertEquals(old.first().key, shown.first().key)
+        assertEquals("seq:${nowSeconds - 1}:0:s${nowSeconds - 1}", shown.last().key)
+        assertEquals(shown.size, shown.map { it.key }.distinct().size)
+        val saved = cache.read(series, FAKE_TIME)
+        assertEquals(old.first().key, saved.first().key)
+        assertEquals("seq:${nowSeconds - 2}:0:s${nowSeconds - 2}", saved.last().key)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun rangeAutomaticLimitLeavesTheCheckpointIntactUntilTheUserRequestsOlderBars() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val nowSeconds = (FAKE_TIME / 1_000).toInt()
+        val anchor = nowSeconds - 3_200
+        val old = listOf(RangeCandle("seq:$anchor:0:s$anchor", anchor * 1_000L, 550000, 550300, 549900, 550075, 120))
+        val store = MemoryCandleStore()
+        val cache = RangeHistoryCache(store, "rithmic-${credentials().brokerId}", 6_000)
+        cache.writeVerified(series, old, FAKE_TIME)
+        val server = FakeRithmicServer().apply { rangeReplayRows = (anchor..nowSeconds - 1).map { it to "s$it" } }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { FAKE_TIME }, candleCacheStore = store,
+            chartCacheBars = 2_000, chartCacheCapacity = 6_000, automaticHistoryLimit = 2_000)
+        broker.connect(); broker.watchRangeCharts(setOf(series)); runCurrent()
+        val visible = broker.rangeCharts.value.getValue(series).candles
+        assertTrue(visible.size <= 2_000)
+        assertTrue(visible.none { it.key == old.first().key })
+        assertEquals(old, cache.read(series, FAKE_TIME))
+        val count = server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size
+        val older = broker.olderRange(series, visible.take(2))
+        assertEquals(count + 1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        assertEquals(old.first().key, older.first().key)
+        assertEquals(old, cache.read(series, FAKE_TIME), "manual display must not turn an unjoined range into a cache checkpoint")
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun openRangeChartsReplayOneAtATimeWithoutStoppingTheirLiveSubscriptions() = runTest {
+        val server = FakeRithmicServer()
+        server.silentRangeReplay = { server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size == 1 }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME })
+        broker.connect(); broker.watchRangeCharts(linkedSetOf(RangeSeries("MESZ6", 4), RangeSeries("MESZ6", 8))); runCurrent()
+        assertEquals(1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        assertEquals(2, server.requests(Rt.REQUEST_TICK_BAR_UPDATE).count { it.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE })
+        advanceTimeBy(45_001); runCurrent()
+        assertEquals(1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size, "a timeout does not cancel the server replay")
+        server.silentRangeReplay = null
+        server.finishHeldReplays(); runCurrent()
+        assertEquals(2, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun closingAWaitingRangeChartReleasesTheNextReplay() = runTest {
+        val server = FakeRithmicServer()
+        server.silentRangeReplay = { server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size == 1 }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME })
+        val first = RangeSeries("MESZ6", 4)
+        val second = RangeSeries("MESZ6", 8)
+        broker.connect(); broker.watchRangeCharts(linkedSetOf(first, second)); runCurrent()
+        assertEquals(1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        broker.watchRangeCharts(setOf(second)); runCurrent()
+        assertEquals(1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        server.silentRangeReplay = null
+        server.finishHeldReplays(); runCurrent()
+        assertEquals(2, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        assertTrue(broker.rangeCharts.value.getValue(second).historyBars != null)
+        assertFalse(first in broker.rangeCharts.value)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun nativeRangeCanReuseUnsequencedBarsWhenOpeningTimesAreUnique() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val end = (FAKE_TIME / 1_000).toInt()
+        val store = MemoryCandleStore()
+        val cache = RangeHistoryCache(store, "rithmic-${credentials().brokerId}", 3_000)
+        val firstServer = FakeRithmicServer().apply { rangeReplayRows = (end - 30..end - 10).map { it to "" } }
+        val firstScope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val first = RithmicBroker(credentials(), firstServer, firstScope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 3_000)
+        first.connect(); first.watchRangeCharts(setOf(series)); runCurrent()
+        val old = cache.read(series, FAKE_TIME)
+        assertTrue(old.size >= 2 && old.all { it.key.startsWith("bar:") })
+        first.disconnect(); runCurrent()
+        val server = FakeRithmicServer().apply { rangeReplayRows = (end - 30..end - 1).map { it to "" } }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val second = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 3_000)
+        second.connect(); second.watchRangeCharts(setOf(series)); runCurrent()
+        val request = server.requests(Rt.REQUEST_TICK_BAR_REPLAY).first()
+        assertEquals((old[old.lastIndex - 1].timeMs / 1_000).toInt(), request.int(Rf.START_INDEX))
+        val saved = cache.read(series, FAKE_TIME)
+        assertTrue(saved.size > old.size)
+        assertTrue(saved.zipWithNext().all { (a, b) -> a.timeMs < b.timeMs })
+        second.disconnect(); runCurrent()
+    }
+
+    @Test fun activeRangePeriodicallyVerifiesClosedBarsWithoutPollingAClosedMarket() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val end = (FAKE_TIME / 1_000).toInt()
+        val store = MemoryCandleStore()
+        val cache = RangeHistoryCache(store, "rithmic-${credentials().brokerId}", 3_000)
+        val server = FakeRithmicServer().apply { rangeReplayRows = (end - 30..end - 10).map { it to "s$it" } }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 3_000)
+        broker.connect(); broker.watchRangeCharts(setOf(series)); runCurrent()
+        val old = cache.read(series, FAKE_TIME)
+        val requests = server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size
+        advanceTimeBy(300_001); runCurrent()
+        assertEquals(requests, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        server.rangeReplayRows = (end - 30..end - 1).map { it to "s$it" }
+        server.plant(RithmicEnums.INFRA_HISTORY).push {
+            int32(Rf.TEMPLATE_ID, Rt.TICK_BAR)
+            rangeTestBar("MESZ6", "1.00", end - 1, 0, "s${end - 1}", 5500.75)
+        }
+        runCurrent(); advanceTimeBy(300_001); runCurrent()
+        assertTrue(cache.read(series, FAKE_TIME).size > old.size)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun rangeCacheIsNotJoinedWhenTheSameIdHasDifferentPrices() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val end = (FAKE_TIME / 1_000).toInt()
+        val anchor = end - 20
+        val old = listOf(RangeCandle("seq:$anchor:0:s$anchor", anchor * 1_000L, 550000, 550300, 549900, 550025, 120))
+        val store = MemoryCandleStore()
+        val cache = RangeHistoryCache(store, "rithmic-${credentials().brokerId}", 3_000)
+        cache.writeVerified(series, old, FAKE_TIME)
+        val server = FakeRithmicServer().apply { rangeReplayRows = (anchor..end - 1).map { it to "s$it" } }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store, chartCacheBars = 3_000)
+        broker.connect(); broker.watchRangeCharts(setOf(series)); runCurrent()
+        assertEquals(old, cache.read(series, FAKE_TIME))
+        assertNotNull(broker.rangeCharts.value.getValue(series).issue)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun nativeRangeDoesNotSaveAnUnjoinedGap() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val nowSeconds = (FAKE_TIME / 1_000).toInt()
+        val anchor = nowSeconds - 3_200
+        val old = listOf(RangeCandle("seq:$anchor:0:s$anchor", anchor * 1_000L, 550000, 550300, 549900, 550075, 120))
+        val store = MemoryCandleStore()
+        val cache = RangeHistoryCache(store, "rithmic-${credentials().brokerId}", 6_000)
+        cache.writeVerified(series, old, FAKE_TIME)
+        val server = FakeRithmicServer().apply { rangeReplayRows = (anchor..nowSeconds - 1).map { it to "s$it" } }
+        server.silentRangeReplay = { server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size >= 2 }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val broker = RithmicBroker(credentials(), server, scope, { FAKE_TIME }, candleCacheStore = store,
+            chartCacheBars = 5_000, chartCacheCapacity = 6_000)
+        broker.connect(); broker.watchRangeCharts(setOf(series)); runCurrent()
+        val visible = broker.rangeCharts.value.getValue(series).candles
+        assertTrue(visible.size >= 2_000)
+        assertTrue(visible.none { it.key == old.last().key }, "a disconnected old cache must not look joined")
+        assertEquals(old, cache.read(series, FAKE_TIME))
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun nativeRangeUsesPriceWidthsAndResubscribesAllOpenSeriesAfterADrop() = runTest {
+        val server = FakeRithmicServer().apply { knownSymbols["MNQZ6"] = "CME" }
+        val broker = ready(server)
+        broker.searchInstruments("MNQZ6")
+        val mes4 = RangeSeries("MESZ6", 4)
+        val mes8 = RangeSeries("MESZ6", 8)
+        val mnq12 = RangeSeries("MNQZ6", 12)
+        broker.watchRangeCharts(linkedSetOf(mes4, mes8, mnq12))
+        runCurrent()
+        fun updates() = server.requests(Rt.REQUEST_TICK_BAR_UPDATE)
+        assertEquals(listOf("1.00", "2.00", "3.00"), updates().map { it.str(RangeBarFields.SPECIFIER) })
+        assertTrue(broker.rangeCharts.value.values.all { it.subscribed && it.historyBars == 2 && it.candles.map { bar -> bar.timeMs }.distinct().size == 1 })
+        assertEquals(3, broker.rangeCharts.value.size)
+        broker.watchRangeCharts(linkedSetOf(mnq12, mes8, mes4))
+        runCurrent()
+        assertEquals(3, updates().size)
+        fun sendRange(series: RangeSeries, width: String, close: Double) = server.plant(RithmicEnums.INFRA_HISTORY).push {
+            int32(Rf.TEMPLATE_ID, Rt.TICK_BAR)
+            rangeTestBar(series.symbol, width, (FAKE_TIME / 1_000).toInt(), 25, "live1", close)
+        }
+        sendRange(mes4, "1.000000", 5501.0)
+        sendRange(mes8, "2", 5502.0)
+        sendRange(mnq12, "3.0", 5503.0)
+        runCurrent()
+        assertEquals(listOf(550100L, 550200L, 550300L),
+            listOf(mes4, mes8, mnq12).map { broker.rangeCharts.value.getValue(it).candles.last().close })
+        assertTrue(broker.rangeCharts.value.values.all { it.liveUpdates == 1 })
+        broker.watchRangeCharts(setOf(mes8, mnq12))
+        runCurrent()
+        assertEquals(RithmicEnums.REQUEST_UNSUBSCRIBE, updates().last().int(Rf.REQUEST))
+        assertEquals("1.00", updates().last().str(RangeBarFields.SPECIFIER))
+        assertFalse(mes4 in broker.rangeCharts.value)
+        server.plant(RithmicEnums.INFRA_HISTORY).drop()
+        runCurrent()
+        assertTrue(broker.rangeCharts.value.values.all { it.issue == RangeChartIssue.DISCONNECTED && !it.subscribed })
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertEquals(setOf(mes8, mnq12), broker.rangeCharts.value.keys)
+        assertTrue(broker.rangeCharts.value.values.all { it.subscribed && it.historyBars == 2 })
+        assertEquals(listOf("2.00", "3.00"), updates().takeLast(2).map { it.str(RangeBarFields.SPECIFIER) })
     }
 
     @Test fun orderCapacityComesFromServerRmsLimits() = runTest {

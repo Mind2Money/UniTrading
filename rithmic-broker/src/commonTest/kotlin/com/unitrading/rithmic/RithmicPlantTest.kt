@@ -1,5 +1,7 @@
 package com.unitrading.rithmic
 
+import com.unitrading.broker.HistoryReplayScheduler
+import com.unitrading.broker.HistoryRequestContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.test.*
@@ -18,6 +20,24 @@ private class ScriptedSocket : RithmicWireSocket {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RithmicPlantTest {
+    @Test fun canceledReplayRetainsItsSlotUntilTheServerFinishes() = runTest {
+        val socket = ScriptedSocket()
+        val scheduler = HistoryReplayScheduler()
+        val plant = RithmicPlant("history", socket, backgroundScope, { FAKE_TIME }, {}, {}, scheduler).also { it.start() }
+        fun replay(period: Int) = async(HistoryRequestContext { 0 }) {
+            plant.request(Rt.REQUEST_TIME_BAR_REPLAY) { int32(Rf.BAR_PERIOD, period) }
+        }
+        val a = replay(1); val b = replay(5); val c = replay(15)
+        runCurrent()
+        assertEquals(2, socket.sent.size)
+        val firstId = socket.sent.first().userMsg()!!
+        a.cancelAndJoin(); runCurrent()
+        assertEquals(2, socket.sent.size, "a local cancellation does not cancel the server replay")
+        socket.push { int32(Rf.TEMPLATE_ID, Rt.RESPONSE_TIME_BAR_REPLAY); string(Rf.USER_MSG, firstId); string(Rf.RP_CODE, "0") }
+        runCurrent()
+        assertEquals(3, socket.sent.size)
+        b.cancel(); c.cancel(); plant.close(logout = false)
+    }
     private fun TestScope.plant(socket: ScriptedSocket, events: MutableList<ProtoMessage> = mutableListOf(), closed: MutableList<String> = mutableListOf()) =
         RithmicPlant("test", socket, backgroundScope, { FAKE_TIME }, { events += it }, { closed += it }).also { it.start() }
 

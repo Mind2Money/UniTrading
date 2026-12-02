@@ -14,6 +14,12 @@ class ReplayProfitTest {
     private val risk get() = ReplayRiskState.initial(config).observe(config, start.timeMs, config.initialMicros, config.initialMicros)
     private fun opening(side: Side = Side.BUY, instrument: Instrument = spec) = ReplayState(0).open(instrument, start, side, 100, null, null)
 
+    @Test fun closingEquityUsesTheExactWeightedAverageEntry() {
+        val secondFill = start.copy(open = 10_025, high = 10_025, low = 10_025, close = 10_025)
+        val state = opening().open(spec, secondFill, Side.BUY, 100, null, null)
+        assertEquals(config.initialMicros + 1_250_000L, state.closingEquity(spec, config, 10_025))
+    }
+
     @Test fun consistencyClosesAtItsThresholdBeforeTheProfitTarget() {
         val before = opening()
         val bar = Candle(start.timeMs + 60_000, 10_000, 11_100, 9_975, 10_000)

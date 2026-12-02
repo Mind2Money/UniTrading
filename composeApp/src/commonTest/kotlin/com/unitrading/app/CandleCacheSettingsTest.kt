@@ -5,6 +5,72 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class CandleCacheSettingsTest {
+    @Test fun clearingOneProviderDoesNotDeleteOrFenceTheOtherProvider() = runTest {
+        val disk = MemorySnapshotStore()
+        val settings = CandleCacheSettings(disk, 10_000, 100_000)
+        val old = settings.cacheStore.newSession()
+        val rim = "candles-v1-rithmic-v4-rithmic-paper-shared-404d4553-5"
+        val tdv = "candles-v1-v2-demo-shared-404d4553-5"
+        val rimRange = "range-candles-v1-rithmic-shared-404d4553-8"
+        val tdvRange = "range-candles-v1-tradovate-demo-shared-404d4553-8"
+        listOf(rim, tdv, rimRange, tdvRange).forEach { old.write(it, "old") }
+        assertTrue(settings.clear(setOf("@MES"), CandleCacheProvider.RITHMIC))
+        assertNull(disk.read(rim)); assertNull(disk.read(rimRange))
+        assertEquals("old", disk.read(tdv)); assertEquals("old", disk.read(tdvRange))
+        old.write(rim, "late"); old.write(tdv, "still current")
+        assertNull(disk.read(rim)); assertEquals("still current", disk.read(tdv))
+        val fresh = old.newSession()
+        fresh.write(rim, "fresh")
+        assertTrue(settings.clear(null, CandleCacheProvider.TRADOVATE))
+        assertEquals("fresh", disk.read(rim)); assertNull(disk.read(tdv)); assertNull(disk.read(tdvRange))
+        assertTrue(settings.setSize(100_000)); assertFalse(settings.setSize(100_001)); assertFalse(settings.setSize(9_999))
+    }
+    @Test fun deletingWhileChartIsOpenDoesNotAllowOldConnectionToRestoreIt() = runTest {
+        val disk = MemorySnapshotStore()
+        val settings = CandleCacheSettings(disk, 10_000)
+        val old = CrossAccountCandleCacheStore(settings.cacheStore.newSession(), "demo-1", "demo-shared")
+        val accountKey = "candles-v1-v2-demo-1-404d4553-1"
+        val sharedKey = "candles-v1-v2-demo-shared-404d4553-1"
+        old.write(accountKey, "old chart")
+        assertTrue(settings.clear(setOf("@MES")))
+        // Disconnect and delayed chart saves are both allowed to complete after deletion.
+        old.update(accountKey) { "old chart" }
+        assertNull(disk.read(sharedKey))
+        val fresh = old.newSession()
+        fresh.write(accountKey, "reloaded chart")
+        old.write(accountKey, "old chart again")
+        assertEquals("reloaded chart", disk.read(sharedKey))
+    }
+
+    @Test fun resetFencesAllOldProvidersAndRangeButLeavesOtherSymbolsWritable() = runTest {
+        val disk = MemorySnapshotStore()
+        val settings = CandleCacheSettings(disk, 10_000)
+        val rim = CrossAccountCandleCacheStore(settings.cacheStore.newSession(), "rim-one", "rim-shared")
+        val tdv = CrossAccountCandleCacheStore(settings.cacheStore.newSession(), "demo-1", "demo-shared")
+        val mes = "candles-v1-rim-one-404d4553-60"
+        val range = "range-candles-v1-demo-1-404d4553-8"
+        val mnq = "candles-v1-demo-1-404d4e51-5"
+        rim.write(mes, "bad hour")
+        tdv.write(range, "bad range")
+        tdv.write(mnq, "keep")
+        assertTrue(settings.clear(setOf("@MES")))
+        rim.write(mes, "late hour")
+        tdv.update(range) { "late range" }
+        tdv.write(mnq, "other update")
+        assertNull(disk.read("candles-v1-rim-shared-404d4553-60"))
+        assertNull(disk.read("range-candles-v1-demo-shared-404d4553-8"))
+        assertEquals("other update", disk.read("candles-v1-demo-shared-404d4e51-5"))
+        val fresh = rim.newSession()
+        fresh.write(mes, "broker history")
+        assertEquals("broker history", disk.read("candles-v1-rim-shared-404d4553-60"))
+        assertTrue(settings.clear(null))
+        fresh.write(mes, "late history")
+        tdv.write(mnq, "late other")
+        assertTrue(disk.keys().isEmpty())
+        tdv.newSession().write(mnq, "fresh other")
+        assertEquals("fresh other", disk.read("candles-v1-demo-shared-404d4e51-5"))
+    }
+
     @Test fun limitsPersistAndCannotGoBelowDeviceMinimum() = runTest {
         val store = MemorySnapshotStore()
         val settings = CandleCacheSettings(store, 50_000)
@@ -25,14 +91,14 @@ class CandleCacheSettingsTest {
         val mes = "404d4553"
         val es = "404553"
         val keys = listOf("candles-v1-v2-demo-shared-$mes-1", "candles-v1-rth-demo-shared-$mes-5",
-            "candles-v1-v2-demo-shared-$es-1")
+            "candles-v1-v2-demo-shared-$es-1", "range-candles-v1-tradovate-demo-shared-$mes-8")
         keys.forEach { store.write(it, "data") }
         store.write("account-data", "keep")
         val settings = CandleCacheSettings(store, 10_000)
         settings.refresh()
-        assertEquals(mapOf("@ES" to 4L, "@MES" to 8L), settings.usage.value)
+        assertEquals(mapOf("@ES" to 4L, "@MES" to 12L), settings.usage.value)
         assertTrue(settings.clear(setOf("@MES")))
-        assertNull(store.read(keys[0])); assertNull(store.read(keys[1]))
+        assertNull(store.read(keys[0])); assertNull(store.read(keys[1])); assertNull(store.read(keys[3]))
         assertEquals("data", store.read(keys[2])); assertEquals("keep", store.read("account-data"))
         assertTrue(settings.clear(null))
         assertNull(store.read(keys[2])); assertEquals("keep", store.read("account-data"))
@@ -52,6 +118,8 @@ class CandleCacheSettingsTest {
         base.write(a, "legacy candles")
         assertEquals("legacy candles", first.read(a))
         assertEquals("legacy candles", second.read(b))
+        first.write("range-candles-v1-tradovate-demo-1-404d4553-8", "range candles")
+        assertEquals("range candles", second.read("range-candles-v1-tradovate-demo-2-404d4553-8"))
         first.write("daily-match-demo-1", "account one")
         assertNull(second.read("daily-match-demo-2"))
     }

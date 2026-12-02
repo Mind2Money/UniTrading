@@ -1,8 +1,24 @@
 # Unreleased
 
+# v1.8.5
+
 ## 简体中文
 
+- 桌面和平板上，已打开的图表标签和分屏可同时接收各自品种和周期的实时行情，切回标签即可查看最新 K 线。
+- 新增美国线、空心和成交量蜡烛、线形、面积、基准线、柱状、高低及平均 K 线等图表样式。每张图表可分别保存样式，并可设置交易日分割线的颜色、粗细和线型。
+- Tradovate 和 Rithmic 新增券商原生 Range K 线，可按品种选择范围大小、收藏周期并查看行情订阅状态。
+- Rithmic 历史行情按需向券商读取。CME 股指、WTI 原油和黄金的日内大周期按交易日开盘对齐并自动适配夏令时。登录页可选择区域网关。
+- Tradovate 可对已打开的品种预加载常用周期，并可单独调整和清理历史缓存。
+- 回放支持按品种合并净持仓，平板可使用全屏图表和独立的回放下单界面。
+
 ## English
+
+- Open desktop and tablet tabs and split charts receive live updates for their individual instruments and intervals.
+- Add OHLC bars, hollow and volume candles, line and area charts, baseline, columns, high-low, and Heikin-Ashi. Save styles per chart and customize the color, width, and pattern of trading-day dividers.
+- Tradovate and Rithmic support broker-native Range bars, with selectable widths, favorites, and subscription status.
+- Rithmic requests historical data on demand. Longer intraday bars for CME equity indices, WTI crude oil, and gold align to the trading session and follow daylight saving time. The login screen offers regional gateways.
+- Tradovate can preload common intervals for open instruments, and its historical cache can be managed separately.
+- Replay nets positions by instrument and offers a fullscreen chart and a separate replay order panel on tablets.
 
 # v1.8.4
 

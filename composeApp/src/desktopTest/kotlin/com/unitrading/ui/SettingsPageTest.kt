@@ -12,9 +12,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.*
-import com.unitrading.broker.OrderKind
-import com.unitrading.broker.OrderRequest
-import com.unitrading.broker.Side
+import com.unitrading.broker.*
+import com.unitrading.chart.IndicatorLinePattern
+import com.unitrading.chart.IndicatorLineStyle
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
@@ -23,6 +23,7 @@ import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.assertTrue
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class SettingsPageTest {
     @get:Rule val compose = createComposeRule()
@@ -40,6 +41,38 @@ class SettingsPageTest {
     private fun capture(name: String) {
         val target = File("../artifacts/$name.png"); target.parentFile.mkdirs()
         ImageIO.write(compose.onNodeWithTag("settings-page").captureToImage().toAwtImage(), "png", target)
+    }
+
+    @Test fun cacheSettingsClearOnlyTradovateEvenWhenRithmicIsSelected() {
+        class ChartBroker(id: String) : BrokerPlugin {
+            override val descriptor = BrokerDescriptor(id, id, "", true, BrokerEnvironment.REMOTE_DEMO)
+            override val capabilities = BrokerCapabilities()
+            override val instruments = emptyList<Instrument>()
+            override val accounts = emptyList<AccountInfo>()
+            override val catalog = MutableStateFlow(BrokerCatalog(instruments, accounts))
+            override val market = MutableStateFlow(MarketSnapshot())
+            var cleared: Set<String>? = null
+            override fun chartSymbols() = setOf("@MES")
+            override suspend fun clearChartHistory(symbols: Set<String>?) { cleared = symbols }
+            override fun openSession(accountId: String): AccountSession = error("unused")
+            override fun history(symbol: String, timeframe: Timeframe) = emptyList<Candle>()
+        }
+        val rim = ChartBroker("rithmic-paper-rim")
+        val tdv = ChartBroker("tradovate-demo-tdv")
+        val secondTdv = ChartBroker("tradovate-live-other")
+        val runtime = TradingRuntime(MemorySnapshotStore(), additionalPlugins = listOf(rim, tdv, secondTdv))
+        compose.setContent { TradingTheme {
+            SettingsPage(runtime, rim, "", rim.market.value, false, onBroker = {}, onAccount = {}, onTheme = {},
+                onActivity = {}, onConnect = {}, onDisconnect = {}, onForgotten = {}, onSync = {}, onReset = {})
+        } }
+        compose.onNodeWithTag("settings-candle-cache").performScrollTo().performClick()
+        compose.onNodeWithTag("candle-cache-symbol-@MES").performClick()
+        compose.onNodeWithTag("candle-cache-delete").performClick()
+        compose.onNodeWithTag("candle-cache-confirm-delete").performClick()
+        compose.waitUntil(5_000) { tdv.cleared != null && secondTdv.cleared != null }
+        assertEquals(setOf("@MES"), tdv.cleared)
+        assertEquals(tdv.cleared, secondTdv.cleared)
+        assertNull(rim.cleared)
     }
 
     @Test fun phoneCanEditCandleCacheAndRejectTooSmallValues() {
@@ -67,6 +100,27 @@ class SettingsPageTest {
         compose.onNodeWithTag("settings-timezone-UTC_PLUS_14").performScrollTo().performClick()
         compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.chartTimeZone == ChartTimeZone.UTC_PLUS_14 }
         compose.onNodeWithTag("settings-chart-timezone").assertTextContains("UTC+14", substring = true)
+    }
+
+    @Test fun tradingDayDividersSaveTheirVisibilityColorWidthAndPattern() {
+        val runtime = render(width = 360, height = 640)
+        compose.onNodeWithTag("nav-3").performClick()
+        val row = compose.onNodeWithTag("settings-trading-day-divider")
+        row.performScrollTo().assert(hasAnyAncestor(hasTestTag("settings-appearance-section"))).performClick()
+        compose.onNodeWithTag("trading-day-divider-visible").assertIsOff().performClick()
+        compose.onNodeWithTag("trading-day-divider-color").performTextReplacement("#2458A4")
+        compose.onNodeWithTag("trading-day-divider-width").performClick()
+        compose.onNodeWithTag("trading-day-divider-width-3").performClick()
+        compose.onNodeWithTag("trading-day-divider-pattern").performClick()
+        compose.onNodeWithTag("trading-day-divider-pattern-DOTTED").performClick()
+        compose.onNodeWithTag("trading-day-divider-save").performClick()
+        val expected = TradingDayDividerSettings(true, "#2458A4", IndicatorLineStyle(3f, IndicatorLinePattern.DOTTED))
+        compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.tradingDayDivider == expected }
+        row.performClick()
+        compose.onNodeWithTag("trading-day-divider-visible").assertIsOn()
+        compose.onNodeWithTag("trading-day-divider-color").assertTextEquals("#2458A4")
+        compose.onNodeWithTag("trading-day-divider-width").assertTextContains("线宽 3")
+        compose.onNodeWithTag("trading-day-divider-pattern").assertTextContains("点线")
     }
 
     @Test fun phoneGroupsKeepAccountSwitchingAndPreferenceDestinationsAccessible() {

@@ -3,11 +3,118 @@ package com.unitrading.app
 import com.unitrading.broker.Timeframe
 import com.unitrading.chart.PriceAxisSettings
 import com.unitrading.chart.PriceScaleMode
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.offsetAt
 import kotlin.test.*
 
 class ChartPreferencesTest {
+    @Test fun selectingRangeAtomicallyChangesOnlyThatChartToElectronicSession() = runTest {
+        val backing = MemorySnapshotStore().apply {
+            write("chart-v1", """{"chartSession":"REGULAR","chartSessions":{"c1":"REGULAR"}}""")
+        }
+        val writes = mutableListOf<String>()
+        val store = object : SnapshotStore {
+            override fun read(key: String): String? = backing.read(key)
+            override fun write(key: String, value: String) { writes += value; backing.write(key, value) }
+        }
+        val controller = ChartPreferencesController(store)
+        assertEquals(ChartSession.REGULAR, controller.preferences.value.sessionForChart("main"))
+
+        assertTrue(controller.setRangeTicksFor("main", 100))
+        assertEquals(1, writes.size, "Range and its session must be committed in one write")
+        val saved = ChartPreferencesController(backing).preferences.value
+        assertEquals(100, saved.chartRangeTicks["main"])
+        assertEquals(ChartSession.ELECTRONIC, saved.sessionForChart("main"))
+        assertEquals(ChartSession.REGULAR, saved.sessionForChart("c1"))
+        assertEquals(ChartSession.REGULAR, saved.sessionForChart("other"))
+
+        assertFalse(controller.setChartSessionFor("main", ChartSession.REGULAR))
+        assertNotNull(controller.error.value)
+        assertEquals(1, writes.size, "A rejected RTH selection must not write preferences")
+        assertEquals(ChartSession.ELECTRONIC, controller.preferences.value.sessionForChart("main"))
+
+        assertTrue(controller.setRangeTicksFor("main", null))
+        assertEquals(ChartSession.ELECTRONIC, controller.preferences.value.sessionForChart("main"))
+        assertTrue(controller.setChartSessionFor("main", ChartSession.REGULAR))
+        assertEquals(ChartSession.REGULAR, ChartPreferencesController(backing).preferences.value.sessionForChart("main"))
+    }
+
+    @Test fun legacyRangeSessionsAreRepairedWithoutChangingOtherCharts() = runTest {
+        val store = MemorySnapshotStore().apply {
+            write("chart-v1", """{"chartSession":"REGULAR","chartRangeTicks":{"main":10,"c1":100},"chartSessions":{"c1":"REGULAR","split1":"REGULAR"}}""")
+        }
+        val controller = ChartPreferencesController(store)
+        assertTrue(controller.enforceRangeSessions())
+        val restored = ChartPreferencesController(store).preferences.value
+        assertEquals(mapOf("main" to 10, "c1" to 100), restored.chartRangeTicks)
+        assertEquals(ChartSession.ELECTRONIC, restored.sessionForChart("main"))
+        assertEquals(ChartSession.ELECTRONIC, restored.sessionForChart("c1"))
+        assertEquals(ChartSession.REGULAR, restored.sessionForChart("split1"))
+        assertEquals(ChartSession.REGULAR, restored.sessionForChart("other"))
+    }
+
+    @Test fun inactiveRangeFromAnotherBrokerDoesNotBlockRegularTimeCharts() = runTest {
+        val store = MemorySnapshotStore().apply {
+            write("chart-v1", """{"chartRangeTicks":{"main":10}}""")
+        }
+        val controller = ChartPreferencesController(store)
+        // A broker without Range support displays a time chart even if another broker saved a Range value.
+        assertTrue(controller.setChartSessionFor("main", ChartSession.REGULAR, enforceRange = false))
+        assertEquals(ChartSession.REGULAR, ChartPreferencesController(store).preferences.value.sessionForChart("main"))
+        assertEquals(10, controller.preferences.value.chartRangeTicks["main"])
+
+        // Restoring a broker that supports Range reconciles that saved chart before showing it.
+        assertTrue(controller.enforceRangeSessions())
+        assertEquals(ChartSession.ELECTRONIC, ChartPreferencesController(store).preferences.value.sessionForChart("main"))
+    }
+
+    @Test fun failedRangeSaveLeavesSessionAndRangeUnchanged() = runTest {
+        val store = object : SnapshotStore {
+            override fun read(key: String) = """{"chartSession":"REGULAR"}"""
+            override fun write(key: String, value: String) { error("disk full") }
+        }
+        val controller = ChartPreferencesController(store)
+        val before = controller.preferences.value
+        assertFalse(controller.setRangeTicksFor("main", 10))
+        assertEquals(before, controller.preferences.value)
+        assertNotNull(controller.error.value)
+    }
+
+    @Test fun failedLegacyRangeRepairDoesNotPublishPartialSettings() = runTest {
+        val store = object : SnapshotStore {
+            override fun read(key: String) = """{"chartSession":"REGULAR","chartRangeTicks":{"main":10}}"""
+            override fun write(key: String, value: String) { error("disk full") }
+        }
+        val controller = ChartPreferencesController(store)
+        val before = controller.preferences.value
+        assertFalse(controller.enforceRangeSessions())
+        assertEquals(before, controller.preferences.value)
+        assertNotNull(controller.error.value)
+    }
+
+    @Test fun concurrentRangeAndRegularSelectionCannotLeaveAnInvalidSession() = runTest {
+        val controller = ChartPreferencesController(MemorySnapshotStore())
+        val selectRange = async { controller.setRangeTicksFor("main", 10) }
+        val selectRegular = async { controller.setChartSessionFor("main", ChartSession.REGULAR) }
+        assertTrue(selectRange.await())
+        selectRegular.await()
+        assertEquals(10, controller.preferences.value.chartRangeTicks["main"])
+        assertEquals(ChartSession.ELECTRONIC, controller.preferences.value.sessionForChart("main"))
+    }
+
+    @Test fun rangeFavoritesRestoreDefaultsForOlderPreferencesAndPersistChanges() = runTest {
+        val store = MemorySnapshotStore().apply { write("chart-v1", """{"favoriteMinutes":[5,15]}""") }
+        val controller = ChartPreferencesController(store)
+        assertEquals(listOf(10, 100, 500, 1000, 2000), controller.preferences.value.favoriteRangeTicks)
+        assertTrue(controller.toggleRangeFavorite(1000))
+        assertTrue(controller.toggleRangeFavorite(8))
+        val restored = ChartPreferencesController(store).preferences.value
+        assertEquals(listOf(10, 100, 500, 2000, 8), restored.favoriteRangeTicks)
+        assertEquals(listOf(Timeframe.M5, Timeframe.M15), restored.favorites)
+        assertFailsWith<IllegalArgumentException> { controller.toggleRangeFavorite(0) }
+    }
+
     @Test fun allIntegerUtcOffsetsAreAvailableAndFixed() {
         val fixed = ChartTimeZone.entries.filter { it.fixedOffsetHours != null }
         assertEquals((-12..14).toList(), fixed.mapNotNull { it.fixedOffsetHours })
@@ -243,11 +350,11 @@ class ChartPreferencesTest {
             override fun read(key: String): String? { reads += key; return null }
             override fun write(key: String, value: String) {}
         })
-        // Besides the theme, only the analytics cache is read at start, in the background, to trim it.
+        // Cache settings and theme are read at startup; the analytics cache is trimmed in the background.
         runtime.analyticsTrim.join()
-        assertEquals(listOf("theme-v1", "analytics-trades-v1"), reads)
+        assertEquals(listOf("candle-cache-settings-v1", "theme-v1", "analytics-trades-v1"), reads)
         val controller = runtime.chartPreferences
-        assertEquals(listOf("theme-v1", "analytics-trades-v1", "chart-v1"), reads)
+        assertEquals(listOf("candle-cache-settings-v1", "theme-v1", "analytics-trades-v1", "chart-v1"), reads)
         for (minutes in listOf(2, 3, 10, 30, 45, 120, 180, 240)) assertTrue(controller.toggleFavorite(Timeframe.ofMinutes(minutes)))
         assertEquals(ChartPreferences.MAX_FAVORITES, controller.preferences.value.favorites.size)
         assertFalse(controller.toggleFavorite(Timeframe.ofMinutes(360)))

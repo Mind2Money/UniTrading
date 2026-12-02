@@ -120,6 +120,8 @@ internal fun rememberDrawingLayer(
     chartBottom: Float,
     palette: TradingPalette,
     zoneId: String = "Asia/Shanghai",
+    rangeBars: List<com.unitrading.broker.RangeCandle>? = null,
+    rangeSeriesKey: String = "",
 ): DrawingLayer {
     DisposableEffect(symbol) { controller.bind(symbol); onDispose { } }
     val layer = remember(controller) { DrawingLayer(controller) }
@@ -127,7 +129,7 @@ internal fun rememberDrawingLayer(
     val measurer = rememberTextMeasurer(cacheSize = 512)
     val images = controller.images
     layer.ctx = DrawingContext(
-        DrawingCoordinates(candles, periodMs, viewport, plot, chartBottom, scale), instrument, timeframe, density, palette.Surface, palette.Ink, palette.Up, palette.Down,
+        DrawingCoordinates(candles, periodMs, viewport, plot, chartBottom, scale, rangeBars, rangeSeriesKey), instrument, timeframe, density, palette.Surface, palette.Ink, palette.Up, palette.Down,
         { text, size, bold, italic, maxWidth -> measurer.layout(text, size, bold, italic, maxWidth).size.let { Size(it.width.toFloat(), it.height.toFloat()) } },
         images.mapValues { (_, bitmap) -> Size(bitmap.width.toFloat(), bitmap.height.toFloat()) }, zoneId,
     )

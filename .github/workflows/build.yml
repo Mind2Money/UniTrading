@@ -235,7 +235,7 @@ jobs:
     if: >-
       github.event_name == 'push' &&
       (startsWith(github.ref, 'refs/tags/v') ||
-       (github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'Prepare UniTrading v1.8.0 release') || startsWith(github.event.head_commit.message, 'Merge system proxy support for v1.8.1') || (github.repository == 'Mind2Money/UniTrading' && startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement')))))
+       (github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'Prepare UniTrading v1.8.0 release') || startsWith(github.event.head_commit.message, 'Merge system proxy support for v1.8.1') || (github.repository == 'Mind2Money/UniTrading' && (startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement') || startsWith(github.event.head_commit.message, 'chore: release v1.8.5'))))))
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -289,7 +289,7 @@ jobs:
     if: >-
       github.event_name == 'push' &&
       (startsWith(github.ref, 'refs/tags/v') ||
-       (github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'Prepare UniTrading v1.8.0 release') || startsWith(github.event.head_commit.message, 'Merge system proxy support for v1.8.1') || (github.repository == 'Mind2Money/UniTrading' && startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement')))))
+       (github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'Prepare UniTrading v1.8.0 release') || startsWith(github.event.head_commit.message, 'Merge system proxy support for v1.8.1') || (github.repository == 'Mind2Money/UniTrading' && (startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement') || startsWith(github.event.head_commit.message, 'chore: release v1.8.5'))))))
     runs-on: macos-latest
     timeout-minutes: 35
     steps:
@@ -355,6 +355,9 @@ jobs:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/v1.7.0' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: macos-latest
     timeout-minutes: 60
+    env:
+      # Kotlin/Native Release linking exceeds the default 3 GB Gradle heap.
+      GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx5g -Dorg.gradle.workers.max=2
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Check release versions
@@ -405,7 +408,8 @@ jobs:
       github.event_name == 'push' &&
       (startsWith(github.ref, 'refs/tags/v') ||
        (github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/main' &&
-        startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement')))
+        (startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement') ||
+         startsWith(github.event.head_commit.message, 'chore: release v1.8.5'))))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -446,15 +450,37 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref == 'refs/heads/main' && 'v1.8.4' || github.ref_name }}
+          TAG: ${{ github.ref == 'refs/heads/main' && format('v{0}', needs.build-android.outputs.version_name) || github.ref_name }}
           APK_NAME: ${{ needs.build-android.outputs.apk_name }}
           VERSION_NAME: ${{ needs.build-android.outputs.version_name }}
         run: |
           set -euo pipefail
-          if [ "$TAG" = "v1.8.4" ]; then
+          if [ "$TAG" = "v1.8.4" ] || [ "$TAG" = "v1.8.5" ]; then
             python3 scripts/release-notes.py "$TAG" > release-notes.md
           else
             python3 scripts/release-notes.py "$TAG" --commits > release-notes.md
+          fi
+          if [ "$GITHUB_REF" = 'refs/heads/main' ] && [ "$TAG" = 'v1.8.5' ]; then
+            test "$VERSION_NAME" = '1.8.5'
+            assets=("dist/${APK_NAME}.apk" "dist/${APK_NAME}-webview.apk"
+                    "dist/UniTrading-${VERSION_NAME}-windows-x64.zip" "dist/UniTrading-${VERSION_NAME}-macos-arm64.zip"
+                    "dist/UniTrading-${VERSION_NAME}-ios-unsigned.ipa")
+            for asset in "${assets[@]}"; do test -s "$asset"; done
+            # Create the annotated tag only after all five packages have been built.
+            if ! gh api "repos/$GH_REPO/git/ref/tags/$TAG" --silent 2>/dev/null; then
+              object="$(gh api --method POST "repos/$GH_REPO/git/tags" -f tag="$TAG" -f message="$TAG" -f object="$GITHUB_SHA" -f type=commit \
+                -f 'tagger[name]=github-actions[bot]' -f 'tagger[email]=41898282+github-actions[bot]@users.noreply.github.com' --jq '.sha')"
+              gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$object" --silent
+            fi
+            test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq '.sha')" = "$GITHUB_SHA"
+            # An authorized publisher adds the activation line to this draft. The key is not stored in Git.
+            if gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
+              test "$(gh release view "$TAG" --json isDraft --jq '.isDraft')" = true
+              gh release upload "$TAG" --clobber "${assets[@]}"
+            else
+              gh release create "$TAG" --verify-tag --draft --title "$TAG" --notes-file release-notes.md "${assets[@]}"
+            fi
+            exit 0
           fi
           if [ "$GITHUB_REF" = 'refs/heads/main' ]; then
             # The user requested replacement of the existing v1.8.4. Move the tag
@@ -521,7 +547,9 @@ jobs:
        startsWith(github.ref, 'refs/tags/v')) &&
       github.ref != 'refs/tags/v1.8.0' &&
       github.ref != 'refs/tags/v1.8.1' &&
-      !(github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement')) &&
+      !(github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/main' &&
+        (startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement') ||
+         startsWith(github.event.head_commit.message, 'chore: release v1.8.5'))) &&
       !(github.ref == 'refs/heads/main' &&
         (startsWith(github.event.head_commit.message, 'Merge system proxy support for v1.8.1') ||
          startsWith(github.event.head_commit.message, 'Refine chart contract label and settings') ||

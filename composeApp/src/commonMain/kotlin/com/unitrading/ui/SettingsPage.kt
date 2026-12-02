@@ -1,5 +1,6 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -26,11 +28,16 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import com.unitrading.app.AccountBrackets
 import com.unitrading.app.AppUpdates
+import com.unitrading.app.CandleCacheProvider
+import com.unitrading.app.ChartPreferencesController
 import com.unitrading.app.OrderPanelLayout
 import com.unitrading.app.TradingKeys
 import com.unitrading.app.TradingPreferences
 import com.unitrading.app.TradingRuntime
+import com.unitrading.app.candleCacheProviderForBroker
 import com.unitrading.broker.*
+import com.unitrading.chart.indicatorLineEffect
+import com.unitrading.chart.parseHexColor
 
 /** Shared settings destination; account details are expanded only when switching accounts. */
 @Composable
@@ -83,15 +90,23 @@ internal fun SettingsPage(
     var chooseOrderLayout by remember { mutableStateOf(false) }
     var chooseChartTimeZone by remember { mutableStateOf(false) }
     var chooseChartSession by remember { mutableStateOf(false) }
+    var editTradingDayDivider by remember { mutableStateOf(false) }
+    var showRangeRthNotice by remember { mutableStateOf(false) }
+    val mainRange = plugin is RangeChartFeed && "main" in chartPreferences.chartRangeTicks
     val candleSettings = runtime.candleCacheSettings
     val candleCount by candleSettings.size.collectAsState()
     val cacheUsage by candleSettings.usage.collectAsState()
+    val connectedPlugins by runtime.registry.state.collectAsState()
+    val cacheProvider = CandleCacheProvider.TRADOVATE
+    val cacheSymbols = (cacheUsage.keys + connectedPlugins
+        .filter { candleCacheProviderForBroker(it.descriptor.id) == cacheProvider }.flatMap { it.chartSymbols() }).sorted()
     val candleError by candleSettings.error.collectAsState()
     var manageCandleCache by remember { mutableStateOf(false) }
     var countInput by remember { mutableStateOf("") }
     var selectedSymbols by remember { mutableStateOf(setOf<String>()) }
     var clearAllCandles by remember { mutableStateOf(false) }
     var confirmCleanCandles by remember { mutableStateOf(false) }
+    var clearingCandles by remember { mutableStateOf(false) }
 
     Column(modifier.background(colors.Surface).testTag("settings-page")) {
         PageTopBar("设置", actions = {
@@ -132,7 +147,7 @@ internal fun SettingsPage(
             SettingsSection("交易") {
                 if (showOrderLayout) SettingsRow("下单界面", "手机和紧凑窗口 · ${tradingPreferences.orderPanelLayout.label}", AppIcons.ViewQuilt, "settings-order-layout",
                     { chooseOrderLayout = true }, enabled = !busy)
-                if (showChartSessionControls) SettingsRow("图表交易时段", chartPreferences.sessionForChart("main").label, AppIcons.History, "settings-chart-session",
+                if (showChartSessionControls) SettingsRow("图表交易时段", (if (mainRange) com.unitrading.app.ChartSession.ELECTRONIC else chartPreferences.sessionForChart("main")).label, AppIcons.History, "settings-chart-session",
                     { chooseChartSession = true }, navigates = true)
                 // What a key does depends on the selected sub-account: its cash amounts add protection, and its sizing takes the keys' orders away.
                 val riskRules by runtime.accountRisk.rules.collectAsState()
@@ -194,13 +209,13 @@ internal fun SettingsPage(
             SettingsSection("外观与图表", Modifier.testTag("settings-appearance-section")) {
                 SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.Language, "settings-chart-timezone",
                     { chooseChartTimeZone = true }, navigates = true)
-                SettingsRow("K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", AppIcons.Candlestick,
+                SettingsRow("Tradovate K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", AppIcons.Candlestick,
                     "settings-candle-cache", {
                         countInput = candleCount.toString()
                         selectedSymbols = emptySet()
                         clearAllCandles = false
                         manageCandleCache = true
-                        preferenceScope.launch { candleSettings.refresh() }
+                        preferenceScope.launch { candleSettings.refresh(cacheProvider) }
                     }, navigates = true)
                 ListItem(headlineContent = { Text("商品代码与周期水印") },
                     supportingContent = { Text("在图表背景显示当前品种和周期") },
@@ -209,6 +224,9 @@ internal fun SettingsPage(
                     modifier = Modifier.toggleable(chartPreferences.showChartWatermark, role = Role.Switch,
                         onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.setChartWatermark(value) } }).testTag("settings-chart-watermark"),
                     colors = settingsRowColors())
+                val divider = chartPreferences.tradingDayDivider
+                SettingsRow("交易日分割线", if (divider.visible) "${divider.line.pattern.label} · ${divider.color}" else "已关闭",
+                    AppIcons.Calendar, "settings-trading-day-divider", { editTradingDayDivider = true }, navigates = true)
                 SettingsRow("外观与主题", "${theme.preset.label} · ${if (theme.colors.isEmpty()) "默认配色" else "自定义配色"}",
                     AppIcons.Palette, "open-theme", onTheme, navigates = true) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -268,15 +286,26 @@ internal fun SettingsPage(
         text = { Column {
             Text("常规时段对所有品种统一采用芝加哥时间每天 08:30–15:15，并自动适配夏令时。秒线由 1 秒数据合成，分钟至日线由 1 分钟数据合成；历史深度取决于券商提供的数据。此设置不限制下单。", style = MaterialTheme.typography.bodySmall)
             com.unitrading.app.ChartSession.entries.forEach { value ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(value == chartPreferences.sessionForChart("main"), role = Role.RadioButton, onClick = {
-                    preferenceScope.launch { if (runtime.chartPreferences.setChartSessionFor("main", value)) chooseChartSession = false }
-                }), verticalAlignment = Alignment.CenterVertically) { RadioButton(value == chartPreferences.sessionForChart("main"), onClick = null); Spacer(Modifier.width(12.dp)); Text(value.label) }
+                val selected = value == if (mainRange) com.unitrading.app.ChartSession.ELECTRONIC else chartPreferences.sessionForChart("main")
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings-chart-session-${value.name}").selectable(selected, role = Role.RadioButton, onClick = {
+                    preferenceScope.launch {
+                        val saved = runtime.chartPreferences.setChartSessionFor("main", value, enforceRange = plugin is RangeChartFeed)
+                        if (saved) chooseChartSession = false
+                        else if (value == com.unitrading.app.ChartSession.REGULAR && plugin is RangeChartFeed &&
+                            "main" in runtime.chartPreferences.preferences.value.chartRangeTicks) {
+                            chooseChartSession = false
+                            showRangeRthNotice = true
+                        }
+                    }
+                }), verticalAlignment = Alignment.CenterVertically) { RadioButton(selected, onClick = null); Spacer(Modifier.width(12.dp)); Text(value.label) }
             }
         } }, confirmButton = { TextButton({ chooseChartSession = false }) { Text("关闭") } },
     )
+    if (showRangeRthNotice) RangeRthNotice { showRangeRthNotice = false }
+    if (editTradingDayDivider) TradingDayDividerDialog(runtime.chartPreferences) { editTradingDayDivider = false }
     if (manageCandleCache) AlertDialog(
         onDismissRequest = { manageCandleCache = false },
-        title = { Text("K 线缓存") },
+        title = { Text("Tradovate K 线缓存") },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -292,8 +321,8 @@ internal fun SettingsPage(
                         modifier = Modifier.testTag("candle-cache-count-save")) { Text("保存") }
                 }
                 HorizontalDivider()
-                Text("本机 K 线缓存", style = MaterialTheme.typography.titleSmall)
-                if (cacheUsage.isEmpty()) Text("当前没有可清理的图表缓存。", style = MaterialTheme.typography.bodySmall)
+                Text("本机 Tradovate K 线缓存", style = MaterialTheme.typography.titleSmall)
+                if (cacheSymbols.isEmpty()) Text("当前没有可清理的图表缓存。", style = MaterialTheme.typography.bodySmall)
                 else {
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .toggleable(clearAllCandles, role = Role.Checkbox, onValueChange = { clearAllCandles = it })
@@ -303,7 +332,8 @@ internal fun SettingsPage(
                         Text("全部品种", Modifier.weight(1f))
                         Text(candleCacheSizeLabel(cacheUsage.values.sum()), color = colors.Muted)
                     }
-                    cacheUsage.forEach { (symbol, bytes) ->
+                    cacheSymbols.forEach { symbol ->
+                        val bytes = cacheUsage[symbol] ?: 0L
                         val checked = clearAllCandles || symbol in selectedSymbols
                         Row(Modifier.fillMaxWidth().heightIn(min = 44.dp)
                             .toggleable(checked, enabled = !clearAllCandles, role = Role.Checkbox,
@@ -322,21 +352,28 @@ internal fun SettingsPage(
         confirmButton = { TextButton(onClick = { manageCandleCache = false }) { Text("关闭") } },
         dismissButton = {
             TextButton(onClick = { confirmCleanCandles = true },
-                enabled = cacheUsage.isNotEmpty() && (clearAllCandles || selectedSymbols.any { it in cacheUsage }),
+                enabled = cacheSymbols.isNotEmpty() && !clearingCandles && (clearAllCandles || selectedSymbols.any { it in cacheSymbols }),
                 modifier = Modifier.testTag("candle-cache-delete")) { Text("清理所选") }
         },
     )
     if (confirmCleanCandles) AlertDialog(
         onDismissRequest = { confirmCleanCandles = false },
         title = { Text("确认清理缓存？") },
-        text = { Text(if (clearAllCandles) "将删除本机所有品种的图表 K 线缓存。" else "将删除 ${selectedSymbols.sorted().joinToString("、")} 的图表 K 线缓存。") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text((if (clearAllCandles) "将清理所有品种" else "将清理 ${selectedSymbols.sorted().joinToString("、")}") +
+                "的 Tradovate 本机 K 线缓存及所有标签页中的 Tradovate 图表，包含各周期、时段和 Range。已关联的连续合约与当前月份也会一并清理，已打开的图表将重新加载。")
+            candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
+        } },
         confirmButton = { TextButton(onClick = { preferenceScope.launch {
-            if (candleSettings.clear(if (clearAllCandles) null else selectedSymbols)) {
-                selectedSymbols = emptySet()
-                clearAllCandles = false
-                confirmCleanCandles = false
-            }
-        } }, modifier = Modifier.testTag("candle-cache-confirm-delete")) { Text("确认清理") } },
+            clearingCandles = true
+            try {
+                if (runtime.clearCandleCache(if (clearAllCandles) null else selectedSymbols, cacheProvider, plugin.descriptor.id)) {
+                    selectedSymbols = emptySet()
+                    clearAllCandles = false
+                    confirmCleanCandles = false
+                }
+            } finally { clearingCandles = false }
+        } }, enabled = !clearingCandles, modifier = Modifier.testTag("candle-cache-confirm-delete")) { Text(if (clearingCandles) "正在清理…" else "确认清理") } },
         dismissButton = { TextButton(onClick = { confirmCleanCandles = false }) { Text("取消") } },
     )
     if (chooseChartTimeZone) AlertDialog(
@@ -385,6 +422,57 @@ internal fun SettingsPage(
         },
         confirmButton = { TextButton({ chooseOrderLayout = false }, Modifier.testTag("settings-order-layout-close"), enabled = !savingTradingPreferences) { Text("关闭") } },
     )
+}
+
+@Composable
+private fun TradingDayDividerDialog(controller: ChartPreferencesController, onDismiss: () -> Unit) {
+    val saved by controller.preferences.collectAsState()
+    var draft by remember { mutableStateOf(saved.tradingDayDivider) }
+    var chooseColor by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    val error by controller.error.collectAsState()
+    val scope = rememberCoroutineScope()
+    val colors = TradingColors
+    val color = parseHexColor(draft.color) ?: colors.Muted
+    val valid = runCatching { draft.validate() }.isSuccess
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("交易日分割线") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .toggleable(draft.visible, role = Role.Switch, onValueChange = { draft = draft.copy(visible = it) })
+                    .testTag("trading-day-divider-visible"), verticalAlignment = Alignment.CenterVertically) {
+                    Text("显示交易日分割线", Modifier.weight(1f))
+                    Switch(draft.visible, onCheckedChange = null)
+                }
+                ColorRow("颜色", draft.color, color, "trading-day-divider-color", { chooseColor = true },
+                    { draft = draft.copy(color = it.uppercase()) })
+                LineStylePicker(draft.line, "trading-day-divider-width", "trading-day-divider-pattern") {
+                    draft = draft.copy(line = it)
+                }
+                Canvas(Modifier.fillMaxWidth().height(34.dp).background(colors.Chart, MaterialTheme.shapes.small)) {
+                    drawLine(color, Offset(16.dp.toPx(), center.y), Offset(size.width - 16.dp.toPx(), center.y),
+                        strokeWidth = draft.line.width.dp.toPx(), pathEffect = indicatorLineEffect(draft.line))
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        dismissButton = { TextButton(onDismiss, enabled = !saving) { Text("取消") } },
+        confirmButton = {
+            TextButton(onClick = {
+                scope.launch {
+                    saving = true
+                    try { if (controller.setTradingDayDivider(draft)) onDismiss() }
+                    finally { saving = false }
+                }
+            }, enabled = valid && !saving, modifier = Modifier.testTag("trading-day-divider-save")) { Text("保存") }
+        }
+    )
+    if (chooseColor) ColorPicker("交易日分割线颜色", color, { chooseColor = false }) {
+        draft = draft.copy(color = colorHex(it))
+        chooseColor = false
+    }
 }
 
 /**

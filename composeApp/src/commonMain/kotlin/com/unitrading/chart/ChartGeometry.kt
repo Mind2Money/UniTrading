@@ -1,6 +1,7 @@
 package com.unitrading.chart
 
 import com.unitrading.broker.Candle
+import com.unitrading.broker.RangeCandle
 import kotlin.math.roundToLong
 import kotlin.math.exp
 import kotlin.math.floor
@@ -236,6 +237,25 @@ data class ChartViewport(val count: Double = 80.0, val offset: Double = 0.0) {
         val edge = previous[(ceil(previous.size - offset).toInt() - 1).coerceIn(0, previous.lastIndex)].timeMs
         return copy(offset = offset + next.count { it.timeMs > edge } - previous.count { it.timeMs > edge }).bounded(next.size)
     }
+}
+
+/** Keep the same range bar on screen by identity, even when several bars share a timestamp. */
+internal fun ChartViewport.followingRange(previous: List<RangeCandle>, next: List<RangeCandle>): ChartViewport {
+    if (offset == 0.0 || previous.isEmpty()) return bounded(next.size)
+    val oldIndex = (ceil(previous.size - offset).toInt() - 1).coerceIn(0, previous.lastIndex)
+    val newIndex = next.indexOfFirst { it.key == previous[oldIndex].key }
+    if (newIndex < 0) return bounded(next.size)
+    return copy(offset = offset + next.size - previous.size - (newIndex - oldIndex)).bounded(next.size)
+}
+
+/** Range bars have no fixed period, so empty future slots must not invent a timestamp. */
+internal fun rangeSlotTime(candles: List<RangeCandle>, index: Int): Long? = candles.getOrNull(index)?.timeMs
+
+/** The time interval of a real bar. Do not extend the last bar by an assumed duration. */
+internal fun rangeBarTimes(candles: List<Candle>, index: Int): LongRange {
+    val here = candles.getOrNull(index)?.timeMs ?: return LongRange.EMPTY
+    val next = candles.getOrNull(index + 1)?.timeMs
+    return if (next != null) here until next else here..here
 }
 
 /**

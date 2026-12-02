@@ -1,6 +1,9 @@
 package com.unitrading.app
 
 import com.unitrading.broker.Timeframe
+import com.unitrading.chart.DEFAULT_INDICATOR_GUIDE_COLOR
+import com.unitrading.chart.IndicatorLinePattern
+import com.unitrading.chart.IndicatorLineStyle
 import com.unitrading.chart.PriceAxisSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +32,25 @@ data class SavedChart(val id: String, val symbols: Map<String, String> = emptyMa
 
 @Serializable
 enum class ChartSession(val label: String) { ELECTRONIC("电子交易时间"), REGULAR("常规交易时间") }
+
+@Serializable
+data class TradingDayDividerSettings(
+    val visible: Boolean = false,
+    val color: String = DEFAULT_INDICATOR_GUIDE_COLOR,
+    val line: IndicatorLineStyle = IndicatorLineStyle(pattern = IndicatorLinePattern.DASHED),
+) {
+    fun validate() {
+        require(color.matches(Regex("#[0-9A-Fa-f]{6}"))) { "交易日分割线颜色无效" }
+        line.validate()
+    }
+}
+
+@Serializable
+enum class ChartStyle(val label: String) {
+    CANDLES("K线图"), BARS("美国线"), HOLLOW("空心K线图"), VOLUME_CANDLES("成交量蜡烛"),
+    LINE("线形图"), MARKED_LINE("带标记线"), STEP("阶梯线"), AREA("面积图"),
+    HLC_AREA("HLC区域"), BASELINE("基准线"), COLUMNS("柱状图"), HIGH_LOW("高-低"), HEIKIN_ASHI("平均K线图")
+}
 
 @Serializable
 enum class ChartTimeZone(val region: String, val zoneId: String, val fixedOffsetHours: Int? = null, val fallbackOffsetHours: Int? = fixedOffsetHours) {
@@ -95,8 +117,16 @@ data class ChartPreferences(
     val chartSession: ChartSession = ChartSession.ELECTRONIC,
     /** Each chart cell has an independent session; the legacy value is its initial default. */
     val chartSessions: Map<String, ChartSession> = emptyMap(),
+    /** Display style belongs to a chart cell, so switching tabs keeps their individual choices. */
+    val chartStyles: Map<String, ChartStyle> = emptyMap(),
+    /** Price increment count for each chart currently displaying a Range series. */
+    val chartRangeTicks: Map<String, Int> = emptyMap(),
+    /** Starred Range intervals share the toolbar with the starred time intervals. */
+    val favoriteRangeTicks: List<Int> = listOf(10, 100, 500, 1000, 2000),
+    val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
 ) {
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession
+    fun styleForChart(chartId: String): ChartStyle = chartStyles[chartId] ?: ChartStyle.CANDLES
     private val favoriteLengths: List<Int> get() = favoriteSeconds ?: favoriteMinutes.map(::minutes)
     private val customLengths: List<Int> get() = customSeconds ?: customMinutes.map(::minutes)
     private val lastLength: Int? get() = lastTimeframeSeconds ?: lastTimeframeMinutes?.let(::minutes)
@@ -104,10 +134,17 @@ data class ChartPreferences(
     private fun minutes(value: Int): Int = if (value in 1..Timeframe.MAX_SECONDS / Timeframe.MINUTE) value * Timeframe.MINUTE else -1
 
     fun validate() {
+        tradingDayDivider.validate()
         require(drawingLayoutEpochs.size <= MAX_EXTRA_CHARTS && drawingLayoutEpochs.all { (id, value) ->
             id.isNotBlank() && id.length <= 16 && value in 0 until Long.MAX_VALUE
         }) { "绘图布局标识无效" }
         require(chartSessions.size <= 64 && chartSessions.keys.all { it.isNotBlank() && it.length <= 64 }) { "图表时段设置无效" }
+        require(chartStyles.size <= 64 && chartStyles.keys.all { it.isNotBlank() && it.length <= 64 }) { "图表类型设置无效" }
+        require(chartRangeTicks.size <= 64 && chartRangeTicks.all { (key, ticks) ->
+            key.isNotBlank() && key.length <= 64 && ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS
+        }) { "Range 设置无效" }
+        require(favoriteRangeTicks.size <= MAX_FAVORITES && favoriteRangeTicks.distinct() == favoriteRangeTicks &&
+            favoriteRangeTicks.all { it in 1..com.unitrading.broker.MAX_RANGE_TICKS }) { "Range 收藏无效" }
         require((favoriteLengths + customLengths + listOfNotNull(lastLength)).all { it in 1..Timeframe.MAX_SECONDS }) { "周期超出范围" }
         require(favoriteLengths.distinct() == favoriteLengths && customLengths.distinct() == customLengths) { "周期重复" }
         require(favoriteLengths.size <= MAX_FAVORITES) { "收藏周期最多 $MAX_FAVORITES 个" }
@@ -213,6 +250,15 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         persist(next)
     }
 
+    suspend fun toggleRangeFavorite(ticks: Int): Boolean = saveMutex.withLock {
+        require(ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS)
+        val current = preferences.value
+        val favorites = current.favoriteRangeTicks
+        val next = if (ticks in favorites) favorites - ticks else favorites + ticks
+        if (next.size > ChartPreferences.MAX_FAVORITES) { error.value = "收藏 Range 最多 ${ChartPreferences.MAX_FAVORITES} 个"; return@withLock false }
+        persist(current.copy(favoriteRangeTicks = next))
+    }
+
     suspend fun addCustom(timeframe: Timeframe): Boolean = saveMutex.withLock {
         val current = preferences.value
         if (timeframe in current.custom || timeframe in Timeframe.presets) return@withLock true
@@ -227,16 +273,50 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         preferences.value.chartSession == session || persist(preferences.value.copy(chartSession = session))
     }
 
-    suspend fun setChartSessionFor(chartId: String, session: ChartSession): Boolean = saveMutex.withLock {
+    suspend fun setChartSessionFor(chartId: String, session: ChartSession, enforceRange: Boolean = true): Boolean = saveMutex.withLock {
         require(chartId.isNotBlank() && chartId.length <= 64)
         val current = preferences.value
+        if (enforceRange && session == ChartSession.REGULAR && chartId in current.chartRangeTicks) {
+            error.value = "Range K 暂不支持 RTH，请先切换时间周期。"
+            return@withLock false
+        }
         current.chartSessions[chartId] == session || persist(current.copy(chartSessions = current.chartSessions + (chartId to session)))
+    }
+
+    /** Correct saved Range charts when an older layout or a different broker left an RTH selection. */
+    suspend fun enforceRangeSessions(): Boolean = saveMutex.withLock {
+        val current = preferences.value
+        val changed = current.chartRangeTicks.keys.filter { current.sessionForChart(it) != ChartSession.ELECTRONIC }
+        if (changed.isEmpty()) return@withLock true
+        persist(current.copy(chartSessions = current.chartSessions + changed.associateWith { ChartSession.ELECTRONIC }))
     }
 
     suspend fun clearChartSessions(chartIds: Set<String>): Boolean = saveMutex.withLock {
         val current = preferences.value
         val remaining = current.chartSessions - chartIds
-        remaining == current.chartSessions || persist(current.copy(chartSessions = remaining))
+        val remainingStyles = current.chartStyles - chartIds
+        val remainingRanges = current.chartRangeTicks - chartIds
+        (remaining == current.chartSessions && remainingStyles == current.chartStyles && remainingRanges == current.chartRangeTicks) ||
+            persist(current.copy(chartSessions = remaining, chartStyles = remainingStyles, chartRangeTicks = remainingRanges))
+    }
+
+    suspend fun setChartStyleFor(chartId: String, style: ChartStyle): Boolean = saveMutex.withLock {
+        require(chartId.isNotBlank() && chartId.length <= 64)
+        val current = preferences.value
+        current.styleForChart(chartId) == style || persist(current.copy(chartStyles = current.chartStyles + (chartId to style)))
+    }
+
+    suspend fun setRangeTicksFor(chartId: String, ticks: Int?): Boolean = saveMutex.withLock {
+        require(chartId.isNotBlank() && chartId.length <= 64)
+        require(ticks == null || ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS)
+        val current = preferences.value
+        val next = if (ticks == null) current.chartRangeTicks - chartId else current.chartRangeTicks + (chartId to ticks)
+        // Setting or leaving Range must not bring back an RTH value inherited from an older layout.
+        val sessions = if (ticks != null || chartId in current.chartRangeTicks) {
+            current.chartSessions + (chartId to ChartSession.ELECTRONIC)
+        } else current.chartSessions
+        (next == current.chartRangeTicks && sessions == current.chartSessions) ||
+            persist(current.copy(chartRangeTicks = next, chartSessions = sessions))
     }
 
     suspend fun setChartTimeZone(zone: ChartTimeZone): Boolean = saveMutex.withLock {
@@ -245,6 +325,10 @@ class ChartPreferencesController(private val store: SnapshotStore) {
 
     suspend fun setChartWatermark(visible: Boolean): Boolean = saveMutex.withLock {
         preferences.value.showChartWatermark == visible || persist(preferences.value.copy(showChartWatermark = visible))
+    }
+
+    suspend fun setTradingDayDivider(value: TradingDayDividerSettings): Boolean = saveMutex.withLock {
+        preferences.value.tradingDayDivider == value || persist(preferences.value.copy(tradingDayDivider = value))
     }
 
     suspend fun setChartLegendCollapsed(chartId: String, collapsed: Boolean): Boolean = saveMutex.withLock {

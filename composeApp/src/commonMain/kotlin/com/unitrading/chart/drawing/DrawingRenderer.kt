@@ -162,8 +162,8 @@ internal fun DrawScope.drawDrawingMarks(frame: DrawingFrame, ctx: DrawingContext
             drawRect(prices.first().color.copy(alpha = .18f), Offset(axisLeft, high), Size(axisRight - axisLeft, low - high))
         }
         if (on && times.size >= 2) {
-            val left = times.minOf { c.x(it.timeMs) }.coerceIn(c.plot.left, c.plot.right)
-            val right = times.maxOf { c.x(it.timeMs) }.coerceIn(c.plot.left, c.plot.right)
+            val left = times.minOf { c.x(it.point) }.coerceIn(c.plot.left, c.plot.right)
+            val right = times.maxOf { c.x(it.point) }.coerceIn(c.plot.left, c.plot.right)
             drawRect(times.first().color.copy(alpha = .18f), Offset(left, timeAxisTop), Size(right - left, height))
         }
         prices.forEach { mark ->
@@ -174,9 +174,10 @@ internal fun DrawScope.drawDrawingMarks(frame: DrawingFrame, ctx: DrawingContext
             drawText(text, topLeft = Offset(axisLeft + pad, y - text.size.height / 2f))
         }
         times.forEach { mark ->
-            val x = c.x(mark.timeMs)
+            val x = c.x(mark.point)
             if (x !in c.plot.left..c.plot.right) return@forEach
-            val text = measurer.measure(formatDate(mark.timeMs, ctx.zoneId), labelStyle.copy(color = com.unitrading.ui.contentOn(mark.color)))
+            val stamp = if (c.isRange) com.unitrading.chart.rangeDateTime(mark.point.timeMs, ctx.zoneId) else formatDate(mark.point.timeMs, ctx.zoneId)
+            val text = measurer.measure(stamp, labelStyle.copy(color = com.unitrading.ui.contentOn(mark.color)))
             val width = text.size.width + pad * 2
             val left = (x - width / 2).coerceIn(c.plot.left, max(c.plot.left, c.plot.right - width))
             drawRect(mark.color, Offset(left, timeAxisTop), Size(width, height))

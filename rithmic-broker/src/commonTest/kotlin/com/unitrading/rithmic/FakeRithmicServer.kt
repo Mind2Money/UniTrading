@@ -1,17 +1,19 @@
 package com.unitrading.rithmic
 
+import com.unitrading.broker.Candle
 import kotlinx.coroutines.channels.Channel
 
 internal const val FAKE_GATEWAY = "wss://rituz00100.rithmic.com:443"
 internal const val FAKE_TIME = 1_762_300_000_000L
 
 /** In-memory R | Protocol server: every plant is a socket; replies follow the real template ids and part/terminal rules. */
-internal class FakeRithmicServer : RithmicWire {
+internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : RithmicWire {
     val sockets = mutableListOf<FakeSocket>()
     val requests = mutableListOf<ProtoMessage>()
     var systemNames = listOf("Rithmic Test", "Rithmic Paper Trading")
     var accounts = listOf("ACC1")
     var loginRejection: String? = null
+    var afterPlantLogin: ((Int) -> Unit)? = null
     enum class OrderReply { ACCEPT, ACCEPT_WITHOUT_BASKET, REJECT, SILENT }
     var orderReply = OrderReply.ACCEPT
     var maxOrderQuantity: Long? = 10
@@ -19,6 +21,21 @@ internal class FakeRithmicServer : RithmicWire {
     var bars = 3
     var filterHistoryRange = false
     var maxHistoryReplyBars = Int.MAX_VALUE
+    var historyNow: () -> Long = { FAKE_TIME }
+    var silentSecondReplay = false
+    var silentTimeReplay: ((ProtoMessage) -> Boolean)? = null
+    var malformedTimeReplay: ((ProtoMessage) -> Boolean)? = null
+    var silentReferenceData: ((ProtoMessage) -> Boolean)? = null
+    var rangeReplayRows: List<Pair<Int, String>>? = null
+    var silentRangeReplay: ((ProtoMessage) -> Boolean)? = null
+    private val heldReplays = mutableListOf<Pair<FakeSocket, ProtoMessage>>()
+    fun finishHeldReplays() {
+        val waiting = heldReplays.toList()
+        heldReplays.clear()
+        waiting.forEach { (socket, request) -> handle(socket, request, record = false) }
+    }
+    /** Optional exact replay rows, or null to use the normal simulated response. */
+    var replayOverride: ((ProtoMessage) -> List<Candle>?)? = null
     var closed = false
     private var baskets = 0
     /** Snapshot order notifications pushed after a show-orders request; each lambda fills one 352 frame. */
@@ -30,6 +47,7 @@ internal class FakeRithmicServer : RithmicWire {
     val knownSymbols = mutableMapOf("MESZ6" to "CME", "MESH7" to "CME")
     /** Rithmic Test answers the front-month request with rp_code 7 "no data". */
     var frontMonthNoData = false
+    var frontMonthSuffix = "Z6"
     /** Listings a product search returns ahead of [knownSymbols], as symbol to exchange. */
     var foreignListings = emptyMap<String, String>()
     /** Exchanges this login has no entitlement for. */
@@ -65,7 +83,7 @@ internal class FakeRithmicServer : RithmicWire {
     var onCancel: (String) -> Unit = {}
 
     override suspend fun socket(url: String): RithmicWireSocket {
-        require(url == FAKE_GATEWAY) { "unexpected gateway $url" }
+        require(url == gateway) { "unexpected gateway $url" }
         return FakeSocket().also { sockets += it }
     }
     override fun close() { closed = true }
@@ -81,8 +99,12 @@ internal class FakeRithmicServer : RithmicWire {
         private val inbound = Channel<ByteArray>(Channel.UNLIMITED)
         var infra = 0
         var closedByClient = false
+        var failHeartbeatSend = false
         val sent = mutableListOf<ProtoMessage>()
-        override suspend fun send(bytes: ByteArray) { for (message in unframeMessages(bytes)) { sent += message; handle(this, message) } }
+        override suspend fun send(bytes: ByteArray) { for (message in unframeMessages(bytes)) {
+            if (failHeartbeatSend && message.templateId == Rt.REQUEST_HEARTBEAT) error("heartbeat send failed")
+            sent += message; handle(this, message)
+        } }
         override suspend fun receive(): ByteArray? = inbound.receiveCatching().getOrNull()
         override suspend fun close() { closedByClient = true; inbound.close() }
         fun push(build: ProtoWriter.() -> Unit) { inbound.trySend(frameMessage(ProtoWriter().apply(build).toByteArray())) }
@@ -92,8 +114,8 @@ internal class FakeRithmicServer : RithmicWire {
 
     private fun productOf(symbol: String) = if (symbol == "MES" || symbol == "MES2") "MES" else symbol.dropLast(2)
 
-    private fun handle(socket: FakeSocket, m: ProtoMessage) {
-        requests += m
+    private fun handle(socket: FakeSocket, m: ProtoMessage, record: Boolean = true) {
+        if (record) requests += m
         val id = m.userMsg()
         fun reply(template: Int, terminal: Boolean = true, codes: List<String> = listOf("0"), build: ProtoWriter.() -> Unit = {}) = socket.push {
             int32(Rf.TEMPLATE_ID, template)
@@ -112,6 +134,7 @@ internal class FakeRithmicServer : RithmicWire {
                 val rejection = loginRejection
                 if (rejection != null) reply(Rt.RESPONSE_LOGIN, codes = listOf("7", rejection))
                 else reply(Rt.RESPONSE_LOGIN) { double(Rf.HEARTBEAT_INTERVAL, 30.0); string(Rf.FCM_ID, "FCM1"); string(Rf.IB_ID, "IB1") }
+                afterPlantLogin?.invoke(socket.infra)
             }
             Rt.REQUEST_HEARTBEAT -> socket.push { int32(Rf.TEMPLATE_ID, Rt.RESPONSE_HEARTBEAT); int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt()) }
             Rt.REQUEST_LOGOUT -> reply(Rt.RESPONSE_LOGOUT)
@@ -154,6 +177,7 @@ internal class FakeRithmicServer : RithmicWire {
             }
             Rt.REQUEST_PNL_UPDATES -> reply(Rt.RESPONSE_PNL_UPDATES)
             Rt.REQUEST_REFERENCE_DATA -> {
+                if (silentReferenceData?.invoke(m) == true) return
                 val symbol = m.str(Rf.SYMBOL) ?: ""
                 val exchange = knownSymbols[symbol]
                 if (m.str(Rf.EXCHANGE) in deniedExchanges) reply(Rt.RESPONSE_REFERENCE_DATA, codes = listOf("13", "permission denied"))
@@ -179,7 +203,7 @@ internal class FakeRithmicServer : RithmicWire {
             Rt.REQUEST_FRONT_MONTH -> when {
                 m.str(Rf.EXCHANGE) in deniedExchanges -> reply(Rt.RESPONSE_FRONT_MONTH, codes = listOf("13", "permission denied"))
                 frontMonthNoData -> reply(Rt.RESPONSE_FRONT_MONTH, codes = listOf("7", "no data"))
-                else -> reply(Rt.RESPONSE_FRONT_MONTH) { string(Rf.SYMBOL, m.str(Rf.SYMBOL) ?: ""); string(Rf.EXCHANGE, "CME"); string(Rf.TRADING_SYMBOL, "${m.str(Rf.SYMBOL)}Z6"); string(Rf.TRADING_EXCHANGE, "CME"); bool(Rf.IS_FRONT_MONTH, true) }
+                else -> reply(Rt.RESPONSE_FRONT_MONTH) { string(Rf.SYMBOL, m.str(Rf.SYMBOL) ?: ""); string(Rf.EXCHANGE, "CME"); string(Rf.TRADING_SYMBOL, "${m.str(Rf.SYMBOL)}$frontMonthSuffix"); string(Rf.TRADING_EXCHANGE, "CME"); bool(Rf.IS_FRONT_MONTH, true) }
             }
             Rt.REQUEST_PRODUCT_CODES -> parts(Rt.RESPONSE_PRODUCT_CODES, productCodes[m.str(Rf.EXCHANGE)].orEmpty().map { code -> { string(Rf.EXCHANGE, m.str(Rf.EXCHANGE) ?: ""); string(Rf.PRODUCT_CODE, code) } })
             Rt.REQUEST_PRODUCT_RMS_INFO -> parts(Rt.RESPONSE_PRODUCT_RMS_INFO, productMaxOrder.map { (code, limit) -> { string(Rf.PRODUCT_CODE, code); int32(Rf.MAX_ORDER_QUANTITY, limit); productCommission[code]?.let { double(Rf.COMMISSION_FILL_RATE, it) } } })
@@ -197,15 +221,61 @@ internal class FakeRithmicServer : RithmicWire {
                 }
             }
             Rt.REQUEST_TIME_BAR_UPDATE -> reply(Rt.RESPONSE_TIME_BAR_UPDATE)
+            Rt.REQUEST_TICK_BAR_UPDATE -> reply(Rt.RESPONSE_TICK_BAR_UPDATE)
+            Rt.REQUEST_TICK_BAR_REPLAY -> {
+                if (silentRangeReplay?.invoke(m) == true) { heldReplays.add(socket to m); return }
+                val symbol = m.str(Rf.SYMBOL) ?: ""
+                val width = m.str(RangeBarFields.SPECIFIER) ?: ""
+                val provided = rangeReplayRows
+                if (provided == null) {
+                    // Two bars open within the same millisecond but have separate first-trade sequences.
+                    for (index in 0..1) reply(Rt.RESPONSE_TICK_BAR_REPLAY, terminal = false) {
+                        rangeTestBar(symbol, width, (FAKE_TIME / 1_000).toInt() - 65, index, "history$index", 5500.75)
+                    }
+                } else {
+                    val start = m.int(Rf.START_INDEX) ?: 0
+                    val end = m.int(Rf.FINISH_INDEX) ?: Int.MAX_VALUE
+                    val max = m.int(Rf.USER_MAX_COUNT) ?: Int.MAX_VALUE
+                    provided.filter { it.first in start..end }.takeLast(max).forEach { (seconds, sequence) ->
+                        reply(Rt.RESPONSE_TICK_BAR_REPLAY, terminal = false) { rangeTestBar(symbol, width, seconds, 0, sequence, 5500.75) }
+                    }
+                }
+                reply(Rt.RESPONSE_TICK_BAR_REPLAY)
+            }
             Rt.REQUEST_TIME_BAR_REPLAY -> {
+                if (silentTimeReplay?.invoke(m) == true) { heldReplays.add(socket to m); return }
                 val symbol = m.str(Rf.SYMBOL) ?: ""
                 val alias = frontMonthAlias && symbol == "MES"
                 // The answer the real server gives for an expired month, and on a system without an alias.
                 if (!alias && symbol !in knownSymbols) { reply(Rt.RESPONSE_TIME_BAR_REPLAY, codes = listOf("7", "reference data not available")); return }
                 // Second bars count their period in seconds, minute bars in minutes.
                 val seconds = m.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND
+                if (seconds && silentSecondReplay) return
                 val period = (m.int(Rf.BAR_PERIOD) ?: 1) * if (seconds) 1L else 60L
-                val lastClose = FAKE_TIME / 1_000 / period * period
+                if (malformedTimeReplay?.invoke(m) == true) {
+                    val lastClose = historyNow() / 1_000 / period * period
+                    parts(Rt.RESPONSE_TIME_BAR_REPLAY, listOf(
+                        { int32(Rf.BAR_MARKER, (lastClose - period).toInt()); double(Rf.OPEN_PRICE, 5499.0)
+                          double(Rf.HIGH_PRICE, 5501.0); double(Rf.CLOSE_PRICE, 5500.0) },
+                        { int32(Rf.BAR_MARKER, lastClose.toInt()); double(Rf.OPEN_PRICE, 5499.0)
+                          double(Rf.HIGH_PRICE, 5501.0); double(Rf.LOW_PRICE, 5498.5); double(Rf.CLOSE_PRICE, 5500.0) }
+                    ))
+                    return
+                }
+                val override = replayOverride?.invoke(m)
+                if (override != null) {
+                    parts(Rt.RESPONSE_TIME_BAR_REPLAY, override.map { bar -> {
+                        string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, "CME")
+                        int32(Rf.BAR_TYPE, m.int(Rf.BAR_TYPE) ?: RithmicEnums.BAR_MINUTE)
+                        string(Rf.BAR_PERIOD, (m.int(Rf.BAR_PERIOD) ?: 1).toString())
+                        int32(Rf.BAR_MARKER, (bar.timeMs / 1_000 + period).toInt())
+                        double(Rf.OPEN_PRICE, bar.open / 100.0); double(Rf.HIGH_PRICE, bar.high / 100.0)
+                        double(Rf.LOW_PRICE, bar.low / 100.0); double(Rf.CLOSE_PRICE, bar.close / 100.0)
+                        bar.volume?.let { int64(Rf.BAR_VOLUME, it) }
+                    } })
+                    return
+                }
+                val lastClose = historyNow() / 1_000 / period * period
                 val wanted = ((if (alias) aliasBars else bars) downTo 1).filter { back ->
                     val marker = lastClose - (back - 1) * period
                     !filterHistoryRange || marker in (m.int(Rf.START_INDEX) ?: 0).toLong()..(m.int(Rf.FINISH_INDEX) ?: Int.MAX_VALUE).toLong()
@@ -289,6 +359,16 @@ internal class FakeRithmicServer : RithmicWire {
         int32(Rf.NET_QUANTITY, net); if (net == 0) { int32(Rf.FILL_BUY_QTY, 1); int32(Rf.FILL_SELL_QTY, 1) }
         double(Rf.AVG_OPEN_FILL_PRICE, avg); string(Rf.OPEN_POSITION_PNL, pnl); int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt())
     }
+}
+
+internal fun ProtoWriter.rangeTestBar(symbol: String, specifier: String, seconds: Int, micros: Int, sequence: String, close: Double) {
+    rangeBarIdentity(symbol, "CME", specifier)
+    int32(RangeBarFields.BAR_SECONDS, seconds); int32(RangeBarFields.BAR_USECS, micros)
+    int32(RangeBarFields.BAR_SECONDS, seconds + 1); int32(RangeBarFields.BAR_USECS, micros)
+    string(RangeBarFields.SEQUENCE, sequence)
+    double(Rf.OPEN_PRICE, 5500.0); double(Rf.HIGH_PRICE, 5503.0)
+    double(Rf.LOW_PRICE, 5499.0); double(Rf.CLOSE_PRICE, close)
+    int64(RangeBarFields.VOLUME, 120)
 }
 
 /** Open limit entry snapshot row for [FakeRithmicServer.openOrders]. */

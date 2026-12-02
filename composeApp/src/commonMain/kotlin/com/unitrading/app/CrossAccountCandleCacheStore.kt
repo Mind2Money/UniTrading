@@ -2,8 +2,6 @@ package com.unitrading.app
 
 import com.unitrading.broker.CandleCacheStore
 
-internal fun ByteArray.hexKey(): String = joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
-
 /** Share chart candles only between logins on the same provider and data environment.
  *  Account-specific state such as continuous-contract matching retains its original key. */
 internal class CrossAccountCandleCacheStore(
@@ -12,7 +10,7 @@ internal class CrossAccountCandleCacheStore(
     private val sharedNamespace: String,
 ) : CandleCacheStore {
     private fun shared(key: String): String {
-        if (!key.startsWith("candles-v1-")) return key
+        if (!key.startsWith("candles-v1-") && !key.startsWith("range-candles-v1-")) return key
         return key.replace("-$accountNamespace-", "-$sharedNamespace-")
     }
 
@@ -36,4 +34,7 @@ internal class CrossAccountCandleCacheStore(
         val legacy = if (target != key) delegate.read(key) else null
         delegate.update(target) { current -> transform(current ?: legacy) }
     }
+
+    override suspend fun newSession(): CandleCacheStore =
+        CrossAccountCandleCacheStore(delegate.newSession(), accountNamespace, sharedNamespace)
 }

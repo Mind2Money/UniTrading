@@ -134,8 +134,8 @@ internal fun SceneBuilder.elliottWave() {
 internal fun SceneBuilder.cyclicLines() {
     anchorHandles(); anchorMarks()
     if (pts.size < 2) return
-    val first = c.index(d.points[0].timeMs)
-    val unit = c.index(d.points[1].timeMs) - first
+    val first = c.index(d.points[0])
+    val unit = c.index(d.points[1]) - first
     line(pts[0], pts[1], stroke.copy(width = stroke.width / 2, dash = DrawingDash.DASHED), hit = false)
     if (abs(unit) < 1e-6) return
     var k = 0

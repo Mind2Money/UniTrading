@@ -104,7 +104,7 @@ internal fun ThemeSettingsDialog(controller: ThemeController, onDismiss: () -> U
 
 /** One colour role: swatch (opens the picker), name, and the hex value inline; an invalid value is flagged on its own row. */
 @Composable
-private fun ColorRow(label: String, value: String, swatch: Color, tag: String, onPick: () -> Unit, onValue: (String) -> Unit) {
+internal fun ColorRow(label: String, value: String, swatch: Color, tag: String, onPick: () -> Unit, onValue: (String) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val valid = value.matches(Regex("#[0-9A-Fa-f]{6}"))
     val style = MaterialTheme.typography.bodyMedium

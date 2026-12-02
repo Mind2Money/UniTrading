@@ -6,7 +6,6 @@ import com.unitrading.broker.OrderKind
 import com.unitrading.broker.Side
 import com.unitrading.broker.checkedAdd
 import com.unitrading.broker.commission
-import com.unitrading.broker.grossPnl
 
 internal enum class ReplayProfitKind { TARGET, CONSISTENCY }
 internal data class ReplayProfitTrigger(val kind: ReplayProfitKind, val price: Long)
@@ -15,7 +14,7 @@ internal data class ReplayProfitTrigger(val kind: ReplayProfitKind, val price: L
 internal fun ReplayState.closingEquity(spec: Instrument, config: ReplayRiskConfig, price: Long): Long {
     val realized = trades.fold(0L) { sum, trade -> checkedAdd(sum, trade.pnlMicros) }
     val floating = positions.fold(0L) { sum, position ->
-        checkedAdd(sum, checkedAdd(grossPnl(spec, position.side, position.lotsHundredths, position.entryPrice, price),
+        checkedAdd(sum, checkedAdd(positionGrossPnl(spec, position, price),
             -checkedAdd(position.entryFeeMicros, commission(spec, position.lotsHundredths))))
     }
     return checkedAdd(config.initialMicros, checkedAdd(realized, floating))
@@ -50,7 +49,7 @@ internal fun replayProfitTrigger(spec: Instrument, config: ReplayRiskConfig, ris
         }
     } == true
     val unchanged = before.positions.isNotEmpty() && before.positions == after.positions &&
-        before.trades == after.trades && before.pending == after.pending
+        before.entryCosts == after.entryCosts && before.trades == after.trades && before.pending == after.pending
     val sameForWholeBar = after.index == before.index + 1 && (unchanged || newAtOpen) &&
         after.positions.all { it.side == after.positions.first().side }
     if (!sameForWholeBar) return if (equity(bar.close) >= threshold) result(bar.close) else null

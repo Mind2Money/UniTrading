@@ -5,6 +5,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 
+enum class CandleCacheProvider { TRADOVATE, RITHMIC }
+
+internal fun candleCacheProviderForBroker(id: String): CandleCacheProvider? = when {
+    id.startsWith("tradovate-") -> CandleCacheProvider.TRADOVATE
+    id.startsWith("rithmic-") -> CandleCacheProvider.RITHMIC
+    else -> null
+}
+
+internal fun candleCacheProviderForKey(key: String): CandleCacheProvider? = when {
+    key.startsWith("candles-v1-rithmic-") || key.startsWith("candles-v1-rth-chi0830-1515-v1-rithmic-") ||
+        key.startsWith("range-candles-v1-rithmic-") -> CandleCacheProvider.RITHMIC
+    key.startsWith("candles-v1-v2-") || key.startsWith("candles-v1-rth-chi0830-1515-v1-") ||
+        key.startsWith("candles-v1-tradovate-") || key.startsWith("range-candles-v1-tradovate-") -> CandleCacheProvider.TRADOVATE
+    else -> null
+}
+
 /** Device-wide cache limit and controls for persisted chart data, never account credentials. */
 class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int, val maximum: Int = if (minimum >= 50_000) 100_000 else 50_000) {
     internal val cacheStore = SnapshotCandleCacheStore(store)
@@ -23,11 +39,11 @@ class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int, va
         catch (_: Exception) { error.value = "缓存设置保存失败，请重试。"; false }
     }
 
-    suspend fun refresh() {
+    suspend fun refresh(provider: CandleCacheProvider? = null) {
         try {
             usage.value = withContext(Dispatchers.Default) {
                 val totals = mutableMapOf<String, Long>()
-                for ((key, bytes) in cacheStore.sizes { symbolForCacheKey(it) != null }) {
+                for ((key, bytes) in cacheStore.sizes { symbolForCacheKey(it) != null && (provider == null || candleCacheProviderForKey(it) == provider) }) {
                     val symbol = symbolForCacheKey(key) ?: continue
                     totals[symbol] = (totals[symbol] ?: 0L) + bytes
                 }
@@ -40,9 +56,9 @@ class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int, va
     }
 
     /** Null removes all chart candles; a set removes the listed symbols for both sessions and all periods. */
-    suspend fun clear(selection: Set<String>?): Boolean = try {
-        cacheStore.deleteWhere { key -> symbolForCacheKey(key)?.let { selection == null || it in selection } == true }
-        refresh()
+    suspend fun clear(selection: Set<String>?, provider: CandleCacheProvider? = null): Boolean = try {
+        cacheStore.deleteCharts(selection, provider)
+        refresh(provider)
         true
     } catch (cancel: CancellationException) { throw cancel }
     catch (_: Exception) { error.value = "部分缓存无法删除，请重试。"; false }
@@ -54,7 +70,7 @@ class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int, va
 
 /** CandleCache keys end in a UTF-8 symbol encoded as hex, followed by the timeframe id. */
 internal fun symbolForCacheKey(key: String): String? {
-    if (!key.startsWith("candles-v1-")) return null
+    if (!key.startsWith("candles-v1-") && !key.startsWith("range-candles-v1-")) return null
     val pieces = key.split('-')
     if (pieces.size < 4) return null
     val hex = pieces[pieces.lastIndex - 1]

@@ -60,7 +60,7 @@ internal data class DrawingHandle(val id: Int, val position: Offset)
 /** A price or time shown on the axis; `always` ones stay when the drawing is not selected. */
 internal sealed interface AxisMark { val color: Color; val always: Boolean }
 internal data class PriceMark(val price: Double, override val color: Color, override val always: Boolean) : AxisMark
-internal data class TimeMark(val timeMs: Long, override val color: Color, override val always: Boolean) : AxisMark
+internal data class TimeMark(val point: DrawingPoint, override val color: Color, override val always: Boolean) : AxisMark
 
 internal class DrawingScene(val drawing: Drawing, val parts: List<ScenePart>, val handles: List<DrawingHandle>, val marks: List<AxisMark>)
 
@@ -235,10 +235,10 @@ internal class SceneBuilder(val ctx: DrawingContext, val d: Drawing, val expande
     fun handle(id: Int, position: Offset) { handleList += DrawingHandle(id, position) }
     fun anchorHandles() { pts.forEachIndexed { index, point -> handle(index, point) } }
     fun markPrice(price: Double, color: Color = base, always: Boolean = false) { markList += PriceMark(price, color, always) }
-    fun markTime(timeMs: Long, color: Color = base, always: Boolean = false) { markList += TimeMark(timeMs, color, always) }
+    fun markTime(point: DrawingPoint, color: Color = base, always: Boolean = false) { markList += TimeMark(point, color, always) }
 
     /** Axis tags of every anchor while selected. */
-    fun anchorMarks() { d.points.forEach { markPrice(it.price); markTime(it.timeMs) } }
+    fun anchorMarks() { d.points.forEach { markPrice(it.price); markTime(it) } }
 
     fun fullHeightLine(x: Float, spec: StrokeSpec = stroke, hit: Boolean = true) = line(Offset(x, plot.top - 2f), Offset(x, c.chartBottom), spec, hit, fullHeight = true)
 

@@ -24,7 +24,7 @@ internal fun SceneBuilder.freehand() {
     if (pts.isEmpty()) return
     handle(0, pts.first())
     if (pts.size > 1) handle(pts.lastIndex, pts.last())
-    d.points.firstOrNull()?.let { markTime(it.timeMs) }
+    d.points.firstOrNull()?.let { markTime(it) }
     val highlighter = d.tool == DrawingTool.HIGHLIGHTER
     val spec = if (highlighter) StrokeSpec(base.copy(alpha = s.fillAlpha), s.width * px, round = true) else stroke.copy(round = true)
     polyline(smoothStroke(pts), spec, fill = if (!highlighter) area else null)
