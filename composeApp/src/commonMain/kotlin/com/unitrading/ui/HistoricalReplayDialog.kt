@@ -43,7 +43,6 @@ import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.unitrading.app.ChartTimeZone
-import com.unitrading.app.ReplayHistoryCounts
 import com.unitrading.app.ReplayHistoryPage
 import com.unitrading.app.REPLAY_MINUTE_BATCH
 import com.unitrading.app.replayChartPeriodAvailable
@@ -79,7 +78,6 @@ internal data class ReplayInput(val instrument: Instrument, val timeframe: Timef
     val intervals: IntervalOptions = IntervalOptions(), val priceAxis: PriceAxisSettings = PriceAxisSettings(),
     val skipConfirmation: Boolean = false,
     val riskConfig: ReplayRiskConfig = defaultReplayRiskConfig(), val secondHistory: Boolean = false,
-    val minuteCounts: Map<String, ReplayHistoryCounts> = emptyMap(),
     val minuteReplay: Boolean = false, val startTimeMs: Long? = null,
     val minuteWindows: Map<String, ReplayMinuteWindow> = emptyMap())
 
@@ -886,7 +884,6 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             }
             Spacer(Modifier.height(4.dp))
         }
-        if (!fullscreen) input.minuteCounts[spec.symbol]?.let { ReplayMinuteHistorySummary(spec.symbol, it) }
         visibleReplayHistoryError(historyError)?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("replay-history-error")) }
         Box(Modifier.fillMaxWidth().weight(1f).then(if (fullscreen) Modifier.testTag("replay-fullscreen-workspace") else Modifier)) {
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(if (tablet) 6.dp else 12.dp)) {

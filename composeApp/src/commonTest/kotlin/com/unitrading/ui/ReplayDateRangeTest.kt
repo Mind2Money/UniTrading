@@ -4,10 +4,12 @@ import com.unitrading.app.ChartTimeZone
 import com.unitrading.broker.Timeframe
 import com.unitrading.chart.parseChartTime
 import kotlinx.datetime.LocalDate
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ReplayDateRangeTest {
     @Test fun endDateIncludesTheWholeDayAndDailyBarsUseTradingDates() {
@@ -21,6 +23,19 @@ class ReplayDateRangeTest {
     @Test fun invalidOrReversedDatesAreRejected() {
         assertNull(replayDateRange("2026-02-30", "2026-03-01", ChartTimeZone.UTC))
         assertNull(replayDateRange("2026-12-01", "2026-11-01", ChartTimeZone.UTC))
+    }
+
+    @Test fun randomReplayDatesAlwaysAdvanceWithinTheFullCalendarBounds() {
+        val limit = LocalDate(2008, 1, 2)..LocalDate(2026, 12, 3)
+        val random = Random(30)
+        repeat(500) {
+            val dates = assertNotNull(randomReplayDates(limit, random))
+            assertTrue(dates.start < dates.endInclusive)
+            assertTrue(dates.start in limit && dates.endInclusive in limit)
+        }
+        val twoDays = LocalDate(2024, 2, 29)..LocalDate(2024, 3, 1)
+        assertEquals(twoDays, randomReplayDates(twoDays, random))
+        assertNull(randomReplayDates(twoDays.start..twoDays.start, random))
     }
 
     @Test fun warmupKeepsUpToThreeCalendarMonthsAndStopsAtTheFirstArchiveMinute() {

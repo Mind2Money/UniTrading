@@ -43,6 +43,7 @@ import kotlinx.datetime.minus
 import kotlinx.datetime.plus
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import kotlin.random.Random
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -62,17 +63,26 @@ internal fun replayDateRange(start: String, end: String, zone: ChartTimeZone): R
 internal fun replayHistoryStart(start: LocalDate, zone: ChartTimeZone, firstMinute: Long): Long =
     maxOf(requireNotNull(parseChartTime("${start.minus(3, DateTimeUnit.MONTH)} 00:00", zone.zoneId)), firstMinute)
 
+internal fun randomReplayDates(limit: ClosedRange<LocalDate>, random: Random = Random.Default): ClosedRange<LocalDate>? {
+    val first = limit.start.toEpochDays()
+    val last = limit.endInclusive.toEpochDays()
+    if (first >= last) return null
+    val one = random.nextLong(first, last + 1)
+    val other = random.nextLong(first, last)
+    val two = if (other >= one) other + 1 else other
+    return LocalDate.fromEpochDays(minOf(one, two))..LocalDate.fromEpochDays(maxOf(one, two))
+}
+
 internal data class ReplayMinuteWindow(val bounds: CandleHistorySpan, val before: ReplayHistoryPage, val after: ReplayHistoryPage) {
     val candles = before.candles + after.candles
 }
 
 internal data class ReplayPrepared(val instruments: List<Instrument>, val range: ReplayDateRange,
     val windows: Map<String, ReplayMinuteWindow>, val warnings: List<String>, val useCache: Boolean = true,
-    val initialFrame: Timeframe = Timeframe.M1, val riskConfig: ReplayRiskConfig = defaultReplayRiskConfig(),
-    val minuteCounts: Map<String, ReplayHistoryCounts> = emptyMap())
+    val initialFrame: Timeframe = Timeframe.M1, val riskConfig: ReplayRiskConfig = defaultReplayRiskConfig())
 
 @Composable
-internal fun ReplayMinuteHistorySummary(symbol: String, counts: ReplayHistoryCounts) {
+private fun ReplayMinuteHistorySummary(symbol: String, counts: ReplayHistoryCounts) {
     val requests = counts.requests
     val batches = if (requests == null) "" else " · ${requests.requests} 次请求 · 单次最多 ${requests.largestReply} 根"
     val archive = if (counts.fromArchive == 0) "" else " · 本地 KXZ ${counts.fromArchive} 根"
@@ -192,7 +202,22 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                         }
                     }
                 }
-                Text("回放日期", style = MaterialTheme.typography.titleSmall)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("回放日期", style = MaterialTheme.typography.titleSmall)
+                    TextButton(onClick = {
+                        val dates = dateLimit?.let { randomReplayDates(it) } ?: return@TextButton
+                        start = dates.start.toString()
+                        end = dates.endInclusive.toString()
+                        error = null
+                        minuteCounts = emptyMap()
+                    }, enabled = !loading && dateLimit != null && dateLimit.start < dateLimit.endInclusive,
+                        modifier = Modifier.height(36.dp).testTag("replay-random-dates"),
+                        contentPadding = PaddingValues(horizontal = 10.dp)) {
+                        Icon(AppIcons.Sync, contentDescription = null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("随机开始")
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ReplayDateField(start, "开始日期", "replay-range-start", !loading && dateLimit != null, Modifier.weight(1f)) { calendarForStart = true }
                     ReplayDateField(end, "结束日期（含当天）", "replay-range-end", !loading && dateLimit != null, Modifier.weight(1f)) { calendarForStart = false }
@@ -317,7 +342,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                                     (window.before.warnings + window.after.warnings).map { "$symbol：$it" }
                                 }
                                 currentCoroutineContext().ensureActive()
-                                onReady(ReplayPrepared(chosen, range, windows, warnings.distinct(), useCache, frame, config, minuteCounts))
+                                onReady(ReplayPrepared(chosen, range, windows, warnings.distinct(), useCache, frame, config))
                             } catch (cancel: CancellationException) { throw cancel }
                             catch (failure: Exception) { error = failure.message ?: "历史数据读取失败" }
                             finally { progress = null }
@@ -358,7 +383,7 @@ private fun ReplayOptionCard(title: String, detail: String, checked: Boolean, en
 private fun ReplayDateField(value: String, label: String, tag: String, enabled: Boolean, modifier: Modifier = Modifier, open: () -> Unit) {
     Box(modifier) {
         OutlinedTextField(value, {}, readOnly = true, enabled = enabled, label = { Text(label) }, singleLine = true,
-            trailingIcon = { Icon(AppIcons.Calendar, null, Modifier.size(20.dp)) }, modifier = Modifier.fillMaxWidth())
+            trailingIcon = { Icon(AppIcons.Calendar, null, Modifier.size(20.dp)) }, modifier = Modifier.fillMaxWidth().testTag("$tag-value"))
         Box(Modifier.matchParentSize().testTag(tag).clickable(enabled = enabled, onClick = open))
     }
 }

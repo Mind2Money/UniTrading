@@ -7,6 +7,9 @@
 - 回放支持 ES、NQ、GC、CL、MES、MNQ、MGC、MCL 连续合约，最早日期由各品种的本地 1 分钟 KXZ 决定。按整分钟请求已收线的缺失区间，券商补齐数据单独写入 KXZ 回放缓存。
 - 回放从所选日期开始。播放前可查看起点前最多三个月的历史，分钟线按起点前、后各最多 5,000 根分批加载。重新开始时可保存本次记录，并平仓和撤销模拟挂单。
 - 默认收藏 1m、5m、15m 和 1h。Range K 线从周期菜单选择。
+- 回放设置可在所选品种的可用日期范围内随机选取开始和结束日期。载入统计显示在回放设置页。
+- 多头和空头仓位绘图可拖动中间开仓线，止盈和止损保持原价，绘图统计和据此生成的订单预览随入场价重新计算。
+- 启动时发现新版本可选择稍后、查看更新说明或立即更新。立即更新使用设置中的下载、校验和安装流程。
 
 ## English
 
@@ -15,6 +18,9 @@
 - Replay supports the continuous ES, NQ, GC, CL, MES, MNQ, MGC, and MCL contracts. Each local minute KXZ file sets the earliest selectable date for its product. Broker requests fill minute-aligned gaps through the last closed bar and store the results in separate KXZ replay caches.
 - Replay begins on the selected date and lets users view up to three preceding months. Minute candles load in batches of up to 5,000 before and after the replay cursor. Restarting offers to save the current run, closes simulated positions, and cancels working orders.
 - Time interval favorites default to 1m, 5m, 15m, and 1h. Range bars remain available from the interval menu.
+- Replay setup can pick two random dates within the selected products' available date range. Load counts appear in replay setup.
+- Drag the entry line in long and short position drawings to recalculate drawing metrics and subsequent order previews while keeping target and stop prices fixed.
+- The startup update prompt offers Later, View release notes, and Update now. Update now uses the same download, verification, and installation flow as Settings.
 
 # v1.8.5
 

@@ -75,12 +75,41 @@ class UpdateControlsTest {
         compose.runOnIdle { updates.check.value = available }
         compose.onNodeWithTag("startup-update-dialog").assertExists()
         compose.onNodeWithText("发现新版本 v1.4.0").assertExists()
-        compose.onNodeWithTag("startup-update-open").performClick()
+        compose.onNodeWithTag("startup-update-later").assertTextContains("稍后")
+        compose.onNodeWithTag("startup-update-install").assertTextContains("立即更新")
+        compose.onNodeWithTag("startup-update-open").assertTextContains("查看更新说明").performClick()
         assertEquals(listOf(page), opened)
+        assertEquals(emptyList(), updates.started)
         compose.onNodeWithTag("startup-update-dialog").assertDoesNotExist()
         compose.runOnIdle { updates.check.value = UpdateCheck.Idle }
         compose.waitForIdle()
         assertEquals(1, updates.checks)
+    }
+
+    @Test fun startupInstallUsesTheSettingsUpdaterAndShowsItsProgress() {
+        val updates = FakeUpdates()
+        val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true)
+        compose.setContent { TradingTheme { StartupUpdatePrompt(runtime, updates) } }
+        compose.runOnIdle { updates.check.value = available }
+        compose.onNodeWithTag("startup-update-install").assertIsEnabled().performClick()
+        assertEquals(listOf(file), updates.started)
+        compose.onNodeWithTag("startup-update-dialog").assertDoesNotExist()
+        compose.onNodeWithTag("startup-update-progress").assertExists()
+        compose.runOnIdle { updates.progress.value = UpdateProgress.Downloading(file.version, 0, file.bytes) }
+        compose.onNodeWithTag("update-progress").assertExists()
+        compose.onNodeWithTag("update-cancel").performClick()
+        assertEquals(1, updates.cancels)
+    }
+
+    @Test fun anOrderInFlightKeepsStartupInstallUnavailable() {
+        val updates = FakeUpdates()
+        val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true)
+        compose.setContent { TradingTheme { StartupUpdatePrompt(runtime, updates, busy = true) } }
+        compose.runOnIdle { updates.check.value = available }
+        compose.onNodeWithTag("startup-update-install").assertIsNotEnabled()
+        compose.onNodeWithTag("startup-update-later").performClick()
+        assertEquals(emptyList(), updates.started)
+        compose.onNodeWithTag("startup-update-dialog").assertDoesNotExist()
     }
 
     @Test fun disabledStartupDoesNotCheckAndPreferenceSurvivesRestart() {

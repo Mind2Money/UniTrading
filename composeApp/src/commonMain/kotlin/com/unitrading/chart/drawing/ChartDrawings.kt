@@ -594,6 +594,7 @@ class ChartDrawings internal constructor(
         listOfNotNull(selectedId, hoveredId).distinct().forEach { id ->
             val scene = scenes.firstOrNull { it.drawing.id == id } ?: return@forEach
             scene.handleAt(point, handleTolerance)?.let { return DrawingHit.Grab(scene.drawing, it.id) }
+            if (scene.positionEntryAt(point, tolerance)) return DrawingHit.Grab(scene.drawing, POSITION_ENTRY_LINE)
         }
         return scenes.asReversed().firstOrNull { it.hits(point, tolerance) }?.let { DrawingHit.Body(it.drawing) }
     }
@@ -700,9 +701,10 @@ class ChartDrawings internal constructor(
         // Order lines stay reachable through a drawing lying on top of them; only a selected drawing's handles win over them.
         if (hit is DrawingHit.Body && orderLineAt(point)) return false
         if (info.touch && hit is DrawingHit.Body && hit.drawing.id != selectedId) { touchCandidate = hit.drawing.id; downAt = point; return false }
-        val doubleClick = info.uptimeMs - lastClickMs < DOUBLE_CLICK_MS && lastClickDrawing == hit.drawing.id
+        val positionHandle = hit is DrawingHit.Grab && hit.drawing.tool.isPosition
+        val doubleClick = !positionHandle && info.uptimeMs - lastClickMs < DOUBLE_CLICK_MS && lastClickDrawing == hit.drawing.id
         lastClickMs = info.uptimeMs
-        lastClickDrawing = hit.drawing.id
+        lastClickDrawing = hit.drawing.id.takeUnless { positionHandle }
         selectedId = hit.drawing.id
         if (doubleClick) {
             if (hit.drawing.tool.promptsForText || hit.drawing.tool == DrawingTool.TABLE) openText(hit.drawing.id) else openSettings(hit.drawing.id)
@@ -746,8 +748,13 @@ class ChartDrawings internal constructor(
         if (!dragMoved && distance(point, dragStart) < 3f * ctx.density) return true
         dragMoved = true
         val handle = dragHandle
-        if (handle != null) replace(moveHandle(original, handle, anchorAt(point, ctx, info, indicatorValues), ctx))
-        else {
+        if (handle != null) {
+            val target = if (original.tool.isPosition && original.points.size >= 4 && (handle in 0..1 || handle == POSITION_ENTRY_LINE)) {
+                val x = if (handle in 0..1) ctx.coords.x(original.points[handle]) + point.x - dragStart.x else point.x
+                Offset(x, ctx.coords.y(original.points[0].price) + point.y - dragStart.y)
+            } else point
+            replace(moveHandle(original, handle, anchorAt(target, ctx, info, indicatorValues), ctx))
+        } else {
             val bars = ((point.x - dragStart.x) / ctx.coords.step).roundToInt().toDouble()
             val price = ctx.snapToTick(ctx.coords.priceAt(point.y) - ctx.coords.priceAt(dragStart.y))
             replace(translate(original, bars, price, point - dragStart, ctx))

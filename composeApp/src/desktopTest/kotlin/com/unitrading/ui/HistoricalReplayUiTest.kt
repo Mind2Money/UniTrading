@@ -400,6 +400,7 @@ class HistoricalReplayUiTest {
         awaitReplay()
         compose.onNodeWithTag("replay-next").performClick()
         compose.onNodeWithTag("replay-setup").assertDoesNotExist()
+        compose.onNodeWithTag("replay-minute-history-${broker.spec.symbol}").assertDoesNotExist()
         compose.onNodeWithTag("replay-header-logo").assertExists()
         compose.onNodeWithTag("replay-close").assertContentDescriptionEquals("关闭回放")
         compose.onNodeWithTag("replay-controls").assert(hasAnyDescendant(hasTestTag("replay-play")))

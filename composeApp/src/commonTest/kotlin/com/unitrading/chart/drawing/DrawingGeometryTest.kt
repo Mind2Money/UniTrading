@@ -195,18 +195,28 @@ class DrawingGeometryTest {
         assertEquals(listOf(a.copy(price = target.price), b.copy(timeMs = target.timeMs)), moveHandle(d, 2, target, ctx).points, "corner")
     }
 
-    @Test fun positionEntryDragCarriesItsLevelsAndLevelsStayOnTheirSide() {
+    @Test fun positionEntryDragKeepsProtectionPricesAndTimeHandlesWork() {
         val placed = completeAnchors(newDrawing(DrawingTool.LONG_POSITION, "p", listOf(DrawingPoint(c.timeAt(10.0), 40_000.0))), ctx)
         assertEquals(4, placed.points.size)
         assertTrue(placed.points[2].price > 40_000 && placed.points[3].price < 40_000)
         assertEquals(c.timeAt(34.0), placed.points[1].timeMs)
-        val moved = moveHandle(placed, 0, DrawingPoint(c.timeAt(12.0), 40_500.0), ctx)
-        assertEquals(placed.points[2].price + 500, moved.points[2].price)
-        assertEquals(placed.points[3].price + 500, moved.points[3].price)
+        val moved = moveHandle(placed, 0, DrawingPoint(c.timeAt(12.0), 40_100.0), ctx)
+        assertEquals(DrawingPoint(c.timeAt(12.0), 40_100.0), moved.points[0])
+        assertEquals(40_100.0, moved.points[1].price)
+        assertEquals(placed.points.drop(2).map { it.price }, moved.points.drop(2).map { it.price })
+        val resized = moveHandle(placed, 1, DrawingPoint(c.timeAt(40.0), 39_900.0), ctx)
+        assertEquals(placed.points[0].timeMs, resized.points[0].timeMs)
+        assertEquals(DrawingPoint(c.timeAt(40.0), 39_900.0), resized.points[1])
+        assertEquals(39_900.0, resized.points[0].price)
+        assertEquals(placed.points.drop(2), resized.points.drop(2))
         assertEquals(placed.points[0].price, moveHandle(placed, 2, DrawingPoint(c.timeAt(12.0), 30_000.0), ctx).points[2].price, "the target cannot cross the entry")
         assertEquals(placed.points[0].price, moveHandle(placed, 3, DrawingPoint(c.timeAt(12.0), 50_000.0), ctx).points[3].price, "nor the stop")
         val short = completeAnchors(newDrawing(DrawingTool.SHORT_POSITION, "s", listOf(DrawingPoint(c.timeAt(10.0), 40_000.0))), ctx)
         assertTrue(short.points[2].price < 40_000 && short.points[3].price > 40_000)
+        val clamped = moveHandle(short, POSITION_ENTRY_LINE, DrawingPoint(c.timeAt(50.0), 42_000.0), ctx)
+        assertEquals(short.points[3].price - testInstrument.tickSize, clamped.points[0].price)
+        assertEquals(short.points[0].timeMs, clamped.points[0].timeMs)
+        assertEquals(short.points.drop(2), clamped.points.drop(2))
     }
 
     @Test fun translateMovesByWholeBarsAndPrice() {

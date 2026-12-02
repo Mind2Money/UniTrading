@@ -13,18 +13,27 @@ import com.unitrading.broker.BrokerRegistry
 import com.unitrading.chart.dateTime
 import kotlinx.coroutines.delay
 
+internal val UpdateProgress.isWorking: Boolean
+    get() = this is UpdateProgress.Downloading || this is UpdateProgress.Preparing || this is UpdateProgress.Restarting
+
+@Composable
+internal fun rememberUpdateBlock(registry: BrokerRegistry): State<UpdateBlock?> =
+    produceState(registry.updateBlock(), registry) {
+        // Positions span every account of every broker with no single flow to observe.
+        while (true) { value = registry.updateBlock(); delay(1_000) }
+    }
+
 /** Version, manual update check and, where supported, an explicit update action. */
 @Composable
 internal fun AppUpdateRows(updates: AppUpdates, registry: BrokerRegistry, busy: Boolean) {
     val check by updates.check.collectAsState()
     val checkedAt by updates.checkedAtMs.collectAsState()
     val progress by updates.progress.collectAsState()
-    // Positions span every account of every broker with no one flow to watch; this runs only while settings are open.
-    val block by produceState(registry.updateBlock(), registry) { while (true) { value = registry.updateBlock(); delay(1_000) } }
+    val block by rememberUpdateBlock(registry)
     val links = LocalUriHandler.current
     val release = (check as? UpdateCheck.Available)?.release
     val available = release?.packageFile
-    val working = progress is UpdateProgress.Downloading || progress is UpdateProgress.Preparing || progress is UpdateProgress.Restarting
+    val working = progress.isWorking
     val restarts = updates.install == UpdateInstall.RESTART
     val manual = updates.install == UpdateInstall.MANUAL
     val canProceed = block == null && !busy
@@ -103,7 +112,7 @@ private fun checkText(check: UpdateCheck, manual: Boolean): String = when (check
     }
 }
 
-private fun blockText(block: UpdateBlock): String = when (block) {
+internal fun blockText(block: UpdateBlock): String = when (block) {
     UpdateBlock.OPEN_TRADES -> "账户有持仓或挂单时不能更新，请先平仓、撤单。"
     UpdateBlock.ACCOUNT_UNCONFIRMED -> "账户未连接或未同步完成，无法确认没有持仓和挂单，暂时不能更新。"
 }

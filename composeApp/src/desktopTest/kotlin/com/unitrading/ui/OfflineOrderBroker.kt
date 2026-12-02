@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * A remote-style broker for chart order tests: two contracts with bars between 5480 and 5520 around a 5500.00 / 5500.25
  * quote, an empty account, and a record of every order sent and of the charts asked to stay live. Nothing leaves the process.
  */
-internal class OfflineOrderBroker(replaySymbols: Boolean = false) : BrokerPlugin {
+internal class OfflineOrderBroker(private val replaySymbols: Boolean = false) : BrokerPlugin {
     private val front = Instrument("TESTZ6", "Offline futures", "离线测试", 2, 25, 1_250_000, minLotsHundredths = 100,
         lotStepHundredths = 100, quantityUnit = "张", quantityDecimals = 0, estimatesIncludeFees = false)
     private val second = front.copy(symbol = "OTHRZ6", name = "Other offline futures")

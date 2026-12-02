@@ -2,6 +2,7 @@ package com.unitrading.chart.drawing
 
 import androidx.compose.ui.geometry.Offset
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.broker.Quote
 import com.unitrading.broker.Timeframe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
@@ -135,6 +136,41 @@ class ChartDrawingsTest {
         drawings.chooseTool(DrawingTool.LONG_POSITION)
         click(at(50, 39_500))
         assertEquals(4, drawings.drawings.last().points.size)
+    }
+
+    @Test fun draggingThePositionEntryLineRefreshesTheDrawingAndOrderPreviewTogether() {
+        for (tool in listOf(DrawingTool.LONG_POSITION, DrawingTool.SHORT_POSITION)) {
+            drawings.chooseTool(tool)
+            click(at(10, 40_000))
+            val original = assertNotNull(drawings.selected)
+            frame()
+            val entry = at(22, 40_000)
+            val body = at(22, 40_150)
+            val target = at(25, 40_100)
+            clock += 1000
+            assertTrue(drawings.pointerDown(PointerInfo(body, false, false, false, true, clock), ctx, emptyList()) { false })
+            drawings.pointerUp(PointerInfo(body, false, false, false, false, clock + 10), ctx, emptyList()) { _, _ -> }
+            assertTrue(drawings.pointerDown(PointerInfo(entry, false, false, false, true, clock + 80), ctx, emptyList()) { true })
+            assertTrue(move(target, pressed = true))
+            assertTrue(up(target))
+
+            val moved = assertNotNull(drawings.selected)
+            assertEquals(original.points[0].timeMs, moved.points[0].timeMs)
+            assertEquals(40_100.0, moved.points[0].price)
+            assertEquals(original.points.drop(2), moved.points.drop(2))
+            fun positionLabels(drawing: Drawing) = buildScene(drawing, ctx).parts.filterIsInstance<TextPart>().map { it.text }
+            assertNotEquals(positionLabels(original), positionLabels(moved))
+            val quote = Quote(40_000, 40_025, START)
+            val initialOrder = positionDrawingOrder(original, testInstrument, quote)
+            val updatedOrder = positionDrawingOrder(moved, testInstrument, quote)
+            assertEquals(40_100L, updatedOrder.entryPrice)
+            assertEquals(initialOrder.stopLoss, updatedOrder.stopLoss)
+            assertEquals(initialOrder.takeProfit, updatedOrder.takeProfit)
+            assertNotEquals(initialOrder.lotsHundredths, updatedOrder.lotsHundredths)
+            drawings.undo()
+            assertEquals(original, drawings.drawings.single())
+            drawings.remove(original.id)
+        }
     }
 
     @Test fun keepDrawingStaysArmed() {

@@ -227,5 +227,8 @@ internal fun DrawingScene.hits(point: Offset, tolerance: Float): Boolean = parts
 internal fun DrawingScene.handleAt(point: Offset, tolerance: Float): DrawingHandle? =
     handles.minByOrNull { distance(it.position, point) }?.takeIf { distance(it.position, point) <= tolerance }
 
+internal fun DrawingScene.positionEntryAt(point: Offset, tolerance: Float): Boolean =
+    drawing.tool.isPosition && handles.size >= 4 && distanceToSegment(point, handles[0].position, handles[1].position) <= tolerance
+
 /** Absolute rectangle between two points, for overlays. */
 internal fun absoluteRect(a: Offset, b: Offset): Rect = Rect(min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y))

@@ -145,7 +145,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         // Keep the editor here so it survives that transition on both mobile platforms.
         var renaming by remember { mutableStateOf<AliasEdit?>(null) }
         renaming?.let { AliasDialog(it) { renaming = null } }
-        if (updates != null) StartupUpdatePrompt(runtime, updates)
+        var busy by remember { mutableStateOf(false) }
+        if (updates != null) StartupUpdatePrompt(runtime, updates, busy)
         val colors = TradingColors
         val registry = runtime.registry
         val plugins by registry.state.collectAsState()
@@ -420,7 +421,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var advancedChanges by remember(runtime) { mutableIntStateOf(0) }
         val orderOpen = orderPanelState == MobileOrderPanelState.EDITING
         val orderActive = orderPanelState != MobileOrderPanelState.CLOSED
-        var busy by remember { mutableStateOf(false) }
         var flattenReview by remember { mutableStateOf<FlattenReview?>(null) }
         var flattenResults by remember { mutableStateOf<List<FlattenOutcome>?>(null) }
         var flattening by remember { mutableStateOf(false) }
@@ -1649,7 +1649,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             replayInput = ReplayInput(chosen, ready.initialFrame, replayRegular,
                                 chartPreferences.chartTimeZone, ready.windows.getValue(chosen.symbol).candles, indicatorSettings.indicators.toList(),
                                 Timeframe.M1, ready.instruments, intervals, priceAxis, skipConfirmation, ready.riskConfig,
-                                minuteCounts = ready.minuteCounts, minuteReplay = true, startTimeMs = ready.range.start,
+                                minuteReplay = true, startTimeMs = ready.range.start,
                                 minuteWindows = ready.windows)
                         })
                     val ready = replayPrepared

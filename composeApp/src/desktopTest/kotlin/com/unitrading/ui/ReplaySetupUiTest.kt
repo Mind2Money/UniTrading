@@ -1,15 +1,20 @@
 package com.unitrading.ui
 
 import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.graphics.toAwtImage
 import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.ReplayHistoryCache
+import com.unitrading.app.plus
 import com.unitrading.broker.*
 import com.unitrading.chart.ReplayDailyLoss
 import com.unitrading.chart.ReplayDrawdown
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicBoolean
@@ -20,6 +25,8 @@ import javax.imageio.ImageIO
 import kotlin.test.assertFalse
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 @OptIn(ExperimentalTestApi::class)
 class ReplaySetupUiTest {
@@ -45,8 +52,9 @@ class ReplaySetupUiTest {
         compose.onNodeWithTag("replay-begin").performScrollTo().performClick()
         compose.waitUntil(10_000) { ready.get() != null }
         val prepared = assertNotNull(ready.get())
-        val counts = assertNotNull(prepared.minuteCounts[broker.spec.symbol])
-        assertEquals(prepared.windows.getValue(broker.spec.symbol).candles.size, counts.fromBroker)
+        val window = prepared.windows.getValue(broker.spec.symbol)
+        val counts = window.before.counts + window.after.counts
+        assertEquals(window.candles.size, counts.fromBroker)
         compose.onNodeWithTag("replay-minute-history-${broker.spec.symbol}").performScrollTo()
             .assertTextContains("券商返回 ${counts.fromBroker} 根", substring = true)
         val risk = prepared.riskConfig
@@ -54,6 +62,24 @@ class ReplaySetupUiTest {
         assertEquals(ReplayDrawdown.EOD, risk.mode)
         assertEquals(3_500_000_000L, risk.maxDailyLossMicros)
         assertEquals(risk.maxDrawdownMicros, risk.maxDailyLossMicros)
+    }
+
+    @Test fun randomStartFillsBothDateFieldsBeforeReplayBegins() {
+        val broker = OfflineOrderBroker(replaySymbols = true)
+        val zone = ChartTimeZone.SHANGHAI
+        val today = Instant.fromEpochMilliseconds(broker.time).toLocalDateTime(TimeZone.of(zone.zoneId)).date
+        var opened = false
+        compose.setContent { TradingTheme {
+            ReplaySetupDialog(broker, ReplayHistoryCache(archive = broker.replayArchive) { broker.time }, broker.instruments, broker.spec,
+                zone, broker.time, Timeframe.M1, onDismiss = {}, onReady = { opened = true })
+        } }
+        compose.onNodeWithTag("replay-random-dates").performScrollTo().assertIsEnabled().performClick()
+        fun date(tag: String) = LocalDate.parse(compose.onNodeWithTag(tag).fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        val from = date("replay-range-start-value")
+        val to = date("replay-range-end-value")
+        assertTrue(from in LocalDate(2026, 11, 1)..today && to in LocalDate(2026, 11, 1)..today)
+        assertTrue(from < to)
+        assertFalse(opened)
     }
     @Test fun setupOmitsOnlyTheRequestedExplanations() {
         val broker = OfflineOrderBroker(replaySymbols = true)
