@@ -20,4 +20,5 @@ data class OrderFlowSnapshot(
     val startedAtMs: Long? = null,
     val truncated: Boolean = false,
     val statusMessage: String = "等待订阅",
+    val bubbles: List<TradeBubble> = emptyList(),
 )
