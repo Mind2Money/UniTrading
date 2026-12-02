@@ -609,11 +609,25 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             }
             DisposableEffect(regularHistory) { onDispose { regularHistory.watchRegularHistory(emptyList(), emptyList()) } }
         }
+        val bubbleSettings = chartPreferences.tradeBubbles
+        val bubbleSupported = domSupported && plugin.descriptor.environment in
+            setOf(BrokerEnvironment.RITHMIC_TEST, BrokerEnvironment.RITHMIC_PAPER, BrokerEnvironment.RITHMIC_LIVE)
+        val bubbleActive = bubbleSupported && bubbleSettings.enabled && rangeTicksFor(activeChart) == null && timeframe.seconds < Timeframe.DAY
+        @Composable fun bubbleSettingsAction(product: String): () -> Unit {
+            var editing by remember(product) { mutableStateOf(false) }
+            if (editing) TradeBubbleSettingsDialog(bubbleSettings, product, { editing = false }) { value ->
+                editing = false
+                scope.launch {
+                    if (!runtime.chartPreferences.setTradeBubbles(value)) showNotice("订单流泡泡设置未能保存", attention = true)
+                }
+            }
+            return { editing = true }
+        }
         val focusedDetached = detachedWorkspaces.firstOrNull { chartWindowKey(it) == activeWindow }
         val detachedDomActive = focusedDetached?.let { detachedDomOpen[it] == true && workspaceOf(activeChart) == it } == true
         val mainDomActive = focusedDetached == null && (showOrderFlow || showDom)
-        LaunchedEffect(plugin, symbol, executionSymbol, mainDomActive, detachedDomActive, mobileTab) {
-            plugin.watchOrderFlow(symbol.takeIf { mainDomActive || detachedDomActive })
+        LaunchedEffect(plugin, symbol, executionSymbol, mainDomActive, detachedDomActive, bubbleActive, mobileTab) {
+            plugin.watchOrderFlow(symbol.takeIf { mainDomActive || detachedDomActive || bubbleActive })
         }
         DisposableEffect(plugin) { onDispose { plugin.watchOrderFlow(null) } }
         LaunchedEffect(symbol, executionSymbol) {
@@ -1393,6 +1407,17 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         rangeBars.isNullOrEmpty() -> "当前合约暂未返回 Range K 线"
                         else -> null
                     }
+                    val supportsBubblesHere = bubbleSupported && rangeTicks == null && shownTimeframe.seconds < Timeframe.DAY
+                    val bubbleFeed = plugin.orderFlow
+                    val bubbleEvents = if (active && supportsBubblesHere && bubbleSettings.enabled && bubbleFeed != null) {
+                        val updates = remember(bubbleFeed, shownExecution) {
+                            bubbleFeed.map { if (it.connected && it.symbol == shownExecution) it.bubbles else emptyList() }
+                                .distinctUntilChanged()
+                        }
+                        key(updates) { updates.collectAsState(emptyList()).value }
+                    } else emptyList()
+                    val product = bubbleProduct(shownExecution ?: shownInstrument.symbol)
+                    val editBubbles = if (supportsBubblesHere) bubbleSettingsAction(product) else null
                     val regularSession = rangeTicks == null && chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
                     val sessionResult = if (rangeBars == null) displayedChartHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, market.revision)
                     else SessionResult(remember(rangeBars) { rangeBars.map(RangeCandle::asCandle) }, rangeNotice)
@@ -1517,6 +1542,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             sharedToolbar = shared, layerState = if (shared) layersFor(chartId) else null,
                             chartStyle = chartPreferences.styleForChart(chartId),
                             rangeBars = rangeBars, rangeSeries = rangeKey,
+                            tradeBubbles = bubbleEvents, bubbleSettings = bubbleSettings,
+                            onBubbleSettings = editBubbles?.let { edit -> { activateChart(chartId); edit() } },
                             onChartStyle = { style -> scope.launch { runtime.chartPreferences.setChartStyleFor(chartId, style) } },
                             desktopAxisStyle = desktopStyle, tabletCompactAxis = tablet,
                             showDrawingToolbarToggle = !workspaceFullscreen(chartWorkspace), showNavigation = !desktopStyle || tablet,
@@ -1598,6 +1625,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val indicatorController = runtime.indicatorsForChart(target)
                     val indicatorSettings by indicatorController.settings.collectAsState()
                     fun work(action: () -> Unit) { activateChart(target); action() }
+                    val editBubbles = if (bubbleSupported && rangeTicksFor(target) == null && selectedFrame.seconds < Timeframe.DAY)
+                        bubbleSettingsAction(bubbleProduct(selectedInstrument.executionSymbol ?: selectedInstrument.symbol)) else null
                     ChartToolbar(selectedInstrument, watchInstruments.ifEmpty { listOf(selectedInstrument) },
                         { value -> work { chooseSymbol(value) } }, selectedFrame, { value -> selectTimeframe(target, value) }, intervalsFor(target),
                         listOf(
@@ -1611,7 +1640,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 }
                             },
                             ChartToggle("数据表", currentLayers.showData) { currentLayers.showData = !currentLayers.showData },
-                        ) + listOfNotNull(if (!desktop && domSupported) ChartToggle("DOM 盘口", showDom) { showDom = !showDom } else null),
+                        ) + listOfNotNull(
+                            editBubbles?.let { edit -> ChartToggle("订单流泡泡", bubbleSettings.enabled) { work(edit) } },
+                            if (!desktop && domSupported) ChartToggle("DOM 盘口", showDom) { showDom = !showDom } else null),
                         ChartToggle(if (indicatorSettings.indicators.isEmpty()) "指标" else "指标 ${indicatorSettings.indicators.size}",
                             indicatorSettings.indicators.any { it.visible }) { work { indicatorChartId = target; showIndicators = true } },
                         modifier, compact = compact && !singleLine, trailing = { phoneAccountRestore() },
