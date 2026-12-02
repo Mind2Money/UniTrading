@@ -355,6 +355,9 @@ jobs:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/v1.7.0' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: macos-latest
     timeout-minutes: 60
+    env:
+      # Kotlin/Native Release linking exceeds the default 3 GB Gradle heap.
+      GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx5g -Dorg.gradle.workers.max=2
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Check release versions
