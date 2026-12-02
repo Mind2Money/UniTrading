@@ -130,6 +130,8 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
     // Only this load's historical bars can establish a complete checkpoint.
     private var history = emptyList<Candle>()
     private var realtime = emptyList<Candle>()
+    var pageBarCount = 0
+        private set
     private var pageOldest: Long? = null
     private var requestedFrom: Long? = null
     private var previousPageOldest: Long? = null
@@ -138,6 +140,7 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
 
     fun beginPage(from: Long? = null) {
         pageOldest = null
+        pageBarCount = 0
         requestedFrom = from
         nextPageBefore = null
     }
@@ -151,6 +154,7 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
         val shareHistory = historical && countForBackfill && history === candles && realtime.isEmpty()
         if (historical) {
             if (countForBackfill) {
+                if (requireRangeCoverage) pageBarCount += incoming.size
                 history = mergeCandles(history, incoming, maxBars)
                 incoming.minOfOrNull(Candle::timeMs)?.let { oldest ->
                     pageOldest = minOf(pageOldest ?: oldest, oldest)

@@ -1382,11 +1382,15 @@ class TradovateBroker(
         val source = symbol
         val load = ChartLoad(emptyList(), startMs, extended = true, maxFreshPages = Int.MAX_VALUE, requireRangeCoverage = true)
         var before = endMs - 1
+        var requests = 0
+        var largestReply = 0
         while (true) {
             lock.withLock { load.beginPage() }
             preloadPage(source to timeframe, load, chartBackfillRange(startMs, before), historyOnly = true)
             val next = lock.withLock {
                 check(!load.failed) { "券商历史数据读取失败，请重试" }
+                requests++
+                largestReply = maxOf(largestReply, load.pageBarCount)
                 if (load.complete) null else checkNotNull(load.nextPageBefore) { "券商历史分页未完成" }
             } ?: break
             check(next <= before && next > startMs) { "券商历史分页未向前推进" }
@@ -1394,7 +1398,8 @@ class TradovateBroker(
         }
         val bars = lock.withLock { load.candles.filter { it.timeMs in startMs until endMs } }
         val warning = if (symbol.startsWith("@")) "券商连续历史的拼接或复权规则未确认" else null
-        return HistoricalRangeResult(bars, warning, cacheable = true)
+        return HistoricalRangeResult(bars, warning, cacheable = true,
+            requestStatistics = HistoricalRequestStatistics(requests, largestReply))
     }
     override fun watch(symbol: String, timeframe: Timeframe) = watchAll(listOf(symbol to timeframe))
 
