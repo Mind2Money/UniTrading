@@ -12,7 +12,10 @@ import com.unitrading.ui.LicenseGate
 import com.unitrading.ui.TradingScreen
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.usePinned
 import platform.Foundation.NSCachesDirectory
+import platform.Foundation.NSData
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileSize
 import platform.Foundation.NSNumber
@@ -69,7 +72,11 @@ private class AppleReplaySnapshotStore : SnapshotStore {
         check(files.createDirectoryAtPath(directory, withIntermediateDirectories = true, attributes = null, error = null)) {
             "无法创建回放缓存目录"
         }
-        check(NSString.create(string = value).writeToFile(path(key), atomically = true, encoding = NSUTF8StringEncoding, error = null)) {
+        val bytes = value.encodeToByteArray()
+        val data = if (bytes.isEmpty()) NSData() else bytes.usePinned {
+            NSData.create(bytes = it.addressOf(0), length = bytes.size.toULong())
+        }
+        check(data.writeToFile(path(key), atomically = true)) {
             "无法写入回放缓存"
         }
     }
