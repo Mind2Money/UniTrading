@@ -62,7 +62,8 @@ class MainActivity : ComponentActivity() {
 
 class TradingRuntimeModel(application: Application) : AndroidViewModel(application) {
     val runtime = TradingRuntime(AndroidSnapshotStore(File(application.filesDir, "demo-v1")),
-        credentialStore = AndroidCredentialStore(application))
+        credentialStore = AndroidCredentialStore(application),
+        replayStore = AndroidSnapshotStore(File(application.filesDir, "replay-candles-v1")))
     /** Held here so the activation survives configuration changes; the gate keeps the trading UI closed until it is active. */
     val license = LicenseController(AndroidCredentialStore(application, AndroidCredentialStore.LICENSE_FILE, AndroidCredentialStore.LICENSE_KEY_ALIAS))
     /** Live P&L notice; runs for the lifetime of the task and is cleared when the model is dropped. */
