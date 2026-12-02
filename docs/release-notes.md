@@ -1,5 +1,13 @@
 # Unreleased
 
+## 简体中文
+
+- Rithmic 日内时间图新增「图层 → 订单流泡泡」。圆心按成交均价定位，悬停显示主动方向、手数及扫穿 tick 数。支持按纽约时段手动过滤或按近期成交大小自动过滤。显示当前订阅的实时窗口，切换订阅或重连后重新采集。
+
+## English
+
+- Add order-flow bubbles to intraday Rithmic charts. Hover to inspect aggressor side, filled size, VWAP and price span in ticks. Choose adaptive or New York session thresholds. Bubbles cover the current live subscription window.
+
 # v1.8.5
 
 ## 简体中文
