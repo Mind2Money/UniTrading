@@ -16,6 +16,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.ReplayHistoryCache
 import com.unitrading.app.ReplayHistoryCounts
+import com.unitrading.app.ReplayHistorySegmentFailure
 import com.unitrading.broker.*
 import com.unitrading.chart.parseChartTime
 import com.unitrading.chart.IntervalOptions
@@ -245,21 +246,30 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                                 val sourceFrame = if (initialRegular && frame.isSeconds) Timeframe.ofSeconds(1) else if (frame.isSeconds) frame else Timeframe.M1
                                 val values = coroutineScope { chosen.flatMap { instrument -> listOf(Timeframe.M1, Timeframe.D1, sourceFrame).distinct().map { requested -> async {
                                     val (from, until) = range.forFrame(requested)
-                                    val loaded = cache.load(broker, instrument.symbol, requested, from, until,
-                                        cacheEnabled = cacheAvailable, useCache = useCache) { done, total, cached ->
-                                        progress = if (total == 0) "已从缓存读取 ${instrument.symbol} · ${requested.label}"
-                                            else "正在补充 ${instrument.symbol} · ${requested.label} · $done/$total 段" +
-                                                if (cached > 0) "（已读取本地缓存）" else ""
+                                    val loaded = try {
+                                        Result.success(cache.load(broker, instrument.symbol, requested, from, until,
+                                            cacheEnabled = cacheAvailable, useCache = useCache) { done, total, cached ->
+                                            progress = if (total == 0) "已从缓存读取 ${instrument.symbol} · ${requested.label}"
+                                                else "正在补充 ${instrument.symbol} · ${requested.label} · $done/$total 段" +
+                                                    if (cached > 0) "（已读取本地缓存）" else ""
+                                        })
+                                    } catch (failure: ReplayHistorySegmentFailure) {
+                                        Result.failure(failure)
                                     }
                                     if (cacheAvailable && requested == Timeframe.M1 && broker.descriptor.environment != BrokerEnvironment.LOCAL_DEMO) {
-                                        minuteCounts = minuteCounts + (instrument.symbol to loaded.counts)
+                                        val counts = loaded.getOrNull()?.counts ?: (loaded.exceptionOrNull() as? ReplayHistorySegmentFailure)?.counts
+                                        if (counts != null) minuteCounts = minuteCounts + (instrument.symbol to counts)
                                     }
                                     Triple(instrument, requested, loaded)
                                 } } }.awaitAll() }
                                 val data = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
                                 val warnings = mutableListOf<String>()
                                 values.forEach { (instrument, frame, loaded) ->
-                                    val result = loaded.result
+                                    val result = loaded.getOrElse { failure ->
+                                        if (!frame.isDaily) throw failure
+                                        warnings += failure.message ?: "${instrument.symbol} 日线读取失败"
+                                        return@forEach
+                                    }.result
                                     if ((frame == Timeframe.M1 || frame == sourceFrame) && result.candles.size < 2) throw IllegalStateException("${instrument.symbol} 在所选范围内没有足够的 ${frame.label} 数据")
                                     if (frame == Timeframe.D1 && result.candles.isEmpty()) warnings += "${instrument.symbol}：券商没有返回该日期范围的日线"
                                     data[instrument.symbol to frame] = result.candles
