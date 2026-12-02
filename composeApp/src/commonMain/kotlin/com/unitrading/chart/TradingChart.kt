@@ -255,6 +255,11 @@ fun TradingChart(
             candles.firstOrNull()?.let { chrome.onNeedEarlierHistory?.invoke(it.timeMs) }
     }
     val periodMs = timeframe.millis
+    val plottedBubbles = remember(visible, chrome.tradeBubbles, chrome.bubbleSettings, instrument.symbol, timeframe, chrome.regularSession) {
+        val product = com.unitrading.app.bubbleProduct(instrument.executionSymbol ?: instrument.symbol)
+        positionTradeBubbles(visible, chrome.tradeBubbles, chrome.bubbleSettings, chrome.bubbleSettings.limits(product),
+            timeframe, chrome.regularSession)
+    }
     val priceFactor = pinePriceFactor(instrument)
     // Pine runs on the latest candle snapshot in the background; align completed output to the chart's time axis.
     val indicatorTimeframe = if (rangeBars == null) timeframe else Timeframe.M1
@@ -548,7 +553,8 @@ fun TradingChart(
             setHistory(!showHistory)
         },
         ChartToggle("数据表", showData) { showData = !showData },
-    ) + listOfNotNull(chrome.onDomToggle?.let { toggle -> ChartToggle("DOM 盘口", chrome.domVisible, toggle) })
+    ) + listOfNotNull(chrome.onBubbleSettings?.let { ChartToggle("订单流泡泡", chrome.bubbleSettings.enabled, it) },
+        chrome.onDomToggle?.let { toggle -> ChartToggle("DOM 盘口", chrome.domVisible, toggle) })
     val indicatorToggle = onIndicators?.let { open -> ChartToggle(if (indicators.isEmpty()) "指标" else "指标 ${indicators.size}", indicators.any { it.visible }, open) }
     val pickable = instruments.ifEmpty { listOf(instrument) }
     // Phones pin one toolbar row above the chart in every mode; wider layouts float the full toolbar over the plot.
@@ -994,6 +1000,8 @@ fun TradingChart(
                             }
                         }
                     }
+                    var hoveredBubble: TradeBubble? = null
+                    val bubbleBounds = androidx.compose.ui.geometry.Rect(left, top, right, plotBottom)
                     clipRect(left, top, right, plotBottom) {
                     pineOverlays.forEach { pane ->
                         drawPineBackground(pane.result, pane.local(range), left, right, top, plotBottom, step) { barX(it + pane.offset) }
@@ -1075,6 +1083,10 @@ fun TradingChart(
                                 if (chrome.chartStyle == ChartStyle.MARKED_LINE) drawCircle(border, 2.5f, Offset(center, scale.y(candle.close)))
                             }
                         }
+                    }
+                    if (plottedBubbles.isNotEmpty()) {
+                        hoveredBubble = drawTradeBubbles(plottedBubbles, { barX((range.first + it).toDouble()) },
+                            scale, bubbleBounds, hoverPoint, chrome.bubbleSettings, textMeasurer, colors.Chart)
                     }
                     paintPriceObjects(false)
                     drawingFrame?.let { drawDrawingControls(it, plotRect, textMeasurer, colors.Chart) }
@@ -1235,6 +1247,9 @@ fun TradingChart(
                         drawLine(line, Offset(left, y), Offset(right, y), 1f, pathEffect = dash)
                         drawRect(colors.Ink, Offset(tagLeft, y - lineHeight / 2), Size(tagWidth, lineHeight))
                         text(value, tagLeft + labelPadding, y - labelHeight / 2, colors.Surface)
+                    }
+                    if (hoveredButton == null) hoveredBubble?.let { event ->
+                        hoverPoint?.let { drawBubbleTip(event, it, bubbleBounds, instrument, textMeasurer) }
                     }
                     hoveredButton?.let { button ->
                         val tip = textMeasurer.measure(button.cell.hint, labelStyle.copy(color = colors.Surface))
@@ -1520,6 +1535,9 @@ class ChartChrome(
     /** The live chart requests the next page when the user pans near the oldest loaded candle. */
     val onNeedEarlierHistory: ((Long) -> Unit)? = null,
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
+    val tradeBubbles: List<TradeBubble> = emptyList(),
+    val bubbleSettings: com.unitrading.app.TradeBubbleSettings = com.unitrading.app.TradeBubbleSettings(),
+    val onBubbleSettings: (() -> Unit)? = null,
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */
