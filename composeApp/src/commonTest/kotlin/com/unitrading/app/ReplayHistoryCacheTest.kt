@@ -1,32 +1,135 @@
 package com.unitrading.app
 
 import com.unitrading.broker.*
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
-private const val DAY = 86_400_000L
-
 class ReplayHistoryCacheTest {
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val series = "MESZ6" to Timeframe.M1
+    private val now = 20_000_000_000L
+
+    @Test fun replayReadsOwnCacheFirstAndRequestsOnlyMissingHistory() = runTest {
+        val disk = MemorySnapshotStore()
+        val chart = CandleCache(SnapshotCandleCacheStore(disk), "tradovate-demo-test")
+        val chartBars = listOf(bar(120_000, 110), bar(180_000, 110))
+        chart.saveChart(series, chartBars, now)
+        val broker = Broker()
+        val loader = ReplayHistoryCache(disk) { now }
+
+        val initial = loader.load(broker, series.first, series.second, 120_000, 240_000)
+        assertEquals(ReplayHistoryCounts(0, 2, HistoricalRequestStatistics(1, 2)), initial.counts)
+        val extended = loader.load(broker, series.first, series.second, 60_000, 240_000)
+        assertEquals(ReplayHistoryCounts(2, 1, HistoricalRequestStatistics(1, 1)), extended.counts)
+        assertEquals(listOf(120_000L, 60_000L), broker.requests.map { it.start })
+        assertEquals(listOf(240_000L, 120_000L), broker.requests.map { it.end })
+        assertEquals(listOf(bar(60_000), bar(120_000), bar(180_000)), extended.result.candles)
+
+        val reopened = ReplayHistoryCache(disk) { now }
+        assertEquals(ReplayHistoryCounts(3, 0, null),
+            reopened.load(broker, series.first, series.second, 60_000, 240_000).counts)
+        assertEquals(chartBars, chart.read(series, now))
+        assertTrue(reopened.clear(series.first))
+        assertEquals(chartBars, chart.read(series, now))
+    }
+
+    @Test fun chartClearLeavesReplayFilesAndCoverageIntact() = runTest {
+        val disk = MemorySnapshotStore()
+        val chart = CandleCache(SnapshotCandleCacheStore(disk), "tradovate-demo-test")
+        chart.saveChart(series, listOf(bar(60_000)), now)
+        val broker = Broker()
+        val runtime = TradingRuntime(disk, additionalPlugins = listOf(broker))
+        runtime.replayHistory.load(broker, series.first, series.second, 60_000, 180_000)
+        assertTrue(runtime.clearCandleCache(setOf(series.first), CandleCacheProvider.TRADOVATE))
+        assertTrue(chart.read(series, now).isEmpty())
+        assertEquals(2, runtime.replayHistory.load(broker, series.first, series.second, 60_000, 180_000).counts.fromCache)
+        assertEquals(1, broker.requests.size)
+    }
+
+    @Test fun rithmicCanUseReplayCacheButPhoneLoadsNeitherReadNorWriteIt() = runTest {
+        val disk = MemorySnapshotStore()
+        val broker = Broker("rithmic-paper-test")
+        val loader = ReplayHistoryCache(disk) { now }
+        val other = "MNQZ6"
+        loader.load(broker, series.first, series.second, 60_000, 180_000)
+        assertEquals(2, loader.load(broker, series.first, series.second, 60_000, 180_000).counts.fromCache)
+        val files = disk.keys()
+        assertEquals(1, files.size)
+        assertTrue(files.single().startsWith("replay-candles-v1-"))
+        val phoneWithExistingCache = loader.load(broker, series.first, series.second, 60_000, 180_000, cacheEnabled = false)
+        assertEquals(0, phoneWithExistingCache.counts.fromCache)
+        assertEquals(2, phoneWithExistingCache.counts.fromBroker)
+        loader.load(broker, other, series.second, 60_000, 180_000, cacheEnabled = false)
+        assertEquals(files, disk.keys())
+    }
+
+    @Test fun defaultKeepsBrokerHistoryAndCustomLimitTrimsDiskWithoutLimitingPlayback() = runTest {
+        val disk = MemorySnapshotStore()
+        val broker = Broker()
+        val loader = ReplayHistoryCache(disk) { now }
+        val start = 60_000L
+        val end = start + 2_600 * Timeframe.M1.millis
+        assertNull(loader.limit.value)
+        val full = loader.load(broker, series.first, series.second, start, end, useCache = false)
+        assertEquals(2_600, full.result.candles.size)
+        assertEquals(2_600, loader.load(broker, series.first, series.second, start, end).counts.fromCache)
+        assertTrue(loader.setLimit(2))
+        val reopened = ReplayHistoryCache(disk) { now }
+        assertEquals(2, reopened.limit.value)
+        assertTrue(reopened.setLimit(null))
+        val recovered = reopened.load(broker, series.first, series.second, start, end)
+        assertEquals(ReplayHistoryCounts(2, 2_598, HistoricalRequestStatistics(1, 2_598)), recovered.counts)
+        assertEquals(full.result.candles, recovered.result.candles)
+    }
+
+    @Test fun clearingOneInstrumentIncludesAllItsPeriodsAndLeavesOtherInstruments() = runTest {
+        val broker = Broker()
+        val otherBroker = Broker("rithmic-paper-test")
+        val loader = ReplayHistoryCache(MemorySnapshotStore()) { now }
+        loader.load(broker, series.first, Timeframe.M5, 60_000, 660_000)
+        loader.load(otherBroker, series.first, Timeframe.M1, 60_000, 180_000)
+        loader.load(broker, "MNQZ6", Timeframe.M1, 60_000, 180_000)
+        assertTrue(loader.refresh())
+        assertEquals(setOf(series.first, "MNQZ6"), loader.usage.value.keys)
+        assertTrue(loader.clear(series.first))
+        assertEquals(setOf("MNQZ6"), loader.usage.value.keys)
+        assertEquals(0, loader.load(broker, series.first, Timeframe.M5, 60_000, 660_000).counts.fromCache)
+        assertEquals(0, loader.load(otherBroker, series.first, Timeframe.M1, 60_000, 180_000).counts.fromCache)
+        assertEquals(2, loader.load(broker, "MNQZ6", Timeframe.M1, 60_000, 180_000).counts.fromCache)
+    }
+
     @Test fun clearingDuringReplayCannotRestoreOldHistory() = runTest {
         val disk = MemorySnapshotStore()
-        val cache = CandleCache(SnapshotCandleCacheStore(disk), "demo")
-        val broker = Broker(cache, now)
-        val loader = ReplayHistoryCache { now }
-        val pending = async { runCatching { loader.load(broker, series.first, series.second, DAY, 2 * DAY) } }
-        runCurrent()
-        loader.invalidate(setOf(series.first))
-        advanceTimeBy(10); runCurrent()
+        val requested = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val broker = Broker().apply {
+            beforeReply = { requested.complete(Unit); resume.await() }
+        }
+        val loader = ReplayHistoryCache(disk) { now }
+        val pending = async { runCatching { loader.load(broker, series.first, series.second, 60_000, 180_000) } }
+        requested.await()
+        assertTrue(loader.clear(series.first))
+        resume.complete(Unit)
         assertTrue(pending.await().isFailure)
-        assertTrue(cache.read(series, now).isEmpty())
+        assertTrue(disk.keys().isEmpty())
     }
-    private class Broker(private val cache: CandleCache, private val clock: Long) : BrokerPlugin {
-        override val descriptor = BrokerDescriptor("test-replay", "Test", "", true, BrokerEnvironment.REMOTE_DEMO)
+
+    @Test fun unconfirmedReadsDoNotBecomeCacheHitsAndForceReloadBypassesLocalData() = runTest {
+        val broker = Broker().apply { cacheable = false }
+        val loader = ReplayHistoryCache { now }
+        repeat(2) { loader.load(broker, series.first, series.second, 60_000, 180_000) }
+        assertEquals(2, broker.requests.size)
+        broker.cacheable = true
+        loader.load(broker, series.first, series.second, 60_000, 180_000)
+        val reloaded = loader.load(broker, series.first, series.second, 60_000, 180_000, useCache = false)
+        assertEquals(ReplayHistoryCounts(0, 2, HistoricalRequestStatistics(1, 2)), reloaded.counts)
+        assertEquals(4, broker.requests.size)
+    }
+
+    private class Broker(id: String = "tradovate-demo-test") : BrokerPlugin {
+        override val descriptor = BrokerDescriptor(id, "Test", "", true, BrokerEnvironment.REMOTE_DEMO)
         override val capabilities = BrokerCapabilities()
         override val instruments = listOf(Instrument("MESZ6", "MES", "期货", 2, tickValueMicrosPerLot = 1))
         override val accounts = emptyList<AccountInfo>()
@@ -34,70 +137,22 @@ class ReplayHistoryCacheTest {
         override val market = MutableStateFlow(MarketSnapshot())
         val requests = mutableListOf<CandleHistorySpan>()
         var cacheable = true
+        var beforeReply: suspend () -> Unit = {}
         override fun openSession(accountId: String): AccountSession = error("not used")
         override fun history(symbol: String, timeframe: Timeframe) = emptyList<Candle>()
-        override suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean) =
-            cache.history(symbol to timeframe, clock)
+        override suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean): CachedCandleHistory =
+            error("Replay read the chart cache")
         override suspend fun cacheHistory(symbol: String, timeframe: Timeframe, span: CandleHistorySpan,
-            candles: List<Candle>, regular: Boolean) = cache.saveRange(symbol to timeframe, candles, span, clock)
+            candles: List<Candle>, regular: Boolean) = error("Replay wrote the chart cache")
         override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
             requests += CandleHistorySpan(startMs, endMs)
-            delay(5)
-            return HistoricalRangeResult(listOf(bar(startMs)), cacheable = cacheable)
+            beforeReply()
+            val bars = (startMs until endMs step timeframe.millis).map { bar(it) }
+            return HistoricalRangeResult(bars, cacheable = cacheable, requestStatistics = HistoricalRequestStatistics(1, bars.size))
         }
     }
 
-    private val series = "MESZ6" to Timeframe.M1
-    private val now = 200 * DAY
-
-    @Test fun chartCacheIsReadFirstAndOnlyMissingSpansAreFetchedAndShared() = runTest {
-        val cache = CandleCache(SnapshotCandleCacheStore(MemorySnapshotStore()), "demo", 4)
-        val from = 60_000L
-        val until = 240_000L
-        cache.saveChart(series, listOf(bar(120_000), bar(180_000)), now)
-        val broker = Broker(cache, now)
-        val history = ReplayHistoryCache { now }
-
-        val loaded = history.load(broker, series.first, series.second, from, until)
-        assertEquals(1, loaded.cacheHits)
-        assertEquals(listOf(CandleHistorySpan(from, 120_000)), broker.requests)
-        assertEquals(listOf(bar(from), bar(120_000), bar(180_000)), loaded.result.candles)
-        assertEquals(loaded.result.candles, cache.read(series, now))
-
-        val repeated = ReplayHistoryCache { now }.load(broker, series.first, series.second, from, until)
-        assertEquals(0, repeated.downloaded)
-        assertEquals(loaded.result.candles, repeated.result.candles)
-        assertEquals(1, broker.requests.size)
-    }
-
-    @Test fun isolatedReplayRangesCannotBridgeAGapInTheLiveChart() = runTest {
-        val cache = CandleCache(SnapshotCandleCacheStore(MemorySnapshotStore()), "demo", 2)
-        cache.saveChart(series, listOf(bar(5 * DAY)), now)
-        val broker = Broker(cache, now)
-        val loader = ReplayHistoryCache { now }
-        loader.load(broker, series.first, series.second, DAY, 2 * DAY)
-        assertEquals(listOf(bar(5 * DAY)), cache.read(series, now))
-        assertEquals(listOf(bar(DAY), bar(5 * DAY)), cache.history(series, now).candles)
-        // The chart's next save evicts the oldest range. A re-opened replay fetches it again.
-        cache.saveChart(series, listOf(bar(5 * DAY), bar(5 * DAY + 60_000)), now)
-        assertEquals(listOf(bar(DAY)), loader.load(broker, series.first, series.second, DAY, 2 * DAY).result.candles)
-        assertEquals(2, broker.requests.size)
-        assertEquals(listOf(bar(5 * DAY), bar(5 * DAY + 60_000)), cache.history(series, now).candles)
-    }
-
-    @Test fun unconfirmedReadsDoNotBecomeCacheHitsAndForceReloadBypassesLocalData() = runTest {
-        val cache = CandleCache(SnapshotCandleCacheStore(MemorySnapshotStore()), "demo")
-        val broker = Broker(cache, now).apply { cacheable = false }
-        val loader = ReplayHistoryCache { now }
-        repeat(2) { loader.load(broker, series.first, series.second, DAY, 2 * DAY) }
-        assertEquals(2, broker.requests.size)
-        broker.cacheable = true
-        loader.load(broker, series.first, series.second, DAY, 2 * DAY)
-        loader.load(broker, series.first, series.second, DAY, 2 * DAY, enabled = false)
-        assertEquals(4, broker.requests.size)
-    }
-
     private companion object {
-        fun bar(time: Long) = Candle(time, 100, 100, 100, 100)
+        fun bar(time: Long, price: Long = 100) = Candle(time, price, price, price, price)
     }
 }
