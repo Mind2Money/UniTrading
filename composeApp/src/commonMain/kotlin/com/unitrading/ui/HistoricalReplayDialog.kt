@@ -140,6 +140,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
                     } }, history = history, watch = watch, revision = revision, drawingDefaults = drawingDefaults, globalDrawings = globalDrawings, historyError = historyError,
                     historyBroker = historyBroker, useHistoryCache = useHistoryCache,
                     records = records, temporaryRecords = temporaryRecords, intervals = intervals, tablet = tablet, phone = phone,
+                    tradingDayDivider = tradingDayDivider,
                     fullscreen = fullscreen, onFullscreenChange = { fullscreen = it }, onDismiss = onDismiss)
             }
         }
@@ -153,6 +154,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     revision: Long, drawingDefaults: DrawingLibrary?, globalDrawings: DrawingLibrary?, historyError: String?, records: ReplayRecords?,
     historyBroker: BrokerPlugin?, useHistoryCache: Boolean,
     temporaryRecords: MutableList<ReplayRecord>, intervals: IntervalOptions, tablet: Boolean, phone: Boolean,
+    tradingDayDivider: TradingDayDividerSettings,
     fullscreen: Boolean, onFullscreenChange: (Boolean) -> Unit, onDismiss: () -> Unit) {
     val spec = input.instrument
     var bars by remember { mutableStateOf(initialBars) }
