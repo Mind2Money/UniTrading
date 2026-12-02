@@ -8,6 +8,8 @@
 - Tradovate 为打开图表的品种预加载 1、5、15、60 分钟 K 线，并从缓存末端补取缺失历史。每个数据源最多同时运行两个历史请求，并为当前图表保留名额。Range 历史按打开的图表逐个请求。
 - Rithmic 切换品种或周期时先补齐当前日内 K 线的历史，再接续实时成交。
 - Rithmic 日内图表根据实时报价和周期显示倒计时。分钟 K 线优先用券商原生收线推送校正，未收到时补查该根历史。已连续订阅成交时，新周期的第一笔成交即可画出新 K 线。
+- Rithmic 的 CME 股指、WTI 原油和黄金日内大周期按芝加哥时间 17:00 开盘起算，自动适配夏令时。收盘时截断当日最后一根 K 线，历史、实时、回放和倒计时采用相同边界。
+- 图表与外观设置可开启交易日分割线，并保存颜色、线宽和线型。
 - Rithmic 登录默认选择 LucidTrading 和香港网关，网关下拉框提供 11 个地区。
 
 - 桌面和平板打开的图表标签及分屏持续接收各自周期的实时 K 线，切回时可查看已接收的更新。
@@ -22,6 +24,8 @@
 - Tradovate preloads 1, 5, 15 and 60-minute candles for open chart symbols and fetches missing history from its cached endpoint. Each provider has up to two simultaneous historical requests, with a slot reserved for the focused chart. Open Range charts request their history one at a time.
 - Rithmic rebuilds the forming intraday candle from verified history and live trades when changing symbols or intervals.
 - Rithmic intraday charts count down from the live quote and interval. Native minute-bar closes update the chart immediately, with a targeted replay if the close is missing. A continuously subscribed stream can start the new candle from its first trade.
+- Rithmic's longer intraday CME equity index, WTI crude oil and gold candles start at 17:00 Chicago time and follow daylight saving time. The last candle ends at the session close. Live charts, history, replay, and countdowns use the same boundaries.
+- Chart appearance settings can display trading-day dividers and save their color, width, and line pattern.
 - Rithmic login defaults to LucidTrading and Hong Kong, with 11 gateway locations available.
 
 - Keep the candle series for open desktop and tablet tabs and split charts updating while another tab is selected.

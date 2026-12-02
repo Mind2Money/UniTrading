@@ -1522,6 +1522,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             showDrawingToolbarToggle = !workspaceFullscreen(chartWorkspace), showNavigation = !desktopStyle || tablet,
                             statusQuote = shownInstrument.priceSymbol?.let { market.quotes[it] },
                             showWatermark = desktopStyle && chartPreferences.showChartWatermark,
+                            tradingDayDivider = chartPreferences.tradingDayDivider,
                             chartTimeZone = chartPreferences.chartTimeZone, sessionNotice = sessionResult.notice,
                             historyNotice = rangeNotice ?: olderHistory?.notice,
                             onNeedEarlierHistory = requestOlder,
@@ -1662,6 +1663,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 replaySourceFrame, ready.instruments, intervals, priceAxis, skipConfirmation, ready.riskConfig, plugin.capabilities.secondHistory)
                         })
                     replayInput?.let { input -> HistoricalReplayDialog(input, replayRevision, records = runtime.replayRecords, intervals = intervals, tablet = tablet, phone = phoneScreen,
+                        tradingDayDivider = chartPreferences.tradingDayDivider,
                         history = { sym, frame -> replaySeries[sym to frame].orEmpty() },
                         watch = { sym, frame ->
                             val series = sym to frame

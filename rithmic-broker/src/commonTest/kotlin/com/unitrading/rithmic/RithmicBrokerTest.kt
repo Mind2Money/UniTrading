@@ -5,12 +5,65 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.*
 import kotlin.test.*
+import kotlin.time.Instant
 
 private fun credentials(environment: RithmicEnvironment = RithmicEnvironment.TEST) =
     RithmicCredentials(environment, FAKE_GATEWAY, environment.defaultSystemName, "tester@example.com", "test-password")
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RithmicBrokerTest {
+    @Test fun electronicChartsShareHourlyQuotesAndRestartAtTheExchangeOpen() = runTest {
+        val symbol = "MESZ6"
+        val twoHours = Timeframe.ofMinutes(120)
+        val fourHours = Timeframe.ofMinutes(240)
+        val open = Instant.parse("2026-12-01T23:00:00Z").toEpochMilliseconds()
+        val hour = Timeframe.H1.millis
+        val clock = open + 5 * hour
+        val tail = open - 4 * hour
+        fun hourly(time: Long, openPrice: Long, high: Long, low: Long, close: Long) =
+            Candle(time, openPrice, high, low, close, 10)
+        val source = listOf(hourly(tail, 550000, 550100, 549900, 550050),
+            hourly(tail + hour, 550050, 550200, 550000, 550100),
+            hourly(tail + 2 * hour, 550100, 550150, 549850, 550050),
+            hourly(tail + 3 * hour, 559000, 560000, 550000, 559000),
+            hourly(open, 550500, 550600, 550400, 550550),
+            hourly(open + hour, 550550, 550800, 550475, 550600),
+            hourly(open + 2 * hour, 550600, 551000, 550500, 550700),
+            hourly(open + 3 * hour, 550700, 550800, 550200, 550300))
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request ->
+                if (request.int(Rf.BAR_PERIOD) == 60 && request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE) {
+                    val from = request.int(Rf.START_INDEX)!!.toLong() * 1_000L
+                    val until = request.int(Rf.FINISH_INDEX)!!.toLong() * 1_000L
+                    source.filter { it.timeMs + hour in from..until }
+                } else emptyList()
+            }
+        }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { clock })
+        broker.connect()
+        broker.watchAll(listOf(symbol to fourHours, symbol to twoHours, symbol to Timeframe.H1))
+        runCurrent()
+        val expected = listOf(Candle(tail, 550000, 550200, 549850, 550050, 30),
+            Candle(open, 550500, 551000, 550200, 550300, 40))
+        assertEquals(expected, broker.history(symbol, fourHours))
+        assertEquals(listOf(open, open + 2 * hour), broker.history(symbol, twoHours).takeLast(2).map { it.timeMs })
+        assertEquals(listOf(60), server.requests(Rt.REQUEST_TIME_BAR_UPDATE).map { it.int(Rf.BAR_PERIOD) })
+        assertEquals(expected, broker.historicalRange(symbol, fourHours, tail, open + hour).candles)
+
+        server.plant(RithmicEnums.INFRA_HISTORY).push {
+            int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, "CME")
+            int32(Rf.BAR_TYPE, RithmicEnums.BAR_MINUTE); string(Rf.BAR_PERIOD, "3600")
+            int32(Rf.BAR_MARKER, ((open + 4 * hour) / 1_000L).toInt())
+            double(Rf.OPEN_PRICE, 5507.0); double(Rf.HIGH_PRICE, 5511.0); double(Rf.LOW_PRICE, 5501.0)
+            double(Rf.CLOSE_PRICE, 5503.25); int64(Rf.BAR_VOLUME, 15)
+        }
+        runCurrent()
+        assertEquals(listOf(expected.first(), expected.last().copy(high = 551100, low = 550100, close = 550325, volume = 45)),
+            broker.history(symbol, fourHours))
+        assertEquals(2, broker.history(symbol, twoHours).count { it.timeMs >= open })
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun clearingOneSymbolResetsEveryOpenPeriodAndRangeWithoutClearingOtherCharts() = runTest {
         val server = FakeRithmicServer().apply { knownSymbols["MNQZ6"] = "CME" }
         val store = MemoryCandleStore()

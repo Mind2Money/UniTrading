@@ -2,14 +2,16 @@ package com.unitrading.chart
 
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.aggregateCmeElectronicBars
 import com.unitrading.broker.aggregateRegularMinutes
+import com.unitrading.broker.cmeElectronicSessionAt
 
 /**
  * Builds a chart solely from completed source bars through [through]. The last displayed candle is deliberately
  * partial: taking a broker's finished higher-timeframe candle would reveal its future high, low and close.
  */
 internal fun replayChartBars(source: List<Candle>, through: Int, sourceFrame: Timeframe, chartFrame: Timeframe,
-    symbol: String, regular: Boolean): List<Candle> {
+    symbol: String, regular: Boolean, electronic: Boolean = false): List<Candle> {
     require(through in source.indices)
     require(chartFrame.seconds >= sourceFrame.seconds && chartFrame.seconds % sourceFrame.seconds == 0) { "图表周期必须是回放数据周期的整数倍" }
     val visible = source.subList(0, through + 1)
@@ -21,6 +23,7 @@ internal fun replayChartBars(source: List<Candle>, through: Int, sourceFrame: Ti
     require(!regular || chartFrame.seconds <= Timeframe.DAY) { "多日周期暂不支持常规时段" }
     if (sourceFrame == chartFrame) return visible
     require(chartFrame.seconds < Timeframe.DAY) { "日线及以上需券商结算数据，暂不能从分钟线安全合成" }
+    if (electronic) return aggregateCmeElectronicBars(visible, chartFrame, visible.first().timeMs)
     val result = ArrayList<Candle>()
     for (bar in visible) {
         val bucket = MathFloorDiv.floor(bar.timeMs, chartFrame.millis) * chartFrame.millis
@@ -37,9 +40,12 @@ internal fun replayChartBars(source: List<Candle>, through: Int, sourceFrame: Ti
 }
 
 /** Broker candles become visible only after their entire time interval has elapsed in the replay. */
-internal fun replayCompletedBrokerBars(bars: List<Candle>, frame: Timeframe, replayEndMs: Long): List<Candle> =
-    bars.asSequence().filter { bar -> bar.timeMs <= replayEndMs && frame.millis <= replayEndMs - bar.timeMs }
-        .sortedBy(Candle::timeMs).toList()
+internal fun replayCompletedBrokerBars(bars: List<Candle>, frame: Timeframe, replayEndMs: Long, electronic: Boolean = false): List<Candle> =
+    bars.asSequence().filter { bar ->
+        val session = if (electronic) cmeElectronicSessionAt(bar.timeMs) else null
+        if (session != null) session.bucketEnd(bar.timeMs, frame) <= replayEndMs
+        else bar.timeMs <= replayEndMs && frame.millis <= replayEndMs - bar.timeMs
+    }.sortedBy(Candle::timeMs).toList()
 
 private object MathFloorDiv {
     fun floor(value: Long, divisor: Long): Long = value / divisor - if (value % divisor < 0) 1 else 0

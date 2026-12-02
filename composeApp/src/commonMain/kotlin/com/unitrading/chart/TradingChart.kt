@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.unitrading.broker.*
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.ChartStyle
+import com.unitrading.app.TradingDayDividerSettings
 import com.unitrading.chart.drawing.*
 import com.unitrading.chart.pine.pinePriceFactor
 import com.unitrading.ui.*
@@ -237,6 +238,12 @@ fun TradingChart(
     val range = plotViewport.range(candles.size)
     val slots = plotViewport.slots(candles.size)
     val visible = if (range.isEmpty()) emptyList() else candles.slice(range)
+    val divider = chrome.tradingDayDivider
+    val dividerSlots = remember(candles, range, instrument.symbol, timeframe, chrome.regularSession, rangeBars != null, divider.visible) {
+        if (divider.visible && (rangeBars != null || timeframe.seconds < Timeframe.DAY))
+            tradingDayDividerSlots(candles, range, instrument.symbol, chrome.regularSession)
+        else emptyList()
+    }
     val heikinCache = remember(accountKey, viewKey) { HeikinAshiCache() }
     val displayCandles = remember(candles, chrome.chartStyle, heikinCache) {
         if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) heikinCache.update(candles) else candles
@@ -298,13 +305,9 @@ fun TradingChart(
     val nowMs = if (remote) wallClockMs.takeIf { it > 0 } else quote?.timeMs
     val connectedAt = remember(accountKey, instrument.symbol, connected) { if (remote) Clock.System.now().toEpochMilliseconds() else quote?.timeMs ?: 0L }
     val marketState = marketSessionState(instrument, chrome.statusQuote ?: quote, connected, nowMs ?: 0L, connectedAt)
-    val rithmic = when (environment) {
-        BrokerEnvironment.RITHMIC_TEST, BrokerEnvironment.RITHMIC_PAPER, BrokerEnvironment.RITHMIC_LIVE -> true
-        else -> false
-    }
     val countdown = when {
         rangeBars != null || nowMs == null -> null
-        rithmic && chrome.replayAxisSession == null && !timeframe.isDaily ->
+        environment.isRithmicChartSource && chrome.replayAxisSession == null && !timeframe.isDaily ->
             if (marketState == MarketSessionState.OPEN) rithmicIntradayCountdown(instrument.symbol, timeframe, chrome.regularSession, nowMs) else null
         else -> candles.lastOrNull()?.let { barCountdown(it.timeMs, periodMs, nowMs) }
     }
@@ -957,6 +960,17 @@ fun TradingChart(
                             text(axisTimeLabel(visible[index].timeMs, timeframe, chrome.chartTimeZone.zoneId), (x - 14f).coerceIn(left, right - 28f), bottom + 9f)
                         }
                     }
+                    if (dividerSlots.isNotEmpty()) {
+                        val stroke = divider.line.width.dp.toPx()
+                        val effect = indicatorLineEffect(divider.line)
+                        val color = parseHexColor(divider.color) ?: colors.Muted
+                        clipRect(left, top, right, bottom) {
+                            for (index in dividerSlots) {
+                                val x = barX(index - .5)
+                                drawLine(color, Offset(x, top), Offset(x, bottom), strokeWidth = stroke, pathEffect = effect)
+                            }
+                        }
+                    }
                     val drawingFrame = drawingLayer?.let { prepareLayerFrame(it) { id -> objectRanks[drawingLayerKey(id)] ?: 0L } }
                     val plotRect = Rect(left, top, right, plotBottom)
                     val priceObjects = buildList<PriceObject> {
@@ -1505,6 +1519,7 @@ class ChartChrome(
     val replayAxisSession: String? = null,
     /** The live chart requests the next page when the user pans near the oldest loaded candle. */
     val onNeedEarlierHistory: ((Long) -> Unit)? = null,
+    val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */

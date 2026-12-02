@@ -1,6 +1,9 @@
 package com.unitrading.app
 
 import com.unitrading.broker.Timeframe
+import com.unitrading.chart.DEFAULT_INDICATOR_GUIDE_COLOR
+import com.unitrading.chart.IndicatorLinePattern
+import com.unitrading.chart.IndicatorLineStyle
 import com.unitrading.chart.PriceAxisSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +32,18 @@ data class SavedChart(val id: String, val symbols: Map<String, String> = emptyMa
 
 @Serializable
 enum class ChartSession(val label: String) { ELECTRONIC("电子交易时间"), REGULAR("常规交易时间") }
+
+@Serializable
+data class TradingDayDividerSettings(
+    val visible: Boolean = false,
+    val color: String = DEFAULT_INDICATOR_GUIDE_COLOR,
+    val line: IndicatorLineStyle = IndicatorLineStyle(pattern = IndicatorLinePattern.DASHED),
+) {
+    fun validate() {
+        require(color.matches(Regex("#[0-9A-Fa-f]{6}"))) { "交易日分割线颜色无效" }
+        line.validate()
+    }
+}
 
 @Serializable
 enum class ChartStyle(val label: String) {
@@ -108,6 +123,7 @@ data class ChartPreferences(
     val chartRangeTicks: Map<String, Int> = emptyMap(),
     /** Starred Range intervals share the toolbar with the starred time intervals. */
     val favoriteRangeTicks: List<Int> = listOf(10, 100, 500, 1000, 2000),
+    val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
 ) {
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession
     fun styleForChart(chartId: String): ChartStyle = chartStyles[chartId] ?: ChartStyle.CANDLES
@@ -118,6 +134,7 @@ data class ChartPreferences(
     private fun minutes(value: Int): Int = if (value in 1..Timeframe.MAX_SECONDS / Timeframe.MINUTE) value * Timeframe.MINUTE else -1
 
     fun validate() {
+        tradingDayDivider.validate()
         require(drawingLayoutEpochs.size <= MAX_EXTRA_CHARTS && drawingLayoutEpochs.all { (id, value) ->
             id.isNotBlank() && id.length <= 16 && value in 0 until Long.MAX_VALUE
         }) { "绘图布局标识无效" }
@@ -308,6 +325,10 @@ class ChartPreferencesController(private val store: SnapshotStore) {
 
     suspend fun setChartWatermark(visible: Boolean): Boolean = saveMutex.withLock {
         preferences.value.showChartWatermark == visible || persist(preferences.value.copy(showChartWatermark = visible))
+    }
+
+    suspend fun setTradingDayDivider(value: TradingDayDividerSettings): Boolean = saveMutex.withLock {
+        preferences.value.tradingDayDivider == value || persist(preferences.value.copy(tradingDayDivider = value))
     }
 
     suspend fun setChartLegendCollapsed(chartId: String, collapsed: Boolean): Boolean = saveMutex.withLock {

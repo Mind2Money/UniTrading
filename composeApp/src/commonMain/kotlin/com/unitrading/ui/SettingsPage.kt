@@ -1,5 +1,6 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -27,12 +29,15 @@ import kotlinx.coroutines.launch
 import com.unitrading.app.AccountBrackets
 import com.unitrading.app.AppUpdates
 import com.unitrading.app.CandleCacheProvider
+import com.unitrading.app.ChartPreferencesController
 import com.unitrading.app.OrderPanelLayout
 import com.unitrading.app.TradingKeys
 import com.unitrading.app.TradingPreferences
 import com.unitrading.app.TradingRuntime
 import com.unitrading.app.candleCacheProviderForBroker
 import com.unitrading.broker.*
+import com.unitrading.chart.indicatorLineEffect
+import com.unitrading.chart.parseHexColor
 
 /** Shared settings destination; account details are expanded only when switching accounts. */
 @Composable
@@ -85,6 +90,7 @@ internal fun SettingsPage(
     var chooseOrderLayout by remember { mutableStateOf(false) }
     var chooseChartTimeZone by remember { mutableStateOf(false) }
     var chooseChartSession by remember { mutableStateOf(false) }
+    var editTradingDayDivider by remember { mutableStateOf(false) }
     var showRangeRthNotice by remember { mutableStateOf(false) }
     val mainRange = plugin is RangeChartFeed && "main" in chartPreferences.chartRangeTicks
     val candleSettings = runtime.candleCacheSettings
@@ -218,6 +224,9 @@ internal fun SettingsPage(
                     modifier = Modifier.toggleable(chartPreferences.showChartWatermark, role = Role.Switch,
                         onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.setChartWatermark(value) } }).testTag("settings-chart-watermark"),
                     colors = settingsRowColors())
+                val divider = chartPreferences.tradingDayDivider
+                SettingsRow("交易日分割线", if (divider.visible) "${divider.line.pattern.label} · ${divider.color}" else "已关闭",
+                    AppIcons.Calendar, "settings-trading-day-divider", { editTradingDayDivider = true }, navigates = true)
                 SettingsRow("外观与主题", "${theme.preset.label} · ${if (theme.colors.isEmpty()) "默认配色" else "自定义配色"}",
                     AppIcons.Palette, "open-theme", onTheme, navigates = true) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -293,6 +302,7 @@ internal fun SettingsPage(
         } }, confirmButton = { TextButton({ chooseChartSession = false }) { Text("关闭") } },
     )
     if (showRangeRthNotice) RangeRthNotice { showRangeRthNotice = false }
+    if (editTradingDayDivider) TradingDayDividerDialog(runtime.chartPreferences) { editTradingDayDivider = false }
     if (manageCandleCache) AlertDialog(
         onDismissRequest = { manageCandleCache = false },
         title = { Text("Tradovate K 线缓存") },
@@ -412,6 +422,57 @@ internal fun SettingsPage(
         },
         confirmButton = { TextButton({ chooseOrderLayout = false }, Modifier.testTag("settings-order-layout-close"), enabled = !savingTradingPreferences) { Text("关闭") } },
     )
+}
+
+@Composable
+private fun TradingDayDividerDialog(controller: ChartPreferencesController, onDismiss: () -> Unit) {
+    val saved by controller.preferences.collectAsState()
+    var draft by remember { mutableStateOf(saved.tradingDayDivider) }
+    var chooseColor by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    val error by controller.error.collectAsState()
+    val scope = rememberCoroutineScope()
+    val colors = TradingColors
+    val color = parseHexColor(draft.color) ?: colors.Muted
+    val valid = runCatching { draft.validate() }.isSuccess
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("交易日分割线") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .toggleable(draft.visible, role = Role.Switch, onValueChange = { draft = draft.copy(visible = it) })
+                    .testTag("trading-day-divider-visible"), verticalAlignment = Alignment.CenterVertically) {
+                    Text("显示交易日分割线", Modifier.weight(1f))
+                    Switch(draft.visible, onCheckedChange = null)
+                }
+                ColorRow("颜色", draft.color, color, "trading-day-divider-color", { chooseColor = true },
+                    { draft = draft.copy(color = it.uppercase()) })
+                LineStylePicker(draft.line, "trading-day-divider-width", "trading-day-divider-pattern") {
+                    draft = draft.copy(line = it)
+                }
+                Canvas(Modifier.fillMaxWidth().height(34.dp).background(colors.Chart, MaterialTheme.shapes.small)) {
+                    drawLine(color, Offset(16.dp.toPx(), center.y), Offset(size.width - 16.dp.toPx(), center.y),
+                        strokeWidth = draft.line.width.dp.toPx(), pathEffect = indicatorLineEffect(draft.line))
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        dismissButton = { TextButton(onDismiss, enabled = !saving) { Text("取消") } },
+        confirmButton = {
+            TextButton(onClick = {
+                scope.launch {
+                    saving = true
+                    try { if (controller.setTradingDayDivider(draft)) onDismiss() }
+                    finally { saving = false }
+                }
+            }, enabled = valid && !saving, modifier = Modifier.testTag("trading-day-divider-save")) { Text("保存") }
+        }
+    )
+    if (chooseColor) ColorPicker("交易日分割线颜色", color, { chooseColor = false }) {
+        draft = draft.copy(color = colorHex(it))
+        chooseColor = false
+    }
 }
 
 /**

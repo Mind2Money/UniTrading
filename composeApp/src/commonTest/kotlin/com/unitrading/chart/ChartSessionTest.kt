@@ -8,6 +8,25 @@ import kotlin.test.*
 import kotlin.time.Instant
 
 class ChartSessionTest {
+    @Test fun electronicCountdownStartsAtChicagoOpenAndStopsAtTheMaintenanceBreak() {
+        val four = Timeframe.ofMinutes(240)
+        fun at(value: String) = rithmicIntradayCountdown("@MES", four, false, Instant.parse(value).toEpochMilliseconds())
+        assertEquals("4:00:00", at("2026-03-05T23:00:00Z"))
+        assertEquals("4:00:00", at("2026-03-08T22:00:00Z"))
+        assertEquals("00:01", at("2026-03-09T20:59:59Z"))
+        assertNull(at("2026-03-09T21:00:00Z"))
+    }
+
+    @Test fun dividersFollowSessionOpenAcrossTheWeekendAndNotMidnight() {
+        val bars = listOf(candle("2026-03-06T21:00:00Z"), candle("2026-03-08T22:00:00Z"),
+            candle("2026-03-09T00:00:00Z"), candle("2026-03-09T22:00:00Z"))
+        assertEquals(listOf(1, 3), tradingDayDividerSlots(bars, bars.indices, "@MNQ", regular = false))
+        assertEquals(listOf(3), tradingDayDividerSlots(bars, 2..3, "MNQH6", regular = false))
+        val regular = listOf(candle("2026-03-06T14:30:00Z"), candle("2026-03-06T18:30:00Z"),
+            candle("2026-03-09T13:30:00Z"))
+        assertEquals(listOf(2), tradingDayDividerSlots(regular, regular.indices, "@MES", regular = true))
+    }
+
     @Test fun rithmicCountdownFollowsTheLiveBucketAndRegularSessionClose() {
         fun at(time: String, timeframe: Timeframe, regular: Boolean = false) =
             rithmicIntradayCountdown("@MES", timeframe, regular, Instant.parse(time).toEpochMilliseconds())

@@ -322,11 +322,16 @@ private fun PineSourceEditor(index: Int, source: String, error: String?, saving:
 /** Choose each output line independently; histogram bars have no line style. */
 @Composable
 private fun IndicatorStylePicker(index: Int, line: String, style: IndicatorLineStyle, onChange: (IndicatorLineStyle) -> Unit) {
-    var widthOpen by remember(index, line) { mutableStateOf(false) }
-    var patternOpen by remember(index, line) { mutableStateOf(false) }
+    LineStylePicker(style, "indicator-width-$index-$line", "indicator-pattern-$index-$line", onChange)
+}
+
+@Composable
+internal fun LineStylePicker(style: IndicatorLineStyle, widthTag: String, patternTag: String, onChange: (IndicatorLineStyle) -> Unit) {
+    var widthOpen by remember(widthTag) { mutableStateOf(false) }
+    var patternOpen by remember(patternTag) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.weight(1f)) {
-            OutlinedButton({ widthOpen = true }, Modifier.fillMaxWidth().height(48.dp).testTag("indicator-width-$index-$line"),
+            OutlinedButton({ widthOpen = true }, Modifier.fillMaxWidth().height(48.dp).testTag(widthTag),
                 shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 8.dp)) {
                 Text("线宽 ${if (style.width == 1.4f) "默认" else style.width.toInt().toString()}", maxLines = 1)
             }
@@ -334,12 +339,12 @@ private fun IndicatorStylePicker(index: Int, line: String, style: IndicatorLineS
                 listOf(1f, 1.4f, 2f, 3f, 4f, 5f).forEach { width ->
                     DropdownMenuItem(text = { Text(if (width == 1.4f) "默认" else "${width.toInt()}") },
                         onClick = { onChange(style.copy(width = width)); widthOpen = false },
-                        modifier = Modifier.testTag("indicator-width-$index-$line-${if (width == 1.4f) "default" else width.toInt()}"))
+                        modifier = Modifier.testTag("$widthTag-${if (width == 1.4f) "default" else width.toInt()}"))
                 }
             }
         }
         Box(Modifier.weight(1f)) {
-            OutlinedButton({ patternOpen = true }, Modifier.fillMaxWidth().height(48.dp).testTag("indicator-pattern-$index-$line"),
+            OutlinedButton({ patternOpen = true }, Modifier.fillMaxWidth().height(48.dp).testTag(patternTag),
                 shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 8.dp)) {
                 Text("线型 ", maxLines = 1)
                 Text(style.pattern.label, maxLines = 1)
@@ -347,7 +352,7 @@ private fun IndicatorStylePicker(index: Int, line: String, style: IndicatorLineS
             DropdownMenu(patternOpen, { patternOpen = false }) {
                 IndicatorLinePattern.entries.forEach { pattern ->
                     DropdownMenuItem(text = { Text(pattern.label) }, onClick = { onChange(style.copy(pattern = pattern)); patternOpen = false },
-                        modifier = Modifier.testTag("indicator-pattern-$index-$line-${pattern.name}"))
+                        modifier = Modifier.testTag("$patternTag-${pattern.name}"))
                 }
             }
         }

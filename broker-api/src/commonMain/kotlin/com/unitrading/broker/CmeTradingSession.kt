@@ -1,0 +1,71 @@
+package com.unitrading.broker
+
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.DayOfWeek
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.minus
+import kotlinx.datetime.plus
+import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
+import kotlin.time.Instant
+
+private val chicago = TimeZone.of("America/Chicago")
+private val electronicOpen = LocalTime(17, 0)
+private val electronicClose = LocalTime(16, 0)
+private val deliveryMonth = Regex("[FGHJKMNQUVXZ][0-9]{1,4}$")
+private val sessionProducts = setOf("ES", "MES", "NQ", "MNQ", "YM", "MYM", "RTY", "M2K", "CL", "QM", "MCL", "GC", "MGC")
+
+/** Products with a common 17:00–16:00 Chicago electronic session. */
+fun usesCmeElectronicSession(symbol: String): Boolean =
+    symbol.uppercase().removePrefix("@").removeSuffix("1!").replace(deliveryMonth, "") in sessionProducts
+
+data class CmeElectronicSession(val openMs: Long, val closeMs: Long) {
+    fun contains(timeMs: Long): Boolean = timeMs in openMs until closeMs
+    fun bucketStart(timeMs: Long, timeframe: Timeframe): Long = openMs + (timeMs - openMs) / timeframe.millis * timeframe.millis
+    fun bucketEnd(startMs: Long, timeframe: Timeframe): Long = minOf(startMs + timeframe.millis, closeMs)
+}
+
+/** Standard weekly template. The local zone supplies the offset on each historical date. */
+fun cmeElectronicSessionAt(timeMs: Long): CmeElectronicSession? {
+    val local = Instant.fromEpochMilliseconds(timeMs).toLocalDateTime(chicago)
+    if (local.time >= electronicClose && local.time < electronicOpen) return null
+    val openingDate = if (local.time >= electronicOpen) local.date else local.date.minus(1, DateTimeUnit.DAY)
+    if (openingDate.dayOfWeek == DayOfWeek.FRIDAY || openingDate.dayOfWeek == DayOfWeek.SATURDAY) return null
+    val start = LocalDateTime(openingDate, electronicOpen).toInstant(chicago).toEpochMilliseconds()
+    val end = LocalDateTime(openingDate.plus(1, DateTimeUnit.DAY), electronicClose).toInstant(chicago).toEpochMilliseconds()
+    return CmeElectronicSession(start, end)
+}
+
+/** Rebuild selected buckets from ordered, unique broker candles. The rebuild starts at a bucket boundary. */
+fun aggregateCmeElectronicBars(source: List<Candle>, frame: Timeframe, coveredFrom: Long,
+    previous: List<Candle> = emptyList(), rebuildFrom: Long? = null): List<Candle> {
+    if (source.isEmpty()) return emptyList()
+    val first = if (rebuildFrom != null) maxOf(coveredFrom, rebuildFrom) else coveredFrom
+    val startIndex = source.firstAtOrAfter(first)
+    return buildList {
+        if (rebuildFrom != null && coveredFrom < rebuildFrom) {
+            addAll(previous.subList(previous.firstAtOrAfter(coveredFrom), previous.firstAtOrAfter(rebuildFrom)))
+        }
+        var session = cmeElectronicSessionAt(first)
+        for (i in startIndex until source.size) {
+            val bar = source[i]
+            if (session?.contains(bar.timeMs) != true) session = cmeElectronicSessionAt(bar.timeMs)
+            val bucket = session?.bucketStart(bar.timeMs, frame) ?: continue
+            if (bucket < first) continue
+            val last = lastOrNull()
+            if (last?.timeMs != bucket) add(bar.copy(timeMs = bucket))
+            else {
+                val a = last.volume
+                val b = bar.volume
+                val volume = if (a == null || b == null || b > Long.MAX_VALUE - a) null else a + b
+                set(lastIndex, last.copy(high = maxOf(last.high, bar.high), low = minOf(last.low, bar.low), close = bar.close, volume = volume))
+            }
+        }
+    }
+}
+
+private fun List<Candle>.firstAtOrAfter(timeMs: Long): Int = binarySearchBy(timeMs) { it.timeMs }.let {
+    if (it >= 0) it else -it - 1
+}

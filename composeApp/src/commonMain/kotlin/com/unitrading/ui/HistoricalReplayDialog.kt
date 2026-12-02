@@ -51,6 +51,7 @@ import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.ReplayRecord
 import com.unitrading.app.ReplayRecords
 import com.unitrading.app.ReplayEquityPoint
+import com.unitrading.app.TradingDayDividerSettings
 import com.unitrading.broker.*
 import com.unitrading.chart.*
 import com.unitrading.chart.drawing.ChartDrawings
@@ -95,6 +96,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     intervals: IntervalOptions = input.intervals,
     tablet: Boolean = false,
     phone: Boolean = false,
+    tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
     onDismiss: () -> Unit) {
     var selected by remember(input) { mutableStateOf(input.instrument) }
     var fineSnapshot by remember(input) { mutableStateOf<List<Candle>?>(null) }
@@ -835,8 +837,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         val frame = frames[id] ?: input.timeframe
                         val cellDrawings = drawingsFor(id)
                         val cellRegular = chartSessions[id] ?: input.regular
+                        val electronic = !cellRegular && frame.seconds in Timeframe.HOUR until Timeframe.DAY &&
+                            historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(spec.symbol)
                         val useSource = frame.seconds >= sourceFrame.seconds && frame.seconds % sourceFrame.seconds == 0 &&
                             (frame.seconds < Timeframe.DAY || frame == sourceFrame || cellRegular && frame.seconds == Timeframe.DAY) &&
+                            (!electronic || Timeframe.HOUR % sourceFrame.seconds == 0) &&
                             (!cellRegular || sourceFrame == chartSessionSource(spec.symbol, frame, true))
                         val brokerFrame = chartSessionSource(spec.symbol, frame, cellRegular)
                         LaunchedEffect(spec.symbol, brokerFrame, useSource) { if (!useSource) watch(spec.symbol, brokerFrame) }
@@ -844,11 +849,13 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             if (useSource) emptyList() else history(spec.symbol, brokerFrame)
                         }
                         val cutoff = if (current.timeMs > Long.MAX_VALUE - sourceFrame.millis) Long.MAX_VALUE else current.timeMs + sourceFrame.millis
-                        val visible = remember(bars, state.index, sourceFrame, frame, cellRegular, brokerBars, cutoff, selectingBar) {
-                            if (useSource) runCatching { replayChartBars(bars, if (selectingBar) bars.lastIndex else state.index, sourceFrame, frame, spec.symbol, cellRegular) }.getOrElse { emptyList() }
+                        val visible = remember(bars, state.index, sourceFrame, frame, cellRegular, electronic, brokerBars, cutoff, selectingBar) {
+                            if (useSource) runCatching {
+                                replayChartBars(bars, if (selectingBar) bars.lastIndex else state.index, sourceFrame, frame, spec.symbol, cellRegular, electronic)
+                            }.getOrElse { emptyList() }
                             else {
                                 val selectionCutoff = if (selectingBar) bars.last().timeMs + sourceFrame.millis else cutoff
-                                val completed = replayCompletedBrokerBars(brokerBars, brokerFrame, selectionCutoff)
+                                val completed = replayCompletedBrokerBars(brokerBars, brokerFrame, selectionCutoff, electronic)
                                 if (cellRegular && frame.seconds <= Timeframe.DAY)
                                     runCatching { chartSessionCandles(completed, spec.symbol, frame, true).first }.getOrElse { emptyList() }
                                 else completed
@@ -899,7 +906,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     onNeedEarlierHistory = earlier, historyNotice = olderHistory?.notice,
                                     replayStartReferenceTime = if (selectingBar) current.timeMs else null,
                                     replayAxisSession = if (selectingBar) null else "$recordId:$start:$cellRegular",
-                                    showNavigation = false, showWatermark = true, chartTimeZone = input.zone))
+                                    showNavigation = false, showWatermark = true, chartTimeZone = input.zone,
+                                    tradingDayDivider = tradingDayDivider, regularSession = cellRegular))
                             if (!useSource && visible.isEmpty()) Surface(Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.small,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                                 Text(if (brokerBars.isEmpty()) "正在向券商获取 ${frame.label} 历史…" else "当前回放时刻没有已完成的 ${frame.label} 历史",

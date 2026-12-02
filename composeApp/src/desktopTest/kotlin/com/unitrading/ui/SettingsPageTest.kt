@@ -13,6 +13,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.*
 import com.unitrading.broker.*
+import com.unitrading.chart.IndicatorLinePattern
+import com.unitrading.chart.IndicatorLineStyle
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
@@ -98,6 +100,27 @@ class SettingsPageTest {
         compose.onNodeWithTag("settings-timezone-UTC_PLUS_14").performScrollTo().performClick()
         compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.chartTimeZone == ChartTimeZone.UTC_PLUS_14 }
         compose.onNodeWithTag("settings-chart-timezone").assertTextContains("UTC+14", substring = true)
+    }
+
+    @Test fun tradingDayDividersSaveTheirVisibilityColorWidthAndPattern() {
+        val runtime = render(width = 360, height = 640)
+        compose.onNodeWithTag("nav-3").performClick()
+        val row = compose.onNodeWithTag("settings-trading-day-divider")
+        row.performScrollTo().assert(hasAnyAncestor(hasTestTag("settings-appearance-section"))).performClick()
+        compose.onNodeWithTag("trading-day-divider-visible").assertIsOff().performClick()
+        compose.onNodeWithTag("trading-day-divider-color").performTextReplacement("#2458A4")
+        compose.onNodeWithTag("trading-day-divider-width").performClick()
+        compose.onNodeWithTag("trading-day-divider-width-3").performClick()
+        compose.onNodeWithTag("trading-day-divider-pattern").performClick()
+        compose.onNodeWithTag("trading-day-divider-pattern-DOTTED").performClick()
+        compose.onNodeWithTag("trading-day-divider-save").performClick()
+        val expected = TradingDayDividerSettings(true, "#2458A4", IndicatorLineStyle(3f, IndicatorLinePattern.DOTTED))
+        compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.tradingDayDivider == expected }
+        row.performClick()
+        compose.onNodeWithTag("trading-day-divider-visible").assertIsOn()
+        compose.onNodeWithTag("trading-day-divider-color").assertTextEquals("#2458A4")
+        compose.onNodeWithTag("trading-day-divider-width").assertTextContains("线宽 3")
+        compose.onNodeWithTag("trading-day-divider-pattern").assertTextContains("点线")
     }
 
     @Test fun phoneGroupsKeepAccountSwitchingAndPreferenceDestinationsAccessible() {
