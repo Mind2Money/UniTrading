@@ -16,13 +16,14 @@ import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.ReplayHistoryCache
 import com.unitrading.app.ReplayHistoryCounts
+import com.unitrading.app.ReplayHistoryPage
 import com.unitrading.app.ReplayHistorySegmentFailure
-import com.unitrading.app.brokerMinuteReplayDates
+import com.unitrading.app.hasReplayProduct
+import com.unitrading.app.plus
 import com.unitrading.app.replayArchiveProduct
 import com.unitrading.app.replayChartPeriodAvailable
 import com.unitrading.broker.*
 import com.unitrading.chart.parseChartTime
-import com.unitrading.chart.IntervalOptions
 import com.unitrading.chart.ReplayRiskConfig
 import com.unitrading.chart.ReplayDrawdown
 import com.unitrading.chart.ReplayDailyLoss
@@ -58,11 +59,17 @@ internal fun replayDateRange(start: String, end: String, zone: ChartTimeZone): R
     ReplayDateRange(at(first, zone.zoneId), at(after, zone.zoneId), at(first, "UTC"), at(after, "UTC"))
 }.getOrNull()
 
+internal fun replayHistoryStart(start: LocalDate, zone: ChartTimeZone, firstMinute: Long): Long =
+    maxOf(requireNotNull(parseChartTime("${start.minus(3, DateTimeUnit.MONTH)} 00:00", zone.zoneId)), firstMinute)
+
+internal data class ReplayMinuteWindow(val bounds: CandleHistorySpan, val before: ReplayHistoryPage, val after: ReplayHistoryPage) {
+    val candles = before.candles + after.candles
+}
+
 internal data class ReplayPrepared(val instruments: List<Instrument>, val range: ReplayDateRange,
-    val data: Map<Pair<String, Timeframe>, List<Candle>>, val warnings: List<String>, val useCache: Boolean = true,
+    val windows: Map<String, ReplayMinuteWindow>, val warnings: List<String>, val useCache: Boolean = true,
     val initialFrame: Timeframe = Timeframe.M1, val riskConfig: ReplayRiskConfig = defaultReplayRiskConfig(),
-    val minuteCounts: Map<String, ReplayHistoryCounts> = emptyMap(),
-    val minuteReplay: Boolean = false)
+    val minuteCounts: Map<String, ReplayHistoryCounts> = emptyMap())
 
 @Composable
 internal fun ReplayMinuteHistorySummary(symbol: String, counts: ReplayHistoryCounts) {
@@ -74,17 +81,16 @@ internal fun ReplayMinuteHistorySummary(symbol: String, counts: ReplayHistoryCou
         color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** Select the complete replay universe and fetch its range before opening the local simulator. */
+/** Read the schedule and the first two minute pages for each selected product. */
 @Composable
 internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, instruments: List<Instrument>, initial: Instrument,
-    zone: ChartTimeZone, referenceTime: Long, initialFrame: Timeframe, intervals: IntervalOptions, initialRegular: Boolean,
+    zone: ChartTimeZone, referenceTime: Long, initialFrame: Timeframe,
     tablet: Boolean = false, cacheAvailable: Boolean = true,
     onDismiss: () -> Unit, onReady: (ReplayPrepared) -> Unit) {
     val today = remember(referenceTime, zone) { Instant.fromEpochMilliseconds(referenceTime.takeIf { it > 0 } ?: Clock.System.now().toEpochMilliseconds())
         .toLocalDateTime(TimeZone.of(zone.zoneId)).date }
     var start by remember { mutableStateOf(today.minus(30, DateTimeUnit.DAY).toString()) }
     var end by remember { mutableStateOf(today.toString()) }
-    val minuteReplay = broker.descriptor.environment.remote
     var initialText by remember { mutableStateOf("50000") }
     var customBalance by remember { mutableStateOf(false) }
     var drawdownText by remember { mutableStateOf("2000") }
@@ -105,8 +111,17 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
 
     var calendarForStart by remember { mutableStateOf<Boolean?>(null) }
     var query by remember { mutableStateOf("") }
-    val selected = remember { mutableStateMapOf<String, Instrument>().also { if (initial.isContinuous) it[initial.symbol] = initial } }
-    val dateLimit = brokerMinuteReplayDates.takeIf { minuteReplay && selected.keys.any { replayArchiveProduct(it) == null } }
+    val selected = remember { mutableStateMapOf<String, Instrument>().also { if (initial.hasReplayProduct()) it[initial.symbol] = initial } }
+    val selectedSymbols = selected.keys.toSet()
+    var firstMinutes by remember(cache, selectedSymbols) { mutableStateOf<Map<String, Long?>?>(null) }
+    LaunchedEffect(cache, selectedSymbols) {
+        firstMinutes = selectedSymbols.associateWith { cache.firstMinute(it) }
+    }
+    val missingArchives = firstMinutes?.entries.orEmpty().filter { it.value == null }.map { it.key }.sorted()
+    val earliestDate = firstMinutes?.values?.filterNotNull()?.maxOrNull()?.let {
+        Instant.fromEpochMilliseconds(it).toLocalDateTime(TimeZone.of(zone.zoneId)).date
+    }
+    val dateLimit = earliestDate?.takeIf { it <= today && missingArchives.isEmpty() }?.rangeTo(today)
     LaunchedEffect(dateLimit) {
         if (dateLimit != null) {
             start = LocalDate.parse(start).coerceIn(dateLimit.start, dateLimit.endInclusive).toString()
@@ -121,7 +136,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
     var job by remember { mutableStateOf<Job?>(null) }
     val loading = progress != null
     val choices = (listOf(initial) + instruments + selected.values).distinctBy { it.symbol }
-        .filter { it.isContinuous && (it.symbol.contains(query, true) || it.name.contains(query, true)) }
+        .filter { it.hasReplayProduct() && (it.symbol.contains(query, true) || it.name.contains(query, true)) }
     Dialog(onDismissRequest = { if (!loading) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.widthIn(max = if (tablet) 650.dp else 760.dp).fillMaxWidth(.94f).testTag("replay-setup"), shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surface) {
@@ -154,7 +169,14 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(query, { query = it }, Modifier.weight(1f).testTag("replay-symbol-filter"),
                                 label = { Text("搜索连续合约") }, singleLine = true, enabled = !loading)
-                            TextButton(onClick = { scope.launch { runCatching { broker.searchInstruments(query) }.onFailure { error = "合约搜索失败" } } }, enabled = !loading && query.isNotBlank()) { Text("查询") }
+                            val product = replayArchiveProduct(query)
+                            TextButton(onClick = {
+                                scope.launch {
+                                    try { broker.searchInstruments(requireNotNull(product)) }
+                                    catch (cancel: CancellationException) { throw cancel }
+                                    catch (_: Exception) { error = "合约搜索失败" }
+                                }
+                            }, enabled = !loading && product != null) { Text("查询") }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Column(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
@@ -172,11 +194,17 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                 }
                 Text("回放日期", style = MaterialTheme.typography.titleSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ReplayDateField(start, "开始日期", "replay-range-start", !loading, Modifier.weight(1f)) { calendarForStart = true }
-                    ReplayDateField(end, "结束日期（含当天）", "replay-range-end", !loading, Modifier.weight(1f)) { calendarForStart = false }
+                    ReplayDateField(start, "开始日期", "replay-range-start", !loading && dateLimit != null, Modifier.weight(1f)) { calendarForStart = true }
+                    ReplayDateField(end, "结束日期（含当天）", "replay-range-end", !loading && dateLimit != null, Modifier.weight(1f)) { calendarForStart = false }
                 }
-                if (dateLimit != null) Text("所选品种的 1 分钟回放日期为 ${dateLimit.start} 至 ${dateLimit.endInclusive}",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                when {
+                    missingArchives.isNotEmpty() -> Text("${missingArchives.joinToString("、")} 的 1 分钟 KXZ 缺失或无法读取，请检查 replay-data。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    dateLimit != null -> Text("最早可选 ${dateLimit.start}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    selectedSymbols.isNotEmpty() && firstMinutes == null -> Text("正在读取 KXZ 日期…", style = MaterialTheme.typography.bodySmall)
+                    earliestDate != null -> Text("当前日期早于所选品种的 KXZ 历史。", color = MaterialTheme.colorScheme.error)
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text("考核规则（美元）", style = MaterialTheme.typography.titleSmall)
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -246,66 +274,64 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                         val config = runCatching { accountConfig() }.onFailure { error = it.message }.getOrNull() ?: return@Button
                         val range = replayDateRange(start, end, zone)
                         if (range == null) { error = "请输入有效日期，结束日期不能早于开始日期"; return@Button }
-                        if (selected.isEmpty()) { error = "请至少选择一个连续合约"; return@Button }
-                        if (dateLimit != null && (LocalDate.parse(start) !in dateLimit || LocalDate.parse(end) !in dateLimit)) {
+                        if (dateLimit == null) return@Button
+                        val startDate = LocalDate.parse(start)
+                        if (startDate !in dateLimit || LocalDate.parse(end) !in dateLimit) {
                             error = "请选择 ${dateLimit.start} 至 ${dateLimit.endInclusive} 的回放日期"
                             return@Button
                         }
                         val chosen = selected.values.toList()
-                        val frame = initialFrame.takeIf { chosen.all { spec -> replayChartPeriodAvailable(spec.symbol, it, minuteReplay) } } ?: Timeframe.M1
+                        val archiveStarts = firstMinutes.orEmpty()
+                        val frame = initialFrame.takeIf { chosen.all { spec -> replayChartPeriodAvailable(spec.symbol, it, true) } } ?: Timeframe.M1
                         error = null
                         minuteCounts = emptyMap()
                         progress = "正在准备历史数据…"
                         job = scope.launch {
                             try {
-                                val sourceFrame = if (initialRegular && frame.isSeconds) Timeframe.ofSeconds(1) else if (frame.isSeconds) frame else Timeframe.M1
-                                val preloadDaily = (!minuteReplay || frame == Timeframe.D1 && !initialRegular)
-                                val frames = (listOf(Timeframe.M1, sourceFrame) + listOfNotNull(Timeframe.D1.takeIf { preloadDaily })).distinct()
-                                val values = coroutineScope { chosen.flatMap { instrument -> frames.map { requested -> async {
-                                    val (from, until) = range.forFrame(requested)
-                                    val loaded = try {
-                                        Result.success(cache.load(broker, instrument.symbol, requested, from, until,
-                                            cacheEnabled = cacheAvailable, useCache = useCache) { done, total, local ->
-                                            progress = if (total == 0) "已读取本地历史 ${instrument.symbol} · ${requested.label}"
-                                                else "正在补充 ${instrument.symbol} · ${requested.label} · $done/$total 段" +
-                                                    if (local > 0) "（已读取本地历史）" else ""
-                                        })
-                                    } catch (failure: ReplayHistorySegmentFailure) {
-                                        Result.failure(failure)
+                                val until = minOf(range.end, cache.minuteHistoryEnd())
+                                val windows = coroutineScope { chosen.map { instrument -> async {
+                                    val symbol = instrument.symbol
+                                    val first = requireNotNull(archiveStarts[symbol])
+                                    val from = replayHistoryStart(startDate, zone, first)
+                                    var received = ReplayHistoryCounts(0, 0, null)
+                                    suspend fun page(startMs: Long, endMs: Long, backward: Boolean): ReplayHistoryPage {
+                                        val loaded = try {
+                                            cache.loadMinutePage(broker, symbol, startMs, endMs, backward, cacheAvailable, useCache) { done, total, _ ->
+                                                progress = if (total == 0) "正在读取本地历史 $symbol · 1m"
+                                                    else "正在补充 $symbol · 1m · $done/$total 段"
+                                            }
+                                        } catch (failure: ReplayHistorySegmentFailure) {
+                                            minuteCounts = minuteCounts + (symbol to (received + failure.counts))
+                                            throw failure
+                                        }
+                                        received += loaded.counts
+                                        minuteCounts = minuteCounts + (symbol to received)
+                                        return loaded
                                     }
-                                    if (cacheAvailable && requested == Timeframe.M1 && broker.descriptor.environment != BrokerEnvironment.LOCAL_DEMO) {
-                                        val counts = loaded.getOrNull()?.counts ?: (loaded.exceptionOrNull() as? ReplayHistorySegmentFailure)?.counts
-                                        if (counts != null) minuteCounts = minuteCounts + (instrument.symbol to counts)
-                                    }
-                                    Triple(instrument, requested, loaded)
-                                } } }.awaitAll() }
-                                val data = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
-                                val warnings = mutableListOf<String>()
-                                values.forEach { (instrument, frame, loaded) ->
-                                    val result = loaded.getOrElse { failure ->
-                                        if (!frame.isDaily) throw failure
-                                        warnings += failure.message ?: "${instrument.symbol} 日线读取失败"
-                                        return@forEach
-                                    }.result
-                                    if ((frame == Timeframe.M1 || frame == sourceFrame) && result.candles.size < 2) throw IllegalStateException("${instrument.symbol} 在所选范围内没有足够的 ${frame.label} 数据")
-                                    if (frame == Timeframe.D1 && result.candles.isEmpty()) warnings += "${instrument.symbol}：券商没有返回该日期范围的日线"
-                                    data[instrument.symbol to frame] = result.candles
-                                    result.warning?.let { warnings += "${instrument.symbol}：$it" }
+                                    val after = page(maxOf(range.start, first), until, backward = false)
+                                    check(after.candles.isNotEmpty()) { "$symbol 在所选日期内没有已收线的 1 分钟数据" }
+                                    val before = page(from, range.start, backward = true)
+                                    symbol to ReplayMinuteWindow(CandleHistorySpan(from, until), before, after)
+                                } }.awaitAll().toMap() }
+                                val warnings = windows.flatMap { (symbol, window) ->
+                                    (window.before.warnings + window.after.warnings).map { "$symbol：$it" }
                                 }
                                 currentCoroutineContext().ensureActive()
-                                onReady(ReplayPrepared(chosen, range, data, warnings.distinct(), useCache, frame, config, minuteCounts,
-                                    minuteReplay = minuteReplay))
+                                onReady(ReplayPrepared(chosen, range, windows, warnings.distinct(), useCache, frame, config, minuteCounts))
                             } catch (cancel: CancellationException) { throw cancel }
                             catch (failure: Exception) { error = failure.message ?: "历史数据读取失败" }
                             finally { progress = null }
                         }
-                    }, Modifier.testTag("replay-begin"), enabled = !loading, colors = brandButtonColors()) { Text(if (loading) "正在加载…" else "开始回放") }
+                    }, Modifier.testTag("replay-begin"), enabled = !loading && dateLimit != null, colors = brandButtonColors()) { Text(if (loading) "正在加载…" else "开始回放") }
                 }
             }
         }
     }
     calendarForStart?.let { isStart ->
-        ReplayCalendarDialog(if (isStart) start else end, dateLimit = dateLimit, onDismiss = { calendarForStart = null }) { date ->
+        if (dateLimit == null) return@let
+        val calendarLimit = if (isStart) dateLimit.start..LocalDate.parse(end).coerceIn(dateLimit.start, dateLimit.endInclusive)
+            else LocalDate.parse(start).coerceIn(dateLimit.start, dateLimit.endInclusive)..dateLimit.endInclusive
+        ReplayCalendarDialog(if (isStart) start else end, dateLimit = calendarLimit, onDismiss = { calendarForStart = null }) { date ->
             if (isStart) start = date else end = date
             calendarForStart = null
         }

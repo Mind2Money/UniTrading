@@ -71,7 +71,7 @@ class ReplayFullscreenUiTest {
 
     @Test fun fullscreenPlaybackControlsFloatCollapseAndRestoreTheirPreviousLayout() = runDesktopComposeUiTest(width = 1440, height = 900) {
         val broker = OfflineOrderBroker(replaySymbols = true)
-        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true; replayHistoryArchive = broker.replayArchive }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
                 Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
@@ -120,7 +120,7 @@ class ReplayFullscreenUiTest {
 
     private fun verifyTablet(platform: ChartPlatform) = runDesktopComposeUiTest(width = 1024, height = 768) {
         val broker = OfflineOrderBroker(replaySymbols = true)
-        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true; replayHistoryArchive = broker.replayArchive }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform) {
                 Box(Modifier.requiredSize(1024.dp, 768.dp)) { TradingScreen(runtime) }
@@ -133,6 +133,7 @@ class ReplayFullscreenUiTest {
         onNodeWithTag("replay-fullscreen-workspace").assertExists()
         onNodeWithTag("replay-controls").assertExists()
         onNodeWithTag("replay-side-panel").assertDoesNotExist()
+        onNodeWithTag("replay-next").performScrollTo().performClick()
         onNode(hasTestTag("legend-sell") and hasAnyAncestor(hasTestTag("historical-replay"))).performClick()
         onNodeWithTag("fullscreen-order-ticket").assertIsDisplayed()
         onNode(hasTestTag("order-side-SELL") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertIsSelected()
@@ -147,7 +148,7 @@ class ReplayFullscreenUiTest {
 
     @Test fun fullscreenLegendAndContextOrdersUseReplayTicket() = runDesktopComposeUiTest(width = 1440, height = 900) {
         val broker = OfflineOrderBroker(replaySymbols = true)
-        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true; replayHistoryArchive = broker.replayArchive }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
                 Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
@@ -156,6 +157,7 @@ class ReplayFullscreenUiTest {
         onNodeWithTag("open-historical-replay").performScrollTo().performClick()
         onNodeWithTag("replay-begin").performScrollTo().performClick()
         waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("review-order").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("replay-next").performScrollTo().performClick()
         onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
         onNodeWithTag("replay-fullscreen-workspace").assertExists()
         onNodeWithTag("replay-side-panel").assertDoesNotExist()
@@ -200,7 +202,7 @@ class ReplayFullscreenUiTest {
 
     private fun verifyDrawingOrder(tool: String) = runDesktopComposeUiTest(width = 1440, height = 900) {
         val broker = OfflineOrderBroker(replaySymbols = true)
-        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true; replayHistoryArchive = broker.replayArchive }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
                 Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
@@ -209,6 +211,7 @@ class ReplayFullscreenUiTest {
         onNodeWithTag("open-historical-replay").performScrollTo().performClick()
         onNodeWithTag("replay-begin").performScrollTo().performClick()
         waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("review-order").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("replay-next").performScrollTo().performClick()
         onNode(hasTestTag("drawing-group-FORECAST-menu") and hasAnyAncestor(hasTestTag("historical-replay"))).performScrollTo().performClick()
         onNodeWithTag("drawing-tool-$tool").performClick()
         val chart = onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("historical-replay")))

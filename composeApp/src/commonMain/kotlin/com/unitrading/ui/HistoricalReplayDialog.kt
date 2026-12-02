@@ -44,8 +44,8 @@ import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.ReplayHistoryCounts
-import com.unitrading.app.brokerMinuteReplayDates
-import com.unitrading.app.replayArchiveProduct
+import com.unitrading.app.ReplayHistoryPage
+import com.unitrading.app.REPLAY_MINUTE_BATCH
 import com.unitrading.app.replayChartPeriodAvailable
 import com.unitrading.app.ChartSession
 import com.unitrading.app.ChartUndoCoordinator
@@ -61,7 +61,9 @@ import com.unitrading.chart.*
 import com.unitrading.chart.drawing.ChartDrawings
 import com.unitrading.chart.drawing.DrawingToolbar
 import com.unitrading.chart.drawing.DrawingLibrary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,7 +80,10 @@ internal data class ReplayInput(val instrument: Instrument, val timeframe: Timef
     val skipConfirmation: Boolean = false,
     val riskConfig: ReplayRiskConfig = defaultReplayRiskConfig(), val secondHistory: Boolean = false,
     val minuteCounts: Map<String, ReplayHistoryCounts> = emptyMap(),
-    val minuteReplay: Boolean = false)
+    val minuteReplay: Boolean = false, val startTimeMs: Long? = null,
+    val minuteWindows: Map<String, ReplayMinuteWindow> = emptyMap())
+
+internal typealias ReplayMinuteLoader = suspend (symbol: String, from: Long, until: Long, backward: Boolean, limit: Int) -> ReplayHistoryPage
 
 /** Hide the broker's continuous-series caveat in replay, without hiding actual data-loading errors. */
 internal fun visibleReplayHistoryError(message: String?): String? = message?.split("；")
@@ -87,7 +92,7 @@ internal fun visibleReplayHistoryError(message: String?): String? = message?.spl
 
 private data class ReplayOrderIntent(val side: Side, val kind: OrderKind, val price: Long?, val quantity: Long,
     val stop: Long?, val target: Long?)
-private enum class ReplayStartChoice { BAR, DATE, EARLIEST, RANDOM }
+private enum class ReplayRestartPrompt { WARNING, SAVE }
 
 /** A separate modal and ledger: no AccountSession is passed into the replay at any point. */
 @Composable
@@ -99,6 +104,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     historyError: String? = null,
     historyBroker: BrokerPlugin? = null,
     replayHistoryRange: (suspend (String, Timeframe, Long, Long) -> HistoricalRangeResult)? = null,
+    minutePage: ReplayMinuteLoader? = null,
     intervals: IntervalOptions = input.intervals,
     tablet: Boolean = false,
     phone: Boolean = false,
@@ -106,14 +112,15 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     onDismiss: () -> Unit) {
     var selected by remember(input) { mutableStateOf(input.instrument) }
     var fineSnapshot by remember(input) { mutableStateOf<List<Candle>?>(null) }
-    // Unsaved completed runs belong to this replay window, even when its symbol or start changes.
+    // Unsaved completed runs belong to this replay window, even after a restart or symbol change.
     val temporaryRecords = remember(input) { mutableStateListOf<ReplayRecord>() }
+    val window = input.minuteWindows[selected.symbol]
     val fineHistory = remember(revision, selected.symbol, input.rawFrame) { history(selected.symbol, input.rawFrame) }
     LaunchedEffect(selected, fineHistory) {
-        if ((selected.symbol != input.instrument.symbol || input.raw.size < 2) && fineSnapshot == null && fineHistory.size >= 2)
+        if (window == null && (selected.symbol != input.instrument.symbol || input.raw.size < 2) && fineSnapshot == null && fineHistory.size >= 2)
             fineSnapshot = fineHistory.toList()
     }
-    val raw = fineSnapshot ?: if (selected.symbol == input.instrument.symbol) input.raw else emptyList()
+    val raw = window?.candles ?: fineSnapshot ?: if (selected.symbol == input.instrument.symbol) input.raw else emptyList()
     var fullscreen by remember(input) { mutableStateOf(false) }
     val rawFrame = input.rawFrame
     val prepared = remember(raw, selected, rawFrame, input.minuteReplay) {
@@ -137,7 +144,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
                     TextButton(onClick = onDismiss) { Text("取消") }
                 }
             }
-            else if (bars.size < 2) Column(Modifier.padding(24.dp)) {
+            else if (bars.isEmpty()) Column(Modifier.padding(24.dp)) {
                 Text(loaded?.second ?: "正在等待该品种的历史 K 线")
                 TextButton(onClick = onDismiss) { Text("关闭") }
             } else key(selected.symbol, rawFrame) {
@@ -145,7 +152,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
                     changeSymbol = { symbol -> input.instruments.firstOrNull { it.symbol == symbol }?.let {
                         selected = it; fineSnapshot = null; watch(symbol, input.rawFrame)
                     } }, history = history, watch = watch, revision = revision, drawingDefaults = drawingDefaults, globalDrawings = globalDrawings, historyError = historyError,
-                    historyBroker = historyBroker, replayHistoryRange = replayHistoryRange,
+                    historyBroker = historyBroker, replayHistoryRange = replayHistoryRange, window = window, minutePage = minutePage,
                     records = records, temporaryRecords = temporaryRecords, intervals = intervals, tablet = tablet, phone = phone,
                     tradingDayDivider = tradingDayDivider,
                     fullscreen = fullscreen, onFullscreenChange = { fullscreen = it }, onDismiss = onDismiss)
@@ -160,22 +167,31 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     history: (String, Timeframe) -> List<Candle>, watch: (String, Timeframe) -> Unit,
     revision: Long, drawingDefaults: DrawingLibrary?, globalDrawings: DrawingLibrary?, historyError: String?, records: ReplayRecords?,
     historyBroker: BrokerPlugin?, replayHistoryRange: (suspend (String, Timeframe, Long, Long) -> HistoricalRangeResult)?,
+    window: ReplayMinuteWindow?, minutePage: ReplayMinuteLoader?,
     temporaryRecords: MutableList<ReplayRecord>, intervals: IntervalOptions, tablet: Boolean, phone: Boolean,
     tradingDayDivider: TradingDayDividerSettings,
     fullscreen: Boolean, onFullscreenChange: (Boolean) -> Unit, onDismiss: () -> Unit) {
     val spec = input.instrument
     var bars by remember { mutableStateOf(initialBars) }
     var sourceFrame by remember { mutableStateOf(initialFrame) }
-    var start by remember { mutableIntStateOf((bars.size - 100).coerceIn(0, bars.lastIndex - 1)) }
-    var state by remember { mutableStateOf(ReplayState(start)) }
+    val resetIndex = remember(initialBars, input.startTimeMs) {
+        input.startTimeMs?.let { lowerBound(initialBars, it) - 1 }
+            ?: (initialBars.size - 100).coerceIn(0, initialBars.lastIndex)
+    }
+    val startTime = input.startTimeMs ?: initialBars[resetIndex].timeMs
+    var state by remember { mutableStateOf(ReplayState(resetIndex)) }
+    var moreAhead by remember { mutableStateOf(window?.after?.hasMore == true) }
+    var forwardJob by remember { mutableStateOf<Job?>(null) }
+    var queuedStep by remember { mutableStateOf(false) }
+    var earlierMinutes by remember { mutableStateOf(emptyList<Candle>()) }
+    var earlierJob by remember { mutableStateOf<Job?>(null) }
+    var earlierNotice by remember { mutableStateOf<String?>(null) }
+    var earlierExhausted by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
     var started by remember { mutableStateOf(false) }
     var speed by remember { mutableDoubleStateOf(1.0) }
     var stepFrame by remember { mutableStateOf(sourceFrame) }
     var autoStep by remember { mutableStateOf(true) }
-    var selectingBar by remember { mutableStateOf(false) }
-    var pendingStartChoice by remember { mutableStateOf<ReplayStartChoice?>(null) }
-    var startDateEntry by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(OrderDraft(quantity = spec.formatQuantity(spec.minLotsHundredths.coerceAtLeast(spec.lotStepHundredths)))) }
     var showDraft by remember { mutableStateOf(false) }
     var lineToConfirm by remember { mutableStateOf<LineAction?>(null) }
@@ -183,11 +199,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     val stop = draft.stopLoss.takeIf { draft.stopLossEnabled }.orEmpty()
     val target = draft.takeProfit.takeIf { draft.takeProfitEnabled }.orEmpty()
     var message by remember { mutableStateOf<String?>(null) }
-    var confirmReset by remember { mutableStateOf(false) }
+    var restartPrompt by remember { mutableStateOf<ReplayRestartPrompt?>(null) }
+    var restartError by remember { mutableStateOf<String?>(null) }
     var confirmExit by remember { mutableStateOf(false) }
     var switchTo by remember { mutableStateOf<String?>(null) }
-    var startTime by remember { mutableStateOf("") }
-    var startCalendar by remember { mutableStateOf(false) }
     var recordId by remember { mutableStateOf("${Clock.System.now().toEpochMilliseconds()}-${Random.nextLong()}") }
     // Deleting the active session must not immediately recreate it through autosave or normal exit.
     var currentRecordDeleted by remember { mutableStateOf(false) }
@@ -257,19 +272,24 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     }
     val drawings = drawingsFor(activeChart)
     remember(indicatorController, drawings, objectLayers) { ChartUndoCoordinator(indicatorController, drawings, objectLayers, scope) }.scope = scope
-    val current = bars[state.index]
+    val current = bars.getOrNull(state.index)
+    val beforeStart = current == null || current.timeMs < startTime
+    val replayTime = if (beforeStart) startTime else requireNotNull(current).timeMs
+    val replayEnd = if (beforeStart) startTime else replayTime + sourceFrame.millis
+    val canStep = (state.index < bars.lastIndex || moreAhead) && !risk.failed && !risk.targetReached
+    fun tradingBar(): Candle = checkNotNull(current?.takeUnless { beforeStart }) { "请先播放或前进一步，再提交模拟订单" }
     val regularIndices = remember(bars, regular, sourceFrame) {
         if (regular && sourceFrame.seconds < Timeframe.DAY) bars.indices.filter { isRegularChartTime(bars[it].timeMs) } else emptyList()
     }
     fun useFinerHistory(frame: Timeframe, data: List<Candle>): Boolean {
         val sorted = data.sortedBy(Candle::timeMs)
-        val end = current.timeMs + sourceFrame.millis
+        val end = replayEnd
         val index = sorted.binarySearch { (it.timeMs + frame.millis).compareTo(end) }.let { if (it < 0) -it - 2 else it }
         if (index !in sorted.indices || sorted[index].timeMs + frame.millis != end) {
-            message = "券商的 ${frame.label} 历史未覆盖当前回放时刻，请选择其他起点"
+            message = "券商的 ${frame.label} 历史未覆盖当前回放时刻"
             return false
         }
-        state = state.copy(index = index); start = index.coerceAtMost(sorted.lastIndex - 1)
+        state = state.copy(index = index)
         bars = sorted.toList(); sourceFrame = frame; message = null
         return true
     }
@@ -293,6 +313,49 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         } else {
             pendingSource = frame; requestedRegularChart = regularChart
             message = "正在向券商获取 ${frame.label} 历史…"
+        }
+    }
+    fun loadAhead() {
+        if (!moreAhead || forwardJob?.isActive == true || window == null || minutePage == null) return
+        val from = bars.last().timeMs + Timeframe.M1.millis
+        val limit = REPLAY_MINUTE_BATCH - (bars.lastIndex - state.index)
+        if (limit <= 0) return
+        val activeRecord = recordId
+        forwardJob = scope.launch {
+            try {
+                val page = minutePage(spec.symbol, from, window.bounds.end, false, limit)
+                if (recordId != activeRecord) return@launch
+                if (page.candles.isNotEmpty()) {
+                    val retained = (state.index - REPLAY_MINUTE_BATCH).coerceAtLeast(0)
+                    bars = bars.drop(retained) + page.candles
+                    state = state.copy(index = state.index - retained)
+                }
+                moreAhead = page.hasMore
+                if (!moreAhead && state.index == bars.lastIndex) { playing = false; queuedStep = false }
+                visibleReplayHistoryError(page.warnings.takeIf { it.isNotEmpty() }?.joinToString("；"))?.let { message = it }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (failure: Exception) {
+                playing = false
+                queuedStep = false
+                message = failure.message ?: "下一批 1 分钟回放数据读取失败"
+            } finally { if (recordId == activeRecord) forwardJob = null }
+        }
+    }
+    val visibleFrom = if (window == null) 0 else (state.index - REPLAY_MINUTE_BATCH).coerceAtLeast(0)
+    fun loadEarlier() {
+        if (window == null || minutePage == null || earlierJob?.isActive == true || earlierExhausted) return
+        val until = earlierMinutes.firstOrNull()?.timeMs ?: bars[visibleFrom].timeMs
+        if (until <= window.bounds.start) return
+        playing = false; queuedStep = false
+        earlierNotice = "正在读取更早的回放 K 线…"
+        earlierJob = scope.launch {
+            try {
+                val page = minutePage(spec.symbol, window.bounds.start, until, true, REPLAY_MINUTE_BATCH)
+                earlierMinutes = page.candles + earlierMinutes
+                earlierExhausted = !page.hasMore
+                earlierNotice = visibleReplayHistoryError(page.warnings.takeIf { it.isNotEmpty() }?.joinToString("；"))
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (failure: Exception) { earlierNotice = failure.message ?: "更早的回放 K 线读取失败" }
         }
     }
     fun accept(next: ReplayState, evaluationBar: Candle? = null) {
@@ -381,14 +444,26 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     }
     fun step() {
         if (selectedStep !in stepChoices) { playing = false; message = "当前回放数据不支持所选图表周期的步长"; return }
-        if (state.index >= bars.lastIndex) { playing = false; return }
-        val last = replayStepEnd(bars, state.index, selectedStep)
+        val atTail = state.index >= bars.lastIndex
+        val stepCrossesBatch = !beforeStart && moreAhead && replayTime + selectedStep.millis > bars.last().timeMs
+        if (atTail || stepCrossesBatch) {
+            if (moreAhead) { queuedStep = !playing; loadAhead() } else playing = false
+            return
+        }
+        earlierJob?.cancel()
+        earlierMinutes = emptyList(); earlierNotice = null; earlierExhausted = false
+        val last = if (beforeStart) {
+            if (regular && sourceFrame.seconds < Timeframe.DAY) {
+                val firstRegular = regularIndices.binarySearch(state.index + 1).let { if (it < 0) -it - 1 else it }
+                regularIndices.getOrNull(firstRegular) ?: bars.lastIndex
+            } else state.index + 1
+        } else replayStepEnd(bars, state.index, selectedStep)
         while (state.index < last) {
             if (state.index >= bars.lastIndex || risk.failed || risk.targetReached) { playing = false; return }
-            val previous = bars[state.index]
+            val previous = bars.getOrNull(state.index)
             val next = bars[state.index + 1]
             val action = try {
-                if (!riskConfig.allowOvernight && (state.positions.isNotEmpty() || state.pending.isNotEmpty()))
+                if (previous != null && !riskConfig.allowOvernight && (state.positions.isNotEmpty() || state.pending.isNotEmpty()))
                     replayCutoffAction(previous.timeMs + sourceFrame.millis, next.timeMs, next.timeMs + sourceFrame.millis, riskConfig.overnightCutoffMinutes)
                 else ReplayCutoffAction.NONE
             } catch (failure: Exception) { playing = false; message = failure.message ?: "无法计算过夜时间"; return }
@@ -436,14 +511,23 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             }
             started = true
         }
-        if (state.index == bars.lastIndex) playing = false
+        if (state.index == bars.lastIndex && !moreAhead) playing = false
     }
-    LaunchedEffect(playing, speed, state.index) {
-        if (playing) { delay((1000.0 / speed).roundToLong().coerceAtLeast(50)); step() }
+    val lastBarTime = bars.last().timeMs
+    LaunchedEffect(playing, speed, state.index, lastBarTime) {
+        if (playing && state.index < bars.lastIndex) {
+            delay((1000.0 / speed).roundToLong().coerceAtLeast(50)); step()
+        } else if (playing && moreAhead) loadAhead()
+    }
+    LaunchedEffect(queuedStep, lastBarTime) {
+        if (queuedStep && state.index < bars.lastIndex) { queuedStep = false; step() }
+    }
+    LaunchedEffect(started, state.index, lastBarTime, recordId) {
+        if (started && bars.lastIndex - state.index in 1..100) loadAhead()
     }
     fun executeOrder(order: ReplayOrderIntent) {
         runCatching {
-            require(!selectingBar) { "请先选择回放起点或取消选择" }
+            val current = tradingBar()
             require(!risk.failed) { "已触及模拟回撤限额，不能新开仓" }
             require(!risk.targetReached) { "已达到盈利目标，不能新开仓" }
             require(!(risk.dailyLossHit && riskConfig.dailyLossMode == ReplayDailyLoss.SOFT)) { "已触及每日软止损，下一交易日前禁止开仓" }
@@ -464,6 +548,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     }
     fun requestOrder(side: Side, kind: OrderKind = orderKind, price: Long? = if (kind == OrderKind.MARKET) null else spec.parsePrice(orderPrice)) {
         runCatching {
+            val current = tradingBar()
             require(!risk.failed) { "已触及模拟回撤限额，不能新开仓" }
             require(!risk.targetReached) { "已达到盈利目标，不能新开仓" }
             require(!(risk.dailyLossHit && riskConfig.dailyLossMode == ReplayDailyLoss.SOFT)) { "已触及每日软止损，下一交易日前禁止开仓" }
@@ -482,13 +567,13 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     }
     fun pendingId(id: String): Long = id.removePrefix("replay-order-").toLongOrNull() ?: error("模拟挂单不存在")
     fun pendingPreview(id: String, price: Long, sl: Long?, tp: Long?): OrderPreview = runCatching {
-        state.modifyPending(spec, pendingId(id), price, sl, tp, current.close)
+        state.modifyPending(spec, pendingId(id), price, sl, tp, tradingBar().close)
         OrderPreview(price)
     }.getOrElse { OrderPreview(null, errors = listOf(it.message ?: "模拟挂单修改无效")) }
     val ticketSpec = if (spec.isContinuous && spec.executionSymbol == null) spec.copy(isContinuous = false) else spec
-    val replayQuote = Quote(current.close, current.close, current.timeMs)
+    val replayQuote = current?.takeUnless { beforeStart }?.let { Quote(it.close, it.close, it.timeMs) }
     fun previewOrder(order: OrderRequest): OrderPreview = runCatching {
-        require(!selectingBar) { "请先选择回放起点或取消选择" }
+        val current = tradingBar()
         require(!risk.failed) { "已触及回撤限制" }
         require(!risk.targetReached) { "已达到盈利目标，不能新开仓" }
         require(!(risk.dailyLossHit && riskConfig.dailyLossMode == ReplayDailyLoss.SOFT)) { "已触及每日软止损，下一交易日前禁止开仓" }
@@ -506,7 +591,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     fun orderFromDrawing(drawing: com.unitrading.chart.drawing.Drawing) {
         panelOpen = true; sideTab = 0; playing = false
         val result = runCatching {
-            val order = com.unitrading.chart.drawing.positionDrawingOrder(drawing, ticketSpec, replayQuote)
+            val order = com.unitrading.chart.drawing.positionDrawingOrder(drawing, ticketSpec, requireNotNull(replayQuote) { "请先播放或前进一步" })
             val preview = previewOrder(order)
             require(preview.valid) { preview.errors.firstOrNull() ?: "模拟订单无效" }
             ReplayOrderIntent(order.side, order.kind, order.entryPrice, order.lotsHundredths, order.stopLoss, order.takeProfit)
@@ -526,12 +611,12 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     fun executeLine(action: LineAction) {
         runCatching {
             when (action) {
-                is LineAction.ClosePosition -> accept(state.close(spec, action.position, current.close, current.timeMs, "手动平仓"))
+                is LineAction.ClosePosition -> accept(state.close(spec, action.position, tradingBar().close, replayTime, "手动平仓"))
                 is LineAction.CancelOrder -> state = state.copy(pending = state.pending.filterNot { "replay-order-${it.id}" == action.order.id })
-                is LineAction.RemoveProtection -> state = state.protect(spec, action.position, current.close,
+                is LineAction.RemoveProtection -> state = state.protect(spec, action.position, tradingBar().close,
                     if (action.stop) null else action.position.stopLoss, if (action.stop) action.position.takeProfit else null)
                 is LineAction.RemovePendingProtection -> state = state.modifyPending(spec, pendingId(action.order.id), action.order.request.entryPrice ?: error("挂单价格无效"),
-                    if (action.stop) null else action.order.request.stopLoss, if (action.stop) action.order.request.takeProfit else null, current.close)
+                    if (action.stop) null else action.order.request.stopLoss, if (action.stop) action.order.request.takeProfit else null, tradingBar().close)
                 is LineAction.RemoveDraftProtection -> draft = draft.withProtectionEnabled(ticketSpec, replayQuote, action.stop, false)
                 LineAction.SubmitDraft -> requestOrder(draft.side, draft.kind, if (draft.kind == OrderKind.MARKET) null else ticketSpec.parsePrice(draft.entry))
                 LineAction.CloseDraft -> showDraft = false
@@ -549,12 +634,12 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         onDraftEntry = { price -> draft = draft.copy(entry = ticketSpec.formatPrice(price)); showDraft = true },
         onDraftProtection = { isStop, price -> draft = draft.withProtectionPrice(isStop, ticketSpec.formatPrice(price)); showDraft = true }, editPending = true,
         estimatePending = { id, price -> state.pending.firstOrNull { "replay-order-${it.id}" == id }?.let { pendingPreview(id, price, it.stop, it.target) } ?: OrderPreview(null) },
-        onPendingEntry = { order, price -> runCatching { state.modifyPending(spec, pendingId(order.id), price, order.request.stopLoss, order.request.takeProfit, current.close) }
+        onPendingEntry = { order, price -> runCatching { state.modifyPending(spec, pendingId(order.id), price, order.request.stopLoss, order.request.takeProfit, tradingBar().close) }
             .onSuccess { state = it; message = null }.onFailure { message = it.message } }, editPendingProtection = true,
         estimatePendingProtection = { id, sl, tp -> state.pending.firstOrNull { "replay-order-${it.id}" == id }?.let { pendingPreview(id, it.price, sl, tp) } ?: OrderPreview(null) },
-        onPendingProtection = { order, sl, tp -> runCatching { state.modifyPending(spec, pendingId(order.id), order.request.entryPrice ?: error("挂单价格无效"), sl, tp, current.close) }
+        onPendingProtection = { order, sl, tp -> runCatching { state.modifyPending(spec, pendingId(order.id), order.request.entryPrice ?: error("挂单价格无效"), sl, tp, tradingBar().close) }
             .onSuccess { state = it; message = null }.onFailure { message = it.message } },
-        onProtection = { position, sl, tp -> runCatching { state.protect(spec, position, current.close, sl, tp) }
+        onProtection = { position, sl, tp -> runCatching { state.protect(spec, position, tradingBar().close, sl, tp) }
             .onSuccess { state = it; message = null }.onFailure { message = it.message } },
         onLineAction = { action -> requestLine(action) }, addPositionProtection = true, removeProtection = true,
         addProtection = true, draftQuantity = draft.quantity, onDraftQuantity = { draft = draft.copy(quantity = it) },
@@ -579,28 +664,24 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     )
     val chartOrders = remember(state.pending, spec) { state.pending.map { order ->
         PendingOrder("replay-order-${order.id}", OrderRequest(spec.executionSymbol ?: spec.symbol, order.side, order.kind,
-            order.quantity, order.price, order.stop, order.target), createdAtMs = current.timeMs, editable = true, protectionEditable = true)
+            order.quantity, order.price, order.stop, order.target), createdAtMs = replayTime, editable = true, protectionEditable = true)
     } }
-    val historyTrades = remember(state.trades) { state.trades.mapIndexed { index, trade ->
+    fun closedTrades(ledger: ReplayState) = ledger.trades.mapIndexed { index, trade ->
         val p = trade.position
         ClosedTrade("replay-trade-$index", p.id, p.symbol, p.side, p.lotsHundredths, p.entryPrice, trade.exit,
             p.openedAtMs, trade.exitTimeMs, trade.pnlMicros, trade.reason)
-    } }
-    fun currentRecord(status: String = if (risk.failed) "失败" else if (risk.targetReached) "已达成" else "进行中"): ReplayRecord {
-        val equity = runCatching {
-            val realized = state.trades.fold(0L) { n, trade -> checkedAdd(n, trade.pnlMicros) }
-            val floating = state.positions.fold(0L) { n, position -> checkedAdd(n,
-                checkedAdd(state.positionGrossPnl(spec, position, current.close),
-                    -checkedAdd(position.entryFeeMicros, commission(spec, position.lotsHundredths)))) }
-            checkedAdd(riskConfig.initialMicros, checkedAdd(realized, floating))
-        }.getOrNull()
-        val finalEquity = if (risk.failed) equityPoints.lastOrNull()?.equityMicros ?: equity else equity
-        val samples = (listOf(ReplayEquityPoint(bars[start].timeMs, riskConfig.initialMicros)) + equityPoints.toList()).let { points ->
-            if (finalEquity == null || points.lastOrNull()?.timeMs == current.timeMs) points else points + ReplayEquityPoint(current.timeMs, finalEquity)
-        }
+    }
+    val historyTrades = remember(state.trades) { closedTrades(state) }
+    fun currentRecord(status: String = if (risk.failed) "失败" else if (risk.targetReached) "已达成" else "进行中",
+        ledger: ReplayState = state): ReplayRecord {
+        val equity = runCatching { ledger.closingEquity(spec, riskConfig, current?.close ?: 0) }.getOrNull()
+        val finalEquity = if (risk.failed && ledger === state) equityPoints.lastOrNull()?.equityMicros ?: equity else equity
+        val samples = listOf(ReplayEquityPoint(startTime, riskConfig.initialMicros)) + equityPoints
+        val completedSamples = if (finalEquity == null) samples else
+            samples.dropLastWhile { it.timeMs == replayTime } + ReplayEquityPoint(replayTime, finalEquity)
         return ReplayRecord(recordId, spec.symbol, spec.currency, riskConfig.initialMicros,
-            Clock.System.now().toEpochMilliseconds(), historyTrades, status, current.timeMs, finalEquity, samples, spec.priceDecimals, description,
-            startedAtMs = bars[start].timeMs)
+            Clock.System.now().toEpochMilliseconds(), closedTrades(ledger), status, replayTime, finalEquity,
+            completedSamples, spec.priceDecimals, description, startedAtMs = startTime)
     }
     LaunchedEffect(started, historyTrades, riskConfig.initialMicros, recordId, showSuccess, showFailure, currentRecordDeleted, completionFinalized) {
         if (started && !showSuccess && !showFailure && !currentRecordDeleted && !completionFinalized && historyTrades.isNotEmpty() && records != null) {
@@ -608,33 +689,35 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         }
     }
     fun restartReplay() {
-        playing = false; started = false; state = ReplayState(start); risk = ReplayRiskState.initial(riskConfig)
+        forwardJob?.cancel()
+        earlierJob?.cancel()
+        forwardJob = null; earlierJob = null; earlierMinutes = emptyList(); earlierNotice = null; earlierExhausted = false
+        playing = false; queuedStep = false; started = false
+        bars = initialBars; sourceFrame = initialFrame; state = ReplayState(resetIndex); moreAhead = window?.after?.hasMore == true
+        pendingSource = null; requestedRegularChart = null
+        risk = ReplayRiskState.initial(riskConfig)
         equityPoints.clear(); description = ""; showFailure = false; showSuccess = false; message = null; currentRecordDeleted = false; completionFinalized = false
+        restartPrompt = null; restartError = null
         draft = OrderDraft(quantity = spec.formatQuantity(spec.minLotsHundredths.coerceAtLeast(spec.lotStepHundredths)))
-        showDraft = false; orderToConfirm = null; lineToConfirm = null
+        showDraft = false; fullscreenTicket = false; orderToConfirm = null; lineToConfirm = null
         recordId = "${Clock.System.now().toEpochMilliseconds()}-${Random.nextLong()}"
     }
-    fun chooseStartIndex(index: Int) {
-        start = index.coerceIn(0, bars.lastIndex - 1)
-        state = ReplayState(start)
-        selectingBar = false
-        message = null
-    }
-    fun applyStartChoice(choice: ReplayStartChoice) {
-        when (choice) {
-            ReplayStartChoice.BAR -> { selectingBar = true; message = "请选择图表上的 K 线作为回放起点" }
-            ReplayStartChoice.DATE -> { selectingBar = false; startDateEntry = true }
-            ReplayStartChoice.EARLIEST -> chooseStartIndex(0)
-            ReplayStartChoice.RANDOM -> chooseStartIndex(Random.nextInt(bars.lastIndex))
-        }
-    }
-    fun requestStartChoice(choice: ReplayStartChoice) {
-        playing = false
-        if (completionFinalized && risk.targetReached) {
-            restartReplay(); applyStartChoice(choice)
-        } else if (started || state.positions.isNotEmpty() || state.pending.isNotEmpty() || state.trades.isNotEmpty()) {
-            pendingStartChoice = choice; confirmReset = true
-        } else applyStartChoice(choice)
+    fun restartWithRecord(save: Boolean) {
+        runCatching {
+            if (!completionFinalized) {
+                var settled = state.copy(pending = emptyList())
+                for (position in settled.positions.toList()) {
+                    val bar = if (regular && sourceFrame.seconds < Timeframe.DAY) {
+                        val index = regularIndices.binarySearch(state.index).let { if (it < 0) -it - 2 else it }
+                        bars[regularIndices[index]]
+                    } else requireNotNull(current)
+                    settled = settled.close(spec, position, bar.close, replayTime, "重新开始回放平仓")
+                }
+                if (save) requireNotNull(records).save(currentRecord(if (risk.failed) "失败" else "已结束", settled))
+                else records?.delete(recordId)
+            }
+        }.onSuccess { restartReplay() }
+            .onFailure { restartError = it.message ?: "处理回放记录失败" }
     }
     fun finishReplay(after: () -> Unit) {
         if (records == null || historyTrades.isEmpty() || currentRecordDeleted || completionFinalized) { after(); return }
@@ -647,12 +730,12 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     val realized = remember(state.trades) { runCatching { state.trades.fold(0L) { sum, trade -> checkedAdd(sum, trade.pnlMicros) } }.getOrNull() }
     val analysis = remember(state.trades) { runCatching { replayAnalysis(state.trades) }.getOrNull() }
     val markPrice = remember(bars, state.index, regular, sourceFrame, regularIndices) {
-        if (regular && sourceFrame.seconds < Timeframe.DAY && !isRegularChartTime(current.timeMs)) {
+        if (current != null && regular && sourceFrame.seconds < Timeframe.DAY && !isRegularChartTime(current.timeMs)) {
             val found = regularIndices.binarySearch(state.index).let { if (it < 0) -it - 2 else it }
             regularIndices.getOrNull(found)?.let { bars[it].close }
-        } else current.close
+        } else current?.close
     }
-    val floating = remember(state.positions, state.entryCosts, markPrice) { if (markPrice == null) null else runCatching {
+    val floating = remember(state.positions, state.entryCosts, markPrice) { if (state.positions.isEmpty()) 0L else if (markPrice == null) null else runCatching {
         state.positions.fold(0L) { sum, p ->
             val gross = state.positionGrossPnl(spec, p, markPrice)
             checkedAdd(sum, checkedAdd(gross, -checkedAdd(p.entryFeeMicros, commission(spec, p.lotsHundredths))))
@@ -665,7 +748,6 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             shadowElevation = if (floatingReplayControls) 2.dp else 0.dp,
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             val colors = MaterialTheme.colorScheme
-            var startMenu by remember { mutableStateOf(false) }
             var speedMenu by remember { mutableStateOf(false) }
             var periodMenu by remember { mutableStateOf(false) }
             val buttonSize = if (tablet) 48.dp else 40.dp
@@ -693,30 +775,19 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     if (!replayControlsCollapsed) Box(Modifier.weight(1f, fill = false).padding(horizontal = 6.dp, vertical = 3.dp), contentAlignment = Alignment.Center) {
                         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(if (tablet) 4.dp else 2.dp)) {
-                            Box {
-                                TextButton(onClick = { startMenu = true }, modifier = Modifier.height(buttonSize).testTag("replay-reset"),
-                                    contentPadding = PaddingValues(horizontal = if (tablet) 12.dp else 8.dp)) {
-                                    Icon(AppIcons.ArrowBack, null, Modifier.size(if (tablet) 22.dp else 19.dp))
-                                    Spacer(Modifier.width(4.dp)); Text("选择K线", maxLines = 1)
-                                    Icon(AppIcons.ExpandMore, null, Modifier.size(18.dp))
-                                }
-                                DropdownMenu(startMenu, { startMenu = false }, modifier = Modifier.widthIn(min = 200.dp)) {
-                                    listOf(Triple("K线", ReplayStartChoice.BAR, "replay-start-bar"),
-                                        Triple("日期…", ReplayStartChoice.DATE, "replay-start-date"),
-                                        Triple("最早可用日期", ReplayStartChoice.EARLIEST, "replay-start-earliest"),
-                                        Triple("随机K线", ReplayStartChoice.RANDOM, "replay-start-random")).forEach { (label, choice, tag) ->
-                                        DropdownMenuItem(text = { Text(label) }, onClick = { startMenu = false; requestStartChoice(choice) },
-                                            modifier = Modifier.heightIn(min = if (tablet) 48.dp else 40.dp).testTag(tag))
-                                    }
-                                }
+                            TextButton(onClick = { playing = false; queuedStep = false; restartPrompt = ReplayRestartPrompt.WARNING },
+                                modifier = Modifier.height(buttonSize).testTag("replay-reset"),
+                                contentPadding = PaddingValues(horizontal = if (tablet) 12.dp else 8.dp)) {
+                                Icon(AppIcons.RestartAlt, null, Modifier.size(if (tablet) 22.dp else 19.dp))
+                                Spacer(Modifier.width(4.dp)); Text("重新开始", maxLines = 1)
                             }
                             VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp), color = colors.outlineVariant)
-                            IconButton(onClick = { playing = !playing; started = true },
-                                enabled = stepChoices.isNotEmpty() && !selectingBar && state.index < bars.lastIndex && !risk.failed && !risk.targetReached,
+                            IconButton(onClick = { queuedStep = false; playing = !playing },
+                                enabled = stepChoices.isNotEmpty() && canStep,
                                 modifier = Modifier.size(buttonSize).testTag("replay-play")) {
                                 Icon(if (playing) AppIcons.Pause else AppIcons.PlayArrow, if (playing) "暂停" else "播放", Modifier.size(if (tablet) 24.dp else 21.dp))
                             }
-                            IconButton(onClick = { playing = false; step() }, enabled = stepChoices.isNotEmpty() && !selectingBar && state.index < bars.lastIndex && !risk.failed && !risk.targetReached,
+                            IconButton(onClick = { playing = false; step() }, enabled = stepChoices.isNotEmpty() && canStep,
                                 modifier = Modifier.size(buttonSize).testTag("replay-next")) {
                                 Icon(AppIcons.ChevronRight, "前进一步", Modifier.size(if (tablet) 24.dp else 21.dp))
                             }
@@ -753,8 +824,6 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                         trailingIcon = { Switch(checked = autoStep, onCheckedChange = { autoStep = it }, modifier = Modifier.testTag("replay-auto-step")) })
                                 }
                             }
-                            if (selectingBar) TextButton(onClick = { selectingBar = false; message = null },
-                                modifier = Modifier.height(buttonSize).testTag("replay-cancel-bar")) { Text("取消选择") }
                         }
                     }
                     ActionIcon(if (replayControlsCollapsed) AppIcons.ChevronRight else AppIcons.ChevronLeft,
@@ -770,6 +839,25 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 }
             }
         }
+    }
+    val revealedMinutes = remember(bars, visibleFrom, state.index, earlierMinutes) {
+        val revealed = bars.subList(visibleFrom, state.index + 1)
+        if (earlierMinutes.isEmpty()) revealed else earlierMinutes + revealed
+    }
+    val requestEarlier by rememberUpdatedState(::loadEarlier)
+    val moreMinutes: (Long) -> Unit = remember { { requestEarlier() } }
+    val chartIds = listOf("main", "split1", "split2", "split3").take(layout.count)
+    val needsDaily = chartIds.any { (frames[it] ?: input.timeframe) == Timeframe.D1 && !(chartSessions[it] ?: input.regular) }
+    val dayMs = Timeframe.D1.millis
+    val dailyStart = window?.let { maxOf(it.bounds.start / dayMs * dayMs, bars.first().timeMs / dayMs * dayMs - 93 * dayMs) }
+    val dailyEnd = window?.let { minOf(it.bounds.end, lastBarTime + Timeframe.M1.millis) / dayMs * dayMs }
+    val dailyHistory by produceState<HistoricalRangeResult?>(null, spec.symbol, dailyStart, dailyEnd, needsDaily) {
+        if (!needsDaily || dailyStart == null || dailyEnd == null || replayHistoryRange == null) return@produceState
+        value = try {
+            if (dailyStart < dailyEnd) replayHistoryRange(spec.symbol, Timeframe.D1, dailyStart, dailyEnd)
+            else HistoricalRangeResult(emptyList())
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (failure: Exception) { HistoricalRangeResult(emptyList(), failure.message ?: "日线回放数据读取失败") }
     }
     val fullscreenFocus = remember { FocusRequester() }
     LaunchedEffect(fullscreen) { if (fullscreen) fullscreenFocus.requestFocus() }
@@ -789,6 +877,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     Text("历史回放 · 本地模拟", style = MaterialTheme.typography.titleMedium, maxLines = 1)
                     Text("${spec.symbol} · 图表 ${chartFrame.label} · 推进 ${selectedStep.label}", Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Text(chartBarDateTime(replayTime, sourceFrame, input.zone.zoneId), Modifier.testTag("replay-clock"),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     ActionIcon(AppIcons.Close, "关闭回放", "replay-close", modifier = Modifier.size(36.dp), iconSize = 18.dp) {
                         playing = false; if (started) confirmExit = true else onDismiss()
                     }
@@ -856,18 +946,18 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             (!electronic || Timeframe.HOUR % sourceFrame.seconds == 0) &&
                             (!cellRegular || sourceFrame == chartSessionSource(spec.symbol, frame, true))
                         val brokerFrame = chartSessionSource(spec.symbol, frame, cellRegular)
-                        LaunchedEffect(spec.symbol, brokerFrame, useSource) { if (!useSource) watch(spec.symbol, brokerFrame) }
-                        val brokerBars = remember(revision, spec.symbol, brokerFrame, useSource) {
-                            if (useSource) emptyList() else history(spec.symbol, brokerFrame)
+                        LaunchedEffect(spec.symbol, brokerFrame, useSource) { if (!useSource && window == null) watch(spec.symbol, brokerFrame) }
+                        val brokerBars = remember(revision, spec.symbol, brokerFrame, useSource, dailyHistory) {
+                            if (useSource) emptyList()
+                            else if (window != null) dailyHistory?.candles.orEmpty()
+                            else history(spec.symbol, brokerFrame)
                         }
-                        val cutoff = if (current.timeMs > Long.MAX_VALUE - sourceFrame.millis) Long.MAX_VALUE else current.timeMs + sourceFrame.millis
-                        val visible = remember(bars, state.index, sourceFrame, frame, cellRegular, electronic, brokerBars, cutoff, selectingBar) {
+                        val visible = remember(revealedMinutes, sourceFrame, frame, cellRegular, electronic, brokerBars, replayEnd, useSource) {
                             if (useSource) runCatching {
-                                replayChartBars(bars, if (selectingBar) bars.lastIndex else state.index, sourceFrame, frame, spec.symbol, cellRegular, electronic)
+                                replayChartBars(revealedMinutes, revealedMinutes.lastIndex, sourceFrame, frame, spec.symbol, cellRegular, electronic)
                             }.getOrElse { emptyList() }
                             else {
-                                val selectionCutoff = if (selectingBar) bars.last().timeMs + sourceFrame.millis else cutoff
-                                val completed = replayCompletedBrokerBars(brokerBars, brokerFrame, selectionCutoff, electronic)
+                                val completed = replayCompletedBrokerBars(brokerBars, brokerFrame, replayEnd, electronic)
                                 if (cellRegular && frame.seconds <= Timeframe.DAY)
                                     runCatching { chartSessionCandles(completed, spec.symbol, frame, true).first }.getOrElse { emptyList() }
                                 else completed
@@ -884,20 +974,18 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             }
                         }
                         DisposableEffect(olderHistory) { onDispose { olderHistory?.dispose() } }
-                        val shown = remember(visible, olderHistory?.older, selectingBar) {
-                            if (selectingBar || visible.isEmpty()) visible
-                            else olderHistory?.displayed(visible) ?: visible
+                        val shown = remember(visible, olderHistory?.older) {
+                            if (visible.isEmpty()) visible else olderHistory?.displayed(visible) ?: visible
                         }
-                        val earlier = remember(olderHistory, selectingBar) {
-                            olderHistory?.takeUnless { selectingBar }?.let { loader -> { before: Long -> loader.request(before) } }
-                        }
-                        val price = if (cellRegular && sourceFrame.seconds < Timeframe.DAY && !isRegularChartTime(current.timeMs))
-                            visible.lastOrNull()?.close else current.close
+                        val earlier: ((Long) -> Unit)? = if (window != null) moreMinutes.takeIf { useSource } else
+                            remember(olderHistory) { olderHistory?.let { loader -> { before: Long -> loader.request(before) } } }
+                        val price = if (cellRegular && sourceFrame.seconds < Timeframe.DAY && (current == null || !isRegularChartTime(current.timeMs)))
+                            visible.lastOrNull()?.close else current?.close
                         Box(cellModifier.testTag("replay-chart-$id").semantics { contentDescription = "回放 ${spec.symbol} ${frame.label}" }.pointerInput(id) {
                             awaitPointerEventScope { while (true) { if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) activeChart = id } }
                         }) {
-                            TradingChart(accountKey = "local-historical-replay-$id", instrument = spec,
-                                quote = price?.let { Quote(it, it, cutoff) }, candles = shown, timeframe = frame,
+                            TradingChart(accountKey = "local-historical-replay-$recordId-$id", instrument = spec,
+                                quote = price?.let { Quote(it, it, replayEnd) }, candles = shown, timeframe = frame,
                                 onTimeframe = { if (replayChartPeriodAvailable(spec.symbol, it, input.minuteReplay)) frames[id] = it },
                                 positions = state.positions, trades = historyTrades, selectedPositionId = null,
                                 focusedTrade = null, draft = draftRequest.takeIf { showDraft }, preview = draftPreview.takeIf { showDraft }, orders = chartOrders, actions = localChartActions,
@@ -919,19 +1007,20 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                         message = null
                                     },
                                     desktopAxisStyle = true, tabletCompactAxis = tablet, phoneContextMenu = phone, compactContextMenu = tablet,
-                                    onReplayStartSelection = if (selectingBar) { at ->
-                                        val index = bars.binarySearch { it.timeMs.compareTo(at) }.let { if (it < 0) -it - 1 else it }
-                                        chooseStartIndex(index)
-                                    } else null,
-                                    onNeedEarlierHistory = earlier, historyNotice = olderHistory?.notice,
-                                    replayStartReferenceTime = if (selectingBar) current.timeMs else null,
-                                    replayAxisSession = if (selectingBar) null else "$recordId:$start:$cellRegular",
+                                    onNeedEarlierHistory = earlier, historyNotice = if (window != null) earlierNotice else olderHistory?.notice,
+                                    replayAxisSession = "$recordId:$cellRegular",
                                     showNavigation = false, showWatermark = true, chartTimeZone = input.zone,
                                     tradingDayDivider = tradingDayDivider, regularSession = cellRegular))
                             if (!useSource && visible.isEmpty()) Surface(Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.small,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                Text(if (brokerBars.isEmpty()) "正在读取 ${frame.label} 历史…" else "当前回放时刻没有已完成的 ${frame.label} 历史",
+                                Text(visibleReplayHistoryError(dailyHistory?.warning)
+                                    ?: if (brokerBars.isEmpty() && (window == null || dailyHistory == null)) "正在读取 ${frame.label} 历史…"
+                                    else "当前回放时刻没有已完成的 ${frame.label} 历史",
                                     Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (beforeStart && useSource && visible.isEmpty()) Surface(Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                Text("点击播放或前进一步显示首根 K 线", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
                             }
                             if (!useSource && frame.seconds >= Timeframe.DAY && visible.isNotEmpty())
                                 Text("日线历史 · 仅显示已完成 K 线", Modifier.align(Alignment.BottomStart).padding(8.dp),
@@ -959,7 +1048,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         }
                         if (sideTab == 0) {
                             OrderTicket(ticketSpec, replayQuote, BrokerCapabilities(hedging = false), draft,
-                                onDraft = { draft = it; showDraft = true }, preview = draftPreview, busy = selectingBar,
+                                onDraft = { draft = it; showDraft = true }, preview = draftPreview, busy = beforeStart,
                                 onSubmit = { requestOrder(draft.side, draft.kind, if (draft.kind == OrderKind.MARKET) null else ticketSpec.parsePrice(draft.entry)) },
                                 modifier = Modifier.weight(1f).fillMaxWidth().testTag("replay-order-ticket"), skipConfirmation = input.skipConfirmation,
                                 accountName = "回放模拟账户", showPriceExplanation = false, showEstimates = false, compactFloating = tablet,
@@ -1033,7 +1122,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 Column(modifier.padding(if (tablet || phone) 8.dp else 12.dp)) {
                     message?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                     OrderTicket(ticketSpec, replayQuote, BrokerCapabilities(hedging = false), draft,
-                        onDraft = { draft = it; showDraft = true }, preview = draftPreview, busy = selectingBar,
+                        onDraft = { draft = it; showDraft = true }, preview = draftPreview, busy = beforeStart,
                         onSubmit = { requestOrder(draft.side, draft.kind, if (draft.kind == OrderKind.MARKET) null else ticketSpec.parsePrice(draft.entry)) },
                         modifier = Modifier.weight(1f).fillMaxWidth().testTag("replay-order-ticket"), skipConfirmation = input.skipConfirmation,
                         accountName = "回放模拟账户", showPriceExplanation = false, showEstimates = false, compactFloating = tablet || phone,
@@ -1047,6 +1136,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 }
             }
         }
+        if (forwardJob?.isActive == true && state.index == bars.lastIndex) {
+            Text("正在加载下一批 1 分钟 K 线…", Modifier.padding(4.dp).testTag("replay-page-loading"),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
         if (!floatingReplayControls) {
             val dock = if (replayControlsCollapsed) Modifier.wrapContentWidth() else Modifier.fillMaxWidth()
             replayControls(dock.padding(top = 6.dp))
@@ -1058,7 +1151,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 val balance = realized?.let { runCatching { checkedAdd(riskConfig.initialMicros, it) }.getOrNull() }
                 val equity = if (balance != null && floating != null) runCatching { checkedAdd(balance, floating) }.getOrNull() else null
-                val daily = floating?.let { value -> runCatching { replayTradeDayPnl(current.timeMs, state.trades, value) }.getOrNull() }
+                val daily = floating?.let { value -> runCatching { replayTradeDayPnl(replayTime, state.trades, value) }.getOrNull() }
                 val dailyEquity = runCatching { checkedAdd(risk.lastEquity, -risk.dayOpeningBalance) }.getOrNull()
                 Metric("本交易日盈亏 · 交易口径", daily?.let { money(it, true) } ?: "—", color = TradingColors.pnl(daily), valueTag = "replay-daily-pnl")
                 Metric("当日净值变化 · 风控口径", dailyEquity?.let { money(it, true) } ?: "—", color = TradingColors.pnl(dailyEquity), valueTag = "replay-daily-equity")
@@ -1078,42 +1171,6 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             }
             }
         }
-    }
-    if (startDateEntry) AlertDialog(onDismissRequest = { startDateEntry = false }, title = { Text("选择回放日期和时间") },
-        text = { Column(Modifier.testTag("replay-start-controls"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(startTime, { startTime = it }, modifier = Modifier.fillMaxWidth().testTag("replay-start-time"),
-                label = { Text(if (sourceFrame.seconds >= Timeframe.DAY) "YYYY-MM-DD" else "YYYY-MM-DD HH:mm") }, singleLine = true,
-                trailingIcon = { IconButton(onClick = { startDateEntry = false; startCalendar = true }, modifier = Modifier.testTag("replay-start-calendar")) {
-                    Icon(AppIcons.Calendar, "选择起点日期")
-                } })
-            Text("图表时区：${input.zone.region}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-        } }, confirmButton = { TextButton(onClick = {
-            val at = if (sourceFrame.seconds >= Timeframe.DAY) runCatching { Instant.parse(startTime.trim() + "T00:00:00Z").toEpochMilliseconds() }.getOrNull()
-                else parseChartTime(startTime, input.zone.zoneId)
-            if (at == null) message = "请输入有效的图表时区日期和时间"
-            else if (at < bars.first().timeMs || at > bars.last().timeMs) message = "该时间不在已加载的历史范围内"
-            else {
-                val found = bars.binarySearch { it.timeMs.compareTo(at) }.let { if (it < 0) -it - 1 else it }
-                chooseStartIndex(found); startDateEntry = false
-            }
-        }, modifier = Modifier.testTag("replay-start-locate")) { Text("定位") } },
-        dismissButton = { TextButton(onClick = { startDateEntry = false }) { Text("取消") } })
-    if (startCalendar) ReplayCalendarDialog(
-        runCatching { chartBarDateTime(current.timeMs, sourceFrame, input.zone.zoneId).take(10) }.getOrDefault("1970-01-01"),
-        dateLimit = brokerMinuteReplayDates.takeIf { input.minuteReplay && replayArchiveProduct(spec.symbol) == null },
-        onDismiss = { startCalendar = false }) { date ->
-        startTime = if (sourceFrame.seconds >= Timeframe.DAY) date else "$date 00:00"
-        val at = if (sourceFrame.seconds >= Timeframe.DAY) runCatching { Instant.parse(date + "T00:00:00Z").toEpochMilliseconds() }.getOrNull()
-            else parseChartTime(startTime, input.zone.zoneId)
-        if (at == null || at > bars.last().timeMs || at + 86_400_000L <= bars.first().timeMs) message = "该日期不在已加载的历史范围内"
-        else {
-            val found = bars.binarySearch { it.timeMs.compareTo(at) }.let { if (it < 0) -it - 1 else it }
-            if (found !in 0 until bars.lastIndex || chartBarDateTime(bars[found].timeMs, sourceFrame, input.zone.zoneId).take(10) != date)
-                message = "所选日期没有可用的回放起点"
-            else chooseStartIndex(found)
-        }
-        startCalendar = false
     }
     if (recordsExpanded) AlertDialog(onDismissRequest = { recordsExpanded = false },
         title = { Text("选择回放记录") },
@@ -1201,15 +1258,30 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         text = { Text("切换品种会结束当前回放，模拟仓位和挂单将清除；已保存的平仓记录可用于分析。") },
         confirmButton = { TextButton(onClick = { finishReplay { switchTo = null; changeSymbol(symbol) } }) { Text("切换品种") } },
         dismissButton = { TextButton(onClick = { switchTo = null }) { Text("取消") } }) }
-    if (confirmReset) AlertDialog(onDismissRequest = { confirmReset = false; pendingStartChoice = null }, title = { Text("结束本次回放？") },
-        text = { Text(if (temporaryRecords.isNotEmpty()) "本次模拟仓位和挂单将清除；已保存和临时回放记录仍可用于分析，临时记录将在关闭回放后清除。"
-            else "本次模拟仓位和挂单将清除；已保存的平仓记录可用于分析。") }, confirmButton = {
-            TextButton(onClick = { finishReplay {
-                val choice = pendingStartChoice
-                confirmReset = false; pendingStartChoice = null; restartReplay()
-                if (choice != null) applyStartChoice(choice)
-            } }, modifier = Modifier.testTag("replay-confirm-reset")) { Text("重选起点") }
-        }, dismissButton = { TextButton(onClick = { confirmReset = false; pendingStartChoice = null }) { Text("取消") } })
+    when (restartPrompt) {
+        ReplayRestartPrompt.WARNING -> AlertDialog(onDismissRequest = { restartPrompt = null },
+            title = { Text("重新开始回放？") },
+            text = { Text("重新开始会回到原先选择的开始日期。本次模拟持仓将按回放价平仓，所有模拟挂单将撤销。") },
+            confirmButton = { TextButton(onClick = { restartPrompt = ReplayRestartPrompt.SAVE },
+                modifier = Modifier.testTag("replay-confirm-reset")) { Text("继续") } },
+            dismissButton = { TextButton(onClick = { restartPrompt = null }) { Text("取消") } })
+        ReplayRestartPrompt.SAVE -> AlertDialog(onDismissRequest = { restartPrompt = null; restartError = null },
+            title = { Text(if (completionFinalized) "返回回放起点？" else "是否保存本次回放？") },
+            text = { restartError?.let { Text(it, color = MaterialTheme.colorScheme.error) } },
+            confirmButton = {
+                if (completionFinalized) TextButton(onClick = { restartReplay() }, Modifier.testTag("replay-restart-finished")) { Text("重新开始") }
+                else TextButton(onClick = { restartWithRecord(true) }, Modifier.testTag("replay-restart-save"),
+                    enabled = records != null) { Text("保存并重新开始") }
+            },
+            dismissButton = {
+                Row {
+                    if (!completionFinalized) TextButton(onClick = { restartWithRecord(false) },
+                        Modifier.testTag("replay-restart-discard")) { Text("不保存并重新开始") }
+                    TextButton(onClick = { restartPrompt = null; restartError = null }) { Text("取消") }
+                }
+            })
+        null -> Unit
+    }
     if (confirmExit) AlertDialog(onDismissRequest = { confirmExit = false }, title = { Text("关闭回放？") },
         text = { Text(if (temporaryRecords.isNotEmpty()) "本次模拟仓位和挂单将清除；临时回放记录将随回放界面关闭而删除，已保存的记录仍可用于分析。"
             else "本次模拟仓位和挂单将清除；已保存的平仓记录可用于分析。") }, confirmButton = {
@@ -1241,7 +1313,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     runCatching { requireNotNull(records).save(currentRecord("已达成")) }
                         .onSuccess {
                             currentRecordDeleted = false; completionFinalized = true; showSuccess = false
-                            message = "本次回放已保存，可查看分析或重选起点。"
+                            message = "本次回放已保存，可查看分析或重新开始。"
                         }.onFailure { message = "回放记录保存失败：${it.message ?: "请检查存储"}" }
                 }, modifier = Modifier.fillMaxWidth().testTag("replay-success-save"), enabled = records != null,
                     colors = brandButtonColors()) { Text("保存本次回放") }
@@ -1251,7 +1323,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         temporaryRecords.removeAll { it.id == recordId }
                         temporaryRecords.add(completed)
                         currentRecordDeleted = true; completionFinalized = true; showSuccess = false
-                        message = "本次回放仅临时保留，可查看分析或重选起点；关闭回放后清除。"
+                        message = "本次回放仅临时保留，可查看分析或重新开始；关闭回放后清除。"
                     }
                         .onFailure { message = "回放记录删除失败：${it.message ?: "请检查存储"}" }
                 }, modifier = Modifier.fillMaxWidth().testTag("replay-success-discard")) { Text("不保存本次回放") }
@@ -1259,20 +1331,16 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         }
     }
     if (showFailure) AlertDialog(onDismissRequest = {}, title = { Text("回放考核失败") },
-        text = { Column { Text(if (risk.dailyFailure) "账户触及最大日亏损。" else "账户触及最大总亏损。")
-            message?.takeIf { it.contains("失败：") }?.let { Text(it, color = MaterialTheme.colorScheme.error) } } },
-        confirmButton = { TextButton(onClick = {
-            runCatching {
-                records?.save(currentRecord("失败"))
-            }.onSuccess {
-                restartReplay()
-            }.onFailure { message = "回放记录保存失败：${it.message ?: "请检查存储"}" }
-        }, modifier = Modifier.testTag("replay-failure-save"), enabled = records != null) { Text("保存记录并重新开始") } },
-        dismissButton = { TextButton(onClick = {
-            runCatching { records?.delete(recordId) }.onSuccess {
-                restartReplay()
-            }.onFailure { message = "回放记录删除失败：${it.message ?: "请检查存储"}" }
-        }, modifier = Modifier.testTag("replay-failure-discard")) { Text("不保存并重新开始") } })
+        text = { Column {
+            Text(if (risk.dailyFailure) "账户触及最大日亏损。" else "账户触及最大总亏损。")
+            Text("重新开始前将平仓并撤销剩余挂单。")
+            restartError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        } },
+        confirmButton = { TextButton(onClick = { restartWithRecord(true) }, modifier = Modifier.testTag("replay-failure-save"),
+            enabled = records != null) { Text("保存记录并重新开始") } },
+        dismissButton = { TextButton(onClick = { restartWithRecord(false) },
+            modifier = Modifier.testTag("replay-failure-discard")) { Text("不保存并重新开始") } })
+
 
 }
 

@@ -21,12 +21,19 @@ private const val DAY_MS = 86_400_000L
 private const val TRADOVATE_MINUTE_SEGMENT_MS = 15 * DAY_MS
 private const val LIMIT_KEY = "replay-history-limit-v1"
 internal const val REPLAY_PREFIX = "replay-"
+internal const val REPLAY_MINUTE_BATCH = 5_000
 
 internal data class ReplayHistoryCounts(val fromCache: Int, val fromBroker: Int, val requests: HistoricalRequestStatistics?,
     val fromArchive: Int = 0) {
     val total: Int get() = fromCache + fromBroker + fromArchive
 }
 internal data class ReplayLoadedHistory(val result: HistoricalRangeResult, val counts: ReplayHistoryCounts)
+internal data class ReplayHistoryPage(
+    val candles: List<Candle> = emptyList(),
+    val hasMore: Boolean = false,
+    val counts: ReplayHistoryCounts = ReplayHistoryCounts(0, 0, null),
+    val warnings: List<String> = emptyList(),
+)
 
 internal class ReplayHistorySegmentFailure(
     val counts: ReplayHistoryCounts, symbol: String, frame: Timeframe, span: CandleHistorySpan,
@@ -123,10 +130,56 @@ internal class ReplayHistoryCache(
         storedSeries().filter { it.symbol == symbol }.forEach { store.delete(it.key) }
     }
 
-    suspend fun load(broker: BrokerPlugin, symbol: String, frame: Timeframe, start: Long, end: Long,
+    suspend fun firstMinute(symbol: String): Long? = archive?.firstMinute(symbol)
+
+    /** Exclusive upper bound for candle opens. The minute that is still forming must never be replayed. */
+    fun minuteHistoryEnd(): Long = now() / Timeframe.M1.millis * Timeframe.M1.millis
+
+    /** Walk the requested interval in order, retaining at most one batch even for years of local history. */
+    suspend fun loadMinutePage(broker: BrokerPlugin, symbol: String, from: Long, until: Long, backward: Boolean,
+        cacheEnabled: Boolean, useCache: Boolean, limit: Int = REPLAY_MINUTE_BATCH,
+        progress: (finished: Int, total: Int, local: Int) -> Unit = { _, _, _ -> },
+    ): ReplayHistoryPage {
+        require(limit in 1..REPLAY_MINUTE_BATCH)
+        val end = minOf(until, minuteHistoryEnd())
+        val candles = mutableListOf<Candle>()
+        val warnings = linkedSetOf<String>()
+        var counts = ReplayHistoryCounts(0, 0, null)
+        var cursor = if (backward) end else from
+        while (from < end && cursor in (if (backward) from + 1..end else from until end) && candles.size < limit) {
+            val width = (limit - candles.size).coerceAtLeast(1_440) * Timeframe.M1.millis
+            val start = if (backward) maxOf(from, cursor - width) else cursor
+            val stop = if (backward) cursor else minOf(end, cursor + width)
+            val loaded = load(broker, symbol, Timeframe.M1, start, stop, cacheEnabled, useCache, progress)
+            val remaining = limit - candles.size
+            val page = loaded.result.candles
+            if (backward) candles.addAll(page.takeLast(remaining).asReversed())
+            else candles.addAll(page.take(remaining))
+            counts += loaded.counts
+            loaded.result.warning?.let(warnings::add)
+            cursor = if (page.size > remaining) {
+                if (backward) candles.last().timeMs else candles.last().timeMs + Timeframe.M1.millis
+            } else if (backward) start else stop
+        }
+        return ReplayHistoryPage(if (backward) candles.asReversed() else candles,
+            if (backward) cursor > from else cursor < end, counts, warnings.toList())
+    }
+
+    suspend fun load(broker: BrokerPlugin, symbol: String, frame: Timeframe, from: Long, until: Long,
         cacheEnabled: Boolean = true, useCache: Boolean = true,
         progress: (finished: Int, total: Int, local: Int) -> Unit = { _, _, _ -> }): ReplayLoadedHistory {
-        require(start >= 0 && start < end) { "历史数据日期范围无效" }
+        require(from >= 0 && from < until) { "历史数据日期范围无效" }
+        val asOf = now()
+        val minute = frame == Timeframe.M1
+        val completeEnd = if (minute) asOf / frame.millis * frame.millis else asOf - frame.millis + 1
+        // A span describes bar opens. Legacy cache coverage could end inside a minute whose open it covered.
+        fun minuteBoundary(at: Long) = at + (frame.millis - at % frame.millis) % frame.millis
+        val start = if (minute) minuteBoundary(from) else from
+        val end = if (minute) minOf(minuteBoundary(until), completeEnd) else until
+        if (start >= end) {
+            progress(0, 0, 0)
+            return ReplayLoadedHistory(HistoricalRangeResult(emptyList()), ReplayHistoryCounts(0, 0, null))
+        }
         val instrument = broker.catalog.value.instruments.firstOrNull { it.symbol == symbol }
         val priceDecimals = instrument?.priceDecimals
         val archived = if (archive != null && broker.descriptor.environment.remote && instrument?.isContinuous == true &&
@@ -139,7 +192,6 @@ internal class ReplayHistoryCache(
             return ReplayLoadedHistory(HistoricalRangeResult(local.candles, archived.warning),
                 ReplayHistoryCounts(0, 0, null, local.candles.size))
         }
-        val asOf = now()
         val namespace = if (cacheEnabled) namespace(broker) else null
         val (revision, saved) = if (namespace == null) null to CachedCandleHistory() else withContext(Dispatchers.Default) {
             diskLock.withLock {
@@ -147,12 +199,14 @@ internal class ReplayHistoryCache(
                 (symbolRevisions[symbol] ?: 0L) to history
             }
         }
-        val completeTime = asOf - frame.millis
         val slices = withContext(Dispatchers.Default) {
             val missing = mutableListOf<CandleHistorySpan>()
             var cursor = start
-            // Refresh the forming candle. For a closed bar, coverage includes intervals with no trades.
-            val spans = saved.coverage.map { CandleHistorySpan(it.start, minOf(it.end, completeTime + 1)) } + local.coverage
+            // For a closed bar, coverage includes intervals with no trades.
+            val spans = saved.coverage.map {
+                CandleHistorySpan(if (minute) minuteBoundary(it.start) else it.start,
+                    minOf(if (minute) minuteBoundary(it.end) else it.end, completeEnd))
+            } + local.coverage
             for (span in spans.sortedBy { it.start }) {
                 val from = maxOf(start, span.start)
                 val to = minOf(end, span.end)
@@ -219,7 +273,7 @@ internal class ReplayHistoryCache(
         val batchBars = mutableListOf<Candle>()
         suspend fun flush() {
             val span = batch ?: return
-            val confirmedEnd = minOf(span.end, completeTime + 1)
+            val confirmedEnd = minOf(span.end, completeEnd)
             if (span.start < confirmedEnd) {
                 val confirmed = batchBars.subList(0, lowerBound(batchBars, confirmedEnd))
                 try {
@@ -263,4 +317,14 @@ internal class ReplayHistoryCache(
                 counts)
         }
     }
+}
+
+internal operator fun ReplayHistoryCounts.plus(other: ReplayHistoryCounts): ReplayHistoryCounts {
+    val statistics = listOfNotNull(requests, other.requests)
+    val combined = statistics.takeIf { it.isNotEmpty() }?.let {
+        HistoricalRequestStatistics(it.sumOf(HistoricalRequestStatistics::requests),
+            it.maxOf(HistoricalRequestStatistics::largestReply))
+    }
+    return ReplayHistoryCounts(fromCache + other.fromCache, fromBroker + other.fromBroker, combined,
+        fromArchive + other.fromArchive)
 }

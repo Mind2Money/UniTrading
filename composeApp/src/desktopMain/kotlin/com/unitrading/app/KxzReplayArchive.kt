@@ -27,6 +27,20 @@ import kotlin.math.roundToLong
 
 /** UTKXZ002 from the monthly MATLAB exporter. Each month has its own XZ integrity check. */
 internal class KxzReplayArchive(private val directory: File) : ReplayHistoryArchive {
+    override suspend fun firstMinute(symbol: String): Long? = withContext(Dispatchers.IO) {
+        val product = replayArchiveProduct(symbol) ?: return@withContext null
+        val file = directory.resolve("${product}_1min.kxz")
+        try {
+            RandomAccessFile(file, "r").use { input ->
+                timestamp(readIndex(input, product, "1min").second.first().first, Timeframe.M1)
+            }
+        } catch (_: IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
     override suspend fun read(symbol: String, frame: Timeframe, priceDecimals: Int, range: CandleHistorySpan): ArchivedReplayHistory =
         withContext(Dispatchers.IO) {
             val product = replayArchiveProduct(symbol) ?: return@withContext ArchivedReplayHistory()

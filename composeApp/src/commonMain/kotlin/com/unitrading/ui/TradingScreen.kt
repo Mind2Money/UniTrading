@@ -737,9 +737,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             if (rangeTicksFor(chartId) != null) setRangeInterval(chartId, null)
         }
         fun intervalsFor(chartId: String) = if (rangeFeed == null) intervals else intervals.copy(
-            range = RangeIntervalOptions(rangeTicksFor(chartId), chartPreferences.favoriteRangeTicks,
+            range = RangeIntervalOptions(rangeTicksFor(chartId),
                 onSelect = { ticks -> setRangeInterval(chartId, ticks) },
-                onToggleFavorite = { ticks -> scope.launch { runtime.chartPreferences.toggleRangeFavorite(ticks) } },
                 onDiagnostics = { showRangeDiagnostics = true }),
         )
         /** Opens one more chart window, on the symbol and interval of the chart being worked on. */
@@ -1583,12 +1582,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     var replayInput by remember { mutableStateOf<ReplayInput?>(null) }
                     var replaySetup by remember { mutableStateOf(false) }
                     var replayPrepared by remember { mutableStateOf<ReplayPrepared?>(null) }
-                    val replaySeries = remember { mutableStateMapOf<Pair<String, Timeframe>, List<Candle>>() }
-                    val replayLoading = remember { mutableStateMapOf<Pair<String, Timeframe>, Boolean>() }
-                    val replayJobs = remember { mutableMapOf<Pair<String, Timeframe>, kotlinx.coroutines.Job>() }
-                    var replayGeneration by remember { mutableIntStateOf(0) }
-                    var replayRevision by remember { mutableLongStateOf(0) }
-                    var replayError by remember { mutableStateOf<String?>(null) }
                     val target = workspaceSelected[workspace] ?: workspace
                     val slot = shownCharts[target]
                     val selectedInstrument = if (target == workingChart) instrument else
@@ -1647,61 +1640,35 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                         }, singleRow = singleLine)
                     if (replaySetup) ReplaySetupDialog(plugin, runtime.replayHistory, catalog.instruments, selectedInstrument, chartPreferences.chartTimeZone,
-                        market.simulatedTimeMs, selectedFrame, intervals, chartPreferences.sessionForChart(target) == ChartSession.REGULAR,
+                        market.simulatedTimeMs, selectedFrame,
                         tablet = tablet, cacheAvailable = desktopStyle, onDismiss = { replaySetup = false }, onReady = { ready ->
-                            replaySetup = false; replayPrepared = ready; replayGeneration++; replayError = ready.warnings.takeIf { it.isNotEmpty() }?.joinToString("；")
-                            replayJobs.values.toList().forEach { it.cancel() }; replayJobs.clear()
-                            replaySeries.clear(); replaySeries.putAll(ready.data); replayLoading.clear(); replayRevision++
+                            replaySetup = false
+                            replayPrepared = ready
                             val chosen = ready.instruments.firstOrNull { it.symbol == selectedInstrument.symbol } ?: ready.instruments.first()
                             val replayRegular = chartPreferences.sessionForChart(target) == ChartSession.REGULAR
-                            val replaySourceFrame = when {
-                                ready.initialFrame.isSeconds && replayRegular -> Timeframe.ofSeconds(1)
-                                ready.initialFrame.isSeconds -> ready.initialFrame
-                                else -> Timeframe.M1
-                            }
                             replayInput = ReplayInput(chosen, ready.initialFrame, replayRegular,
-                                chartPreferences.chartTimeZone, ready.data[chosen.symbol to replaySourceFrame].orEmpty(), indicatorSettings.indicators.toList(),
-                                replaySourceFrame, ready.instruments, intervals, priceAxis, skipConfirmation, ready.riskConfig,
-                                plugin.capabilities.secondHistory && !ready.minuteReplay, minuteCounts = ready.minuteCounts,
-                                minuteReplay = ready.minuteReplay)
+                                chartPreferences.chartTimeZone, ready.windows.getValue(chosen.symbol).candles, indicatorSettings.indicators.toList(),
+                                Timeframe.M1, ready.instruments, intervals, priceAxis, skipConfirmation, ready.riskConfig,
+                                minuteCounts = ready.minuteCounts, minuteReplay = true, startTimeMs = ready.range.start,
+                                minuteWindows = ready.windows)
                         })
-                    replayInput?.let { input -> HistoricalReplayDialog(input, replayRevision, records = runtime.replayRecords, intervals = intervals, tablet = tablet, phone = phoneScreen,
-                        tradingDayDivider = chartPreferences.tradingDayDivider,
-                        history = { sym, frame -> replaySeries[sym to frame].orEmpty() },
-                        watch = { sym, frame ->
-                            val series = sym to frame
-                            val ready = replayPrepared
-                            if (ready != null && ready.instruments.any { it.symbol == sym } && series !in replaySeries && series !in replayLoading &&
-                                (!ready.minuteReplay || frame == Timeframe.M1 ||
-                                    frame == Timeframe.D1 && replayArchiveProduct(sym) != null)) {
-                                replayLoading[series] = true
-                                val generation = replayGeneration
-                                val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                                    try {
-                                        val (from, until) = ready.range.forFrame(frame)
-                                        val result = runtime.replayHistory.load(plugin, sym, frame, from, until,
-                                            cacheEnabled = desktopStyle, useCache = ready.useCache).result
-                                        if (generation == replayGeneration) {
-                                            replaySeries[series] = result.candles
-                                            replayError = result.warning ?: if (result.candles.isEmpty()) "$sym ${frame.label} 在所选日期内没有数据" else null
-                                            replayRevision++
-                                        }
-                                    } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                                    catch (failure: Exception) { if (generation == replayGeneration) replayError = "读取 $sym ${frame.label} 失败：${failure.message ?: "请重试"}" }
-                                    finally { if (generation == replayGeneration) { replayLoading.remove(series); replayJobs.remove(series) } }
-                                }
-                                replayJobs[series] = job
-                                job.start()
-                            }
-                        },
-                        drawingDefaults = runtime.drawingLibrary,
-                        globalDrawings = runtime.globalDrawings,
-                        historyError = replayError, historyBroker = plugin,
-                        replayHistoryRange = { symbol, frame, from, until ->
-                            runtime.replayHistory.load(plugin, symbol, frame, from, until,
-                                cacheEnabled = desktopStyle, useCache = replayPrepared?.useCache ?: true).result
-                        },
-                        onDismiss = { replayGeneration++; replayJobs.values.toList().forEach { it.cancel() }; replayJobs.clear(); replaySeries.clear(); replayLoading.clear(); replayPrepared = null; replayError = null; replayInput = null }) }
+                    val ready = replayPrepared
+                    val input = replayInput
+                    if (ready != null && input != null) {
+                        HistoricalReplayDialog(input, records = runtime.replayRecords, intervals = intervals, tablet = tablet, phone = phoneScreen,
+                            tradingDayDivider = chartPreferences.tradingDayDivider, drawingDefaults = runtime.drawingLibrary,
+                            globalDrawings = runtime.globalDrawings, historyError = ready.warnings.takeIf { it.isNotEmpty() }?.joinToString("；"),
+                            historyBroker = plugin,
+                            minutePage = { symbol, from, until, backward, limit ->
+                                runtime.replayHistory.loadMinutePage(plugin, symbol, from, until, backward,
+                                    desktopStyle, ready.useCache, limit)
+                            },
+                            replayHistoryRange = { symbol, frame, from, until ->
+                                runtime.replayHistory.load(plugin, symbol, frame, from, until,
+                                    cacheEnabled = desktopStyle, useCache = ready.useCache).result
+                            },
+                            onDismiss = { replayPrepared = null; replayInput = null })
+                    }
                 }
                 @Composable fun workspaceView(workspace: String, m: Modifier, ownToolbar: Boolean) {
                     val selected = workspaceSelected[workspace] ?: workspace

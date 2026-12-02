@@ -225,14 +225,10 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
         ToolbarPill(Modifier.height(32.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val segments: @Composable () -> Unit = {
-                    range?.let { options ->
-                        val shown = (options.favorites + listOfNotNull(options.ticks)).distinct().sorted()
-                        shown.forEach { ticks ->
-                            val selected = ticks == options.ticks
-                            val tag = if (selected) "range-interval-active" else "range-inline-$ticks"
-                            PillSegment("${ticks}r", selected, Modifier.testTag(tag)) {
-                                if (selected) { showRanges = true; expanded = true } else options.onSelect(ticks)
-                            }
+                    range?.ticks?.let { ticks ->
+                        PillSegment("${ticks}r", true, Modifier.testTag("range-interval-active")) {
+                            showRanges = true
+                            expanded = true
                         }
                     }
                     // The starred time intervals keep their order; an unstarred active interval follows them.

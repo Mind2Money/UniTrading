@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlin.test.*
+import kotlin.time.Instant
 
 class ReplayHistoryCacheTest {
     private val series = "MESZ6" to Timeframe.M1
@@ -210,6 +211,62 @@ class ReplayHistoryCacheTest {
         assertEquals(listOf(CandleHistorySpan(boundary, end)), broker.requests)
         assertEquals(ReplayHistoryCounts(21_600, 1_440, HistoricalRequestStatistics(1, 1_440)), retry.counts)
         assertEquals(23_040, retry.result.candles.size)
+    }
+
+    @Test fun archiveAndLegacyCacheTailRequestOnlyClosedWholeMinutes() = runTest {
+        fun at(iso: String) = Instant.parse(iso).toEpochMilliseconds()
+        val broker = Broker()
+        val disk = MemorySnapshotStore()
+        val start = at("2026-12-02T12:00:00Z")
+        val archiveEnd = at("2026-12-02T13:00:00Z")
+        val cachedEnd = at("2026-12-02T18:17:10.075Z")
+        val alignedEnd = at("2026-12-02T18:18:00Z")
+        val now = at("2026-12-03T03:42:32Z")
+        val completedEnd = at("2026-12-03T03:42:00Z")
+        val selectedEnd = at("2026-12-03T16:00:00Z")
+        val namespace = Sha256.digest(broker.descriptor.id.encodeToByteArray())
+            .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+        val oldDisk = object : CandleCacheStore {
+            override suspend fun read(key: String) = disk.read(REPLAY_PREFIX + key)
+            override suspend fun write(key: String, value: String) = disk.write(REPLAY_PREFIX + key, value)
+        }
+        val minute = Timeframe.M1.millis
+        val cached = (archiveEnd until alignedEnd step minute).map { bar(it) }
+        CandleCache(oldDisk, namespace).saveRange("@MES" to Timeframe.M1, cached, CandleHistorySpan(archiveEnd, cachedEnd), now)
+        val archive = ReplayHistoryArchive { _, _, _, range ->
+            val until = minOf(range.end, archiveEnd)
+            if (range.start >= until) ArchivedReplayHistory() else ArchivedReplayHistory(CachedCandleHistory(
+                (range.start until until step minute).map { bar(it) }, listOf(CandleHistorySpan(range.start, until))))
+        }
+        val loader = ReplayHistoryCache(disk, archive) { now }
+        val loaded = loader.load(broker, "@MES", Timeframe.M1, start, selectedEnd)
+        assertEquals(listOf(CandleHistorySpan(alignedEnd, completedEnd)), broker.requests)
+        assertEquals(cached.size, loaded.counts.fromCache)
+        assertEquals((start until completedEnd step minute).toList(), loaded.result.candles.map(Candle::timeMs))
+        assertEquals(0, loader.load(broker, "@MES", Timeframe.M1, start, selectedEnd).counts.fromBroker)
+        assertTrue(loader.load(broker, "@MES", Timeframe.M1, completedEnd, selectedEnd).result.candles.isEmpty())
+        assertEquals(1, broker.requests.size)
+    }
+
+    @Test fun replayPagesLimitReadsAndMeetWithoutGapsOrDuplicateBars() = runTest {
+        val minute = Timeframe.M1.millis
+        val start = 15_000 * minute
+        val end = start + 80_000 * minute
+        val broker = Broker()
+        val loader = ReplayHistoryCache { end + minute }
+        val initial = loader.loadMinutePage(broker, "@MES", start, end, false, false, true)
+        assertEquals(5_000, initial.candles.size)
+        assertTrue(initial.hasMore)
+        assertEquals(listOf(CandleHistorySpan(start, start + 5_000 * minute)), broker.requests)
+        val next = loader.loadMinutePage(broker, "@MES", initial.candles.last().timeMs + minute, end, false, false, true)
+        assertEquals(initial.candles.last().timeMs + minute, next.candles.first().timeMs)
+        val before = loader.loadMinutePage(broker, "@MES", start - 10_000 * minute, start, true, false, true)
+        assertEquals(5_000, before.candles.size)
+        assertEquals(start - minute, before.candles.last().timeMs)
+        assertTrue(before.hasMore)
+        val earliest = loader.loadMinutePage(broker, "@MES", start, start, true, false, true)
+        assertTrue(earliest.candles.isEmpty())
+        assertFalse(earliest.hasMore)
     }
 
     private class Broker(id: String = "tradovate-demo-test") : BrokerPlugin {

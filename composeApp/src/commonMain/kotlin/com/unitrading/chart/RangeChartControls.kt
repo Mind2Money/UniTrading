@@ -18,15 +18,11 @@ import com.unitrading.broker.RangeChartFeed
 import com.unitrading.broker.RangeChartSnapshot
 import com.unitrading.broker.RangeSeries
 import com.unitrading.broker.formatFixed
-import com.unitrading.ui.AppIcons
-import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.TradingColors
 
 data class RangeIntervalOptions(
     val ticks: Int?,
-    val favorites: List<Int>,
     val onSelect: (Int) -> Unit,
-    val onToggleFavorite: (Int) -> Unit,
     val onDiagnostics: () -> Unit,
 )
 
@@ -49,18 +45,13 @@ internal fun RangeIntervalSection(options: RangeIntervalOptions, closeMenu: () -
     }
     Text("Range · 最小价格跳动", Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
         style = MaterialTheme.typography.labelMedium, color = TradingColors.Muted)
-    val listed = (options.favorites.sorted() + (rangePresets + listOfNotNull(options.ticks)).distinct().sorted()).distinct()
+    val listed = (rangePresets + listOfNotNull(options.ticks)).distinct().sorted()
     for (ticks in listed) {
         val current = options.ticks == ticks
-        val starred = ticks in options.favorites
         DropdownMenuItem(
             text = { Text("${ticks}r", style = if (current) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
                 color = if (current) TradingColors.Accent else TradingColors.Ink) },
             onClick = { select(ticks) },
-            trailingIcon = {
-                ActionIcon(if (starred) AppIcons.Star else AppIcons.StarBorder, if (starred) "取消收藏 ${ticks}r" else "收藏 ${ticks}r",
-                    "range-favorite-$ticks", tint = if (starred) TradingColors.Accent else TradingColors.Muted) { options.onToggleFavorite(ticks) }
-            },
             modifier = Modifier.testTag("range-option-$ticks"),
         )
     }

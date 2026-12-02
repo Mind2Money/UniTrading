@@ -6,6 +6,12 @@ import kotlin.test.*
 import kotlin.time.Instant
 
 class ReplayTimelineTest {
+    @Test fun noCandlesAreRevealedBeforeTheFirstPlaybackStep() {
+        val first = Candle(0, 100, 110, 90, 100)
+        assertTrue(replayChartBars(listOf(first), -1, Timeframe.M1, Timeframe.M1, "@MES", false).isEmpty())
+        assertEquals(listOf(first), replayChartBars(listOf(first), 0, Timeframe.M1, Timeframe.M1, "@MES", false))
+    }
+
     @Test fun regularSessionFiltersMinuteBarsBeforeAggregation() {
         val before = Instant.parse("2026-11-23T14:29:00Z").toEpochMilliseconds()
         val bars = (0..2).map { Candle(before + it * 60_000L, 100L + it, 110L + it, 90L + it, 105L + it) }

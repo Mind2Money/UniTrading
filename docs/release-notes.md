@@ -4,13 +4,17 @@
 
 - 桌面和平板为 Tradovate 和 Rithmic 使用独立的回放 K 线缓存。回放优先读取本机已有历史，可在设置中调整保留根数并按品种清理。
 - Tradovate 的 1 分钟回放历史按每段最多 15 天读取。长区间请求中途失败时，已确认的分段可在重试时复用，界面会显示失败区间和已返回的根数。
-- 回放品种限选连续合约。桌面回放可从程序旁的 `replay-data` 读取八个品种的 KXZ 历史，券商补齐数据单独写入 KXZ 回放缓存。其他品种的 1 分钟回放可选 2026-01-01 至 2026-12-03（含）。
+- 回放支持 ES、NQ、GC、CL、MES、MNQ、MGC、MCL 连续合约，最早日期由各品种的本地 1 分钟 KXZ 决定。按整分钟请求已收线的缺失区间，券商补齐数据单独写入 KXZ 回放缓存。
+- 回放从所选日期开始。播放前可查看起点前最多三个月的历史，分钟线按起点前、后各最多 5,000 根分批加载。重新开始时可保存本次记录，并平仓和撤销模拟挂单。
+- 默认收藏 1m、5m、15m 和 1h。Range K 线从周期菜单选择。
 
 ## English
 
 - Desktop and tablet replay use a separate historical candle cache for Tradovate and Rithmic. Replay reads saved ranges first, with per-series retention and per-instrument clearing in Settings.
 - Tradovate 1-minute replay history is fetched in segments of up to 15 days. Completed segments can be reused on retry, and the replay setup reports the failed interval and the bar count already received.
-- Replay accepts continuous contracts. On desktop, eight products can read KXZ history from `replay-data` next to the launcher. Broker history for uncovered ranges is saved in separate KXZ cache files. Other products can use 1-minute replay from January 1 through December 3, 2026.
+- Replay supports the continuous ES, NQ, GC, CL, MES, MNQ, MGC, and MCL contracts. Each local minute KXZ file sets the earliest selectable date for its product. Broker requests fill minute-aligned gaps through the last closed bar and store the results in separate KXZ replay caches.
+- Replay begins on the selected date and lets users view up to three preceding months. Minute candles load in batches of up to 5,000 before and after the replay cursor. Restarting offers to save the current run, closes simulated positions, and cancels working orders.
+- Time interval favorites default to 1m, 5m, 15m, and 1h. Range bars remain available from the interval menu.
 
 # v1.8.5
 

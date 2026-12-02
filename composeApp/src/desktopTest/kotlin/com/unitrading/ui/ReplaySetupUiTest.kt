@@ -7,7 +7,6 @@ import androidx.compose.ui.graphics.toAwtImage
 import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.ReplayHistoryCache
 import com.unitrading.broker.*
-import com.unitrading.chart.IntervalOptions
 import com.unitrading.chart.ReplayDailyLoss
 import com.unitrading.chart.ReplayDrawdown
 import kotlinx.coroutines.awaitCancellation
@@ -29,8 +28,8 @@ class ReplaySetupUiTest {
         val broker = OfflineOrderBroker(replaySymbols = true)
         val ready = AtomicReference<ReplayPrepared?>(null)
         compose.setContent { TradingTheme {
-            ReplaySetupDialog(broker, ReplayHistoryCache(), broker.instruments, broker.spec,
-                ChartTimeZone.SHANGHAI, broker.time, Timeframe.M5, IntervalOptions(), false, onDismiss = {}, onReady = { ready.set(it) })
+            ReplaySetupDialog(broker, ReplayHistoryCache(archive = broker.replayArchive) { broker.time }, broker.instruments, broker.spec,
+                ChartTimeZone.SHANGHAI, broker.time, Timeframe.M5, onDismiss = {}, onReady = { ready.set(it) })
         } }
         compose.onNodeWithTag("replay-daily-soft").performScrollTo().assertIsSelected()
         compose.onNodeWithTag("replay-drawdown-EOD").assertIsSelected()
@@ -47,7 +46,7 @@ class ReplaySetupUiTest {
         compose.waitUntil(10_000) { ready.get() != null }
         val prepared = assertNotNull(ready.get())
         val counts = assertNotNull(prepared.minuteCounts[broker.spec.symbol])
-        assertEquals(prepared.data.getValue(broker.spec.symbol to Timeframe.M1).size, counts.fromBroker)
+        assertEquals(prepared.windows.getValue(broker.spec.symbol).candles.size, counts.fromBroker)
         compose.onNodeWithTag("replay-minute-history-${broker.spec.symbol}").performScrollTo()
             .assertTextContains("券商返回 ${counts.fromBroker} 根", substring = true)
         val risk = prepared.riskConfig
@@ -59,8 +58,8 @@ class ReplaySetupUiTest {
     @Test fun setupOmitsOnlyTheRequestedExplanations() {
         val broker = OfflineOrderBroker(replaySymbols = true)
         compose.setContent { TradingTheme {
-            ReplaySetupDialog(broker, ReplayHistoryCache(), broker.instruments, broker.spec,
-                ChartTimeZone.SHANGHAI, broker.time, Timeframe.M5, IntervalOptions(), false, onDismiss = {}, onReady = {})
+            ReplaySetupDialog(broker, ReplayHistoryCache(archive = broker.replayArchive) { broker.time }, broker.instruments, broker.spec,
+                ChartTimeZone.SHANGHAI, broker.time, Timeframe.M5, onDismiss = {}, onReady = {})
         } }
         compose.onNodeWithText("分钟行情按图表时区读取，日线使用券商交易日。", substring = true).assertDoesNotExist()
         compose.onNodeWithText("触及日亏损后，本次考核失败。", substring = true).assertDoesNotExist()
@@ -84,12 +83,12 @@ class ReplaySetupUiTest {
         }
         val ready = AtomicBoolean(false)
         compose.setContent { TradingTheme {
-            ReplaySetupDialog(broker, ReplayHistoryCache(), broker.instruments, base.spec,
-                ChartTimeZone.SHANGHAI, base.time, Timeframe.M5, IntervalOptions(), false, onDismiss = {}, onReady = { ready.set(true) })
+            ReplaySetupDialog(broker, ReplayHistoryCache(archive = base.replayArchive) { base.time }, broker.instruments, base.spec,
+                ChartTimeZone.SHANGHAI, base.time, Timeframe.M5, onDismiss = {}, onReady = { ready.set(true) })
         } }
         compose.onNodeWithTag("replay-begin").performScrollTo().performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("replay-load-error").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("replay-load-error").assertTextContains("没有足够的", substring = true)
+        compose.onNodeWithTag("replay-load-error").assertTextContains("没有已收线的", substring = true)
         compose.onNodeWithTag("replay-begin").assertIsEnabled()
         compose.onNodeWithTag("replay-setup").assertExists()
         assertFalse(ready.get())
@@ -108,8 +107,8 @@ class ReplaySetupUiTest {
         }
         compose.setContent { TradingTheme {
             var open by remember { mutableStateOf(true) }
-            if (open) ReplaySetupDialog(broker, ReplayHistoryCache(), broker.instruments, base.spec,
-                ChartTimeZone.SHANGHAI, base.time, Timeframe.M5, IntervalOptions(), false,
+            if (open) ReplaySetupDialog(broker, ReplayHistoryCache(archive = base.replayArchive) { base.time }, broker.instruments, base.spec,
+                ChartTimeZone.SHANGHAI, base.time, Timeframe.M5,
                 onDismiss = { dismissed.set(true); open = false }, onReady = { ready.set(true) })
         } }
         compose.onNodeWithTag("replay-begin").performScrollTo().performClick()

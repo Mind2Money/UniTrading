@@ -12,7 +12,8 @@ import com.unitrading.broker.cmeElectronicSessionAt
  */
 internal fun replayChartBars(source: List<Candle>, through: Int, sourceFrame: Timeframe, chartFrame: Timeframe,
     symbol: String, regular: Boolean, electronic: Boolean = false): List<Candle> {
-    require(through in source.indices)
+    require(through in -1..source.lastIndex)
+    if (through == -1) return emptyList()
     require(chartFrame.seconds >= sourceFrame.seconds && chartFrame.seconds % sourceFrame.seconds == 0) { "图表周期必须是回放数据周期的整数倍" }
     val visible = source.subList(0, through + 1)
     if (regular && chartFrame.seconds <= Timeframe.DAY) {

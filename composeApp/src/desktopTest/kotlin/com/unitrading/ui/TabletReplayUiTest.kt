@@ -29,6 +29,7 @@ class TabletReplayUiTest {
         runDesktopComposeUiTest(width = width, height = height) {
             val broker = OfflineOrderBroker(replaySymbols = true)
             val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply {
+                replayHistoryArchive = broker.replayArchive
                 paused.value = true
                 theme.settings.value = ThemeSettings(preset = ThemePreset.LIGHT)
             }
@@ -69,8 +70,10 @@ class TabletReplayUiTest {
             onNodeWithTag("order-more").performScrollTo().performClick()
             ImageIO.write(onNodeWithTag("historical-replay").captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-order.png"))
             onNodeWithTag("replay-reset").performClick()
-            ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-start-menu.png"))
-            onNodeWithTag("replay-start-earliest").performClick()
+            ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-restart.png"))
+            onNodeWithTag("replay-confirm-reset").performClick()
+            onNodeWithTag("replay-restart-discard").performClick()
+            onNodeWithTag("replay-next").performClick()
             onNodeWithTag("replay-speed-menu").performClick()
             ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-speed-menu.png"))
             onNodeWithTag("replay-speed-7").performScrollTo().performClick()

@@ -83,7 +83,8 @@ class RangeWorkspaceUiTest {
         onNodeWithTag("symbol-option-OTHRZ6").performClick()
         chooseRth()
         waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("c1") == ChartSession.REGULAR }
-        onNodeWithTag("range-inline-10").performScrollTo().performClick()
+        onNodeWithTag("range-inline-menu").performScrollTo().performClick()
+        onNodeWithTag("range-option-10").performScrollTo().performClick()
         waitUntil(timeoutMillis = 5_000) {
             runtime.chartPreferences.preferences.value.sessionForChart("c1") == ChartSession.ELECTRONIC &&
                 RangeSeries("OTHRZ6", 10) in broker.rangeCharts.value
@@ -137,7 +138,8 @@ class RangeWorkspaceUiTest {
                 Box(Modifier.requiredSize(400.dp, 800.dp)) { TradingScreen(runtime) }
             }
         }
-        onNodeWithTag("range-inline-10").performScrollTo().performClick()
+        onNodeWithTag("range-inline-menu").performScrollTo().performClick()
+        onNodeWithTag("range-option-10").performScrollTo().performClick()
         waitUntil(timeoutMillis = 5_000) { RangeSeries("TESTZ6", 10) in broker.rangeCharts.value }
         onNodeWithTag("nav-3").performClick()
         onNodeWithTag("settings-chart-session").performScrollTo().performClick()
@@ -169,7 +171,8 @@ class RangeWorkspaceUiTest {
         other.performMouseInput { click(Offset(size.width * .65f, size.height * .65f)) }
         chooseRth()
         waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("split1") == ChartSession.REGULAR }
-        onNodeWithTag("range-inline-10").performScrollTo().performClick()
+        onNodeWithTag("range-inline-menu").performScrollTo().performClick()
+        onNodeWithTag("range-option-10").performScrollTo().performClick()
         waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("split1") == ChartSession.ELECTRONIC }
         assertEquals(ChartSession.REGULAR, runtime.chartPreferences.preferences.value.sessionForChart("main"))
         onNodeWithTag("chart-session-menu").performScrollTo().assertTextContains("ETH")
@@ -178,8 +181,9 @@ class RangeWorkspaceUiTest {
         assertEquals(ChartSession.ELECTRONIC, runtime.chartPreferences.preferences.value.sessionForChart("split1"))
     }
 
-    @Test fun rangeFavoritesAreSortedBeforeTimeIntervalsAndSurviveRestart() = runDesktopComposeUiTest(width = 1440, height = 900) {
+    @Test fun olderRangeFavoritesDisappearAndTimeFavoritesKeepTheirDefaults() = runDesktopComposeUiTest(width = 1440, height = 900) {
         val store = MemorySnapshotStore()
+        store.write("chart-v1", """{"favoriteRangeTicks":[10,100,500]}""")
         val broker = Broker()
         val runtime = TradingRuntime(store, listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
         setContent {
@@ -187,36 +191,24 @@ class RangeWorkspaceUiTest {
                 Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
             }
         }
-        fun rangeLeft(ticks: Int) = onNodeWithTag("range-inline-$ticks").fetchSemanticsNode().boundsInRoot.left
-        val initial = listOf(10, 100, 500, 1000, 2000).map(::rangeLeft)
-        assertEquals(initial.sorted(), initial)
-        assertTrue(initial.last() < onNodeWithTag("interval-inline-5").fetchSemanticsNode().boundsInRoot.left)
-
-        onNodeWithTag("range-inline-100").performClick()
+        listOf(1, 5, 15, 60).forEach { onNodeWithTag("interval-inline-$it").assertExists() }
+        onNodeWithTag("range-inline-100").assertDoesNotExist()
+        onNodeWithTag("range-inline-menu").performScrollTo().performClick()
+        onNodeWithTag("range-favorite-100").assertDoesNotExist()
+        onNodeWithTag("range-option-100").performScrollTo().performClick()
         waitUntil(timeoutMillis = 5_000) { RangeSeries("TESTZ6", 100) in broker.rangeCharts.value }
         onNodeWithTag("range-interval-active").assertTextContains("100r")
-        onNodeWithTag("range-inline-menu").performScrollTo().performClick()
-        onNodeWithTag("range-favorite-500").performScrollTo().performClick()
-        onNodeWithTag("range-favorite-4").performScrollTo().performClick()
-        onNodeWithTag("range-option-10").performScrollTo().performClick()
-        waitUntil(timeoutMillis = 5_000) { RangeSeries("TESTZ6", 10) in broker.rangeCharts.value }
-        onNodeWithTag("range-inline-500").assertDoesNotExist()
-        assertTrue(rangeLeft(4) < onNodeWithTag("range-interval-active").fetchSemanticsNode().boundsInRoot.left)
-        assertTrue(onNodeWithTag("range-interval-active").fetchSemanticsNode().boundsInRoot.left < rangeLeft(100))
-        assertTrue(rangeLeft(2000) < onNodeWithTag("interval-inline-5").fetchSemanticsNode().boundsInRoot.left)
-        val restored = ChartPreferencesController(store).preferences.value.favoriteRangeTicks
-        assertTrue(4 in restored && 500 !in restored, "Range favorites should survive reopening")
     }
 
     @Test fun replayKeepsTimeIntervalsWithoutRangeOptions() = runDesktopComposeUiTest(width = 1440, height = 900) {
         val broker = Broker(OfflineOrderBroker(replaySymbols = true))
-        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true; replayHistoryArchive = broker.timeBroker.replayArchive }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
                 Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
             }
         }
-        onNodeWithTag("range-inline-100").assertExists()
+        onNodeWithTag("range-inline-menu").assertExists()
         onNodeWithTag("open-historical-replay").performScrollTo().performClick()
         onNodeWithTag("replay-begin").performScrollTo().performClick()
         waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("historical-replay").fetchSemanticsNodes().isNotEmpty() }
