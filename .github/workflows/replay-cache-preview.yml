@@ -4,6 +4,8 @@ on:
     branches: ['test/replay-cache-preview-r2']
 permissions:
   contents: read
+env:
+  REPLAY_SOURCE_SHA: 466262db100e8d3019a593b57fab4a5e6a6fe6e8
 jobs:
   windows:
     name: Build Windows x64 portable preview
@@ -12,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          fetch-depth: 2
+          ref: ${{ env.REPLAY_SOURCE_SHA }}
           persist-credentials: false
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with:
@@ -35,12 +37,9 @@ jobs:
             throw 'Application versions could not be verified'
           }
           $version = $Matches[1]
-          $workflow = '.github/workflows/replay-cache-preview.yml'
-          $changed = @(git diff --name-only HEAD^ HEAD)
-          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 1 -or $changed[0] -ne $workflow) {
-            throw 'This preview commit must contain only the test workflow'
-          }
-          $source = git rev-parse --short=7 HEAD^
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:REPLAY_SOURCE_SHA) { throw 'Unexpected pull request source commit' }
+          $source = git rev-parse --short=7 HEAD
           if ($LASTEXITCODE -ne 0 -or $source -notmatch '^[a-f0-9]{7,}$') { throw 'Preview source could not be verified' }
           $app = 'composeApp/build/compose/binaries/main/app/UniTrading'
           $exe = Join-Path $app 'UniTrading.exe'
