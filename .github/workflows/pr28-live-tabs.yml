@@ -114,7 +114,16 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
-      - run: python scripts/check-release-versions.py
+      - name: Check the application version
+        shell: pwsh
+        run: |
+          $result = python scripts/check-release-versions.py
+          if ($LASTEXITCODE -ne 0) { throw 'Could not verify the application version' }
+          if ($result -match '^Release versions match: ([0-9]+\.[0-9]+\.[0-9]+)$') {
+            "VERIFIED_APP_VERSION=$($Matches[1])" >> $env:GITHUB_ENV
+          } else {
+            throw 'Missing verified application version'
+          }
       - name: Package portable app
         run: ./gradlew.bat :composeApp:createDistributable --no-daemon
       - name: Verify app and Tradovate login host
@@ -122,10 +131,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $app = 'composeApp/build/compose/binaries/main/app/UniTrading'
-          if ((Get-Item "$app/UniTrading.exe").VersionInfo.ProductVersion -ne '1.8.4') { throw 'Unexpected application version' }
+          if ((Get-Item "$app/UniTrading.exe").VersionInfo.ProductVersion -ne $env:VERIFIED_APP_VERSION) { throw 'Unexpected application version' }
           if (-not (Test-Path "$app/app/resources/tradovate-login/1.1.1/UniTrading.TradovateLogin.exe")) { throw 'Tradovate login host missing' }
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path $app -DestinationPath 'dist/UniTrading-1.8.4-PR28-RangeK-Windows-x64.zip'
+          Compress-Archive -Path $app -DestinationPath "dist/UniTrading-${env:VERIFIED_APP_VERSION}-PR28-RangeK-Windows-x64.zip"
       - name: Build optional MSI
         continue-on-error: true
         shell: pwsh
@@ -139,7 +148,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'MSI packaging failed' }
           $msi = Get-ChildItem 'composeApp/build/compose/binaries/main/msi/*.msi' | Select-Object -First 1
           if (-not $msi) { throw 'MSI missing' }
-          Copy-Item $msi.FullName 'dist/UniTrading-1.8.4-PR28-RangeK-Windows-x64.msi'
+          Copy-Item $msi.FullName "dist/UniTrading-${env:VERIFIED_APP_VERSION}-PR28-RangeK-Windows-x64.msi"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: UniTrading-PR28-RangeK-Windows
@@ -173,10 +182,13 @@ jobs:
           set -euo pipefail
           apk=androidApp/build/outputs/apk/standard/debug/androidApp-standard-debug.apk
           tools_dir="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
-          "$tools_dir/aapt2" dump badging "$apk" | grep -F "package: name='com.unitrading.demo.test'"
+          badging="$("$tools_dir/aapt2" dump badging "$apk")"
+          grep -F "package: name='com.unitrading.demo.test'" <<< "$badging"
+          version="$(sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p" <<< "$badging")"
+          test -n "$version"
           "$tools_dir/apksigner" verify --verbose "$apk"
           mkdir -p dist
-          cp "$apk" dist/UniTrading-1.8.4-PR28-RithmicFastLoad-Android-Test.apk
+          cp "$apk" "dist/UniTrading-${version}-PR28-RithmicFastLoad-Android-Test.apk"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: UniTrading-PR28-RithmicFastLoad-Android-Test
