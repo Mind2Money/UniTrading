@@ -124,6 +124,7 @@ data class ChartPreferences(
     /** Starred Range intervals share the toolbar with the starred time intervals. */
     val favoriteRangeTicks: List<Int> = listOf(10, 100, 500, 1000, 2000),
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
+    val tradeBubbles: TradeBubbleSettings = TradeBubbleSettings(),
 ) {
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession
     fun styleForChart(chartId: String): ChartStyle = chartStyles[chartId] ?: ChartStyle.CANDLES
@@ -135,6 +136,7 @@ data class ChartPreferences(
 
     fun validate() {
         tradingDayDivider.validate()
+        tradeBubbles.validate()
         require(drawingLayoutEpochs.size <= MAX_EXTRA_CHARTS && drawingLayoutEpochs.all { (id, value) ->
             id.isNotBlank() && id.length <= 16 && value in 0 until Long.MAX_VALUE
         }) { "绘图布局标识无效" }
@@ -325,6 +327,11 @@ class ChartPreferencesController(private val store: SnapshotStore) {
 
     suspend fun setChartWatermark(visible: Boolean): Boolean = saveMutex.withLock {
         preferences.value.showChartWatermark == visible || persist(preferences.value.copy(showChartWatermark = visible))
+    }
+
+    suspend fun setTradeBubbles(value: TradeBubbleSettings): Boolean = saveMutex.withLock {
+        value.validate()
+        preferences.value.tradeBubbles == value || persist(preferences.value.copy(tradeBubbles = value))
     }
 
     suspend fun setTradingDayDivider(value: TradingDayDividerSettings): Boolean = saveMutex.withLock {
