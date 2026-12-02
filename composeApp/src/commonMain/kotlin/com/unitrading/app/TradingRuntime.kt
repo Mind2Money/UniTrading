@@ -40,7 +40,7 @@ internal data class CandleResetRevision(val generation: Long = 0, val all: Map<C
     }
 }
 
-class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 10_000, chartCacheMaximum: Int = 50_000, automaticHistoryLimit: Int = Int.MAX_VALUE) {
+class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 10_000, chartCacheMaximum: Int = 50_000, automaticHistoryLimit: Int = Int.MAX_VALUE, replayStore: SnapshotStore = store) {
     val candleCacheSettings = CandleCacheSettings(store, chartCacheBars, chartCacheMaximum)
     internal var startupUpdateAttempted = false
     internal var startupUpdateWaiting = false
@@ -131,7 +131,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     val accountAliases: AccountAliasesController by lazy { AccountAliasesController(store) }
     internal val accountRisk by lazy { AccountRiskController(store) }
     internal val analyticsCache by lazy { AnalyticsTradeCache(store) }
-    internal val replayHistory by lazy { ReplayHistoryCache() }
+    internal val replayHistory by lazy { ReplayHistoryCache(replayStore) }
     internal val replayRecords by lazy { ReplayRecords(store) }
     /** System notice (Android Live Update, iOS Live Activity) with the displayed account; the platform runs it with its presenter. */
     val livePnl: LivePnlController by lazy { LivePnlController(store, names = accountAliases.aliases) }
@@ -168,7 +168,6 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
                     } while (related != before)
                     related
                 }
-                replayHistory.invalidate(effective, if (provider == null) null else plugins.map { it.descriptor.id }.toSet())
                 if (!candleCacheSettings.clear(effective, provider)) return@withStableConnections false
                 candleResetRevision.value = candleResetRevision.value.next(effective, provider)
                 var failed = false

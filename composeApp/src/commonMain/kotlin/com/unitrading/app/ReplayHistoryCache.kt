@@ -6,6 +6,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -14,42 +17,107 @@ import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 
 private const val DAY_MS = 86_400_000L
+private const val LIMIT_KEY = "replay-history-limit-v1"
+private const val REPLAY_PREFIX = "replay-"
 
-internal data class ReplayLoadedHistory(val result: HistoricalRangeResult, val cacheHits: Int, val downloaded: Int)
+internal data class ReplayHistoryCounts(val fromCache: Int, val fromBroker: Int, val requests: HistoricalRequestStatistics?)
+internal data class ReplayLoadedHistory(val result: HistoricalRangeResult, val counts: ReplayHistoryCounts)
 
 /** The replay clock consumes ETH source bars even when a chart displays RTH, so a session toggle can reuse the same clock. */
-internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() }) {
+internal class ReplayHistoryCache(
+    private val store: SnapshotStore = MemorySnapshotStore(),
+    private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+) {
     private val permits = Semaphore(2)
-    private val resetLock = Mutex()
-    private var generation = 0L
-    private var allResetAt = 0L
-    private val symbolResetAt = mutableMapOf<String, Long>()
-    private val brokerResetAt = mutableMapOf<String, Long>()
-    private val brokerSymbolResetAt = mutableMapOf<Pair<String, String>, Long>()
+    private val diskLock = Mutex()
+    private val symbolRevisions = mutableMapOf<String, Long>()
+    private val configuredLimit by lazy {
+        MutableStateFlow(try { store.read(LIMIT_KEY)?.toIntOrNull()?.takeIf { it > 0 } } catch (_: Exception) { null })
+    }
+    val limit: StateFlow<Int?> get() = configuredLimit
+    private val mutableUsage = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val usage = mutableUsage.asStateFlow()
+    private val mutableError = MutableStateFlow<String?>(null)
+    val error = mutableError.asStateFlow()
 
-    suspend fun invalidate(symbols: Set<String>?, brokers: Set<String>? = null) = resetLock.withLock {
-        generation++
-        if (brokers == null) {
-            if (symbols == null) { allResetAt = generation; symbolResetAt.clear(); brokerResetAt.clear(); brokerSymbolResetAt.clear() }
-            else symbols.forEach { symbolResetAt[it] = generation }
-        } else for (broker in brokers) {
-            if (symbols == null) brokerResetAt[broker] = generation
-            else symbols.forEach { brokerSymbolResetAt[broker to it] = generation }
+    // Callers hold diskLock. The prefix also isolates replay when a runtime shares its SnapshotStore.
+    private val disk = object : CandleCacheStore {
+        override suspend fun read(key: String): String? = store.read(REPLAY_PREFIX + key)
+        override suspend fun write(key: String, value: String) = store.write(REPLAY_PREFIX + key, value)
+    }
+
+    private data class StoredSeries(val key: String, val namespace: String, val symbol: String, val frame: Timeframe)
+
+    private fun storedSeries(): List<StoredSeries> = store.keys().mapNotNull { key ->
+        val prefix = "${REPLAY_PREFIX}candles-v1-"
+        if (!key.startsWith(prefix)) return@mapNotNull null
+        val parts = key.removePrefix(prefix).split('-')
+        if (parts.size != 3) return@mapNotNull null
+        val symbol = symbolForCacheKey(key.removePrefix(REPLAY_PREFIX)) ?: return@mapNotNull null
+        val frameId = parts[2]
+        val count = frameId.removeSuffix("s").toIntOrNull() ?: return@mapNotNull null
+        val frame = Timeframe.of(count, if (frameId.endsWith('s')) 1 else Timeframe.MINUTE) ?: return@mapNotNull null
+        StoredSeries(key, parts[0], symbol, frame)
+    }
+
+    private fun cache(namespace: String) = CandleCache(disk, namespace, configuredLimit.value ?: Int.MAX_VALUE)
+    private fun namespace(broker: BrokerPlugin) = Sha256.digest(broker.descriptor.id.encodeToByteArray())
+        .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+
+    private suspend fun updateStorage(failure: String, action: suspend () -> Unit): Boolean = try {
+        withContext(Dispatchers.Default) {
+            diskLock.withLock {
+                action()
+                val usage = mutableMapOf<String, Long>()
+                for (series in storedSeries()) {
+                    val bytes = store.sizeBytes(series.key) ?: continue
+                    usage[series.symbol] = (usage[series.symbol] ?: 0L) + bytes
+                }
+                mutableUsage.value = usage.entries.sortedBy { it.key }.associate { it.toPair() }
+            }
+        }
+        mutableError.value = null
+        true
+    } catch (cancel: CancellationException) { throw cancel }
+    catch (_: Exception) { mutableError.value = failure; false }
+
+    suspend fun refresh() = updateStorage("无法读取回放缓存列表，请重试。") {}
+
+    /** Null retains all verified bars made available by the broker. A custom limit applies per series. */
+    suspend fun setLimit(keep: Int?): Boolean {
+        if (keep != null && keep <= 0) {
+            mutableError.value = "请输入大于 0 的根数，或留空使用券商可用范围。"
+            return false
+        }
+        return updateStorage("回放缓存上限未能完整应用，请重试。") {
+            store.write(LIMIT_KEY, keep?.toString() ?: "auto")
+            configuredLimit.value = keep
+            if (keep != null) {
+                val asOf = now()
+                for (series in storedSeries()) cache(series.namespace).trim(series.symbol to series.frame, asOf)
+            }
         }
     }
 
-    private fun current(broker: String, symbol: String, started: Long) =
-        started >= allResetAt && started >= (symbolResetAt[symbol] ?: 0L) &&
-            started >= (brokerResetAt[broker] ?: 0L) && started >= (brokerSymbolResetAt[broker to symbol] ?: 0L)
+    /** Delete every period and broker login for this instrument. In-flight reads must not restore it. */
+    suspend fun clear(symbol: String) = updateStorage("无法完整删除该品种的回放缓存，请重试。") {
+        symbolRevisions[symbol] = (symbolRevisions[symbol] ?: 0L) + 1
+        storedSeries().filter { it.symbol == symbol }.forEach { store.delete(it.key) }
+    }
 
     suspend fun load(broker: BrokerPlugin, symbol: String, frame: Timeframe, start: Long, end: Long,
-        enabled: Boolean = true,
+        cacheEnabled: Boolean = true, useCache: Boolean = true,
         progress: (finished: Int, total: Int, cached: Int) -> Unit = { _, _, _ -> }): ReplayLoadedHistory = coroutineScope {
         require(start >= 0 && start < end) { "历史数据日期范围无效" }
-        val started = resetLock.withLock { generation }
-        val cacheAllowed = candleCacheProviderForBroker(broker.descriptor.id) != CandleCacheProvider.RITHMIC
-        val saved = if (cacheAllowed && enabled) broker.cachedHistory(symbol, frame) else CachedCandleHistory()
-        val completeTime = now() - frame.millis
+        val asOf = now()
+        val namespace = if (cacheEnabled) namespace(broker) else null
+        val (revision, saved) = if (namespace == null) null to CachedCandleHistory() else withContext(Dispatchers.Default) {
+            diskLock.withLock {
+                val history = if (useCache) cache(namespace).history(symbol to frame, asOf) else CachedCandleHistory()
+                (symbolRevisions[symbol] ?: 0L) to history
+            }
+        }
+        val completeTime = asOf - frame.millis
         val slices = withContext(Dispatchers.Default) {
             val missing = mutableListOf<CandleHistorySpan>()
             var cursor = start
@@ -92,7 +160,7 @@ internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.n
             span to result
         } }.awaitAll()
 
-        // Save adjacent successful pages together, so one large replay does not rewrite a chart cache for every page.
+        // Save adjacent successful pages together, so one large replay does not rewrite the series for every page.
         var batch: CandleHistorySpan? = null
         val batchBars = mutableListOf<Candle>()
         suspend fun flush() {
@@ -101,8 +169,12 @@ internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.n
             if (span.start < confirmedEnd) {
                 val confirmed = batchBars.subList(0, lowerBound(batchBars, confirmedEnd))
                 try {
-                    resetLock.withLock {
-                        if (current(broker.descriptor.id, symbol, started)) broker.cacheHistory(symbol, frame, CandleHistorySpan(span.start, confirmedEnd), confirmed)
+                    withContext(Dispatchers.Default) {
+                        diskLock.withLock {
+                            if (namespace != null && revision == (symbolRevisions[symbol] ?: 0L)) {
+                                cache(namespace).saveRange(symbol to frame, confirmed, CandleHistorySpan(span.start, confirmedEnd), asOf)
+                            }
+                        }
                     }
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { /* A failed cache write must not discard the downloaded history. */ }
@@ -110,7 +182,7 @@ internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.n
             batch = null
             batchBars.clear()
         }
-        if (cacheAllowed) {
+        if (namespace != null) {
             for ((span, response) in results) {
                 if (batch?.end != span.start) flush()
                 if (response.cacheable) {
@@ -119,14 +191,19 @@ internal class ReplayHistoryCache(private val now: () -> Long = { Clock.System.n
                 } else flush()
             }
             flush()
+            check(diskLock.withLock { revision == (symbolRevisions[symbol] ?: 0L) }) { "该品种的回放缓存已清理，请重新加载回放" }
         }
-        check(resetLock.withLock { current(broker.descriptor.id, symbol, started) }) { "该品种的 K 线已清理，请重新加载回放" }
         withContext(Dispatchers.Default) {
             val fresh = results.flatMap { it.second.candles }
             val candles = mergeCandleHistory(cached, fresh)
             val warnings = results.mapNotNull { it.second.warning }.distinct()
+            val replies = results.mapNotNull { it.second.requestStatistics }
+            val requests = replies.takeIf { it.isNotEmpty() }?.let {
+                HistoricalRequestStatistics(it.sumOf { reply -> reply.requests }, it.maxOf { reply -> reply.largestReply })
+            }
             ReplayLoadedHistory(HistoricalRangeResult(candles, warnings.takeIf { it.isNotEmpty() }?.joinToString("；"),
-                cacheable = results.all { it.second.cacheable }), hits, chunks.size)
+                cacheable = results.all { it.second.cacheable }, requestStatistics = requests),
+                ReplayHistoryCounts(candles.size - fresh.size, fresh.size, requests))
         }
     }
 }
