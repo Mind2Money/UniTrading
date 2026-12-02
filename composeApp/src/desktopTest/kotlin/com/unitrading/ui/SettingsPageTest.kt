@@ -28,11 +28,12 @@ import kotlin.test.assertNull
 class SettingsPageTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun render(width: Int = 400, height: Int = 840, light: Boolean = false, fontScale: Float = 1f, soundPlayer: TradeSoundPlayer? = null, updates: AppUpdates? = null): TradingRuntime {
+    private fun render(width: Int = 400, height: Int = 840, light: Boolean = false, fontScale: Float = 1f,
+        soundPlayer: TradeSoundPlayer? = null, updates: AppUpdates? = null, platform: ChartPlatform = nativeChartPlatform): TradingRuntime {
         val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true)
         runtime.paused.value = true
         if (light) runBlocking { runtime.theme.apply(ThemeSettings(ThemePreset.LIGHT)) }
-        compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.75f, fontScale)) {
+        compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.75f, fontScale), LocalChartPlatform provides platform) {
             Box(Modifier.requiredSize(width.dp, height.dp)) { TradingScreen(runtime, soundPlayer = soundPlayer, updates = updates) }
         } }
         return runtime
@@ -76,8 +77,9 @@ class SettingsPageTest {
     }
 
     @Test fun phoneCanEditCandleCacheAndRejectTooSmallValues() {
-        val runtime = render(width = 360, height = 640)
+        val runtime = render(width = 360, height = 640, platform = ChartPlatform.ANDROID)
         compose.onNodeWithTag("nav-3").performClick()
+        compose.onNodeWithTag("settings-replay-cache").assertDoesNotExist()
         compose.onNodeWithTag("settings-candle-cache").performScrollTo().performClick()
         compose.onNodeWithTag("candle-cache-count-input").performTextClearance()
         compose.onNodeWithTag("candle-cache-count-input").performTextInput("9999")
@@ -88,6 +90,20 @@ class SettingsPageTest {
         compose.onNodeWithTag("candle-cache-count-save").performClick()
         compose.waitUntil(5_000) { runtime.candleCacheSettings.size.value == 12_000 }
         compose.onNodeWithText("当前没有可清理的图表缓存。").assertExists()
+    }
+
+    @Test fun tabletCanSaveReplayRetentionSeparatelyFromChartRetention() {
+        val runtime = render(width = 1100, height = 900, platform = ChartPlatform.ANDROID)
+        compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-replay-cache").performScrollTo().performClick()
+        val input = compose.onNodeWithTag("replay-cache-count-input")
+        input.performTextInput("1200")
+        compose.onNodeWithTag("replay-cache-count-save").performClick()
+        compose.waitUntil(5_000) { runtime.replayHistory.limit.value == 1_200 }
+        assertEquals(10_000, runtime.candleCacheSettings.size.value)
+        input.performTextClearance()
+        compose.onNodeWithTag("replay-cache-count-save").performClick()
+        compose.waitUntil(5_000) { runtime.replayHistory.limit.value == null }
     }
 
     @Test fun timeZoneIsInAppearanceSettingsAndSupportsUtcExtremes() {

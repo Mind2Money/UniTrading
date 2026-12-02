@@ -45,7 +45,12 @@ class ReplaySetupUiTest {
         compose.onNodeWithTag("replay-daily-none").performScrollTo().performClick()
         compose.onNodeWithTag("replay-begin").performScrollTo().performClick()
         compose.waitUntil(10_000) { ready.get() != null }
-        val risk = assertNotNull(ready.get()).riskConfig
+        val prepared = assertNotNull(ready.get())
+        val counts = assertNotNull(prepared.minuteCounts[broker.spec.symbol])
+        assertEquals(prepared.data.getValue(broker.spec.symbol to Timeframe.M1).size, counts.fromBroker)
+        compose.onNodeWithTag("replay-minute-history-${broker.spec.symbol}").performScrollTo()
+            .assertTextContains("券商返回 ${counts.fromBroker} 根", substring = true)
+        val risk = prepared.riskConfig
         assertEquals(ReplayDailyLoss.NONE, risk.dailyLossMode)
         assertEquals(ReplayDrawdown.EOD, risk.mode)
         assertEquals(3_500_000_000L, risk.maxDailyLossMicros)
