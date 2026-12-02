@@ -70,7 +70,7 @@ class ReplayFullscreenUiTest {
     }
 
     @Test fun fullscreenPlaybackControlsFloatCollapseAndRestoreTheirPreviousLayout() = runDesktopComposeUiTest(width = 1440, height = 900) {
-        val broker = OfflineOrderBroker()
+        val broker = OfflineOrderBroker(replaySymbols = true)
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
@@ -119,7 +119,7 @@ class ReplayFullscreenUiTest {
     @Test fun ipadFullscreenKeepsPlaybackAndTradingAvailable() = verifyTablet(ChartPlatform.IOS)
 
     private fun verifyTablet(platform: ChartPlatform) = runDesktopComposeUiTest(width = 1024, height = 768) {
-        val broker = OfflineOrderBroker()
+        val broker = OfflineOrderBroker(replaySymbols = true)
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform) {
@@ -146,7 +146,7 @@ class ReplayFullscreenUiTest {
     }
 
     @Test fun fullscreenLegendAndContextOrdersUseReplayTicket() = runDesktopComposeUiTest(width = 1440, height = 900) {
-        val broker = OfflineOrderBroker()
+        val broker = OfflineOrderBroker(replaySymbols = true)
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
@@ -199,7 +199,7 @@ class ReplayFullscreenUiTest {
     @Test fun fullscreenShortDrawingOrderStaysInReplay() = verifyDrawingOrder("SHORT_POSITION")
 
     private fun verifyDrawingOrder(tool: String) = runDesktopComposeUiTest(width = 1440, height = 900) {
-        val broker = OfflineOrderBroker()
+        val broker = OfflineOrderBroker(replaySymbols = true)
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {

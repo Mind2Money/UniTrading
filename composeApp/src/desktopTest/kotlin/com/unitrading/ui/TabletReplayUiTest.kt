@@ -27,7 +27,7 @@ import kotlin.test.assertEquals
 class TabletReplayUiTest {
     private fun checkTablet(platform: ChartPlatform, width: Int, height: Int) =
         runDesktopComposeUiTest(width = width, height = height) {
-            val broker = OfflineOrderBroker()
+            val broker = OfflineOrderBroker(replaySymbols = true)
             val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply {
                 paused.value = true
                 theme.settings.value = ThemeSettings(preset = ThemePreset.LIGHT)

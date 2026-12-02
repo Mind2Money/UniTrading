@@ -44,6 +44,9 @@ import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.ReplayHistoryCounts
+import com.unitrading.app.brokerMinuteReplayDates
+import com.unitrading.app.replayArchiveProduct
+import com.unitrading.app.replayChartPeriodAvailable
 import com.unitrading.app.ChartSession
 import com.unitrading.app.ChartUndoCoordinator
 import com.unitrading.app.IndicatorController
@@ -74,7 +77,8 @@ internal data class ReplayInput(val instrument: Instrument, val timeframe: Timef
     val intervals: IntervalOptions = IntervalOptions(), val priceAxis: PriceAxisSettings = PriceAxisSettings(),
     val skipConfirmation: Boolean = false,
     val riskConfig: ReplayRiskConfig = defaultReplayRiskConfig(), val secondHistory: Boolean = false,
-    val minuteCounts: Map<String, ReplayHistoryCounts> = emptyMap())
+    val minuteCounts: Map<String, ReplayHistoryCounts> = emptyMap(),
+    val minuteReplay: Boolean = false)
 
 /** Hide the broker's continuous-series caveat in replay, without hiding actual data-loading errors. */
 internal fun visibleReplayHistoryError(message: String?): String? = message?.split("；")
@@ -112,8 +116,9 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     val raw = fineSnapshot ?: if (selected.symbol == input.instrument.symbol) input.raw else emptyList()
     var fullscreen by remember(input) { mutableStateOf(false) }
     val rawFrame = input.rawFrame
-    val prepared = remember(raw, selected, rawFrame) {
-        if (raw.size <= 500) raw.sortedBy(Candle::timeMs) to null
+    val prepared = remember(raw, selected, rawFrame, input.minuteReplay) {
+        if (input.minuteReplay) raw to null
+        else if (raw.size <= 500) raw.sortedBy(Candle::timeMs) to null
         else null
     }
     val loaded by key(raw, selected, rawFrame) { produceState<Pair<List<Candle>, String?>?>(prepared, raw, selected, rawFrame) {
@@ -133,7 +138,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
                 }
             }
             else if (bars.size < 2) Column(Modifier.padding(24.dp)) {
-                Text(loaded?.second ?: "正在等待该品种的历史 K 线；数据范围取决于券商。")
+                Text(loaded?.second ?: "正在等待该品种的历史 K 线")
                 TextButton(onClick = onDismiss) { Text("关闭") }
             } else key(selected.symbol, rawFrame) {
                 ReplayWorkspace(input.copy(instrument = selected), bars, rawFrame,
@@ -801,7 +806,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             if (started) { playing = false; switchTo = sym } else changeSymbol(sym)
                         }
                     }, chartFrame, { frame ->
-                        if (regular && frame.seconds > Timeframe.DAY) message = "多日周期暂不支持常规时段"
+                        if (!replayChartPeriodAvailable(spec.symbol, frame, input.minuteReplay)) {
+                            message = "该品种的回放使用 1 分钟历史，请选择可用的图表周期"
+                        } else if (regular && frame.seconds > Timeframe.DAY) message = "多日周期暂不支持常规时段"
                         else {
                             pendingSource = null; requestedRegularChart = null
                             frames[activeChart] = frame
@@ -867,8 +874,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             }
                         }
                         val currentHistoryRange by rememberUpdatedState(replayHistoryRange)
-                        val olderHistory = remember(historyBroker, spec.symbol, frame, cellRegular) {
-                            historyBroker?.let { broker ->
+                        val olderHistory = remember(historyBroker, spec.symbol, frame, cellRegular, input.minuteReplay) {
+                            historyBroker?.takeUnless { input.minuteReplay }?.let { broker ->
                                 DesktopOlderHistory(broker, spec.symbol, frame, cellRegular, scope, useCache = false,
                                     fetchRange = { source, from, until ->
                                         currentHistoryRange?.invoke(spec.symbol, source, from, until)
@@ -891,7 +898,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         }) {
                             TradingChart(accountKey = "local-historical-replay-$id", instrument = spec,
                                 quote = price?.let { Quote(it, it, cutoff) }, candles = shown, timeframe = frame,
-                                onTimeframe = { frames[id] = it }, positions = state.positions, trades = historyTrades, selectedPositionId = null,
+                                onTimeframe = { if (replayChartPeriodAvailable(spec.symbol, it, input.minuteReplay)) frames[id] = it },
+                                positions = state.positions, trades = historyTrades, selectedPositionId = null,
                                 focusedTrade = null, draft = draftRequest.takeIf { showDraft }, preview = draftPreview.takeIf { showDraft }, orders = chartOrders, actions = localChartActions,
                                 executions = openExecutions,
                                 onSide = { side -> activeChart = id; playing = false; sideTab = 0; panelOpen = true; showDraft = true
@@ -922,11 +930,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     tradingDayDivider = tradingDayDivider, regularSession = cellRegular))
                             if (!useSource && visible.isEmpty()) Surface(Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.small,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                Text(if (brokerBars.isEmpty()) "正在向券商获取 ${frame.label} 历史…" else "当前回放时刻没有已完成的 ${frame.label} 历史",
+                                Text(if (brokerBars.isEmpty()) "正在读取 ${frame.label} 历史…" else "当前回放时刻没有已完成的 ${frame.label} 历史",
                                     Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
                             }
                             if (!useSource && frame.seconds >= Timeframe.DAY && visible.isNotEmpty())
-                                Text("券商结算数据 · 仅显示已完成 K 线", Modifier.align(Alignment.BottomStart).padding(8.dp),
+                                Text("日线历史 · 仅显示已完成 K 线", Modifier.align(Alignment.BottomStart).padding(8.dp),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                         }
                     }, Modifier.weight(1f).fillMaxHeight(), favoriteDrawings = drawings)
@@ -1093,6 +1101,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         dismissButton = { TextButton(onClick = { startDateEntry = false }) { Text("取消") } })
     if (startCalendar) ReplayCalendarDialog(
         runCatching { chartBarDateTime(current.timeMs, sourceFrame, input.zone.zoneId).take(10) }.getOrDefault("1970-01-01"),
+        dateLimit = brokerMinuteReplayDates.takeIf { input.minuteReplay && replayArchiveProduct(spec.symbol) == null },
         onDismiss = { startCalendar = false }) { date ->
         startTime = if (sourceFrame.seconds >= Timeframe.DAY) date else "$date 00:00"
         val at = if (sourceFrame.seconds >= Timeframe.DAY) runCatching { Instant.parse(date + "T00:00:00Z").toEpochMilliseconds() }.getOrNull()

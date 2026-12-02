@@ -28,7 +28,10 @@ kotlin {
     jvmToolchain(21)
     sourceSets {
         // The update's download and state machine need java.io and java.net, which the desktop and Android share and iOS lacks.
-        val jvmAndAndroidMain by creating { dependsOn(commonMain.get()) }
+        val jvmAndAndroidMain by creating {
+            dependsOn(commonMain.get())
+            dependencies { implementation("org.tukaani:xz:1.12") }
+        }
         getByName("desktopMain").dependsOn(jvmAndAndroidMain)
         getByName("androidMain").dependsOn(jvmAndAndroidMain)
         commonMain.dependencies {

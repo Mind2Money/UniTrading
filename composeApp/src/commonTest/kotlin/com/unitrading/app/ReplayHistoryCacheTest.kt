@@ -148,6 +148,42 @@ class ReplayHistoryCacheTest {
         assertEquals(listOf(30 * day, day), rithmic.requests.map { it.end - it.start })
     }
 
+    @Test fun archiveWinsOverExistingBrokerCacheAndOnlyMissingBarsAreSaved() = runTest {
+        val disk = MemorySnapshotStore()
+        val broker = Broker()
+        val symbol = "@MES"
+        val period = Timeframe.M1
+        // Simulate a pre-existing cached bar whose interval is now covered by the archive.
+        ReplayHistoryCache(disk) { now }.load(broker, symbol, period, 60_000, 120_000)
+        broker.requests.clear()
+        val archive = ReplayHistoryArchive { _, _, _, range ->
+            val start = maxOf(range.start, 60_000)
+            val end = minOf(range.end, 180_000)
+            ArchivedReplayHistory(CachedCandleHistory(
+                listOf(bar(60_000, 150), bar(120_000, 160)).filter { it.timeMs in start until end },
+                listOf(CandleHistorySpan(start, end)),
+            ))
+        }
+        val loader = ReplayHistoryCache(disk, archive) { now }
+        val local = loader.load(broker, symbol, period, 60_000, 180_000, useCache = false)
+        assertEquals(listOf(150L, 160L), local.result.candles.map { it.open })
+        assertEquals(ReplayHistoryCounts(0, 0, null, fromArchive = 2), local.counts)
+        assertTrue(broker.requests.isEmpty())
+
+        val mixed = loader.load(broker, symbol, period, 60_000, 300_000)
+        assertEquals(listOf(150L, 160L, 100L, 100L), mixed.result.candles.map { it.open })
+        assertEquals(ReplayHistoryCounts(0, 2, HistoricalRequestStatistics(1, 2), fromArchive = 2), mixed.counts)
+        assertEquals(listOf(CandleHistorySpan(180_000, 300_000)), broker.requests)
+
+        val reopened = ReplayHistoryCache(disk, archive) { now }
+        assertEquals(ReplayHistoryCounts(2, 0, null, fromArchive = 2), reopened.load(broker, symbol, period, 60_000, 300_000).counts)
+        assertEquals(1, broker.requests.size)
+        assertTrue(reopened.clear(symbol))
+        assertEquals(2, reopened.load(broker, symbol, period, 60_000, 180_000).counts.fromArchive)
+        assertEquals(1, broker.requests.size)
+        assertTrue(disk.keys().isEmpty())
+    }
+
     @Test fun timeoutReportsTheFailedSegmentAndRetryReusesTheConfirmedPrefix() = runTest {
         val start = 1_767_225_600_000L
         val day = Timeframe.D1.millis
@@ -179,7 +215,8 @@ class ReplayHistoryCacheTest {
     private class Broker(id: String = "tradovate-demo-test") : BrokerPlugin {
         override val descriptor = BrokerDescriptor(id, "Test", "", true, BrokerEnvironment.REMOTE_DEMO)
         override val capabilities = BrokerCapabilities()
-        override val instruments = listOf(Instrument("MESZ6", "MES", "期货", 2, tickValueMicrosPerLot = 1))
+        override val instruments = listOf(Instrument("MESZ6", "MES", "期货", 2, tickValueMicrosPerLot = 1),
+            Instrument("@MES", "MES 连续", "期货", 2, tickValueMicrosPerLot = 1, isContinuous = true))
         override val accounts = emptyList<AccountInfo>()
         override val catalog = MutableStateFlow(BrokerCatalog(instruments, accounts))
         override val market = MutableStateFlow(MarketSnapshot())

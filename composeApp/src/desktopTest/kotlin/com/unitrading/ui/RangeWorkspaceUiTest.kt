@@ -209,7 +209,7 @@ class RangeWorkspaceUiTest {
     }
 
     @Test fun replayKeepsTimeIntervalsWithoutRangeOptions() = runDesktopComposeUiTest(width = 1440, height = 900) {
-        val broker = Broker()
+        val broker = Broker(OfflineOrderBroker(replaySymbols = true))
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {

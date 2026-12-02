@@ -24,6 +24,8 @@ import com.unitrading.ui.TradingTheme
 import com.unitrading.ui.WindowsTitleBar
 import com.unitrading.app.AnalyticsTradeCache
 import com.unitrading.app.LicenseController
+import com.unitrading.app.KxzReplayArchive
+import com.unitrading.app.jvmReplayCache
 import com.unitrading.app.CheckOnlyUpdateTarget
 import com.unitrading.app.ReleaseUpdater
 import com.unitrading.rithmic.RithmicCredentials
@@ -98,9 +100,17 @@ private fun desktopApplication(args: Array<String>) = application {
             // still leave the data folder after 30 days.
             AnalyticsTradeCache(DesktopSnapshotStore()).pruneInBackground()
         }
-        else TradingRuntime(workspaceStore, credentialStore = DesktopCredentialStore(), chartCacheBars = 10_000,
-            chartCacheMaximum = 100_000, automaticHistoryLimit = 10_000,
-            replayStore = DesktopSnapshotStore(defaultDataDirectory().resolve("replay-candles-v1")))
+        else {
+            val cacheDirectory = defaultDataDirectory().resolve("replay-candles-v1")
+            TradingRuntime(workspaceStore, credentialStore = DesktopCredentialStore(), chartCacheBars = 10_000,
+                chartCacheMaximum = 100_000, automaticHistoryLimit = 10_000,
+                replayStore = jvmReplayCache(cacheDirectory.toFile(), DesktopSnapshotStore(cacheDirectory))).apply {
+                val launcherDirectory = System.getProperty("jpackage.app-path")?.let(::File)?.absoluteFile?.parentFile
+                val archiveDirectory = System.getProperty("unitrading.replayDataDir")?.let(::File)
+                    ?: (launcherDirectory ?: File(".")).resolve("replay-data")
+                replayHistoryArchive = KxzReplayArchive(archiveDirectory)
+            }
+        }
     }
     val updateTarget = remember { if (localDemo) null else UpdateLayout.locate(System.getProperty("jpackage.app-path"))?.let { DesktopUpdateTarget(it) } }
     // A run that cannot replace itself (from source, --local-demo, the macOS package) still checks for new versions.

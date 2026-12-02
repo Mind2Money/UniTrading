@@ -33,7 +33,11 @@ jobs:
       - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
       - name: Test replay segments and build the portable application
-        run: ./gradlew.bat :composeApp:desktopTest --tests com.unitrading.app.ReplayHistoryCacheTest :composeApp:createDistributable --no-daemon
+        run: >-
+          ./gradlew.bat :composeApp:desktopTest
+          --tests com.unitrading.app.ReplayHistoryCacheTest
+          --tests com.unitrading.app.KxzReplayArchiveTest
+          :composeApp:createDistributable --no-daemon
       - name: Verify and archive the portable application
         shell: pwsh
         env:

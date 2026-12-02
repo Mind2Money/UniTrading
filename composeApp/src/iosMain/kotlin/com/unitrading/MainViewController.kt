@@ -5,6 +5,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.window.ComposeUIViewController
 import com.unitrading.app.LicenseController
+import com.unitrading.app.KxzCompression
+import com.unitrading.app.KxzReplayCacheStore
+import com.unitrading.app.ReplayCacheFiles
 import com.unitrading.app.SnapshotStore
 import com.unitrading.app.NativePlatformBridge
 import com.unitrading.app.TradingRuntime
@@ -13,6 +16,7 @@ import com.unitrading.ui.TradingScreen
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSData
@@ -26,11 +30,15 @@ import platform.Foundation.NSUserDomainMask
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.create
 import platform.Foundation.writeToFile
+import platform.darwin.COMPRESSION_LZMA
+import platform.darwin.compression_decode_buffer
+import platform.darwin.compression_encode_buffer
+import platform.posix.memcpy
 
 fun MainViewController(platform: NativePlatformBridge) = ComposeUIViewController {
     val store = remember { AppleSnapshotStore() }
     val runtime = remember {
-        TradingRuntime(store, credentialStore = platform.credentials, replayStore = AppleReplaySnapshotStore())
+        TradingRuntime(store, credentialStore = platform.credentials, replayStore = AppleReplaySnapshotStore().asKxzStore())
     }
     val license = remember { LicenseController(platform.licenseCredentials) }
     DisposableEffect(runtime) { onDispose { runtime.registry.plugins.forEach { it.disconnect() } } }
@@ -57,33 +65,74 @@ private class AppleReplaySnapshotStore : SnapshotStore {
         "$root/replay-candles-v1"
     }
 
-    private fun path(key: String) = "$directory/$key.json"
+    private fun path(key: String, extension: String = "json") = "$directory/$key.$extension"
 
-    override fun keys(): List<String> = files.contentsOfDirectoryAtPath(directory, error = null).orEmpty().mapNotNull {
-        (it as? String)?.takeIf { name -> name.endsWith(".json") }?.removeSuffix(".json")
+    private fun fileKeys(extension: String): List<String> = files.contentsOfDirectoryAtPath(directory, error = null).orEmpty().mapNotNull {
+        (it as? String)?.takeIf { name -> name.endsWith(".$extension") }?.removeSuffix(".$extension")
     }
+    override fun keys() = fileKeys("json")
 
-    override fun sizeBytes(key: String): Long? =
-        (files.attributesOfItemAtPath(path(key), error = null)?.get(NSFileSize) as? NSNumber)?.longLongValue
+    private fun fileSize(path: String): Long? =
+        (files.attributesOfItemAtPath(path, error = null)?.get(NSFileSize) as? NSNumber)?.longLongValue
+    override fun sizeBytes(key: String) = fileSize(path(key))
 
     override fun read(key: String): String? =
         NSString.create(contentsOfFile = path(key), encoding = NSUTF8StringEncoding, error = null)?.toString()
 
-    override fun write(key: String, value: String) {
+    override fun write(key: String, value: String) = writeFile(path(key), value.encodeToByteArray())
+
+    private fun writeFile(path: String, bytes: ByteArray) {
         check(files.createDirectoryAtPath(directory, withIntermediateDirectories = true, attributes = null, error = null)) {
             "无法创建回放缓存目录"
         }
-        val bytes = value.encodeToByteArray()
         val data = if (bytes.isEmpty()) NSData() else bytes.usePinned {
             NSData.create(bytes = it.addressOf(0), length = bytes.size.toULong())
         }
-        check(data.writeToFile(path(key), atomically = true)) {
+        check(data.writeToFile(path, atomically = true)) {
             "无法写入回放缓存"
         }
     }
 
-    override fun delete(key: String) {
-        val file = path(key)
-        if (files.fileExistsAtPath(file)) check(files.removeItemAtPath(file, error = null)) { "无法删除回放缓存" }
+    override fun delete(key: String) = removeFile(path(key))
+
+    private fun removeFile(path: String) {
+        if (files.fileExistsAtPath(path)) check(files.removeItemAtPath(path, error = null)) { "无法删除回放缓存" }
+    }
+
+    fun asKxzStore(): SnapshotStore = KxzReplayCacheStore(this, object : ReplayCacheFiles {
+        override fun keys() = fileKeys("kxz")
+        override fun size(key: String) = fileSize(path(key, "kxz"))
+        override fun write(key: String, value: ByteArray) = writeFile(path(key, "kxz"), value)
+        override fun delete(key: String) = removeFile(path(key, "kxz"))
+        override fun read(key: String): ByteArray? {
+            val data = files.contentsAtPath(path(key, "kxz")) ?: return null
+            require(data.length <= Int.MAX_VALUE.toULong())
+            return ByteArray(data.length.toInt()).also { bytes ->
+                if (bytes.isNotEmpty()) bytes.usePinned { memcpy(it.addressOf(0), data.bytes, data.length) }
+            }
+        }
+    }, AppleKxzCompression)
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private object AppleKxzCompression : KxzCompression {
+    override fun compress(bytes: ByteArray): ByteArray {
+        val output = ByteArray(bytes.size + 65_536)
+        val size = output.usePinned { destination -> bytes.usePinned { source ->
+            compression_encode_buffer(destination.addressOf(0).reinterpret(), output.size.toULong(),
+                source.addressOf(0).reinterpret(), bytes.size.toULong(), null, COMPRESSION_LZMA).toInt()
+        } }
+        check(size > 0)
+        return output.copyOf(size)
+    }
+
+    override fun decompress(bytes: ByteArray, size: Int): ByteArray {
+        val output = ByteArray(size + 1)
+        val written = output.usePinned { destination -> bytes.usePinned { source ->
+            compression_decode_buffer(destination.addressOf(0).reinterpret(), output.size.toULong(),
+                source.addressOf(0).reinterpret(), bytes.size.toULong(), null, COMPRESSION_LZMA).toInt()
+        } }
+        require(written == size)
+        return output.copyOf(size)
     }
 }

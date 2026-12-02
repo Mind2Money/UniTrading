@@ -20,9 +20,12 @@ import kotlin.time.Instant
 private const val DAY_MS = 86_400_000L
 private const val TRADOVATE_MINUTE_SEGMENT_MS = 15 * DAY_MS
 private const val LIMIT_KEY = "replay-history-limit-v1"
-private const val REPLAY_PREFIX = "replay-"
+internal const val REPLAY_PREFIX = "replay-"
 
-internal data class ReplayHistoryCounts(val fromCache: Int, val fromBroker: Int, val requests: HistoricalRequestStatistics?)
+internal data class ReplayHistoryCounts(val fromCache: Int, val fromBroker: Int, val requests: HistoricalRequestStatistics?,
+    val fromArchive: Int = 0) {
+    val total: Int get() = fromCache + fromBroker + fromArchive
+}
 internal data class ReplayLoadedHistory(val result: HistoricalRangeResult, val counts: ReplayHistoryCounts)
 
 internal class ReplayHistorySegmentFailure(
@@ -37,6 +40,7 @@ internal class ReplayHistorySegmentFailure(
 /** The replay clock consumes ETH source bars even when a chart displays RTH, so a session toggle can reuse the same clock. */
 internal class ReplayHistoryCache(
     private val store: SnapshotStore = MemorySnapshotStore(),
+    private val archive: ReplayHistoryArchive? = null,
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
     private val permits = Semaphore(2)
@@ -52,7 +56,7 @@ internal class ReplayHistoryCache(
     val error = mutableError.asStateFlow()
 
     // Callers hold diskLock. The prefix also isolates replay when a runtime shares its SnapshotStore.
-    private val disk = object : CandleCacheStore {
+    private val disk = (store as? KxzReplayCacheStore)?.candles ?: object : CandleCacheStore {
         override suspend fun read(key: String): String? = store.read(REPLAY_PREFIX + key)
         override suspend fun write(key: String, value: String) = store.write(REPLAY_PREFIX + key, value)
     }
@@ -71,7 +75,8 @@ internal class ReplayHistoryCache(
         StoredSeries(key, parts[0], symbol, frame)
     }
 
-    private fun cache(namespace: String) = CandleCache(disk, namespace, configuredLimit.value ?: Int.MAX_VALUE)
+    private fun cache(namespace: String, priceDecimals: Int? = null) =
+        CandleCache(disk, namespace, configuredLimit.value ?: Int.MAX_VALUE, priceDecimals)
     private fun namespace(broker: BrokerPlugin) = Sha256.digest(broker.descriptor.id.encodeToByteArray())
         .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
 
@@ -92,7 +97,9 @@ internal class ReplayHistoryCache(
     } catch (cancel: CancellationException) { throw cancel }
     catch (_: Exception) { mutableError.value = failure; false }
 
-    suspend fun refresh() = updateStorage("无法读取回放缓存列表，请重试。") {}
+    suspend fun refresh() = updateStorage("无法读取回放缓存列表，请重试。") {
+        (store as? KxzReplayCacheStore)?.migrateLegacy()
+    }
 
     /** Null retains all verified bars made available by the broker. A custom limit applies per series. */
     suspend fun setLimit(keep: Int?): Boolean {
@@ -118,13 +125,25 @@ internal class ReplayHistoryCache(
 
     suspend fun load(broker: BrokerPlugin, symbol: String, frame: Timeframe, start: Long, end: Long,
         cacheEnabled: Boolean = true, useCache: Boolean = true,
-        progress: (finished: Int, total: Int, cached: Int) -> Unit = { _, _, _ -> }): ReplayLoadedHistory {
+        progress: (finished: Int, total: Int, local: Int) -> Unit = { _, _, _ -> }): ReplayLoadedHistory {
         require(start >= 0 && start < end) { "历史数据日期范围无效" }
+        val instrument = broker.catalog.value.instruments.firstOrNull { it.symbol == symbol }
+        val priceDecimals = instrument?.priceDecimals
+        val archived = if (archive != null && broker.descriptor.environment.remote && instrument?.isContinuous == true &&
+            replayArchiveProduct(symbol) != null && (frame == Timeframe.M1 || frame == Timeframe.D1)) {
+            archive.read(symbol, frame, instrument.priceDecimals, CandleHistorySpan(start, end))
+        } else ArchivedReplayHistory()
+        val local = archived.history
+        if (local.coverage.singleOrNull()?.let { it.start <= start && it.end >= end } == true) {
+            progress(0, 0, local.candles.size)
+            return ReplayLoadedHistory(HistoricalRangeResult(local.candles, archived.warning),
+                ReplayHistoryCounts(0, 0, null, local.candles.size))
+        }
         val asOf = now()
         val namespace = if (cacheEnabled) namespace(broker) else null
         val (revision, saved) = if (namespace == null) null to CachedCandleHistory() else withContext(Dispatchers.Default) {
             diskLock.withLock {
-                val history = if (useCache) cache(namespace).history(symbol to frame, asOf) else CachedCandleHistory()
+                val history = if (useCache) cache(namespace, priceDecimals).history(symbol to frame, asOf) else CachedCandleHistory()
                 (symbolRevisions[symbol] ?: 0L) to history
             }
         }
@@ -132,15 +151,14 @@ internal class ReplayHistoryCache(
         val slices = withContext(Dispatchers.Default) {
             val missing = mutableListOf<CandleHistorySpan>()
             var cursor = start
-            var hits = 0
             // Refresh the forming candle. For a closed bar, coverage includes intervals with no trades.
-            for (span in saved.coverage) {
+            val spans = saved.coverage.map { CandleHistorySpan(it.start, minOf(it.end, completeTime + 1)) } + local.coverage
+            for (span in spans.sortedBy { it.start }) {
                 val from = maxOf(start, span.start)
-                val to = minOf(end, span.end, completeTime + 1)
+                val to = minOf(end, span.end)
                 if (from >= to || to <= cursor) continue
                 if (from > cursor) missing.add(CandleHistorySpan(cursor, from))
                 cursor = to
-                hits++
             }
             if (cursor < end) missing.add(CandleHistorySpan(cursor, end))
             val chunkSize = when {
@@ -159,9 +177,18 @@ internal class ReplayHistoryCache(
                     }
                 }
             }
-            Triple(saved.candles.subList(lowerBound(saved.candles, start), lowerBound(saved.candles, end)), hits, chunks)
+            val savedBars = saved.candles.subList(lowerBound(saved.candles, start), lowerBound(saved.candles, end))
+            val cached = if (local.coverage.isEmpty()) savedBars else {
+                var spanIndex = 0
+                savedBars.filter { candle ->
+                    while (spanIndex < local.coverage.size && local.coverage[spanIndex].end <= candle.timeMs) spanIndex++
+                    candle.timeMs < (local.coverage.getOrNull(spanIndex)?.start ?: Long.MAX_VALUE)
+                }
+            }
+            cached to chunks
         }
-        val (cached, hits, chunks) = slices
+        val (cached, chunks) = slices
+        val hits = cached.size + local.candles.size
         progress(0, chunks.size, hits)
         val results = mutableListOf<Pair<CandleHistorySpan, HistoricalRangeResult>>()
         var failed: Pair<CandleHistorySpan, Exception>? = null
@@ -199,7 +226,7 @@ internal class ReplayHistoryCache(
                     withContext(Dispatchers.Default) {
                         diskLock.withLock {
                             if (namespace != null && revision == (symbolRevisions[symbol] ?: 0L)) {
-                                cache(namespace).saveRange(symbol to frame, confirmed, CandleHistorySpan(span.start, confirmedEnd), asOf)
+                                cache(namespace, priceDecimals).saveRange(symbol to frame, confirmed, CandleHistorySpan(span.start, confirmedEnd), asOf)
                             }
                         }
                     }
@@ -222,13 +249,14 @@ internal class ReplayHistoryCache(
         }
         return withContext(Dispatchers.Default) {
             val fresh = results.flatMap { it.second.candles }
-            val candles = mergeCandleHistory(cached, fresh)
-            val warnings = results.mapNotNull { it.second.warning }.distinct()
+            val supplemental = mergeCandleHistory(cached, fresh)
+            val candles = if (local.candles.isEmpty()) supplemental else mergeCandleHistory(supplemental, local.candles)
+            val warnings = (listOfNotNull(archived.warning) + results.mapNotNull { it.second.warning }).distinct()
             val replies = results.mapNotNull { it.second.requestStatistics }
             val requests = replies.takeIf { it.isNotEmpty() }?.let {
                 HistoricalRequestStatistics(it.sumOf { reply -> reply.requests }, it.maxOf { reply -> reply.largestReply })
             }
-            val counts = ReplayHistoryCounts(candles.size - fresh.size, fresh.size, requests)
+            val counts = ReplayHistoryCounts(supplemental.size - fresh.size, fresh.size, requests, local.candles.size)
             failed?.let { (span, cause) -> throw ReplayHistorySegmentFailure(counts, symbol, frame, span, results.size, chunks.size, cause) }
             ReplayLoadedHistory(HistoricalRangeResult(candles, warnings.takeIf { it.isNotEmpty() }?.joinToString("；"),
                 cacheable = results.all { it.second.cacheable }, requestStatistics = requests),

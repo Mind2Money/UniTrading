@@ -561,7 +561,7 @@ private fun ReplayCacheSettingsRow(cache: ReplayHistoryCache) {
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()).testTag("replay-cache-settings"),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("按券商登录、品种和周期保存回放历史。留空使用券商可用范围，设置根数后保留最新 K 线。",
+                Text("券商补齐的数据按登录、品种和周期写入 KXZ 回放缓存。根数上限和清理操作只应用于这部分数据。",
                     style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {

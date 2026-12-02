@@ -26,7 +26,7 @@ import kotlin.test.assertNotNull
 class ReplaySetupUiTest {
     @get:Rule val compose = createComposeRule()
     @Test fun defaultsAndNoDailyStopFollowTotalLoss() {
-        val broker = OfflineOrderBroker()
+        val broker = OfflineOrderBroker(replaySymbols = true)
         val ready = AtomicReference<ReplayPrepared?>(null)
         compose.setContent { TradingTheme {
             ReplaySetupDialog(broker, ReplayHistoryCache(), broker.instruments, broker.spec,
@@ -57,7 +57,7 @@ class ReplaySetupUiTest {
         assertEquals(risk.maxDrawdownMicros, risk.maxDailyLossMicros)
     }
     @Test fun setupOmitsOnlyTheRequestedExplanations() {
-        val broker = OfflineOrderBroker()
+        val broker = OfflineOrderBroker(replaySymbols = true)
         compose.setContent { TradingTheme {
             ReplaySetupDialog(broker, ReplayHistoryCache(), broker.instruments, broker.spec,
                 ChartTimeZone.SHANGHAI, broker.time, Timeframe.M5, IntervalOptions(), false, onDismiss = {}, onReady = {})
@@ -77,7 +77,7 @@ class ReplaySetupUiTest {
         ImageIO.write(compose.onNodeWithTag("replay-setup").captureToImage().toAwtImage(), "png", File(folder, "setup.png"))
     }
     @Test fun failedLoadStaysOnSetupAndAllowsRetry() {
-        val base = OfflineOrderBroker()
+        val base = OfflineOrderBroker(replaySymbols = true)
         val broker = object : BrokerPlugin by base {
             override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long) =
                 HistoricalRangeResult(emptyList())
@@ -95,7 +95,7 @@ class ReplaySetupUiTest {
         assertFalse(ready.get())
     }
     @Test fun cancellingTheLoadNeverOpensReplay() {
-        val base = OfflineOrderBroker()
+        val base = OfflineOrderBroker(replaySymbols = true)
         val started = AtomicInteger(0)
         val cancelled = AtomicInteger(0)
         val ready = AtomicBoolean(false)

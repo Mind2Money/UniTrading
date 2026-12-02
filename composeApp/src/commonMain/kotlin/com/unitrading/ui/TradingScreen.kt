@@ -1662,7 +1662,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             replayInput = ReplayInput(chosen, ready.initialFrame, replayRegular,
                                 chartPreferences.chartTimeZone, ready.data[chosen.symbol to replaySourceFrame].orEmpty(), indicatorSettings.indicators.toList(),
                                 replaySourceFrame, ready.instruments, intervals, priceAxis, skipConfirmation, ready.riskConfig,
-                                plugin.capabilities.secondHistory, minuteCounts = ready.minuteCounts)
+                                plugin.capabilities.secondHistory && !ready.minuteReplay, minuteCounts = ready.minuteCounts,
+                                minuteReplay = ready.minuteReplay)
                         })
                     replayInput?.let { input -> HistoricalReplayDialog(input, replayRevision, records = runtime.replayRecords, intervals = intervals, tablet = tablet, phone = phoneScreen,
                         tradingDayDivider = chartPreferences.tradingDayDivider,
@@ -1670,7 +1671,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         watch = { sym, frame ->
                             val series = sym to frame
                             val ready = replayPrepared
-                            if (ready != null && ready.instruments.any { it.symbol == sym } && series !in replaySeries && series !in replayLoading) {
+                            if (ready != null && ready.instruments.any { it.symbol == sym } && series !in replaySeries && series !in replayLoading &&
+                                (!ready.minuteReplay || frame == Timeframe.M1 ||
+                                    frame == Timeframe.D1 && replayArchiveProduct(sym) != null)) {
                                 replayLoading[series] = true
                                 val generation = replayGeneration
                                 val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
@@ -1679,8 +1682,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         val result = runtime.replayHistory.load(plugin, sym, frame, from, until,
                                             cacheEnabled = desktopStyle, useCache = ready.useCache).result
                                         if (generation == replayGeneration) {
-                                            replaySeries[series] = result.candles.sortedBy { it.timeMs }
-                                            replayError = result.warning ?: if (result.candles.isEmpty()) "券商没有 $sym ${frame.label} 的历史数据" else null
+                                            replaySeries[series] = result.candles
+                                            replayError = result.warning ?: if (result.candles.isEmpty()) "$sym ${frame.label} 在所选日期内没有数据" else null
                                             replayRevision++
                                         }
                                     } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
