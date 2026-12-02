@@ -1647,7 +1647,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                         }, singleRow = singleLine)
                     if (replaySetup) ReplaySetupDialog(plugin, runtime.replayHistory, catalog.instruments, selectedInstrument, chartPreferences.chartTimeZone,
-                        market.simulatedTimeMs, selectedFrame, intervals, chartPreferences.sessionForChart(target) == ChartSession.REGULAR, tablet = tablet, onDismiss = { replaySetup = false }, onReady = { ready ->
+                        market.simulatedTimeMs, selectedFrame, intervals, chartPreferences.sessionForChart(target) == ChartSession.REGULAR,
+                        tablet = tablet, cacheAvailable = desktopStyle, onDismiss = { replaySetup = false }, onReady = { ready ->
                             replaySetup = false; replayPrepared = ready; replayGeneration++; replayError = ready.warnings.takeIf { it.isNotEmpty() }?.joinToString("；")
                             replayJobs.values.toList().forEach { it.cancel() }; replayJobs.clear()
                             replaySeries.clear(); replaySeries.putAll(ready.data); replayLoading.clear(); replayRevision++
@@ -1660,7 +1661,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }
                             replayInput = ReplayInput(chosen, ready.initialFrame, replayRegular,
                                 chartPreferences.chartTimeZone, ready.data[chosen.symbol to replaySourceFrame].orEmpty(), indicatorSettings.indicators.toList(),
-                                replaySourceFrame, ready.instruments, intervals, priceAxis, skipConfirmation, ready.riskConfig, plugin.capabilities.secondHistory)
+                                replaySourceFrame, ready.instruments, intervals, priceAxis, skipConfirmation, ready.riskConfig,
+                                plugin.capabilities.secondHistory, minuteCounts = ready.minuteCounts)
                         })
                     replayInput?.let { input -> HistoricalReplayDialog(input, replayRevision, records = runtime.replayRecords, intervals = intervals, tablet = tablet, phone = phoneScreen,
                         tradingDayDivider = chartPreferences.tradingDayDivider,
@@ -1675,7 +1677,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     try {
                                         val (from, until) = ready.range.forFrame(frame)
                                         val result = runtime.replayHistory.load(plugin, sym, frame, from, until,
-                                            enabled = ready.cacheEnabled).result
+                                            cacheEnabled = desktopStyle, useCache = ready.useCache).result
                                         if (generation == replayGeneration) {
                                             replaySeries[series] = result.candles.sortedBy { it.timeMs }
                                             replayError = result.warning ?: if (result.candles.isEmpty()) "券商没有 $sym ${frame.label} 的历史数据" else null
@@ -1691,7 +1693,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         },
                         drawingDefaults = runtime.drawingLibrary,
                         globalDrawings = runtime.globalDrawings,
-                        historyError = replayError, historyBroker = plugin, useHistoryCache = replayPrepared?.cacheEnabled ?: true,
+                        historyError = replayError, historyBroker = plugin,
+                        replayHistoryRange = { symbol, frame, from, until ->
+                            runtime.replayHistory.load(plugin, symbol, frame, from, until,
+                                cacheEnabled = desktopStyle, useCache = replayPrepared?.useCache ?: true).result
+                        },
                         onDismiss = { replayGeneration++; replayJobs.values.toList().forEach { it.cancel() }; replayJobs.clear(); replaySeries.clear(); replayLoading.clear(); replayPrepared = null; replayError = null; replayInput = null }) }
                 }
                 @Composable fun workspaceView(workspace: String, m: Modifier, ownToolbar: Boolean) {
@@ -2642,7 +2648,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
                                 modifier = Modifier.weight(1f).fillMaxWidth(), onConnectRithmic = connectRithmic, barActions = { barStatus() }, updates = updates,
                                 showOrderLayout = !nativeDesktop && !tablet, showChartSessionControls = !desktopStyle || !splitAvailable,
-                                showDesktopExitSetting = nativeDesktop)
+                                showDesktopExitSetting = nativeDesktop, showReplayCache = desktopStyle)
                         }
                     }
                 }) {
@@ -2666,7 +2672,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
                                 modifier = Modifier.fillMaxSize(), onClose = { showSettings = false }, onConnectRithmic = connectRithmic, updates = updates,
                                 showOrderLayout = !nativeDesktop && !tablet, showChartSessionControls = !desktopStyle || !splitAvailable,
-                                showDesktopExitSetting = nativeDesktop)
+                                showDesktopExitSetting = nativeDesktop, showReplayCache = desktopStyle)
                         }
                     }
                 }

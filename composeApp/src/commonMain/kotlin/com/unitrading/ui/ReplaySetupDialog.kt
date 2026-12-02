@@ -14,9 +14,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.ChartTimeZone
-import com.unitrading.app.CandleCacheProvider
 import com.unitrading.app.ReplayHistoryCache
-import com.unitrading.app.candleCacheProviderForBroker
+import com.unitrading.app.ReplayHistoryCounts
 import com.unitrading.broker.*
 import com.unitrading.chart.parseChartTime
 import com.unitrading.chart.IntervalOptions
@@ -56,9 +55,18 @@ internal fun replayDateRange(start: String, end: String, zone: ChartTimeZone): R
 }.getOrNull()
 
 internal data class ReplayPrepared(val instruments: List<Instrument>, val range: ReplayDateRange,
-    val data: Map<Pair<String, Timeframe>, List<Candle>>, val warnings: List<String>, val cacheEnabled: Boolean = true,
-    val cacheHits: Int = 0, val downloaded: Int = 0, val initialFrame: Timeframe = Timeframe.M1,
-    val riskConfig: ReplayRiskConfig = defaultReplayRiskConfig())
+    val data: Map<Pair<String, Timeframe>, List<Candle>>, val warnings: List<String>, val useCache: Boolean = true,
+    val initialFrame: Timeframe = Timeframe.M1, val riskConfig: ReplayRiskConfig = defaultReplayRiskConfig(),
+    val minuteCounts: Map<String, ReplayHistoryCounts> = emptyMap())
+
+@Composable
+internal fun ReplayMinuteHistorySummary(symbol: String, counts: ReplayHistoryCounts) {
+    val requests = counts.requests
+    val batches = if (requests == null) "" else " · ${requests.requests} 次请求 · 单次最多 ${requests.largestReply} 根"
+    Text("$symbol 1m · 本次载入 ${counts.fromCache + counts.fromBroker} 根 · 回放缓存 ${counts.fromCache} 根 · 券商返回 ${counts.fromBroker} 根$batches",
+        modifier = Modifier.testTag("replay-minute-history-$symbol"), style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
 
 internal fun isReplayFuture(instrument: Instrument): Boolean = instrument.isContinuous ||
     instrument.category.contains("期货", true) || instrument.category.contains("future", true) || instrument.name.contains("future", true)
@@ -67,7 +75,7 @@ internal fun isReplayFuture(instrument: Instrument): Boolean = instrument.isCont
 @Composable
 internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, instruments: List<Instrument>, initial: Instrument,
     zone: ChartTimeZone, referenceTime: Long, initialFrame: Timeframe, intervals: IntervalOptions, initialRegular: Boolean,
-    tablet: Boolean = false,
+    tablet: Boolean = false, cacheAvailable: Boolean = true,
     onDismiss: () -> Unit, onReady: (ReplayPrepared) -> Unit) {
     val today = remember(referenceTime, zone) { Instant.fromEpochMilliseconds(referenceTime.takeIf { it > 0 } ?: Clock.System.now().toEpochMilliseconds())
         .toLocalDateTime(TimeZone.of(zone.zoneId)).date }
@@ -97,8 +105,8 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
     val selected = remember { mutableStateMapOf<String, Instrument>().also { if (isReplayFuture(initial)) it[initial.symbol] = initial } }
     var error by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableStateOf<String?>(null) }
-    val cacheAllowed = candleCacheProviderForBroker(broker.descriptor.id) != CandleCacheProvider.RITHMIC
-    var useCache by remember(broker) { mutableStateOf(cacheAllowed) }
+    var minuteCounts by remember { mutableStateOf(emptyMap<String, ReplayHistoryCounts>()) }
+    var useCache by remember(broker, cacheAvailable) { mutableStateOf(cacheAvailable) }
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }
     val loading = progress != null
@@ -205,19 +213,20 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                             enabled = !loading, tag = "replay-overnight-allow", onCheckedChange = { allowOvernight = it }, modifier = modifier)
                     }
                     @Composable fun CacheOption(modifier: Modifier) {
-                        ReplayOptionCard("优先使用 K 线缓存", "与主图共用。关闭后从券商重新读取", useCache,
+                        ReplayOptionCard("优先读取回放缓存", "缺失时向券商请求。关闭后可实测券商返回数量", useCache,
                             enabled = !loading, tag = "replay-use-cache", onCheckedChange = { useCache = it }, modifier = modifier)
                     }
                     if (maxWidth >= 540.dp) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OvernightOption(Modifier.weight(1f))
-                        if (cacheAllowed) CacheOption(Modifier.weight(1f))
+                        if (cacheAvailable) CacheOption(Modifier.weight(1f))
                     } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OvernightOption(Modifier.fillMaxWidth())
-                        if (cacheAllowed) CacheOption(Modifier.fillMaxWidth())
+                        if (cacheAvailable) CacheOption(Modifier.fillMaxWidth())
                     }
                 }
                 if (!allowOvernight) OutlinedTextField(cutoffText, { cutoffText = it }, label = { Text("每日平仓时间（芝加哥）") }, singleLine = true, enabled = !loading, modifier = Modifier.fillMaxWidth().testTag("replay-overnight-cutoff"))
                 progress?.let { Text(it, Modifier.testTag("replay-load-progress"), color = MaterialTheme.colorScheme.primary) }
+                minuteCounts.forEach { (symbol, counts) -> ReplayMinuteHistorySummary(symbol, counts) }
                 error?.let { Text(it, Modifier.testTag("replay-load-error"), color = MaterialTheme.colorScheme.error) }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = { job?.cancel(); progress = null; onDismiss() }) { Text(if (loading) "取消加载" else "取消") }
@@ -229,16 +238,21 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                         if (selected.isEmpty()) { error = "请至少选择一个品种"; return@Button }
                         val chosen = selected.values.toList()
                         error = null
+                        minuteCounts = emptyMap()
                         progress = "正在准备历史数据…"
                         job = scope.launch {
                             try {
                                 val sourceFrame = if (initialRegular && frame.isSeconds) Timeframe.ofSeconds(1) else if (frame.isSeconds) frame else Timeframe.M1
                                 val values = coroutineScope { chosen.flatMap { instrument -> listOf(Timeframe.M1, Timeframe.D1, sourceFrame).distinct().map { requested -> async {
                                     val (from, until) = range.forFrame(requested)
-                                    val loaded = cache.load(broker, instrument.symbol, requested, from, until, enabled = useCache) { done, total, cached ->
+                                    val loaded = cache.load(broker, instrument.symbol, requested, from, until,
+                                        cacheEnabled = cacheAvailable, useCache = useCache) { done, total, cached ->
                                         progress = if (total == 0) "已从缓存读取 ${instrument.symbol} · ${requested.label}"
                                             else "正在补充 ${instrument.symbol} · ${requested.label} · $done/$total 段" +
                                                 if (cached > 0) "（已读取本地缓存）" else ""
+                                    }
+                                    if (cacheAvailable && requested == Timeframe.M1 && broker.descriptor.environment != BrokerEnvironment.LOCAL_DEMO) {
+                                        minuteCounts = minuteCounts + (instrument.symbol to loaded.counts)
                                     }
                                     Triple(instrument, requested, loaded)
                                 } } }.awaitAll() }
@@ -252,8 +266,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                                     result.warning?.let { warnings += "${instrument.symbol}：$it" }
                                 }
                                 currentCoroutineContext().ensureActive()
-                                onReady(ReplayPrepared(chosen, range, data, warnings.distinct(), useCache,
-                                    values.sumOf { it.third.cacheHits }, values.sumOf { it.third.downloaded }, frame, config))
+                                onReady(ReplayPrepared(chosen, range, data, warnings.distinct(), useCache, frame, config, minuteCounts))
                             } catch (cancel: CancellationException) { throw cancel }
                             catch (failure: Exception) { error = failure.message ?: "历史数据读取失败" }
                             finally { progress = null }

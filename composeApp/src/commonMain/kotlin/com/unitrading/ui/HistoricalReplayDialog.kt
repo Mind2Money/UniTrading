@@ -43,6 +43,7 @@ import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.unitrading.app.ChartTimeZone
+import com.unitrading.app.ReplayHistoryCounts
 import com.unitrading.app.ChartSession
 import com.unitrading.app.ChartUndoCoordinator
 import com.unitrading.app.IndicatorController
@@ -72,7 +73,8 @@ internal data class ReplayInput(val instrument: Instrument, val timeframe: Timef
     val rawFrame: Timeframe = timeframe, val instruments: List<Instrument> = listOf(instrument),
     val intervals: IntervalOptions = IntervalOptions(), val priceAxis: PriceAxisSettings = PriceAxisSettings(),
     val skipConfirmation: Boolean = false,
-    val riskConfig: ReplayRiskConfig = defaultReplayRiskConfig(), val secondHistory: Boolean = false)
+    val riskConfig: ReplayRiskConfig = defaultReplayRiskConfig(), val secondHistory: Boolean = false,
+    val minuteCounts: Map<String, ReplayHistoryCounts> = emptyMap())
 
 /** Hide the broker's continuous-series caveat in replay, without hiding actual data-loading errors. */
 internal fun visibleReplayHistoryError(message: String?): String? = message?.split("；")
@@ -92,7 +94,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     globalDrawings: DrawingLibrary? = null,
     historyError: String? = null,
     historyBroker: BrokerPlugin? = null,
-    useHistoryCache: Boolean = true,
+    replayHistoryRange: (suspend (String, Timeframe, Long, Long) -> HistoricalRangeResult)? = null,
     intervals: IntervalOptions = input.intervals,
     tablet: Boolean = false,
     phone: Boolean = false,
@@ -138,7 +140,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
                     changeSymbol = { symbol -> input.instruments.firstOrNull { it.symbol == symbol }?.let {
                         selected = it; fineSnapshot = null; watch(symbol, input.rawFrame)
                     } }, history = history, watch = watch, revision = revision, drawingDefaults = drawingDefaults, globalDrawings = globalDrawings, historyError = historyError,
-                    historyBroker = historyBroker, useHistoryCache = useHistoryCache,
+                    historyBroker = historyBroker, replayHistoryRange = replayHistoryRange,
                     records = records, temporaryRecords = temporaryRecords, intervals = intervals, tablet = tablet, phone = phone,
                     tradingDayDivider = tradingDayDivider,
                     fullscreen = fullscreen, onFullscreenChange = { fullscreen = it }, onDismiss = onDismiss)
@@ -152,7 +154,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     changeSymbol: (String) -> Unit,
     history: (String, Timeframe) -> List<Candle>, watch: (String, Timeframe) -> Unit,
     revision: Long, drawingDefaults: DrawingLibrary?, globalDrawings: DrawingLibrary?, historyError: String?, records: ReplayRecords?,
-    historyBroker: BrokerPlugin?, useHistoryCache: Boolean,
+    historyBroker: BrokerPlugin?, replayHistoryRange: (suspend (String, Timeframe, Long, Long) -> HistoricalRangeResult)?,
     temporaryRecords: MutableList<ReplayRecord>, intervals: IntervalOptions, tablet: Boolean, phone: Boolean,
     tradingDayDivider: TradingDayDividerSettings,
     fullscreen: Boolean, onFullscreenChange: (Boolean) -> Unit, onDismiss: () -> Unit) {
@@ -789,6 +791,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             }
             Spacer(Modifier.height(4.dp))
         }
+        if (!fullscreen) input.minuteCounts[spec.symbol]?.let { ReplayMinuteHistorySummary(spec.symbol, it) }
         visibleReplayHistoryError(historyError)?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("replay-history-error")) }
         Box(Modifier.fillMaxWidth().weight(1f).then(if (fullscreen) Modifier.testTag("replay-fullscreen-workspace") else Modifier)) {
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(if (tablet) 6.dp else 12.dp)) {
@@ -863,8 +866,15 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 else completed
                             }
                         }
-                        val olderHistory = remember(historyBroker, spec.symbol, frame, cellRegular, useHistoryCache) {
-                            historyBroker?.let { DesktopOlderHistory(it, spec.symbol, frame, cellRegular, scope, useHistoryCache) }
+                        val currentHistoryRange by rememberUpdatedState(replayHistoryRange)
+                        val olderHistory = remember(historyBroker, spec.symbol, frame, cellRegular) {
+                            historyBroker?.let { broker ->
+                                DesktopOlderHistory(broker, spec.symbol, frame, cellRegular, scope, useCache = false,
+                                    fetchRange = { source, from, until ->
+                                        currentHistoryRange?.invoke(spec.symbol, source, from, until)
+                                            ?: broker.historicalRange(spec.symbol, source, from, until)
+                                    })
+                            }
                         }
                         DisposableEffect(olderHistory) { onDispose { olderHistory?.dispose() } }
                         val shown = remember(visible, olderHistory?.older, selectingBar) {

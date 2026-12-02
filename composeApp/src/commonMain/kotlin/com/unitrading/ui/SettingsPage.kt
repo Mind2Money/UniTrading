@@ -31,6 +31,7 @@ import com.unitrading.app.AppUpdates
 import com.unitrading.app.CandleCacheProvider
 import com.unitrading.app.ChartPreferencesController
 import com.unitrading.app.OrderPanelLayout
+import com.unitrading.app.ReplayHistoryCache
 import com.unitrading.app.TradingKeys
 import com.unitrading.app.TradingPreferences
 import com.unitrading.app.TradingRuntime
@@ -64,6 +65,7 @@ internal fun SettingsPage(
     showOrderLayout: Boolean = true,
     showChartSessionControls: Boolean = true,
     showDesktopExitSetting: Boolean = false,
+    showReplayCache: Boolean = false,
 ) {
     val colors = TradingColors
     val scheme = MaterialTheme.colorScheme
@@ -209,7 +211,7 @@ internal fun SettingsPage(
             SettingsSection("外观与图表", Modifier.testTag("settings-appearance-section")) {
                 SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.Language, "settings-chart-timezone",
                     { chooseChartTimeZone = true }, navigates = true)
-                SettingsRow("Tradovate K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", AppIcons.Candlestick,
+                SettingsRow("Tradovate 图表 K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", AppIcons.Candlestick,
                     "settings-candle-cache", {
                         countInput = candleCount.toString()
                         selectedSymbols = emptySet()
@@ -217,6 +219,7 @@ internal fun SettingsPage(
                         manageCandleCache = true
                         preferenceScope.launch { candleSettings.refresh(cacheProvider) }
                     }, navigates = true)
+                if (showReplayCache) ReplayCacheSettingsRow(runtime.replayHistory)
                 ListItem(headlineContent = { Text("商品代码与周期水印") },
                     supportingContent = { Text("在图表背景显示当前品种和周期") },
                     leadingContent = { Icon(AppIcons.Candlestick, contentDescription = null) },
@@ -305,11 +308,11 @@ internal fun SettingsPage(
     if (editTradingDayDivider) TradingDayDividerDialog(runtime.chartPreferences) { editTradingDayDivider = false }
     if (manageCandleCache) AlertDialog(
         onDismissRequest = { manageCandleCache = false },
-        title = { Text("Tradovate K 线缓存") },
+        title = { Text("Tradovate 图表 K 线缓存") },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("每个品种、周期和时段后台先缓存约 ${candleSettings.minimum} 根。向左拖动或回放请求更多历史时，按需增加到设置的上限。可设置 ${candleSettings.minimum} 至 ${candleSettings.maximum} 根，更改后重新连接行情生效。",
+                Text("每个品种、周期和时段后台先缓存约 ${candleSettings.minimum} 根。向左拖动请求更多历史时，按需增加到设置的上限。可设置 ${candleSettings.minimum} 至 ${candleSettings.maximum} 根，更改后重新连接行情生效。",
                     style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -531,6 +534,83 @@ internal fun SettingsRow(
         modifier = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick).testTag(tag),
         colors = settingsRowColors(),
     )
+}
+
+@Composable
+private fun ReplayCacheSettingsRow(cache: ReplayHistoryCache) {
+    val limit by cache.limit.collectAsState()
+    var open by remember { mutableStateOf(false) }
+    val detail = limit?.let { "每品种、周期最多 $it 根" } ?: "按券商可用范围保留"
+    SettingsRow("回放 K 线缓存", "$detail · 查看占用与清理", AppIcons.History, "settings-replay-cache",
+        { open = true }, navigates = true)
+    if (!open) return
+
+    val usage by cache.usage.collectAsState()
+    val error by cache.error.collectAsState()
+    var countInput by remember { mutableStateOf(limit?.toString().orEmpty()) }
+    var deleting by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val count = countInput.toIntOrNull()
+    val valid = countInput.isEmpty() || count != null && count > 0
+    LaunchedEffect(cache) { cache.refresh() }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) open = false },
+        title = { Text("回放 K 线缓存") },
+        text = {
+            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()).testTag("replay-cache-settings"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("按券商登录、品种和周期保存回放历史。留空使用券商可用范围，设置根数后保留最新 K 线。",
+                    style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(countInput, { countInput = it.filter { digit -> digit in '0'..'9' }.take(10) },
+                        label = { Text("缓存根数") }, placeholder = { Text("默认") }, singleLine = true,
+                        enabled = !busy, isError = !valid, modifier = Modifier.weight(1f).testTag("replay-cache-count-input"))
+                    TextButton(onClick = {
+                        busy = true
+                        scope.launch {
+                            try { if (cache.setLimit(count)) countInput = cache.limit.value?.toString().orEmpty() }
+                            finally { busy = false }
+                        }
+                    }, enabled = !busy && valid && (count != limit || error != null),
+                        modifier = Modifier.testTag("replay-cache-count-save")) { Text("保存") }
+                }
+                if (!valid) Text("请输入大于 0 的有效根数。", color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
+                HorizontalDivider()
+                Text("本机回放缓存", style = MaterialTheme.typography.titleSmall)
+                if (usage.isEmpty()) Text("当前没有回放缓存。", style = MaterialTheme.typography.bodySmall)
+                for ((symbol, bytes) in usage) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(symbol, Modifier.weight(1f))
+                        Text(candleCacheSizeLabel(bytes), color = TradingColors.Muted)
+                        TextButton(onClick = { deleting = symbol }, enabled = !busy,
+                            modifier = Modifier.testTag("replay-cache-delete-$symbol")) { Text("清理") }
+                    }
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = { TextButton(onClick = { open = false }, enabled = !busy) { Text("关闭") } },
+    )
+    deleting?.let { symbol ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) deleting = null },
+            title = { Text("清理 $symbol 的回放缓存") },
+            text = { Text("清理该品种在本机保存的全部回放周期。下次回放将重新向券商请求。") },
+            confirmButton = { TextButton(onClick = {
+                deleting = null
+                busy = true
+                scope.launch {
+                    try { cache.clear(symbol) }
+                    finally { busy = false }
+                }
+            }, modifier = Modifier.testTag("replay-cache-confirm-delete")) { Text("清理") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
+        )
+    }
 }
 
 private fun candleCacheSizeLabel(bytes: Long): String {

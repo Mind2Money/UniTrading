@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.unitrading.broker.BrokerPlugin
 import com.unitrading.broker.CandleHistorySpan
+import com.unitrading.broker.HistoricalRangeResult
 import com.unitrading.broker.lowerBound
 import com.unitrading.broker.mergeCandleHistory
 import com.unitrading.broker.regularBucketEnd
@@ -19,6 +20,9 @@ import kotlinx.coroutines.launch
 /** Additional pages are temporary: the broker's recent, bounded cache stays anchored to the latest bars. */
 internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val symbol: String, private val frame: Timeframe,
     private val regular: Boolean, private val scope: CoroutineScope, private val useCache: Boolean = true,
+    private val fetchRange: suspend (Timeframe, Long, Long) -> HistoricalRangeResult = { source, from, until ->
+        broker.historicalRange(symbol, source, from, until)
+    },
     private val writeCache: (suspend (CandleHistorySpan, List<Candle>, Boolean) -> Unit)? = null) {
     var older by mutableStateOf(emptyList<Candle>())
         private set
@@ -66,7 +70,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                 var attempts = 0
                 while (found.isEmpty() && end > 0 && attempts++ < 3) {
                     val start = (end - window).coerceAtLeast(0L).let { if (regularIntraday) it / day * day else it }
-                    val response = broker.historicalRange(symbol, source, start, end)
+                    val response = fetchRange(source, start, end)
                     check(response.cacheable) { response.warning ?: "数据源无法确认更早历史" }
                     found = if (regularIntraday) aggregateRegularMinutes(symbol, frame, response.candles, start)
                         else response.candles
