@@ -2,7 +2,7 @@
 
 ## 简体中文
 
-- Tradovate 连续合约用同时间戳的两根已收盘 5 分钟 K 线确认报价月份。出现换月迹象时，改用最近三根已收盘的 1 分钟 K 线核对。月份绑定后，在每周 Globex 开盘或手动刷新时重新核对。
+- Tradovate 连续合约比较最近两根已收盘的 5 分钟 K 线。同一时间的收盘价只需有一根唯一匹配月份。两根 K 线指向不同月份或出现其他换月迹象时，改用最近三根已收盘的 1 分钟 K 线核对。月份绑定后，在每周 Globex 开盘或手动刷新时重新核对。
 - 桌面和平板为 Tradovate 和 Rithmic 使用独立的回放 K 线缓存。回放优先读取本机已有历史，可在设置中调整保留根数并按品种清理。
 - Tradovate 的 1 分钟回放历史按每段最多 15 天读取。长区间请求中途失败时，已确认的分段可在重试时复用，界面会显示失败区间和已返回的根数。
 - 回放支持 ES、NQ、GC、CL、MES、MNQ、MGC、MCL 连续合约，最早日期由各品种的本地 1 分钟 KXZ 决定。按整分钟请求已收线的缺失区间，券商补齐数据单独写入 KXZ 回放缓存。
@@ -15,7 +15,7 @@
 
 ## English
 
-- Tradovate continuous contracts match the quote month using two completed 5-minute candles with the same timestamps. A possible rollover triggers a check of the latest three completed 1-minute candles. A bound month is checked again at the weekly Globex open or on manual refresh.
+- Tradovate continuous contracts compare the two latest completed 5-minute candles. One exact close at the same timestamp can identify a unique quote month. Conflicting matches or other signs of a rollover trigger a check of the latest three completed 1-minute candles. A bound month is checked again at the weekly Globex open or on manual refresh.
 - Desktop and tablet replay use a separate historical candle cache for Tradovate and Rithmic. Replay reads saved ranges first, with per-series retention and per-instrument clearing in Settings.
 - Tradovate 1-minute replay history is fetched in segments of up to 15 days. Completed segments can be reused on retry, and the replay setup reports the failed interval and the bar count already received.
 - Replay supports the continuous ES, NQ, GC, CL, MES, MNQ, MGC, and MCL contracts. Each local minute KXZ file sets the earliest selectable date for its product. Broker requests fill minute-aligned gaps through the last closed bar and store the results in separate KXZ replay caches.

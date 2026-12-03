@@ -429,6 +429,21 @@ class ContinuousContractsTest {
         assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
     }
 
+    @Test fun usesOneMatchingFiveMinuteCloseWhenTheOtherIsMissingOrDifferent() = runTest {
+        for (otherClose in listOf(null, 550_075L)) {
+            val wire = Wire().apply {
+                matchFiveMinuteCloses()
+                fiveMinuteCloses = fiveMinuteCloses + ("@MES" to listOf(550_000L, otherClose))
+            }
+            val broker = ready(wire)
+            val instrument = broker.instruments.single { it.symbol == "@MES" }
+            assertEquals("MESZ6", instrument.quoteSymbol)
+            assertEquals("MESZ6", instrument.executionSymbol)
+            assertTrue(wire.closeRequests.all { it["chartDescription"]!!.jsonObject.long("elementSize") == 5L })
+            assertTrue(wire.quoteSubscriptions.contains("MESZ6"))
+        }
+    }
+
     @Test fun closedPriceReferenceDisplaysLastQuoteButNeverAuthorizesOrder() = runTest {
         val wire = Wire().apply { closedPriceFixture = true; clock = timestamp("2026-12-31T23:15:00Z")!! }
         val broker = ready(wire)

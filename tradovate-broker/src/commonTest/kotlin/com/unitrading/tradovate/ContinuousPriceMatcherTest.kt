@@ -44,6 +44,24 @@ class ContinuousPriceMatcherTest {
             ambiguous + ("MGCG7" to listOf(bar(window.start, 99)))).month)
     }
 
+    @Test fun eitherClosedFiveMinuteBarCanIdentifyTheOnlyMatchingMonth() {
+        val window = continuousCloseWindow(timestamp("2026-12-01T15:13:00Z")!!, rollover = false)
+        val reference = window.times.mapIndexed { index, time -> bar(time, 100 + index.toLong()) }
+        for (matchedIndex in reference.indices) {
+            val dated = mapOf(
+                "MESZ6" to reference.mapIndexed { index, candle ->
+                    if (index == matchedIndex) candle else bar(candle.timeMs, 97)
+                },
+                "MESH7" to window.times.map { bar(it, 96) },
+            )
+            val match = ContinuousCloseMatch("MESZ6", false)
+            assertEquals(match, matchContinuousCloses(window, reference, dated, previousMonth = "MESZ6"))
+            assertEquals(match, matchContinuousCloses(window, listOf(reference[matchedIndex]), dated))
+            assertNull(matchContinuousCloses(window, listOf(reference[matchedIndex]),
+                dated + ("MESH7" to emptyList())).month)
+        }
+    }
+
     @Test fun conflictingFiveMinuteClosesFlagRolloverAndRequireThreeClosedMinutes() {
         val now = timestamp("2026-12-01T15:13:00Z")!!
         val five = continuousCloseWindow(now, rollover = false)
@@ -52,6 +70,8 @@ class ContinuousPriceMatcherTest {
         val crossed = mapOf("MGCZ6" to listOf(bar(first, 100), bar(second, 99)),
             "MGCG7" to listOf(bar(first, 105), bar(second, 101)))
         assertEquals(ContinuousCloseMatch(null, true), matchContinuousCloses(five, reference, crossed))
+        assertEquals(ContinuousCloseMatch(null, true), matchContinuousCloses(five, reference,
+            crossed + ("MGCJ7" to listOf(bar(first, 108), bar(second, 101)))))
         val minute = continuousCloseWindow(now, rollover = true)
         assertEquals(Timeframe.M1, minute.frame)
         assertEquals(3, minute.times.size)
@@ -59,6 +79,7 @@ class ContinuousPriceMatcherTest {
         val old = minute.times.map { bar(it, 100) }
         assertEquals("MGCG7", matchContinuousCloses(minute, new,
             mapOf("MGCZ6" to old, "MGCG7" to new)).month)
+        assertNull(matchContinuousCloses(minute, new.take(1), mapOf("MGCZ6" to old, "MGCG7" to new)).month)
         assertNull(matchContinuousCloses(minute, new, mapOf("MGCZ6" to old, "MGCG7" to new.drop(1))).month)
     }
 

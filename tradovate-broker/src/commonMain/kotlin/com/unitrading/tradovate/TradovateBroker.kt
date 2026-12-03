@@ -854,7 +854,8 @@ class TradovateBroker(
             suspend fun evidence(): ContinuousCloseMatch {
                 if (window.start < latestWeeklyOpen(now())) return ContinuousCloseMatch(null, false)
                 val reference = readMatchingCloses(socket, symbol, window)
-                if (window.times.any { at -> reference.none { it.timeMs == at } }) return ContinuousCloseMatch(null, false)
+                val availableCloses = window.times.count { at -> reference.any { it.timeMs == at && it.close > 0 } }
+                if (availableCloses < window.requiredCloses) return ContinuousCloseMatch(null, false)
                 val dated = coroutineScope {
                     months.map { month -> async { month.symbol to readMatchingCloses(socket, month.symbol, window) } }
                         .awaitAll().toMap()
@@ -872,7 +873,7 @@ class TradovateBroker(
             val month = months.firstOrNull { it.symbol == match.month }
             if (month == null) {
                 if (!rollover && previous == null && (force || priorCheck == null) && closedPriceReference(socket, symbol, months)) return
-                val status = if (rollover) "疑似换月，等待 1m 收盘价唯一匹配" else "等待两根 5m 收盘价唯一匹配"
+                val status = if (rollover) "疑似换月，等待 1m 收盘价唯一匹配" else "等待最近两根 5m 中至少一根唯一匹配"
                 pending(status, ContinuousCloseCheck(months,
                     nextCheckAt = maxOf(now() + 5_000, window.end + window.frame.millis + CONTINUOUS_CLOSE_GRACE_MS), rollover = rollover))
                 return
