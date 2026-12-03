@@ -23,7 +23,8 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
     private val fetchRange: suspend (Timeframe, Long, Long) -> HistoricalRangeResult = { source, from, until ->
         broker.historicalRange(symbol, source, from, until)
     },
-    private val writeCache: (suspend (CandleHistorySpan, List<Candle>, Boolean) -> Unit)? = null) {
+    private val writeCache: (suspend (CandleHistorySpan, List<Candle>, Boolean) -> Unit)? = null,
+    private val earliest: Long = 0L) {
     var older by mutableStateOf(emptyList<Candle>())
         private set
     var notice by mutableStateOf<String?>(null)
@@ -45,7 +46,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
     fun displayed(recent: List<Candle>): List<Candle> = if (older.isEmpty()) recent else mergeCandleHistory(older, recent)
 
     fun request(before: Long) {
-        if (before <= 0 || job?.isActive == true || attempted == before) return
+        if (before <= earliest || job?.isActive == true || attempted == before) return
         attempted = before
         notice = "正在读取更早的历史 K 线…"
         job = scope.launch {
@@ -68,8 +69,8 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                 var end = before
                 var found = emptyList<Candle>()
                 var attempts = 0
-                while (found.isEmpty() && end > 0 && attempts++ < 3) {
-                    val start = (end - window).coerceAtLeast(0L).let { if (regularIntraday) it / day * day else it }
+                while (found.isEmpty() && end > earliest && attempts++ < 3) {
+                    val start = (end - window).coerceAtLeast(0L).let { if (regularIntraday) it / day * day else it }.coerceAtLeast(earliest)
                     val response = fetchRange(source, start, end)
                     check(response.cacheable) { response.warning ?: "数据源无法确认更早历史" }
                     found = if (regularIntraday) aggregateRegularMinutes(symbol, frame, response.candles, start)

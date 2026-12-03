@@ -5,6 +5,13 @@ import com.unitrading.broker.Timeframe
 import kotlin.test.*
 
 class ReplayStepTest {
+    @Test fun sharedStepFollowsTheShortestVisibleChart() {
+        assertEquals(listOf(Timeframe.M1),
+            replayStepOptions(replayShortestVisibleFrame(listOf(Timeframe.M5, Timeframe.M1)), Timeframe.M1))
+        assertEquals(listOf(Timeframe.M1, Timeframe.M5),
+            replayStepOptions(replayShortestVisibleFrame(listOf(Timeframe.M15, Timeframe.H1, Timeframe.M5)), Timeframe.M1))
+    }
+
     @Test fun choicesAdvanceOnlyOverLoadedSourceBars() {
         assertEquals(listOf(1, 3, 5, 15).map(Timeframe::ofMinutes), replayStepOptions(Timeframe.M15, Timeframe.M1))
         assertEquals(listOf(Timeframe.M1), replayStepOptions(Timeframe.M1, Timeframe.M1))

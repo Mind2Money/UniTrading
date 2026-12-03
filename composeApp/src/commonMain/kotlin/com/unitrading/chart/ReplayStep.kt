@@ -12,6 +12,10 @@ internal fun replayStepCandidates(chart: Timeframe): List<Timeframe> {
         .distinct().sortedBy { it.seconds }
 }
 
+/** A common replay clock must advance no faster than the shortest visible chart interval allows. */
+internal fun replayShortestVisibleFrame(visibleFrames: List<Timeframe>): Timeframe =
+    visibleFrames.minBy(Timeframe::seconds)
+
 /** Only enable choices supported by the loaded source bars. */
 internal fun replayStepOptions(chart: Timeframe, source: Timeframe): List<Timeframe> {
     return replayStepCandidates(chart).filter { it.seconds >= source.seconds && it.seconds % source.seconds == 0 }

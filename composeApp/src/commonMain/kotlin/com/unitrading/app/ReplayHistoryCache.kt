@@ -131,6 +131,7 @@ internal class ReplayHistoryCache(
     }
 
     suspend fun firstMinute(symbol: String): Long? = archive?.firstMinute(symbol)
+    suspend fun firstDaily(symbol: String): Long? = archive?.firstDaily(symbol)
 
     /** Exclusive upper bound for candle opens. The minute that is still forming must never be replayed. */
     fun minuteHistoryEnd(): Long = now() / Timeframe.M1.millis * Timeframe.M1.millis

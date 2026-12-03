@@ -435,6 +435,7 @@ fun TradingChart(
     val currentQuote by rememberUpdatedState(quote)
     val currentDrawingLayer by rememberUpdatedState(drawingLayer)
     val currentTotal by rememberUpdatedState(candles.size)
+    val currentEarlierHistory by rememberUpdatedState(chrome.onNeedEarlierHistory)
     val currentLocked by rememberUpdatedState(locked)
     val orderVersions = orders.map { listOf(it.id, it.version, it.role, it.positionId, it.editable, it.filledLotsHundredths, it.request, it.protectionEditable) }
     val movedDraft = drag?.let { edit ->
@@ -790,10 +791,22 @@ fun TradingChart(
                         .pointerInput(accountKey, viewKey, size, priceColumn, selectedPosition?.id, selectedPosition?.version, orderVersions, draft, panes.size, axis.left, axis.mode, axis.lockRatio, axis.fitAllBars) {
                             var mode = ChartDragMode.NONE
                             var labelDragOffset = 0f
+                            var requestedAtLeftEdge = false
+                            fun panHistory(amount: Float) {
+                                viewport = viewport.pan(amount, plotWidth, currentTotal)
+                                // A short warmup can fit completely on screen, so its offset is clamped to zero.
+                                if (chrome.replayAxisSession != null && amount > 0f && viewport.offset == 0.0 && !requestedAtLeftEdge) {
+                                    currentCandles.firstOrNull()?.let {
+                                        requestedAtLeftEdge = true
+                                        currentEarlierHistory?.invoke(it.timeMs)
+                                    }
+                                }
+                            }
                             detectDragGestures(
                                 orientationLock = null,
                                 onDragStart = { down, _, _ ->
                                     val point = down.position
+                                    requestedAtLeftEdge = false
                                     crosshair = null
                                     mode = when {
                                         lineMenu != null || plotMenu != null -> ChartDragMode.NONE
@@ -820,12 +833,12 @@ fun TradingChart(
                                         ChartDragMode.PRICE -> { manualScale = currentScale.zoom(amount.y, instrument.tickSize * 4.0); ratio[0] = Double.NaN }
                                         ChartDragMode.TIME -> viewport = viewport.zoom(amount.x, plotWidth, currentTotal)
                                         ChartDragMode.PLOT -> {
-                                            viewport = viewport.pan(amount.x, plotWidth, currentTotal)
+                                            panHistory(amount.x)
                                             // Vertical finger/mouse drift while moving through time must not
                                             // cancel auto-fit. A manually set axis still pans in both directions.
                                             if (!(axis.fitAllBars && manualScale == null)) manualScale = (manualScale ?: currentScale).pan(amount.y)
                                         }
-                                        ChartDragMode.PANE -> viewport = viewport.pan(amount.x, plotWidth, currentTotal)
+                                        ChartDragMode.PANE -> panHistory(amount.x)
                                         ChartDragMode.NONE -> Unit
                                     }
                                 },

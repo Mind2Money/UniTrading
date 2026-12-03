@@ -23,6 +23,7 @@ internal data class ReplayRecord(
     val priceDecimals: Int? = null,
     val description: String = "",
     val startedAtMs: Long? = null,
+    val tradePriceDecimals: Map<String, Int> = emptyMap(),
 )
 
 internal class ReplayRecords(private val store: SnapshotStore) {

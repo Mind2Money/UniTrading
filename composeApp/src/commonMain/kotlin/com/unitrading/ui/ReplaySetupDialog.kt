@@ -73,7 +73,8 @@ internal fun randomReplayDates(limit: ClosedRange<LocalDate>, random: Random = R
     return LocalDate.fromEpochDays(minOf(one, two))..LocalDate.fromEpochDays(maxOf(one, two))
 }
 
-internal data class ReplayMinuteWindow(val bounds: CandleHistorySpan, val before: ReplayHistoryPage, val after: ReplayHistoryPage) {
+internal data class ReplayMinuteWindow(val bounds: CandleHistorySpan, val before: ReplayHistoryPage, val after: ReplayHistoryPage,
+    val firstDaily: Long? = null) {
     val candles = before.candles + after.candles
 }
 
@@ -336,7 +337,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                                     val after = page(maxOf(range.start, first), until, backward = false)
                                     check(after.candles.isNotEmpty()) { "$symbol 在所选日期内没有已收线的 1 分钟数据" }
                                     val before = page(from, range.start, backward = true)
-                                    symbol to ReplayMinuteWindow(CandleHistorySpan(from, until), before, after)
+                                    symbol to ReplayMinuteWindow(CandleHistorySpan(first, until), before, after, cache.firstDaily(symbol))
                                 } }.awaitAll().toMap() }
                                 val warnings = windows.flatMap { (symbol, window) ->
                                     (window.before.warnings + window.after.warnings).map { "$symbol：$it" }

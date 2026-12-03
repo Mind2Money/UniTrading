@@ -12,7 +12,7 @@ import com.unitrading.broker.multiplyDivide
 
 /** The replay ledger is deliberately independent of every broker account and order route. */
 internal data class ReplayTrade(val position: Position, val exit: Long, val exitTimeMs: Long, val pnlMicros: Long, val reason: String)
-internal data class ReplayPending(val id: Long, val side: Side, val kind: OrderKind, val quantity: Long,
+internal data class ReplayPending(val id: Long, val symbol: String, val side: Side, val kind: OrderKind, val quantity: Long,
     val price: Long, val stop: Long?, val target: Long?)
 /** Monetary cost relative to the first fill, retained independently from the rounded display price. */
 internal data class ReplayEntryCost(val anchor: Long, val adjustmentMicros: Long)
@@ -54,10 +54,10 @@ internal data class ReplayState(
             else { if (side == Side.BUY) price > current else price < current }) { "挂单价格方向不正确" }
         // Reuse the same contract, quantity and protection checks at the intended entry price.
         open(spec, Candle(0, price, price, price, price), side, quantity, stop, target)
-        return copy(pending = pending + ReplayPending(nextId, side, kind, quantity, price, stop, target), nextId = nextId + 1)
+        return copy(pending = pending + ReplayPending(nextId, spec.replayOrderSymbol, side, kind, quantity, price, stop, target), nextId = nextId + 1)
     }
     fun modifyPending(spec: Instrument, id: Long, price: Long, stop: Long?, target: Long?, current: Long): ReplayState {
-        val existing = pending.firstOrNull { it.id == id } ?: error("模拟挂单不存在")
+        val existing = pending.firstOrNull { it.id == id && it.symbol == spec.replayOrderSymbol } ?: error("模拟挂单不存在")
         enqueue(spec, existing.side, existing.kind, existing.quantity, price, stop, target, current)
         return copy(pending = pending.map { if (it.id == id) it.copy(price = price, stop = stop, target = target) else it })
     }
@@ -68,7 +68,7 @@ internal data class ReplayState(
         var remaining = quantity
         var state = this
         // Futures accounts are netted: opposite orders reduce existing lots in opening order before reversing.
-        val symbol = spec.executionSymbol ?: spec.symbol
+        val symbol = spec.replayOrderSymbol
         for (position in positions.filter { it.symbol == symbol && it.side != side }) {
             if (remaining == 0L) break
             val closedLots = minOf(remaining, position.lotsHundredths)
@@ -128,7 +128,7 @@ internal data class ReplayState(
     }
 
     fun protect(spec: Instrument, position: Position, current: Long, stop: Long?, target: Long?): ReplayState {
-        val active = positions.firstOrNull { it.id == position.id } ?: error("模拟仓位已平仓")
+        val active = positions.firstOrNull { it.id == position.id && it.symbol == spec.replayOrderSymbol } ?: error("模拟仓位已平仓")
         require(spec.tickSize > 0)
         require(stop == null || stop > 0 && stop % spec.tickSize == 0L && (if (active.side == Side.BUY) stop < current else stop > current)) { "止损价格无效或方向不正确" }
         require(target == null || target > 0 && target % spec.tickSize == 0L && (if (active.side == Side.BUY) target > current else target < current)) { "止盈价格无效或方向不正确" }
@@ -136,7 +136,7 @@ internal data class ReplayState(
     }
 
     fun close(spec: Instrument, position: Position, price: Long, timeMs: Long, reason: String): ReplayState {
-        val active = positions.firstOrNull { it.id == position.id } ?: error("模拟仓位已平仓")
+        val active = positions.firstOrNull { it.id == position.id && it.symbol == spec.replayOrderSymbol } ?: error("模拟仓位已平仓")
         val gross = positionGrossPnl(spec, active, price)
         val fees = checkedAdd(active.entryFeeMicros, commission(spec, active.lotsHundredths))
         val trade = ReplayTrade(active, price, timeMs, checkedAdd(gross, -fees), reason)
@@ -147,7 +147,7 @@ internal data class ReplayState(
     /** OHLC does not reveal the intrabar path: when both exits touch, assume the stop happens first. */
     fun advance(spec: Instrument, next: Candle): ReplayState {
         var state = copy(index = index + 1, lastNotice = null)
-        for (p in positions) {
+        for (p in positions.filter { it.symbol == spec.replayOrderSymbol }) {
             val stopHit = p.stopLoss?.let { if (p.side == Side.BUY) next.low <= it else next.high >= it } == true
             val targetHit = p.takeProfit?.let { if (p.side == Side.BUY) next.high >= it else next.low <= it } == true
             val openStop = p.stopLoss?.let { if (p.side == Side.BUY) next.open <= it else next.open >= it } == true
@@ -159,7 +159,7 @@ internal data class ReplayState(
         }
         // Within a source candle the entry/exit path is unknown. Conservatively assume a touched stop
         // may occur after the entry; only take profit in this candle when the entry happened at its open.
-        for (order in pending) {
+        for (order in pending.filter { it.symbol == spec.replayOrderSymbol }) {
             val hit = when (order.kind) {
                 OrderKind.LIMIT -> if (order.side == Side.BUY) next.low <= order.price else next.high >= order.price
                 OrderKind.STOP -> if (order.side == Side.BUY) next.high >= order.price else next.low <= order.price
@@ -195,4 +195,24 @@ internal data class ReplayState(
         }
         return state
     }
+}
+
+internal val Instrument.replayOrderSymbol: String get() = executionSymbol ?: symbol
+
+/** Risk calculations for one candle use its instrument's prices and the rest of the account's latest marks. */
+internal fun ReplayState.forInstrument(spec: Instrument): ReplayState {
+    val symbol = spec.replayOrderSymbol
+    val local = positions.filter { it.symbol == symbol }
+    val localPending = pending.filter { it.symbol == symbol }
+    if (local.size == positions.size && localPending.size == pending.size) return this
+    val ids = local.mapTo(mutableSetOf()) { it.id }
+    return copy(positions = local, pending = localPending, entryCosts = entryCosts.filterKeys { it in ids })
+}
+
+internal fun ReplayState.replaceInstrument(spec: Instrument, updated: ReplayState): ReplayState {
+    val symbol = spec.replayOrderSymbol
+    val other = positions.filter { it.symbol != symbol }
+    val ids = other.mapTo(mutableSetOf()) { it.id }
+    return updated.copy(positions = other + updated.positions, pending = pending.filter { it.symbol != symbol } + updated.pending,
+        entryCosts = entryCosts.filterKeys { it in ids } + updated.entryCosts)
 }

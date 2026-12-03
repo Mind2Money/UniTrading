@@ -20,6 +20,7 @@ internal fun replayChartPeriodAvailable(symbol: String, frame: Timeframe, minute
 internal fun interface ReplayHistoryArchive {
     suspend fun read(symbol: String, frame: Timeframe, priceDecimals: Int, range: CandleHistorySpan): ArchivedReplayHistory
     suspend fun firstMinute(symbol: String): Long? = null
+    suspend fun firstDaily(symbol: String): Long? = null
 }
 
 internal data class ArchivedReplayHistory(
