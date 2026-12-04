@@ -13,6 +13,12 @@ plugins {
 if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
     tasks.withType<Test>().configureEach {
         testLogging.events("started", "skipped", "failed")
+        if (name == "desktopTest" && providers.systemProperty("os.name").orNull == "Linux" &&
+            providers.environmentVariable("DISPLAY").isPresent
+        ) {
+            // Run Linux UI tests on the Xvfb display without requesting an OpenGL context.
+            systemProperty("skiko.renderApi", "SOFTWARE_COMPAT")
+        }
     }
 }
 
