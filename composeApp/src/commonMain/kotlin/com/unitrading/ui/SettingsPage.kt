@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import com.unitrading.app.AccountBrackets
 import com.unitrading.app.AppUpdates
+import com.unitrading.app.InterfaceGuide
 import com.unitrading.app.CandleCacheProvider
 import com.unitrading.app.ChartPreferencesController
 import com.unitrading.app.OrderPanelLayout
@@ -66,6 +67,8 @@ internal fun SettingsPage(
     showChartSessionControls: Boolean = true,
     showDesktopExitSetting: Boolean = false,
     showReplayCache: Boolean = false,
+    onWorkspaceGuide: (() -> Unit)? = null,
+    onReplayGuide: (() -> Unit)? = null,
 ) {
     val colors = TradingColors
     val scheme = MaterialTheme.colorScheme
@@ -76,6 +79,14 @@ internal fun SettingsPage(
     val savingTradingPreferences by runtime.tradingPreferences.saving.collectAsState()
     val tradingPreferencesError by runtime.tradingPreferences.error.collectAsState()
     val preferenceScope = rememberCoroutineScope()
+    var showGuides by remember { mutableStateOf(false) }
+    var showSettingsGuide by remember { mutableStateOf(false) }
+    var settingsGuideDismissed by remember { mutableStateOf(false) }
+    fun finishSettingsGuide() {
+        showSettingsGuide = false
+        settingsGuideDismissed = true
+        preferenceScope.launch { runtime.tradingPreferences.finishGuide(InterfaceGuide.SETTINGS) }
+    }
     val notificationsAvailable by runtime.livePnl.available.collectAsState()
     val paused by runtime.paused.collectAsState()
     val riskUnreadable by runtime.accountRisk.storageUnreadable.collectAsState()
@@ -87,6 +98,7 @@ internal fun SettingsPage(
     val names = LocalAccountAliases.current
     val loginName = names.login(plugin.descriptor)
     val accountName = account?.let { names.account(plugin.descriptor.id, it) }
+    val tradingChild = account?.takeUnless { it.readOnly }
     var accountsExpanded by rememberSaveable { mutableStateOf(false) }
     val scroll = rememberScrollState()
     var chooseOrderLayout by remember { mutableStateOf(false) }
@@ -110,180 +122,225 @@ internal fun SettingsPage(
     var confirmCleanCandles by remember { mutableStateOf(false) }
     var clearingCandles by remember { mutableStateOf(false) }
 
-    Column(modifier.background(colors.Surface).testTag("settings-page")) {
-        PageTopBar("设置", actions = {
-            barActions()
-            if (onClose != null) ActionIcon(AppIcons.Close, "关闭设置", "close-settings", onClick = onClose)
-        })
-        Column(Modifier.weight(1f).verticalScroll(scroll).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            SettingsSection("账户与连接") {
-                val ready = market.connected && market.tradingReady
-                val status = if (localDemo) { if (paused) "模拟已暂停" else "模拟运行中" }
-                    else if (!market.connected) "已断开" else if (ready) "已连接" else "交易未就绪"
-                ListItem(
-                    headlineContent = { Text(accountName ?: accountId) },
-                    supportingContent = {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(listOfNotNull(account?.name?.takeIf { it != accountName }, loginName, account?.currency).joinToString(" · "))
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                StatusDot(if (localDemo || ready) colors.Profit else colors.Loss)
-                                Text("${plugin.descriptor.environment.label} · $status")
-                            }
+    val showRisk = riskUnreadable || tradingChild != null
+    val settingsGuideSteps = if (showSettingsGuide) buildList {
+        add(settingsGuideStep("账户与连接", "添加或重新连接 Tradovate、Rithmic，查看当前登录与子账户状态。", GuideTarget.SETTINGS_ACCOUNT))
+        add(settingsGuideStep("交易", "管理交易确认、键盘快捷键与成交音效。", GuideTarget.SETTINGS_TRADING))
+        if (showRisk) add(settingsGuideStep("子账户风控", "查看并管理所选子账户的风控规则。", GuideTarget.SETTINGS_RISK))
+        add(settingsGuideStep("外观与图表", "更改主题、图表时区、水印和交易日分割线。可管理 Tradovate 图表 K 线缓存。" +
+            if (showReplayCache) "回放 K 线缓存有独立的保留和清理设置。" else "", GuideTarget.SETTINGS_APPEARANCE))
+        if (showDesktopExitSetting) add(settingsGuideStep("保存布局", "选择退出时是否保存窗口与图表布局。", GuideTarget.SETTINGS_LAYOUT))
+        if (notificationsAvailable) add(settingsGuideStep("通知", "管理持仓盈亏通知。", GuideTarget.SETTINGS_NOTIFICATIONS))
+        if (runtime.savedLogins.available) add(settingsGuideStep("已保存的登录", "查看和管理本机保存的账户登录。", GuideTarget.SETTINGS_LOGINS))
+        if (localDemo) add(settingsGuideStep("本地模拟", "暂停或继续模拟行情，或按需重置本地模拟账户。", GuideTarget.SETTINGS_DEMO))
+        if (updates != null) add(settingsGuideStep("关于与更新", "查看当前版本、检查更新和管理启动时自动检查。", GuideTarget.SETTINGS_UPDATES))
+        add(settingsGuideStep("其他", "查看活动记录，也可在这里重看主界面、设置和回放导览。", GuideTarget.SETTINGS_OTHER))
+    } else emptyList()
+    InterfaceGuideHost(showSettingsGuide, settingsGuideSteps, "settings-guide-details", ::finishSettingsGuide, modifier) {
+        Column(Modifier.background(colors.Surface).testTag("settings-page")) {
+            PageTopBar("设置", actions = {
+                barActions()
+                if (onClose != null) ActionIcon(AppIcons.Close, "关闭设置", "close-settings", onClick = onClose)
+            })
+            if (onWorkspaceGuide != null && !showSettingsGuide && !settingsGuideDismissed && InterfaceGuide.SETTINGS !in tradingPreferences.viewedGuides) {
+                Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("settings-guide-intro"),
+                    color = scheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text("认识设置", style = MaterialTheme.typography.titleSmall)
+                        Text("查看账户连接、交易偏好、图表与缓存等设置在哪。",
+                            style = MaterialTheme.typography.bodySmall)
+                        Row(Modifier.align(Alignment.End)) {
+                            TextButton(::finishSettingsGuide, Modifier.testTag("settings-guide-skip")) { Text("跳过") }
+                            TextButton({ showSettingsGuide = true }, Modifier.testTag("settings-guide-start")) { Text("开始引导") }
                         }
-                    },
-                    leadingContent = { Icon(AppIcons.AccountCircle, contentDescription = null, Modifier.size(32.dp), tint = scheme.primary) },
-                    trailingContent = { Icon(if (accountsExpanded) AppIcons.ExpandLess else AppIcons.ExpandMore, contentDescription = null) },
-                    modifier = Modifier.clickable(role = Role.Button) { accountsExpanded = !accountsExpanded }
-                        .semantics { stateDescription = if (accountsExpanded) "已展开账户列表" else "已收起账户列表" }.testTag("settings-account"),
-                    colors = settingsRowColors(),
-                )
-                if (accountsExpanded) BrokerAccountChooser(runtime.registry, plugin, accountId, onBroker, { onAccount(it); accountsExpanded = false })
-                if (!localDemo) SettingsRow("同步账户", if (busy) "正在同步…" else market.statusMessage.ifBlank { "刷新服务器账户状态" }, AppIcons.Sync, "settings-sync",
-                    onSync, enabled = plugin.capabilities.resynchronize && market.connected && !busy)
-                SettingsRow("连接 Tradovate", "添加或重新登录 Demo / Live 账户", AppIcons.Add, "settings-connect", onConnect)
-                if (onConnectRithmic != null) SettingsRow("连接 Rithmic", "登录 Test / Paper / Live 系统", AppIcons.Add, "settings-connect-rithmic", onConnectRithmic)
-                if (!localDemo) SettingsRow("断开 $loginName", if (loginSaved) "断开当前连接，保留本机登录" else "断开当前连接；这个登录未保存，本机分析缓存一并清除", AppIcons.Logout, "settings-disconnect", onDisconnect, destructive = true)
-            }
-
-            SettingsSection("交易") {
-                if (showOrderLayout) SettingsRow("下单界面", "手机和紧凑窗口 · ${tradingPreferences.orderPanelLayout.label}", AppIcons.ViewQuilt, "settings-order-layout",
-                    { chooseOrderLayout = true }, enabled = !busy)
-                if (showChartSessionControls) SettingsRow("图表交易时段", (if (mainRange) com.unitrading.app.ChartSession.ELECTRONIC else chartPreferences.sessionForChart("main")).label, AppIcons.History, "settings-chart-session",
-                    { chooseChartSession = true }, navigates = true)
-                // What a key does depends on the selected sub-account: its cash amounts add protection, and its sizing takes the keys' orders away.
-                val riskRules by runtime.accountRisk.rules.collectAsState()
-                val brackets = riskRules[plugin.descriptor.id]?.get(accountId)?.brackets ?: AccountBrackets()
-                ListItem(
-                    headlineContent = { Text("跳过交易确认") },
-                    supportingContent = { Text(skipConfirmationSummary(brackets)) },
-                    leadingContent = { Icon(AppIcons.Bolt, contentDescription = null) },
-                    trailingContent = { Switch(tradingPreferences.skipConfirmation, onCheckedChange = null, enabled = !savingTradingPreferences) },
-                    modifier = Modifier.toggleable(tradingPreferences.skipConfirmation, enabled = !savingTradingPreferences, role = Role.Switch,
-                        onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setSkipConfirmation(enabled) } })
-                        .testTag("settings-skip-confirmation"),
-                    colors = settingsRowColors(),
-                )
-                ListItem(
-                    headlineContent = { Text("键盘下单") },
-                    supportingContent = { Text(keyboardTradingSummary(tradingPreferences, brackets), Modifier.testTag("settings-keyboard-trading-summary")) },
-                    leadingContent = { Icon(AppIcons.Keyboard, contentDescription = null) },
-                    trailingContent = { Switch(tradingPreferences.keyboardTrading, onCheckedChange = null, enabled = !savingTradingPreferences) },
-                    modifier = Modifier.toggleable(tradingPreferences.keyboardTrading, enabled = !savingTradingPreferences, role = Role.Switch,
-                        onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setKeyboardTrading(enabled) } })
-                        .testTag("settings-keyboard-trading"),
-                    colors = settingsRowColors(),
-                )
-                // Only one pair of keys trades, so the other pair keeps what it does elsewhere on the chart.
-                if (tradingPreferences.keyboardTrading) SegmentedChoice(TradingKeys.entries, tradingPreferences.tradingKeys,
-                    { "${it.buy} 买入 / ${it.sell} 卖出" }, { "settings-trading-keys-${it.name}" },
-                    { keys -> preferenceScope.launch { runtime.tradingPreferences.setTradingKeys(keys) } },
-                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp), enabled = !savingTradingPreferences)
-                ListItem(
-                    headlineContent = { Text("成交音效") },
-                    // The clips are a joke feature, and the row says so.
-                    supportingContent = { Text("搞笑功能：入场、止盈、止损成交时各播放一段搞笑音效，不想听可以关闭。") },
-                    leadingContent = { Icon(AppIcons.VolumeUp, contentDescription = null) },
-                    trailingContent = { Switch(tradingPreferences.tradeSounds, onCheckedChange = null, enabled = !savingTradingPreferences) },
-                    modifier = Modifier.toggleable(tradingPreferences.tradeSounds, enabled = !savingTradingPreferences, role = Role.Switch,
-                        onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setTradeSounds(enabled) } })
-                        .testTag("settings-trade-sounds"),
-                    colors = settingsRowColors(),
-                )
-                tradingPreferencesError?.let {
-                    Text(it, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).testTag("trading-preferences-error"),
-                        color = colors.Loss, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-
-            // The rules of the selected trading child, kept apart from the preferences that apply to every account.
-            val tradingChild = account?.takeUnless { it.readOnly }
-            if (riskUnreadable || tradingChild != null) SettingsSection("子账户风控") {
-                // An unreadable rule file pauses every account of every login, so the way out shows whichever account is selected.
-                AccountRiskRecovery(runtime.accountRisk, busy)
-                if (tradingChild != null) {
-                    AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy)
-                    AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy)
-                    AccountBracketSettings(runtime.accountRisk, plugin, tradingChild, busy)
-                }
-            }
-
-            SettingsSection("外观与图表", Modifier.testTag("settings-appearance-section")) {
-                SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.Language, "settings-chart-timezone",
-                    { chooseChartTimeZone = true }, navigates = true)
-                SettingsRow("Tradovate 图表 K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", AppIcons.Candlestick,
-                    "settings-candle-cache", {
-                        countInput = candleCount.toString()
-                        selectedSymbols = emptySet()
-                        clearAllCandles = false
-                        manageCandleCache = true
-                        preferenceScope.launch { candleSettings.refresh(cacheProvider) }
-                    }, navigates = true)
-                if (showReplayCache) ReplayCacheSettingsRow(runtime.replayHistory)
-                ListItem(headlineContent = { Text("商品代码与周期水印") },
-                    supportingContent = { Text("在图表背景显示当前品种和周期") },
-                    leadingContent = { Icon(AppIcons.Candlestick, contentDescription = null) },
-                    trailingContent = { Switch(chartPreferences.showChartWatermark, onCheckedChange = null) },
-                    modifier = Modifier.toggleable(chartPreferences.showChartWatermark, role = Role.Switch,
-                        onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.setChartWatermark(value) } }).testTag("settings-chart-watermark"),
-                    colors = settingsRowColors())
-                val divider = chartPreferences.tradingDayDivider
-                SettingsRow("交易日分割线", if (divider.visible) "${divider.line.pattern.label} · ${divider.color}" else "已关闭",
-                    AppIcons.Calendar, "settings-trading-day-divider", { editTradingDayDivider = true }, navigates = true)
-                SettingsRow("外观与主题", "${theme.preset.label} · ${if (theme.colors.isEmpty()) "默认配色" else "自定义配色"}",
-                    AppIcons.Palette, "open-theme", onTheme, navigates = true) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf(colors.Accent, colors.Up, colors.Down).forEach { Box(Modifier.size(12.dp).background(it, CircleShape)) }
                     }
                 }
-                if (showDesktopExitSetting) ListItem(
-                    headlineContent = { Text("退出时保存布局") },
-                    supportingContent = { Text(if (tradingPreferences.saveWorkspaceOnExit)
-                        "退出时自动保存图表和窗口布局，不再询问。"
-                    else "退出时放弃本次图表和窗口布局修改，不再询问。") },
-                    leadingContent = { Icon(AppIcons.ViewQuilt, contentDescription = null) },
-                    trailingContent = { Switch(tradingPreferences.saveWorkspaceOnExit, onCheckedChange = null, enabled = !savingTradingPreferences) },
-                    modifier = Modifier.toggleable(tradingPreferences.saveWorkspaceOnExit, enabled = !savingTradingPreferences, role = Role.Switch,
-                        onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setSaveWorkspaceOnExit(enabled) } })
-                        .testTag("settings-save-workspace-on-exit"),
-                    colors = settingsRowColors(),
-                )
             }
+            Column(Modifier.weight(1f).verticalScroll(scroll).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                SettingsSection("账户与连接", GuideTarget.SETTINGS_ACCOUNT) {
+                    val ready = market.connected && market.tradingReady
+                    val status = if (localDemo) { if (paused) "模拟已暂停" else "模拟运行中" }
+                        else if (!market.connected) "已断开" else if (ready) "已连接" else "交易未就绪"
+                    ListItem(
+                        headlineContent = { Text(accountName ?: accountId) },
+                        supportingContent = {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(listOfNotNull(account?.name?.takeIf { it != accountName }, loginName, account?.currency).joinToString(" · "))
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusDot(if (localDemo || ready) colors.Profit else colors.Loss)
+                                    Text("${plugin.descriptor.environment.label} · $status")
+                                }
+                            }
+                        },
+                        leadingContent = { Icon(AppIcons.AccountCircle, contentDescription = null, Modifier.size(32.dp), tint = scheme.primary) },
+                        trailingContent = { Icon(if (accountsExpanded) AppIcons.ExpandLess else AppIcons.ExpandMore, contentDescription = null) },
+                        modifier = Modifier.clickable(role = Role.Button) { accountsExpanded = !accountsExpanded }
+                            .semantics { stateDescription = if (accountsExpanded) "已展开账户列表" else "已收起账户列表" }.testTag("settings-account"),
+                        colors = settingsRowColors(),
+                    )
+                    if (accountsExpanded) BrokerAccountChooser(runtime.registry, plugin, accountId, onBroker, { onAccount(it); accountsExpanded = false })
+                    if (!localDemo) SettingsRow("同步账户", if (busy) "正在同步…" else market.statusMessage.ifBlank { "刷新服务器账户状态" }, AppIcons.Sync, "settings-sync",
+                        onSync, enabled = plugin.capabilities.resynchronize && market.connected && !busy)
+                    SettingsRow("连接 Tradovate", "添加或重新登录 Demo / Live 账户", AppIcons.Add, "settings-connect", onConnect)
+                    if (onConnectRithmic != null) SettingsRow("连接 Rithmic", "登录 Test / Paper / Live 系统", AppIcons.Add, "settings-connect-rithmic", onConnectRithmic)
+                    if (!localDemo) SettingsRow("断开 $loginName", if (loginSaved) "断开当前连接，保留本机登录" else "断开当前连接；这个登录未保存，本机分析缓存一并清除", AppIcons.Logout, "settings-disconnect", onDisconnect, destructive = true)
+                }
 
-            if (notificationsAvailable) SettingsSection("通知") { LivePnlSwitch(runtime.livePnl) }
+                SettingsSection("交易", GuideTarget.SETTINGS_TRADING) {
+                    if (showOrderLayout) SettingsRow("下单界面", "手机和紧凑窗口 · ${tradingPreferences.orderPanelLayout.label}", AppIcons.ViewQuilt, "settings-order-layout",
+                        { chooseOrderLayout = true }, enabled = !busy)
+                    if (showChartSessionControls) SettingsRow("图表交易时段", (if (mainRange) com.unitrading.app.ChartSession.ELECTRONIC else chartPreferences.sessionForChart("main")).label, AppIcons.History, "settings-chart-session",
+                        { chooseChartSession = true }, navigates = true)
+                    // What a key does depends on the selected sub-account: its cash amounts add protection, and its sizing takes the keys' orders away.
+                    val riskRules by runtime.accountRisk.rules.collectAsState()
+                    val brackets = riskRules[plugin.descriptor.id]?.get(accountId)?.brackets ?: AccountBrackets()
+                    ListItem(
+                        headlineContent = { Text("跳过交易确认") },
+                        supportingContent = { Text(skipConfirmationSummary(brackets)) },
+                        leadingContent = { Icon(AppIcons.Bolt, contentDescription = null) },
+                        trailingContent = { Switch(tradingPreferences.skipConfirmation, onCheckedChange = null, enabled = !savingTradingPreferences) },
+                        modifier = Modifier.toggleable(tradingPreferences.skipConfirmation, enabled = !savingTradingPreferences, role = Role.Switch,
+                            onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setSkipConfirmation(enabled) } })
+                            .testTag("settings-skip-confirmation"),
+                        colors = settingsRowColors(),
+                    )
+                    ListItem(
+                        headlineContent = { Text("键盘下单") },
+                        supportingContent = { Text(keyboardTradingSummary(tradingPreferences, brackets), Modifier.testTag("settings-keyboard-trading-summary")) },
+                        leadingContent = { Icon(AppIcons.Keyboard, contentDescription = null) },
+                        trailingContent = { Switch(tradingPreferences.keyboardTrading, onCheckedChange = null, enabled = !savingTradingPreferences) },
+                        modifier = Modifier.toggleable(tradingPreferences.keyboardTrading, enabled = !savingTradingPreferences, role = Role.Switch,
+                            onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setKeyboardTrading(enabled) } })
+                            .testTag("settings-keyboard-trading"),
+                        colors = settingsRowColors(),
+                    )
+                    // Only one pair of keys trades, so the other pair keeps what it does elsewhere on the chart.
+                    if (tradingPreferences.keyboardTrading) SegmentedChoice(TradingKeys.entries, tradingPreferences.tradingKeys,
+                        { "${it.buy} 买入 / ${it.sell} 卖出" }, { "settings-trading-keys-${it.name}" },
+                        { keys -> preferenceScope.launch { runtime.tradingPreferences.setTradingKeys(keys) } },
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp), enabled = !savingTradingPreferences)
+                    ListItem(
+                        headlineContent = { Text("成交音效") },
+                        // The clips are a joke feature, and the row says so.
+                        supportingContent = { Text("搞笑功能：入场、止盈、止损成交时各播放一段搞笑音效，不想听可以关闭。") },
+                        leadingContent = { Icon(AppIcons.VolumeUp, contentDescription = null) },
+                        trailingContent = { Switch(tradingPreferences.tradeSounds, onCheckedChange = null, enabled = !savingTradingPreferences) },
+                        modifier = Modifier.toggleable(tradingPreferences.tradeSounds, enabled = !savingTradingPreferences, role = Role.Switch,
+                            onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setTradeSounds(enabled) } })
+                            .testTag("settings-trade-sounds"),
+                        colors = settingsRowColors(),
+                    )
+                    tradingPreferencesError?.let {
+                        Text(it, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).testTag("trading-preferences-error"),
+                            color = colors.Loss, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
 
-            if (runtime.savedLogins.available) SettingsSection("已保存的登录") {
-                SavedLoginControls(runtime, grouped = true, onForgotten = onForgotten)
-            }
+                // The rules of the selected trading child, kept apart from the preferences that apply to every account.
+                if (showRisk) SettingsSection("子账户风控", GuideTarget.SETTINGS_RISK) {
+                    // An unreadable rule file pauses every account of every login, so the way out shows whichever account is selected.
+                    AccountRiskRecovery(runtime.accountRisk, busy)
+                    if (tradingChild != null) {
+                        AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy)
+                        AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy)
+                        AccountBracketSettings(runtime.accountRisk, plugin, tradingChild, busy)
+                    }
+                }
 
-            if (localDemo) SettingsSection("本地模拟") {
-                SettingsRow(if (paused) "继续模拟行情" else "暂停模拟行情", "模拟时间每秒推进 15 秒", if (paused) AppIcons.PlayArrow else AppIcons.Pause,
-                    "settings-pause-demo", { runtime.paused.value = !paused })
-                SettingsRow("重置所有模拟账户", "清空本地模拟交易并恢复初始资金", AppIcons.DeleteSweep, "settings-reset-demo", onReset, destructive = true)
-            }
+                SettingsSection("外观与图表", GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-appearance-section")) {
+                    SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.Language, "settings-chart-timezone",
+                        { chooseChartTimeZone = true }, navigates = true)
+                    SettingsRow("Tradovate 图表 K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", AppIcons.Candlestick,
+                        "settings-candle-cache", {
+                            countInput = candleCount.toString()
+                            selectedSymbols = emptySet()
+                            clearAllCandles = false
+                            manageCandleCache = true
+                            preferenceScope.launch { candleSettings.refresh(cacheProvider) }
+                        }, navigates = true)
+                    if (showReplayCache) ReplayCacheSettingsRow(runtime.replayHistory)
+                    ListItem(headlineContent = { Text("商品代码与周期水印") },
+                        supportingContent = { Text("在图表背景显示当前品种和周期") },
+                        leadingContent = { Icon(AppIcons.Candlestick, contentDescription = null) },
+                        trailingContent = { Switch(chartPreferences.showChartWatermark, onCheckedChange = null) },
+                        modifier = Modifier.toggleable(chartPreferences.showChartWatermark, role = Role.Switch,
+                            onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.setChartWatermark(value) } }).testTag("settings-chart-watermark"),
+                        colors = settingsRowColors())
+                    val divider = chartPreferences.tradingDayDivider
+                    SettingsRow("交易日分割线", if (divider.visible) "${divider.line.pattern.label} · ${divider.color}" else "已关闭",
+                        AppIcons.Calendar, "settings-trading-day-divider", { editTradingDayDivider = true }, navigates = true)
+                    SettingsRow("外观与主题", "${theme.preset.label} · ${if (theme.colors.isEmpty()) "默认配色" else "自定义配色"}",
+                        AppIcons.Palette, "open-theme", onTheme, navigates = true) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(colors.Accent, colors.Up, colors.Down).forEach { Box(Modifier.size(12.dp).background(it, CircleShape)) }
+                        }
+                    }
+                    if (showDesktopExitSetting) ListItem(
+                        headlineContent = { Text("退出时保存布局") },
+                        supportingContent = { Text(if (tradingPreferences.saveWorkspaceOnExit)
+                            "退出时自动保存图表和窗口布局，不再询问。"
+                        else "退出时放弃本次图表和窗口布局修改，不再询问。") },
+                        leadingContent = { Icon(AppIcons.ViewQuilt, contentDescription = null) },
+                        trailingContent = { Switch(tradingPreferences.saveWorkspaceOnExit, onCheckedChange = null, enabled = !savingTradingPreferences) },
+                        modifier = Modifier.toggleable(tradingPreferences.saveWorkspaceOnExit, enabled = !savingTradingPreferences, role = Role.Switch,
+                            onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setSaveWorkspaceOnExit(enabled) } })
+                            .guideAnchor(GuideTarget.SETTINGS_LAYOUT, revealInScroll = true).testTag("settings-save-workspace-on-exit"),
+                        colors = settingsRowColors(),
+                    )
+                }
 
-            if (updates != null) SettingsSection("关于与更新") {
-                ListItem(
-                    headlineContent = { Text("启动时自动检查更新") },
-                    supportingContent = { Text("发现新版本时弹窗提醒，可在这里关闭。") },
-                    leadingContent = { Icon(AppIcons.Sync, contentDescription = null) },
-                    trailingContent = { Switch(tradingPreferences.autoCheckUpdates, onCheckedChange = null, enabled = !savingTradingPreferences) },
-                    modifier = Modifier.toggleable(tradingPreferences.autoCheckUpdates, enabled = !savingTradingPreferences, role = Role.Switch,
-                        onValueChange = { enabled -> preferenceScope.launch {
-                            if (runtime.tradingPreferences.setAutoCheckUpdates(enabled) && !enabled)
-                                runtime.startupUpdateRelease.value = null
-                        } })
-                        .testTag("settings-auto-update-check"),
-                    colors = settingsRowColors(),
-                )
-                AppUpdateRows(updates, runtime.registry, busy)
-            }
+                if (notificationsAvailable) SettingsSection("通知", GuideTarget.SETTINGS_NOTIFICATIONS) { LivePnlSwitch(runtime.livePnl) }
 
-            SettingsSection("其他", Modifier.testTag("settings-other-section")) {
-                SettingsRow("活动记录", "查看当前账户的交易与操作记录", AppIcons.History, "open-activity", onActivity, navigates = true)
+                if (runtime.savedLogins.available) SettingsSection("已保存的登录", GuideTarget.SETTINGS_LOGINS) {
+                    SavedLoginControls(runtime, grouped = true, onForgotten = onForgotten)
+                }
+
+                if (localDemo) SettingsSection("本地模拟", GuideTarget.SETTINGS_DEMO) {
+                    SettingsRow(if (paused) "继续模拟行情" else "暂停模拟行情", "模拟时间每秒推进 15 秒", if (paused) AppIcons.PlayArrow else AppIcons.Pause,
+                        "settings-pause-demo", { runtime.paused.value = !paused })
+                    SettingsRow("重置所有模拟账户", "清空本地模拟交易并恢复初始资金", AppIcons.DeleteSweep, "settings-reset-demo", onReset, destructive = true)
+                }
+
+                if (updates != null) SettingsSection("关于与更新", GuideTarget.SETTINGS_UPDATES) {
+                    ListItem(
+                        headlineContent = { Text("启动时自动检查更新") },
+                        supportingContent = { Text("发现新版本时弹窗提醒，可在这里关闭。") },
+                        leadingContent = { Icon(AppIcons.Sync, contentDescription = null) },
+                        trailingContent = { Switch(tradingPreferences.autoCheckUpdates, onCheckedChange = null, enabled = !savingTradingPreferences) },
+                        modifier = Modifier.toggleable(tradingPreferences.autoCheckUpdates, enabled = !savingTradingPreferences, role = Role.Switch,
+                            onValueChange = { enabled -> preferenceScope.launch {
+                                if (runtime.tradingPreferences.setAutoCheckUpdates(enabled) && !enabled)
+                                    runtime.startupUpdateRelease.value = null
+                            } })
+                            .testTag("settings-auto-update-check"),
+                        colors = settingsRowColors(),
+                    )
+                    AppUpdateRows(updates, runtime.registry, busy)
+                }
+
+                SettingsSection("其他", GuideTarget.SETTINGS_OTHER, Modifier.testTag("settings-other-section")) {
+                    if (onWorkspaceGuide != null) SettingsRow("新手引导", "重看主界面、设置和回放说明", AppIcons.Info,
+                        "settings-interface-guide", { showGuides = true }, navigates = true)
+                    SettingsRow("活动记录", "查看当前账户的交易与操作记录", AppIcons.History, "open-activity", onActivity, navigates = true)
+                }
             }
         }
     }
+    if (showGuides && onWorkspaceGuide != null) AlertDialog(
+        onDismissRequest = { showGuides = false }, title = { Text("新手引导") },
+        text = {
+            Column {
+                SettingsRow("主界面导览", "自选、图表工具、标签和面板", AppIcons.ViewQuilt,
+                    "settings-workspace-guide", { showGuides = false; onWorkspaceGuide() }, navigates = true)
+                SettingsRow("设置界面导览", "账户连接、交易偏好、图表和更新", AppIcons.Settings,
+                    "settings-settings-guide", { showGuides = false; showSettingsGuide = true }, navigates = true)
+                if (onReplayGuide != null) SettingsRow("回放导览", "选择历史日期和使用回放控件", AppIcons.ReplayEntry,
+                    "settings-replay-guide", { showGuides = false; onReplayGuide() }, navigates = true)
+            }
+        },
+        confirmButton = { TextButton({ showGuides = false }) { Text("关闭") } },
+    )
     if (chooseChartSession) AlertDialog(
         onDismissRequest = { chooseChartSession = false }, title = { Text("图表交易时段") },
         text = { Column {
@@ -504,14 +561,17 @@ internal fun keyboardTradingSummary(preferences: TradingPreferences, brackets: A
 private fun settingsRowColors() = ListItemDefaults.colors(containerColor = Color.Transparent)
 
 @Composable
-private fun SettingsSection(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+private fun SettingsSection(title: String, guideTarget: GuideTarget, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, Modifier.padding(start = 16.dp).semantics { heading() }, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+        Text(title, Modifier.padding(start = 16.dp).guideAnchor(guideTarget, revealInScroll = true).semantics { heading() },
+            color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
         Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
             Column(content = content)
         }
     }
 }
+
+private fun settingsGuideStep(title: String, text: String, target: GuideTarget) = GuideStep(title, text, listOf(target))
 
 /** One settings entry. [navigates] marks rows that open another page, the only ones with a chevron. */
 @Composable

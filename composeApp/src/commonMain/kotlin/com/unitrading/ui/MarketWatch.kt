@@ -100,9 +100,11 @@ internal fun MarketWatch(
         val close: @Composable RowScope.() -> Unit = {
             onClose?.let { ActionIcon(AppIcons.Close, "收起行情面板", "desktop-market-minimize", tint = MaterialTheme.colorScheme.onSurfaceVariant, onClick = it) }
         }
-        if (adding) PageTopBar(if (query.isBlank()) category ?: "添加交易品种" else "添加交易品种", onBack = ::stepBack, backTag = "market-back", panel = panel,
+        if (adding) PageTopBar(if (query.isBlank()) category ?: "添加交易品种" else "添加交易品种", onBack = ::stepBack, backTag = "market-back",
+            modifier = Modifier.guideAnchor(GuideTarget.MARKET), panel = panel,
             actions = close)
-        else PageTopBar(if (editing) "编辑自选" else "行情", subtitle.takeUnless { editing }, panel = panel, actions = {
+        else PageTopBar(if (editing) "编辑自选" else "行情", subtitle.takeUnless { editing },
+            modifier = Modifier.guideAnchor(GuideTarget.MARKET), panel = panel, actions = {
             barActions()
             if (editing) IconButton({ editing = false }, Modifier.testTag("market-edit-done")) {
                 Icon(AppIcons.Check, "完成编辑")

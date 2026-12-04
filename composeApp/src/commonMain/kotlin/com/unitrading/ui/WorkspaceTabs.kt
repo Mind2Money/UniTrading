@@ -43,6 +43,7 @@ internal data class WorkspaceTabData(val id: String, val symbol: String, val pri
 
 internal data class DesktopTitleTabs(
     val tabs: List<WorkspaceTabData>, val selected: String, val canDetach: Boolean, val touchSized: Boolean, val canAdd: Boolean = true,
+    val guideAnchors: GuideAnchors? = null,
 )
 
 /** Publishes data to the native title row; its actions always point to the current workspace. */
@@ -123,6 +124,7 @@ internal fun WorkspaceTabStrip(
     onReorder: (List<String>) -> Unit,
     modifier: Modifier = Modifier, canDetach: Boolean = true, touchSized: Boolean = false,
     onAdd: (() -> Unit)? = null, canAdd: Boolean = true, titleBarStyle: Boolean = false,
+    guideAnchors: GuideAnchors? = null,
 ) {
     val detach by rememberUpdatedState(onDetach)
     val reorder by rememberUpdatedState(onReorder)
@@ -155,7 +157,8 @@ internal fun WorkspaceTabStrip(
         val duration = (abs(end - scroll.value) * 1000f / speed).roundToInt().coerceAtLeast(1)
         scroll.animateScrollTo(end, tween(duration, easing = LinearEasing))
     }
-    Row(modifier.fillMaxHeight().onGloballyPositioned { viewport = it }.horizontalScroll(scroll).testTag("chart-workspace-tabs"),
+    Row(modifier.fillMaxHeight().guideAnchor(GuideTarget.TABS, guideAnchors)
+        .onGloballyPositioned { viewport = it }.horizontalScroll(scroll).testTag("chart-workspace-tabs"),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         tabs.forEachIndexed { index, tab -> key(tab.id) {
             val active = tab.id == selected
@@ -219,7 +222,9 @@ internal fun WorkspaceTabStrip(
                 Text(arrow + tab.change, Modifier.widthIn(max = 70.dp).testTag("workspace-change-${tab.id}"), maxLines = 1,
                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
                     color = when { tab.direction > 0 -> palette.UpText; tab.direction < 0 -> palette.DownText; else -> palette.Muted })
-                if (canDetach) IconButton({ onDetach(tab.id) }, Modifier.size(25.dp).testTag("detach-workspace-${tab.id}")) {
+                if (canDetach) IconButton({ onDetach(tab.id) }, Modifier.size(25.dp)
+                    .then(if (active) Modifier.guideAnchor(GuideTarget.TAB_DETACH, guideAnchors) else Modifier)
+                    .testTag("detach-workspace-${tab.id}")) {
                     Icon(AppIcons.OpenInNew, "拖出图表布局", Modifier.size(15.dp))
                 }
                 if (tab.id != "main") IconButton({ onClose(tab.id) }, Modifier.size(if (touchSized) 36.dp else 25.dp).testTag("close-workspace-${tab.id}")) {

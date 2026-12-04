@@ -35,6 +35,8 @@ import com.unitrading.broker.*
 import com.unitrading.app.ChartStyle
 import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
+import com.unitrading.ui.GuideTarget
+import com.unitrading.ui.guideAnchor
 import com.unitrading.ui.SegmentedChoice
 import com.unitrading.ui.StatusDot
 import com.unitrading.ui.MarketSessionBadge
@@ -124,12 +126,13 @@ internal fun ChartToolbar(
         chartStyleControl()
         additionalControls()
     }
-    if (compact || singleRow) Row(modifier.height(48.dp).padding(start = 8.dp, end = 4.dp).testTag("chart-toolbar"),
+    val toolbar = modifier.guideAnchor(GuideTarget.CHART)
+    if (compact || singleRow) Row(toolbar.height(48.dp).padding(start = 8.dp, end = 4.dp).testTag("chart-toolbar"),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) { controls() }
         trailing()
-    } else FlowRow(modifier.testTag("chart-toolbar"), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { controls() }
+    } else FlowRow(toolbar.testTag("chart-toolbar"), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { controls() }
 }
 
 /** Chart control chip; it stays legible when it floats over the candles. */
@@ -221,7 +224,7 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
     var expanded by remember { mutableStateOf(false) }
     var showRanges by remember { mutableStateOf(false) }
     val range = intervals.range
-    Box {
+    Box(Modifier.guideAnchor(GuideTarget.INTERVAL)) {
         ToolbarPill(Modifier.height(32.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val segments: @Composable () -> Unit = {

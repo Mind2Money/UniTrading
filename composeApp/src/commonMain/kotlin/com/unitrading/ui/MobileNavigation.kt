@@ -27,7 +27,8 @@ internal fun MobileNavigation(selected: Int, onSelect: (Int) -> Unit) {
             val index = destination.id
             NavigationBarItem(selected == index, { onSelect(index) }, {
                 Icon(if (selected == index) destination.selectedIcon() else destination.icon(), contentDescription = null)
-            }, Modifier.testTag("nav-$index"), label = { Text(destination.label) }, alwaysShowLabel = true)
+            }, Modifier.testTag("nav-$index").then(if (index == 0) Modifier.guideAnchor(GuideTarget.PANELS) else Modifier),
+                label = { Text(destination.label) }, alwaysShowLabel = true)
         }
     }
 }
@@ -41,7 +42,8 @@ internal fun MobileNavigationRail(selected: Int, onSelect: (Int) -> Unit, modifi
             val index = destination.id
             NavigationRailItem(selected == index, { onSelect(index) }, {
                 Icon(if (selected == index) destination.selectedIcon() else destination.icon(), contentDescription = destination.label)
-            }, Modifier.testTag("nav-$index"), label = if (dense) null else { { Text(destination.label) } }, alwaysShowLabel = !dense)
+            }, Modifier.testTag("nav-$index").then(if (index == 0) Modifier.guideAnchor(GuideTarget.PANELS) else Modifier),
+                label = if (dense) null else { { Text(destination.label) } }, alwaysShowLabel = !dense)
         }
         Spacer(Modifier.weight(1f))
     }

@@ -31,7 +31,7 @@ internal fun TabletAccountMenu(registry: BrokerRegistry, plugin: BrokerPlugin, a
     var section by remember { mutableStateOf<Int?>(null) }
     val account = catalog.accounts.firstOrNull { it.id == accountId }
     fun close() { expanded = false; section = null }
-    Box {
+    Box(Modifier.guideAnchor(GuideTarget.ACCOUNT)) {
         TextButton(onClick = { if (expanded) close() else expanded = true },
             modifier = Modifier.widthIn(min = 160.dp, max = 230.dp).height(40.dp).testTag("tablet-account-toggle"),
             enabled = enabled, shape = RoundedCornerShape(7.dp),

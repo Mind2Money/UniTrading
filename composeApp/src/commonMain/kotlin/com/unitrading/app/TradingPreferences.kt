@@ -14,6 +14,9 @@ import kotlinx.serialization.json.Json
 @Serializable
 enum class TradingKeys(val buy: String, val sell: String) { LETTERS("W", "S"), ARROWS("↑", "↓") }
 
+@Serializable
+enum class InterfaceGuide { WORKSPACE, SETTINGS, REPLAY_SETUP, REPLAY_CONTROLS }
+
 /**
  * The order page of phones and compact windows; [summary] is the line the settings show under [label]. [SHEET] slides
  * up over the chart, [DOCKED] takes its own space below the chart, or beside it in landscape, and [POPUP] is a dialog
@@ -42,6 +45,7 @@ data class TradingPreferences(
     val orderMoreSettings: Boolean = false,
     val saveWorkspaceOnExit: Boolean = true,
     val autoCheckUpdates: Boolean = true,
+    val viewedGuides: Set<InterfaceGuide> = emptySet(),
 )
 
 /** Device-wide trading interaction preferences, independent of account snapshots. */
@@ -66,6 +70,8 @@ class TradingPreferencesController(private val store: SnapshotStore) {
     suspend fun setTradeSounds(enabled: Boolean): Boolean = update { it.copy(tradeSounds = enabled) }
     suspend fun setSaveWorkspaceOnExit(enabled: Boolean): Boolean = update { it.copy(saveWorkspaceOnExit = enabled) }
     suspend fun setAutoCheckUpdates(enabled: Boolean): Boolean = update { it.copy(autoCheckUpdates = enabled) }
+    suspend fun finishGuide(guide: InterfaceGuide): Boolean =
+        guide in current.value.viewedGuides || update { it.copy(viewedGuides = it.viewedGuides + guide) }
 
     /** Saves the changed preferences first; a failed save leaves them as they were. */
     private suspend fun update(change: (TradingPreferences) -> TradingPreferences): Boolean = mutex.withLock {

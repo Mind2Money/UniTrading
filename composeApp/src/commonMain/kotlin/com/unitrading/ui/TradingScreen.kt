@@ -1132,6 +1132,33 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 SideEffect { tabletWorkspaceTabsVisible = tabletWorkspaces }
                 val chartWindowsShown = (nativeDesktop && desktop && panelWindows) || tabletWorkspaces
                 val splitAvailable = desktop || (maxWidth >= 600.dp && layoutHeight >= 550.dp)
+                val guideAnchors = remember(runtime) { GuideAnchors() }
+                var workspaceGuideRequest by remember(runtime) { mutableIntStateOf(0) }
+                var replayGuideRequest by remember(runtime) { mutableStateOf<String?>(null) }
+                val showWorkspaceGuide = InterfaceGuide.WORKSPACE !in tradingPreferences.viewedGuides
+                val trackGuideAnchors = desktopStyle && (showWorkspaceGuide || workspaceGuideRequest > 0)
+                val workspaceSteps = remember(chartWindowsShown, canDetachWorkspaces, rangeFeed != null, tablet, compact) {
+                    workspaceGuideSteps(chartWindowsShown, canDetachWorkspaces, rangeFeed != null, tablet, compact)
+                }
+                fun finishGuide(guide: InterfaceGuide) {
+                    scope.launch {
+                        if (!runtime.tradingPreferences.finishGuide(guide)) showNotice("新手引导进度保存失败", attention = true)
+                    }
+                }
+                fun reopenWorkspaceGuide() {
+                    showSettings = false
+                    activeWindow = null
+                    chartFullscreen = false
+                    mobileTab = 1
+                    workspaceGuideRequest++
+                }
+                fun reopenReplayGuide() {
+                    showSettings = false
+                    activeWindow = null
+                    chartFullscreen = false
+                    mobileTab = 1
+                    replayGuideRequest = if (chartWindowsShown) selectedWorkspace else MAIN_CHART
+                }
                 LaunchedEffect(chartWindowsShown) {
                     if (chartWindowsShown) activateChart(workspaceSelected[selectedWorkspace] ?: selectedWorkspace)
                 }
@@ -1651,6 +1678,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     var replayInput by remember { mutableStateOf<ReplayInput?>(null) }
                     var replaySetup by remember { mutableStateOf(false) }
                     var replayPrepared by remember { mutableStateOf<ReplayPrepared?>(null) }
+                    var forceReplayGuide by remember { mutableStateOf(false) }
+                    LaunchedEffect(replayGuideRequest, workspace, desktopStyle) {
+                        if (desktopStyle && replayGuideRequest == workspace) {
+                            forceReplayGuide = true
+                            replaySetup = true
+                            replayGuideRequest = null
+                        }
+                    }
                     val target = workspaceSelected[workspace] ?: workspace
                     val slot = shownCharts[target]
                     val selectedInstrument = if (target == workingChart) instrument else
@@ -1689,7 +1724,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             if (desktopStyle) ChartSessionControls(
                                 if (rangeTicksFor(target) != null) ChartSession.ELECTRONIC else chartPreferences.sessionForChart(target),
                                 onSession = { value -> selectChartSession(target, value) })
-                            if (desktopStyle) AssistChip(onClick = { replaySetup = true }, modifier = Modifier.testTag("open-historical-replay"), label = { Text("回放") },
+                            if (desktopStyle) AssistChip(onClick = { forceReplayGuide = false; replaySetup = true },
+                                modifier = Modifier.testTag("open-historical-replay"), label = { Text("回放") },
                                 leadingIcon = { Icon(AppIcons.ReplayEntry, null, Modifier.size(18.dp)) },
                                 colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f),
                                     leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
@@ -1712,7 +1748,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         }, singleRow = singleLine)
                     if (replaySetup) ReplaySetupDialog(plugin, runtime.replayHistory, catalog.instruments, selectedInstrument, chartPreferences.chartTimeZone,
                         market.simulatedTimeMs, selectedFrame,
-                        tablet = tablet, cacheAvailable = desktopStyle, onDismiss = { replaySetup = false }, onReady = { ready ->
+                        tablet = tablet, cacheAvailable = desktopStyle,
+                        onGuideFinished = if (desktopStyle && (forceReplayGuide || InterfaceGuide.REPLAY_SETUP !in tradingPreferences.viewedGuides))
+                            ({ finishGuide(InterfaceGuide.REPLAY_SETUP) }) else null,
+                        onDismiss = { replaySetup = false; forceReplayGuide = false }, onReady = { ready ->
                             replaySetup = false
                             replayPrepared = ready
                             val chosen = ready.instruments.firstOrNull { it.symbol == selectedInstrument.symbol } ?: ready.instruments.first()
@@ -1729,6 +1768,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         HistoricalReplayDialog(input, records = runtime.replayRecords, intervals = intervals, tablet = tablet, phone = phoneScreen,
                             tradingDayDivider = chartPreferences.tradingDayDivider, drawingDefaults = runtime.drawingLibrary,
                             globalDrawings = runtime.globalDrawings, historyError = ready.warnings.takeIf { it.isNotEmpty() }?.joinToString("；"),
+                            onGuideFinished = if (desktopStyle && (forceReplayGuide || InterfaceGuide.REPLAY_CONTROLS !in tradingPreferences.viewedGuides))
+                                ({ finishGuide(InterfaceGuide.REPLAY_CONTROLS) }) else null,
                             historyBroker = plugin,
                             minutePage = { symbol, from, until, backward, limit ->
                                 runtime.replayHistory.loadMinutePage(plugin, symbol, from, until, backward,
@@ -1738,7 +1779,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 runtime.replayHistory.load(plugin, symbol, frame, from, until,
                                     cacheEnabled = desktopStyle, useCache = ready.useCache).result
                             },
-                            onDismiss = { replayPrepared = null; replayInput = null })
+                            onDismiss = { replayPrepared = null; replayInput = null; forceReplayGuide = false })
                     }
                 }
                 @Composable fun workspaceView(workspace: String, m: Modifier, ownToolbar: Boolean) {
@@ -2111,7 +2152,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val titleOwner = remember(titleBarSlot, plugin) { Any() }
                 SideEffect {
                     if (titleBarSlot != null && nativeDesktop && desktop) {
-                        titleBarSlot.publish(titleOwner, DesktopTitleTabs(tabs, selectedWorkspace, canDetachWorkspaces, tabletWorkspaces, !chartOpening && chartOrder.size < ChartPreferences.MAX_EXTRA_CHARTS),
+                        val titleTabs = DesktopTitleTabs(tabs, selectedWorkspace, canDetachWorkspaces, tabletWorkspaces,
+                            !chartOpening && chartOrder.size < ChartPreferences.MAX_EXTRA_CHARTS, guideAnchors.takeIf { trackGuideAnchors })
+                        titleBarSlot.publish(titleOwner, titleTabs,
                             ::selectWorkspace, ::detachWorkspace, ::closeChart, ::reorderWorkspaces, { openChart() })
                     }
                 }
@@ -2125,6 +2168,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     onDispose { titleBarSlot?.clear(titleOwner) }
                 }
                 TradingWorkspaceFrame(
+                    guideAnchors = guideAnchors.takeIf { trackGuideAnchors },
                     navigationRail = { if (rail) MobileNavigationRail(mobileTab, selectTab, dense = denseLandscape) },
                     footer = {
                         if (compact && !chartFirst && !rail) MobileNavigation(mobileTab, selectTab)
@@ -2689,7 +2733,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
                                 modifier = Modifier.weight(1f).fillMaxWidth(), onConnectRithmic = connectRithmic, barActions = { barStatus() }, updates = updates,
                                 showOrderLayout = !nativeDesktop && !tablet, showChartSessionControls = !desktopStyle || !splitAvailable,
-                                showDesktopExitSetting = nativeDesktop, showReplayCache = desktopStyle)
+                                showDesktopExitSetting = nativeDesktop, showReplayCache = desktopStyle,
+                                onWorkspaceGuide = if (desktopStyle) ::reopenWorkspaceGuide else null,
+                                onReplayGuide = if (desktopStyle && splitAvailable) ::reopenReplayGuide else null)
                         }
                     }
                 }) {
@@ -2713,7 +2759,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
                                 modifier = Modifier.fillMaxSize(), onClose = { showSettings = false }, onConnectRithmic = connectRithmic, updates = updates,
                                 showOrderLayout = !nativeDesktop && !tablet, showChartSessionControls = !desktopStyle || !splitAvailable,
-                                showDesktopExitSetting = nativeDesktop, showReplayCache = desktopStyle)
+                                showDesktopExitSetting = nativeDesktop, showReplayCache = desktopStyle,
+                                onWorkspaceGuide = if (desktopStyle) ::reopenWorkspaceGuide else null,
+                                onReplayGuide = if (desktopStyle && splitAvailable) ::reopenReplayGuide else null)
                         }
                     }
                 }
@@ -2723,6 +2771,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     text = { Text(startupError!! + "\n请先备份原文件。继续重置会覆盖所有模拟账户。") },
                     confirmButton = { TextButton({ confirmation = Confirmation.Reset }) { Text("检查重置操作") } },
                 )
+                if (desktopStyle) InterfaceGuideOverlay(guideAnchors, workspaceSteps,
+                    "workspace-guide", offer = showWorkspaceGuide, request = workspaceGuideRequest,
+                    visible = (desktop || chartFirst) && !showSettings && !showOverview && !dialogsOpen && !chartFullscreen && activeWindow == null,
+                    onFinish = { finishGuide(InterfaceGuide.WORKSPACE) })
                 }
             }
         }
@@ -2734,20 +2786,23 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
 /** Keep the workspace body and its footer in separate Compose methods when desktop and phone layouts are lowered to DEX. */
 @Composable
 private fun TradingWorkspaceFrame(
+    guideAnchors: GuideAnchors?,
     navigationRail: @Composable () -> Unit,
     footer: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
     overlays: @Composable BoxScope.() -> Unit,
 ) {
-    Box(Modifier.fillMaxSize().imePadding()) {
-        Row(Modifier.fillMaxSize()) {
-            navigationRail()
-            Column(Modifier.weight(1f).fillMaxHeight()) {
-                content()
-                footer()
+    CompositionLocalProvider(LocalGuideAnchors provides guideAnchors) {
+        Box(Modifier.fillMaxSize().imePadding()) {
+            Row(Modifier.fillMaxSize()) {
+                navigationRail()
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    content()
+                    footer()
+                }
             }
+            overlays()
         }
-        overlays()
     }
 }
 

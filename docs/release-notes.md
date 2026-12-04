@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 电脑和平板新增主界面、设置与回放导览。说明卡贴近各功能，设置导览会滚动到对应分组。主界面介绍平台和子账户切换、自选与连续合约刷新、Range K、绘图、标签页和侧栏。回放导览介绍合约和日期选择及播放控件。可在设置中重看。
 - 图表布局按图数排列，实时和回放最多可显示 8 张图。实时分屏支持在当前布局内同步商品代码、周期、十字线、右端时间和可视日期范围。
 - Tradovate 连续合约比较最近两根已收盘的 5 分钟 K 线。同一时间的收盘价只需有一根唯一匹配月份。两根 K 线指向不同月份或出现其他换月迹象时，改用最近三根已收盘的 1 分钟 K 线核对。月份绑定后，在每周 Globex 开盘或手动刷新时重新核对。
 - 桌面和平板为 Tradovate 和 Rithmic 使用独立的回放 K 线缓存。回放优先读取本机已有历史，可在设置中调整保留根数并按品种清理。
@@ -16,6 +17,7 @@
 
 ## English
 
+- Desktop and tablet users can take workspace, settings, and replay tours. Callouts appear next to the relevant controls, and Settings scrolls to the section being explained. The workspace tour covers broker logins and subaccounts, the watchlist and continuous-contract refresh, Range bars, drawing tools, tabs, and panels. The replay tour covers contract and date selection and playback controls. All tours can be reopened in Settings.
 - Chart layouts are grouped by pane count and support up to eight panes in live charts and replay. Live panes in the same layout can sync symbols, intervals, crosshairs, right-edge time, and visible date ranges.
 - Tradovate continuous contracts compare the two latest completed 5-minute candles. One exact close at the same timestamp can identify a unique quote month. Conflicting matches or other signs of a rollover trigger a check of the latest three completed 1-minute candles. A bound month is checked again at the weekly Globex open or on manual refresh.
 - Desktop and tablet replay use a separate historical candle cache for Tradovate and Rithmic. Replay reads saved ranges first, with per-series retention and per-instrument clearing in Settings.

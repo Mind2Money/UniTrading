@@ -191,7 +191,8 @@ internal fun DesktopWorkspace(
                         else Spacer(Modifier.height(8.dp)) }) {
                     CompositionLocalProvider(LocalRailWidth provides (railWidth - 1f).dp) {
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-                    RailToggle(AppIcons.TrendingUp, "行情", "rail-market", preferred.marketOpen && !showAnalytics) {
+                    RailToggle(AppIcons.TrendingUp, "行情", "rail-market", preferred.marketOpen && !showAnalytics,
+                        modifier = Modifier.guideAnchor(GuideTarget.PANELS)) {
                         if (showAnalytics) { analyticsOpen = false; setOpen(DesktopPanel.MARKET, true) }
                         else setOpen(DesktopPanel.MARKET, !preferred.marketOpen)
                     }
@@ -306,8 +307,9 @@ private val LocalRailWidth = staticCompositionLocalOf { (PANEL_RAIL - 1f).dp }
 
 /** A native rail destination whose pill marks an open panel. Several panels can stay open, so each also reports as a toggle. */
 @Composable
-internal fun RailToggle(icon: ImageVector, name: String, tag: String, open: Boolean, enabled: Boolean = true, onToggle: () -> Unit) {
-    Box(Modifier.width(LocalRailWidth.current).heightIn(min = if (LocalRailWidth.current < 80.dp) 64.dp else 80.dp).testTag("$tag-item"), contentAlignment = Alignment.Center) {
+internal fun RailToggle(icon: ImageVector, name: String, tag: String, open: Boolean, enabled: Boolean = true,
+    modifier: Modifier = Modifier, onToggle: () -> Unit) {
+    Box(modifier.width(LocalRailWidth.current).heightIn(min = if (LocalRailWidth.current < 80.dp) 64.dp else 80.dp).testTag("$tag-item"), contentAlignment = Alignment.Center) {
         NavigationRailItem(open, onToggle, { Icon(icon, contentDescription = null) },
             Modifier.testTag(tag).semantics {
                 toggleableState = if (open) ToggleableState.On else ToggleableState.Off

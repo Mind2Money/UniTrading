@@ -97,6 +97,7 @@ private fun ReplayMinuteHistorySummary(symbol: String, counts: ReplayHistoryCoun
 internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, instruments: List<Instrument>, initial: Instrument,
     zone: ChartTimeZone, referenceTime: Long, initialFrame: Timeframe,
     tablet: Boolean = false, cacheAvailable: Boolean = true,
+    onGuideFinished: (() -> Unit)? = null,
     onDismiss: () -> Unit, onReady: (ReplayPrepared) -> Unit) {
     val today = remember(referenceTime, zone) { Instant.fromEpochMilliseconds(referenceTime.takeIf { it > 0 } ?: Clock.System.now().toEpochMilliseconds())
         .toLocalDateTime(TimeZone.of(zone.zoneId)).date }
@@ -113,6 +114,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
     var allowOvernight by remember { mutableStateOf(true) }
     var cutoffText by remember { mutableStateOf("15:59") }
     var assetsExpanded by remember { mutableStateOf(false) }
+    var guideDismissed by remember { mutableStateOf(false) }
     fun accountConfig() = ReplayRiskConfig(
         parseFixed(initialText, 6) ?: error("请输入有效的初始资金"),
         parseFixed(drawdownText, 6) ?: error("请输入有效的最大总亏损"),
@@ -146,209 +148,223 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }
     val loading = progress != null
+    fun finishGuide() {
+        if (!guideDismissed) {
+            guideDismissed = true
+            onGuideFinished?.invoke()
+        }
+    }
     val choices = (listOf(initial) + instruments + selected.values).distinctBy { it.symbol }
         .filter { it.hasReplayProduct() && (it.symbol.contains(query, true) || it.name.contains(query, true)) }
     Dialog(onDismissRequest = { if (!loading) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.widthIn(max = if (tablet) 650.dp else 760.dp).fillMaxWidth(.94f).testTag("replay-setup"), shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.heightIn(max = if (tablet) 700.dp else 860.dp).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    AppLogo(36.dp)
-                    Column(Modifier.weight(1f)) {
-                        Text("创建回放", style = MaterialTheme.typography.headlineSmall)
-                        Text("设置模拟账户、连续合约和历史日期", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text("账户资金", style = MaterialTheme.typography.titleSmall)
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("5000" to "5K", "10000" to "10K", "25000" to "25K", "50000" to "50K", "100000" to "100K", "250000" to "250K").forEach { (amount, label) ->
-                        FilterChip(selected = !customBalance && initialText == amount, onClick = { initialText = amount; customBalance = false }, label = { Text(label) }, enabled = !loading)
-                    }
-                    FilterChip(selected = customBalance, onClick = { customBalance = true }, label = { Text("自定义") }, enabled = !loading)
-                }
-                if (customBalance) OutlinedTextField(initialText, { initialText = it }, label = { Text("自定义资金（美元）") }, singleLine = true, enabled = !loading, modifier = Modifier.fillMaxWidth().testTag("replay-initial-balance"))
-                Text("连续合约", style = MaterialTheme.typography.titleSmall)
-                OutlinedButton(onClick = { assetsExpanded = !assetsExpanded }, enabled = !loading, modifier = Modifier.fillMaxWidth().testTag("replay-assets"),
-                    shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
-                    Text(if (selected.isEmpty()) "选择连续合约" else "已选 ${selected.size} 个：${selected.keys.joinToString("、")}", Modifier.weight(1f), maxLines = 1)
-                    Icon(if (assetsExpanded) AppIcons.ExpandLess else AppIcons.ExpandMore, contentDescription = if (assetsExpanded) "收起资产" else "展开资产")
-                }
-                if (assetsExpanded) Surface(Modifier.fillMaxWidth().testTag("replay-assets-panel"), shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(query, { query = it }, Modifier.weight(1f).testTag("replay-symbol-filter"),
-                                label = { Text("搜索连续合约") }, singleLine = true, enabled = !loading)
-                            val product = replayArchiveProduct(query)
-                            TextButton(onClick = {
-                                scope.launch {
-                                    try { broker.searchInstruments(requireNotNull(product)) }
-                                    catch (cancel: CancellationException) { throw cancel }
-                                    catch (_: Exception) { error = "合约搜索失败" }
-                                }
-                            }, enabled = !loading && product != null) { Text("查询") }
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Column(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
-                            choices.take(100).forEach { item ->
-                                Row(Modifier.fillMaxWidth().testTag("replay-select-${item.symbol}").clickable(enabled = !loading) {
-                                    if (selected.containsKey(item.symbol)) selected.remove(item.symbol) else selected[item.symbol] = item
-                                }, verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(checked = selected.containsKey(item.symbol), onCheckedChange = null, enabled = !loading)
-                                    Column(Modifier.weight(1f)) { Text(item.symbol); Text(item.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                                    Text(item.category, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
+            InterfaceGuideHost(onGuideFinished != null && !guideDismissed, replaySetupGuideSteps, "replay-setup-guide",
+                ::finishGuide, visible = !loading && calendarForStart == null) {
+                Column(Modifier.heightIn(max = if (tablet) 700.dp else 860.dp).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AppLogo(36.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text("创建回放", style = MaterialTheme.typography.headlineSmall)
+                            Text("设置模拟账户、连续合约和历史日期", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
                         }
                     }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("回放日期", style = MaterialTheme.typography.titleSmall)
-                    TextButton(onClick = {
-                        val dates = dateLimit?.let { randomReplayDates(it) } ?: return@TextButton
-                        start = dates.start.toString()
-                        end = dates.endInclusive.toString()
-                        error = null
-                        minuteCounts = emptyMap()
-                    }, enabled = !loading && dateLimit != null && dateLimit.start < dateLimit.endInclusive,
-                        modifier = Modifier.height(36.dp).testTag("replay-random-dates"),
-                        contentPadding = PaddingValues(horizontal = 10.dp)) {
-                        Icon(AppIcons.Sync, contentDescription = null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("随机开始")
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ReplayDateField(start, "开始日期", "replay-range-start", !loading && dateLimit != null, Modifier.weight(1f)) { calendarForStart = true }
-                    ReplayDateField(end, "结束日期（含当天）", "replay-range-end", !loading && dateLimit != null, Modifier.weight(1f)) { calendarForStart = false }
-                }
-                when {
-                    missingArchives.isNotEmpty() -> Text("${missingArchives.joinToString("、")} 的 1 分钟 KXZ 缺失或无法读取，请检查 replay-data。",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    dateLimit != null -> Text("最早可选 ${dateLimit.start}",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    selectedSymbols.isNotEmpty() && firstMinutes == null -> Text("正在读取 KXZ 日期…", style = MaterialTheme.typography.bodySmall)
-                    earliestDate != null -> Text("当前日期早于所选品种的 KXZ 历史。", color = MaterialTheme.colorScheme.error)
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text("考核规则（美元）", style = MaterialTheme.typography.titleSmall)
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    @Composable fun ConsistencyField(modifier: Modifier) {
-                        var expanded by remember { mutableStateOf(false) }
-                        Box(modifier) {
-                            OutlinedTextField("$consistencyPercent%", {}, readOnly = true, label = { Text("一致性") }, singleLine = true, enabled = !loading,
-                                trailingIcon = { Icon(AppIcons.ExpandMore, null) }, modifier = Modifier.fillMaxWidth())
-                            Box(Modifier.matchParentSize().testTag("replay-consistency").clickable(enabled = !loading) { expanded = true })
-                            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                                listOf(0, 20, 30, 40, 50).forEach { value ->
-                                    DropdownMenuItem(text = { Text("$value%") }, modifier = Modifier.testTag("replay-consistency-$value"),
-                                        onClick = { consistencyPercent = value; expanded = false })
-                                }
-                            }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("账户资金", style = MaterialTheme.typography.titleSmall)
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("5000" to "5K", "10000" to "10K", "25000" to "25K", "50000" to "50K", "100000" to "100K", "250000" to "250K").forEach { (amount, label) ->
+                            FilterChip(selected = !customBalance && initialText == amount, onClick = { initialText = amount; customBalance = false }, label = { Text(label) }, enabled = !loading)
                         }
+                        FilterChip(selected = customBalance, onClick = { customBalance = true }, label = { Text("自定义") }, enabled = !loading)
                     }
-                    if (maxWidth >= 560.dp) Row(Modifier.fillMaxWidth().testTag("replay-risk-row"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(targetText, { targetText = it }, label = { Text("盈利目标", maxLines = 1) }, singleLine = true, enabled = !loading, modifier = Modifier.weight(1f).testTag("replay-target-amount"))
-                        OutlinedTextField(if (dailyMode == ReplayDailyLoss.NONE) drawdownText else dailyText, { dailyText = it }, label = { Text("最大日亏损", maxLines = 1) }, singleLine = true, enabled = !loading && dailyMode != ReplayDailyLoss.NONE, modifier = Modifier.weight(1f).testTag("replay-daily-loss"))
-                        OutlinedTextField(drawdownText, { drawdownText = it }, label = { Text("最大总亏损", maxLines = 1) }, singleLine = true, enabled = !loading, modifier = Modifier.weight(1f).testTag("replay-total-loss"))
-                        ConsistencyField(Modifier.weight(1f))
-                    } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(targetText, { targetText = it }, label = { Text("盈利目标") }, singleLine = true, enabled = !loading, modifier = Modifier.fillMaxWidth().testTag("replay-target-amount"))
-                        OutlinedTextField(if (dailyMode == ReplayDailyLoss.NONE) drawdownText else dailyText, { dailyText = it }, label = { Text("最大日亏损") }, singleLine = true, enabled = !loading && dailyMode != ReplayDailyLoss.NONE, modifier = Modifier.fillMaxWidth().testTag("replay-daily-loss"))
-                        OutlinedTextField(drawdownText, { drawdownText = it }, label = { Text("最大总亏损") }, singleLine = true, enabled = !loading, modifier = Modifier.fillMaxWidth().testTag("replay-total-loss"))
-                        ConsistencyField(Modifier.fillMaxWidth())
+                    if (customBalance) OutlinedTextField(initialText, { initialText = it }, label = { Text("自定义资金（美元）") }, singleLine = true, enabled = !loading, modifier = Modifier.fillMaxWidth().testTag("replay-initial-balance"))
+                    Text("连续合约", style = MaterialTheme.typography.titleSmall)
+                    OutlinedButton(onClick = { assetsExpanded = !assetsExpanded }, enabled = !loading, modifier = Modifier.fillMaxWidth()
+                        .guideAnchor(GuideTarget.REPLAY_PRODUCTS, revealInScroll = true).testTag("replay-assets"),
+                        shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                        Text(if (selected.isEmpty()) "选择连续合约" else "已选 ${selected.size} 个：${selected.keys.joinToString("、")}", Modifier.weight(1f), maxLines = 1)
+                        Icon(if (assetsExpanded) AppIcons.ExpandLess else AppIcons.ExpandMore, contentDescription = if (assetsExpanded) "收起资产" else "展开资产")
                     }
-                }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("replay-rule-row"),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("日亏损规则", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                    FilterChip(selected = dailyMode == ReplayDailyLoss.SOFT, onClick = { dailyMode = ReplayDailyLoss.SOFT }, label = { Text("软止损") }, enabled = !loading, modifier = Modifier.testTag("replay-daily-soft"))
-                    FilterChip(selected = dailyMode == ReplayDailyLoss.HARD, onClick = { dailyMode = ReplayDailyLoss.HARD }, label = { Text("硬止损") }, enabled = !loading, modifier = Modifier.testTag("replay-daily-hard"))
-                    FilterChip(selected = dailyMode == ReplayDailyLoss.NONE, onClick = { dailyMode = ReplayDailyLoss.NONE }, label = { Text("无止损") }, enabled = !loading, modifier = Modifier.testTag("replay-daily-none"))
-                    VerticalDivider(Modifier.height(24.dp).padding(horizontal = 2.dp))
-                    Text("回撤类型", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                    ReplayDrawdown.entries.forEach { mode -> FilterChip(selected = drawdownMode == mode, onClick = { drawdownMode = mode }, enabled = !loading,
-                        modifier = Modifier.testTag("replay-drawdown-${mode.name}"),
-                        label = { Text(when(mode) { ReplayDrawdown.STATIC -> "静态"; ReplayDrawdown.EOD -> "日终追踪"; ReplayDrawdown.TDD -> "浮动追踪" }) }) }
-                }
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    @Composable fun OvernightOption(modifier: Modifier) {
-                        ReplayOptionCard("允许持仓过夜", if (allowOvernight) "可以跨交易日持仓" else "截止时间自动平仓并撤单", allowOvernight,
-                            enabled = !loading, tag = "replay-overnight-allow", onCheckedChange = { allowOvernight = it }, modifier = modifier)
-                    }
-                    @Composable fun CacheOption(modifier: Modifier) {
-                        ReplayOptionCard("优先读取回放缓存", "本地历史包优先，缺失区间可复用券商补齐缓存", useCache,
-                            enabled = !loading, tag = "replay-use-cache", onCheckedChange = { useCache = it }, modifier = modifier)
-                    }
-                    if (maxWidth >= 540.dp) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OvernightOption(Modifier.weight(1f))
-                        if (cacheAvailable) CacheOption(Modifier.weight(1f))
-                    } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OvernightOption(Modifier.fillMaxWidth())
-                        if (cacheAvailable) CacheOption(Modifier.fillMaxWidth())
-                    }
-                }
-                if (!allowOvernight) OutlinedTextField(cutoffText, { cutoffText = it }, label = { Text("每日平仓时间（芝加哥）") }, singleLine = true, enabled = !loading, modifier = Modifier.fillMaxWidth().testTag("replay-overnight-cutoff"))
-                progress?.let { Text(it, Modifier.testTag("replay-load-progress"), color = MaterialTheme.colorScheme.primary) }
-                minuteCounts.forEach { (symbol, counts) -> ReplayMinuteHistorySummary(symbol, counts) }
-                error?.let { Text(it, Modifier.testTag("replay-load-error"), color = MaterialTheme.colorScheme.error) }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { job?.cancel(); progress = null; onDismiss() }) { Text(if (loading) "取消加载" else "取消") }
-                    Button(onClick = {
-                        if (progress != null) return@Button
-                        val config = runCatching { accountConfig() }.onFailure { error = it.message }.getOrNull() ?: return@Button
-                        val range = replayDateRange(start, end, zone)
-                        if (range == null) { error = "请输入有效日期，结束日期不能早于开始日期"; return@Button }
-                        if (dateLimit == null) return@Button
-                        val startDate = LocalDate.parse(start)
-                        if (startDate !in dateLimit || LocalDate.parse(end) !in dateLimit) {
-                            error = "请选择 ${dateLimit.start} 至 ${dateLimit.endInclusive} 的回放日期"
-                            return@Button
-                        }
-                        val chosen = selected.values.toList()
-                        val archiveStarts = firstMinutes.orEmpty()
-                        val frame = initialFrame.takeIf { chosen.all { spec -> replayChartPeriodAvailable(spec.symbol, it, true) } } ?: Timeframe.M1
-                        error = null
-                        minuteCounts = emptyMap()
-                        progress = "正在准备历史数据…"
-                        job = scope.launch {
-                            try {
-                                val until = minOf(range.end, cache.minuteHistoryEnd())
-                                val windows = coroutineScope { chosen.map { instrument -> async {
-                                    val symbol = instrument.symbol
-                                    val first = requireNotNull(archiveStarts[symbol])
-                                    val from = replayHistoryStart(startDate, zone, first)
-                                    var received = ReplayHistoryCounts(0, 0, null)
-                                    suspend fun page(startMs: Long, endMs: Long, backward: Boolean): ReplayHistoryPage {
-                                        val loaded = try {
-                                            cache.loadMinutePage(broker, symbol, startMs, endMs, backward, cacheAvailable, useCache) { done, total, _ ->
-                                                progress = if (total == 0) "正在读取本地历史 $symbol · 1m"
-                                                    else "正在补充 $symbol · 1m · $done/$total 段"
-                                            }
-                                        } catch (failure: ReplayHistorySegmentFailure) {
-                                            minuteCounts = minuteCounts + (symbol to (received + failure.counts))
-                                            throw failure
-                                        }
-                                        received += loaded.counts
-                                        minuteCounts = minuteCounts + (symbol to received)
-                                        return loaded
+                    if (assetsExpanded) Surface(Modifier.fillMaxWidth().testTag("replay-assets-panel"), shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(query, { query = it }, Modifier.weight(1f).testTag("replay-symbol-filter"),
+                                    label = { Text("搜索连续合约") }, singleLine = true, enabled = !loading)
+                                val product = replayArchiveProduct(query)
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        try { broker.searchInstruments(requireNotNull(product)) }
+                                        catch (cancel: CancellationException) { throw cancel }
+                                        catch (_: Exception) { error = "合约搜索失败" }
                                     }
-                                    val after = page(maxOf(range.start, first), until, backward = false)
-                                    check(after.candles.isNotEmpty()) { "$symbol 在所选日期内没有已收线的 1 分钟数据" }
-                                    val before = page(from, range.start, backward = true)
-                                    symbol to ReplayMinuteWindow(CandleHistorySpan(first, until), before, after, cache.firstDaily(symbol))
-                                } }.awaitAll().toMap() }
-                                val warnings = windows.flatMap { (symbol, window) ->
-                                    (window.before.warnings + window.after.warnings).map { "$symbol：$it" }
+                                }, enabled = !loading && product != null) { Text("查询") }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Column(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
+                                choices.take(100).forEach { item ->
+                                    Row(Modifier.fillMaxWidth().testTag("replay-select-${item.symbol}").clickable(enabled = !loading) {
+                                        if (selected.containsKey(item.symbol)) selected.remove(item.symbol) else selected[item.symbol] = item
+                                    }, verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(checked = selected.containsKey(item.symbol), onCheckedChange = null, enabled = !loading)
+                                        Column(Modifier.weight(1f)) { Text(item.symbol); Text(item.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                        Text(item.category, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
-                                currentCoroutineContext().ensureActive()
-                                onReady(ReplayPrepared(chosen, range, windows, warnings.distinct(), useCache, frame, config))
-                            } catch (cancel: CancellationException) { throw cancel }
-                            catch (failure: Exception) { error = failure.message ?: "历史数据读取失败" }
-                            finally { progress = null }
+                            }
                         }
-                    }, Modifier.testTag("replay-begin"), enabled = !loading && dateLimit != null, colors = brandButtonColors()) { Text(if (loading) "正在加载…" else "开始回放") }
+                    }
+                    Column(Modifier.fillMaxWidth().guideAnchor(GuideTarget.REPLAY_DATES, revealInScroll = true),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("回放日期", style = MaterialTheme.typography.titleSmall)
+                            TextButton(onClick = {
+                                val dates = dateLimit?.let { randomReplayDates(it) } ?: return@TextButton
+                                start = dates.start.toString()
+                                end = dates.endInclusive.toString()
+                                error = null
+                                minuteCounts = emptyMap()
+                            }, enabled = !loading && dateLimit != null && dateLimit.start < dateLimit.endInclusive,
+                                modifier = Modifier.height(36.dp).testTag("replay-random-dates"),
+                                contentPadding = PaddingValues(horizontal = 10.dp)) {
+                                Icon(AppIcons.Sync, contentDescription = null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("随机开始")
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ReplayDateField(start, "开始日期", "replay-range-start", !loading && dateLimit != null, Modifier.weight(1f)) { calendarForStart = true }
+                            ReplayDateField(end, "结束日期（含当天）", "replay-range-end", !loading && dateLimit != null, Modifier.weight(1f)) { calendarForStart = false }
+                        }
+                    }
+                    when {
+                        missingArchives.isNotEmpty() -> Text("${missingArchives.joinToString("、")} 的 1 分钟 KXZ 缺失或无法读取，请检查 replay-data。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        dateLimit != null -> Text("最早可选 ${dateLimit.start}",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        selectedSymbols.isNotEmpty() && firstMinutes == null -> Text("正在读取 KXZ 日期…", style = MaterialTheme.typography.bodySmall)
+                        earliestDate != null -> Text("当前日期早于所选品种的 KXZ 历史。", color = MaterialTheme.colorScheme.error)
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("考核规则（美元）", style = MaterialTheme.typography.titleSmall)
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        @Composable fun ConsistencyField(modifier: Modifier) {
+                            var expanded by remember { mutableStateOf(false) }
+                            Box(modifier) {
+                                OutlinedTextField("$consistencyPercent%", {}, readOnly = true, label = { Text("一致性") }, singleLine = true, enabled = !loading,
+                                    trailingIcon = { Icon(AppIcons.ExpandMore, null) }, modifier = Modifier.fillMaxWidth())
+                                Box(Modifier.matchParentSize().testTag("replay-consistency").clickable(enabled = !loading) { expanded = true })
+                                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                    listOf(0, 20, 30, 40, 50).forEach { value ->
+                                        DropdownMenuItem(text = { Text("$value%") }, modifier = Modifier.testTag("replay-consistency-$value"),
+                                            onClick = { consistencyPercent = value; expanded = false })
+                                    }
+                                }
+                            }
+                        }
+                        if (maxWidth >= 560.dp) Row(Modifier.fillMaxWidth().testTag("replay-risk-row"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(targetText, { targetText = it }, label = { Text("盈利目标", maxLines = 1) }, singleLine = true, enabled = !loading, modifier = Modifier.weight(1f).testTag("replay-target-amount"))
+                            OutlinedTextField(if (dailyMode == ReplayDailyLoss.NONE) drawdownText else dailyText, { dailyText = it }, label = { Text("最大日亏损", maxLines = 1) }, singleLine = true, enabled = !loading && dailyMode != ReplayDailyLoss.NONE, modifier = Modifier.weight(1f).testTag("replay-daily-loss"))
+                            OutlinedTextField(drawdownText, { drawdownText = it }, label = { Text("最大总亏损", maxLines = 1) }, singleLine = true, enabled = !loading, modifier = Modifier.weight(1f).testTag("replay-total-loss"))
+                            ConsistencyField(Modifier.weight(1f))
+                        } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(targetText, { targetText = it }, label = { Text("盈利目标") }, singleLine = true, enabled = !loading, modifier = Modifier.fillMaxWidth().testTag("replay-target-amount"))
+                            OutlinedTextField(if (dailyMode == ReplayDailyLoss.NONE) drawdownText else dailyText, { dailyText = it }, label = { Text("最大日亏损") }, singleLine = true, enabled = !loading && dailyMode != ReplayDailyLoss.NONE, modifier = Modifier.fillMaxWidth().testTag("replay-daily-loss"))
+                            OutlinedTextField(drawdownText, { drawdownText = it }, label = { Text("最大总亏损") }, singleLine = true, enabled = !loading, modifier = Modifier.fillMaxWidth().testTag("replay-total-loss"))
+                            ConsistencyField(Modifier.fillMaxWidth())
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("replay-rule-row"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("日亏损规则", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        FilterChip(selected = dailyMode == ReplayDailyLoss.SOFT, onClick = { dailyMode = ReplayDailyLoss.SOFT }, label = { Text("软止损") }, enabled = !loading, modifier = Modifier.testTag("replay-daily-soft"))
+                        FilterChip(selected = dailyMode == ReplayDailyLoss.HARD, onClick = { dailyMode = ReplayDailyLoss.HARD }, label = { Text("硬止损") }, enabled = !loading, modifier = Modifier.testTag("replay-daily-hard"))
+                        FilterChip(selected = dailyMode == ReplayDailyLoss.NONE, onClick = { dailyMode = ReplayDailyLoss.NONE }, label = { Text("无止损") }, enabled = !loading, modifier = Modifier.testTag("replay-daily-none"))
+                        VerticalDivider(Modifier.height(24.dp).padding(horizontal = 2.dp))
+                        Text("回撤类型", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        ReplayDrawdown.entries.forEach { mode -> FilterChip(selected = drawdownMode == mode, onClick = { drawdownMode = mode }, enabled = !loading,
+                            modifier = Modifier.testTag("replay-drawdown-${mode.name}"),
+                            label = { Text(when(mode) { ReplayDrawdown.STATIC -> "静态"; ReplayDrawdown.EOD -> "日终追踪"; ReplayDrawdown.TDD -> "浮动追踪" }) }) }
+                    }
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        @Composable fun OvernightOption(modifier: Modifier) {
+                            ReplayOptionCard("允许持仓过夜", if (allowOvernight) "可以跨交易日持仓" else "截止时间自动平仓并撤单", allowOvernight,
+                                enabled = !loading, tag = "replay-overnight-allow", onCheckedChange = { allowOvernight = it }, modifier = modifier)
+                        }
+                        @Composable fun CacheOption(modifier: Modifier) {
+                            ReplayOptionCard("优先读取回放缓存", "本地历史包优先，缺失区间可复用券商补齐缓存", useCache,
+                                enabled = !loading, tag = "replay-use-cache", onCheckedChange = { useCache = it }, modifier = modifier)
+                        }
+                        if (maxWidth >= 540.dp) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OvernightOption(Modifier.weight(1f))
+                            if (cacheAvailable) CacheOption(Modifier.weight(1f))
+                        } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OvernightOption(Modifier.fillMaxWidth())
+                            if (cacheAvailable) CacheOption(Modifier.fillMaxWidth())
+                        }
+                    }
+                    if (!allowOvernight) OutlinedTextField(cutoffText, { cutoffText = it }, label = { Text("每日平仓时间（芝加哥）") }, singleLine = true, enabled = !loading, modifier = Modifier.fillMaxWidth().testTag("replay-overnight-cutoff"))
+                    progress?.let { Text(it, Modifier.testTag("replay-load-progress"), color = MaterialTheme.colorScheme.primary) }
+                    minuteCounts.forEach { (symbol, counts) -> ReplayMinuteHistorySummary(symbol, counts) }
+                    error?.let { Text(it, Modifier.testTag("replay-load-error"), color = MaterialTheme.colorScheme.error) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { job?.cancel(); progress = null; onDismiss() }) { Text(if (loading) "取消加载" else "取消") }
+                        Button(onClick = {
+                            if (progress != null) return@Button
+                            val config = runCatching { accountConfig() }.onFailure { error = it.message }.getOrNull() ?: return@Button
+                            val range = replayDateRange(start, end, zone)
+                            if (range == null) { error = "请输入有效日期，结束日期不能早于开始日期"; return@Button }
+                            if (dateLimit == null) return@Button
+                            val startDate = LocalDate.parse(start)
+                            if (startDate !in dateLimit || LocalDate.parse(end) !in dateLimit) {
+                                error = "请选择 ${dateLimit.start} 至 ${dateLimit.endInclusive} 的回放日期"
+                                return@Button
+                            }
+                            val chosen = selected.values.toList()
+                            val archiveStarts = firstMinutes.orEmpty()
+                            val frame = initialFrame.takeIf { chosen.all { spec -> replayChartPeriodAvailable(spec.symbol, it, true) } } ?: Timeframe.M1
+                            error = null
+                            minuteCounts = emptyMap()
+                            progress = "正在准备历史数据…"
+                            job = scope.launch {
+                                try {
+                                    val until = minOf(range.end, cache.minuteHistoryEnd())
+                                    val windows = coroutineScope { chosen.map { instrument -> async {
+                                        val symbol = instrument.symbol
+                                        val first = requireNotNull(archiveStarts[symbol])
+                                        val from = replayHistoryStart(startDate, zone, first)
+                                        var received = ReplayHistoryCounts(0, 0, null)
+                                        suspend fun page(startMs: Long, endMs: Long, backward: Boolean): ReplayHistoryPage {
+                                            val loaded = try {
+                                                cache.loadMinutePage(broker, symbol, startMs, endMs, backward, cacheAvailable, useCache) { done, total, _ ->
+                                                    progress = if (total == 0) "正在读取本地历史 $symbol · 1m"
+                                                        else "正在补充 $symbol · 1m · $done/$total 段"
+                                                }
+                                            } catch (failure: ReplayHistorySegmentFailure) {
+                                                minuteCounts = minuteCounts + (symbol to (received + failure.counts))
+                                                throw failure
+                                            }
+                                            received += loaded.counts
+                                            minuteCounts = minuteCounts + (symbol to received)
+                                            return loaded
+                                        }
+                                        val after = page(maxOf(range.start, first), until, backward = false)
+                                        check(after.candles.isNotEmpty()) { "$symbol 在所选日期内没有已收线的 1 分钟数据" }
+                                        val before = page(from, range.start, backward = true)
+                                        symbol to ReplayMinuteWindow(CandleHistorySpan(first, until), before, after, cache.firstDaily(symbol))
+                                    } }.awaitAll().toMap() }
+                                    val warnings = windows.flatMap { (symbol, window) ->
+                                        (window.before.warnings + window.after.warnings).map { "$symbol：$it" }
+                                    }
+                                    currentCoroutineContext().ensureActive()
+                                    finishGuide()
+                                    onReady(ReplayPrepared(chosen, range, windows, warnings.distinct(), useCache, frame, config))
+                                } catch (cancel: CancellationException) { throw cancel }
+                                catch (failure: Exception) { error = failure.message ?: "历史数据读取失败" }
+                                finally { progress = null }
+                            }
+                        }, Modifier.testTag("replay-begin"), enabled = !loading && dateLimit != null, colors = brandButtonColors()) { Text(if (loading) "正在加载…" else "开始回放") }
+                    }
                 }
             }
         }

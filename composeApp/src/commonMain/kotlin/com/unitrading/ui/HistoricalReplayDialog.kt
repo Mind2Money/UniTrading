@@ -114,6 +114,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     tablet: Boolean = false,
     phone: Boolean = false,
     tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
+    onGuideFinished: (() -> Unit)? = null,
     onDismiss: () -> Unit) {
     var selected by remember(input) { mutableStateOf(input.instrument) }
     var fineSnapshot by remember(input) { mutableStateOf<List<Candle>?>(null) }
@@ -127,6 +128,8 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     }
     val raw = window?.candles ?: fineSnapshot ?: if (selected.symbol == input.instrument.symbol) input.raw else emptyList()
     var fullscreen by remember(input) { mutableStateOf(false) }
+    var guideDismissed by remember(input) { mutableStateOf(false) }
+    val showGuide = onGuideFinished != null && !phone && !guideDismissed
     val rawFrame = input.rawFrame
     val prepared = remember(raw, selected, rawFrame, input.minuteReplay) {
         if (input.minuteReplay) raw to null
@@ -152,15 +155,20 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
             else if (bars.isEmpty()) Column(Modifier.padding(24.dp)) {
                 Text(loaded?.second ?: "正在等待该品种的历史 K 线")
                 TextButton(onClick = onDismiss) { Text("关闭") }
-            } else key(selected.symbol, rawFrame) {
-                ReplayWorkspace(input.copy(instrument = selected), bars, rawFrame,
-                    changeSymbol = { symbol -> input.instruments.firstOrNull { it.symbol == symbol }?.let {
-                        selected = it; fineSnapshot = null; watch(symbol, input.rawFrame)
-                    } }, history = history, watch = watch, revision = revision, drawingDefaults = drawingDefaults, globalDrawings = globalDrawings, historyError = historyError,
-                    historyBroker = historyBroker, replayHistoryRange = replayHistoryRange, minutePage = minutePage,
-                    records = records, temporaryRecords = temporaryRecords, intervals = intervals, tablet = tablet, phone = phone,
-                    tradingDayDivider = tradingDayDivider,
-                    fullscreen = fullscreen, onFullscreenChange = { fullscreen = it }, onDismiss = onDismiss)
+            } else InterfaceGuideHost(showGuide, replayGuideSteps, "replay-controls-guide", onFinish = {
+                guideDismissed = true
+                onGuideFinished?.invoke()
+            }, modifier = Modifier.fillMaxSize(), visible = !fullscreen) {
+                key(selected.symbol, rawFrame) {
+                    ReplayWorkspace(input.copy(instrument = selected), bars, rawFrame,
+                        changeSymbol = { symbol -> input.instruments.firstOrNull { it.symbol == symbol }?.let {
+                            selected = it; fineSnapshot = null; watch(symbol, input.rawFrame)
+                        } }, history = history, watch = watch, revision = revision, drawingDefaults = drawingDefaults, globalDrawings = globalDrawings, historyError = historyError,
+                        historyBroker = historyBroker, replayHistoryRange = replayHistoryRange, minutePage = minutePage,
+                        records = records, temporaryRecords = temporaryRecords, intervals = intervals, tablet = tablet, phone = phone,
+                        tradingDayDivider = tradingDayDivider,
+                        fullscreen = fullscreen, onFullscreenChange = { fullscreen = it }, onDismiss = onDismiss)
+                }
             }
         }
     }
@@ -853,7 +861,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(if (tablet) 4.dp else 2.dp)) {
                             TextButton(onClick = { playing = false; queuedStep = false; restartPrompt = ReplayRestartPrompt.WARNING },
-                                modifier = Modifier.height(buttonSize).testTag("replay-reset"),
+                                modifier = Modifier.height(buttonSize).guideAnchor(GuideTarget.REPLAY_RESTART).testTag("replay-reset"),
                                 contentPadding = PaddingValues(horizontal = if (tablet) 12.dp else 8.dp)) {
                                 Icon(AppIcons.RestartAlt, null, Modifier.size(if (tablet) 22.dp else 19.dp))
                                 Spacer(Modifier.width(4.dp)); Text("重新开始", maxLines = 1)
@@ -861,7 +869,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp), color = colors.outlineVariant)
                             IconButton(onClick = { queuedStep = false; playing = !playing },
                                 enabled = stepChoices.isNotEmpty() && canStep,
-                                modifier = Modifier.size(buttonSize).testTag("replay-play")) {
+                                modifier = Modifier.size(buttonSize).guideAnchor(GuideTarget.REPLAY_PLAY).testTag("replay-play")) {
                                 Icon(if (playing) AppIcons.Pause else AppIcons.PlayArrow, if (playing) "暂停" else "播放", Modifier.size(if (tablet) 24.dp else 21.dp))
                             }
                             IconButton(onClick = { playing = false; step() }, enabled = stepChoices.isNotEmpty() && canStep,
@@ -869,7 +877,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 Icon(AppIcons.ChevronRight, "前进一步", Modifier.size(if (tablet) 24.dp else 21.dp))
                             }
                             Box {
-                                TextButton(onClick = { speedMenu = true }, modifier = Modifier.height(buttonSize).testTag("replay-speed-menu"),
+                                TextButton(onClick = { speedMenu = true }, modifier = Modifier.height(buttonSize)
+                                    .guideAnchor(GuideTarget.REPLAY_PACE).testTag("replay-speed-menu"),
                                     contentPadding = PaddingValues(horizontal = if (tablet) 12.dp else 8.dp)) { Text(speedLabel(speed), fontWeight = FontWeight.SemiBold) }
                                 DropdownMenu(speedMenu, { speedMenu = false }, modifier = Modifier.widthIn(min = 220.dp).heightIn(max = if (tablet) 560.dp else 500.dp)) {
                                     speeds.forEach { value ->
@@ -905,7 +914,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     }
                     ActionIcon(if (replayControlsCollapsed) AppIcons.ChevronRight else AppIcons.ChevronLeft,
                         if (replayControlsCollapsed) "展开回放控制栏" else "收起回放控制栏", "replay-controls-collapse",
-                        modifier = Modifier.size(if (tablet) 44.dp else 36.dp), iconSize = 18.dp) {
+                        modifier = Modifier.size(if (tablet) 44.dp else 36.dp).guideAnchor(GuideTarget.REPLAY_CONTROLS), iconSize = 18.dp) {
                         replayControlsCollapsed = !replayControlsCollapsed
                     }
                     ActionIcon(if (floatingReplayControls) AppIcons.FullscreenExit else AppIcons.Fullscreen,
@@ -935,7 +944,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     Text("历史回放 · 本地模拟", style = MaterialTheme.typography.titleMedium, maxLines = 1)
                     Text("${spec.symbol} · 图表 ${chartFrame.label} · 推进 ${selectedStep.label}", Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                    Text(chartBarDateTime(replayTime, sourceFrame, input.zone.zoneId), Modifier.testTag("replay-clock"),
+                    Text(chartBarDateTime(replayTime, sourceFrame, input.zone.zoneId),
+                        Modifier.guideAnchor(GuideTarget.REPLAY_CLOCK).testTag("replay-clock"),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     ActionIcon(AppIcons.Close, "关闭回放", "replay-close", modifier = Modifier.size(36.dp), iconSize = 18.dp) {
                         playing = false; if (started) confirmExit = true else onDismiss()
@@ -974,15 +984,17 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 label = { Text("历史订单") }, leadingIcon = { Icon(AppIcons.History, null, Modifier.size(18.dp)) },
                                 colors = AssistChipDefaults.assistChipColors(containerColor = if (showHistory) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh),
                                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
-                            ChartLayoutMenu(layout) { next ->
-                                for (index in layout.count until next.count) {
-                                    val id = replayChartIds[index]
-                                    if (id !in symbols && multiProduct) symbols[id] =
-                                        products.filter { it.instrument != input.instrument }
-                                            .getOrNull(index - 1)?.instrument?.symbol ?: input.instrument.symbol
+                            Box(Modifier.guideAnchor(GuideTarget.REPLAY_LAYOUT)) {
+                                ChartLayoutMenu(layout) { next ->
+                                    for (index in layout.count until next.count) {
+                                        val id = replayChartIds[index]
+                                        if (id !in symbols && multiProduct) symbols[id] =
+                                            products.filter { it.instrument != input.instrument }
+                                                .getOrNull(index - 1)?.instrument?.symbol ?: input.instrument.symbol
+                                    }
+                                    layout = next
+                                    if (activeChart !in replayChartIds.take(next.count)) activeChart = "main"
                                 }
-                                layout = next
-                                if (activeChart !in replayChartIds.take(next.count)) activeChart = "main"
                             }
                             ChartSessionControls(if (regular) ChartSession.REGULAR else ChartSession.ELECTRONIC) { selected ->
                                 pendingSource = null; requestedRegularChart = null
