@@ -1,3 +1,4 @@
+import org.gradle.api.tasks.testing.Test
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -8,6 +9,13 @@ plugins {
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.android.multiplatform.library)
 }
+
+if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
+    tasks.withType<Test>().configureEach {
+        testLogging.events("started", "skipped", "failed")
+    }
+}
+
 kotlin {
     // Called explicitly because jvmAndAndroidMain below adds a dependsOn edge of its own.
     applyDefaultHierarchyTemplate()
