@@ -15,8 +15,8 @@ android {
         applicationId = "com.unitrading.demo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 23
-        versionName = "1.8.5"
+        versionCode = 24
+        versionName = "1.8.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testProguardFiles("test-r8-rules.pro")
         // Separate application ID for credential tests; never replace the normal installation.
@@ -114,7 +114,7 @@ dependencies {
     implementation(libs.activity.compose)
     "standardImplementation"("androidx.webkit:webkit:1.18.0")
     // Follows Firefox releases. The engine updates only when this version does, so raise it with each app release.
-    "geckoImplementation"("org.mozilla.geckoview:geckoview-$geckoAbi:161.0.20261118180411")
+    "geckoImplementation"("org.mozilla.geckoview:geckoview-$geckoAbi:161.0.20261130185826")
     tradovateDesktopRuntime(project(":tradovate-broker"))
     // NotificationCompat Live Update helpers (promotion request, status-bar chip text) and startForegroundService.
     implementation("androidx.core:core:1.18.0")
