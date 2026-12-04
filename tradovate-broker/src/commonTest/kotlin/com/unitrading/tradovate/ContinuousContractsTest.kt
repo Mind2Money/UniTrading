@@ -23,6 +23,8 @@ class ContinuousContractsTest {
         var currentDailyBar = false
         var currentOnlySymbols = emptySet<String>()
         var quoteAtClock = false
+        var quoteSubscriptionMode: String? = "RealTime"
+        var quoteBidOnly = false
         var closedPriceFixture = true
         var boundBroker: TradovateBroker? = null
         var fingerprintValues = emptyMap<String, Pair<Int, Int>>()
@@ -111,11 +113,14 @@ class ContinuousContractsTest {
                             if (quoteAtClock) {
                                 delegate.market.sent.add(parts.first())
                                 delegate.market.bodies[parts.first()] = text.substringAfter("\n\n")
-                                delegate.market.queue.send("""a[{"s":200,"i":${parts[1]},"d":{"mode":"RealTime"}}]""")
+                                val mode = quoteSubscriptionMode?.let { "\"mode\":\"$it\"" }.orEmpty()
+                                delegate.market.queue.send("""a[{"s":200,"i":${parts[1]},"d":{$mode}}]""")
                                 val symbol = json(text.substringAfter("\n\n")).str("symbol")
                                 val id = contracts.firstOrNull { it.str("name") == symbol }?.long("id")
                                 val time = kotlin.time.Instant.fromEpochMilliseconds(clock).toString()
-                                if (id != null) delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":$id,"timestamp":"$time","entries":{"Bid":{"price":5500.50},"Offer":{"price":5500.75}}}]}}]""")
+                                val entries = if (quoteBidOnly) """{"Bid":{"price":5500.50}}"""
+                                    else """{"Bid":{"price":5500.50},"Offer":{"price":5500.75}}"""
+                                if (id != null) delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":$id,"timestamp":"$time","entries":$entries}]}}]""")
                                 return
                             }
                         }
@@ -221,6 +226,100 @@ class ContinuousContractsTest {
         val values = mutableMapOf<String, String>()
         override suspend fun read(key: String) = values[key]
         override suspend fun write(key: String, value: String) { values[key] = value }
+    }
+
+    @Test fun quoteDiagnosticShowsPossibleClockSkewWithoutAllowingFutureQuotes() = runTest {
+        val wire = Wire().apply { quoteAtClock = true; matchFiveMinuteCloses() }
+        val broker = ready(wire)
+        advanceTimeBy(15_000); runCurrent()
+        val session = broker.openSession("100")
+        assertTrue(session.preview(request()).valid)
+
+        wire.delegate.market.quote(time = wire.clock + 5_000)
+        runCurrent()
+        assertTrue(session.preview(request()).valid, "The existing five-second boundary stays unchanged")
+        wire.delegate.market.quote(time = wire.clock + 5_001)
+        runCurrent()
+        val message = session.preview(request()).errors.single()
+        assertContains(message, "MESZ6")
+        assertContains(message, "比电脑快约 5.1 秒")
+        assertContains(message, "可能是电脑时间偏慢或行情时间异常")
+        assertContains(message, "同步系统时间")
+        assertContains(message, "Bid 比本机快 5.1 秒")
+        assertContains(message, "Ask 比本机快 5.1 秒")
+        assertFalse(session.placeOrder("future-quote", request()).accepted)
+        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+
+        wire.clock += 5_001
+        assertTrue(session.preview(request()).valid, "Synchronizing the clock recovers the unchanged quote check")
+    }
+
+    @Test fun quoteDiagnosticExplainsAClockMovedBackAfterMatching() = runTest {
+        val wire = Wire().apply { quoteAtClock = true; matchFiveMinuteCloses() }
+        val broker = ready(wire)
+        advanceTimeBy(15_000); runCurrent()
+        val session = broker.openSession("100")
+        assertTrue(session.preview(request()).valid)
+        wire.clock -= 6_000
+        val error = session.preview(request()).errors.single()
+        assertContains(error, "本机时间早于合约匹配时间")
+        assertContains(error, "同步电脑时间")
+        assertFalse(session.placeOrder("clock-moved-back", request()).accepted)
+        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+        wire.clock += 6_000
+        assertTrue(session.preview(request()).valid)
+    }
+
+    @Test fun quoteDiagnosticNamesTheStaleSideAndDoesNotTrustNewTrades() = runTest {
+        val wire = Wire().apply { quoteAtClock = true; matchFiveMinuteCloses() }
+        val broker = ready(wire)
+        advanceTimeBy(15_000); runCurrent()
+        val session = broker.openSession("100")
+        wire.clock += 15_000
+        assertTrue(session.preview(request()).valid, "The existing fifteen-second boundary stays unchanged")
+        wire.clock += 1
+        val at = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
+        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Bid":{"price":5500.50},"Trade":{"price":5500.50}}}]}}]""")
+        runCurrent()
+        val message = session.preview(request()).errors.single()
+        assertContains(message, "MESZ6 买卖报价已过期")
+        assertContains(message, "检查行情连接和电脑时间")
+        assertContains(message, "Bid 刚更新")
+        assertContains(message, "Ask 15.1 秒前")
+        assertFalse(session.placeOrder("stale-ask", request()).accepted)
+        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+    }
+
+    @Test fun quoteDiagnosticDistinguishesMissingAskFromUnavailableSubscription() = runTest {
+        val partial = Wire().apply { quoteAtClock = true; quoteBidOnly = true; matchFiveMinuteCloses() }
+        val partialBroker = ready(partial)
+        advanceTimeBy(15_000); runCurrent()
+        val partialError = partialBroker.openSession("100").preview(request()).errors.single()
+        assertContains(partialError, "买卖报价尚不完整")
+        assertContains(partialError, "Bid 刚更新")
+        assertContains(partialError, "Ask 未收到")
+        val at = kotlin.time.Instant.fromEpochMilliseconds(partial.clock).toString()
+        partial.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Offer":{"price":5500.25}}}]}}]""")
+        runCurrent()
+        val crossed = partialBroker.openSession("100").preview(request())
+        assertFalse(crossed.valid)
+        assertContains(crossed.errors.single(), "买卖报价出现交叉")
+
+        val denied = Wire().apply { refusedQuotes = setOf("MESZ6"); matchFiveMinuteCloses() }
+        val deniedBroker = ready(denied)
+        advanceTimeBy(15_000); runCurrent()
+        assertContains(deniedBroker.openSession("100").preview(request()).errors.single(), "MESZ6 尚未订阅买卖报价")
+        assertTrue(denied.delegate.requests.none { it.path.startsWith("order/") })
+    }
+
+    @Test fun quoteDiagnosticDoesNotClaimMissingRealtimeModeIsConfirmedDelayed() = runTest {
+        val wire = Wire().apply { quoteAtClock = true; quoteSubscriptionMode = null; matchFiveMinuteCloses() }
+        val broker = ready(wire)
+        advanceTimeBy(15_000); runCurrent()
+        val session = broker.openSession("100")
+        assertContains(session.preview(request()).errors.single(), "实时行情状态未获确认")
+        assertFalse(session.placeOrder("unconfirmed-mode", request()).accepted)
+        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
     }
 
     @Test fun loginDailyMatchEnablesDatedQuotesWhileBackgroundIsWaiting() = runTest {

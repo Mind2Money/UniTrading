@@ -1152,15 +1152,67 @@ class TradovateBroker(
         }
     }
 
+    /** Describe the failed quote check without changing which quotes are allowed for orders. */
+    private fun quoteUnavailableMessage(symbol: String, requireRealtimeConfirmation: Boolean): String {
+        if (!marketReady) return "$symbol 行情连接已断开或尚未就绪，请检查连接"
+        if (symbol !in subscribedQuotes) return "$symbol 尚未订阅买卖报价，请检查行情连接或券商行情权限"
+        if (requireRealtimeConfirmation && symbol !in realTimeQuoteSymbols)
+            return "$symbol 的实时行情状态未获确认，请检查 Tradovate 行情权限或重新连接"
+        val quote = quotes[symbol]
+        val sides = quoteSides[symbol]
+        val currentTime = now()
+        fun seconds(milliseconds: Long): String {
+            // Round up so a 5.001-second difference is never displayed as exactly 5.0 seconds.
+            val tenths = milliseconds / 100 + if (milliseconds % 100 == 0L) 0 else 1
+            return "${tenths / 10}.${tenths % 10}"
+        }
+        fun sideTime(name: String, time: Long?): String {
+            if (time == null) return "$name 未收到"
+            val age = currentTime - time
+            return when {
+                age < 0 -> "$name 比本机快 ${seconds(-age)} 秒"
+                age == 0L -> "$name 刚更新"
+                else -> "$name ${seconds(age)} 秒前"
+            }
+        }
+        if (quote == null) {
+            val times = "${sideTime("Bid", sides?.bidTime)}，${sideTime("Ask", sides?.askTime)}"
+            val reason = when {
+                sides?.bid == null || sides.ask == null -> "买卖报价尚不完整"
+                sides.ask < sides.bid -> "买卖报价出现交叉"
+                else -> "买卖报价尚不可用"
+            }
+            return "$symbol $reason（$times），请等待行情更新或检查行情权限"
+        }
+        // A crossed newer packet can remain in quoteSides while the published quote is older.
+        // Only display per-side times if they describe the exact quote used by the guard.
+        val validSides = sides?.takeIf {
+            it.bid == quote.bid && it.ask == quote.ask && it.bidTime != null && it.askTime != null &&
+                minOf(it.bidTime, it.askTime) == quote.timeMs
+        }
+        val times = validSides?.let { "；${sideTime("Bid", it.bidTime)}，${sideTime("Ask", it.askTime)}" }.orEmpty()
+        val age = currentTime - quote.timeMs
+        return when {
+            age < -5_000 -> "$symbol 券商报价时间比电脑快约 ${seconds(-age)} 秒，可能是电脑时间偏慢或行情时间异常，请同步系统时间$times"
+            age > 15_000 -> "$symbol 买卖报价已过期$times，请检查行情连接和电脑时间，或等待行情更新"
+            else -> "$symbol 买卖报价暂不可用$times，请检查行情连接或等待更新"
+        }
+    }
+
     private fun validateContinuous(request: OrderRequest) {
         require(!request.symbol.startsWith("@")) { "连续合约不能直接下单，请等待主力合约解析" }
         val source = request.sourceSymbol ?: return
         val route = continuousRoutes[source] ?: errorArgument("连续合约映射尚未加载")
         if (usesContinuousPriceMatching(source)) {
             val selected = route.spec.tradeSymbol
-            require(selected != null && route.checkedAt?.let { it in 0..now() } == true &&
-                now() < route.validUntil) { "连续合约月份未匹配或已到期，请点击行情更新" }
-            require(selected in subscribedQuotes && selected in realTimeQuoteSymbols && fresh(quotes[selected])) { "匹配月份的实时 Bid/Ask 不可用或已过期" }
+            require(selected != null && route.checkedAt?.let { it in 0..now() } == true && now() < route.validUntil) {
+                if (selected != null && route.checkedAt?.let { it > now() } == true)
+                    "本机时间早于合约匹配时间，可能系统时间发生变化，请同步电脑时间后重新连接"
+                else "连续合约月份未匹配或已到期，请点击行情更新"
+            }
+            require(selected in subscribedQuotes && selected in realTimeQuoteSymbols && fresh(quotes[selected])) {
+                quoteUnavailableMessage(selected, requireRealtimeConfirmation = true)
+            }
         }
         require(route.spec.tradeSymbol != null && (usesContinuousPriceMatching(source) || route.checkedAt?.let { now() >= it && now() < route.validUntil } == true)) { "连续合约月份依据已过期或无法确认，请重新选择连续合约" }
         require(route.spec.tradeSymbol == request.symbol) { "主力合约已换月，请检查新合约并重新确认订单" }
@@ -3126,7 +3178,9 @@ class TradovateBroker(
         val spec = instruments.firstOrNull { it.symbol == request.symbol } ?: errorArgument("合约规格尚未加载")
         require(request.lotsHundredths in spec.minLotsHundredths..spec.maxLotsHundredths && request.lotsHundredths % 100 == 0L) { "期货数量必须为正整数张" }
         val quote = quotes[request.symbol]
-        require(request.symbol in subscribedQuotes && fresh(quote)) { "无可用实时 Bid/Ask 或报价超过 15 秒" }
+        require(request.symbol in subscribedQuotes && fresh(quote)) {
+            quoteUnavailableMessage(request.symbol, requireRealtimeConfirmation = false)
+        }
         quote!!
         val entry = if (request.kind == OrderKind.MARKET) if (request.side == Side.BUY) quote.ask else quote.bid else requireNotNull(request.entryPrice)
         require(entry > 0 && entry % spec.tickSize == 0L) { "入场价不符合最小变动单位" }

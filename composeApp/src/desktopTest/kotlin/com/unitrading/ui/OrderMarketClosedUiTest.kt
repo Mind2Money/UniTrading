@@ -14,6 +14,23 @@ import kotlin.test.assertTrue
 class OrderMarketClosedUiTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun quoteTimeDiagnosticWrapsAndRemainsVisibleAboveDisabledOrderButton() {
+        val alias = Instrument("@MES", "Micro E-mini S&P", "连续合约", 2, tickSize = 1,
+            tickValueMicrosPerLot = 1_000_000, isContinuous = true, tradeSymbol = "MESZ6", quoteSymbol = "MESZ6")
+        val message = "MESZ6 券商报价时间比电脑快约 5.1 秒，可能是电脑时间偏慢或行情时间异常，请同步系统时间；Bid 比本机快 5.1 秒，Ask 比本机快 5.1 秒"
+        val preview = OrderPreview(null, errors = listOf(message))
+        compose.setContent { TradingTheme {
+            OrderForm(alias, null, BrokerCapabilities(), OrderDraft(), {}, preview, false, {},
+                modifier = Modifier.requiredSize(280.dp, 650.dp), environment = BrokerEnvironment.REMOTE_DEMO,
+                marketSession = MarketSessionState.OPEN)
+        } }
+        compose.onNodeWithTag("order-error").assertTextEquals(message).assertIsDisplayed()
+        compose.onNodeWithTag("review-order").assertIsNotEnabled().assertIsDisplayed()
+        val text = compose.onNodeWithTag("order-error").fetchSemanticsNode().boundsInRoot
+        val button = compose.onNodeWithTag("review-order").fetchSemanticsNode().boundsInRoot
+        assertTrue(text.bottom <= button.top, "Diagnostic text must not overlap the order button")
+    }
+
     @Test fun closedShowsCenteredStatusButOtherErrorsRemainSpecific() {
         val alias = Instrument("@MCL", "Micro Crude Oil", "连续合约", 2, tickSize = 1,
             tickValueMicrosPerLot = 1_000_000, isContinuous = true, quoteSymbol = "MCLF7",
