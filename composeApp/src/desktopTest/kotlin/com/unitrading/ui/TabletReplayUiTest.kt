@@ -27,6 +27,8 @@ import kotlin.test.assertEquals
 class TabletReplayUiTest {
     private fun checkTablet(platform: ChartPlatform, width: Int, height: Int) =
         runDesktopComposeUiTest(width = width, height = height) {
+            fun trace(step: String) = println("Tablet replay UI: ${platform.name} ${width}x$height $step")
+            trace("create portrait or landscape test scene")
             val broker = OfflineOrderBroker(replaySymbols = true)
             val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply {
                 replayHistoryArchive = broker.replayArchive
@@ -36,12 +38,15 @@ class TabletReplayUiTest {
             setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform) {
                 Box(Modifier.requiredSize(width.dp, height.dp)) { TradingScreen(runtime) }
             } }
+            trace("open setup")
             onNodeWithTag("open-historical-replay").performScrollTo().performClick()
             val setup = onNodeWithTag("replay-setup").fetchSemanticsNode().boundsInRoot
             assertTrue(setup.width <= 650f && setup.height <= 700f)
             onNodeWithTag("replay-risk-row").assertExists()
+            trace("capture setup")
             val out = File("../artifacts/tablet-replay").also { it.mkdirs() }
             ImageIO.write(onNodeWithTag("replay-setup").captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-setup.png"))
+            trace("start replay")
             onNodeWithTag("replay-begin").performScrollTo().performClick()
             waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("replay-order-ticket").fetchSemanticsNodes().isNotEmpty() }
             val replay = onNodeWithTag("historical-replay").fetchSemanticsNode().boundsInRoot
@@ -49,6 +54,7 @@ class TabletReplayUiTest {
             onNodeWithTag("replay-account-strip").assertExists()
             onNodeWithTag("replay-daily-pnl").assertExists()
             onNodeWithTag("replay-account-strip-toggle").assertDoesNotExist()
+            trace("step and toggle drawing tools")
             // The fixture has no candles before the chosen date. Replay displays the first candle on the first step.
             onNodeWithTag("replay-next").performClick()
             onNode(hasTestTag("drawing-toolbar") and hasAnyAncestor(hasTestTag("historical-replay"))).assertDoesNotExist()
@@ -66,29 +72,39 @@ class TabletReplayUiTest {
             val fields = onNodeWithTag("order-fields").fetchSemanticsNode().boundsInRoot
             val actions = onNodeWithTag("order-actions").fetchSemanticsNode().boundsInRoot
             assertTrue(panel.width <= 272f && fields.bottom <= actions.top + 1f)
+            trace("expand order details")
             onNodeWithTag("review-order").assertIsDisplayed()
             onNodeWithTag("order-more").performScrollTo().performClick()
             onNodeWithTag("reference-protection").performScrollTo().assertIsDisplayed()
             onNodeWithTag("order-more").performScrollTo().performClick()
+            trace("capture order ticket")
             ImageIO.write(onNodeWithTag("historical-replay").captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-order.png"))
+            trace("open restart confirmation")
             onNodeWithTag("replay-reset").performClick()
+            trace("capture restart dialog")
             ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-restart.png"))
+            trace("discard and restart")
             onNodeWithTag("replay-confirm-reset").performClick()
             onNodeWithTag("replay-restart-discard").performClick()
             onNodeWithTag("replay-next").performClick()
             onNodeWithTag("replay-speed-menu").performClick()
+            trace("capture replay speed menu")
             ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-speed-menu.png"))
+            trace("select both replay speeds")
             onNodeWithTag("replay-speed-7").performScrollTo().performClick()
             onNodeWithTag("replay-speed-menu").assertTextContains("7x")
             onNodeWithTag("replay-speed-menu").performClick()
             onNodeWithTag("replay-speed-0.3").performScrollTo().performClick()
             onNodeWithTag("replay-speed-menu").assertTextContains("0.3x")
+            trace("open replay period menu")
             onNodeWithTag("replay-period-menu").performClick()
             onNodeWithTag("replay-step-1s").assertIsNotEnabled()
             ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-period-menu.png"))
             onNodeWithTag("replay-step-15").assertDoesNotExist()
             onNodeWithTag("replay-step-1").performScrollTo().performClick()
+            trace("collapse replay ticket")
             onNodeWithTag("replay-order-collapse").performClick()
+            trace("open chart context menu")
             val chart = onAllNodesWithTag("trading-chart").onLast()
             val size = chart.fetchSemanticsNode().size
             chart.performTouchInput { longClick(Offset(size.width * .6f, size.height * .6f)) }
@@ -98,6 +114,7 @@ class TabletReplayUiTest {
             val menu = onNodeWithTag("compact-plot-menu").fetchSemanticsNode().boundsInRoot
             assertTrue(menu.width <= 300f)
             ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-menu.png"))
+            trace("reset the chart")
             onNodeWithTag("plot-reset").performClick()
             waitForIdle()
             val state = chart.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
@@ -107,6 +124,7 @@ class TabletReplayUiTest {
             onNodeWithTag("replay-order-ticket").assertExists()
             assertTrue(broker.placed.isEmpty(), "Replay drafts must never reach the broker")
             onNodeWithTag("replay-next").performClick()
+            trace("close replay")
             onNodeWithTag("replay-close").performClick()
             onNodeWithText("关闭回放？").assertExists()
         }
