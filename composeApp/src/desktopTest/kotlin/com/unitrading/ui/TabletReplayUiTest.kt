@@ -25,21 +25,30 @@ import kotlin.test.assertEquals
 
 @OptIn(ExperimentalTestApi::class)
 class TabletReplayUiTest {
+    private fun DesktopComposeUiTest.openTabletReplaySetup(platform: ChartPlatform, width: Int, height: Int): OfflineOrderBroker {
+        val broker = OfflineOrderBroker(replaySymbols = true)
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply {
+            replayHistoryArchive = broker.replayArchive
+            paused.value = true
+            theme.settings.value = ThemeSettings(preset = ThemePreset.LIGHT)
+        }
+        setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform) {
+            Box(Modifier.requiredSize(width.dp, height.dp)) { TradingScreen(runtime) }
+        } }
+        onNodeWithTag("open-historical-replay").performScrollTo().performClick()
+        return broker
+    }
+
+    private fun DesktopComposeUiTest.beginTabletReplay() {
+        onNodeWithTag("replay-begin").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("replay-order-ticket").fetchSemanticsNodes().isNotEmpty() }
+    }
+
     private fun checkTablet(platform: ChartPlatform, width: Int, height: Int) =
         runDesktopComposeUiTest(width = width, height = height) {
             fun trace(step: String) = println("Tablet replay UI: ${platform.name} ${width}x$height $step")
-            trace("create portrait or landscape test scene")
-            val broker = OfflineOrderBroker(replaySymbols = true)
-            val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply {
-                replayHistoryArchive = broker.replayArchive
-                paused.value = true
-                theme.settings.value = ThemeSettings(preset = ThemePreset.LIGHT)
-            }
-            setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform) {
-                Box(Modifier.requiredSize(width.dp, height.dp)) { TradingScreen(runtime) }
-            } }
             trace("open setup")
-            onNodeWithTag("open-historical-replay").performScrollTo().performClick()
+            openTabletReplaySetup(platform, width, height)
             val setup = onNodeWithTag("replay-setup").fetchSemanticsNode().boundsInRoot
             assertTrue(setup.width <= 650f && setup.height <= 700f)
             onNodeWithTag("replay-risk-row").assertExists()
@@ -47,8 +56,7 @@ class TabletReplayUiTest {
             val out = File("../artifacts/tablet-replay").also { it.mkdirs() }
             ImageIO.write(onNodeWithTag("replay-setup").captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-setup.png"))
             trace("start replay")
-            onNodeWithTag("replay-begin").performScrollTo().performClick()
-            waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("replay-order-ticket").fetchSemanticsNodes().isNotEmpty() }
+            beginTabletReplay()
             val replay = onNodeWithTag("historical-replay").fetchSemanticsNode().boundsInRoot
             assertTrue(abs(replay.width - width) < 2f && abs(replay.height - height) < 2f, "Replay should fill the available window: $replay")
             onNodeWithTag("replay-account-strip").assertExists()
@@ -121,8 +129,18 @@ class TabletReplayUiTest {
             val state = chart.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
             assertEquals("80.0", state.split(';').associate { it.substringBefore(':') to it.substringAfter(':') }["bars"])
             mainClock.autoAdvance = true
-            trace("reopen chart context menu")
+        }
+
+    private fun checkTabletReplayOrderDraft(platform: ChartPlatform, width: Int, height: Int) =
+        runDesktopComposeUiTest(width = width, height = height) {
+            val broker = openTabletReplaySetup(platform, width, height)
+            beginTabletReplay()
+            onNodeWithTag("replay-next").performClick()
+            onNodeWithTag("replay-order-collapse").performClick()
+            val chart = onAllNodesWithTag("trading-chart").onLast()
+            val size = chart.fetchSemanticsNode().size
             chart.performTouchInput { longClick(Offset(size.width * .6f, size.height * .6f)) }
+            onNodeWithTag("compact-plot-menu").assertExists()
             mainClock.autoAdvance = false
             onNodeWithTag("plot-menu-BUY-MARKET").performClick()
             mainClock.advanceTimeBy(1000)
@@ -130,7 +148,6 @@ class TabletReplayUiTest {
             assertTrue(broker.placed.isEmpty(), "Replay drafts must never reach the broker")
             mainClock.autoAdvance = true
             onNodeWithTag("replay-next").performClick()
-            trace("close replay")
             onNodeWithTag("replay-close").performClick()
             onNodeWithText("关闭回放？").assertExists()
         }
@@ -138,5 +155,9 @@ class TabletReplayUiTest {
     @Test fun androidLandscape() = checkTablet(ChartPlatform.ANDROID, 1024, 768)
     @Test fun androidPortrait() = checkTablet(ChartPlatform.ANDROID, 800, 1200)
     @Test fun ipadLandscape() = checkTablet(ChartPlatform.IOS, 1024, 768)
+
+    @Test fun androidLandscapeReplayOrderDraft() = checkTabletReplayOrderDraft(ChartPlatform.ANDROID, 1024, 768)
+    @Test fun androidPortraitReplayOrderDraft() = checkTabletReplayOrderDraft(ChartPlatform.ANDROID, 800, 1200)
+    @Test fun ipadLandscapeReplayOrderDraft() = checkTabletReplayOrderDraft(ChartPlatform.IOS, 1024, 768)
 }
 
