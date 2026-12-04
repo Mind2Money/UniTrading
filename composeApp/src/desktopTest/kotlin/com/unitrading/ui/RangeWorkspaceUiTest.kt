@@ -148,6 +148,35 @@ class RangeWorkspaceUiTest {
         assertEquals(ChartSession.ELECTRONIC, runtime.chartPreferences.preferences.value.sessionForChart("main"))
     }
 
+    @Test fun sessionChoiceFollowsEachSplitChart() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val store = MemorySnapshotStore()
+        val runtime = TradingRuntime(store, listOf(OfflineOrderBroker()), includeDemoBrokers = false).apply { paused.value = true }
+        val windows = FakePanelWindows()
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP,
+                LocalPanelWindowHost provides windows) {
+                Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
+            }
+        }
+        onNodeWithTag("chart-layout-menu").performScrollTo().performClick()
+        onNodeWithTag("chart-layout-TWO_COLUMNS").performClick()
+        onNodeWithTag("chart-session-menu").performScrollTo().performClick()
+        onNodeWithTag("chart-session-REGULAR").performClick()
+        waitUntil(timeoutMillis = 10_000) { runtime.chartPreferences.preferences.value.sessionForChart("main") == ChartSession.REGULAR }
+        val other = onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("split-cell-split1")))
+        val size = other.fetchSemanticsNode().size
+        other.performMouseInput { click(Offset(size.width * .65f, size.height * .65f)) }
+        onNodeWithTag("chart-session-menu").performScrollTo().assertTextContains("ETH").performClick()
+        onNodeWithTag("chart-session-ELECTRONIC").performClick()
+        waitUntil(timeoutMillis = 10_000) { runtime.chartPreferences.preferences.value.chartSessions["split1"] == ChartSession.ELECTRONIC }
+        val current = runtime.chartPreferences.preferences.value
+        assertEquals(ChartSession.ELECTRONIC, current.sessionForChart("split1"))
+        assertEquals(ChartSession.REGULAR, current.sessionForChart("main"))
+        val restored = ChartPreferencesController(store).preferences.value
+        assertEquals(ChartSession.ELECTRONIC, restored.sessionForChart("split1"))
+        assertEquals(ChartSession.REGULAR, restored.sessionForChart("main"))
+    }
+
     @Test fun rangeInOneSplitDoesNotChangeOtherSplitSession() = runDesktopComposeUiTest(width = 1440, height = 900) {
         val broker = Broker()
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
