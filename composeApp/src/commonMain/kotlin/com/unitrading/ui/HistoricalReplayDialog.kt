@@ -367,7 +367,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 ensureActive()
                 if (recordId != activeRecord) return@launch
                 for ((product, page) in pages) {
-                    product.append(page, visibleUntil())
+                    product.append(page)
                     visibleReplayHistoryError(page.warnings.joinToString("；"))?.let { message = it }
                 }
             } catch (cancel: CancellationException) { throw cancel }
@@ -542,7 +542,6 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         val until = targetTime ?: products.maxOf { it.bars.last().timeMs }
         if (first > until) { playing = false; queuedStep = false; return }
 
-        products.forEach(ReplaySeries::clearEarlier)
         var from = first
         val result = runCatching {
             while (from <= until && !risk.failed && !risk.targetReached) {

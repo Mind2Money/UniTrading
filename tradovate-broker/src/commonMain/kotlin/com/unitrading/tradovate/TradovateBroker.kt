@@ -2748,6 +2748,12 @@ class TradovateBroker(
                         protection?.note ?: if (standalone) "保护关联尚未匹配当前净仓，只能单独修改这张单" else "保护关联尚未匹配当前净仓，仅显示"
                     else -> null
                 }
+                // Rebuilding a broker-side strategy or an externally configured special order as a plain OCO would
+                // silently change its behavior. Only app-created simple brackets/protection with an explicit Day TIF qualify.
+                val appProtection = version.str("text")?.startsWith(PROTECTION_TAG_PREFIX) == true || relation.parentId?.let { parent ->
+                    book.item("order", parent)?.str("clOrdId")?.startsWith("UT-") == true
+                } == true
+                val maxShow = version.long("maxShow")
                 PendingOrder(id.toString(), OrderRequest(spec.symbol, side, kind, (version.long("orderQty") ?: return@mapNotNull null) * 100, price,
                     stop?.let { book.orderVersion(it)?.priceValue("stopPrice") }, target?.let { book.orderVersion(it)?.priceValue("price") }),
                     order.str("timestamp")?.let(::timestamp) ?: 0, version.long("id") ?: 1,
@@ -2755,7 +2761,9 @@ class TradovateBroker(
                     filledLotsHundredths = checkedMultiply(classifier.filledQuantity(id), 100),
                     stopLossOrderId = stop?.toString(), takeProfitOrderId = target?.toString(),
                     protectionEditable = relation.role == OrderRole.ENTRY && classifier.pendingBracketsEditable(id), standaloneEditable = standalone,
-                    ocoGroup = classifier.ocoGroup(id))
+                    ocoGroup = classifier.ocoGroup(id), protectionReplaceable = relation.role in setOf(OrderRole.STOP_LOSS, OrderRole.TAKE_PROFIT) &&
+                        appProtection && !relation.group.orEmpty().startsWith("atm:") && (maxShow == null || maxShow == 0L) &&
+                        (version.str("timeInForce") ?: order.str("timeInForce")) == "Day")
             }
             val fills = book.list("fill").filter { f -> f.bool("active") != false && orders.any { it.long("id") == f.long("orderId") } }.mapNotNull { f ->
                 val spec = contractSpecs[f.long("contractId")] ?: return@mapNotNull null
@@ -2946,6 +2954,24 @@ class TradovateBroker(
             override suspend fun cancelOrder(requestId: String, orderId: String) = command(accountId, requestId, "cancel:$orderId") {
                 require(state.value.orders.any { it.id == orderId }) { "挂单已结束或不属于当前账户" }
                 sendWrite(accountId, requestId, "cancel", orderId.toLong(), "order/cancelorder", buildJsonObject { put("orderId", orderId.toLong()); put("clOrdId", tag(requestId)); put("isAutomated", false) })
+            }
+            override suspend fun confirmProtectionCancelled(orderId: String, filledLotsHundredths: Long): TradeResult {
+                val id = orderId.toLongOrNull() ?: return TradeResult(false, "保护单 ID 无效")
+                return withTimeoutOrNull(REPLACE_WAIT_MS) {
+                    while (true) {
+                        val result = lock.withLock {
+                            val row = book.item("order", id)
+                            if (row == null || row.long("accountId")?.toString() != accountId || activeOrder(row)) null
+                            else if (row.str("ordStatus") == "Cancelled" &&
+                                checkedMultiply(ProtectionClassifier(book, accountId.toLong(), includeInactive = true).filledQuantity(id), 100) == filledLotsHundredths)
+                                TradeResult(true, "券商已确认保护单撤销")
+                            else TradeResult(false, "原保护单未确认撤销或其成交数量已变化")
+                        }
+                        if (result != null) return@withTimeoutOrNull result
+                        delay(50)
+                    }
+                    @Suppress("UNREACHABLE_CODE") TradeResult(false, "不可达")
+                } ?: TradeResult(false, "券商未确认保护单撤销，请核对", outcome = CommandOutcome.UNKNOWN)
             }
             override suspend fun closePosition(requestId: String, positionId: String) = command(accountId, requestId, "close:$positionId") {
                 val p = state.value.positions.firstOrNull { it.id == positionId } ?: errorArgument("仓位已结束或不属于当前账户")

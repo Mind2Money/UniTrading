@@ -250,6 +250,42 @@ class ProtectionBrokerIntegrationTest {
         wire.account.entity("orderStrategy", strategy())
         for ((id, label) in listOf(700L to "0", 701L to "256", 702L to "257")) wire.account.entity("orderStrategyLink", link(id, label))
     }
+    @Test fun onlyAnExplicitCancellationWithUnchangedFillsIsConfirmed() = runTest {
+        val wire = MockTradovateWire()
+        val broker = broker(wire)
+        broker.connect(); broker.watch("MESZ6", Timeframe.M5); runCurrent()
+        inject(wire); runCurrent()
+        val session = broker.openSession("100")
+        val original = order(702, "Stop").first
+        wire.account.entity("order", JsonObject(original + ("ordStatus" to JsonPrimitive("Cancelled")))); runCurrent()
+        assertTrue(session.confirmProtectionCancelled("702", 0).accepted)
+        assertFalse(session.confirmProtectionCancelled("702", 100).accepted)
+        wire.account.entity("order", JsonObject(original + ("ordStatus" to JsonPrimitive("Filled")))); runCurrent()
+        assertFalse(session.confirmProtectionCancelled("702", 0).accepted)
+    }
+    @Test fun automaticReplacementRequiresKnownDayTimeInForce() = runTest {
+        val wire = MockTradovateWire()
+        val broker = broker(wire)
+        broker.connect(); broker.watch("MESZ6", Timeframe.M5); runCurrent()
+        wire.account.entity("position", position())
+        val (row, version) = tagged(702, "Stop")
+        wire.account.entity("order", row); wire.account.entity("orderVersion", version); runCurrent()
+        val session = broker.openSession("100")
+        assertFalse(session.state.value.orders.first { it.id == "702" }.protectionReplaceable)
+        wire.account.entity("orderVersion", JsonObject(version + ("timeInForce" to JsonPrimitive("Day")))); runCurrent()
+        assertTrue(session.state.value.orders.first { it.id == "702" }.protectionReplaceable)
+        wire.account.entity("orderVersion", JsonObject(version + ("timeInForce" to JsonPrimitive("GTC")))); runCurrent()
+        assertFalse(session.state.value.orders.first { it.id == "702" }.protectionReplaceable)
+    }
+    @Test fun automaticReplacementDoesNotConvertAnAtmStrategyToAPlainOco() = runTest {
+        val wire = MockTradovateWire()
+        val broker = broker(wire)
+        broker.connect(); broker.watch("MESZ6", Timeframe.M5); runCurrent()
+        inject(wire); runCurrent()
+        val version = order(702, "Stop").second
+        wire.account.entity("orderVersion", JsonObject(version + ("timeInForce" to JsonPrimitive("Day")))); runCurrent()
+        assertFalse(broker.openSession("100").state.value.orders.first { it.id == "702" }.protectionReplaceable)
+    }
     @Test fun atmSnapshotIsClassifiedAndStrategyEntitiesAreRequested() = runTest {
         val wire = MockTradovateWire()
         val book = atmBook()

@@ -97,6 +97,9 @@ interface AccountSession {
     suspend fun placeOrder(requestId: String, request: OrderRequest): TradeResult
     suspend fun closePosition(requestId: String, positionId: String): TradeResult
     suspend fun cancelOrder(requestId: String, orderId: String): TradeResult
+    /** Verify the server recorded a cancellation, not a fill, with the same filled quantity as before. Read-only. */
+    suspend fun confirmProtectionCancelled(orderId: String, filledLotsHundredths: Long): TradeResult =
+        TradeResult(false, "当前交易商无法确认保护单的撤销状态", outcome = CommandOutcome.UNKNOWN)
     suspend fun modifyProtection(
         requestId: String,
         positionId: String,

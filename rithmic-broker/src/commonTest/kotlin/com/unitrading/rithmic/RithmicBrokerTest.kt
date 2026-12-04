@@ -429,6 +429,8 @@ class RithmicBrokerTest {
         runCurrent()
         assertTrue(session.state.value.orders.isEmpty())
         assertTrue(broker.market.value.tradingReady)
+        assertTrue(session.confirmProtectionCancelled("E1", 0).accepted)
+        assertFalse(session.confirmProtectionCancelled("E1", 100).accepted)
     }
 
     @Test fun aRestingEntryCanBeRepricedToACrossingLimit() = runTest {
@@ -538,6 +540,18 @@ class RithmicBrokerTest {
     private fun ProtoMessage.doubles(field: Int) = values(field).map { Double.fromBits((it as ProtoValue.Fixed64).value) }
     private fun taggedStop(basket: String, tag: String = "${PROTECTION_TAG_PREFIX}first"): ProtoWriter.() -> Unit =
         { limitEntry(basket, RithmicEnums.SELL, 1, 5490.0, priceType = RithmicEnums.PRICE_STOP_MARKET)(); string(Rf.USER_TAG, tag) }
+
+    @Test fun automaticReplacementRequiresKnownDayDurationAndAStopMarketOrLimit() = runTest {
+        val server = FakeRithmicServer().apply { positions += positionRow(1, 5500.0); openOrders += taggedStop("S1") }
+        val session = ready(server).openSession("ACC1")
+        assertFalse(session.state.value.orders.single().protectionReplaceable)
+        server.notifyOrder("S1", "open") { int32(Rf.DURATION, RithmicEnums.DURATION_DAY) }
+        runCurrent()
+        assertTrue(session.state.value.orders.single().protectionReplaceable)
+        server.notifyOrder("S1", "open") { int32(Rf.PRICE_TYPE, RithmicEnums.PRICE_STOP_LIMIT) }
+        runCurrent()
+        assertFalse(session.state.value.orders.single().protectionReplaceable)
+    }
 
     @Test fun aStopAddedToABarePositionIsOnePlainTaggedStop() = runTest {
         val server = FakeRithmicServer().apply { positions += positionRow(1, 5500.0) }

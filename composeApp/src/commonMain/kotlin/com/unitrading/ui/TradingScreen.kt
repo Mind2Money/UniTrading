@@ -134,6 +134,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     // meanwhile. The controller keeps them, so a screen built again (Android recreates it for dark mode, font size or
     // language) still shows the unread ones.
     val unreadFailures by runtime.accountRisk.unreadFailures.collectAsState()
+    val protectionWarnings by runtime.accountRisk.protectionRecoveries.unread.collectAsState()
     LaunchedEffect(runtime) { runtime.accountRisk.monitor(runtime.registry) }
     val theme by runtime.theme.settings.collectAsState()
     val aliases by runtime.accountAliases.aliases.collectAsState()
@@ -141,6 +142,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     /** The notice of [failure]. One shows at a time, so they share an id, below zero where no other notice has one. */
     fun failureNotice(failure: FlattenFailure) = TradingNotice(-1, aliases.account(failure.login, failure.account) +
         (if (failure.interrupted) " 自动平仓被中断，结果待核对" else " 自动平仓未完成") + "，请检查券商持仓和挂单。", NoticeTone.ATTENTION, persistent = true)
+    fun protectionNotice(item: ProtectionRecovery) = TradingNotice(-2,
+        "${item.broker} · ${item.account} · ${item.symbol} 的保护单调整未确认或被中断，请立即到券商核对持仓与止盈止损。",
+        NoticeTone.ATTENTION, persistent = true)
     CompositionLocalProvider(LocalAccountAliases provides aliases) {
     TradingTheme(theme) {
         // The account toolbar can leave composition when the IME opens or the layout changes.
@@ -181,6 +185,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     FloatingNoticeCard(failureNotice(failure), "trade-notice", { runtime.accountRisk.acknowledge(failure) },
                         Modifier.align(if (centered) Alignment.Center else Alignment.TopCenter).safeDrawingPadding()
                             .padding(start = 12.dp, end = 12.dp, top = if (centered) 0.dp else 56.dp).widthIn(max = 420.dp), title = "操作提示")
+                } ?: protectionWarnings.firstOrNull()?.let { warning ->
+                    FloatingNoticeCard(protectionNotice(warning), "trade-notice", {
+                        loginScope.launch { runtime.accountRisk.protectionRecoveries.dismiss(warning) }
+                    }, Modifier.align(if (centered) Alignment.Center else Alignment.TopCenter).safeDrawingPadding()
+                        .padding(start = 12.dp, end = 12.dp, top = if (centered) 0.dp else 56.dp).widthIn(max = 420.dp), title = "操作提示")
                 }
             }
         }
@@ -448,12 +457,15 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
         // The first unread failed flatten takes the notice's place whenever there is no other notice. A later notice only puts
         // it off, and an account switch, which clears the notice of the moment, leaves it: it goes when it is dismissed.
-        fun shownNotice() = notice ?: unreadFailures.firstOrNull()?.let(::failureNotice)
+        fun shownNotice() = notice ?: unreadFailures.firstOrNull()?.let(::failureNotice) ?: protectionWarnings.firstOrNull()?.let(::protectionNotice)
         // Only the card of a failure takes that failure off. A receipt can be dismissed twice: the minimized sheet keeps its
         // form composed, with a second card of the notice that times out beside the one over the chart.
         fun dismissNotice(current: TradingNotice) {
             if (notice?.id == current.id) notice = null
             else unreadFailures.firstOrNull { failureNotice(it) == current }?.let(runtime.accountRisk::acknowledge)
+                ?: protectionWarnings.firstOrNull { protectionNotice(it) == current }?.let { warning ->
+                    scope.launch { runtime.accountRisk.protectionRecoveries.dismiss(warning) }
+                }
         }
         fun syncAccount() {
             if (busy || !market.connected) return
@@ -1285,7 +1297,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }
                             val checked = placePreview(order)
                             if (!checked.valid) { showNotice(checked.errors.firstOrNull() ?: "订单参数无效", attention = true); return }
-                            perform({ if (compact && !action.fromChart) closeOrder() }) { session.placeOrder(requestId(), order) }
+                            perform({
+                                // The next market order starts without the previous entry's protection. This only clears
+                                // the ticket; it does not cancel or alter any of the position's working broker orders.
+                                if (!action.fromChart && order.kind == OrderKind.MARKET) draft = draft.clearProtection()
+                                if (compact && !action.fromChart) closeOrder()
+                            }) { session.placeOrder(requestId(), order) }
                         }
                         is Confirmation.Close -> {
                             val current = session.state.value.positions.firstOrNull { it.id == action.position.id }

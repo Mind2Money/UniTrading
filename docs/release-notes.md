@@ -2,10 +2,16 @@
 
 ## 简体中文
 
+- 回放推进时保留已加载的历史 K 线，重新开始时恢复初始视图。
+- 已有持仓的市价加减仓不再默认沿用上次下单的止盈止损；券商确认完整成交后，按实际持仓核对可识别的本软件保护单。撤销重建期间可能暂时没有保护；订单归属、策略、类型或有效期不明确，部分成交未完成，或撤单结果未确认时，会提示用户到券商核对。
+- 从市价单切换到限价单或突破单时，以当前买卖报价作为初始价位。
 - 修复 macOS、Android 平板和 iPad 的本地 KXZ 回放加载。正式包内置八个连续合约的分钟线和日线，缺失区间可由券商补齐。
 
 ## English
 
+- Keep loaded replay candles as replay advances, and restore the initial view on restart.
+- Market orders on an existing position no longer reuse the previous ticket's stop or target by default. After complete fills, reconcile eligible app-created protection to the position. Cancellation and replacement can leave a temporary unprotected gap; unconfirmed details, partial fills, or uncertain cancellation prompt a broker-side check.
+- Initialize a limit or stop ticket at the current market bid or ask when switching from a market order.
 - Restore local KXZ replay on macOS, Android tablets, and iPad. Release packages include minute and daily history for eight continuous contracts, and the broker can fill missing ranges.
 
 # v1.8.6

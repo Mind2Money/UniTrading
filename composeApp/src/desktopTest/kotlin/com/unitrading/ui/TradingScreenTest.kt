@@ -58,6 +58,22 @@ class TradingScreenTest {
         compose.onNodeWithText("确认撤单").assertDoesNotExist()
     }
 
+    @Test fun submittedMarketOrderDoesNotLeaveItsProtectionOnTheNextTicket() {
+        skipConfirmations()
+        render()
+        val before = session.state.value.positions.size
+        compose.onNodeWithTag("order-sl-enabled").performClick()
+        compose.onNodeWithTag("order-tp-enabled").performClick()
+        compose.onNodeWithTag("order-sl-enabled").assertIsOn()
+        compose.onNodeWithTag("order-tp-enabled").assertIsOn()
+        compose.onNodeWithTag("review-order").performClick()
+        compose.waitUntil(5_000) { session.state.value.positions.size == before + 1 }
+        compose.onNodeWithTag("order-sl-enabled").assertIsOff()
+        compose.onNodeWithTag("order-tp-enabled").assertIsOff()
+        assertTrue(session.state.value.positions.last().stopLoss != null)
+        assertTrue(session.state.value.positions.last().takeProfit != null)
+    }
+
     @Test fun directPendingEntryAndProtectionDropsApplyWithoutEditors() {
         skipConfirmations()
         val q = plugin.market.value.quotes.getValue(instrument.symbol)

@@ -24,12 +24,13 @@ internal data class OrderDraft(
 
     fun withKind(instrument: Instrument, quote: Quote?, value: OrderKind): OrderDraft {
         if (value == kind) return this
-        return copy(kind = value, entry = if (value == OrderKind.MARKET) "" else quote?.let {
-            val distance = maxOf(50L, instrument.minStopTicks * 4) * instrument.tickSize
-            val current = if (side == Side.BUY) it.ask else it.bid
-            val above = (side == Side.BUY) == (value == OrderKind.STOP)
-            instrument.formatPrice(if (above) current + distance else maxOf(instrument.tickSize, current - distance))
-        } ?: "", stopLoss = "", takeProfit = "").fillEnabledProtection(instrument, quote)
+        val price = when {
+            value == OrderKind.MARKET -> ""
+            kind != OrderKind.MARKET -> entry
+            quote != null -> instrument.formatPrice(if (side == Side.BUY) quote.ask else quote.bid)
+            else -> ""
+        }
+        return copy(kind = value, entry = price, stopLoss = "", takeProfit = "").fillEnabledProtection(instrument, quote)
     }
 
     fun withSide(value: Side, instrument: Instrument, quote: Quote?): OrderDraft = if (value == side) this else

@@ -207,6 +207,7 @@ internal class AccountRiskController(
     private val io: CoroutineContext = Dispatchers.Default,
 ) {
     private val storageMutex = Mutex()
+    internal val protectionRecoveries = ProtectionRecoveries(store, io)
     /** Accounts a bulk flatten has reserved. Read and changed under [storageMutex]. */
     private val bulkTargets = mutableSetOf<Pair<String, String>>()
     private val commandMutexes = mutableMapOf<Pair<String, String>, Mutex>()
@@ -535,30 +536,78 @@ internal class AccountRiskController(
             }
         }
 
-        override suspend fun placeOrder(requestId: String, request: OrderRequest) = submit(RiskCheck.Place(request)) {
-            val rule = rule(broker, account.id)
-            val snapshot = raw.state.value
-            val hedging = broker.capabilities.hedging
-            if (!rule.bracketsApply(snapshot, hedging, request)) return@submit raw.placeOrder(requestId, request)
-            val spec = broker.instruments.firstOrNull { it.symbol == request.symbol }
-                ?: return@submit TradeResult(false, "合约规格尚未加载")
-            // A market order is priced again from the quote of this moment. The quote it was reviewed at is older by the
-            // time the command gets here, and one tick against the order would put its stop past the loss amount. A new
-            // quote may make a sized order smaller, never larger than the one that was reviewed.
-            val order = if (request.kind != OrderKind.MARKET) request else try {
-                val priced = rule.bracketed(request, spec, account.currency, broker.market.value.quotes[request.symbol], snapshot, hedging)
-                priced.copy(lotsHundredths = minOf(request.lotsHundredths, priced.lotsHundredths))
-            } catch (error: IllegalArgumentException) {
-                return@submit TradeResult(false, error.message ?: "无法计算金额止损止盈")
+        override suspend fun placeOrder(requestId: String, request: OrderRequest): TradeResult {
+            var recovery: ProtectionRecovery? = null
+            var planned: ProtectionPlan = ProtectionPlan.None
+            var submitted = request
+            try {
+                val result = submit(RiskCheck.Place(request)) {
+                    val rule = rule(broker, account.id)
+                    val snapshot = raw.state.value
+                    val hedging = broker.capabilities.hedging
+                    val order = if (!rule.bracketsApply(snapshot, hedging, request)) request else {
+                        val spec = broker.instruments.firstOrNull { it.symbol == request.symbol }
+                            ?: return@submit TradeResult(false, "合约规格尚未加载")
+                        // A live quote may reduce a reviewed risk-sized order, never enlarge it.
+                        val priced = if (request.kind != OrderKind.MARKET) request else try {
+                            rule.bracketed(request, spec, account.currency, broker.market.value.quotes[request.symbol], snapshot, hedging)
+                                .let { it.copy(lotsHundredths = minOf(request.lotsHundredths, it.lotsHundredths)) }
+                        } catch (error: IllegalArgumentException) {
+                            return@submit TradeResult(false, error.message ?: "无法计算金额止损止盈")
+                        }
+                        val checked = raw.preview(priced)
+                        val refused = when {
+                            !checked.valid -> checked.errors.firstOrNull() ?: "订单参数无效"
+                            priced.kind == OrderKind.MARKET -> null
+                            else -> rule.brackets.refusal(priced, spec, account.currency, checked.entryPrice)
+                        }
+                        if (refused != null) return@submit TradeResult(false, refused)
+                        priced
+                    }
+                    submitted = order
+                    if (broker.descriptor.environment.remote && !hedging) {
+                        planned = protectionPlan(snapshot, order)
+                        if (planned != ProtectionPlan.None) {
+                            val item = ProtectionRecovery("${broker.descriptor.id}/${account.id}/${order.symbol}",
+                                broker.descriptor.name, account.name, order.symbol)
+                            if (!protectionRecoveries.begin(item))
+                                return@submit TradeResult(false, "该品种仍有未核对的保护单调整，或无法保存恢复提醒；请先检查券商订单")
+                            recovery = item
+                        }
+                    }
+                    raw.placeOrder(requestId, order)
+                }
+                val item = recovery ?: return result
+                if (!result.accepted) {
+                    protectionRecoveries.finish(item, result.outcome != CommandOutcome.UNKNOWN)
+                    return result
+                }
+                val failure = when (val plan = planned) {
+                    ProtectionPlan.None -> null
+                    ProtectionPlan.Ambiguous -> "原保护单的归属、策略、类型或有效期无法安全确认"
+                    is ProtectionPlan.Ready -> ProtectionAdjuster().adjust(raw, broker, plan, submitted, result.entityId, requestId,
+                        cancel = { id, orderId -> submit(null) { raw.cancelOrder(id, orderId) } },
+                        protect = { id, position, sl, tp -> submit(RiskCheck.PositionStop(position.id, sl, tp)) {
+                            raw.modifyProtection(id, position.id, position.version, sl, tp)
+                        } })
+                }
+                protectionRecoveries.finish(item, failure == null)
+                if (failure != null) return result.copy(message = "市价单已受理，但保护单未完成调整：$failure；请立即核对券商持仓与挂单。", outcome = CommandOutcome.UNKNOWN)
+                val original = (planned as? ProtectionPlan.Ready)?.position
+                val note = when {
+                    original != null && submitted.side != original.side && submitted.lotsHundredths > original.lotsHundredths ->
+                        "原保护单已撤销；反向仓位未附加止盈止损"
+                    original != null && submitted.side != original.side && submitted.lotsHundredths == original.lotsHundredths -> "原保护单已撤销"
+                    else -> "原保护单已按实际持仓核对"
+                }
+                return result.copy(message = "${result.message}；$note")
+            } catch (cancel: CancellationException) {
+                recovery?.let { withContext(NonCancellable) { protectionRecoveries.finish(it, false) } }
+                throw cancel
+            } catch (error: Exception) {
+                recovery?.let { withContext(NonCancellable) { protectionRecoveries.finish(it, false) } }
+                throw error
             }
-            val checked = raw.preview(order)
-            val refused = when {
-                !checked.valid -> checked.errors.firstOrNull() ?: "订单参数无效"
-                order.kind == OrderKind.MARKET -> null
-                // A resting entry keeps the price it was reviewed at, so its stop and target must meet the amounts as they stand.
-                else -> rule.brackets.refusal(order, spec, account.currency, checked.entryPrice)
-            }
-            if (refused != null) TradeResult(false, refused) else raw.placeOrder(requestId, order)
         }
 
         override suspend fun modifyOrder(requestId: String, orderId: String, expectedVersion: Long, entryPrice: Long) =

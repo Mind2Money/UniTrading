@@ -11,6 +11,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
@@ -46,6 +47,26 @@ class ReplayViewportUiTest {
     }
     @Test fun androidPhoneReplayKeepsItsExistingResetCount() = resetMobileReplay(ChartPlatform.ANDROID)
     @Test fun iphoneReplayKeepsItsExistingResetCount() = resetMobileReplay(ChartPlatform.IOS)
+
+    @Test fun aRestartRestoresTheInitialZoomAndPosition() {
+        val bars = (0..200).map { Candle(it * 60_000L, 10_000, 10_050, 9_950, 10_010) }
+        val run = mutableStateOf("first")
+        compose.setContent { Box(Modifier.requiredSize(1000.dp, 600.dp)) {
+            TradingChart("replay-${run.value}", instrument, null, bars, Timeframe.M1, {}, emptyList(), emptyList(), null, null,
+                null, null, emptyList(), actions, Modifier.fillMaxSize(), chrome = ChartChrome(replayAxisSession = run.value))
+        } }
+        compose.waitForIdle()
+        val initial = state()
+        compose.onNodeWithTag("trading-chart").performMouseInput {
+            moveTo(androidx.compose.ui.geometry.Offset(width * .4f, height * .5f))
+            scroll(-3f)
+        }
+        assertTrue(state().getValue("bars").toDouble() < initial.getValue("bars").toDouble())
+        compose.runOnIdle { run.value = "restart" }
+        compose.waitForIdle()
+        assertEquals(initial.getValue("bars"), state().getValue("bars"))
+        assertEquals(initial.getValue("offset"), state().getValue("offset"))
+    }
 
     @Test fun newMinuteBarMovesTheViewGraduallyAndIntrabarUpdatesDoNotMoveIt() {
         val bars = (0..200).map { Candle(it * 60_000L, 10_000, 10_050, 9_950, 10_010) }

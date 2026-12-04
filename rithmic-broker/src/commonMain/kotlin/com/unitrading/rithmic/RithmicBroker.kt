@@ -2280,7 +2280,10 @@ class RithmicBroker(
                 // The legs of one bracket name its entry's basket: when one of them fills, the server cancels or cuts the others.
                 val candidate = PendingOrder(order.basketId, request, order.timeMs, 1, role, positionId, editable, note,
                     checkedMultiply(order.filled, 100), protectionEditable = role == OrderRole.ENTRY && editable && entryPrice != null && kind != OrderKind.MARKET,
-                    standaloneEditable = standalone, ocoGroup = order.originalBasketId.takeIf { role == OrderRole.STOP_LOSS || role == OrderRole.TAKE_PROFIT })
+                    standaloneEditable = standalone, ocoGroup = order.originalBasketId.takeIf { role == OrderRole.STOP_LOSS || role == OrderRole.TAKE_PROFIT },
+                    protectionReplaceable = role in setOf(OrderRole.STOP_LOSS, OrderRole.TAKE_PROFIT) &&
+                        order.priceType in setOf(RithmicEnums.PRICE_LIMIT, RithmicEnums.PRICE_STOP_MARKET) && order.duration == RithmicEnums.DURATION_DAY &&
+                        (order.isTaggedProtection || order.isBracketChild && orders[order.originalBasketId]?.userTag?.startsWith("UT-") == true))
                 candidate.copy(version = if (prior?.copy(version = 1) == candidate) prior.version else (prior?.version ?: 0) + 1)
             }
             val executions = fills.values.filter { it.accountId == aid }.mapNotNull { fill ->
@@ -2469,6 +2472,27 @@ class RithmicBroker(
                     string(Rf.SYMBOL, p.symbol); string(Rf.EXCHANGE, spec.exchange); int32(Rf.MANUAL_OR_AUTO, RithmicEnums.PLACEMENT_MANUAL)
                 }
             }
+            override suspend fun confirmProtectionCancelled(orderId: String, filledLotsHundredths: Long): TradeResult =
+                withTimeoutOrNull(REPLACE_WAIT_MS) {
+                    while (true) {
+                        val result = lock.withLock {
+                            val row = orders[orderId]
+                            if (row == null || row.accountId != accountId || row.active) null
+                            else {
+                                val status = row.status.trim().lowercase()
+                                val reason = row.completionReason?.trim()?.lowercase()
+                                val cancelled = status in setOf("cancelled", "canceled") ||
+                                    status in setOf("complete", "completed") && reason in setOf("c", "cancelled", "canceled")
+                                if (cancelled && checkedMultiply(row.filled, 100) == filledLotsHundredths)
+                                    TradeResult(true, "券商已确认保护单撤销")
+                                else TradeResult(false, "原保护单未确认撤销或其成交数量已变化")
+                            }
+                        }
+                        if (result != null) return@withTimeoutOrNull result
+                        delay(50)
+                    }
+                    @Suppress("UNREACHABLE_CODE") TradeResult(false, "不可达")
+                } ?: TradeResult(false, "券商未确认保护单撤销，请核对", outcome = CommandOutcome.UNKNOWN)
             override suspend fun modifyProtection(requestId: String, positionId: String, expectedVersion: Long, stopLoss: Long?, takeProfit: Long?) = command(accountId, requestId, "protect:$positionId:$expectedVersion:$stopLoss:$takeProfit") {
                 val p = state.value.positions.firstOrNull { it.id == positionId } ?: errorArgument("仓位已结束或不属于当前账户")
                 require(p.version == expectedVersion && p.protectionEditable) { "仓位或保护订单关系已变化，请在 R | Trader 核对" }

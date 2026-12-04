@@ -256,6 +256,8 @@ data class PendingOrder(
      * so of one group no more fills than the larger of its stops' and its targets' lots.
      */
     val ocoGroup: String? = null,
+    /** True only when the adapter can recreate this leg without changing its order type or time in force. */
+    val protectionReplaceable: Boolean = false,
 ) {
     val isProtection: Boolean get() = role == OrderRole.STOP_LOSS || role == OrderRole.TAKE_PROFIT
 }
