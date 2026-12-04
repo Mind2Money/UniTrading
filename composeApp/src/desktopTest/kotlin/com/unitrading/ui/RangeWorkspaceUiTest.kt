@@ -161,14 +161,20 @@ class RangeWorkspaceUiTest {
         onNodeWithTag("chart-layout-menu").performScrollTo().performClick()
         onNodeWithTag("chart-layout-TWO_COLUMNS").performClick()
         onNodeWithTag("chart-session-menu").performScrollTo().performClick()
+        mainClock.autoAdvance = false
         onNodeWithTag("chart-session-REGULAR").performClick()
+        mainClock.advanceTimeBy(1000)
         waitUntil(timeoutMillis = 10_000) { runtime.chartPreferences.preferences.value.sessionForChart("main") == ChartSession.REGULAR }
         val other = onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("split-cell-split1")))
         val size = other.fetchSemanticsNode().size
         other.performMouseInput { click(Offset(size.width * .65f, size.height * .65f)) }
+        mainClock.advanceTimeBy(1000)
         onNodeWithTag("chart-session-menu").performScrollTo().assertTextContains("ETH").performClick()
+        mainClock.advanceTimeBy(1000)
         onNodeWithTag("chart-session-ELECTRONIC").performClick()
+        mainClock.advanceTimeBy(1000)
         waitUntil(timeoutMillis = 10_000) { runtime.chartPreferences.preferences.value.chartSessions["split1"] == ChartSession.ELECTRONIC }
+        mainClock.autoAdvance = true
         val current = runtime.chartPreferences.preferences.value
         assertEquals(ChartSession.ELECTRONIC, current.sessionForChart("split1"))
         assertEquals(ChartSession.REGULAR, current.sessionForChart("main"))
