@@ -18,6 +18,9 @@ if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
         ) {
             // Run Linux UI tests on the Xvfb display without requesting an OpenGL context.
             systemProperty("skiko.renderApi", "SOFTWARE_COMPAT")
+            addTestOutputListener { _, output ->
+                if (output.message.startsWith("Tablet replay UI: ")) logger.lifecycle(output.message.trimEnd())
+            }
         }
     }
 }
