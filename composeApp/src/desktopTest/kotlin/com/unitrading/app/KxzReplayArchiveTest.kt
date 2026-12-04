@@ -100,7 +100,7 @@ class KxzReplayArchiveTest {
 
     private suspend fun withArchive(test: suspend (File, KxzReplayArchive) -> Unit) {
         val directory = Files.createTempDirectory("replay-kxz").toFile()
-        try { test(directory, KxzReplayArchive(directory)) } finally { directory.deleteRecursively() }
+        try { test(directory, jvmReplayArchive(directory)) } finally { directory.deleteRecursively() }
     }
 
     private data class Block(val month: Int, val stamp: Long, val payload: ByteArray)

@@ -23,6 +23,7 @@ concurrency:
 env:
   # The daemon buys nothing on a runner that is thrown away afterwards.
   GRADLE_OPTS: -Dorg.gradle.daemon=false
+  BUNDLE_REPLAY_DATA: ${{ github.repository == 'Mind2Money/UniTrading' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/fix/bundled-replay-archives') }}
 
 jobs:
   # Tests and iOS builds run locally via scripts/build-local.ps1. Hosted runners
@@ -88,10 +89,19 @@ jobs:
             echo "commit_count=$count"
           } >> "$GITHUB_OUTPUT"
 
+      - name: 准备回放档案
+        if: env.BUNDLE_REPLAY_DATA == 'true'
+        run: python3 scripts/release-replay-data.py stage build/replay-assets/replay-data
+
       # The release build type omits R8 shrinking to avoid invalid bytecode, and the task
       # builds both flavors: standard and gecko (androidApp/build.gradle.kts).
       - name: 编译 release APK
-        run: ./gradlew :androidApp:assembleRelease
+        run: |
+          extra=()
+          if [ "$BUNDLE_REPLAY_DATA" = 'true' ]; then
+            extra+=("-PreplayAssetsDir=$GITHUB_WORKSPACE/build/replay-assets")
+          fi
+          ./gradlew :androidApp:assembleRelease "${extra[@]}"
 
       - name: 检查并重命名 APK
         id: apk
@@ -123,6 +133,9 @@ jobs:
 
             name="UniTrading-${version_name}-${SHORT_SHA}"
             cp "$apk" "dist/${name}${suffix}-unsigned.apk"
+            if [ "$BUNDLE_REPLAY_DATA" = 'true' ]; then
+              python3 scripts/release-replay-data.py verify "$apk" assets/replay-data build/replay-assets/replay-data --stored
+            fi
           done
 
           # The login window installs these while running, so nothing earlier
@@ -162,6 +175,7 @@ jobs:
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/main' ||
        github.ref == 'refs/heads/master' ||
+       (github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/fix/bundled-replay-archives') ||
        startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -236,6 +250,7 @@ jobs:
     if: >-
       github.event_name == 'push' &&
       (startsWith(github.ref, 'refs/tags/v') ||
+       (github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/fix/bundled-replay-archives') ||
        (github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'Prepare UniTrading v1.8.0 release') || startsWith(github.event.head_commit.message, 'Merge system proxy support for v1.8.1') || (github.repository == 'Mind2Money/UniTrading' && (startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement') || startsWith(github.event.head_commit.message, 'chore: release v1.8.5'))))))
     runs-on: windows-latest
     timeout-minutes: 35
@@ -261,6 +276,10 @@ jobs:
       - name: 打包桌面应用
         run: ./gradlew.bat :composeApp:createDistributable
 
+      - name: 准备回放档案
+        if: env.BUNDLE_REPLAY_DATA == 'true'
+        run: python scripts/release-replay-data.py stage build/replay-assets/replay-data
+
       # The packaged app finds the login host only under app/resources; the
       # repo-relative fallbacks serve `run`, so nothing earlier notices it missing.
       - name: 检查并压缩
@@ -272,8 +291,15 @@ jobs:
           $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } elseif ((Get-Content 'androidApp/build.gradle.kts' -Raw) -match 'versionName\s*=\s*"([^"]+)"') { $Matches[1] } else { throw 'Could not read Android versionName' }
           if ($packaged -ne $version) { throw "UniTrading.exe is $packaged, tag is $env:GITHUB_REF_NAME" }
           if (-not (Test-Path "$app/app/resources/tradovate-login/1.1.1/UniTrading.TradovateLogin.exe")) { throw 'Login host is not packaged' }
+          if ($env:BUNDLE_REPLAY_DATA -eq 'true') {
+            Copy-Item -Recurse 'build/replay-assets/replay-data' "$app/replay-data"
+          }
           New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Path $app -DestinationPath "dist/UniTrading-$version-windows-x64.zip"
+          if ($env:BUNDLE_REPLAY_DATA -eq 'true') {
+            python scripts/release-replay-data.py verify "dist/UniTrading-$version-windows-x64.zip" UniTrading/replay-data build/replay-assets/replay-data
+            if ($LASTEXITCODE -ne 0) { throw 'Replay data is not packaged' }
+          }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -290,6 +316,7 @@ jobs:
     if: >-
       github.event_name == 'push' &&
       (startsWith(github.ref, 'refs/tags/v') ||
+       (github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/fix/bundled-replay-archives') ||
        (github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'Prepare UniTrading v1.8.0 release') || startsWith(github.event.head_commit.message, 'Merge system proxy support for v1.8.1') || (github.repository == 'Mind2Money/UniTrading' && (startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement') || startsWith(github.event.head_commit.message, 'chore: release v1.8.5'))))))
     runs-on: macos-latest
     timeout-minutes: 35
@@ -318,6 +345,10 @@ jobs:
       - name: 打包桌面应用
         run: ./gradlew :composeApp:createDistributable
 
+      - name: 准备回放档案
+        if: env.BUNDLE_REPLAY_DATA == 'true'
+        run: python3 scripts/release-replay-data.py stage build/replay-assets/replay-data
+
       # The packaged app finds the login host only under app/resources, and
       # Gatekeeper rejects a bundle whose nested signatures disagree.
       - name: 检查并压缩
@@ -337,10 +368,16 @@ jobs:
           fi
           self_test="$("$host" --self-test)" || { echo "::error::Packaged login host failed its self-test: $self_test"; exit 1; }
           echo "$self_test"
+          if [ "$BUNDLE_REPLAY_DATA" = 'true' ]; then
+            cp -R build/replay-assets/replay-data "$app/Contents/app/resources/"
+          fi
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           mkdir -p dist
           ditto -c -k --keepParent "$app" "dist/UniTrading-$version-macos-arm64.zip"
+          if [ "$BUNDLE_REPLAY_DATA" = 'true' ]; then
+            python3 scripts/release-replay-data.py verify "dist/UniTrading-$version-macos-arm64.zip" UniTrading.app/Contents/app/resources/replay-data build/replay-assets/replay-data
+          fi
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -353,7 +390,11 @@ jobs:
   # Users must re-sign the app and its widget extension with their own profile.
   build-ios:
     name: iOS unsigned IPA
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/v1.7.0' || startsWith(github.ref, 'refs/tags/v'))
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/v1.7.0' ||
+       (github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/fix/bundled-replay-archives') ||
+       startsWith(github.ref, 'refs/tags/v'))
     runs-on: macos-latest
     timeout-minutes: 60
     env:
@@ -374,6 +415,10 @@ jobs:
       - name: Install Android compile SDK
         run: sdkmanager --install "platforms;android-37.0" "platforms;android-37.2"
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+      - name: 准备回放档案
+        if: env.BUNDLE_REPLAY_DATA == 'true'
+        run: python3 scripts/release-replay-data.py stage build/replay-assets/replay-data
+
       - name: Build unsigned iOS device app
         run: |
           set -euo pipefail
@@ -389,10 +434,16 @@ jobs:
             echo "::error::iOS version $version does not match tag $GITHUB_REF_NAME"
             exit 1
           fi
+          if [ "$BUNDLE_REPLAY_DATA" = 'true' ]; then
+            cp -R build/replay-assets/replay-data "$app/"
+          fi
           mkdir -p Payload dist
           cp -R "$app" Payload/
           zip -qry "dist/UniTrading-${version}-ios-unsigned.ipa" Payload
           unzip -t "dist/UniTrading-${version}-ios-unsigned.ipa" >/dev/null
+          if [ "$BUNDLE_REPLAY_DATA" = 'true' ]; then
+            python3 scripts/release-replay-data.py verify "dist/UniTrading-${version}-ios-unsigned.ipa" Payload/UniTrading.app/replay-data build/replay-assets/replay-data
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: UniTrading-ios-unsigned
@@ -601,7 +652,7 @@ jobs:
 
           API="https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}"
 
-          if [ -n "$APK" ] && [ -f "$APK" ]; then
+          if [ -n "$APK" ] && [ -f "$APK" ] && [ "$(wc -c < "$APK")" -lt 50000000 ]; then
             CAPTION_FILE=$(mktemp)
             trap 'rm -f "$CAPTION_FILE"' EXIT
             printf '%s' "$CAPTION" > "$CAPTION_FILE"

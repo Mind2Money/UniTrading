@@ -1,3 +1,13 @@
+# Unreleased
+
+## 简体中文
+
+- 修复 macOS、Android 平板和 iPad 的本地 KXZ 回放加载。正式包内置八个连续合约的分钟线和日线，缺失区间可由券商补齐。
+
+## English
+
+- Restore local KXZ replay on macOS, Android tablets, and iPad. Release packages include minute and daily history for eight continuous contracts, and the broker can fill missing ranges.
+
 # v1.8.6
 
 ## 简体中文
