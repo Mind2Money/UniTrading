@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 图表布局按图数排列，实时和回放最多可显示 8 张图。实时分屏支持在当前布局内同步商品代码、周期、十字线、右端时间和可视日期范围。
 - Tradovate 连续合约比较最近两根已收盘的 5 分钟 K 线。同一时间的收盘价只需有一根唯一匹配月份。两根 K 线指向不同月份或出现其他换月迹象时，改用最近三根已收盘的 1 分钟 K 线核对。月份绑定后，在每周 Globex 开盘或手动刷新时重新核对。
 - 桌面和平板为 Tradovate 和 Rithmic 使用独立的回放 K 线缓存。回放优先读取本机已有历史，可在设置中调整保留根数并按品种清理。
 - Tradovate 的 1 分钟回放历史按每段最多 15 天读取。长区间请求中途失败时，已确认的分段可在重试时复用，界面会显示失败区间和已返回的根数。
@@ -15,6 +16,7 @@
 
 ## English
 
+- Chart layouts are grouped by pane count and support up to eight panes in live charts and replay. Live panes in the same layout can sync symbols, intervals, crosshairs, right-edge time, and visible date ranges.
 - Tradovate continuous contracts compare the two latest completed 5-minute candles. One exact close at the same timestamp can identify a unique quote month. Conflicting matches or other signs of a rollover trigger a check of the latest three completed 1-minute candles. A bound month is checked again at the weekly Globex open or on manual refresh.
 - Desktop and tablet replay use a separate historical candle cache for Tradovate and Rithmic. Replay reads saved ranges first, with per-series retention and per-instrument clearing in Settings.
 - Tradovate 1-minute replay history is fetched in segments of up to 15 days. Completed segments can be reused on retry, and the replay setup reports the failed interval and the bar count already received.

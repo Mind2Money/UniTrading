@@ -42,6 +42,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
+import com.unitrading.app.ChartPreferences
 import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.ReplayHistoryPage
 import com.unitrading.app.REPLAY_MINUTE_BATCH
@@ -95,7 +96,7 @@ internal fun visibleReplayHistoryError(message: String?): String? = message?.spl
 private data class ReplayOrderIntent(val instrument: Instrument, val regular: Boolean, val side: Side, val kind: OrderKind,
     val price: Long?, val quantity: Long, val stop: Long?, val target: Long?)
 private data class ReplayLineIntent(val instrument: Instrument, val regular: Boolean, val action: LineAction)
-private val replayChartIds = listOf("main", "split1", "split2", "split3")
+private val replayChartIds = List(ChartPreferences.MAX_WORKSPACE_PANES, ::splitChartId)
 private enum class ReplayRestartPrompt { WARNING, SAVE }
 
 /** A separate modal and ledger: no AccountSession is passed into the replay at any point. */

@@ -56,6 +56,8 @@ import com.unitrading.chart.ChartToggle
 import com.unitrading.chart.ChartToolbar
 import com.unitrading.chart.ChartStyleMenu
 import com.unitrading.chart.ChartChrome
+import com.unitrading.chart.ChartPaneSynchronization
+import com.unitrading.chart.ChartSyncWorkspace
 import com.unitrading.chart.ChartOrderActions
 import com.unitrading.chart.IntervalOptions
 import com.unitrading.chart.LineAction
@@ -322,7 +324,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 it.id to ChartSlot(it.id, it.symbols[plugin.descriptor.id] ?: chosenSymbol, Timeframe.ofSeconds(it.timeframeSeconds))
             })
         }
-        /** Each tab is a workspace with its own root chart and up to three subcharts. */
+        /** Each tab is a workspace with its own root chart and saved subcharts. */
         var chartOrder by remember(plugin) { mutableStateOf(savedChart.extraCharts.map { it.id }) }
         var workspaceOrder by remember(plugin) {
             val available = listOf(MAIN_CHART) + savedChart.extraCharts.map { it.id }
@@ -337,6 +339,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 put(id, mutableStateMapOf<String, Float>().apply { putAll(savedChart.workspaceRatios[id].orEmpty()) })
             }
         } }
+        val workspaceSync = remember(plugin) { mutableStateMapOf<String, ChartSyncSettings>().apply { putAll(savedChart.workspaceSync) } }
+        val chartLinks = remember(plugin) { mutableMapOf<String, ChartSyncWorkspace>() }
+        fun syncSettings(workspace: String) = workspaceSync[workspace] ?: ChartSyncSettings()
+        fun chartLink(workspace: String) = chartLinks.getOrPut(workspace) { ChartSyncWorkspace() }
         val canDetachWorkspaces = LocalChartPlatform.current == ChartPlatform.DESKTOP && LocalPanelWindowHost.current != null
         var detachedWorkspaces by remember(plugin, canDetachWorkspaces) {
             mutableStateOf(if (canDetachWorkspaces) savedChart.detachedWorkspaces.intersect(savedChart.extraCharts.map { it.id }.toSet() + MAIN_CHART) else emptySet())
@@ -359,6 +365,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         fun cellId(workspace: String, index: Int): String = if (index == 0) workspace
             else if (workspace == MAIN_CHART) "split$index" else "${workspace}s$index"
         fun layoutOf(workspace: String) = workspaceLayouts[workspace] ?: ChartSplitLayout.SINGLE
+        fun splitIds(workspace: String) = (0 until layoutOf(workspace).count).map { cellId(workspace, it) }
         var chartOpening by remember(plugin) { mutableStateOf(false) }
         var showResetLayout by remember { mutableStateOf(false) }
         // The chart's symbol menu lists the market page's watch list, in its order.
@@ -654,15 +661,18 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             runtime.chartPreferences.setExtraCharts(plugin.descriptor.id, extraCharts.map { Triple(it.id, it.symbol, it.timeframe) })
         }
 
-        val workspaceCellIds = (listOf(MAIN_CHART) + chartOrder).flatMap { ws -> (1..3).map { cellId(ws, it) } }
+        val workspaceCellIds = (listOf(MAIN_CHART) + chartOrder).flatMap { ws ->
+            (1 until ChartPreferences.MAX_WORKSPACE_PANES).map { cellId(ws, it) }
+        }
         val workspaceCells = workspaceCellIds.mapNotNull(::chartSlot)
         val savedLayouts = workspaceLayouts.toMap().mapValues { it.value.name }
         val savedRatios = workspaceRatios.mapValues { it.value.toMap() }
         val savedSelections = workspaceSelected.toMap()
         val savedDetachedAccounts = detachedAccounts.toMap()
-        LaunchedEffect(plugin, workspaceCells, savedLayouts, savedRatios, savedSelections, detachedWorkspaces, selectedWorkspace, workspaceOrder) {
+        val savedSync = workspaceSync.toMap()
+        LaunchedEffect(plugin, workspaceCells, savedLayouts, savedRatios, savedSelections, detachedWorkspaces, selectedWorkspace, workspaceOrder, savedSync) {
             runtime.chartPreferences.setWorkspaces(plugin.descriptor.id, savedLayouts, savedRatios,
-                workspaceCells.map { Triple(it.id, it.symbol, it.timeframe) }, savedSelections, detachedWorkspaces, selectedWorkspace, workspaceOrder)
+                workspaceCells.map { Triple(it.id, it.symbol, it.timeframe) }, savedSelections, detachedWorkspaces, selectedWorkspace, workspaceOrder, savedSync)
         }
         LaunchedEffect(plugin, savedDetachedAccounts, detachedWorkspaces, supportsDetachedAccounts) {
             if (supportsDetachedAccounts) runtime.workspaceAccounts.save(plugin.descriptor.id, savedDetachedAccounts.filterKeys { it in detachedWorkspaces })
@@ -672,7 +682,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             runtime.chartPreferences.setLastChart(plugin.descriptor.id, mainChart.symbol, mainChart.timeframe) &&
                 runtime.chartPreferences.setExtraCharts(plugin.descriptor.id, extraCharts.map { Triple(it.id, it.symbol, it.timeframe) }) &&
                 runtime.chartPreferences.setWorkspaces(plugin.descriptor.id, savedLayouts, savedRatios,
-                    workspaceCells.map { Triple(it.id, it.symbol, it.timeframe) }, savedSelections, detachedWorkspaces, selectedWorkspace, workspaceOrder) &&
+                    workspaceCells.map { Triple(it.id, it.symbol, it.timeframe) }, savedSelections, detachedWorkspaces, selectedWorkspace, workspaceOrder, savedSync) &&
                 (!supportsDetachedAccounts || runtime.workspaceAccounts.save(plugin.descriptor.id, savedDetachedAccounts.filterKeys { it in detachedWorkspaces })) &&
                 runtime.desktopLayout.save() && runtime.flushChartDrawings()
         })
@@ -687,17 +697,26 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             chosenSymbol = value
             restoring = null
         }
+        fun updateSplitSlots(ids: Collection<String>, change: (ChartSlot) -> ChartSlot) {
+            val changed = ids.mapNotNull { parkedCharts[it]?.let(change) }
+            parkedCharts = parkedCharts + changed.associateBy { it.id }
+        }
+        fun selectChartSymbol(value: String) {
+            showSymbol(value)
+            val workspace = workspaceOf(activeChart)
+            if (syncSettings(workspace).symbol) updateSplitSlots(splitIds(workspace)) { it.copy(symbol = value) }
+        }
         /** The continuous chart of a contract, while one trades it or last did. A dated chart has only that contract's own, thinner history. */
         fun continuousChart(contract: String) = catalog.instruments.firstOrNull { it.isContinuous && it.priceSymbol == contract }?.symbol
         fun showContract(contract: String) {
-            if (contract != executionSymbol) showSymbol(continuousChart(contract) ?: contract)
+            if (contract != executionSymbol) selectChartSymbol(continuousChart(contract) ?: contract)
         }
         // A chart opens by hand only from the watch list, so a dated chart outside it came from a saved list click or the start-up fallback.
         val replacement = continuousChart(symbol).takeIf { restoring == null && !instrument.isContinuous && symbol !in watchSymbols }
         LaunchedEffect(replacement) { replacement?.let(::showSymbol) }
         fun chooseSymbol(value: String) {
             if (accountOperationPending()) return
-            showSymbol(value)
+            selectChartSymbol(value)
             focusedTrade = null
             focusedExecution = null
             selectedPositionId = null
@@ -725,20 +744,35 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             if (catalog.instruments.any { it.symbol == target.symbol }) showSymbol(target.symbol) else restoring = target.symbol
             timeframe = target.timeframe
         }
-        fun setRangeInterval(chartId: String, ticks: Int?) {
+        fun setRangesFor(ids: Collection<String>, ticks: Int?) {
+            if (rangeFeed == null || ids.isEmpty()) return
+            val targets = ids.toSet()
             scope.launch {
-                if (!runtime.chartPreferences.setRangeTicksFor(chartId, ticks)) showNotice("无法保存图表周期，请重试", attention = true)
+                if (!runtime.chartPreferences.setRangeTicksFor(targets, ticks)) showNotice("无法保存图表周期，请重试", attention = true)
             }
+        }
+        fun intervalTargets(chartId: String): List<String> {
+            val workspace = workspaceOf(chartId)
+            return if (syncSettings(workspace).interval) splitIds(workspace) else listOf(chartId)
         }
         fun selectTimeframe(chartId: String, frame: Timeframe) {
             activateChart(chartId)
             if (activeChart != chartId) return
             timeframe = frame
-            if (rangeTicksFor(chartId) != null) setRangeInterval(chartId, null)
+            val targets = intervalTargets(chartId)
+            updateSplitSlots(targets) { it.copy(timeframe = frame) }
+            setRangesFor(targets, null)
         }
         fun intervalsFor(chartId: String) = if (rangeFeed == null) intervals else intervals.copy(
             range = RangeIntervalOptions(rangeTicksFor(chartId),
-                onSelect = { ticks -> setRangeInterval(chartId, ticks) },
+                onSelect = { ticks ->
+                    activateChart(chartId)
+                    if (activeChart == chartId && !accountOperationPending()) {
+                        val targets = intervalTargets(chartId)
+                        updateSplitSlots(targets) { it.copy(timeframe = timeframe) }
+                        setRangesFor(targets, ticks)
+                    }
+                },
                 onDiagnostics = { showRangeDiagnostics = true }),
         )
         /** Opens one more chart window, on the symbol and interval of the chart being worked on. */
@@ -779,8 +813,32 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             val source = chartSlot(workspaceSelected[workspace] ?: workspace) ?: ChartSlot(workspace, symbol, timeframe)
             val missing = ids.filter { it != activeChart && it !in parkedCharts }
             parkedCharts = parkedCharts + missing.associateWith { ChartSlot(it, source.symbol, source.timeframe) }
-            rangeTicksFor(source.id)?.let { ticks -> missing.forEach { setRangeInterval(it, ticks) } }
+            val synchronization = syncSettings(workspace)
+            val targets = ids - source.id
+            updateSplitSlots(targets) { slot -> slot.copy(
+                symbol = if (synchronization.symbol) source.symbol else slot.symbol,
+                timeframe = if (synchronization.interval) source.timeframe else slot.timeframe)
+            }
+            setRangesFor(if (synchronization.interval) targets else missing, rangeTicksFor(source.id))
             workspaceLayouts[workspace] = layout
+            chartLink(workspace).alignFrom(source.id.takeIf { layout.count > 1 && (synchronization.time || synchronization.dateRange) })
+        }
+        fun changeChartSync(workspace: String, next: ChartSyncSettings) {
+            if (accountOperationPending()) return
+            val previous = syncSettings(workspace)
+            val source = chartSlot(workspaceSelected[workspace] ?: workspace) ?: return
+            workspaceSync[workspace] = next
+            val targets = splitIds(workspace) - source.id
+            if (next.symbol && !previous.symbol) updateSplitSlots(targets) { it.copy(symbol = source.symbol) }
+            if (next.interval && !previous.interval) {
+                updateSplitSlots(targets) { it.copy(timeframe = source.timeframe) }
+                setRangesFor(targets, rangeTicksFor(source.id))
+            }
+            val link = chartLink(workspace)
+            if (!next.crosshair) link.clearCursor()
+            if (next.time != previous.time || next.dateRange != previous.dateRange) {
+                link.alignFrom(source.id.takeIf { next.time || next.dateRange })
+            }
         }
         fun reorderWorkspaces(visibleOrder: List<String>) {
             val currentVisible = workspaceOrder.filterNot { it in detachedWorkspaces }
@@ -827,11 +885,16 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             parkedCharts = parkedCharts.filterKeys { workspaceOf(it) != id }
             workspaceLayouts.remove(id)
             workspaceRatios.remove(id)
+            workspaceSync.remove(id)
+            chartLinks.remove(id)
             workspaceSelected.remove(id)
             chartOrder = chartOrder - id
             workspaceOrder = workspaceOrder - id
             runtime.desktopLayout.setWindowBounds(chartWindowKey(id), null)
-            scope.launch { runtime.chartPreferences.clearChartSessions((0..3).map { cellId(id, it) }.toSet()); runtime.desktopLayout.save() }
+            scope.launch {
+                runtime.chartPreferences.clearChartSessions((0 until ChartPreferences.MAX_WORKSPACE_PANES).map { cellId(id, it) }.toSet())
+                runtime.desktopLayout.save()
+            }
         }
         val restoreDesktopWorkspace = LocalChartPlatform.current == ChartPlatform.DESKTOP && panelWindows
         LaunchedEffect(plugin, restoreDesktopWorkspace) {
@@ -1347,6 +1410,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val chartView: @Composable (String, Modifier, Boolean) -> Unit = { chartId, m, shared ->
                     val active = chartId == workingChart
                     val chartWorkspace = workspaceOf(chartId)
+                    val synchronization = if (shared && layoutOf(chartWorkspace).count > 1) {
+                        val settings = syncSettings(chartWorkspace)
+                        val link = chartLink(chartWorkspace)
+                        remember(link, chartId, settings) { ChartPaneSynchronization(link, chartId, settings) }
+                    } else null
                     val displayedAccountId = if (chartWorkspace in unresolvedDetachedAccounts) "" else detachedAccounts[chartWorkspace] ?: mainAccountId
                     val displayedSession = remember(plugin, displayedAccountId, session, mainSession, catalog.accounts) {
                         if (catalog.accounts.none { it.id == displayedAccountId }) null
@@ -1534,6 +1602,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             },
                             lockedCrosshairTime = lockedCrosshairTime,
                             onLockedCrosshairTime = { runtime.chartLockedTime.value = it },
+                            synchronization = synchronization,
                             templates = runtime.chartTemplates,
                             onApplyTemplate = { template -> scope.launch {
                                 if (indicatorController.apply(IndicatorSettings(template.indicators))) {
@@ -1614,7 +1683,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }
                         },
                         additionalControls = {
-                            ChartLayoutMenu(layoutOf(workspace)) { selectSplitLayout(workspace, it) }
+                            ChartLayoutMenu(layoutOf(workspace), syncSettings(workspace), { changeChartSync(workspace, it) }) {
+                                selectSplitLayout(workspace, it)
+                            }
                             if (desktopStyle) ChartSessionControls(
                                 if (rangeTicksFor(target) != null) ChartSession.ELECTRONIC else chartPreferences.sessionForChart(target),
                                 onSession = { value -> selectChartSession(target, value) })

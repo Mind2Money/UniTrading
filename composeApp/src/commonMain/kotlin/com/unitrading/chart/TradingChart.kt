@@ -49,6 +49,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.unit.dp
@@ -188,12 +189,15 @@ fun TradingChart(
     val closeIcon = rememberVectorPainter(AppIcons.Close)
     val density = LocalDensity.current
     val axis = chrome.priceAxis
+    val narrowPane = chrome.sharedToolbar && size.width < with(density) { 184.dp.toPx() }
+    val shortPane = chrome.sharedToolbar && size.height < with(density) { 132.dp.toPx() }
+    val smallPane = narrowPane || shortPane
     var axisMenu by remember { mutableStateOf(false) }
     var axisPage by remember { mutableStateOf(0) }
     // The phone axis is measured from its displayed labels after the price scale is known.
     var phonePriceColumn by remember(instrument.symbol, axis.mode, density, chrome.replayAxisSession) { mutableStateOf(with(density) { 48.dp.toPx() }) }
     // Tablets reclaim chart width, while long symbols and prices still receive enough space.
-    val priceColumn = if (chrome.tabletCompactAxis) {
+    val normalPriceColumn = if (chrome.tabletCompactAxis) {
         val samples = listOfNotNull(instrument.symbol, (quote ?: chrome.statusQuote)?.bid?.let { "Bid ${instrument.formatPrice(it)}" },
             (quote ?: chrome.statusQuote)?.ask?.let { "Ask ${instrument.formatPrice(it)}" }, candles.maxOfOrNull { it.high }?.let(instrument::formatPrice),
             candles.minOfOrNull { it.low }?.let(instrument::formatPrice),
@@ -206,15 +210,25 @@ fun TradingChart(
             width
         } else measured
     } else if (chrome.phoneContextMenu) phonePriceColumn else with(density) { 84.dp.toPx() }
-    val innerMargin = with(density) { 12.dp.toPx() }
+    val priceColumn = if (narrowPane) minOf(normalPriceColumn, size.width * .31f) else normalPriceColumn
+    val innerMargin = with(density) { (if (narrowPane) 2.dp else 12.dp).toPx() }
     val left = if (axis.left) priceColumn else innerMargin
     val right = (size.width - if (axis.left) innerMargin else priceColumn).coerceAtLeast(left + 1)
     // Phone controls stay above the plot; the desktop-style workspace puts them below the axis.
-    val top = with(density) { (if (mobilePlatform) 58.dp else 18.dp).toPx() }
-    val bottom = (size.height - with(density) { (if (mobilePlatform) 30.dp else 54.dp).toPx() }).coerceAtLeast(top + 1)
+    val top = with(density) {
+        if (shortPane) minOf(17.dp.toPx(), size.height * .25f) else (if (mobilePlatform) 58.dp else 18.dp).toPx()
+    }
+    val bottomMargin = with(density) {
+        if (shortPane) minOf(17.dp.toPx(), size.height * .24f) else (if (mobilePlatform) 30.dp else 54.dp).toPx()
+    }
+    val bottom = (size.height - bottomMargin).coerceAtLeast(top + 1)
     val plotWidth = right - left
-    LaunchedEffect(chartMeasured, plotWidth, viewport.count, candles.size) {
-        if (chartMeasured) {
+    val synchronization = chrome.synchronization
+    val periodMs = timeframe.millis
+    val sharedWindow = synchronization?.remoteView.takeIf { rangeBars == null }
+    val syncedDateRange = sharedWindow != null && synchronization?.settings?.dateRange == true
+    LaunchedEffect(chartMeasured, plotWidth, viewport.count, candles.size, syncedDateRange) {
+        if (chartMeasured && !syncedDateRange) {
             val fittedViewport = viewport.fitPixelWidth(plotWidth, candles.size)
             if (fittedViewport != viewport) viewport = fittedViewport
         }
@@ -224,8 +238,25 @@ fun TradingChart(
         else previousRangeBars.size != rangeBars.size || previousRangeBars.lastOrNull()?.key != rangeBars.lastOrNull()?.key
     fun follow(view: ChartViewport) = if (rangeBars == null) view.following(previousCandles, candles)
         else view.followingRange(previousRangeBars, rangeBars)
-    val reconciledViewport = if (restoring != null && candles.isNotEmpty()) restoring!!.viewport(candles, rangeBars)
+    val sharedViewport = sharedWindow?.takeIf { candles.isNotEmpty() }?.let { viewport.alignedWith(it, candles, periodMs, syncedDateRange) }
+    val reconciledViewport = sharedViewport ?: if (restoring != null && candles.isNotEmpty()) restoring!!.viewport(candles, rangeBars)
         else if (seriesChanged) follow(viewport) else viewport
+    val publishViewport by rememberUpdatedState<(ChartViewport) -> Unit>({ next ->
+        if (synchronization?.syncView == true && rangeBars == null) {
+            next.timeWindow(candles, periodMs)?.let { synchronization.workspace.move(synchronization.chart, it) }
+        }
+    })
+    fun navigateTo(next: ChartViewport) {
+        viewport = next
+        publishViewport(next)
+    }
+    val alignFromHere = synchronization?.requestedSource == true
+    val followFromHere = synchronization?.followingSource == true
+    LaunchedEffect(alignFromHere, followFromHere, chartMeasured, viewKey, candles.lastOrNull()?.timeMs) {
+        if (chartMeasured && (alignFromHere || followFromHere && reconciledViewport.offset == 0.0)) {
+            publishViewport(reconciledViewport)
+        }
+    }
     // Only animate a replay following the newest edge. Replacements and prepends snap to avoid sweeping across history.
     val appended = previousCandles.isNotEmpty() && candles.size >= previousCandles.size &&
         candles.firstOrNull()?.timeMs == previousCandles.firstOrNull()?.timeMs &&
@@ -248,12 +279,14 @@ fun TradingChart(
         if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) heikinCache.update(candles) else candles
     }
     val displayVisible = if (range.isEmpty()) emptyList() else displayCandles.slice(range)
-    // Only a user-panned chart requests older history; following the latest bars never starts an unbounded read.
-    LaunchedEffect(chrome.onNeedEarlierHistory, viewport.offset, range.first, candles.firstOrNull()?.timeMs) {
-        if (viewport.offset > 0.0 && range.first <= maxOf(5, (viewport.count / 4).toInt()))
-            candles.firstOrNull()?.let { chrome.onNeedEarlierHistory?.invoke(it.timeMs) }
+    val oldestTime = candles.firstOrNull()?.timeMs
+    val beforeSharedWindow = oldestTime != null && sharedWindow != null &&
+        (sharedWindow.end <= oldestTime || syncedDateRange && sharedWindow.start < oldestTime)
+    LaunchedEffect(chrome.onNeedEarlierHistory, plotViewport.offset, range.first, oldestTime, beforeSharedWindow) {
+        if (beforeSharedWindow || plotViewport.offset > 0.0 && range.first <= maxOf(5, (plotViewport.count / 4).toInt())) {
+            oldestTime?.let { chrome.onNeedEarlierHistory?.invoke(it) }
+        }
     }
-    val periodMs = timeframe.millis
     val priceFactor = pinePriceFactor(instrument)
     // Pine runs on the latest candle snapshot in the background; align completed output to the chart's time axis.
     val indicatorTimeframe = if (rangeBars == null) timeframe else Timeframe.M1
@@ -389,7 +422,7 @@ fun TradingChart(
         logarithmic = logarithmic, inverted = axis.inverted)
     val ratio = remember(axis.lockRatio, axis.mode, viewKey) { doubleArrayOf(Double.NaN) }
     fun resetView() {
-        viewport = if (nativeDesktop) ChartViewport(count = 120.0) else ChartViewport()
+        navigateTo((if (nativeDesktop) ChartViewport(count = 120.0) else ChartViewport()).fitPixelWidth(plotWidth, candles.size))
         manualScale = null; ratio[0] = Double.NaN
         selectedTrade = null; selectedExecution = null
     }
@@ -467,7 +500,7 @@ fun TradingChart(
     val currentLines by rememberUpdatedState(lines)
     drawingLayer?.bindChart(
         orderLineAt = { point -> currentLines.any { it.edit != null && abs(currentScale.y(it.price) - point.y) <= 8 * density.density } },
-        onZoomRange = { from, to -> viewport = zoomedViewport(from, to, currentTotal); manualScale = null },
+        onZoomRange = { from, to -> navigateTo(zoomedViewport(from, to, currentTotal)); manualScale = null },
         indicatorValuesAt = { index -> overlays.flatMap { item -> item.series.mapNotNull { series -> series.values.getOrNull(index)?.takeUnless { it.isNaN() } } } },
     )
     val readout = drag?.let {
@@ -491,7 +524,7 @@ fun TradingChart(
         drag != null || hoverPoint?.let { it.x in left..right && it.y in top..plotBottom && grabAt(it, orderTags, lines, scale, 22 * density.density) != null } == true -> panelResizeCursor(false)
         else -> PointerIcon.Default
     }
-    val step = plotWidth / viewport.count.toFloat()
+    val step = plotWidth / plotViewport.count.toFloat()
     val candleWidth = candleWidths(step, density.density)
     val currentViewport by rememberUpdatedState(plotViewport)
     /**
@@ -500,20 +533,55 @@ fun TradingChart(
      */
     fun visibleIndex(x: Float, view: ChartViewport = currentViewport): Int =
         view.slotAt(((x - left) / plotWidth).toDouble(), currentTotal) - view.range(currentTotal).first
+    val publishCursor by rememberUpdatedState<(Int?, Float?, ChartViewport) -> Unit>({ index, y, view ->
+        if (synchronization?.settings?.crosshair == true) {
+            val slot = index?.let { view.range(candles.size).first + it }
+            val bar = slot?.let(candles::getOrNull)
+            val work = synchronization.workspace
+            if (bar == null) work.clearCursor(synchronization.chart)
+            else work.point(LinkedChartCursor(synchronization.chart, instrument.symbol, bar.timeMs,
+                y?.takeIf { it in top..plotBottom }?.let { currentScale.price(it, instrument.tickSize) }))
+        }
+    })
+    fun pointAt(index: Int?, y: Float?, view: ChartViewport = currentViewport) {
+        crosshair = index
+        crosshairY = y
+        publishCursor(index, y, view)
+    }
+    DisposableEffect(synchronization?.workspace, synchronization?.chart, viewKey) {
+        onDispose { synchronization?.workspace?.clearCursor(synchronization.chart) }
+    }
     /** The first and last slot the crosshair can stand on, counted like [visibleIndex]. */
     val crosshairSlots = plotViewport.slots(candles.size).let { (it.first - range.first)..(it.last - range.first) }
     /**
      * The bar the legend and the pane titles read: the one under the crosshair, the nearest one while the crosshair stands
      * past either end of the bars, the newest without a crosshair.
      */
-    val readoutIndex = (crosshair ?: visible.lastIndex).coerceAtMost(visible.lastIndex).coerceAtLeast(0)
+    val lockedTime = chrome.lockedCrosshairTime
+    val remoteCursor = synchronization?.remoteCursor
+    val displayedCrosshair = when {
+        lockedTime != null -> {
+            val exact = lockedRangeBar?.let { key -> rangeBars?.indexOfFirst { it.key == key && it.timeMs == lockedTime } }
+                ?.takeIf { it >= 0 }
+            (exact ?: linkedCandleIndex(candles, lockedTime, periodMs, rangeBars != null))?.minus(range.first)
+        }
+        remoteCursor != null -> linkedCandleIndex(candles, remoteCursor.time, periodMs, rangeBars != null)?.minus(range.first)
+        else -> crosshair
+    }
+    val displayedCursorY = when {
+        lockedTime != null -> null
+        remoteCursor != null -> remoteCursor.price?.takeIf { remoteCursor.symbol == instrument.symbol }
+            ?.let(scale::y)?.takeIf { it in top..plotBottom }
+        else -> crosshairY
+    }
+    val readoutIndex = (displayedCrosshair ?: visible.lastIndex).coerceAtMost(visible.lastIndex).coerceAtLeast(0)
 
     LaunchedEffect(focusedTrade?.id, viewKey) {
         if (focusedTrade != null && focusedTrade.symbol == instrument.executionSymbol) {
             selectedTrade = focusedTrade
             selectedExecution = null
             val index = candles.indexOfLast { it.timeMs <= focusedTrade.closedAtMs }
-            if (index >= 0) viewport = viewport.copy(offset = candles.size - index - viewport.count / 2).bounded(candles.size)
+            if (index >= 0) navigateTo(viewport.copy(offset = candles.size - index - viewport.count / 2).bounded(candles.size))
         }
     }
     LaunchedEffect(focusedExecution?.id, viewKey, candles.firstOrNull()?.timeMs) {
@@ -521,13 +589,13 @@ fun TradingChart(
             selectedExecution = focusedExecution
             selectedTrade = null
             val index = candles.indexOfLast { it.timeMs <= focusedExecution.timeMs }
-            if (index >= 0) viewport = viewport.copy(offset = candles.size - index - viewport.count / 2).bounded(candles.size)
+            if (index >= 0) navigateTo(viewport.copy(offset = candles.size - index - viewport.count / 2).bounded(candles.size))
         }
     }
     LaunchedEffect(selectedPosition?.id, selectedPosition?.version, positions.map { it.id }, orderVersions) { drag = null }
-    LaunchedEffect(viewKey, candles.size, candles.lastOrNull()?.timeMs, rangeBars?.lastOrNull()?.key) {
-        val waiting = restoring
-        viewport = if (waiting != null && candles.isNotEmpty()) waiting.viewport(candles, rangeBars).also { restoring = null } else follow(viewport)
+    LaunchedEffect(viewKey, candles.size, candles.firstOrNull()?.timeMs, candles.lastOrNull()?.timeMs, rangeBars?.lastOrNull()?.key, sharedWindow, syncedDateRange) {
+        viewport = reconciledViewport
+        if (candles.isNotEmpty()) restoring = null
         previousCandles = candles
         previousRangeBars = rangeBars.orEmpty()
     }
@@ -566,7 +634,7 @@ fun TradingChart(
             Text(message + suffix, Modifier.padding(horizontal = 12.dp, vertical = 4.dp).testTag("chart-pine-error")
                 .semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                overflow = TextOverflow.Ellipsis)
         }
         if (chrome.chartStyle == ChartStyle.VOLUME_CANDLES && candles.isNotEmpty() && candles.any { it.volume == null }) {
             Text("部分 K 线没有成交量，按默认宽度显示", Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -610,7 +678,10 @@ fun TradingChart(
             }
         } else {
             // The toolbar, legend and navigation float over the plot instead of taking their own banner above it.
-            val crosshairState = crosshair?.let { index -> "$index@" + (crosshairY?.takeIf { it in top..plotBottom }?.let { scale.price(it, instrument.tickSize).toString() } ?: "none") } ?: "none"
+            val crosshairState = displayedCrosshair?.takeIf { it in crosshairSlots }?.let { index ->
+                "$index@" + (displayedCursorY?.takeIf { it in top..plotBottom }
+                    ?.let { scale.price(it, instrument.tickSize).toString() } ?: "none")
+            } ?: "none"
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 Canvas(
                     Modifier.fillMaxSize().background(colors.Chart).onSizeChanged { size = it; chartMeasured = true }.testTag("trading-chart")
@@ -626,7 +697,7 @@ fun TradingChart(
                                         it.position.x in left..right && it.position.y in top..currentPlotBottom
                                     }) {
                                         pinchOwned = true
-                                        drag = null; crosshair = null; crosshairY = null; hoverPoint = null; lineMenu = null; plotMenu = null
+                                        drag = null; pointAt(null, null); hoverPoint = null; lineMenu = null; plotMenu = null
                                         currentDrawingLayer?.controller?.cancelPointerGesture()
                                     }
                                     if (!pinchOwned) continue
@@ -639,7 +710,8 @@ fun TradingChart(
                                         val distance = (a.position - b.position).getDistance()
                                         if (oldDistance > 8 * density.density && distance > 8 * density.density) {
                                             val factor = (distance / oldDistance).toDouble().coerceIn(.2, 5.0)
-                                            viewport = viewport.pinch(factor, (before.x - left) / plotWidth, (after.x - left) / plotWidth, currentTotal, maxVisibleCandleCount(plotWidth))
+                                            navigateTo(viewport.pinch(factor, (before.x - left) / plotWidth, (after.x - left) / plotWidth,
+                                                currentTotal, maxVisibleCandleCount(plotWidth)))
                                             // In auto-fit, two fingers change the time view only: the price axis
                                             // keeps fitting the newly visible bars rather than becoming manual.
                                             if (!(axis.fitAllBars && manualScale == null)) {
@@ -723,7 +795,7 @@ fun TradingChart(
                                         openChartMenu(point, touch = true)
                                     if (!opened) { layer?.controller?.showTooltip(point); continue }
                                     // The crosshair shows the price the menu names; the rest of the gesture belongs to the menu.
-                                    crosshair = visibleIndex(point.x); crosshairY = point.y
+                                    pointAt(visibleIndex(point.x), point.y)
                                     do {
                                         val next = awaitPointerEvent(PointerEventPass.Initial)
                                         next.changes.forEach { it.consume() }
@@ -735,7 +807,7 @@ fun TradingChart(
                             awaitPointerEventScope {
                                 while (true) {
                                     val event = awaitPointerEvent()
-                                    if (event.type == PointerEventType.Exit) { crosshair = null; hoverPoint = null }
+                                    if (event.type == PointerEventType.Exit) { pointAt(null, null); hoverPoint = null }
                                     else if (event.type == PointerEventType.Scroll) {
                                         val change = event.changes.firstOrNull() ?: continue
                                         val point = change.position
@@ -750,15 +822,16 @@ fun TradingChart(
                                             // Sideways scrolling (Shift + wheel, or a trackpad) moves through time; rolling zooms, or on a
                                             // locked chart moves through time too: rolling towards the user goes later, as Shift + wheel does.
                                             val sideways = abs(ticks.x) > abs(ticks.y)
-                                            viewport = if (sideways || currentLocked) viewport.pan(-(if (sideways) ticks.x else ticks.y) * plotWidth * .1f, plotWidth, currentTotal)
+                                            val next = if (sideways || currentLocked) viewport.pan(-(if (sideways) ticks.x else ticks.y) * plotWidth * .1f, plotWidth, currentTotal)
                                                 else viewport.zoomAt(ticks.y, ((point.x - left) / plotWidth).coerceIn(0f, 1f), currentTotal, maxVisibleCandleCount(plotWidth))
-                                            if (crosshair != null) crosshair = visibleIndex(point.x, viewport)
+                                            navigateTo(next)
+                                            if (crosshair != null) pointAt(visibleIndex(point.x, next), point.y, next)
                                         }
                                     }
                                     else if ((event.type == PointerEventType.Move || event.type == PointerEventType.Enter) && event.changes.none { it.pressed }) {
                                         val pointer = event.changes.firstOrNull()?.position
                                         hoverPoint = pointer
-                                        if (pointer != null && drag == null) { crosshair = visibleIndex(pointer.x); crosshairY = pointer.y }
+                                        if (pointer != null && drag == null) pointAt(visibleIndex(pointer.x), pointer.y)
                                     }
                                 }
                             }
@@ -774,8 +847,7 @@ fun TradingChart(
                                 val bars = currentVisible
                                 if (bars.isNotEmpty() && point.x in left..right && point.y < bottom) {
                                     val index = visibleIndex(point.x)
-                                    crosshair = index
-                                    crosshairY = point.y
+                                    pointAt(index, point.y)
                                     // A tap in the empty space beside the bars has no bar to pick trades from and clears the selection.
                                     val barTime = if (currentRangeBars != null) rangeBarTimes(currentCandles, currentViewport.range(currentTotal).first + index)
                                         else bars.getOrNull(index)?.let { it.timeMs until (it.timeMs + periodMs) } ?: LongRange.EMPTY
@@ -786,14 +858,14 @@ fun TradingChart(
                                         if (selectedExecution != null) selectedTrade = null
                                     }
                                 }
-                            }, onLongPress = { point -> crosshair = visibleIndex(point.x); crosshairY = point.y })
+                            }, onLongPress = { point -> pointAt(visibleIndex(point.x), point.y) })
                         }
                         .pointerInput(accountKey, viewKey, size, priceColumn, selectedPosition?.id, selectedPosition?.version, orderVersions, draft, panes.size, axis.left, axis.mode, axis.lockRatio, axis.fitAllBars) {
                             var mode = ChartDragMode.NONE
                             var labelDragOffset = 0f
                             var requestedAtLeftEdge = false
                             fun panHistory(amount: Float) {
-                                viewport = viewport.pan(amount, plotWidth, currentTotal)
+                                navigateTo(viewport.pan(amount, plotWidth, currentTotal))
                                 // A short warmup can fit completely on screen, so its offset is clamped to zero.
                                 if (chrome.replayAxisSession != null && amount > 0f && viewport.offset == 0.0 && !requestedAtLeftEdge) {
                                     currentCandles.firstOrNull()?.let {
@@ -807,7 +879,7 @@ fun TradingChart(
                                 onDragStart = { down, _, _ ->
                                     val point = down.position
                                     requestedAtLeftEdge = false
-                                    crosshair = null
+                                    pointAt(null, null)
                                     mode = when {
                                         lineMenu != null || plotMenu != null -> ChartDragMode.NONE
                                         (if (axis.left) point.x < left else point.x >= right) && point.y < currentPlotBottom -> ChartDragMode.PRICE
@@ -831,7 +903,7 @@ fun TradingChart(
                                         drag = active.copy(price = active.scale.price(change.position.y - labelDragOffset, instrument.tickSize))
                                     } else when (mode) {
                                         ChartDragMode.PRICE -> { manualScale = currentScale.zoom(amount.y, instrument.tickSize * 4.0); ratio[0] = Double.NaN }
-                                        ChartDragMode.TIME -> viewport = viewport.zoom(amount.x, plotWidth, currentTotal)
+                                        ChartDragMode.TIME -> navigateTo(viewport.zoom(amount.x, plotWidth, currentTotal))
                                         ChartDragMode.PLOT -> {
                                             panHistory(amount.x)
                                             // Vertical finger/mouse drift while moving through time must not
@@ -883,9 +955,9 @@ fun TradingChart(
                             }
                             else if (side != null) { if ((!actions.instantOrders && !actions.stopRequiredForSizing) || heldTradingKeys.add(event.key)) actions.onMarketOrder(side); true }
                             else when (event.key) {
-                                Key.DirectionLeft -> { crosshair = ((crosshair ?: visible.lastIndex) - 1).coerceAtLeast(crosshairSlots.first); crosshairY = null; true }
-                                Key.DirectionRight -> { crosshair = ((crosshair ?: 0) + 1).coerceAtMost(crosshairSlots.last); crosshairY = null; true }
-                                Key.Escape -> { drag = null; crosshair = null; true }
+                                Key.DirectionLeft -> { pointAt(((crosshair ?: visible.lastIndex) - 1).coerceAtLeast(crosshairSlots.first), null); true }
+                                Key.DirectionRight -> { pointAt(((crosshair ?: 0) + 1).coerceAtMost(crosshairSlots.last), null); true }
+                                Key.Escape -> { drag = null; pointAt(null, null); true }
                                 else -> false
                             }
                         }.focusable()
@@ -1183,15 +1255,9 @@ fun TradingChart(
                         }
                     }
                     // A view that moved under a resting crosshair (zoom buttons, a jump to a trade) can leave its slot outside the plot.
-                    val lockedIndex = chrome.lockedCrosshairTime?.takeIf { candles.isNotEmpty() && it >= candles.first().timeMs &&
-                        (if (rangeBars == null) it < candles.last().timeMs + periodMs else it <= candles.last().timeMs) }
-                        ?.let { time ->
-                            val exact = lockedRangeBar?.let { key -> rangeBars?.indexOfFirst { it.key == key && it.timeMs == time } }?.takeIf { it >= 0 }
-                            (exact ?: candles.indexOfLast { it.timeMs <= time }) - range.first
-                        }
-                    val displayedCrosshair = if (chrome.lockedCrosshairTime == null) crosshair else lockedIndex
                     displayedCrosshair?.takeIf { it in crosshairSlots && drawingLayer?.showsCrosshair != false }?.let { index ->
                         val x = left + (range.first + index - plotViewport.start(candles.size) + .5).toFloat() * step
+                        if (x !in left..right) return@let
                         val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 4f))
                         val line = colors.Ink.copy(alpha = if (drawingLayer?.showsCrosshairLines != false) .55f else 0f)
                         drawLine(line, Offset(x, top), Offset(x, bottom), 1f, pathEffect = dash)
@@ -1204,7 +1270,7 @@ fun TradingChart(
                             drawRect(colors.Ink, Offset(timeLeft, bottom + 1f), Size(timeWidth, lineHeight))
                             text(timeLabel, timeLeft + labelPadding, bottom + 1f + labelPadding, colors.Surface)
                         }
-                        val y = crosshairY?.takeIf { chrome.lockedCrosshairTime == null } ?: return@let
+                        val y = displayedCursorY ?: return@let
                         val value = when {
                             y in top..plotBottom -> axisPrice(scale.price(y, instrument.tickSize))
                             y in plotBottom..bottom -> paneValueLabel(panes, y, paneLayout, range, instrument, labelHeight, labelPadding, slots, periodMs, candles)
@@ -1278,7 +1344,7 @@ fun TradingChart(
                     if (axis.left) Alignment.BottomStart else Alignment.BottomEnd
                 }).padding(start = if (axis.left) 18.dp else 0.dp, end = if (axis.left) 0.dp else 18.dp,
                     bottom = if (mobilePlatform) 0.dp else 2.dp)) {
-                    IconButton(onClick = { axisPage = 0; axisMenu = true }, modifier = Modifier.size(48.dp)
+                    if (!smallPane) IconButton(onClick = { axisPage = 0; axisMenu = true }, modifier = Modifier.size(48.dp)
                         .background(colors.Surface.copy(alpha = .94f), RoundedCornerShape(10.dp)).testTag("price-axis-menu-button")) {
                         Icon(AppIcons.Settings, contentDescription = "价格轴设置", modifier = Modifier.size(if (mobilePlatform) 24.dp else 25.dp), tint = colors.Accent)
                     }
@@ -1339,7 +1405,12 @@ fun TradingChart(
                         Text(message, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
                     }
                 }
-                if (legendShown) Column(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 96.dp)
+                if (legendShown && smallPane) {
+                    Text("${instrument.symbol} · ${rangeTicks?.let { "${it}R" } ?: timeframe.label}",
+                        Modifier.align(Alignment.TopStart).padding(horizontal = 4.dp)
+                            .onPlaced { legendArea = Rect(it.positionInParent(), it.size.toSize()) },
+                        style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else if (legendShown) Column(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 96.dp)
                     .onPlaced { legendArea = Rect(it.positionInParent(), it.size.toSize()) }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!compact && !chrome.sharedToolbar) toolbar(Modifier)
                     // Display an unconfirmed contract's last quote without passing it to orders or chart actions.
@@ -1352,13 +1423,13 @@ fun TradingChart(
                     if (!collapsed && overlays.isNotEmpty()) IndicatorLegend(indicatorReadouts(overlays, range.first + readoutIndex, instrument))
                 }
                 val navigationBottom = 38.dp + with(density) { (bottom - plotBottom).toDp() }
-                if (chrome.showNavigation) ChartNavigation(
+                if (chrome.showNavigation && !smallPane) ChartNavigation(
                     // The buttons use the same newest-bar anchor as the mouse wheel, so
                     // zooming out fills the chart instead of creating empty future space.
-                    onZoomIn = { viewport = viewport.zoomAt(-2.5f, .5f, candles.size, maxVisibleCandleCount(plotWidth)) },
-                    onZoomOut = { viewport = viewport.zoomAt(2.5f, .5f, candles.size, maxVisibleCandleCount(plotWidth)) },
-                    onEarlier = { viewport = viewport.copy(offset = viewport.offset + viewport.count / 2).bounded(candles.size) },
-                    onLater = { viewport = viewport.copy(offset = viewport.offset - viewport.count / 2).bounded(candles.size) },
+                    onZoomIn = { navigateTo(viewport.zoomAt(-2.5f, .5f, candles.size, maxVisibleCandleCount(plotWidth))) },
+                    onZoomOut = { navigateTo(viewport.zoomAt(2.5f, .5f, candles.size, maxVisibleCandleCount(plotWidth))) },
+                    onEarlier = { navigateTo(viewport.copy(offset = viewport.offset + viewport.count / 2).bounded(candles.size)) },
+                    onLater = { navigateTo(viewport.copy(offset = viewport.offset - viewport.count / 2).bounded(candles.size)) },
                     onReset = ::resetView,
                     locked = locked.takeIf { chrome.onLocked != null && !compact },
                     onLocked = { chrome.onLocked?.invoke(!locked) },
@@ -1376,7 +1447,7 @@ fun TradingChart(
                         IndicatorPaneResizeHandle(pane.id, panes[index].config.kind.label, pane.height / chartHeight,
                             minimum, maximum, chartHeight,
                             onChange = { fraction ->
-                                crosshair = null
+                                pointAt(null, null)
                                 paneFractions = resizeIndicatorPane(paneLayout, pane.id, fraction, chartHeight, paneFractions, minimumPaneHeight)
                             },
                             onFinish = { onIndicatorPaneFractions(paneFractions) },
@@ -1495,6 +1566,7 @@ class ChartChrome(
     /** The live chart requests the next page when the user pans near the oldest loaded candle. */
     val onNeedEarlierHistory: ((Long) -> Unit)? = null,
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
+    val synchronization: ChartPaneSynchronization? = null,
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */
