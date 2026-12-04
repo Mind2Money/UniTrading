@@ -49,6 +49,8 @@ class TabletReplayUiTest {
             onNodeWithTag("replay-account-strip").assertExists()
             onNodeWithTag("replay-daily-pnl").assertExists()
             onNodeWithTag("replay-account-strip-toggle").assertDoesNotExist()
+            // The fixture has no candles before the chosen date. Replay displays the first candle on the first step.
+            onNodeWithTag("replay-next").performClick()
             onNode(hasTestTag("drawing-toolbar") and hasAnyAncestor(hasTestTag("historical-replay"))).assertDoesNotExist()
             onNode(hasTestTag("chart-drawing-tools") and hasAnyAncestor(hasTestTag("historical-replay"))).performClick()
             onNode(hasTestTag("drawing-toolbar") and hasAnyAncestor(hasTestTag("historical-replay"))).assertExists()

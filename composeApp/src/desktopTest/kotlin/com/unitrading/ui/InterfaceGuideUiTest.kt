@@ -100,7 +100,7 @@ class InterfaceGuideUiTest {
             val tag = "workspace-guide"
             fun next() { onNodeWithTag("$tag-next").performClick() }
             fun check(title: String, target: GuideTarget) = guideBounds(tag, title, target, "guide-test-window")
-            onNodeWithText("认识主界面").assertIsDisplayed()
+            check("认识主界面", GuideTarget.CHART)
             showMarket()
             next()
             check("切换交易账户", GuideTarget.ACCOUNT)
@@ -282,7 +282,8 @@ class InterfaceGuideUiTest {
             onNodeWithTag("workspace-guide-skip").performClick()
             onNodeWithTag("open-historical-replay").performScrollTo().performClick()
             val setup = "replay-setup-guide"
-            guideBounds(setup, "选择连续合约", GuideTarget.REPLAY_PRODUCTS, "replay-setup")
+            val (productCard, productPicker) = guideBounds(setup, "选择连续合约", GuideTarget.REPLAY_PRODUCTS, "replay-setup")
+            assertTrue(productCard.bottom <= productPicker.top, "The contract callout leaves the date fields below it accessible.")
             onNodeWithTag("replay-assets").performClick()
             onNodeWithTag("$setup-next").performClick()
             guideBounds(setup, "选择回放日期", GuideTarget.REPLAY_DATES, "replay-setup")

@@ -38,9 +38,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
-internal enum class GuideTarget(val preferBeside: Boolean = false) {
+internal enum class GuideTarget(val preferBeside: Boolean = false, val preferAbove: Boolean = false) {
     ACCOUNT, MARKET, INTERVAL, CHART, DRAWINGS(true), DRAWING_TOGGLE(true), FAVORITES, TABS, TAB_DETACH, PANELS(true),
-    REPLAY_PRODUCTS, REPLAY_DATES, REPLAY_CLOCK, REPLAY_PLAY, REPLAY_PACE, REPLAY_LAYOUT, REPLAY_RESTART, REPLAY_CONTROLS,
+    REPLAY_PRODUCTS(preferAbove = true), REPLAY_DATES, REPLAY_CLOCK, REPLAY_PLAY, REPLAY_PACE, REPLAY_LAYOUT, REPLAY_RESTART, REPLAY_CONTROLS,
     SETTINGS_ACCOUNT(true), SETTINGS_TRADING(true), SETTINGS_RISK(true), SETTINGS_APPEARANCE(true), SETTINGS_LAYOUT,
     SETTINGS_NOTIFICATIONS(true), SETTINGS_LOGINS(true), SETTINGS_DEMO(true), SETTINGS_UPDATES(true), SETTINGS_OTHER(true),
 }
@@ -192,6 +192,7 @@ internal fun InterfaceGuideHost(
 
 internal fun guideCardPosition(
     target: Rect?, viewport: IntSize, card: IntSize, inset: Int, gap: Int, preferSide: Boolean = false,
+    preferAbove: Boolean = false,
 ): IntOffset {
     val maxX = (viewport.width - card.width - inset).coerceAtLeast(inset)
     val maxY = (viewport.height - card.height - inset).coerceAtLeast(inset)
@@ -207,7 +208,11 @@ internal fun guideCardPosition(
     val above = IntOffset(x, target.top.roundToInt() - gap - card.height)
     val right = IntOffset(target.right.roundToInt() + gap, y)
     val left = IntOffset(target.left.roundToInt() - gap - card.width, y)
-    val candidates = if (preferSide) listOf(right, left, below, above) else listOf(below, above, right, left)
+    val candidates = when {
+        preferSide -> listOf(right, left, below, above)
+        preferAbove -> listOf(above, below, right, left)
+        else -> listOf(below, above, right, left)
+    }
     candidates.firstOrNull { it.x in inset..maxX && it.y in inset..maxY }?.let { return it }
     // In a cramped window, keep navigation on screen and cover as little of the control as possible.
     return candidates.map { IntOffset(it.x.coerceIn(inset, maxX), it.y.coerceIn(inset, maxY)) }.minBy { offset ->
@@ -235,7 +240,7 @@ internal fun BoxScope.InterfaceGuideOverlay(
     val step = steps.getOrNull(index.coerceAtMost(steps.lastIndex))
     var origin by remember { mutableStateOf(Offset.Zero) }
     var root by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val anchor = if (showing && step != null) anchors.find(root, step.targets) else null
+    val anchor = if (showing) anchors.find(root, step?.targets ?: listOf(GuideTarget.CHART)) else null
     SideEffect {
         anchors.highlight = anchor?.key
         anchors.activeTarget = if (showing) step?.targets?.firstOrNull() else null
@@ -293,7 +298,7 @@ internal fun BoxScope.InterfaceGuideOverlay(
             val card = measurables.single().measure(constraints.copy(minWidth = width, maxWidth = width,
                 minHeight = 0, maxHeight = viewport.height - 2 * inset))
             val offset = guideCardPosition(target, viewport, IntSize(card.width, card.height), inset, 8.dp.roundToPx(),
-                preferSide = location?.target?.preferBeside == true)
+                preferSide = location?.target?.preferBeside == true, preferAbove = location?.target?.preferAbove == true)
             layout(viewport.width, viewport.height) { card.place(offset.x, offset.y) }
         }
     }
