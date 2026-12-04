@@ -974,10 +974,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
         fun chooseAccount(value: String) {
             if (!accountOperationPending() && catalog.accounts.any { it.id == value }) {
-                if (plugin is HyperpropChartBroker && value != mainAccountId) {
-                    clearAccountEditors(); pendingHyperpropAccount = value; hyperpropSourceError = null; showHyperpropSource = true
-                    return
-                }
                 if (value != mainAccountId) clearAccountEditors()
                 manuallySelected = true
                 chosenAccountId = value
@@ -2251,7 +2247,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         else if (desktop && !tablet && !chartFullscreen) {
                             DividerLine()
                             AccountStrip(mainAccount, note = if (localDemo) "${if (paused) "模拟已暂停" else "模拟行情 ×15"} · 报价 ${clockLabel(market.simulatedTimeMs, true)} UTC · 无真实资金"
-                                else remoteAccountNote, connected = statusMarket.connected)
+                                else remoteAccountNote, connected = statusMarket.connected, realizedOnly = plugin is HyperpropChartBroker)
                         }
                     },
                     content = {
@@ -2502,6 +2498,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                             FilterChip(section == value, { section = value }, label = { Text(label) },
                                                 modifier = Modifier.testTag("desktop-trade-tab-${value.name}"))
                                         }
+                                        if (plugin is HyperpropChartBroker) TextButton(onClick = {
+                                            accountTab = 0
+                                            if (desktop) showOverview = true else mobileTab = 4
+                                        }, modifier = Modifier.testTag("hyperprop-open-account-details")) { Text("TL 账户与订单") }
                                     }
                                     if (targetSession != null) AccountRiskNotice(runtime.accountRisk.restriction(plugin, targetSession),
                                         runtime.accountRisk.lockingTrigger(plugin, targetSession), targetSession.account.currency, Modifier.padding(horizontal = 12.dp))
@@ -2560,7 +2560,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             tablet = tablet,
                             tabletAccountBar = if (tablet) { { m -> AccountStrip(mainAccount, m,
                                 note = if (localDemo) "${if (paused) "模拟已暂停" else "模拟行情 ×15"} · 报价 ${clockLabel(market.simulatedTimeMs, true)} UTC · 无真实资金"
-                                    else remoteAccountNote, connected = statusMarket.connected, compact = true) } } else null,
+                                    else remoteAccountNote, connected = statusMarket.connected, compact = true, realizedOnly = plugin is HyperpropChartBroker) } } else null,
                             onCompactOrderOpen = if (tablet && !wide && !contextOrderSidebar) ({
                                 contextOrderSidebar = true
                                 contextOrderRequest++
@@ -2699,7 +2699,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         if (!childFull) {
                                             DividerLine()
                                             AccountStrip(childAccount, Modifier.testTag("detached-account-strip-$id"),
-                                                note = remoteAccountNote, connected = statusMarket.connected)
+                                                note = remoteAccountNote, connected = statusMarket.connected, realizedOnly = plugin is HyperpropChartBroker)
                                         }
                                     }
                                 }
@@ -2728,7 +2728,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                             if (!orderActive) draft = OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10")
                                             openOrderEditor()
                                         }, onPositions = { accountTab = 1; mobileTab = 4 }, dense = denseLandscape,
-                                            onDailyPnl = { accountTab = 0; mobileTab = 4 }, resume = useOrderPopup && orderActive)
+                                            onDailyPnl = { accountTab = 0; mobileTab = 4 }, resume = useOrderPopup && orderActive, realizedOnly = plugin is HyperpropChartBroker)
                                     }
                                     if (!rail) MobileNavigation(mobileTab, selectTab)
                                 }

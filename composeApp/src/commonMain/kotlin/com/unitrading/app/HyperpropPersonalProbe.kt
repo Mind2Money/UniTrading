@@ -30,6 +30,13 @@ internal class HyperpropRejectedException(message: String) : Exception(message)
 private fun JsonObject.stringValue(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
 private fun JsonObject.dataObject(): JsonObject = (this["data"] as? JsonObject) ?: this
 
+/** An account must be positively identified as Traders Launch, not merely be a practice/evaluation account. */
+internal fun isTradersLaunchOrganization(name: String?, slug: String?): Boolean {
+    fun normalized(value: String?) = value?.lowercase()?.filter { it in 'a'..'z' || it in '0'..'9' }
+    val known = setOf("traderslaunch", "traderslaunchllc")
+    return normalized(name) in known || normalized(slug) in known
+}
+
 internal fun parseHyperpropSession(text: String): JsonObject {
     val root = Json.parseToJsonElement(text).jsonObject
     if ("success" in root) require((root["success"] as? JsonPrimitive)?.booleanOrNull == true) { "会话请求未成功" }
@@ -41,6 +48,12 @@ internal fun parseHyperpropCheck(sessionText: String, accountsText: String): Hyp
     require(session.stringValue("session_type") == "personal_api_key") { "会话类型不匹配" }
     val scope = session.stringValue("scope")?.takeIf { it == "read" || it == "trade" } ?: error("会话权限不可识别")
     val allowed = session["account_ids"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet() ?: error("未返回授权账户")
+    // A session may carry the organization mapping even when individual account rows omit it.
+    val sessionOrganizations = (session["organizations"] as? JsonArray).orEmpty().mapNotNull { entry ->
+        val org = entry as? JsonObject ?: return@mapNotNull null
+        val ids = (org["account_ids"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: return@mapNotNull null
+        if (isTradersLaunchOrganization(org.stringValue("name"), org.stringValue("slug"))) ids else null
+    }.flatten().toSet()
     val result = Json.parseToJsonElement(accountsText).jsonObject
     require((result["success"] as? JsonPrimitive)?.booleanOrNull == true) { "账户读取失败" }
     val accounts = result["data"]?.jsonArray?.map { entry ->
@@ -51,11 +64,15 @@ internal fun parseHyperpropCheck(sessionText: String, accountsText: String): Hyp
             require(marketData is JsonArray) { "账户市场格式错误" }
             marketData.map { (it as? JsonPrimitive)?.contentOrNull ?: error("账户市场格式错误") }.toSet()
         }
+        val organization = item["organization"] as? JsonObject
+        val name = organization?.stringValue("name")
+        val slug = organization?.stringValue("slug")
+        val identified = if (name != null || slug != null) isTradersLaunchOrganization(name, slug) else id in sessionOrganizations
         HyperpropAccountCheck(id, item.stringValue("account_number") ?: id,
-            (item["organization"] as? JsonObject)?.stringValue("name"), item.stringValue("current_balance"), item.stringValue("account_type"), markets)
+            name ?: if (identified) "Traders Launch" else null, item.stringValue("current_balance"), item.stringValue("account_type"), markets) to identified
     } ?: error("账户列表缺失")
-    require(accounts.map { it.id }.distinct().size == accounts.size) { "账户列表包含重复项" }
-    return HyperpropCheck(scope, accounts)
+    require(accounts.map { it.first.id }.distinct().size == accounts.size) { "账户列表包含重复项" }
+    return HyperpropCheck(scope, accounts.filter { it.second }.map { it.first })
 }
 
 internal fun parseHyperpropPending(text: String, accountId: String): List<HyperpropPendingOrder> {
@@ -195,7 +212,9 @@ internal class HyperpropPersonalSession private constructor(private val client: 
                 val accounts = client.get("https://api.hyperprop.com/trade/accounts") { bearerAuth(token) }
                 if (accounts.status.value !in 200..299) throw HyperpropConnectionException("读取账户失败（HTTP ${accounts.status.value}）：请检查账户权限或稍后重试。")
                 val accountsText = accounts.bodyAsText(); require(accountsText.length <= 4_000_000)
-                return HyperpropPersonalSession(client, key, token, sessionRefreshAt(data), parseHyperpropCheck(sessionText, accountsText))
+                val check = parseHyperpropCheck(sessionText, accountsText)
+                if (check.accounts.isEmpty()) throw HyperpropConnectionException("没有找到可确认属于 Traders Launch 的账户。Hyperprop 自带模拟账户不会显示；请检查该密钥的账户归属。")
+                return HyperpropPersonalSession(client, key, token, sessionRefreshAt(data), check)
             } catch (cancel: CancellationException) { client.close(); throw cancel }
             catch (e: HyperpropConnectionException) { client.close(); throw e }
             catch (_: Exception) { client.close(); throw HyperpropConnectionException("$stage 未完成：请检查网络或稍后重试；未发送订单。") }

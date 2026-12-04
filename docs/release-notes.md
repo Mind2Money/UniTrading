@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- Hyperprop 连接只列出 Traders Launch 账户；切换 TL 子账户时保留已选行情源。账户总览可查看券商返回的方案、基础合约上限和订单日志，浮动盈亏使用行情源估算；未取得的爆仓线显示为未知。
 - Tradovate 下单报价异常时区分连接、订阅、买卖价缺失及过期；行情时间明显超前于电脑时提示检查系统时间，并显示可用的 Bid、Ask 更新时间。
 - Tradovate 连续合约登录后先用上一完整交易日的收盘价和成交量匹配月份，报价和下单使用该月份；后台最多复核五次，未匹配时保留原结果。手动刷新按已收盘 K 线重新匹配。
 - 回放推进时保留已加载的历史 K 线，重新开始时恢复初始视图。
@@ -11,6 +12,7 @@
 
 ## English
 
+- Hyperprop shows only Traders Launch accounts and keeps the selected market feed when switching children. The account overview shows the returned plan, base contract rule, and order journal. Floating P&L is estimated from the feed, and an unavailable loss floor stays unknown.
 - Explain whether a Tradovate order quote is unavailable because of connectivity, subscription, missing sides, or age. When quote timestamps are ahead of the computer, suggest checking system time and show the available Bid and Ask update times.
 - Match Tradovate continuous contracts at login using the last completed trading day's close and volume, then use the matched month's quotes and orders. Review in the background up to five times and retain the prior match if review fails; manual refresh uses closed candles.
 - Keep loaded replay candles as replay advances, and restore the initial view on restart.

@@ -16,6 +16,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.AccountAliasesController
 import com.unitrading.app.overviewTotals
+import com.unitrading.app.HyperpropChartBroker
 import com.unitrading.broker.*
 
 /**
@@ -151,7 +152,10 @@ internal fun AccountOverviewPage(
                 }
             }
             item(key = "summary") {
-                AccountSummary(snapshot, connected = market.connected, currency = account.currency)
+                AccountSummary(snapshot, connected = market.connected, currency = account.currency, realizedOnly = plugin is HyperpropChartBroker)
+            }
+            if (plugin is HyperpropChartBroker) item(key = "hyperprop-details") {
+                HyperpropAccountDetailsCard(plugin, account.id)
             }
             // Every card has the summary's shape and inset, and a titled one its title in the style of "回撤与风险".
             item(key = "history") {

@@ -40,6 +40,11 @@ internal class HyperpropChartBroker(
         val balance = personal.check.accounts.first { it.id == account.id }.balance?.let { parseFixed(it, 6) }
         account.id to MutableStateFlow(AccountSnapshot(account.id, balance ?: 0, balanceKnown = balance != null, equityKnown = false, marginKnown = false))
     }
+    private val accountDetailsMutable = MutableStateFlow<Map<String, HyperpropAccountDetails>>(emptyMap())
+    internal val accountDetails: StateFlow<Map<String, HyperpropAccountDetails>> = accountDetailsMutable.asStateFlow()
+    private val journalMutable = MutableStateFlow<Map<String, HyperpropJournalState>>(emptyMap())
+    internal val journals: StateFlow<Map<String, HyperpropJournalState>> = journalMutable.asStateFlow()
+    private val journalLock = Mutex()
     private val syncLock = Mutex()
     private val writeLock = Mutex()
     private val results = mutableMapOf<String, TradeResult>()
@@ -49,6 +54,15 @@ internal class HyperpropChartBroker(
             feed.copy(connected = feed.connected, tradingReady = feed.connected && synced && !unknown && !busy && active && sourceAvailable(),
                 statusMessage = "$text · 行情 ${source.descriptor.name}")
         }.collect { marketMutable.value = it } }
+        scope.launch {
+            source.market.collect { feed ->
+                val now = Clock.System.now().toEpochMilliseconds()
+                val specs = source.catalog.value.instruments
+                snapshots.forEach { (id, state) -> state.update { previous ->
+                    hyperpropApplyDrawdown(hyperpropEstimateEquity(previous, feed, specs, now), accountDetailsMutable.value[id] ?: HyperpropAccountDetails())
+                } }
+            }
+        }
         scope.launch {
             while (isActive) {
                 try { resynchronize() } catch (cancel: CancellationException) { throw cancel }
@@ -64,16 +78,40 @@ internal class HyperpropChartBroker(
             val positionData = personal.read("/trade/positions")
             val orderData = personal.read("/trade/orders/pending")
             val specs = source.catalog.value.instruments
+            val details = accounts.associate { account -> account.id to hyperpropAccountDetails(accountData, account.id) }
             val next = accounts.associate { account ->
                 val figures = hyperpropAccountFigures(accountData, account.id, Clock.System.now().toEpochMilliseconds())
                 val positions = hyperpropPositions(positionData, account.id, specs)
                 val orders = hyperpropWorkingOrders(orderData, account.id, specs)
-                account.id to figures.copy(positions = hyperpropBindProtections(positions, orders), orders = orders)
+                // Account and position responses are separate snapshots; a pre-fill equity cannot mark an open futures position.
+                val safeFigures = if (positions.isNotEmpty()) figures.copy(equityKnown = false, equityMicros = 0) else figures
+                val snapshot = safeFigures.copy(positions = hyperpropBindProtections(positions, orders), orders = orders,
+                    trades = snapshots.getValue(account.id).value.trades)
+                account.id to hyperpropApplyDrawdown(hyperpropEstimateEquity(snapshot, source.market.value, specs,
+                    Clock.System.now().toEpochMilliseconds()), details.getValue(account.id))
             }
+            accountDetailsMutable.value = details
             next.forEach { (id, snapshot) -> snapshots.getValue(id).value = snapshot }
             status.value = if (uncertain.value) "交易结果待核对，请到 Hyperprop 核对后重新连接" else "Hyperprop 账户已同步 · 交易权限以密钥和账户授权为准"
             ready.value = true
         } finally { syncLock.unlock() }
+    }
+    internal suspend fun refreshJournal(accountId: String, fromMs: Long) {
+        require(accounts.any { it.id == accountId }) { "账户未授权" }
+        journalLock.withLock {
+            journalMutable.update { it + (accountId to (it[accountId] ?: HyperpropJournalState()).copy(loading = true)) }
+            try {
+                val result = personal.readJournal(accountId, fromMs, source.catalog.value.instruments)
+                journalMutable.update { it + (accountId to result) }
+                if (result.tradesLoaded) snapshots.getValue(accountId).update { it.copy(trades = result.trades) }
+            } catch (cancel: CancellationException) {
+                journalMutable.update { it + (accountId to (it[accountId] ?: HyperpropJournalState()).copy(loading = false)) }
+                throw cancel
+            } catch (_: Exception) {
+                journalMutable.update { it + (accountId to (it[accountId] ?: HyperpropJournalState()).copy(loading = false, complete = false,
+                    message = "订单日志读取失败，请刷新或在 Hyperprop 核对。")) }
+            }
+        }
     }
     internal suspend fun takeSession(): HyperpropPersonalSession = writeLock.withLock {
         check(active && ownsSession) { "Hyperprop 连接已关闭" }
@@ -97,7 +135,8 @@ internal class HyperpropChartBroker(
                     warnings = listOf("请核对 Hyperprop 到期合约；报价来自 ${source.descriptor.name}，成交以 Hyperprop 为准"))
             }
             override fun previewOrderModification(orderId: String, entryPrice: Long) = OrderPreview(null, errors = listOf("挂单修改正在验证"))
-            override suspend fun orderCapacity(request: OrderRequest, lastKnown: Long?) = OrderCapacity(message = "数量上限由 Hyperprop 在提交时校验")
+            override suspend fun orderCapacity(request: OrderRequest, lastKnown: Long?) = OrderCapacity(
+                message = accountDetailsMutable.value[accountId]?.capacityMessage ?: "券商规则尚未取得，可用数量由 Hyperprop 在提交时校验")
             override suspend fun modifyOrder(requestId: String, orderId: String, expectedVersion: Long, entryPrice: Long) = refused()
             override suspend fun placeOrder(requestId: String, request: OrderRequest): TradeResult = write(requestId) {
                 entryError(account, request)?.let { throw IllegalArgumentException(it) }

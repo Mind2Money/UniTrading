@@ -34,7 +34,7 @@ class HyperpropChartBrokerTest {
         val engine = HyperpropTestEngine { request ->
             val payload = when (request.url.encodedPath) {
                 "/trade/api-keys/session" -> """{"success":true,"data":{"access_token":"fake","session_type":"personal_api_key","scope":"read","account_ids":["a"]}}"""
-                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","account_number":"PRACTICE","current_balance":50000}]}"""
+                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","organization":{"name":"Traders Launch"},"account_number":"PRACTICE","current_balance":50000}]}"""
                 "/trade/positions" -> """{"success":true,"data":[{"account_id":"a","contract":"MESZ6","quantity":1,"avg_entry_price":5485.25}]}"""
                 "/trade/orders/pending" -> """{"success":true,"data":[]}"""
                 else -> error("Unexpected trading endpoint")
@@ -61,7 +61,7 @@ class HyperpropChartBrokerTest {
         val engine = HyperpropTestEngine { request ->
             val body = when (request.url.encodedPath) {
                 "/trade/api-keys/session" -> """{"success":true,"data":{"access_token":"fake","session_type":"personal_api_key","scope":"read","account_ids":["a"]}}"""
-                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","account_number":"A"}]}"""
+                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","organization":{"name":"Traders Launch"},"account_number":"A"}]}"""
                 "/trade/positions", "/trade/orders/pending" -> """{"success":true,"data":[]}"""
                 else -> error("no order may reach this test engine")
             }
@@ -115,7 +115,7 @@ class HyperpropChartTradingTest {
         val engine = HyperpropTestEngine { request ->
             val payload = when (request.url.encodedPath) {
                 "/trade/api-keys/session" -> """{"success":true,"data":{"access_token":"fake","session_type":"personal_api_key","scope":"trade","account_ids":["a"]}}"""
-                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","account_number":"$accountNumber","account_type":"$accountType","current_balance":50000}]}"""
+                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","organization":{"name":"Traders Launch"},"account_number":"$accountNumber","account_type":"$accountType","current_balance":50000}]}"""
                 "/trade/positions" -> """{"success":true,"data":[]}"""
                 "/trade/orders/pending" -> if (!working) """{"success":true,"data":[]}""" else """{"success":true,"data":[{"id":"o1","account_id":"a","contract":"MESZ6","quantity":1,"filled_quantity":0,"side":"buy","order_type":"limit","limit_price":5485.25,"status":"working"}]}"""
                 "/trade/order" -> { assertEquals("req-place", request.headers["x-idempotency-key"]); submits++; working = true; """{"accepted":true,"command_id":"01234567-89ab-cdef-0123-456789abcdef","status":"queued"}""" }
@@ -153,7 +153,7 @@ class HyperpropChartTradingTest {
         val engine = HyperpropTestEngine { request ->
             val payload = when (request.url.encodedPath) {
                 "/trade/api-keys/session" -> """{"success":true,"data":{"access_token":"fake","session_type":"personal_api_key","scope":"trade","account_ids":["a"]}}"""
-                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","account_number":"$accountNumber","account_type":"$accountType","current_balance":50000}]}"""
+                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","organization":{"name":"Traders Launch"},"account_number":"$accountNumber","account_type":"$accountType","current_balance":50000}]}"""
                 "/trade/positions" -> """{"success":true,"data":[{"position_id":"p1","state_version":7,"account_id":"a","contract":"MESZ6","quantity":1,"avg_entry_price":5485.25}]}"""
                 "/trade/orders/pending" -> """{"success":true,"data":[{"id":"sl1","position_id":"p1","bracket_type":"stop_loss","updated_at":"2026-11-26T10:00:00Z","account_id":"a","contract":"MESZ6","quantity":1,"side":"sell","order_type":"stop","stop_price":$stopPrice,"status":"working"}]}"""
                 "/trade/position/set-bracket" -> { assertEquals("req-edit", request.headers["x-idempotency-key"]); modifications++; stopPrice = 5480.25; """{"success":true,"data":{"cancelled_orders":[],"stop_loss_orders":[],"take_profit_orders":[]}}""" }
@@ -184,7 +184,7 @@ class HyperpropChartTradingTest {
         val engine = HyperpropTestEngine { request ->
             val payload = when (request.url.encodedPath) {
                 "/trade/api-keys/session" -> """{"access_token":"fake","session_type":"personal_api_key","scope":"trade","account_ids":["a"]}"""
-                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","account_number":"PRACTICE-1"}]}"""
+                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","organization":{"name":"Traders Launch"},"account_number":"PRACTICE-1"}]}"""
                 "/trade/positions" -> """{"success":true,"data":{"positions":[{"account_id":"a","contract":"MESZ6","quantity":2,"avg_entry_price":5485.25,"state_version":7}]}}"""
                 "/trade/orders/pending" -> """{"success":true,"data":[]}"""
                 "/trade/order" -> {
@@ -221,7 +221,7 @@ class HyperpropChartTradingTest {
         val engine = HyperpropTestEngine { request ->
             val payload = when (request.url.encodedPath) {
                 "/trade/api-keys/session" -> """{"access_token":"fake","session_type":"personal_api_key","scope":"trade","account_ids":["a"]}"""
-                "/trade/accounts" -> """{"success":true,"data":[{"id":"a"}]}"""
+                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","organization":{"name":"Traders Launch"}}]}"""
                 "/trade/positions" -> """{"success":true,"data":{"positions":[{"account_id":"a","contract":"MESZ6","quantity":1,"avg_entry_price":5485.25,"state_version":7}]}}"""
                 "/trade/orders/pending" -> if (!stop) """{"success":true,"data":[]}""" else """{"success":true,"data":[{"id":"sl1","bracket_type":"stop_loss","account_id":"a","contract":"MESZ6","quantity":1,"side":"sell","order_type":"stop","stop_price":5480.25,"status":"working"}]}"""
                 "/trade/position/set-bracket" -> {

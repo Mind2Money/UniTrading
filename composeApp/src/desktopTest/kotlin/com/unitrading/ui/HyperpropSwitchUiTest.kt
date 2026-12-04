@@ -25,8 +25,8 @@ class HyperpropSwitchUiTest {
         }
         val engine = HyperpropTestEngine { request ->
             val body = when (request.url.encodedPath) {
-                "/trade/api-keys/session" -> """{"access_token":"fake","session_type":"personal_api_key","scope":"read","account_ids":["a"]}"""
-                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","account_number":"TEST","current_balance":50000}]}"""
+                "/trade/api-keys/session" -> """{"access_token":"fake","session_type":"personal_api_key","scope":"read","account_ids":["a","b"]}"""
+                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","organization":{"name":"Traders Launch"},"account_number":"TEST","current_balance":50000},{"id":"b","organization":{"name":"Traders Launch"},"account_number":"TEST-2","current_balance":50000}]}"""
                 "/trade/positions", "/trade/orders/pending" -> """{"success":true,"data":[]}"""
                 else -> error("Unexpected trading endpoint")
             }
@@ -45,6 +45,11 @@ class HyperpropSwitchUiTest {
             compose.onNodeWithTag("hyperprop-source-confirm").performClick()
             compose.waitUntil(5_000) { runtime.registry.plugins.any { it is HyperpropChartBroker } }
             compose.waitForIdle()
+            val bound = runtime.registry.plugins.filterIsInstance<HyperpropChartBroker>().single()
+            compose.onNodeWithTag("quick-account-picker").performClick()
+            compose.onNodeWithTag("quick-account-b").performClick()
+            compose.onNodeWithTag("hyperprop-source-confirm").assertDoesNotExist()
+            compose.runOnIdle { assertSame(bound, runtime.registry.plugins.filterIsInstance<HyperpropChartBroker>().single()) }
             compose.onNodeWithTag("quick-login-picker").performClick()
             compose.onNodeWithTag("quick-login-${feed.descriptor.id}").performClick()
             compose.runOnIdle {

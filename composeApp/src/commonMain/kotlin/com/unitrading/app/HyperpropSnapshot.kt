@@ -42,7 +42,27 @@ internal fun hyperpropAccountFigures(data: JsonObject, accountId: String, nowMs:
     val daily = money("daily_pnl")
     return AccountSnapshot(accountId, balance ?: 0, equityMicros = equity ?: 0, balanceKnown = balance != null,
         equityKnown = equity != null, marginKnown = false,
-        dailyPnl = daily?.let { DailyPnl(it, updatedAtMs = nowMs) })
+        dailyPnl = daily?.let { DailyPnl(it, realizedMicros = it, updatedAtMs = nowMs) })
+}
+
+/** External quotes are estimates only. Missing, stale, disconnected or mismatched data makes equity unknown. */
+internal fun hyperpropEstimateEquity(snapshot: AccountSnapshot, market: MarketSnapshot, specs: List<Instrument>, nowMs: Long): AccountSnapshot {
+    if (snapshot.equityKnown && !snapshot.equityEstimated) return snapshot
+    fun unavailable() = snapshot.copy(equityKnown = false, equityEstimated = false, equityMicros = 0)
+    if (!snapshot.balanceKnown || !market.connected || snapshot.positions.isEmpty()) return unavailable()
+    val floating = runCatching {
+        snapshot.positions.fold(0L) { sum, position ->
+            val spec = specs.firstOrNull { !it.isContinuous && it.symbol == position.symbol }
+                ?: specs.firstOrNull { it.executionSymbol == position.symbol }
+                ?: error("合约规格不可用")
+            require(spec.tickValueMicrosPerLot > 0 && spec.tickSize > 0 && spec.currency.equals("USD", ignoreCase = true))
+            val quote = market.quotes[position.symbol] ?: error("行情不可用")
+            require(quote.bid > 0 && quote.ask >= quote.bid && quote.timeMs in (nowMs - 15_000)..(nowMs + 5_000))
+            checkedAdd(sum, positionPnl(spec, position, quote))
+        }
+    }.getOrNull() ?: return unavailable()
+    val equity = runCatching { checkedAdd(snapshot.balanceMicros, floating) }.getOrNull() ?: return unavailable()
+    return snapshot.copy(equityMicros = equity, equityKnown = true, equityEstimated = true)
 }
 
 /** Parse only confirmed server positions; unknown data fails the entire snapshot instead of appearing flat. */
