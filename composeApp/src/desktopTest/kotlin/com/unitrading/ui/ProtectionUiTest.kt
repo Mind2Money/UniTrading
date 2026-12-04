@@ -172,6 +172,22 @@ class ProtectionUiTest {
         assertEquals(0, broker.protectionCalls, "Nothing reaches the broker before the confirmation")
     }
 
+    @Test fun manualProtectionEditorWarnsWhenOldOrdersCoverLessThanThePosition() {
+        val broker = OfflineProtectionBroker(oco = true)
+        broker.accountState.value = broker.accountState.value.copy(positions = listOf(broker.position.copy(lotsHundredths = 200)))
+        render(broker)
+        compose.onNodeWithTag("trade-terminal").performScrollToKey("position-100:200")
+        compose.onNodeWithTag("protection-quantity-warning-100:200", useUnmergedTree = true).assertTextEquals(PROTECTION_QUANTITY_MISMATCH)
+        compose.onNodeWithTag("protect-position-100:200").performClick()
+        compose.onNodeWithTag("protection-quantity-warning").assertTextEquals(PROTECTION_QUANTITY_MISMATCH)
+        assertEquals(0, broker.protectionCalls, "Opening the editor does not modify existing orders")
+        compose.onNodeWithTag("protect-sl").performTextReplacement("5485.00")
+        compose.onNodeWithTag("confirm-protection").assertIsEnabled().performClick()
+        compose.waitUntil(5000) { broker.protectionCalls == 1 }
+        assertEquals(548500L to 552000L, broker.lastProtection)
+        assertEquals(broker.orders, broker.accountState.value.orders, "The explicit price edit does not cancel the old legs")
+    }
+
     /** As on Tradovate and Rithmic: an unprotected position takes a stop and a target in one step, sent as one OCO pair. */
     @Test fun anUnprotectedPositionTakesBothLinesAtOnceAndTheDialogSaysTheyAreOneOcoPair() {
         val broker = OfflineProtectionBroker(unprotected = true, oco = true)

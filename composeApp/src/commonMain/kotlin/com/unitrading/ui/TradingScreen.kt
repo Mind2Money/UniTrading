@@ -561,8 +561,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val capacity = serverCapacity.copy(reducible = reducible.takeIf { it > 0 }, sizedUnder = request?.takeIf { sizeByRisk && reducible == 0L }?.let {
             brackets.sizingLimit(it, instrument, quote, orderRule.lotRoom(account, hedging, it), serverCapacity.maximum)
         })
+        fun protectionQuantityNotice(order: OrderRequest, checked: OrderPreview): OrderPreview =
+            if (isExistingNetMarket(account, hedging, order)) {
+                checked.copy(warnings = (checked.warnings +
+                    "本软件不会自动撤改原保护单；成交后请核对券商保护单数量，平仓或反手后旧单仍在可能再次开仓。").distinct())
+            } else checked
         val preview = remember(session, instrument, request, market.revision, account, capacity, bracketError) {
-            request?.let(session::preview)?.withCapacity(request, capacity)
+            request?.let { protectionQuantityNotice(it, session.preview(it).withCapacity(it, capacity)) }
                 ?: bracketError?.let { OrderPreview(null, errors = listOf(it)) }
         }
         /**
@@ -1267,7 +1272,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     else openOrderEditor()
                 }
                 fun placePreview(order: OrderRequest): OrderPreview {
-                    val checked = session.preview(order).withCapacity(order, capacityFor(order))
+                    val checked = protectionQuantityNotice(order, session.preview(order).withCapacity(order, capacityFor(order)))
                     if (order.fromPositionDrawing) {
                         val refusal = runtime.accountRisk.refusal(plugin, session, RiskCheck.Place(order))
                         if (refusal != null) return checked.copy(errors = checked.errors + refusal)
@@ -1297,12 +1302,17 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }
                             val checked = placePreview(order)
                             if (!checked.valid) { showNotice(checked.errors.firstOrNull() ?: "订单参数无效", attention = true); return }
+                            val hadNetPosition = isExistingNetMarket(account, hedging, order)
                             perform({
                                 // The next market order starts without the previous entry's protection. This only clears
                                 // the ticket; it does not cancel or alter any of the position's working broker orders.
-                                if (!action.fromChart && order.kind == OrderKind.MARKET) draft = draft.clearProtection()
+                                if (action.usesDraft && order.kind == OrderKind.MARKET) draft = draft.clearProtection()
                                 if (compact && !action.fromChart) closeOrder()
-                            }) { session.placeOrder(requestId(), order) }
+                            }) {
+                                val result = session.placeOrder(requestId(), order)
+                                if (hadNetPosition && result.accepted) result.copy(message = result.message +
+                                    "；本软件未自动撤改原保护单，请到券商核对其数量和状态。") else result
+                            }
                         }
                         is Confirmation.Close -> {
                             val current = session.state.value.positions.firstOrNull { it.id == action.position.id }
@@ -1370,7 +1380,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             val order = request
                             if (order == null || preview?.valid != true || order.lotsHundredths <= 0L)
                                 showNotice(preview?.errors?.firstOrNull() ?: "订单参数无效，请检查数量与报价", attention = true)
-                            else reviewTrade(Confirmation.Place(order, fromChart = true))
+                            else reviewTrade(Confirmation.Place(order, fromChart = true, usesDraft = true))
                         }
                         LineAction.EditDraftQuantity -> Unit
                         LineAction.CloseDraft -> if (compact) closeOrder() else showDraft = false
@@ -2060,6 +2070,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("${p.symbol} · ${p.side.label()} ${spec.formatQuantity(p.lotsHundredths)} ${spec.quantityUnit} · #${shortId(p.id)}", style = MaterialTheme.typography.titleSmall)
                             Text("原 SL ${p.stopLoss?.let(spec::formatPrice) ?: "—"} / TP ${p.takeProfit?.let(spec::formatPrice) ?: "—"}", color = colors.Muted, style = MaterialTheme.typography.bodySmall)
+                            if (protectionQuantityMismatch(p, account.orders)) Text(PROTECTION_QUANTITY_MISMATCH,
+                                Modifier.testTag("protection-quantity-warning"), color = colors.Caution, style = MaterialTheme.typography.bodySmall)
                             PriceInput(inputLabel("止损 SL", p.stopLoss), edit.stopLoss, { protection = edit.copy(stopLoss = it) }, "protect-sl")
                             PriceInput(inputLabel("止盈 TP", p.takeProfit), edit.takeProfit, { protection = edit.copy(takeProfit = it) }, "protect-tp")
                             if (addNote != null) Text(addNote, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("protection-add-note"))

@@ -2,6 +2,17 @@ package com.unitrading.ui
 
 import com.unitrading.broker.*
 
+internal const val PROTECTION_QUANTITY_MISMATCH =
+    "原保护单数量与当前持仓不一致；仅修改价格不会改变该订单的数量，请在券商核对。"
+
+/** A broker can expose one editable protection leg whose remaining size differs from the current position. */
+internal fun protectionQuantityMismatch(position: Position, orders: List<PendingOrder>): Boolean =
+    listOfNotNull(position.stopLossOrderId, position.takeProfitOrderId).any { id ->
+        orders.firstOrNull { it.id == id }?.let { order ->
+            (order.request.lotsHundredths - order.filledLotsHundredths).coerceAtLeast(0L) != position.lotsHundredths
+        } == true
+    }
+
 /** The editor validates capabilities before enabling a server command. */
 fun protectionEditError(capabilities: BrokerCapabilities, position: Position, sl: Long?, tp: Long?): String? =
     if (!capabilities.modifyProtection || !position.protectionEditable) "当前保护单不可编辑"

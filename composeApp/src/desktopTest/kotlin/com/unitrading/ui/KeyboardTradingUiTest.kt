@@ -57,6 +57,19 @@ class KeyboardTradingUiTest {
     private fun press(key: Key, heldMs: Long = 50) = keys { pressKey(key, heldMs) }
     private fun market(side: Side, lots: Long = 100) = OrderRequest("TESTZ6", side, OrderKind.MARKET, lots)
 
+    @Test fun aChartShortcutDoesNotClearAnUnrelatedPreparedTicket() {
+        render(skipConfirmation = true)
+        compose.onNodeWithTag("order-kind-LIMIT").performClick()
+        compose.onNodeWithTag("order-entry").performTextReplacement("5490.00")
+        compose.onNodeWithTag("order-sl-enabled").performClick()
+        clickChart()
+        press(Key.W)
+        compose.waitUntil(5000) { broker.placed.size == 1 }
+        assertEquals(market(Side.BUY), broker.placed.single())
+        compose.onNodeWithTag("order-kind-LIMIT").assertIsSelected()
+        compose.onNodeWithTag("order-sl-enabled").assertIsOn()
+    }
+
     @Test fun theKeysDoNothingUntilKeyboardTradingIsTurnedOn() {
         render(keys = null)
         clickChart()

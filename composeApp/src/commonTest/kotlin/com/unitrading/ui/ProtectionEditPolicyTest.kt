@@ -6,6 +6,16 @@ import kotlin.test.*
 class ProtectionEditPolicyTest {
     private val position = Position("p", "MES", Side.BUY, 100, 5500, 0, 5400, 5600, 0)
     private val remote = BrokerCapabilities(addProtection = false, removeProtection = false, atomicProtectionEdit = false)
+    @Test fun warnsWhenKnownProtectionQuantityDoesNotMatchThePosition() {
+        val held = position.copy(lotsHundredths = 300, stopLossOrderId = "sl", takeProfitOrderId = "tp")
+        val stop = PendingOrder("sl", OrderRequest("MES", Side.SELL, OrderKind.STOP, 300, 5400), 0, role = OrderRole.STOP_LOSS)
+        val target = PendingOrder("tp", OrderRequest("MES", Side.SELL, OrderKind.LIMIT, 300, 5600), 0, role = OrderRole.TAKE_PROFIT)
+        assertFalse(protectionQuantityMismatch(held, listOf(stop, target)))
+        assertTrue(protectionQuantityMismatch(held, listOf(stop.copy(request = stop.request.copy(lotsHundredths = 200)), target)))
+        assertTrue(protectionQuantityMismatch(held, listOf(stop, target.copy(filledLotsHundredths = 100))))
+        assertTrue(protectionQuantityMismatch(held.copy(lotsHundredths = 100), listOf(stop, target)))
+        assertFalse(protectionQuantityMismatch(held, emptyList()), "a missing broker order cannot prove its quantity")
+    }
     @Test fun restrictedBrokerRejectsRemovalAndTwoLegEditsBeforeSending() {
         assertNotNull(protectionEditError(remote, position, null, 5600))
         assertNotNull(protectionEditError(remote, position, 5300, 5700))

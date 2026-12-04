@@ -5,7 +5,7 @@
 - Tradovate 下单报价异常时区分连接、订阅、买卖价缺失及过期；行情时间明显超前于电脑时提示检查系统时间，并显示可用的 Bid、Ask 更新时间。
 - Tradovate 连续合约登录后先用上一完整交易日的收盘价和成交量匹配月份，报价和下单使用该月份；后台最多复核五次，未匹配时保留原结果。手动刷新按已收盘 K 线重新匹配。
 - 回放推进时保留已加载的历史 K 线，重新开始时恢复初始视图。
-- 已有持仓的市价加减仓不再默认沿用上次下单的止盈止损；券商确认完整成交后，按实际持仓核对可识别的本软件保护单。撤销重建期间可能暂时没有保护；订单归属、策略、类型或有效期不明确，部分成交未完成，或撤单结果未确认时，会提示用户到券商核对。
+- 市价单受理后清除本次订单的止盈止损预览，下一单不继承旧预览；子账户自动保护及风险手数仍按原规则处理。本软件不自动撤销或重建原保护单，保护单数量与持仓不一致时提示核对。
 - 从市价单切换到限价单或突破单时，以当前买卖报价作为初始价位。
 - 修复 macOS、Android 平板和 iPad 的本地 KXZ 回放加载。正式包内置八个连续合约的分钟线和日线，缺失区间可由券商补齐。
 
@@ -14,7 +14,7 @@
 - Explain whether a Tradovate order quote is unavailable because of connectivity, subscription, missing sides, or age. When quote timestamps are ahead of the computer, suggest checking system time and show the available Bid and Ask update times.
 - Match Tradovate continuous contracts at login using the last completed trading day's close and volume, then use the matched month's quotes and orders. Review in the background up to five times and retain the prior match if review fails; manual refresh uses closed candles.
 - Keep loaded replay candles as replay advances, and restore the initial view on restart.
-- Market orders on an existing position no longer reuse the previous ticket's stop or target by default. After complete fills, reconcile eligible app-created protection to the position. Cancellation and replacement can leave a temporary unprotected gap; unconfirmed details, partial fills, or uncertain cancellation prompt a broker-side check.
+- Clear the previous market ticket's stop and target preview after acceptance. Account-level automatic protection and risk-based sizing retain their existing rules. The app does not cancel or recreate existing protection, and flags quantity mismatches for broker-side review.
 - Initialize a limit or stop ticket at the current market bid or ask when switching from a market order.
 - Restore local KXZ replay on macOS, Android tablets, and iPad. Release packages include minute and daily history for eight continuous contracts, and the broker can fill missing ranges.
 

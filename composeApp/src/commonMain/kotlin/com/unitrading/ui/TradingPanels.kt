@@ -303,6 +303,8 @@ internal fun TradeTerminal(
                         }
                     }
                     (listOfNotNull(p.protectionNote) + orders.mapNotNull { it.note }).distinct().forEach { Text(it, color = colors.Muted, style = type.bodySmall) }
+                    if (protectionQuantityMismatch(p, account.orders)) Text(PROTECTION_QUANTITY_MISMATCH,
+                        Modifier.testTag("protection-quantity-warning-${p.id}"), color = colors.Caution, style = type.bodySmall)
                     if (compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (orders.isEmpty()) Text(protection, Modifier.weight(1f), color = colors.Muted, style = type.bodySmall) else Spacer(Modifier.weight(1f))
                         actions()
