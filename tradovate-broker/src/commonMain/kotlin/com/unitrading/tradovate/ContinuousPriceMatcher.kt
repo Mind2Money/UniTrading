@@ -2,6 +2,7 @@ package com.unitrading.tradovate
 
 import kotlinx.serialization.json.JsonObject
 import com.unitrading.broker.Candle
+import com.unitrading.broker.Timeframe
 
 /** Select the first three unexpired broker-listed maturities, ordered by expiration. */
 internal fun nearestThreeMaturities(rows: List<JsonObject>, productId: Long, now: Long): List<JsonObject> {
@@ -17,28 +18,57 @@ internal fun nearestThreeMaturities(rows: List<JsonObject>, productId: Long, now
     return active
 }
 
-/** Match one current continuous-chart price against the three dated last-trade prices. */
-internal class ContinuousPriceMatcher {
-    private data class Sample(val price: Long, val time: Long)
-    private var chart: Sample? = null
-    private val trades = mutableMapOf<String, Sample>()
-    private var binding: String? = null
+// Give the server a short interval after a bucket boundary to finish publishing its historical bar.
+internal const val CONTINUOUS_CLOSE_GRACE_MS = 2_000L
 
-    fun chart(price: Long, time: Long) {
-        if (binding == null && price > 0 && chart?.let { time < it.time } != true) chart = Sample(price, time)
+internal data class ContinuousCloseWindow(val frame: Timeframe, val end: Long, val count: Int) {
+    val start: Long get() = end - count * frame.millis
+    val times: List<Long> get() = List(count) { start + it * frame.millis }
+    val requiredCloses: Int get() = if (frame == Timeframe.M5) 1 else count
+}
+
+internal fun continuousCloseWindow(now: Long, rollover: Boolean): ContinuousCloseWindow {
+    val frame = if (rollover) Timeframe.M1 else Timeframe.M5
+    val end = ((now - CONTINUOUS_CLOSE_GRACE_MS) / frame.millis) * frame.millis
+    return ContinuousCloseWindow(frame, end, if (rollover) 3 else 2)
+}
+
+internal data class ContinuousCloseMatch(val month: String?, val rollover: Boolean)
+
+internal fun matchContinuousCloses(window: ContinuousCloseWindow, continuous: List<Candle>,
+    dated: Map<String, List<Candle>>, previousMonth: String? = null): ContinuousCloseMatch {
+    val timestamps = window.times
+    val reference = continuous.associateBy(Candle::timeMs)
+    val prices = timestamps.map { reference[it]?.close?.takeIf { close -> close > 0 } }
+    val available = prices.indices.filter { prices[it] != null }
+    if (available.size < window.requiredCloses) return ContinuousCloseMatch(null, false)
+    val candidates = dated.mapValues { (_, candles) ->
+        val byTime = candles.associateBy(Candle::timeMs)
+        timestamps.map { byTime[it]?.close?.takeIf { close -> close > 0 } }
     }
-    fun trade(symbol: String, price: Long, time: Long) {
-        if (binding == null && price > 0 && trades[symbol]?.let { time < it.time } != true) trades[symbol] = Sample(price, time)
+    fun unique(indices: List<Int>): String? {
+        // A missing price can still match. Only an observed difference rules out that month.
+        val possible = candidates.filterValues { values -> indices.all { values[it] == null || values[it] == prices[it] } }
+        val (name, values) = possible.entries.singleOrNull() ?: return null
+        return name.takeIf { indices.all { values[it] != null } }
     }
-    /** An established binding is not re-matched until the caller creates a fresh matcher. */
-    fun unique(candidates: Set<String>, now: Long): String? {
-        binding?.let { return it.takeIf { name -> name in candidates } }
-        val latest = chart?.takeIf { now - it.time in 0..15_000 } ?: return null
-        if (candidates.isEmpty() || candidates.size > 3 || candidates.any { trades[it]?.let { value -> now - value.time in 0..15_000 } != true }) return null
-        val result = candidates.filter { trades[it]?.price == latest.price }.singleOrNull() ?: return null
-        binding = result
-        return result
+    val fullMatch = unique(available)
+    val singleMatches = available.mapNotNull { unique(listOf(it)) }.distinct()
+    val singleMatch = singleMatches.singleOrNull()
+    val allowSingleClose = window.frame == Timeframe.M5
+    // A second close that only matches other months is evidence against the single match.
+    val conflictingCloses = singleMatches.size > 1 || allowSingleClose && singleMatch != null && available.any { index ->
+        candidates.getValue(singleMatch)[index] != prices[index] && candidates.values.any { it[index] == prices[index] }
     }
+    val month = fullMatch ?: singleMatch.takeIf { allowSingleClose && !conflictingCloses }
+    val conflictingMonth = previousMonth != null && if (month != null) {
+        month != previousMonth
+    } else {
+        candidates[previousMonth]?.let { values ->
+            available.any { values[it] != null && values[it] != prices[it] }
+        } == true
+    }
+    return ContinuousCloseMatch(month, conflictingMonth || conflictingCloses)
 }
 
 /** Closed-session matching is display-only; never accepts missing, different-day or tied prices. */

@@ -1,0 +1,144 @@
+package com.unitrading.ui
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import com.unitrading.app.ChartTimeZone
+import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.app.ReplayHistoryPage
+import com.unitrading.app.ReplayRecords
+import com.unitrading.broker.Candle
+import com.unitrading.broker.CandleHistorySpan
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.Timeframe
+import com.unitrading.chart.OrderTagButtons
+import org.junit.Rule
+import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalTestApi::class)
+class ReplayMultiProductUiTest {
+    @get:Rule val compose = createComposeRule()
+    private val start = 1_700_000_040_000L
+    private val minute = Timeframe.M1.millis
+    private val mes = Instrument("@MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
+        minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
+    private val mcl = mes.copy(symbol = "@MCL", name = "MCL", tickSize = 1, tickValueMicrosPerLot = 1_000_000)
+    private val records = ReplayRecords(MemorySnapshotStore())
+
+    private fun series(price: Long) = (-100..12).map { i ->
+        Candle(start + i * minute, price, price + 25, if (price == 10_000L && i == 1) 9_925 else price - 25, price)
+    }
+
+    private fun openReplay(
+        instruments: List<Instrument> = listOf(mes, mcl),
+        earliest: Long? = null,
+        minutePage: ReplayMinuteLoader? = null,
+    ) {
+        val windows = instruments.associate { instrument ->
+            val bars = series(if (instrument == mes) 10_000 else 7_500)
+            instrument.symbol to ReplayMinuteWindow(
+                CandleHistorySpan(earliest ?: bars.first().timeMs, bars.last().timeMs + minute),
+                ReplayHistoryPage(bars.takeWhile { it.timeMs < start }),
+                ReplayHistoryPage(bars.dropWhile { it.timeMs < start }),
+            )
+        }
+        compose.setContent { TradingTheme {
+            HistoricalReplayDialog(ReplayInput(mes, Timeframe.M5, false, ChartTimeZone.SHANGHAI,
+                windows.getValue(mes.symbol).candles, emptyList(), rawFrame = Timeframe.M1, instruments = instruments,
+                skipConfirmation = true, minuteReplay = true, startTimeMs = start, minuteWindows = windows),
+                records = records, minutePage = minutePage) {}
+        } }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("replay-next").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun tap(tag: String) = compose.onNodeWithTag(tag).performClick()
+    private fun pane(id: String) = compose.onNodeWithTag("replay-chart-$id")
+    private fun chart(id: String) = compose.onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("replay-chart-$id")))
+    private fun activate(id: String) {
+        chart(id).performMouseInput { moveTo(Offset(width * .5f, height * .55f)); press(); release() }
+    }
+    private fun changePeriod(frame: Timeframe) {
+        tap("interval-menu")
+        compose.onNodeWithTag("interval-option-${frame.id}").performScrollTo().performClick()
+    }
+    private fun changeSymbol(spec: Instrument) {
+        tap("chart-symbol")
+        tap("symbol-option-${spec.symbol}")
+    }
+    private fun hasPosition(id: String) = chart(id).fetchSemanticsNode().config[OrderTagButtons].keys.any { it.startsWith("平仓 ") }
+
+    @Test fun panesCanSwitchProductsWithTwoPositionsAndMatchEachProductsOwnBar() {
+        openReplay()
+        tap("chart-layout-menu")
+        tap("chart-layout-TWO_COLUMNS")
+        pane("main").assertContentDescriptionEquals("回放 @MES 5分钟")
+        pane("split1").assertContentDescriptionEquals("回放 @MCL 5分钟")
+        tap("replay-next")
+        compose.onNodeWithTag("order-sl-enabled").performScrollTo().performClick()
+        compose.onNodeWithTag("order-sl").performTextClearance()
+        compose.onNodeWithTag("order-sl").performTextInput("99.50")
+        tap("review-order")
+        assertTrue(hasPosition("main"))
+        activate("split1")
+        compose.onNodeWithTag("order-side-SELL").performScrollTo().performClick()
+        tap("review-order")
+        assertTrue(hasPosition("main"))
+        assertTrue(hasPosition("split1"))
+        changeSymbol(mes)
+        pane("main").assertContentDescriptionEquals("回放 @MES 5分钟")
+        pane("split1").assertContentDescriptionEquals("回放 @MES 5分钟")
+        changeSymbol(mcl)
+        assertTrue(hasPosition("split1"))
+        tap("replay-next")
+        compose.onNodeWithTag("replay-trade-count").performScrollTo().assertTextContains("成交 1 笔", substring = true)
+        assertTrue(!hasPosition("main"))
+        assertTrue(hasPosition("split1"))
+        tap("replay-reset")
+        tap("replay-confirm-reset")
+        tap("replay-restart-save")
+        compose.runOnIdle {
+            val saved = records.list().single()
+            assertEquals(listOf(mes.symbol, mcl.symbol), saved.trades.map { it.symbol })
+            assertEquals(listOf(9_950L, 7_500L), saved.trades.map { it.exitPrice })
+        }
+    }
+
+    @Test fun stepOptionsFollowTheShortestVisiblePane() {
+        openReplay()
+        tap("chart-layout-menu")
+        tap("chart-layout-THREE_TOP")
+        activate("split1")
+        changePeriod(Timeframe.M15)
+        activate("split2")
+        changePeriod(Timeframe.H1)
+        tap("replay-period-menu")
+        compose.onNodeWithTag("replay-step-1").assertIsEnabled()
+        compose.onNodeWithTag("replay-step-15").assertDoesNotExist()
+        tap("replay-step-5")
+        activate("split1")
+        changePeriod(Timeframe.M1)
+        tap("replay-period-menu")
+        compose.onNodeWithTag("replay-step-1").assertIsEnabled()
+        compose.onNodeWithTag("replay-step-5").assertDoesNotExist()
+    }
+
+    @Test fun draggingLeftPagesBeyondThreeMonthsAndKeepsTheSelectedStart() {
+        val earliest = start - 360L * Timeframe.D1.millis
+        val calls = mutableListOf<Pair<Long, Long>>()
+        openReplay(listOf(mes), earliest) { symbol, from, until, backward, _ ->
+            assertEquals(mes.symbol, symbol)
+            assertTrue(backward)
+            calls.add(from to until)
+            ReplayHistoryPage(listOf(Candle(earliest, 10_000, 10_025, 9_975, 10_000)))
+        }
+        val clock = com.unitrading.chart.chartBarDateTime(start, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
+        val chart = chart("main")
+        chart.performMouseInput { moveTo(Offset(width * .25f, height * .5f)); press(); moveBy(Offset(width * .6f, 0f)); release() }
+        compose.waitUntil(5_000) { calls.isNotEmpty() }
+        compose.onNodeWithTag("replay-clock").assertTextEquals(clock)
+        compose.onNodeWithTag("review-order").assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(listOf(earliest to (start - 100 * minute)), calls) }
+    }
+}

@@ -271,34 +271,39 @@ class TabletWorkspaceTabsUiTest {
         assertTrue(header.bottom <= chartToolbar.top && order.right >= 1428f)
         onNodeWithTag("open-order").assertDoesNotExist()
         onNodeWithTag("desktop-trade-tab-POSITIONS").assertIsDisplayed()
-        onNodeWithTag("rail-analytics").performScrollTo().performClick()
+        mainClock.autoAdvance = false
+        fun clickAndSettle(node: SemanticsNodeInteraction) {
+            node.performClick()
+            mainClock.advanceTimeBy(1000)
+        }
+        clickAndSettle(onNodeWithTag("rail-analytics").performScrollTo())
         onNodeWithTag("desktop-analytics").assertIsDisplayed()
-        onNodeWithTag("rail-market").performScrollTo().performClick()
-        onNodeWithTag("open-settings").performScrollTo().performClick()
+        clickAndSettle(onNodeWithTag("rail-market").performScrollTo())
+        clickAndSettle(onNodeWithTag("open-settings").performScrollTo())
         onNodeWithTag("settings-page").assertIsDisplayed()
-        onNodeWithTag("close-settings").performClick()
-        onNodeWithTag("reset-desktop-layout").performClick()
-        onNodeWithTag("cancel-reset-desktop-layout").performClick()
+        clickAndSettle(onNodeWithTag("close-settings"))
+        clickAndSettle(onNodeWithTag("reset-desktop-layout"))
+        clickAndSettle(onNodeWithTag("cancel-reset-desktop-layout"))
         onNodeWithTag("rail-new-chart").assertDoesNotExist()
         onNodeWithTag("nav-4").assertDoesNotExist()
         onNodeWithTag("workspace-price-main", useUnmergedTree = true).assertTextEquals("5,500.00")
         onNodeWithTag("workspace-change-main", useUnmergedTree = true).assertTextContains("−0.90%", substring = true)
-        onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+        clickAndSettle(onNodeWithTag("chart-new-workspace").performScrollTo())
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("detach-workspace-main").assertDoesNotExist()
         onNodeWithTag("detach-workspace-c1").assertDoesNotExist()
-        onNodeWithTag("chart-symbol").performClick()
-        onNodeWithTag("symbol-option-OTHRZ6").performClick()
+        clickAndSettle(onNodeWithTag("chart-symbol"))
+        clickAndSettle(onNodeWithTag("symbol-option-OTHRZ6"))
         onNodeWithTag("workspace-price-c1", useUnmergedTree = true).assertTextEquals("5,510.00")
         onNodeWithTag("workspace-change-c1", useUnmergedTree = true).assertTextContains("+0.18%", substring = true)
         waitUntil(timeoutMillis = 5_000) { broker.quoteWatches.lastOrNull()?.containsAll(listOf("TESTZ6", "OTHRZ6")) == true }
-        onNodeWithTag("chart-layout-menu").performScrollTo().performClick()
-        onNodeWithTag("chart-layout-TWO_COLUMNS").performClick()
+        clickAndSettle(onNodeWithTag("chart-layout-menu").performScrollTo())
+        clickAndSettle(onNodeWithTag("chart-layout-TWO_COLUMNS"))
         onNodeWithTag("split-cell-c1s1").assertExists()
-        onNodeWithTag("workspace-tab-main").performClick()
+        clickAndSettle(onNodeWithTag("workspace-tab-main"))
         onNodeWithTag("split-cell-c1s1").assertDoesNotExist()
         onNodeWithTag("chart-symbol").assertTextContains("TESTZ6", substring = true)
-        onNodeWithTag("workspace-tab-c1").performClick()
+        clickAndSettle(onNodeWithTag("workspace-tab-c1"))
         onNodeWithTag("chart-symbol").assertTextContains("OTHRZ6", substring = true)
         onNodeWithTag("split-cell-c1s1").assertExists()
         val from = onNodeWithTag("workspace-tab-c1")
@@ -306,25 +311,28 @@ class TabletWorkspaceTabsUiTest {
         val target = onNodeWithTag("workspace-tab-main").fetchSemanticsNode().boundsInRoot
         val delta = target.center.x - bounds.center.x - 25f
         from.performTouchInput { swipe(center, center + Offset(delta, 0f), durationMillis = 500) }
-        waitForIdle()
+        mainClock.advanceTimeBy(1000)
         assertTrue(onNodeWithTag("workspace-tab-c1").fetchSemanticsNode().boundsInRoot.left <
             onNodeWithTag("workspace-tab-main").fetchSemanticsNode().boundsInRoot.left)
         // A vertical gesture on a tablet never creates a separate OS window.
         onNodeWithTag("workspace-tab-c1").performTouchInput { swipe(center, center + Offset(0f, 80f)) }
+        mainClock.advanceTimeBy(1000)
         onNodeWithTag("workspace-tab-c1").assertExists()
         onNodeWithTag("detach-workspace-c1").assertDoesNotExist()
         assertTrue(runBlocking { runtime.desktopWorkspaceSaver!!.invoke() })
         assertEquals(listOf("c1", "main"), runtime.chartPreferences.preferences.value.workspaceOrder)
         runOnIdle { runtime = newRuntime() }
+        mainClock.advanceTimeBy(1000)
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
         assertTrue(onNodeWithTag("workspace-tab-c1").fetchSemanticsNode().boundsInRoot.left <
             onNodeWithTag("workspace-tab-main").fetchSemanticsNode().boundsInRoot.left)
-        onNodeWithTag("workspace-tab-c1").performClick()
+        clickAndSettle(onNodeWithTag("workspace-tab-c1"))
         onNodeWithTag("chart-symbol").assertTextContains("OTHRZ6", substring = true)
         onNodeWithTag("split-cell-c1s1").assertExists()
         assertTrue(broker.placed.isEmpty())
         val out = File("../artifacts/desktop-tabs/android-tablet-tabs.png").also { it.parentFile.mkdirs() }
         ImageIO.write(onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(), "png", out)
+        mainClock.autoAdvance = true
     }
 
     @Test fun portraitAndroidTabletAlsoSwitchesWorkspacesWithoutDetaching() = runDesktopComposeUiTest(width = 800, height = 1200) {

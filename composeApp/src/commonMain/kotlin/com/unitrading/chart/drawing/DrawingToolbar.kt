@@ -31,7 +31,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalDensity
 import com.unitrading.ui.AppIcons
 import com.unitrading.ui.DividerLine
+import com.unitrading.ui.GuideTarget
 import com.unitrading.ui.TradingColors
+import com.unitrading.ui.guideAnchor
 import kotlin.math.roundToInt
 
 internal val DrawingToolbarWidth = 46.dp
@@ -45,7 +47,8 @@ private val TextTabHeight = 48.dp
 internal fun TabletDrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, onRemoveIndicators: () -> Unit, tag: String) {
     var open by remember(drawings) { mutableStateOf(true) }
     Column(Modifier.fillMaxHeight().width(if (open) DrawingToolbarWidth else 36.dp)) {
-        IconButton(onClick = { open = !open }, modifier = Modifier.size(36.dp).testTag(tag)) {
+        IconButton(onClick = { open = !open }, modifier = Modifier.size(36.dp).testTag(tag)
+            .then(if (open) Modifier else Modifier.guideAnchor(GuideTarget.DRAWING_TOGGLE))) {
             Icon(if (open) AppIcons.ChevronLeft else AppIcons.ChevronRight, if (open) "收起绘图工具" else "展开绘图工具")
         }
         if (open) DrawingToolbar(drawings, indicatorCount, onRemoveIndicators, Modifier.weight(1f))
@@ -191,7 +194,8 @@ private fun IconPicker(drawings: ChartDrawings, close: () -> Unit) {
 @Composable
 internal fun DrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, onRemoveIndicators: () -> Unit, modifier: Modifier = Modifier) {
     val colors = TradingColors
-    Column(modifier.width(DrawingToolbarWidth).fillMaxHeight().background(colors.Surface).verticalScroll(rememberScrollState()).testTag("drawing-toolbar").padding(vertical = 4.dp)) {
+    Column(modifier.width(DrawingToolbarWidth).fillMaxHeight().guideAnchor(GuideTarget.DRAWINGS)
+        .background(colors.Surface).verticalScroll(rememberScrollState()).testTag("drawing-toolbar").padding(vertical = 4.dp)) {
         ToolbarButton(cursorIcon(drawings.cursor), drawings.cursor.label, "drawing-cursor", drawings.tool == null && !drawings.zooming, { drawings.cancelTool(); if (drawings.zooming) drawings.toggleZoom() }) { close ->
             ChartCursor.entries.forEach { cursor ->
                 MenuRow(cursorIcon(cursor), cursor.label, "drawing-cursor-${cursor.name}", drawings.cursor == cursor) { drawings.chooseCursor(cursor); close() }
@@ -264,7 +268,8 @@ internal fun FavoriteDrawingsBar(drawings: ChartDrawings, modifier: Modifier = M
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val currentDrawings by rememberUpdatedState(drawings)
     val currentDensity by rememberUpdatedState(density)
-    Surface(modifier.offset { if (currentOnDrag != null) IntOffset.Zero else offset }.testTag("drawing-favorites"), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surface, shadowElevation = 2.dp) {
+    Surface(modifier.offset { if (currentOnDrag != null) IntOffset.Zero else offset }.guideAnchor(GuideTarget.FAVORITES)
+        .testTag("drawing-favorites"), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surface, shadowElevation = 2.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(width = 16.dp, height = 36.dp).testTag("drawing-favorites-drag").pointerInput(Unit) {
                 fun savePosition() {

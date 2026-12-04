@@ -1,3 +1,4 @@
+import org.gradle.api.tasks.testing.Test
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -8,6 +9,22 @@ plugins {
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.android.multiplatform.library)
 }
+
+if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
+    tasks.withType<Test>().configureEach {
+        testLogging.events("started", "skipped", "failed")
+        if (name == "desktopTest" && providers.systemProperty("os.name").orNull == "Linux" &&
+            providers.environmentVariable("DISPLAY").isPresent
+        ) {
+            // Run Linux UI tests on the Xvfb display without requesting an OpenGL context.
+            systemProperty("skiko.renderApi", "SOFTWARE_COMPAT")
+            addTestOutputListener { _, output ->
+                if (output.message.startsWith("Tablet replay UI: ")) logger.lifecycle(output.message.trimEnd())
+            }
+        }
+    }
+}
+
 kotlin {
     // Called explicitly because jvmAndAndroidMain below adds a dependsOn edge of its own.
     applyDefaultHierarchyTemplate()
@@ -28,7 +45,10 @@ kotlin {
     jvmToolchain(21)
     sourceSets {
         // The update's download and state machine need java.io and java.net, which the desktop and Android share and iOS lacks.
-        val jvmAndAndroidMain by creating { dependsOn(commonMain.get()) }
+        val jvmAndAndroidMain by creating {
+            dependsOn(commonMain.get())
+            dependencies { implementation("org.tukaani:xz:1.12") }
+        }
         getByName("desktopMain").dependsOn(jvmAndAndroidMain)
         getByName("androidMain").dependsOn(jvmAndAndroidMain)
         commonMain.dependencies {
@@ -142,7 +162,7 @@ compose.desktop {
             appResourcesRootDir.set(layout.buildDirectory.dir("appResources"))
             targetFormats(TargetFormat.Msi, TargetFormat.Dmg, TargetFormat.Deb)
             packageName = "UniTrading"
-            packageVersion = "1.8.5"
+            packageVersion = "1.8.6"
             // jlink keeps only listed modules; `suggestRuntimeModules` lists what the jars need beyond the defaults.
             modules("java.instrument", "java.management", "jdk.unsupported")
             windows { iconFile.set(project.file("icons/unitrading.ico")) }

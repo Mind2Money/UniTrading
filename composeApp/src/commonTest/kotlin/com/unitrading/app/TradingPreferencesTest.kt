@@ -4,6 +4,18 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class TradingPreferencesTest {
+    @Test fun workspaceAndReplayGuidesAreSavedIndependently() = runTest {
+        val store = MemorySnapshotStore().apply { write(TradingPreferencesController.KEY, """{"skipConfirmation":true}""") }
+        val controller = TradingPreferencesController(store)
+        assertTrue(controller.preferences.value.viewedGuides.isEmpty())
+        assertTrue(controller.finishGuide(InterfaceGuide.WORKSPACE))
+        assertEquals(setOf(InterfaceGuide.WORKSPACE), TradingPreferencesController(store).preferences.value.viewedGuides)
+        assertTrue(controller.finishGuide(InterfaceGuide.REPLAY_SETUP))
+        val restored = TradingPreferencesController(store).preferences.value
+        assertEquals(setOf(InterfaceGuide.WORKSPACE, InterfaceGuide.REPLAY_SETUP), restored.viewedGuides)
+        assertTrue(restored.skipConfirmation)
+    }
+
     @Test fun exitSavingDefaultsOnForNewAndExistingSettingsAndSurvivesRestart() = runTest {
         val store = MemorySnapshotStore().apply { write(TradingPreferencesController.KEY, """{"skipConfirmation":true}""") }
         val controller = TradingPreferencesController(store)

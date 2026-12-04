@@ -1,4 +1,52 @@
-# Unreleased
+# v1.8.6
+
+## 简体中文
+
+### 图表布局
+
+- **增加更多布局模式**，实时行情和回放均可使用。
+- **实时布局可同步品种、周期、十字线、时间和日期范围**。时间同步只对齐右端时刻，各图保留原缩放。日期范围同步同时对齐左右两端。
+- **调整默认收藏周期**，为 1m、5m、15m、1h。Range K 线可从周期菜单选择。
+
+### 历史回放
+
+- **独立回放缓存**。电脑和平板分别保存 Tradovate 和 Rithmic 的回放 K 线，可在设置中调整保留根数或按品种清理。优先读取本地 KXZ 历史，缺失区间向券商补齐。
+- **历史品种和日期**。本地历史包支持 ES、NQ、GC、CL、MES、MNQ、MGC、MCL 八个连续合约，部分品种的分钟线历史可追溯到 2008 年。多选时，最早可选日期取所选品种中最晚的历史起点。
+- **回放性能优化**。回放起点前后各预读最多 5,000 根分钟 K 线，向左拖动可加载更早历史。
+- **新增随机日期选择**。可在可用范围内随机选取起止日期。
+- **调整回放界面进入逻辑**。回放从所选的起始日期开始，移除回放界面中的「选择 K 线」功能。
+- **多品种同时回放**。各分屏可独立选择品种和周期，同一模拟账户可同时持有多个品种。回放步长由可见图表的最短周期限制。重新开始时可保存本次记录，系统会平掉模拟持仓、撤销模拟挂单，并回到原选定的开始日期。
+
+### 行情与操作
+
+- **优化 Tradovate 连续合约匹配机制**。
+- **优化多头和空头仓位绘图**。多头和空头仓位工具可单独拖动开仓线，止盈和止损价保持原位，风险收益统计和订单预览随开仓价更新。
+- **启动更新提示**。发现新版本时，可选「稍后」「查看更新说明」或「立即更新」。
+- **新增新手引导**。电脑和平板可逐步了解主界面、设置和回放控件。可在设置中重看。
+
+## English
+
+### Chart layouts
+
+- **More layout options** are available for live charts and replay.
+- **Live layouts can synchronize symbols, intervals, crosshairs, time, and date ranges**. Time synchronization aligns the right edge while preserving each chart's zoom. Date range synchronization aligns both edges.
+- **The default interval favorites are now 1m, 5m, 15m, and 1h**. Range bars are available in the interval menu.
+
+### Historical replay
+
+- **Separate replay caches** store Tradovate and Rithmic candles on desktop and tablet. Set the retention limit or clear symbols in Settings. Replay reads local KXZ history first and requests missing ranges from the broker.
+- **Historical instruments and dates**. The local archive supports eight continuous contracts: ES, NQ, GC, CL, MES, MNQ, MGC, and MCL. Some minute histories go back to 2008. Selecting multiple contracts limits the start date to the earliest date available for every selected contract.
+- **Faster replay loading**. Replay preloads up to 5,000 one-minute candles on each side of the start point. Pan left to load earlier history.
+- **Random replay dates** can be picked within the available history.
+- **Replay opens at the selected start date**. The in-session candle picker has been removed.
+- **Replay multiple instruments together**. Choose the instrument and interval in each pane and hold positions in multiple instruments in one simulated account. The shortest visible chart interval limits the replay step. Restarting can save the run, close simulated positions, cancel working orders, and return to the selected start date.
+
+### Market data and controls
+
+- **Improved continuous-contract matching** for Tradovate.
+- **Improved long and short position drawings**. Drag the entry line independently while the target and stop stay fixed. Risk and reward calculations and order previews update as the entry price moves.
+- **Startup update prompt** offers Later, View release notes, and Update now.
+- **New guided tours** introduce the workspace, settings, and replay controls on desktop and tablet. Reopen the tours in Settings.
 
 # v1.8.5
 

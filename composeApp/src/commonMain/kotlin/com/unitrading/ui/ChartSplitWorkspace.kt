@@ -1,63 +1,64 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.border
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.unitrading.app.ChartSyncSettings
 import com.unitrading.chart.drawing.ChartDrawings
 import com.unitrading.chart.drawing.WorkspaceFavoriteDrawingsBar
-
-/** The first cell is the existing main chart; remaining cells retain their own symbol and interval. */
-internal enum class ChartSplitLayout(val label: String, val count: Int) {
-    SINGLE("单图", 1),
-    TWO_COLUMNS("双图 · 左右", 2),
-    TWO_ROWS("双图 · 上下", 2),
-    THREE_LEFT("三图 · 左大右二", 3),
-    THREE_TOP("三图 · 上大下二", 3),
-    FOUR_GRID("四图 · 田字", 4),
-    THREE_RIGHT("三图 · 左二右大", 3),
-}
 
 /** One draggable divider, shared by mouse and touch. Each side keeps at least 20% of the available space. */
 @Composable
 private fun ChartSplitPane(
-    horizontal: Boolean, id: String, ratios: MutableMap<String, Float>, modifier: Modifier = Modifier,
+    horizontal: Boolean, id: String, initialFraction: Float, ratios: MutableMap<String, Float>, modifier: Modifier,
     first: @Composable () -> Unit, second: @Composable () -> Unit,
 ) {
-    var ratio by remember(id) { mutableFloatStateOf(ratios[id] ?: .5f) }
     val density = LocalDensity.current
     BoxWithConstraints(modifier) {
-        val sizePx = (if (horizontal) constraints.maxWidth else constraints.maxHeight).toFloat()
-        val usable = (sizePx - with(density) { 8.dp.toPx() }).coerceAtLeast(1f)
+        val length = if (horizontal) maxWidth else maxHeight
+        val dividerWidth = (length / 12).coerceIn(1.dp, 8.dp)
+        val usable = with(density) { (length - dividerWidth).toPx() }.coerceAtLeast(1f)
+        val ratio = ratios[id] ?: initialFraction
         val divider = Modifier.testTag("chart-divider-$id")
             .background(MaterialTheme.colorScheme.surface)
-            .draggable(rememberDraggableState { delta -> ratio = (ratio + delta / usable).coerceIn(.2f, .8f); ratios[id] = ratio },
-                if (horizontal) Orientation.Horizontal else Orientation.Vertical)
+            .draggable(rememberDraggableState { delta ->
+                ratios[id] = ((ratios[id] ?: initialFraction) + delta / usable).coerceIn(.2f, .8f)
+            }, if (horizontal) Orientation.Horizontal else Orientation.Vertical)
             .semantics { contentDescription = "拖动调整图表大小" }
         if (horizontal) Row(Modifier.fillMaxSize()) {
             Box(Modifier.weight(ratio).fillMaxHeight()) { first() }
-            Box(divider.width(8.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
+            Box(divider.width(dividerWidth).fillMaxHeight(), contentAlignment = Alignment.Center) {
                 Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
             }
             Box(Modifier.weight(1f - ratio).fillMaxHeight()) { second() }
         } else Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(ratio).fillMaxWidth()) { first() }
-            Box(divider.height(8.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(divider.height(dividerWidth).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Box(Modifier.height(1.dp).fillMaxWidth().background(MaterialTheme.colorScheme.outlineVariant))
             }
             Box(Modifier.weight(1f - ratio).fillMaxWidth()) { second() }
@@ -67,27 +68,30 @@ private fun ChartSplitPane(
 
 @Composable
 private fun LayoutIcon(layout: ChartSplitLayout, color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier.size(20.dp)) {
-        val stroke = 1.4.dp.toPx()
-        drawRect(color, style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
-        fun vertical(x: Float, y1: Float = 0f, y2: Float = 1f) =
-            drawLine(color, Offset(size.width * x, size.height * y1), Offset(size.width * x, size.height * y2), stroke)
-        fun horizontal(y: Float, x1: Float = 0f, x2: Float = 1f) =
-            drawLine(color, Offset(size.width * x1, size.height * y), Offset(size.width * x2, size.height * y), stroke)
-        when (layout) {
-            ChartSplitLayout.SINGLE -> Unit
-            ChartSplitLayout.TWO_COLUMNS -> vertical(.5f)
-            ChartSplitLayout.TWO_ROWS -> horizontal(.5f)
-            ChartSplitLayout.THREE_LEFT -> { vertical(.5f); horizontal(.5f, .5f, 1f) }
-            ChartSplitLayout.THREE_TOP -> { horizontal(.5f); vertical(.5f, .5f, 1f) }
-            ChartSplitLayout.FOUR_GRID -> { vertical(.5f); horizontal(.5f) }
-            ChartSplitLayout.THREE_RIGHT -> { vertical(.5f); horizontal(.5f, 0f, .5f) }
+    Canvas(modifier.size(23.dp, 19.dp)) {
+        val stroke = (if (layout.count >= 6) .9.dp else 1.15.dp).toPx()
+        val inset = stroke / 2
+        val region = Rect(inset, inset, size.width - inset, size.height - inset)
+        fun drawDividers(pane: ChartLayoutPane, bounds: Rect) {
+            if (pane !is ChartLayoutPane.Split) return
+            val (first, second) = pane.bounds(bounds)
+            if (pane.sideBySide) drawLine(color, first.topRight, first.bottomRight, stroke)
+            else drawLine(color, first.bottomLeft, first.bottomRight, stroke)
+            drawDividers(pane.first, first)
+            drawDividers(pane.second, second)
         }
+        drawRoundRect(color, region.topLeft, region.size, CornerRadius(2.dp.toPx()), style = Stroke(stroke))
+        drawDividers(layout.panes, region)
     }
 }
 
 @Composable
-internal fun ChartLayoutMenu(layout: ChartSplitLayout, onLayout: (ChartSplitLayout) -> Unit) {
+internal fun ChartLayoutMenu(
+    layout: ChartSplitLayout,
+    synchronization: ChartSyncSettings? = null,
+    onSynchronization: (ChartSyncSettings) -> Unit = {},
+    onLayout: (ChartSplitLayout) -> Unit,
+) {
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Box {
@@ -95,16 +99,50 @@ internal fun ChartLayoutMenu(layout: ChartSplitLayout, onLayout: (ChartSplitLayo
             label = { Text("布局") }, leadingIcon = { LayoutIcon(layout, colors.onSurfaceVariant, Modifier.size(15.dp)) },
             colors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceContainerHigh.copy(alpha = .94f),
                 labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant),
-            border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant))
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            ChartSplitLayout.entries.forEach { option ->
-                DropdownMenuItem(text = { Text(option.label) },
-                    onClick = { expanded = false; onLayout(option) },
-                    leadingIcon = { LayoutIcon(option, if (option == layout) colors.primary else colors.onSurfaceVariant) },
-                    trailingIcon = { if (option == layout) Text("✓", color = colors.primary) },
-                    modifier = Modifier.testTag("chart-layout-${option.name}"))
+            border = BorderStroke(1.dp, colors.outlineVariant))
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.width(404.dp)) {
+            Column(Modifier.padding(horizontal = 10.dp)) {
+                ChartSplitLayout.byCount.forEach { (count, options) ->
+                    if (count > 1) HorizontalDivider(color = colors.outlineVariant.copy(alpha = .55f))
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("$count", Modifier.width(23.dp), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            options.forEach { option ->
+                                val current = option == layout
+                                Box(Modifier.size(34.dp).clip(RoundedCornerShape(7.dp))
+                                    .background(if (current) colors.secondaryContainer else Color.Transparent)
+                                    .clickable(role = Role.Button) { expanded = false; onLayout(option) }
+                                    .testTag("chart-layout-${option.name}")
+                                    .semantics { contentDescription = option.label; selected = current }, contentAlignment = Alignment.Center) {
+                                    LayoutIcon(option, if (current) colors.onSecondaryContainer else colors.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (synchronization != null) {
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    Text("同步到当前布局", Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                    ChartSyncToggle("商品代码", "symbol", synchronization.symbol) { onSynchronization(synchronization.copy(symbol = it)) }
+                    ChartSyncToggle("周期", "interval", synchronization.interval) { onSynchronization(synchronization.copy(interval = it)) }
+                    ChartSyncToggle("十字线", "crosshair", synchronization.crosshair) { onSynchronization(synchronization.copy(crosshair = it)) }
+                    ChartSyncToggle("时间", "time", synchronization.time) { onSynchronization(synchronization.copy(time = it)) }
+                    ChartSyncToggle("日期范围", "date-range", synchronization.dateRange) { onSynchronization(synchronization.copy(dateRange = it)) }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ChartSyncToggle(label: String, id: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).clip(RoundedCornerShape(6.dp))
+        .toggleable(checked, role = Role.Switch, onValueChange = onChange)
+        .testTag("chart-sync-$id").padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Switch(checked, onCheckedChange = null)
     }
 }
 
@@ -119,7 +157,7 @@ internal fun ChartNewWorkspaceButton(onClick: () -> Unit, enabled: Boolean) {
             Text("新建窗口")
         } },
         colors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceContainerHigh.copy(alpha = .94f),
-            labelColor = colors.onSurface), border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant))
+            labelColor = colors.onSurface), border = BorderStroke(1.dp, colors.outlineVariant))
 }
 
 @Composable
@@ -133,39 +171,32 @@ internal fun ChartSplitWorkspace(
     favoriteDrawings: ChartDrawings? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    val defaultRatios = remember { mutableMapOf<String, Float>() }
+    val defaultRatios = remember { mutableStateMapOf<String, Float>() }
     val ratios = ratiosOverride ?: defaultRatios
     Box(modifier.testTag("split-workspace")) {
-    Column(Modifier.fillMaxSize()) {
-        @Composable fun cell(id: String, cellModifier: Modifier) {
-            Box(cellModifier.border(1.dp,
-                if (chartId(id) == activeChart && layout.count > 1) colors.primary else colors.outlineVariant).clipToBounds()
-                .testTag("split-cell-${chartId(id)}")) {
-                chart(chartId(id), Modifier.fillMaxSize())
+        ChartSplitContent(layout, layout.panes, "", ratios) { path ->
+            val id = chartId(layout.cellId(path))
+            Box(Modifier.fillMaxSize().border(1.dp,
+                if (id == activeChart && layout.count > 1) colors.primary else colors.outlineVariant)
+                .clipToBounds().testTag("split-cell-$id")) {
+                key(id) { chart(id, Modifier.fillMaxSize()) }
             }
         }
-        val content = Modifier.weight(1f).fillMaxWidth()
-        @Composable fun chartCell(id: String) { cell(id, Modifier.fillMaxSize()) }
-        when (layout) {
-            ChartSplitLayout.SINGLE -> cell("main", content)
-            ChartSplitLayout.TWO_COLUMNS -> ChartSplitPane(true, "two-columns", ratios, content, { chartCell("main") }, { chartCell("split1") })
-            ChartSplitLayout.TWO_ROWS -> ChartSplitPane(false, "two-rows", ratios, content, { chartCell("main") }, { chartCell("split1") })
-            ChartSplitLayout.THREE_LEFT -> ChartSplitPane(true, "three-left", ratios, content, { chartCell("main") }, {
-                ChartSplitPane(false, "three-left-inner", ratios, Modifier.fillMaxSize(), { chartCell("split1") }, { chartCell("split2") })
-            })
-            ChartSplitLayout.THREE_TOP -> ChartSplitPane(false, "three-top", ratios, content, { chartCell("main") }, {
-                ChartSplitPane(true, "three-top-inner", ratios, Modifier.fillMaxSize(), { chartCell("split1") }, { chartCell("split2") })
-            })
-            ChartSplitLayout.FOUR_GRID -> ChartSplitPane(true, "four", ratios, content, {
-                ChartSplitPane(false, "four-left", ratios, Modifier.fillMaxSize(), { chartCell("main") }, { chartCell("split2") })
-            }, {
-                ChartSplitPane(false, "four-right", ratios, Modifier.fillMaxSize(), { chartCell("split1") }, { chartCell("split3") })
-            })
-            ChartSplitLayout.THREE_RIGHT -> ChartSplitPane(true, "three-right", ratios, content, {
-                ChartSplitPane(false, "three-right-inner", ratios, Modifier.fillMaxSize(), { chartCell("main") }, { chartCell("split1") })
-            }, { chartCell("split2") })
-        }
+        favoriteDrawings?.let { WorkspaceFavoriteDrawingsBar(it) }
     }
-    favoriteDrawings?.let { WorkspaceFavoriteDrawingsBar(it) }
+}
+
+@Composable
+private fun ChartSplitContent(
+    layout: ChartSplitLayout, pane: ChartLayoutPane, path: String, ratios: MutableMap<String, Float>,
+    chart: @Composable (String) -> Unit,
+) {
+    when (pane) {
+        ChartLayoutPane.Cell -> chart(path)
+        is ChartLayoutPane.Split -> ChartSplitPane(
+            pane.sideBySide, pane.savedId ?: "${layout.name}:$path", pane.fraction, ratios, Modifier.fillMaxSize(),
+            { ChartSplitContent(layout, pane.first, path + "0", ratios, chart) },
+            { ChartSplitContent(layout, pane.second, path + "1", ratios, chart) },
+        )
     }
 }

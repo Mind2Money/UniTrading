@@ -11,6 +11,11 @@ interface CandleCacheStore {
     suspend fun update(key: String, transform: (String?) -> String?) {
         transform(read(key))?.let { write(key, it) }
     }
+    suspend fun readSnapshot(key: String, priceDecimals: Int? = null): CandleCacheSnapshot? = decodeCandleCacheSnapshot(read(key))
+    suspend fun writeSnapshot(key: String, value: CandleCacheSnapshot) = write(key, Json.encodeToString(value))
+    suspend fun updateSnapshot(key: String, transform: (CandleCacheSnapshot?) -> CandleCacheSnapshot?) {
+        update(key) { text -> transform(decodeCandleCacheSnapshot(text))?.let { Json.encodeToString(it) } }
+    }
     /** A fresh writer may follow an explicit chart-cache reset. Stores without reset fencing share themselves. */
     suspend fun newSession(): CandleCacheStore = this
 }
@@ -21,12 +26,16 @@ data class CandleHistorySpan(val start: Long, val end: Long)
 data class CachedCandleHistory(val candles: List<Candle> = emptyList(), val coverage: List<CandleHistorySpan> = emptyList())
 
 @Serializable
-private data class CachedCandles(
+data class CandleCacheSnapshot(
     val version: Int = 1,
     val candles: List<Candle>,
     // null is the original, single chart snapshot format.
     val coverage: List<CandleHistorySpan>? = null,
+    val priceDecimals: Int? = null,
 )
+
+private fun decodeCandleCacheSnapshot(text: String?): CandleCacheSnapshot? =
+    try { text?.let { Json.decodeFromString<CandleCacheSnapshot>(it) } } catch (_: IllegalArgumentException) { null }
 
 internal fun joinedHistorySpans(spans: List<CandleHistorySpan>): List<CandleHistorySpan> {
     val result = mutableListOf<CandleHistorySpan>()
@@ -39,12 +48,13 @@ internal fun joinedHistorySpans(spans: List<CandleHistorySpan>): List<CandleHist
 }
 
 /** One bounded on-disk series for charts and replay. Separate verified ranges must never be joined across a gap. */
-class CandleCache(private val store: CandleCacheStore?, private val namespace: String, private val maxBars: Int = 2500) {
+class CandleCache(private val store: CandleCacheStore?, private val namespace: String, private val maxBars: Int = 2500,
+    private val priceDecimals: Int? = null) {
     private fun key(series: Pair<String, Timeframe>): String =
         "candles-v1-$namespace-${series.first.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }}-${series.second.id}"
 
-    private fun decode(text: String?, frame: Timeframe, now: Long): CachedCandleHistory {
-        val saved = text?.let { Json.decodeFromString<CachedCandles>(it) } ?: return CachedCandleHistory()
+    private fun decode(saved: CandleCacheSnapshot?, frame: Timeframe, now: Long): CachedCandleHistory {
+        if (saved == null) return CachedCandleHistory()
         if (saved.version != 1 || !validBars(saved.candles, now)) return CachedCandleHistory()
         val bars = saved.candles.takeLast(maxBars)
         val oldest = bars.firstOrNull()?.timeMs ?: return CachedCandleHistory()
@@ -58,7 +68,7 @@ class CandleCache(private val store: CandleCacheStore?, private val namespace: S
     }
 
     suspend fun history(series: Pair<String, Timeframe>, now: Long): CachedCandleHistory = try {
-        decode(store?.read(key(series)), series.second, now)
+        decode(store?.readSnapshot(key(series), priceDecimals), series.second, now)
     } catch (cancel: CancellationException) { throw cancel }
     catch (_: Exception) { CachedCandleHistory() }
 
@@ -71,7 +81,7 @@ class CandleCache(private val store: CandleCacheStore?, private val namespace: S
     }
 
     suspend fun write(series: Pair<String, Timeframe>, candles: List<Candle>) {
-        store?.write(key(series), Json.encodeToString(CachedCandles(candles = candles)))
+        store?.writeSnapshot(key(series), CandleCacheSnapshot(candles = candles, priceDecimals = priceDecimals))
     }
 
     suspend fun saveChart(series: Pair<String, Timeframe>, bars: List<Candle>, now: Long) {
@@ -83,18 +93,28 @@ class CandleCache(private val store: CandleCacheStore?, private val namespace: S
         merge(series, bars, span, now)
     }
 
+    /** Persist the configured limit and discard coverage for candles removed from the oldest edge. */
+    suspend fun trim(series: Pair<String, Timeframe>, now: Long) {
+        store?.updateSnapshot(key(series)) { snapshot ->
+            if (snapshot == null || snapshot.candles.size <= maxBars) return@updateSnapshot null
+            val saved = decode(snapshot, series.second, now)
+            if (saved.candles.isEmpty()) null
+            else snapshot.copy(candles = saved.candles, coverage = saved.coverage)
+        }
+    }
+
     private suspend fun merge(series: Pair<String, Timeframe>, bars: List<Candle>, span: CandleHistorySpan, now: Long) {
         if (bars.isEmpty() || !validBars(bars, now)) return
-        store?.update(key(series)) { text ->
-            val saved = try { decode(text, series.second, now) } catch (_: Exception) { CachedCandleHistory() }
-            if (saved.candles.size >= maxBars && bars.last().timeMs < saved.candles.first().timeMs) return@update null
+        store?.updateSnapshot(key(series)) { snapshot ->
+            val saved = try { decode(snapshot, series.second, now) } catch (_: Exception) { CachedCandleHistory() }
+            if (saved.candles.size >= maxBars && bars.last().timeMs < saved.candles.first().timeMs) return@updateSnapshot null
             val merged = mergeCandleHistory(saved.candles, bars, maxBars)
             val truncated = lowerBound(saved.candles, merged.first().timeMs) > 0 || bars.first().timeMs < merged.first().timeMs
             val coverage = joinedHistorySpans(saved.coverage + span).mapNotNull {
                 val start = if (truncated) maxOf(it.start, merged.first().timeMs) else it.start
                 if (start < it.end) CandleHistorySpan(start, it.end) else null
             }
-            Json.encodeToString(CachedCandles(candles = merged, coverage = coverage))
+            CandleCacheSnapshot(candles = merged, coverage = coverage, priceDecimals = priceDecimals ?: snapshot?.priceDecimals)
         }
     }
 }

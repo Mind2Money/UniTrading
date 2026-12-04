@@ -103,16 +103,15 @@ class ChartPreferencesTest {
         assertEquals(ChartSession.ELECTRONIC, controller.preferences.value.sessionForChart("main"))
     }
 
-    @Test fun rangeFavoritesRestoreDefaultsForOlderPreferencesAndPersistChanges() = runTest {
-        val store = MemorySnapshotStore().apply { write("chart-v1", """{"favoriteMinutes":[5,15]}""") }
+    @Test fun retiredRangeFavoritesDoNotResetSavedTimePreferences() = runTest {
+        val store = MemorySnapshotStore().apply {
+            write("chart-v1", """{"favoriteMinutes":[5,15],"favoriteRangeTicks":[10,8],"chartRangeTicks":{"main":4}}""")
+        }
         val controller = ChartPreferencesController(store)
-        assertEquals(listOf(10, 100, 500, 1000, 2000), controller.preferences.value.favoriteRangeTicks)
-        assertTrue(controller.toggleRangeFavorite(1000))
-        assertTrue(controller.toggleRangeFavorite(8))
+        assertTrue(controller.toggleFavorite(Timeframe.H1))
         val restored = ChartPreferencesController(store).preferences.value
-        assertEquals(listOf(10, 100, 500, 2000, 8), restored.favoriteRangeTicks)
-        assertEquals(listOf(Timeframe.M5, Timeframe.M15), restored.favorites)
-        assertFailsWith<IllegalArgumentException> { controller.toggleRangeFavorite(0) }
+        assertEquals(listOf(Timeframe.M5, Timeframe.M15, Timeframe.H1), restored.favorites)
+        assertEquals(4, restored.chartRangeTicks["main"])
     }
 
     @Test fun allIntegerUtcOffsetsAreAvailableAndFixed() {

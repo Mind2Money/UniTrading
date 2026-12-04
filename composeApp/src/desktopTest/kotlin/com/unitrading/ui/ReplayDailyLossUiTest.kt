@@ -286,13 +286,17 @@ class ReplayDailyLossUiTest {
         compose.onNodeWithTag("review-order").performClick()
         compose.onNodeWithTag("replay-next").performClick()
         compose.onNodeWithTag("replay-failure-save").performClick()
-        compose.runOnIdle { assertEquals(1, records.list().single().trades.size) }
+        compose.runOnIdle {
+            val trades = records.list().single().trades
+            assertEquals(listOf("手动平仓", "重新开始回放平仓"), trades.map { it.reason })
+            assertEquals(2, trades.map { it.positionId }.distinct().size)
+        }
         compose.onNodeWithTag("replay-tab-1").performClick()
         compose.onNodeWithTag("replay-records-picker").performClick()
-        compose.onNodeWithText("MES · 1 笔", substring = true).performClick()
+        compose.onNodeWithText("MES · 2 笔", substring = true).performClick()
         compose.onNodeWithTag("replay-dashboard").assertExists()
         compose.onNodeWithTag("replay-dashboard").performScrollToNode(hasTestTag("replay-report-trade-count"))
-        compose.onNodeWithTag("replay-report-trade-count").assertTextContains("1 笔", substring = true)
+        compose.onNodeWithTag("replay-report-trade-count").assertTextContains("2 笔", substring = true)
     }
 
 }

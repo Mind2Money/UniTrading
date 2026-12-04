@@ -29,6 +29,9 @@ import com.unitrading.app.WindowBounds
 import com.unitrading.broker.OrderKind
 import com.unitrading.broker.Side
 import com.unitrading.broker.Timeframe
+import com.unitrading.chart.ChartTimeWindow
+import com.unitrading.chart.ChartViewport
+import com.unitrading.chart.timeWindow
 import com.unitrading.chart.drawing.DrawingTool
 import org.junit.Rule
 import org.junit.Test
@@ -190,6 +193,84 @@ class ChartWindowsUiTest {
         compose.waitForIdle()
         compose.onNodeWithTag("order-quantity").assertTextContains("2")
         compose.onAllNodesWithTag("chart-zoom-in").assertCountEquals(0)
+    }
+
+    @Test fun liveLayoutSyncSavesSymbolsAndIntervalsAndCanBeTurnedOff() {
+        render()
+        compose.onNodeWithTag("chart-layout-menu").performClick()
+        compose.onNodeWithTag("chart-layout-TWO_COLUMNS").performClick()
+        compose.onNodeWithTag("chart-layout-menu").performClick()
+        compose.onNodeWithTag("chart-sync-symbol").performScrollTo().performClick().assertIsOn()
+        compose.onNodeWithTag("chart-sync-interval").performScrollTo().performClick().assertIsOn()
+        compose.onNodeWithTag("chart-layout-TWO_COLUMNS").performScrollTo().performClick()
+        pickSymbol(MAIN_CHART, "OTHRZ6")
+        compose.onNodeWithTag("interval-inline-15").performClick()
+        awaitSaved { preferences ->
+            val sibling = preferences.workspaceCells.firstOrNull { it.id == "split1" }
+            preferences.workspaceSync[MAIN_CHART]?.symbol == true && preferences.workspaceSync[MAIN_CHART]?.interval == true &&
+                sibling?.symbols?.get(id) == "OTHRZ6" && sibling.timeframeSeconds == m15.seconds
+        }
+        restart()
+        compose.onNodeWithTag("chart-layout-menu").performClick()
+        compose.onNodeWithTag("chart-sync-symbol").performScrollTo().assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithTag("chart-sync-interval").performScrollTo().assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithTag("chart-layout-TWO_COLUMNS").performScrollTo().performClick()
+        pickSymbol(MAIN_CHART, "TESTZ6")
+        compose.onNodeWithTag("interval-inline-5").performClick()
+        awaitSaved { preferences ->
+            val sibling = preferences.workspaceCells.firstOrNull { it.id == "split1" }
+            preferences.lastSymbols[id] == "TESTZ6" && preferences.lastTimeframe == m5 &&
+                sibling?.symbols?.get(id) == "OTHRZ6" && sibling.timeframeSeconds == m15.seconds
+        }
+    }
+
+    @Test fun eightPaneLayoutRestoresItsLastPaneAndKeepsOneHistorySubscriptionPerSeries() {
+        render()
+        compose.onNodeWithTag("chart-layout-menu").performClick()
+        compose.onNodeWithTag("chart-layout-EIGHT_GRID_WIDE").performScrollTo().performClick()
+        compose.onAllNodesWithTag("trading-chart").assertCountEquals(8)
+        assertEquals(1, broker.watched.last().size)
+        awaitSaved { it.workspaceLayouts[MAIN_CHART] == "EIGHT_GRID_WIDE" && it.workspaceCells.size == 7 }
+        restart()
+        compose.onAllNodesWithTag("trading-chart").assertCountEquals(8)
+        compose.onNodeWithTag("split-cell-split7").assertIsDisplayed()
+    }
+
+    @Test fun livePanesShareTimeAndDateRangeAcrossIntervalsAndCanHideTheLinkedCrosshair() {
+        render()
+        compose.onNodeWithTag("chart-layout-menu").performClick()
+        compose.onNodeWithTag("chart-layout-TWO_COLUMNS").performClick()
+        fun plot(chart: String) = compose.onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("chart-view-$chart")))
+        fun state(chart: String) = plot(chart).fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+            .split(';').associate { it.substringBefore(':') to it.substringAfter(':') }
+        fun window(chart: String, frame: Timeframe): ChartTimeWindow {
+            val s = state(chart)
+            return assertNotNull(ChartViewport(s.getValue("bars").toDouble(), s.getValue("offset").toDouble())
+                .timeWindow(broker.history("TESTZ6", frame), frame.millis))
+        }
+        val left = plot(MAIN_CHART)
+        val right = plot("split1")
+        right.performMouseInput { click(center) }
+        compose.onNodeWithTag("interval-inline-15").performClick()
+        val oldCount = state("split1").getValue("bars")
+        val width = left.fetchSemanticsNode().size.width
+        left.performTouchInput { down(center); repeat(4) { moveBy(Offset(width / 16f, 0f)) }; up() }
+        assertEquals(window(MAIN_CHART, m5).end, window("split1", m15).end)
+        assertEquals(oldCount, state("split1").getValue("bars"))
+        left.performMouseInput { moveTo(center) }
+        assertNotEquals("none", state("split1").getValue("cross"))
+        compose.onNodeWithTag("chart-layout-menu").performClick()
+        compose.onNodeWithTag("chart-sync-date-range").performScrollTo().performClick().assertIsOn()
+        compose.onNodeWithTag("chart-sync-crosshair").performScrollTo().performClick().assertIsOff()
+        compose.onNodeWithTag("chart-layout-TWO_COLUMNS").performScrollTo().performClick()
+        val beforeZoom = state(MAIN_CHART).getValue("bars")
+        left.performMouseInput { moveTo(center); scroll(-2f) }
+        assertNotEquals(beforeZoom, state(MAIN_CHART).getValue("bars"))
+        val first = window(MAIN_CHART, m5)
+        val second = window("split1", m15)
+        assertEquals(first.start, second.start)
+        assertEquals(first.end, second.end)
+        assertEquals("none", state("split1").getValue("cross"))
     }
 
     @Test fun splitChartsUseTheSelectedChartForOrdersAndKeepTheirOwnSymbols() {

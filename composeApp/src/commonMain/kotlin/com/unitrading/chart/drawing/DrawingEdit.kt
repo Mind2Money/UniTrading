@@ -3,7 +3,12 @@ package com.unitrading.chart.drawing
 import androidx.compose.ui.geometry.Offset
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
+
+internal const val POSITION_ENTRY_LINE = 4
+internal val DrawingTool.isPosition: Boolean get() = this == DrawingTool.LONG_POSITION || this == DrawingTool.SHORT_POSITION
 
 private fun DrawingPoint.withPrice(price: Double) = copy(price = price)
 private fun DrawingPoint.withTime(point: DrawingPoint) = copy(timeMs = point.timeMs, rangeAnchor = point.rangeAnchor)
@@ -99,13 +104,20 @@ internal fun moveHandle(d: Drawing, id: Int, target: DrawingPoint, ctx: DrawingC
         }
         DrawingTool.ROTATED_RECTANGLE, DrawingTool.ELLIPSE -> if (id <= 1) d.setPoint(id, target) else d.setPoint(2, target)
         DrawingTool.LONG_POSITION, DrawingTool.SHORT_POSITION -> {
+            if (p.size < 4) return d.setPoint(id, target)
             val long = d.tool == DrawingTool.LONG_POSITION
             when (id) {
-                0 -> {
-                    val shift = target.price - p[0].price
-                    d.copy(points = listOf(target, p[1], p[2].withTime(target).withPrice(p[2].price + shift), p[3].withTime(target).withPrice(p[3].price + shift)))
+                0, 1, POSITION_ENTRY_LINE -> {
+                    // Keep risk levels fixed and leave at least one tick on either side of the entry.
+                    val tick = ctx.instrument.tickSize.toDouble()
+                    val lower = (floor((if (long) p[3].price else p[2].price) / tick) + 1) * tick
+                    val upper = (ceil((if (long) p[2].price else p[3].price) / tick) - 1) * tick
+                    val price = if (lower <= upper) ctx.snapToTick(target.price).coerceIn(lower, upper) else p[0].price
+                    val start = (if (id == 0) p[0].withTime(target) else p[0]).withPrice(price)
+                    val end = (if (id == 1) p[1].withTime(target) else p[1]).withPrice(price)
+                    val levels = if (id == 0) p.drop(2).map { it.withTime(start) } else p.drop(2)
+                    d.copy(points = listOf(start, end) + levels)
                 }
-                1 -> d.setPoint(1, p[1].withTime(target))
                 2 -> d.setPoint(2, p[2].withPrice(if (long) maxOf(target.price, p[0].price) else minOf(target.price, p[0].price)))
                 else -> d.setPoint(3, p[3].withPrice(if (long) minOf(target.price, p[0].price) else maxOf(target.price, p[0].price)))
             }

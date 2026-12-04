@@ -3,6 +3,7 @@ package com.unitrading.tradovate
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import com.unitrading.broker.Candle
+import com.unitrading.broker.Timeframe
 import kotlin.test.*
 
 class ContinuousPriceMatcherTest {
@@ -16,42 +17,70 @@ class ContinuousPriceMatcherTest {
         assertEquals(listOf(1L, 2L, 3L), nearestThreeMaturities(rows, 400, now).map { it.long("id") })
     }
 
-    @Test fun matchesOneUniqueLatestPriceAndKeepsItUntilExplicitReset() {
-        val matcher = ContinuousPriceMatcher()
-        val months = setOf("MGCZ6", "MGCG7", "MGCJ7")
-        matcher.chart(100, 1000)
-        matcher.trade("MGCZ6", 99, 1000); matcher.trade("MGCG7", 100, 1000); matcher.trade("MGCJ7", 101, 1000)
-        assertEquals("MGCG7", matcher.unique(months, 1000))
-        matcher.chart(99, 25000); matcher.trade("MGCZ6", 99, 25000); matcher.trade("MGCG7", 100, 25000)
-        assertEquals("MGCG7", matcher.unique(months, 25000), "Do not rematch after a successful binding")
-        assertEquals("MGCG7", matcher.unique(months, 300000), "The chosen month does not expire merely because prices are quiet")
-        val refreshed = ContinuousPriceMatcher()
-        refreshed.chart(99, 300000)
-        refreshed.trade("MGCZ6", 99, 300000); refreshed.trade("MGCG7", 100, 300000); refreshed.trade("MGCJ7", 101, 300000)
-        assertEquals("MGCZ6", refreshed.unique(months, 300000))
+    private fun bar(at: Long, close: Long) = Candle(at, close, close, close, close)
+
+    @Test fun usesOnlyTwoCompletedFiveMinuteBarsAtTheSameTimes() {
+        val now = timestamp("2026-12-01T15:13:00Z")!!
+        val window = continuousCloseWindow(now, rollover = false)
+        assertEquals(Timeframe.M5, window.frame)
+        assertEquals(listOf("15:00", "15:05"), window.times.map { kotlin.time.Instant.fromEpochMilliseconds(it).toString().substring(11, 16) })
+        val (first, second) = window.times
+        val reference = listOf(bar(first, 100), bar(second, 101), bar(window.end, 199))
+        val dated = mapOf(
+            "MGCZ6" to listOf(bar(first, 100), bar(second, 101), bar(window.end, 200)),
+            "MGCG7" to listOf(bar(first - window.frame.millis, 100), bar(first, 99), bar(second, 101)),
+        )
+        assertEquals(ContinuousCloseMatch("MGCZ6", false), matchContinuousCloses(window, reference, dated))
+        assertNull(matchContinuousCloses(window, reference.drop(1), dated).month)
     }
 
-    @Test fun multipleMatchesIncompleteOrStaleSnapshotsNeverGuess() {
-        val months = setOf("MGCZ6", "MGCG7", "MGCJ7")
-        val matcher = ContinuousPriceMatcher()
-        matcher.chart(100, 1000)
-        matcher.trade("MGCZ6", 100, 1000); matcher.trade("MGCG7", 100, 1000)
-        assertNull(matcher.unique(months, 1000), "Missing a candidate must not be treated as a non-match")
-        matcher.trade("MGCJ7", 101, 1000)
-        assertNull(matcher.unique(months, 1000), "Identical prices are ambiguous")
-        matcher.trade("MGCG7", 102, 1000)
-        assertNull(matcher.unique(months, 17001), "Old chart and trade snapshots cannot start a match")
-        matcher.chart(100, 18000)
-        for ((symbol, price) in listOf("MGCZ6" to 100L, "MGCG7" to 102L, "MGCJ7" to 101L)) matcher.trade(symbol, price, 18000)
-        assertEquals("MGCZ6", matcher.unique(months, 18000))
+    @Test fun incompleteOrEqualCandidatesDoNotCreateAUniqueMatch() {
+        val window = continuousCloseWindow(timestamp("2026-12-01T15:13:00Z")!!, rollover = false)
+        val reference = window.times.mapIndexed { i, time -> bar(time, 100 + i.toLong()) }
+        val ambiguous = mapOf("MGCZ6" to reference, "MGCG7" to reference)
+        assertNull(matchContinuousCloses(window, reference, ambiguous).month)
+        assertNull(matchContinuousCloses(window, reference, ambiguous + ("MGCG7" to emptyList())).month)
+        assertEquals("MGCZ6", matchContinuousCloses(window, reference,
+            ambiguous + ("MGCG7" to listOf(bar(window.start, 99)))).month)
     }
 
-    @Test fun independentProductsCanMatchAtTheSameTime() {
-        val gold = ContinuousPriceMatcher(); val oil = ContinuousPriceMatcher()
-        gold.chart(100, 1000); gold.trade("MGCZ6", 99, 1000); gold.trade("MGCG7", 100, 1000)
-        oil.chart(200, 1000); oil.trade("MCLZ6", 200, 1000); oil.trade("MCLF7", 201, 1000)
-        assertEquals("MGCG7", gold.unique(setOf("MGCZ6", "MGCG7"), 1000))
-        assertEquals("MCLZ6", oil.unique(setOf("MCLZ6", "MCLF7"), 1000))
+    @Test fun eitherClosedFiveMinuteBarCanIdentifyTheOnlyMatchingMonth() {
+        val window = continuousCloseWindow(timestamp("2026-12-01T15:13:00Z")!!, rollover = false)
+        val reference = window.times.mapIndexed { index, time -> bar(time, 100 + index.toLong()) }
+        for (matchedIndex in reference.indices) {
+            val dated = mapOf(
+                "MESZ6" to reference.mapIndexed { index, candle ->
+                    if (index == matchedIndex) candle else bar(candle.timeMs, 97)
+                },
+                "MESH7" to window.times.map { bar(it, 96) },
+            )
+            val match = ContinuousCloseMatch("MESZ6", false)
+            assertEquals(match, matchContinuousCloses(window, reference, dated, previousMonth = "MESZ6"))
+            assertEquals(match, matchContinuousCloses(window, listOf(reference[matchedIndex]), dated))
+            assertNull(matchContinuousCloses(window, listOf(reference[matchedIndex]),
+                dated + ("MESH7" to emptyList())).month)
+        }
+    }
+
+    @Test fun conflictingFiveMinuteClosesFlagRolloverAndRequireThreeClosedMinutes() {
+        val now = timestamp("2026-12-01T15:13:00Z")!!
+        val five = continuousCloseWindow(now, rollover = false)
+        val (first, second) = five.times
+        val reference = listOf(bar(first, 100), bar(second, 101))
+        val crossed = mapOf("MGCZ6" to listOf(bar(first, 100), bar(second, 99)),
+            "MGCG7" to listOf(bar(first, 105), bar(second, 101)))
+        assertEquals(ContinuousCloseMatch(null, true), matchContinuousCloses(five, reference, crossed))
+        assertEquals(ContinuousCloseMatch(null, true), matchContinuousCloses(five, reference,
+            crossed + ("MGCJ7" to listOf(bar(first, 108), bar(second, 101)))))
+        val minute = continuousCloseWindow(now, rollover = true)
+        assertEquals(Timeframe.M1, minute.frame)
+        assertEquals(3, minute.times.size)
+        val new = minute.times.mapIndexed { i, time -> bar(time, 105 + i.toLong()) }
+        val old = minute.times.map { bar(it, 100) }
+        assertEquals("MGCG7", matchContinuousCloses(minute, new,
+            mapOf("MGCZ6" to old, "MGCG7" to new)).month)
+        assertNull(matchContinuousCloses(minute, new.take(1), mapOf("MGCZ6" to old, "MGCG7" to new)).month)
+        assertNull(matchContinuousCloses(minute, new, mapOf("MGCZ6" to old, "MGCG7" to new.drop(1))).month)
     }
 
     @Test fun scopeIncludesIndicesOilMetalsAndCrypto() {

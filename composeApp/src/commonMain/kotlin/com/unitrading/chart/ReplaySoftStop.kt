@@ -8,19 +8,19 @@ import com.unitrading.broker.checkedAdd
 
 /** First executable price at which the current position reaches the daily soft-loss limit. */
 internal fun replaySoftStopPrice(spec: Instrument, config: ReplayRiskConfig, risk: ReplayRiskState,
-    before: ReplayState, after: ReplayState, bar: Candle): Long? {
+    before: ReplayState, after: ReplayState, bar: Candle, otherFloating: Long = 0): Long? {
     val loss = config.maxDailyLossMicros ?: return null
     if (config.dailyLossMode != ReplayDailyLoss.SOFT || after.positions.isEmpty()) return null
     // Roll the trading day using the last known account snapshot, not the end of this candle.
     val day = risk.observe(config, bar.timeMs, risk.lastBalance, risk.lastEquity)
     if (day.failed || day.targetReached) return null
     val line = if (day.dayOpeningBalance < Long.MIN_VALUE + loss) Long.MIN_VALUE else day.dayOpeningBalance - loss
-    fun equity(price: Long) = after.closingEquity(spec, config, price)
+    fun equity(price: Long) = after.closingEquity(spec, config, price, otherFloating)
     val samePositions = before.positions == after.positions && before.entryCosts == after.entryCosts && before.trades == after.trades
     // A netted same-side fill changes an existing position rather than creating another ID.
     // Reconstruct the fills first so a later bar extreme is applied to the right quantity.
     if (!samePositions && before.positions.isNotEmpty() && after.index == before.index + 1) {
-        replaySoftStopAfterAdditions(spec, config, risk, before, after, bar)?.let { return it.price }
+        replaySoftStopAfterAdditions(spec, config, risk, before, after, bar, otherFloating)?.let { return it.price }
     }
     val newPositions = after.positions.all { it.openedAtMs == bar.timeMs && it.entryPrice == after.positions.first().entryPrice }
     val oldIds = before.positions.map { it.id }.toSet()
@@ -67,8 +67,8 @@ internal fun replaySoftStopPrice(spec: Instrument, config: ReplayRiskConfig, ris
 
 /** Account soft stop can precede a later TP or pending fill inside the same OHLC candle. */
 internal fun replaySoftStopBeforeAdvance(spec: Instrument, config: ReplayRiskConfig, risk: ReplayRiskState,
-    before: ReplayState, bar: Candle): Long? {
-    val candidate = replaySoftStopPrice(spec, config, risk, before, before.copy(index = before.index + 1), bar) ?: return null
+    before: ReplayState, bar: Candle, otherFloating: Long = 0): Long? {
+    val candidate = replaySoftStopPrice(spec, config, risk, before, before.copy(index = before.index + 1), bar, otherFloating) ?: return null
     // A gap across the account line is acted on immediately, before any later candle extremes.
     if (candidate == bar.open) return candidate
     for (position in before.positions) {
@@ -94,7 +94,7 @@ internal data class ReplaySoftStopExecution(val state: ReplayState, val price: L
 
 /** Reconstruct same-side additions on the adverse path, stopping before later pending orders can fill. */
 internal fun replaySoftStopAfterAdditions(spec: Instrument, config: ReplayRiskConfig, risk: ReplayRiskState,
-    before: ReplayState, after: ReplayState, bar: Candle): ReplaySoftStopExecution? {
+    before: ReplayState, after: ReplayState, bar: Candle, otherFloating: Long = 0): ReplaySoftStopExecution? {
     if (config.dailyLossMode != ReplayDailyLoss.SOFT || config.maxDailyLossMicros == null ||
         after.index != before.index + 1 || before.positions.isEmpty() || before.trades != after.trades) return null
     val side = before.positions.first().side
@@ -126,7 +126,7 @@ internal fun replaySoftStopAfterAdditions(spec: Instrument, config: ReplayRiskCo
     var cursor = bar.open
     fun check(end: Long): ReplaySoftStopExecution? {
         val segment = bar.copy(open = cursor, high = maxOf(cursor, end), low = minOf(cursor, end), close = end)
-        val price = replaySoftStopPrice(spec, config, risk, active, active.copy(index = active.index + 1), segment) ?: return null
+        val price = replaySoftStopPrice(spec, config, risk, active, active.copy(index = active.index + 1), segment, otherFloating) ?: return null
         return ReplaySoftStopExecution(active.copy(index = after.index, pending = emptyList(), nextId = after.nextId), price)
     }
     for ((price, group) in adverse) {

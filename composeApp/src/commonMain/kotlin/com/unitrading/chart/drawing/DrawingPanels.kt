@@ -38,6 +38,8 @@ import com.unitrading.ui.FormDialog
 import com.unitrading.ui.SegmentedChoice
 import com.unitrading.ui.TradingColors
 import com.unitrading.ui.colorHex
+import com.unitrading.ui.GuideTarget
+import com.unitrading.ui.guideAnchor
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -488,7 +490,8 @@ internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, compact: Boolean
     DrawingSettingsDialog(layer)
     // The tab on the plot's edge brings the touch toolbar in and out without reserving a side rail.
     if (showToolbarToggle) Surface(Modifier.align(Alignment.CenterStart), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surface.copy(alpha = .9f), shadowElevation = 2.dp) {
-        ActionIcon(DrawingIcons.of(DrawingTool.TREND_LINE), "画图工具", "chart-drawing-tools", Modifier.size(width = 32.dp, height = 44.dp), iconSize = 22.dp,
+        ActionIcon(DrawingIcons.of(DrawingTool.TREND_LINE), "画图工具", "chart-drawing-tools",
+            Modifier.size(width = 32.dp, height = 44.dp).then(if (drawings.toolbarOpen) Modifier else Modifier.guideAnchor(GuideTarget.DRAWING_TOGGLE)), iconSize = 22.dp,
             tint = if (drawings.toolbarOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) { drawings.toolbarOpen = !drawings.toolbarOpen }
     }
     drawings.notice?.let { notice ->

@@ -21,6 +21,7 @@ import com.unitrading.app.ReleaseUpdater
 import com.unitrading.app.updateBlock
 import com.unitrading.app.TradingRuntime
 import com.unitrading.app.SnapshotStore
+import com.unitrading.app.jvmReplayCache
 import com.unitrading.ui.LicenseGate
 import com.unitrading.ui.TradingScreen
 import kotlinx.coroutines.CoroutineScope
@@ -61,8 +62,10 @@ class MainActivity : ComponentActivity() {
 }
 
 class TradingRuntimeModel(application: Application) : AndroidViewModel(application) {
+    private val replayDirectory = File(application.filesDir, "replay-candles-v1")
     val runtime = TradingRuntime(AndroidSnapshotStore(File(application.filesDir, "demo-v1")),
-        credentialStore = AndroidCredentialStore(application))
+        credentialStore = AndroidCredentialStore(application),
+        replayStore = jvmReplayCache(replayDirectory, AndroidSnapshotStore(replayDirectory)))
     /** Held here so the activation survives configuration changes; the gate keeps the trading UI closed until it is active. */
     val license = LicenseController(AndroidCredentialStore(application, AndroidCredentialStore.LICENSE_FILE, AndroidCredentialStore.LICENSE_KEY_ALIAS))
     /** Live P&L notice; runs for the lifetime of the task and is cleared when the model is dropped. */

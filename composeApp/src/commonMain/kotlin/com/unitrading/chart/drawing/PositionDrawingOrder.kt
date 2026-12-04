@@ -11,7 +11,7 @@ import kotlin.math.roundToLong
 
 /** Builds only a reviewable order, never submits it. Quantity follows the drawing's displayed risk formula. */
 internal fun positionDrawingOrder(drawing: Drawing, spec: Instrument, quote: Quote): OrderRequest {
-    require(drawing.tool == DrawingTool.LONG_POSITION || drawing.tool == DrawingTool.SHORT_POSITION) { "该绘图不是多头或空头仓位" }
+    require(drawing.tool.isPosition) { "该绘图不是多头或空头仓位" }
     require(drawing.points.size >= 4 && spec.tickSize > 0 && spec.tickValueMicrosPerLot > 0 && spec.lotStepHundredths > 0) { "绘图或合约数据不完整" }
     fun price(index: Int): Long {
         val value = drawing.points[index].price

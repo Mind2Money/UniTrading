@@ -88,15 +88,13 @@ class TradovateBroker(
     private data class ContinuousRoute(val productId: Long, val spec: Instrument, val checkedAt: Long? = null, val validUntil: Long = 0)
     private var continuousRoutes = emptyMap<String, ContinuousRoute>()
     private val continuousLocks = mutableMapOf<String, Mutex>()
-    private val priceMatchCandidates = mutableMapOf<String, Set<String>>()
-    private val priceMatchers = mutableMapOf<String, ContinuousPriceMatcher>()
-    private val priceMatchReady = mutableSetOf<String>()
-    private val priceMatchExpiry = mutableMapOf<String, Long>()
-    private val priceMatchExpirations = mutableMapOf<String, Map<String, Long>>()
-    private val latestContinuousPrice = mutableMapOf<String, Pair<Long, Long>>()
-    private val latestContinuousBarTime = mutableMapOf<String, Long>()
-    private val latestContinuousWasLive = mutableSetOf<String>()
-    private val latestDatedTrade = mutableMapOf<String, Pair<Long, Long>>()
+    private data class MatchingMonth(val id: Long, val maturityId: Long, val symbol: String, val expiry: Long)
+    private data class ContinuousCloseCheck(
+        val months: List<MatchingMonth> = emptyList(),
+        val nextCheckAt: Long = 0L,
+        val rollover: Boolean = false,
+    )
+    private val continuousCloseChecks = mutableMapOf<String, ContinuousCloseCheck>()
     private val realTimeQuoteSymbols = mutableSetOf<String>()
     private val continuousResolutionSlots = Semaphore(2)
     // Independent price-based products progress concurrently; global REST pacing still applies.
@@ -191,7 +189,7 @@ class TradovateBroker(
     private val chartBackfillJobs = mutableMapOf<Pair<String, Timeframe>, Job>()
     private class ChartPage(val series: Pair<String, Timeframe>, val load: ChartLoad, val startedAt: Long,
         val liveOnly: Boolean, val historyOnly: Boolean, var ended: Boolean = false,
-        val sourceSymbol: String = series.first, val priceMonitor: Boolean = false) {
+        val sourceSymbol: String = series.first) {
         var confirmedColdStart: Long? = null
         fun regularMinutes(): List<Candle> {
             if (load.failed || load.extended) return emptyList()
@@ -211,8 +209,6 @@ class TradovateBroker(
     private val rangeChannels = mutableMapOf<String, TradovateRangeStream>()
     private val rangePageChannels = mutableMapOf<String, TradovateRangeStream>()
     private var rangeCache = RangeHistoryCache(candleCacheStore, "tradovate-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
-    private var priceMonitorJob: Job? = null
-    private val priceMonitorRetryAt = mutableMapOf<String, Long>()
     // Arrival times, not candle timestamps: the latter stay fixed throughout the bar.
     private val continuousChartProgress = mutableMapOf<Pair<String, Timeframe>, Long>()
     private val continuousChartLiveBar = mutableMapOf<Pair<String, Timeframe>, Long>()
@@ -231,7 +227,7 @@ class TradovateBroker(
     private val preloadFailures = mutableMapOf<Pair<String, Timeframe>, Int>()
     private var preloadFailureStreak = 0
     private var preloadPausedUntil = 0L
-    private class PreloadPage(val load: ChartLoad, val historyOnly: Boolean) {
+    private class PreloadPage(val load: ChartLoad, val historyOnly: Boolean, val strictHistory: Boolean) {
         val ended = CompletableDeferred<Unit>()
         var historicalKey: String? = null
         var shared = false
@@ -294,7 +290,7 @@ class TradovateBroker(
         marketReady = false
         continuousRoutes = continuousRoutes.mapValues { (symbol, route) ->
             if (usesContinuousPriceMatching(symbol) && (route.spec.tradeSymbol != null ||
-                route.spec.tradeSymbolStatus?.startsWith("收盘价匹配") == true) && priceMatchExpiry[symbol]?.let { now() < it } == true) route
+                route.spec.tradeSymbolStatus?.startsWith("收盘价匹配") == true) && now() < route.validUntil) route
             else route.copy(checkedAt = null, validUntil = 0)
         }
         problem = "登录会话已交接，正在读取 ${credentials.environment.wire} 授权账户列表"
@@ -353,7 +349,7 @@ class TradovateBroker(
                         mutableOrderFlow.value = OrderFlowSnapshot(symbol = activeDom, connected = marketReady,
                             statusMessage = "盘口数据已过期，等待更新")
                     }
-                    priceMatchCandidates.keys.toList().forEach(::updatePriceRoute)
+                    expireContinuousMatches()
                     val sampleTime = latencySampleAtMs
                     if (sampleTime != null && now() - sampleTime !in 0..LATENCY_VALID_MS) {
                         latencyMs = null
@@ -361,15 +357,13 @@ class TradovateBroker(
                         publish()
                     }
                 }
-                schedulePriceMonitors()
                 if (quoteWatchJob?.isActive != true && lock.withLock { quoteWatchSymbols.any { symbol ->
-                    quoteWatchJobs[symbol]?.isActive != true && continuousRoutes[symbol]?.let {
-                        now() >= it.validUntil && (it.checkedAt == null || now() - it.checkedAt >= 60_000)
-                    } == true
+                    quoteWatchJobs[symbol]?.isActive != true && continuousRoutes[symbol]?.spec?.tradeSymbol == null &&
+                        needsContinuousCheck(symbol, force = false)
                 } }) refreshQuoteWatch()
                 val selected = watching
-                val route = selected?.first?.let(continuousRoutes::get)
-                if (selected != null && route != null && now() >= route.validUntil && (route.checkedAt == null || now() - route.checkedAt >= 60_000) && continuousJob?.isActive != true) {
+                if (selected != null && continuousJob?.isActive != true &&
+                    lock.withLock { needsContinuousCheck(selected.first, force = false) }) {
                     continuousJob = scope.launch {
                         val before = continuousRoutes[selected.first]?.spec?.tradeSymbol
                         refreshContinuous(selected.first)
@@ -538,11 +532,10 @@ class TradovateBroker(
         lock.withLock {
             minuteRecoveryJobs.values.forEach { it.cancel() }; minuteRecoveryJobs.clear()
             regularRetryAt.clear(); regularSeries.values.forEach { it.restart() }
-            quoteSides.clear(); quotes = emptyMap(); latestContinuousPrice.clear(); latestContinuousBarTime.clear(); latestContinuousWasLive.clear(); latestDatedTrade.clear(); realTimeQuoteSymbols.clear()
-            // Keep successful one-shot bindings across reconnects; only unfinished matches need new evidence.
-            for (symbol in priceMatchCandidates.keys.toList()) if (continuousRoutes[symbol]?.spec?.tradeSymbol == null) {
-                priceMatchCandidates.remove(symbol); priceMatchers.remove(symbol); priceMatchReady.remove(symbol)
-                priceMatchExpiry.remove(symbol); priceMatchExpirations.remove(symbol)
+            quoteSides.clear(); quotes = emptyMap(); realTimeQuoteSymbols.clear()
+            for ((symbol, state) in continuousCloseChecks.toMap()) {
+                if (state.nextCheckAt != Long.MAX_VALUE && continuousRoutes[symbol]?.spec?.tradeSymbol == null)
+                    continuousCloseChecks[symbol] = state.copy(nextCheckAt = 0)
             }
             activeDom = null; subscribedDom = null; domTimeMs = null
             mutableOrderFlow.value = OrderFlowSnapshot(statusMessage = "行情重连，等待深度订阅")
@@ -578,13 +571,12 @@ class TradovateBroker(
                     pendingQuotes.forEach { it.cancel() }
                     pendingQuotes.joinAll()
                     continuousJob?.cancelAndJoin()
-                    priceMonitorJob?.cancelAndJoin()
                     (watchJobs.values + chartBackfillJobs.values).toList().forEach { it.cancelAndJoin() }
                     lock.withLock { preloadJob }?.cancelAndJoin()
                     cancelledChartIds.clear()
                     pendingChartCancellations.clear()
                     accountSocket?.close(); marketSocket?.let { it.close(); retireHistorySocket(it) }; marketReady = false
-                    charts.clear(); priceMonitorRetryAt.clear(); continuousChartProgress.clear(); continuousChartLiveBar.clear(); continuousChartRetryAfter.clear(); preloadCharts.clear(); subscribedQuotes.clear(); discardedCharts.clear(); earlyCharts.clear()
+                    charts.clear(); continuousChartProgress.clear(); continuousChartLiveBar.clear(); continuousChartRetryAfter.clear(); preloadCharts.clear(); subscribedQuotes.clear(); discardedCharts.clear(); earlyCharts.clear()
                     lock.withLock { resetRangeCharts() }
                     volumeCharts.values.forEach { it.result.completeExceptionally(IllegalStateException("行情已重连")) }; volumeCharts.clear()
                     connect()
@@ -600,7 +592,7 @@ class TradovateBroker(
         connected = false; marketReady = false; problem = "已断开"
         mutableOrderFlow.value = OrderFlowSnapshot(statusMessage = "行情已断开，深度已清空")
         publish()
-        latencyJob?.cancel(); maintenance?.cancel(); quoteWatchJob?.cancel(); continuousJob?.cancel(); priceMonitorJob?.cancel(); reconnectJob?.cancel(); watchJobs.values.toList().forEach { it.cancel() }; metadataJob?.cancel(); balanceJob?.cancel(); recoveryJob?.cancel(); historyDetailsJob?.cancel()
+        latencyJob?.cancel(); maintenance?.cancel(); quoteWatchJob?.cancel(); continuousJob?.cancel(); reconnectJob?.cancel(); watchJobs.values.toList().forEach { it.cancel() }; metadataJob?.cancel(); balanceJob?.cancel(); recoveryJob?.cancel(); historyDetailsJob?.cancel()
         scope.launch {
             lock.withLock { resetRangeCharts() }
             val pendingQuotes = lock.withLock { quoteWatchJobs.values.toList().also { quoteWatchJobs.clear() } }
@@ -648,7 +640,6 @@ class TradovateBroker(
         if (stopped || quoteWatchSymbols == symbols) return
         quoteWatchSymbols = symbols.toSet()
         refreshQuoteWatch()
-        schedulePriceMonitors()
     }
 
     override suspend fun refreshContinuousQuotes(symbols: Set<String>) {
@@ -656,24 +647,12 @@ class TradovateBroker(
         val previousJobs = lock.withLock { targets.mapNotNull { quoteWatchJobs.remove(it) } }
         previousJobs.forEach { it.cancel() }; previousJobs.joinAll()
         if (watching?.first in targets) { continuousJob?.cancelAndJoin(); continuousJob = null }
-        lock.withLock {
-            for (symbol in targets) if (usesContinuousPriceMatching(symbol)) {
-                dailyMatches.remove(symbol)
-                priceMatchReady.remove(symbol); priceMatchCandidates.remove(symbol); priceMatchers.remove(symbol)
-                priceMatchExpiry.remove(symbol); priceMatchExpirations.remove(symbol); latestContinuousPrice.remove(symbol); latestContinuousBarTime.remove(symbol); latestContinuousWasLive.remove(symbol)
-                continuousRoutes[symbol]?.let { route -> continuousRoutes = continuousRoutes + (symbol to route.copy(
-                    spec = route.spec.copy(tradeSymbol = null, quoteSymbol = null, tradeSymbolStatus = "正在更新连续合约"), checkedAt = null, validUntil = 0)) }
-            }
-            rebuild()
-        }
-        saveDailyMatches()
         coroutineScope { targets.map { symbol -> async {
             refreshContinuous(symbol, force = true)
             // Each product can restart its own displayed chart without waiting for other products.
             if (usesContinuousPriceMatching(symbol)) watched.filter { it.first == symbol }.forEach { startWatch(it, forceRefresh = true) }
         } }.awaitAll() }
         syncWatchQuotes()
-        schedulePriceMonitors()
     }
 
     private fun refreshQuoteWatch() {
@@ -700,7 +679,6 @@ class TradovateBroker(
                         syncWatchQuotes()
                         if (symbol in continuousRoutes) refreshContinuous(symbol)
                         syncWatchQuotes()
-                        schedulePriceMonitors()
                         wakePreload()
                     }
                 }
@@ -720,8 +698,7 @@ class TradovateBroker(
         val (wanted, already) = lock.withLock {
             val requested = quoteWatchSymbols + watched.map { it.first }
             val loaded = instruments.filterNot { it.isContinuous }.mapTo(HashSet()) { it.symbol }
-            val matching = priceMatchCandidates.filterKeys { it in requested && continuousRoutes[it]?.spec?.tradeSymbol == null }.values.flatten()
-            val names = (matching + accountFlows.values.flatMap { flow ->
+            val names = (accountFlows.values.flatMap { flow ->
                 flow.value.positions.map(Position::symbol) + flow.value.orders.map { it.request.symbol }
             } + instruments.filter { it.symbol in requested }.mapNotNull { it.priceSymbol }.filter { it in loaded }).toSet()
             names to subscribedQuotes.toSet()
@@ -745,13 +722,6 @@ class TradovateBroker(
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) { error }
         } } }.awaitAll() }
-        lock.withLock {
-            for ((symbol, route) in continuousRoutes) {
-                val contract = route.spec.tradeSymbol ?: continue
-                if (priceMatchers[symbol] == null && priceMatchCandidates[symbol] == setOf(contract) &&
-                    contract in subscribedQuotes && contract in realTimeQuoteSymbols) priceMatchReady.add(symbol)
-            }
-        }
         failures.firstOrNull { it != null }?.let { throw it }
     }
 
@@ -768,15 +738,20 @@ class TradovateBroker(
 
     private fun needsContinuousCheck(symbol: String, force: Boolean): Boolean {
         if (!connected || !marketReady || stopped) return false
-        if (!force && usesContinuousPriceMatching(symbol) && symbol in priceMatchCandidates) return false
         val route = continuousRoutes[symbol] ?: return false
+        if (force) return true
         val time = now()
-        if (!force && time < route.validUntil && route.checkedAt?.let { time >= it } == true) return false
-        if (!force && route.validUntil == 0L && route.checkedAt?.let { time - it in 0 until 60_000 } == true) return false
-        return true
+        if (usesContinuousPriceMatching(symbol)) {
+            if (route.spec.tradeSymbol != null || route.spec.tradeSymbolStatus?.startsWith("收盘价匹配") == true) {
+                return time < route.validUntil && route.checkedAt?.let { it < latestWeeklyOpen(time) } == true
+            }
+            continuousCloseChecks[symbol]?.let { return time >= it.nextCheckAt }
+        }
+        if (time < route.validUntil && route.checkedAt?.let { time >= it } == true) return false
+        return route.checkedAt?.let { time - it !in 0 until 60_000 } ?: true
     }
 
-    /** Restore the same day's confirmed match after checking its current contract metadata and quote subscription. */
+    /** Reuse the same day's match after checking its contract identity and current quote entitlement. */
     private suspend fun restoreDailyMatch(symbol: String): Boolean {
         val route = lock.withLock { continuousRoutes[symbol] } ?: return false
         val record = lock.withLock { dailyMatches.get(symbol, route.productId, now()) } ?: return false
@@ -794,120 +769,143 @@ class TradovateBroker(
                 book.apply("contractMaturity", maturity)
             }
             hydrateContracts(listOf(record.contractId))
-            val target = lock.withLock { contractSpecs[record.contractId] } ?: return false
             lock.withLock {
                 check(marketReady && marketSocket === socket && dailyMatches.get(symbol, route.productId, now()) == record)
                 val current = continuousRoutes[symbol] ?: return false
-                priceMatchCandidates[symbol] = setOf(record.contract)
-                priceMatchExpiry[symbol] = expiry
+                val target = contractSpecs[record.contractId]?.takeIf { it.symbol == record.contract } ?: return false
+                continuousCloseChecks.remove(symbol)
                 continuousRoutes = continuousRoutes + (symbol to current.copy(spec = target.copy(
                     symbol = symbol, category = "连续合约", isContinuous = true,
                     tradeSymbol = record.contract.takeIf { record.liveConfirmed }, quoteSymbol = record.contract,
-                    tradeSymbolStatus = if (record.liveConfirmed) "本交易日已匹配" else "收盘价匹配，待实时核对"),
+                    tradeSymbolStatus = if (record.liveConfirmed) "本交易日已匹配" else "收盘价匹配，待核对"),
                     checkedAt = record.matchedAt, validUntil = expiry))
                 rebuild()
             }
-            try { chartWatchLock.withLock { syncQuoteSubscriptions(socket) } }
-            catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { /* Keep the mapping; trading still requires a live quote. */ }
-            lock.withLock {
-                if (marketSocket === socket && record.contract in subscribedQuotes && record.contract in realTimeQuoteSymbols)
-                    priceMatchReady.add(symbol)
-                rebuild()
-            }
-            schedulePriceMonitors()
+            syncWatchQuotes()
             return true
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { return false }
     }
 
-    /** Discover every listed, unexpired same-product month; incomplete discovery cannot enable orders. */
-    private suspend fun resolvePriceCandidates(symbol: String, force: Boolean) {
-        val socket = marketSocket ?: return
-        val route = continuousRoutes[symbol] ?: return
-        lock.withLock {
-            priceMatchReady.remove(symbol)
-            priceMatchExpiry.remove(symbol)
-            priceMatchExpirations.remove(symbol)
-            priceMatchCandidates.remove(symbol)
-            priceMatchers.remove(symbol)
-            continuousRoutes = continuousRoutes + (symbol to route.copy(spec = route.spec.copy(tradeSymbol = null, quoteSymbol = null,
-                tradeSymbolStatus = "正在核对连续价格与月份"), checkedAt = now(), validUntil = 0))
-            rebuild()
+    /** Discover the nearest three listed, unexpired months of this exact product. */
+    private suspend fun matchingMonths(symbol: String, productId: Long): List<MatchingMonth> {
+        val maturities = (rest("GET", "contractMaturity/deps?masterid=$productId") as? JsonArray ?: error("月份列表不可用"))
+            .map { it.jsonObject }
+        val active = nearestThreeMaturities(maturities, productId, now())
+        val expires = active.associate { requireNotNull(it.long("id")) to requireNotNull(timestamp(it.str("expirationDate")!!)) }
+        val contracts = (rest("GET", "contract/ldeps?masterids=${expires.keys.joinToString(",")}") as? JsonArray
+            ?: error("月份合约不可用")).map { it.jsonObject }
+        val pattern = Regex(Regex.escape(symbol.removePrefix("@")) + "[FGHJKMNQUVXZ][0-9]{1,4}")
+        require(contracts.size == expires.size && contracts.map { it.long("contractMaturityId") }.toSet() == expires.keys &&
+            contracts.all { it.str("name")?.matches(pattern) == true && (it.long("id") ?: 0) > 0 } &&
+            contracts.map { it.str("name") }.distinct().size == contracts.size &&
+            contracts.map { it.long("id") }.distinct().size == contracts.size) { "月份合约不完整或品种不一致" }
+        lock.withLock { active.forEach { book.apply("contractMaturity", it) }; contracts.forEach { book.apply("contract", it) } }
+        val months = contracts.map {
+            val id = requireNotNull(it.long("id"))
+            val maturityId = requireNotNull(it.long("contractMaturityId"))
+            MatchingMonth(id, maturityId, requireNotNull(it.str("name")), expires.getValue(maturityId))
         }
-        try {
-            val maturities = (rest("GET", "contractMaturity/deps?masterid=${route.productId}") as? JsonArray ?: error("月份列表不可用"))
-                .map { it.jsonObject }
-            val active = nearestThreeMaturities(maturities, route.productId, now())
-            val ids = active.map { requireNotNull(it.long("id")) }
-            require(ids.distinct().size == ids.size) { "月份重复" }
-            val contracts = ids.chunked(50).flatMap { chunk ->
-                (rest("GET", "contract/ldeps?masterids=${chunk.joinToString(",")}") as? JsonArray ?: error("月份合约不可用")).map { it.jsonObject }
-            }
-            val pattern = Regex(Regex.escape(symbol.removePrefix("@")) + "[FGHJKMNQUVXZ][0-9]{1,4}")
-            require(contracts.size == ids.size && contracts.map { it.long("contractMaturityId") }.toSet() == ids.toSet() &&
-                contracts.all { it.str("name")?.matches(pattern) == true && (it.long("id") ?: 0) > 0 } &&
-                contracts.map { it.str("name") }.distinct().size == contracts.size &&
-                contracts.map { it.long("id") }.distinct().size == contracts.size) { "月份合约不完整或品种不一致" }
-            lock.withLock { active.forEach { book.apply("contractMaturity", it) }; contracts.forEach { book.apply("contract", it) } }
-            val contractIds = contracts.map { it.long("id")!! }
-            hydrateContracts(contractIds)
-            val names = contracts.map { it.str("name")!! }.toSet()
-            lock.withLock {
-                check(marketReady && marketSocket === socket) { "行情连接已变化" }
-                require(contractIds.all { it in contractSpecs }) { "候选合约规格不完整" }
-                priceMatchCandidates[symbol] = names
-                val expiryById = active.associate { it.long("id")!! to timestamp(it.str("expirationDate")!!)!! }
-                priceMatchExpirations[symbol] = contracts.associate { it.str("name")!! to expiryById.getValue(it.long("contractMaturityId")!!) }
-                priceMatchers[symbol] = ContinuousPriceMatcher().also { matcher ->
-                    latestContinuousPrice[symbol]?.takeIf { now() - it.second in 0..15_000 }?.let { matcher.chart(it.first, it.second) }
-                    if (!force) names.forEach { name -> latestDatedTrade[name]?.takeIf { now() - it.second in 0..15_000 }?.let { matcher.trade(name, it.first, it.second) } }
-                }
-            }
-            // A different product may have a refused subscription; only this product's
-            // own incomplete candidates prevent its matching from starting.
-            try { chartWatchLock.withLock {
-                check(marketSocket === socket && marketReady)
-                if (force) for (name in names) if (name in subscribedQuotes) {
-                    socket.request("md/unsubscribequote", buildJsonObject { put("symbol", name) })
-                    lock.withLock { subscribedQuotes.remove(name); realTimeQuoteSymbols.remove(name) }
-                }
-                syncQuoteSubscriptions(socket)
-            } }
-            catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { /* Checked against this product's names below. */ }
-            val quotesReady = lock.withLock {
-                check(marketSocket === socket && marketReady) { "行情连接已变化" }
-                val ready = names.all { it in subscribedQuotes && it in realTimeQuoteSymbols }
-                if (ready) { priceMatchReady.add(symbol); updatePriceRoute(symbol) }
-                else continuousRoutes[symbol]?.let { current ->
-                    continuousRoutes = continuousRoutes + (symbol to current.copy(spec = current.spec.copy(tradeSymbolStatus = "候选月份实时行情订阅不完整")))
-                }
-                rebuild()
-                ready
-            }
-            if (quotesReady) schedulePriceMonitors()
-            // A close-based mapping only supplies an explicitly labelled display reference;
-            // the live matcher must still validate the route before any order may be sent.
-            closedPriceReference(socket, symbol, names, contracts)
-        } catch (cancel: CancellationException) { throw cancel }
-        catch (e: Exception) {
-            lock.withLock {
-                priceMatchReady.remove(symbol); priceMatchExpiry.remove(symbol); priceMatchExpirations.remove(symbol); priceMatchCandidates.remove(symbol); priceMatchers.remove(symbol)
-                continuousRoutes[symbol]?.let { current ->
-                    continuousRoutes = continuousRoutes + (symbol to current.copy(spec = current.spec.copy(tradeSymbol = null,
-                        quoteSymbol = null, tradeSymbolStatus = "月份待确认：${safeMessage(e.message ?: "无法读取实时行情")}"), checkedAt = now(), validUntil = 0))
-                }
-                rebuild()
-            }
+        hydrateContracts(months.map { it.id })
+        lock.withLock { require(months.all { contractSpecs[it.id]?.symbol == it.symbol }) { "候选合约规格不完整" } }
+        return months
+    }
+
+    private suspend fun readMatchingCloses(socket: TradovateSocket, symbol: String, window: ContinuousCloseWindow): List<Candle> {
+        require(marketReady && marketSocket === socket && window.start >= 0) { "行情连接或核对时段已变化" }
+        val load = ChartLoad(emptyList())
+        preloadPage(symbol to window.frame, load, chartBackfillRange(window.start, window.end - 1),
+            historyOnly = true, strictHistory = true)
+        return lock.withLock {
+            check(marketSocket === socket && marketReady && !load.failed && load.complete) { "已收盘 K 线响应不完整" }
+            load.candles.filter { it.timeMs in window.start until window.end }
         }
     }
 
-    /** Read the same completed trade-date bars, only outside every candidate's known trading session. */
-    private suspend fun closedPriceReference(socket: TradovateSocket, symbol: String, names: Set<String>, contracts: List<JsonObject>) {
-        if (lock.withLock { continuousRoutes[symbol]?.spec?.tradeSymbol != null }) return
+    private suspend fun resolveClosedPriceMatch(symbol: String, force: Boolean) {
+        val socket = marketSocket ?: return
+        val (route, priorCheck) = lock.withLock {
+            (continuousRoutes[symbol] ?: return) to continuousCloseChecks[symbol]
+        }
+        val productId = route.productId
+        val previous = route.spec.tradeSymbol ?: route.spec.quoteSymbol
+        fun label(rollover: Boolean) = if (rollover) "疑似换月，正在核对 1m 收盘价" else "正在核对 5m 收盘价与月份"
+        suspend fun pending(status: String, check: ContinuousCloseCheck) = lock.withLock {
+            val current = continuousRoutes[symbol]
+            if (marketSocket === socket && marketReady && !stopped && current?.productId == productId) {
+                continuousCloseChecks[symbol] = check
+                continuousRoutes = continuousRoutes + (symbol to current.copy(spec = current.spec.copy(
+                    tradeSymbol = null, quoteSymbol = current.spec.quoteSymbol?.takeIf { now() < current.validUntil },
+                    tradeSymbolStatus = status)))
+                rebuild()
+            }
+        }
+
+        var rollover = priorCheck?.rollover == true || force && route.validUntil in 1..now()
+        var window = continuousCloseWindow(now(), rollover)
+        var months = priorCheck?.months?.takeIf { !force && it.all { month -> now() < month.expiry } }.orEmpty()
+        pending(label(rollover), ContinuousCloseCheck(months, rollover = rollover))
+        if (force) {
+            lock.withLock { dailyMatches.remove(symbol) }
+            saveDailyMatches()
+        }
         try {
-            val ids = contracts.map { requireNotNull(it.long("contractMaturityId")) }
+            if (months.isEmpty()) months = matchingMonths(symbol, productId)
+            suspend fun evidence(): ContinuousCloseMatch {
+                if (window.start < latestWeeklyOpen(now())) return ContinuousCloseMatch(null, false)
+                val reference = readMatchingCloses(socket, symbol, window)
+                val availableCloses = window.times.count { at -> reference.any { it.timeMs == at && it.close > 0 } }
+                if (availableCloses < window.requiredCloses) return ContinuousCloseMatch(null, false)
+                val dated = coroutineScope {
+                    months.map { month -> async { month.symbol to readMatchingCloses(socket, month.symbol, window) } }
+                        .awaitAll().toMap()
+                }
+                check(continuousCloseWindow(now(), rollover) == window) { "核对期间出现新的已收盘 K 线，等待重试" }
+                return matchContinuousCloses(window, reference, dated, previous)
+            }
+            var match = evidence()
+            if (!rollover && match.rollover) {
+                rollover = true
+                window = continuousCloseWindow(now(), rollover = true)
+                pending(label(rollover), ContinuousCloseCheck(months, rollover = true))
+                match = evidence()
+            }
+            val month = months.firstOrNull { it.symbol == match.month }
+            if (month == null) {
+                if (!rollover && previous == null && (force || priorCheck == null) && closedPriceReference(socket, symbol, months)) return
+                val status = if (rollover) "疑似换月，等待 1m 收盘价唯一匹配" else "等待最近两根 5m 中至少一根唯一匹配"
+                pending(status, ContinuousCloseCheck(months,
+                    nextCheckAt = maxOf(now() + 5_000, window.end + window.frame.millis + CONTINUOUS_CLOSE_GRACE_MS), rollover = rollover))
+                return
+            }
+            lock.withLock {
+                val current = continuousRoutes[symbol] ?: return
+                if (marketSocket !== socket || !marketReady || stopped || current.productId != productId) return
+                val checkedAt = now()
+                check(checkedAt < month.expiry && window.start >= latestWeeklyOpen(checkedAt)) { "核对期间交易时段已变化" }
+                val spec = requireNotNull(contractSpecs[month.id]?.takeIf { it.symbol == month.symbol }) { "匹配月份的合约规格已变化" }
+                val label = if (rollover) "1m 收盘价复核" else "5m 收盘价匹配"
+                continuousRoutes = continuousRoutes + (symbol to current.copy(
+                    spec = spec.copy(symbol = symbol, category = "连续合约", isContinuous = true,
+                        tradeSymbol = month.symbol, quoteSymbol = month.symbol, tradeSymbolStatus = "$label（非券商确认）"),
+                    checkedAt = checkedAt, validUntil = month.expiry))
+                continuousCloseChecks.remove(symbol)
+                dailyMatches.put(symbol, DailyContinuousMatch(productId, month.id, month.symbol, month.expiry, checkedAt))
+                rebuild()
+            }
+            saveDailyMatches()
+            syncWatchQuotes()
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) {
+            pending("月份待确认：${safeMessage(error.message ?: "无法读取已收盘 K 线")}",
+                ContinuousCloseCheck(months, nextCheckAt = now() + 60_000, rollover = rollover))
+        }
+    }
+
+    /** A completed trade date can supply a display reference during a known market break. */
+    private suspend fun closedPriceReference(socket: TradovateSocket, symbol: String, months: List<MatchingMonth>): Boolean {
+        try {
+            val ids = months.map(MatchingMonth::maturityId)
             val rows = (rest("GET", "tradingSession/ldeps?masterids=${ids.joinToString(",")}") as? JsonArray
                 ?: error("交易时段不可用")).map { it.jsonObject }
             val checkedAt = now()
@@ -921,90 +919,64 @@ class TradovateBroker(
             val session = sessions.first()
             suspend fun daily(name: String): List<Candle> {
                 val load = ChartLoad(emptyList())
-                volumeSlots.withPermit { preloadPage(name to Timeframe.D1, load, dailyVolumeRange(session), historyOnly = true) }
+                volumeSlots.withPermit { preloadPage(name to Timeframe.D1, load, dailyVolumeRange(session), historyOnly = true, strictHistory = true) }
                 require(!load.failed && load.complete) { "历史日线不完整" }
                 return load.candles
             }
             val reference = daily(symbol)
-            val dated = mutableMapOf<String, List<Candle>>()
-            for (name in names.sorted()) dated[name] = daily(name)
-            val matched = matchCompletedCloses(session.day, reference, dated) ?: return
-            val savedReference = lock.withLock {
-                val route = continuousRoutes[symbol] ?: return@withLock false
-                if (marketSocket !== socket || !marketReady || route.spec.tradeSymbol != null ||
-                    priceMatchCandidates[symbol] != names || (priceMatchExpirations[symbol]?.get(matched) ?: 0L) <= now()) return@withLock false
-                val contractId = contracts.firstOrNull { it.str("name") == matched }?.long("id") ?: return@withLock false
-                val expiry = priceMatchExpirations[symbol]?.get(matched) ?: return@withLock false
+            val dated = months.associate { it.symbol to daily(it.symbol) }
+            val matched = matchCompletedCloses(session.day, reference, dated) ?: return false
+            val month = months.first { it.symbol == matched }
+            lock.withLock {
+                val route = continuousRoutes[symbol] ?: return false
                 val matchedAt = now()
-                dailyMatches.put(symbol, DailyContinuousMatch(route.productId, contractId, matched, expiry, matchedAt, liveConfirmed = false))
-                priceMatchCandidates[symbol] = setOf(matched)
-                priceMatchExpiry[symbol] = expiry
-                priceMatchers.remove(symbol)
-                priceMatchReady.remove(symbol)
+                if (marketSocket !== socket || !marketReady || route.spec.tradeSymbol != null || month.expiry <= matchedAt) return false
+                dailyMatches.put(symbol, DailyContinuousMatch(route.productId, month.id, matched, month.expiry, matchedAt, liveConfirmed = false))
+                continuousCloseChecks.remove(symbol)
                 continuousRoutes = continuousRoutes + (symbol to route.copy(spec = route.spec.copy(
-                    quoteSymbol = matched, tradeSymbolStatus = "收盘价匹配，待实时核对"), checkedAt = matchedAt, validUntil = expiry))
+                    quoteSymbol = matched, tradeSymbolStatus = "收盘价匹配，待核对"), checkedAt = matchedAt, validUntil = month.expiry))
                 rebuild()
-                true
             }
-            if (!savedReference) return
             saveDailyMatches()
             syncWatchQuotes()
-            schedulePriceMonitors()
+            return true
         } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { /* No completed, unique, same-day evidence: keep the route unresolved. */ }
+        catch (_: Exception) { return false }
     }
 
-    /** Recheck a retained mapping at the weekly Globex open or on manual refresh. */
-    private fun updatePriceRoute(symbol: String) {
-        val route = continuousRoutes[symbol] ?: return
-        val current = route.spec.tradeSymbol ?: route.spec.quoteSymbol.takeIf {
-            route.spec.tradeSymbolStatus?.startsWith("收盘价匹配") == true
+    /** Bound months are checked again at the existing weekly open or by an explicit refresh. */
+    private fun expireContinuousMatches() {
+        val time = now()
+        val week = latestWeeklyOpen(time)
+        var changed = false
+        for ((symbol, route) in continuousRoutes) {
+            if (!usesContinuousPriceMatching(symbol) ||
+                (route.spec.tradeSymbol == null && route.spec.tradeSymbolStatus?.startsWith("收盘价匹配") != true)) continue
+            val expired = time >= route.validUntil
+            val newWeek = route.checkedAt?.let { it < week } == true
+            if (!expired && !newWeek) continue
+            continuousCloseChecks[symbol] = ContinuousCloseCheck(nextCheckAt = if (expired) Long.MAX_VALUE else 0L)
+            if (!expired) dailyMatches.remove(symbol)
+            continuousRoutes = continuousRoutes + (symbol to route.copy(spec = route.spec.copy(
+                tradeSymbol = null, quoteSymbol = route.spec.quoteSymbol.takeUnless { expired },
+                tradeSymbolStatus = if (expired) "已到期，请点击行情更新" else "周一开盘，正在重新匹配"),
+                checkedAt = null, validUntil = route.validUntil))
+            changed = true
         }
-        if (current != null) {
-            if (route.checkedAt?.let { it < latestWeeklyOpen(now()) } == true) {
-                priceMatchReady.remove(symbol); priceMatchExpiry.remove(symbol); priceMatchExpirations.remove(symbol)
-                priceMatchCandidates.remove(symbol); priceMatchers.remove(symbol)
-                dailyMatches.remove(symbol)
-                continuousRoutes = continuousRoutes + (symbol to route.copy(spec = route.spec.copy(
-                    tradeSymbol = null, quoteSymbol = current, tradeSymbolStatus = "周一开盘，正在重新匹配"),
-                    checkedAt = null, validUntil = 0))
-                rebuild()
-                scope.launch { saveDailyMatches(); refreshQuoteWatch(); schedulePriceMonitors() }
-                return
-            }
-            if (priceMatchExpiry[symbol]?.let { now() >= it } == true) {
-                priceMatchReady.remove(symbol); priceMatchExpiry.remove(symbol); priceMatchExpirations.remove(symbol); priceMatchers.remove(symbol)
-                // Keep the candidate entry as a sentinel: do not automatically rematch an expired contract.
-                continuousRoutes = continuousRoutes + (symbol to route.copy(spec = route.spec.copy(tradeSymbol = null, quoteSymbol = null,
-                    tradeSymbolStatus = "已到期，请点击行情更新"), checkedAt = now(), validUntil = 0))
-                rebuild()
-                scope.launch { syncWatchQuotes(); schedulePriceMonitors() }
-            }
-            return
+        if (changed) {
+            rebuild()
+            scope.launch { saveDailyMatches(); syncWatchQuotes() }
         }
-        val mapped = if (symbol in priceMatchReady) priceMatchers[symbol]?.unique(priceMatchCandidates[symbol].orEmpty(), now()) else null
-        if (mapped == null) return
-        val target = contractSpecs.values.firstOrNull { it.symbol == mapped } ?: return
-        val expiry = priceMatchExpirations[symbol]?.get(mapped)?.takeIf { now() < it } ?: return
-        val spec = target.copy(symbol = symbol, category = "连续合约", isContinuous = true,
-            tradeSymbol = mapped, quoteSymbol = mapped, tradeSymbolStatus = "价格匹配（非券商确认）")
-        priceMatchExpiry[symbol] = expiry
-        val matchedAt = now()
-        val contractId = contractSpecs.entries.firstOrNull { it.value.symbol == mapped }?.key ?: return
-        dailyMatches.put(symbol, DailyContinuousMatch(route.productId, contractId, mapped, expiry, matchedAt))
-        continuousRoutes = continuousRoutes + (symbol to route.copy(spec = spec, checkedAt = matchedAt, validUntil = expiry))
-        rebuild()
-        scope.launch { saveDailyMatches() }
-        // Stop the extra chart and unused candidate quotes. The matched contract keeps streaming Bid/Ask.
-        scope.launch { syncWatchQuotes(); schedulePriceMonitors() }
     }
 
     /** Only callers for the same symbol wait on each other; daily chart capacity is shared globally. */
     private suspend fun resolveContinuous(symbol: String, force: Boolean) {
         if (!needsContinuousCheck(symbol, force)) return
         if (usesContinuousPriceMatching(symbol)) {
-            val cached = if (force) null else lock.withLock {
-                continuousRoutes[symbol]?.let { dailyMatches.samePeriod(symbol, it.productId, now()) }
+            val cached = lock.withLock {
+                expireContinuousMatches()
+                if (force || continuousCloseChecks.containsKey(symbol)) null else
+                    continuousRoutes[symbol]?.takeIf { it.spec.tradeSymbol == null }?.let { dailyMatches.samePeriod(symbol, it.productId, now()) }
             }
             if (cached != null) {
                 if (!restoreDailyMatch(symbol)) lock.withLock {
@@ -1012,7 +984,9 @@ class TradovateBroker(
                     if (current != null && marketReady && !stopped &&
                         dailyMatches.samePeriod(symbol, current.productId, now()) == cached &&
                         current.spec.tradeSymbol == null) {
-                        val status = if (now() >= cached.expiry) "已匹配合约到期，请手动更新" else "已保存匹配待核对"
+                        val expired = now() >= cached.expiry
+                        if (expired) continuousCloseChecks[symbol] = ContinuousCloseCheck(nextCheckAt = Long.MAX_VALUE, rollover = true)
+                        val status = if (expired) "已匹配合约到期，请手动更新" else "已保存匹配待核对"
                         continuousRoutes = continuousRoutes + (symbol to current.copy(
                             spec = current.spec.copy(tradeSymbol = null, tradeSymbolStatus = status),
                             checkedAt = now(), validUntil = 0))
@@ -1021,7 +995,11 @@ class TradovateBroker(
                 }
                 return
             }
-            resolvePriceCandidates(symbol, force)
+            if (force || lock.withLock { needsContinuousCheck(symbol, force = false) }) {
+                withContext(HistoryRequestContext { if (force || watching?.first == symbol) 1 else 2 }) {
+                    resolveClosedPriceMatch(symbol, force)
+                }
+            }
             return
         }
         val resolutionSocket = marketSocket ?: return
@@ -1154,9 +1132,8 @@ class TradovateBroker(
         val route = continuousRoutes[source] ?: errorArgument("连续合约映射尚未加载")
         if (usesContinuousPriceMatching(source)) {
             val selected = route.spec.tradeSymbol
-            require(selected != null && source in priceMatchReady &&
-                route.checkedAt?.let { it >= latestWeeklyOpen(now()) && it <= now() } == true &&
-                priceMatchExpiry[source]?.let { now() < it } == true) { "连续合约月份未匹配或已到期，请点击行情更新" }
+            require(selected != null && route.checkedAt?.let { it >= latestWeeklyOpen(now()) && it <= now() } == true &&
+                now() < route.validUntil) { "连续合约月份未匹配或已到期，请点击行情更新" }
             require(selected in subscribedQuotes && selected in realTimeQuoteSymbols && fresh(quotes[selected])) { "匹配月份的实时 Bid/Ask 不可用或已过期" }
         }
         require(route.spec.tradeSymbol != null && (usesContinuousPriceMatching(source) || route.checkedAt?.let { now() >= it && now() < route.validUntil } == true)) { "连续合约月份依据已过期或无法确认，请重新选择连续合约" }
@@ -1382,11 +1359,15 @@ class TradovateBroker(
         val source = symbol
         val load = ChartLoad(emptyList(), startMs, extended = true, maxFreshPages = Int.MAX_VALUE, requireRangeCoverage = true)
         var before = endMs - 1
+        var requests = 0
+        var largestReply = 0
         while (true) {
             lock.withLock { load.beginPage() }
             preloadPage(source to timeframe, load, chartBackfillRange(startMs, before), historyOnly = true)
             val next = lock.withLock {
                 check(!load.failed) { "券商历史数据读取失败，请重试" }
+                requests++
+                largestReply = maxOf(largestReply, load.pageBarCount)
                 if (load.complete) null else checkNotNull(load.nextPageBefore) { "券商历史分页未完成" }
             } ?: break
             check(next <= before && next > startMs) { "券商历史分页未向前推进" }
@@ -1394,7 +1375,8 @@ class TradovateBroker(
         }
         val bars = lock.withLock { load.candles.filter { it.timeMs in startMs until endMs } }
         val warning = if (symbol.startsWith("@")) "券商连续历史的拼接或复权规则未确认" else null
-        return HistoricalRangeResult(bars, warning, cacheable = true)
+        return HistoricalRangeResult(bars, warning, cacheable = true,
+            requestStatistics = HistoricalRequestStatistics(requests, largestReply))
     }
     override fun watch(symbol: String, timeframe: Timeframe) = watchAll(listOf(symbol to timeframe))
 
@@ -1421,7 +1403,7 @@ class TradovateBroker(
                 preloadRunning.values.toList() + listOfNotNull(preloadJob, cacheSaveJob) +
                 streams.flatMap { listOfNotNull(it.gapJob, it.historyTimeout) }
             allJobs.forEach { it.cancel() }
-            val retired = charts.filterValues { selected(it.page.series.first) && !it.page.priceMonitor }
+            val retired = charts.filterValues { selected(it.page.series.first) }
             val ids = retired.values.map { it.wireId } + streams.flatMap { it.cancelIds }
             cancelledChartIds.addAll(retired.keys)
             retired.keys.forEach(charts::remove)
@@ -1456,7 +1438,7 @@ class TradovateBroker(
         chartWatchLock.withLock {
             // Any non-cancellable chart acknowledgement has now finished binding its IDs.
             val late = lock.withLock {
-                val retired = charts.filterValues { selected(it.page.series.first) && !it.page.priceMonitor }
+                val retired = charts.filterValues { selected(it.page.series.first) }
                 cancelledChartIds.addAll(retired.keys)
                 retired.keys.forEach(charts::remove)
                 history = history.filterKeys { !selected(it.first) }
@@ -1778,7 +1760,6 @@ class TradovateBroker(
             chartBackfillJobs.remove(previousFocus)?.cancel()
         }
         (previous - next.toSet()).forEach(::stopWatch)
-        schedulePriceMonitors()
         // The chart the user works on is asked for again on every call, as before; the others only when they are new.
         next.forEachIndexed { index, one ->
             if (index == 0 || one !in previous || one in changedDepth || one == previousFocus)
@@ -1814,8 +1795,6 @@ class TradovateBroker(
                 wakePreload()
                 val socket = marketSocket ?: return@launch
                 if (!marketReady) return@launch
-                val monitors = lock.withLock { charts.values.map { it.page }.filter { it.priceMonitor && it.series.first == symbol }.distinct() }
-                withContext(NonCancellable) { monitors.forEach { cancelCharts(socket, page = it) } }
                 val source = symbol
                 val cacheSeries = chartCacheKey(series, source)
                 val deep = series in extendedHistory
@@ -1856,44 +1835,6 @@ class TradovateBroker(
                     publish()
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (error: Exception) { problem = safeMessage(error.message ?: "行情/历史订阅失败"); publish() }
-            }
-        }
-    }
-
-    /** Lightweight live streams provide price evidence for watch-list symbols that have no open chart. */
-    private fun schedulePriceMonitors() {
-        if (stopped || !marketReady || priceMonitorJob?.isActive == true) return
-        priceMonitorJob = scope.launch {
-            chartWatchLock.withLock {
-                val socket = marketSocket ?: return@withLock
-                if (!marketReady || stopped) return@withLock
-                val requested = quoteWatchSymbols.filter { usesContinuousPriceMatching(it) && it in priceMatchReady && priceMatchers[it] != null && continuousRoutes[it]?.spec?.tradeSymbol == null }.toSet()
-                val open = watched.map { it.first }.toSet()
-                val existing = lock.withLock { charts.values.map { it.page }.filter { it.priceMonitor }.distinct() }
-                for (page in existing) if (page.series.first !in requested || page.series.first in open) {
-                    withContext(NonCancellable) { cancelCharts(socket, page = page) }
-                }
-                val present = lock.withLock { charts.values.map { it.page }.filter { it.priceMonitor }.map { it.series.first }.toSet() }
-                // Limit background chart pressure; a server rejection retries later and never guesses a month.
-                val needed = (requested - open - present).filter { now() >= (priceMonitorRetryAt[it] ?: 0L) }.take((8 - present.size).coerceAtLeast(0))
-                for (symbol in needed) {
-                    if (stopped || !marketReady || marketSocket !== socket || symbol !in quoteWatchSymbols || watched.any { it.first == symbol }) break
-                    try {
-                        val series = symbol to Timeframe.M1
-                        val page = ChartPage(series, ChartLoad(emptyList()), now(), liveOnly = true, historyOnly = false, priceMonitor = true)
-                        withContext(NonCancellable) { requestChart(socket, page, buildJsonObject { put("asMuchAsElements", 1) }) }
-                        priceMonitorRetryAt.remove(symbol)
-                    } catch (cancel: CancellationException) { throw cancel }
-                    catch (_: Exception) {
-                        priceMonitorRetryAt[symbol] = now() + 60_000
-                        lock.withLock {
-                            continuousRoutes[symbol]?.let { route -> if (route.spec.tradeSymbol == null && route.spec.quoteSymbol == null) {
-                                continuousRoutes = continuousRoutes + (symbol to route.copy(spec = route.spec.copy(tradeSymbolStatus = "后台行情不可用，请打开图表重试")))
-                                rebuild()
-                            } }
-                        }
-                    }
-                }
             }
         }
     }
@@ -1969,7 +1910,7 @@ class TradovateBroker(
                 put("symbol", page.sourceSymbol)
                 put("chartDescription", chartDescription(page.series.second))
                 put("timeRange", range)
-            }, historical = !page.liveOnly && !page.priceMonitor, owner = owner)
+            }, historical = !page.liveOnly, owner = owner)
         } catch (error: Exception) {
             lock.withLock { page.load.accept(emptyList(), historical = true, endOfHistory = false, validPacket = false) }
             // An ACK arriving after request timeout cannot be correlated. Closing the socket
@@ -1978,7 +1919,7 @@ class TradovateBroker(
             throw error
         }
         lock.withLock {
-            if (!page.historyOnly && !page.priceMonitor && page.series.first in continuousRoutes) {
+            if (!page.historyOnly && page.series.first in continuousRoutes) {
                 continuousChartProgress[page.series] = now()
                 continuousChartLiveBar.remove(page.series)
             }
@@ -2006,8 +1947,8 @@ class TradovateBroker(
         val pending = lock.withLock {
             val retired = charts.filterValues { when {
                 page != null -> it.page === page
-                series != null -> it.page.series == series && !it.page.priceMonitor
-                else -> it.page.series !in keep && !(it.page.priceMonitor && it.page.series.first in quoteWatchSymbols)
+                series != null -> it.page.series == series
+                else -> it.page.series !in keep
             } }
             cancelledChartIds.addAll(retired.keys)
             retired.forEach { (key, channel) -> pendingChartCancellations[key] = channel.wireId; charts.remove(key) }
@@ -2120,7 +2061,7 @@ class TradovateBroker(
     /** A warm M1 chart may already be running before this RTH period opens. */
     private fun seedRegular(key: Pair<String, Timeframe>, series: RegularSeries) {
         val minutes = charts.values.asSequence().map { it.page }
-            .filter { it.series == (key.first to if (key.second.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1) && !it.priceMonitor && !it.historyOnly }
+            .filter { it.series == (key.first to if (key.second.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1) && !it.historyOnly }
             .map { it.regularMinutes() }.firstOrNull { it.isNotEmpty() }
         if (minutes != null) series.update(minutes, emptyList(), reseed = true)
         publishRegular(key, series)
@@ -2400,10 +2341,11 @@ class TradovateBroker(
     }
 
     /** One page of a background read. Whatever ends the page, its subscription does not outlive it. */
-    private suspend fun preloadPage(series: Pair<String, Timeframe>, load: ChartLoad, range: JsonObject, historyOnly: Boolean) {
+    private suspend fun preloadPage(series: Pair<String, Timeframe>, load: ChartLoad, range: JsonObject, historyOnly: Boolean,
+        strictHistory: Boolean = false) {
         val owner = currentCoroutineContext().job
         val socket = checkNotNull(marketSocket) { "行情连接不可用" }
-        val page = PreloadPage(load, historyOnly)
+        val page = PreloadPage(load, historyOnly, strictHistory)
         var ids = emptyList<JsonPrimitive>()
         var retired = true
         try {
@@ -2425,6 +2367,10 @@ class TradovateBroker(
                     throw error
                 }
                 ids = listOfNotNull(response["historicalId"] as? JsonPrimitive, response["realtimeId"] as? JsonPrimitive).distinct()
+                if (strictHistory) {
+                    check(chartSubscriptionKey(response["historicalId"]) != null) { "已收盘 K 线历史通道缺失" }
+                    check(response.str("mode").let { it == null || it == "RealTime" }) { "历史行情处于延迟模式" }
+                }
                 lock.withLock {
                     page.historicalKey = chartSubscriptionKey(response["historicalId"])
                     page.shared = page.historicalKey == chartSubscriptionKey(response["realtimeId"])
@@ -2567,13 +2513,6 @@ class TradovateBroker(
                 val previous = quoteSides[spec.symbol]
                 if (previous != null && previous.time > time) continue
                 if (listOfNotNull(incomingBid, incomingAsk).any { it <= 0 || it % spec.tickSize != 0L }) continue
-                if (incomingTrade != null && now() - time in -5_000..5_000) {
-                    latestDatedTrade[spec.symbol] = incomingTrade to now()
-                    priceMatchCandidates.filter { (alias, names) -> spec.symbol in names && continuousRoutes[alias]?.spec?.tradeSymbol == null }.keys.forEach { alias ->
-                        priceMatchers[alias]?.trade(spec.symbol, incomingTrade, now())
-                        updatePriceRoute(alias)
-                    }
-                }
                 // A trade or settlement update must not make old bid/ask prices appear fresh for order checks.
                 val bidTime = if (incomingBid != null) time else previous?.bidTime
                 val askTime = if (incomingAsk != null) time else previous?.askTime
@@ -2588,7 +2527,6 @@ class TradovateBroker(
                 if (ask < bid) continue
                 val quoteTime = minOf(bidTime ?: continue, askTime ?: continue)
                 quotes = quotes + (spec.symbol to Quote(bid, ask, quoteTime, next.lastTrade, next.settlement))
-                priceMatchCandidates.filter { (alias, names) -> spec.symbol in names && continuousRoutes[alias]?.spec?.tradeSymbol == null }.keys.forEach(::updatePriceRoute)
             }
         }
         if (frame.str("e") == "md") for (dom in data.array("doms")) {
@@ -2647,6 +2585,7 @@ class TradovateBroker(
         preloadCharts[subscription]?.let { page ->
             // Nothing of a background read reaches the chart or the cache before its last page has ended.
             if (page.ended.isCompleted) return
+            if (page.strictHistory && (subscription != page.historicalKey || chart.str("s") == "s")) return
             val incoming = chartBars(chart)
             val endOfHistory = chart.bool("eoh") == true
             val historical = page.historyOnly || endOfHistory ||
@@ -2669,25 +2608,10 @@ class TradovateBroker(
         val endOfHistory = !page.liveOnly && !page.ended && chart.bool("eoh") == true
         val historical = page.historyOnly || endOfHistory ||
             if (channel.shared) chart.str("s") == "db" || (chart.str("s") !in listOf("", "s") && !page.ended) else channel.historical
-        if (!historical && chart.str("s") != "db" && incoming.isNotEmpty() && incoming.size == chart.array("bars").size && key.first in continuousRoutes && !page.priceMonitor) {
+        if (!historical && chart.str("s") != "db" && incoming.isNotEmpty() && incoming.size == chart.array("bars").size && key.first in continuousRoutes) {
             continuousChartProgress[key] = now()
             incoming.maxOfOrNull(Candle::timeMs)?.let { newest -> continuousChartLiveBar[key] = maxOf(continuousChartLiveBar[key] ?: newest, newest) }
         }
-        // A recent newest bar may seed the one-shot search immediately when the chart loads.
-        if (usesContinuousPriceMatching(key.first) && continuousRoutes[key.first]?.spec?.tradeSymbol == null && incoming.size == chart.array("bars").size) {
-            incoming.maxByOrNull(Candle::timeMs)?.let { bar ->
-                val recentWindow = maxOf(120_000L, key.second.millis + 60_000L)
-                val newer = !historical || (key.first !in latestContinuousWasLive && bar.timeMs >= (latestContinuousBarTime[key.first] ?: 0L))
-                if (newer && now() - bar.timeMs in -5_000..recentWindow) {
-                    latestContinuousPrice[key.first] = bar.close to now()
-                    latestContinuousBarTime[key.first] = bar.timeMs
-                    if (!historical) latestContinuousWasLive.add(key.first)
-                    priceMatchers[key.first]?.chart(bar.close, now())
-                    updatePriceRoute(key.first)
-                }
-            }
-        }
-        if (page.priceMonitor) return
         page.load.accept(incoming, historical, endOfHistory, incoming.size == chart.array("bars").size, countForBackfill = !page.liveOnly)
         val bars = page.load.candles
         if (endOfHistory && !page.load.failed && !page.load.extended) {

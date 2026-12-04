@@ -29,10 +29,11 @@ jobs:
   # produce and deliver the Android release; a v* tag also packages Windows and
   # macOS, publishes the GitHub Release and announces it on Discord.
   # ─── Android ────────────────────────────────────────────────────────────────
-  # Every branch and pull request builds the release APK; only
-  # main/master and v* tag pushes go on to signing and Telegram.
+  # The replay-history preview packages Windows separately.
+  # Only main/master and v* tag pushes go on to signing and Telegram.
   build-android:
     name: Android APK
+    if: github.ref != 'refs/heads/feature/separate-replay-history-cache' && github.head_ref != 'feature/separate-replay-history-cache'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     outputs:

@@ -34,6 +34,15 @@ data class SavedChart(val id: String, val symbols: Map<String, String> = emptyMa
 enum class ChartSession(val label: String) { ELECTRONIC("电子交易时间"), REGULAR("常规交易时间") }
 
 @Serializable
+data class ChartSyncSettings(
+    val symbol: Boolean = false,
+    val interval: Boolean = false,
+    val crosshair: Boolean = true,
+    val time: Boolean = true,
+    val dateRange: Boolean = false,
+)
+
+@Serializable
 data class TradingDayDividerSettings(
     val visible: Boolean = false,
     val color: String = DEFAULT_INDICATOR_GUIDE_COLOR,
@@ -121,9 +130,8 @@ data class ChartPreferences(
     val chartStyles: Map<String, ChartStyle> = emptyMap(),
     /** Price increment count for each chart currently displaying a Range series. */
     val chartRangeTicks: Map<String, Int> = emptyMap(),
-    /** Starred Range intervals share the toolbar with the starred time intervals. */
-    val favoriteRangeTicks: List<Int> = listOf(10, 100, 500, 1000, 2000),
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
+    val workspaceSync: Map<String, ChartSyncSettings> = emptyMap(),
 ) {
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession
     fun styleForChart(chartId: String): ChartStyle = chartStyles[chartId] ?: ChartStyle.CANDLES
@@ -138,13 +146,12 @@ data class ChartPreferences(
         require(drawingLayoutEpochs.size <= MAX_EXTRA_CHARTS && drawingLayoutEpochs.all { (id, value) ->
             id.isNotBlank() && id.length <= 16 && value in 0 until Long.MAX_VALUE
         }) { "绘图布局标识无效" }
-        require(chartSessions.size <= 64 && chartSessions.keys.all { it.isNotBlank() && it.length <= 64 }) { "图表时段设置无效" }
-        require(chartStyles.size <= 64 && chartStyles.keys.all { it.isNotBlank() && it.length <= 64 }) { "图表类型设置无效" }
-        require(chartRangeTicks.size <= 64 && chartRangeTicks.all { (key, ticks) ->
+        val maxWorkspaceCharts = (MAX_EXTRA_CHARTS + 1) * MAX_WORKSPACE_PANES
+        require(chartSessions.size <= maxWorkspaceCharts && chartSessions.keys.all { it.isNotBlank() && it.length <= 64 }) { "图表时段设置无效" }
+        require(chartStyles.size <= maxWorkspaceCharts && chartStyles.keys.all { it.isNotBlank() && it.length <= 64 }) { "图表类型设置无效" }
+        require(chartRangeTicks.size <= maxWorkspaceCharts && chartRangeTicks.all { (key, ticks) ->
             key.isNotBlank() && key.length <= 64 && ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS
         }) { "Range 设置无效" }
-        require(favoriteRangeTicks.size <= MAX_FAVORITES && favoriteRangeTicks.distinct() == favoriteRangeTicks &&
-            favoriteRangeTicks.all { it in 1..com.unitrading.broker.MAX_RANGE_TICKS }) { "Range 收藏无效" }
         require((favoriteLengths + customLengths + listOfNotNull(lastLength)).all { it in 1..Timeframe.MAX_SECONDS }) { "周期超出范围" }
         require(favoriteLengths.distinct() == favoriteLengths && customLengths.distinct() == customLengths) { "周期重复" }
         require(favoriteLengths.size <= MAX_FAVORITES) { "收藏周期最多 $MAX_FAVORITES 个" }
@@ -152,8 +159,11 @@ data class ChartPreferences(
         require(lastSymbols.all { (broker, symbol) -> broker.isNotBlank() && symbol.isNotBlank() && symbol.length <= 64 }) { "上次图表品种无效" }
         require(workspaceOrder.size <= MAX_EXTRA_CHARTS + 1 && workspaceOrder.distinct().size == workspaceOrder.size &&
             workspaceOrder.all { it.isNotBlank() && it.length <= 16 }) { "图表窗口顺序无效" }
+        require(workspaceSync.size <= MAX_EXTRA_CHARTS + 1 && workspaceSync.keys.all { it.isNotBlank() && it.length <= 16 }) {
+            "图表同步设置无效"
+        }
         require(workspaceRatios.size <= MAX_EXTRA_CHARTS + 1 && workspaceRatios.all { (id, ratios) ->
-            id.isNotBlank() && id.length <= 16 && ratios.size <= 16 && ratios.all { (key, value) ->
+            id.isNotBlank() && id.length <= 192 && ratios.all { (key, value) ->
                 key.isNotBlank() && key.length <= 64 && value.isFinite() && value >= 0.2f && value <= 0.8f
             }
         }) { "图表布局比例无效" }
@@ -162,7 +172,7 @@ data class ChartPreferences(
         }) { "图表选择无效" }
         require(workspaceLayouts.size <= MAX_EXTRA_CHARTS + 1 && workspaceLayouts.all { (id, layout) ->
             id.isNotBlank() && id.length <= 16 && layout.length <= 32
-        } && workspaceCells.size <= (MAX_EXTRA_CHARTS + 1) * 3 && workspaceCells.map { it.id }.distinct().size == workspaceCells.size &&
+        } && workspaceCells.size <= (MAX_EXTRA_CHARTS + 1) * (MAX_WORKSPACE_PANES - 1) && workspaceCells.map { it.id }.distinct().size == workspaceCells.size &&
             workspaceCells.all { it.id.isNotBlank() && it.id.length <= 16 && it.timeframeSeconds in 1..Timeframe.MAX_SECONDS &&
                 it.symbols.all { (broker, symbol) -> broker.isNotBlank() && symbol.isNotBlank() && symbol.length <= 64 } } &&
             detachedWorkspaces.size <= MAX_EXTRA_CHARTS && detachedWorkspaces.all { it.isNotBlank() && it.length <= 16 } &&
@@ -189,6 +199,7 @@ data class ChartPreferences(
         const val MAX_FAVORITES = 12
         /** Each chart holds a live subscription at the broker, and brokers cap those. */
         const val MAX_EXTRA_CHARTS = 8
+        const val MAX_WORKSPACE_PANES = 8
     }
 }
 
@@ -196,7 +207,8 @@ class ChartPreferencesController(private val store: SnapshotStore) {
     private val saveMutex = Mutex()
     val error = MutableStateFlow<String?>(null)
     val preferences = MutableStateFlow(try {
-        store.read("chart-v1")?.let { Json.decodeFromString<ChartPreferences>(it).also(ChartPreferences::validate) } ?: ChartPreferences()
+        store.read("chart-v1")?.let { Json { ignoreUnknownKeys = true }.decodeFromString<ChartPreferences>(it).also(ChartPreferences::validate) }
+            ?: ChartPreferences()
     } catch (_: Exception) {
         error.value = "图表设置无法读取，已使用默认周期和图例。"
         ChartPreferences()
@@ -250,15 +262,6 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         persist(next)
     }
 
-    suspend fun toggleRangeFavorite(ticks: Int): Boolean = saveMutex.withLock {
-        require(ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS)
-        val current = preferences.value
-        val favorites = current.favoriteRangeTicks
-        val next = if (ticks in favorites) favorites - ticks else favorites + ticks
-        if (next.size > ChartPreferences.MAX_FAVORITES) { error.value = "收藏 Range 最多 ${ChartPreferences.MAX_FAVORITES} 个"; return@withLock false }
-        persist(current.copy(favoriteRangeTicks = next))
-    }
-
     suspend fun addCustom(timeframe: Timeframe): Boolean = saveMutex.withLock {
         val current = preferences.value
         if (timeframe in current.custom || timeframe in Timeframe.presets) return@withLock true
@@ -306,15 +309,16 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         current.styleForChart(chartId) == style || persist(current.copy(chartStyles = current.chartStyles + (chartId to style)))
     }
 
-    suspend fun setRangeTicksFor(chartId: String, ticks: Int?): Boolean = saveMutex.withLock {
-        require(chartId.isNotBlank() && chartId.length <= 64)
+    suspend fun setRangeTicksFor(chartId: String, ticks: Int?): Boolean = setRangeTicksFor(setOf(chartId), ticks)
+
+    suspend fun setRangeTicksFor(chartIds: Set<String>, ticks: Int?): Boolean = saveMutex.withLock {
+        require(chartIds.all { it.isNotBlank() && it.length <= 64 })
         require(ticks == null || ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS)
         val current = preferences.value
-        val next = if (ticks == null) current.chartRangeTicks - chartId else current.chartRangeTicks + (chartId to ticks)
+        val next = if (ticks == null) current.chartRangeTicks - chartIds else current.chartRangeTicks + chartIds.associateWith { ticks }
         // Setting or leaving Range must not bring back an RTH value inherited from an older layout.
-        val sessions = if (ticks != null || chartId in current.chartRangeTicks) {
-            current.chartSessions + (chartId to ChartSession.ELECTRONIC)
-        } else current.chartSessions
+        val useElectronic = if (ticks != null) chartIds else chartIds.intersect(current.chartRangeTicks.keys)
+        val sessions = current.chartSessions + useElectronic.associateWith { ChartSession.ELECTRONIC }
         (next == current.chartRangeTicks && sessions == current.chartSessions) ||
             persist(current.copy(chartRangeTicks = next, chartSessions = sessions))
     }
@@ -349,12 +353,13 @@ class ChartPreferencesController(private val store: SnapshotStore) {
     /** Persists each tab's layout and subcharts without replacing unrelated preferences. */
     suspend fun setWorkspaces(broker: String, layouts: Map<String, String>, ratios: Map<String, Map<String, Float>>,
         cells: List<Triple<String, String, Timeframe>>, selections: Map<String, String>, detached: Set<String>, selected: String,
-        order: List<String>): Boolean = saveMutex.withLock {
+        order: List<String>, synchronization: Map<String, ChartSyncSettings>? = null): Boolean = saveMutex.withLock {
         val current = preferences.value
         val known = current.workspaceCells.associateBy { it.id }
         val nextCells = cells.map { (id, symbol, frame) -> SavedChart(id, known[id]?.symbols.orEmpty() + (broker to symbol), frame.seconds) }
         val next = current.copy(workspaceLayouts = layouts, workspaceRatios = ratios, workspaceCells = nextCells, workspaceSelections = selections,
-            detachedWorkspaces = detached, selectedWorkspace = selected, workspaceOrder = order)
+            detachedWorkspaces = detached, selectedWorkspace = selected, workspaceOrder = order,
+            workspaceSync = synchronization ?: current.workspaceSync)
         next == current || persist(next)
     }
 

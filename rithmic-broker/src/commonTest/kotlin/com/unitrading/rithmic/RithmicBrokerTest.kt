@@ -176,7 +176,7 @@ class RithmicBrokerTest {
         val requests = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).drop(before)
         assertEquals(3, requests.size)
         assertEquals((start / 1_000).toInt(), requests.first().int(Rf.START_INDEX))
-        assertEquals(((end + Timeframe.M1.millis) / 1_000).toInt(), requests.last().int(Rf.FINISH_INDEX))
+        assertEquals((FAKE_TIME / 1_000).toInt(), requests.last().int(Rf.FINISH_INDEX))
         assertTrue(requests.zipWithNext().all { (a, b) -> a.int(Rf.FINISH_INDEX)!! >= b.int(Rf.START_INDEX)!! })
         assertEquals(1_801, result.candles.size)
         assertTrue(result.candles.all { it.timeMs in start until end })

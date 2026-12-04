@@ -72,8 +72,13 @@ class MobileChartControlsUiTest {
         ImageIO.write(onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(), "png", File(folder, "accounts-collapsed.png"))
         onNodeWithTag("open-order").performClick()
         onNodeWithTag("order-panel").assertExists()
+        mainClock.autoAdvance = false
         onNodeWithTag("minimize-order").performClick()
+        mainClock.advanceTimeBy(1000)
+        onNodeWithTag("minimized-order").assertIsDisplayed()
         onNodeWithTag("close-order").performClick()
+        mainClock.advanceTimeBy(1000)
+        mainClock.autoAdvance = true
         onNodeWithTag("expand-chart-accounts").assertExists()
         onNodeWithTag("nav-0").performClick()
         onNodeWithTag("quick-account-picker").assertIsDisplayed()

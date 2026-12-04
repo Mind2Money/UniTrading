@@ -41,7 +41,7 @@ internal fun AccountContextBar(
         containerColor = if (emphasize) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
         contentColor = if (emphasize) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary)
     val pickerBorder = if (emphasize) Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, pickerShape) else Modifier
-    Row(modifier.heightIn(min = if (dense) 40.dp else 56.dp), verticalAlignment = Alignment.CenterVertically,
+    Row(modifier.heightIn(min = if (dense) 40.dp else 56.dp).guideAnchor(GuideTarget.ACCOUNT), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.weight(1f)) {
             TextButton({ loginMenu = true }, Modifier.fillMaxWidth().then(pickerBorder).testTag("quick-login-picker"), enabled = enabled && allowLoginSwitch,

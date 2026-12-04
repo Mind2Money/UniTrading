@@ -119,20 +119,27 @@ class ChartContextMenuUiTest {
         compose.onNodeWithTag("drawing-menu-visibility-ALL").assertIsNotSelected()
     }
 
-    @Test fun positionDrawingAlwaysRequiresConfirmationAndOrderRiskBlocksCreation() {
-        render(skipConfirmation = true)
+    private fun choosePositionDrawingOrder() {
         compose.runOnIdle { runtime.drawings.chooseTool(com.unitrading.chart.drawing.DrawingTool.LONG_POSITION) }
         val at = pointAt(549_000)
         chart().performMouseInput { click(at) }
         compose.waitUntil(5_000) { runtime.drawings.selected?.tool == com.unitrading.chart.drawing.DrawingTool.LONG_POSITION }
         rightClick(549_000)
         compose.onNodeWithTag("drawing-menu-create-order").performScrollTo().performClick()
+    }
+
+    @Test fun positionDrawingAlwaysRequiresConfirmation() {
+        render(skipConfirmation = true)
+        choosePositionDrawingOrder()
         compose.onNodeWithTag("confirm-action").assertExists()
         assertTrue(broker.placed.isEmpty(), "A drawing must require confirmation even when skip-confirmation is enabled")
-        compose.onNodeWithTag("cancel-order-review").performClick()
+    }
+
+    @Test fun orderRiskBlocksCreationFromPositionDrawing() {
+        render(skipConfirmation = true)
         runBlocking { assertNull(runtime.accountRisk.configureBrackets(broker, "100", com.unitrading.app.AccountBrackets(loss = 100_000_000))) }
-        rightClick(549_000)
-        compose.onNodeWithTag("drawing-menu-create-order").performScrollTo().performClick()
+        choosePositionDrawingOrder()
+        compose.onNodeWithTag("trade-notice").assertTextContains("不能从多头或空头仓位绘图创建挂单", substring = true)
         compose.onNodeWithTag("confirm-action").assertDoesNotExist()
         assertTrue(broker.placed.isEmpty(), "The order-risk mode must prevent creation")
     }

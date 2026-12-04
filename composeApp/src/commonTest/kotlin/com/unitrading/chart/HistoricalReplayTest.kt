@@ -8,6 +8,23 @@ class HistoricalReplayTest {
         minLotsHundredths = 100, lotStepHundredths = 100, commissionMicrosPerLot = 500_000)
     private val start = Candle(1, 10_000, 10_025, 9_975, 10_000)
 
+    @Test fun oneBarsMatchingLeavesOtherProductsPositionsAndOrdersAlone() {
+        val crude = spec.copy(symbol = "@MCL", tickSize = 1, tickValueMicrosPerLot = 1_000_000)
+        val oilBar = Candle(1, 7_500, 7_510, 7_490, 7_500)
+        val opened = ReplayState(0)
+            .open(spec, start, Side.BUY, 100, 9_950, null)
+            .open(crude, oilBar, Side.SELL, 100, 7_555, 7_450)
+            .enqueue(crude, Side.SELL, OrderKind.LIMIT, 100, 7_520, null, null, 7_500)
+        val equityStopBar = Candle(2, 10_000, 10_050, 9_925, 9_950)
+        val local = opened.forInstrument(spec).advance(spec, equityStopBar)
+        val portfolio = opened.replaceInstrument(spec, local)
+        assertEquals(spec.symbol, portfolio.trades.single().position.symbol)
+        assertEquals(crude.symbol, portfolio.positions.single().symbol)
+        assertEquals(crude.symbol, portfolio.pending.single().symbol)
+        // A plain ledger advance is also safe when another product is present.
+        assertEquals(portfolio, opened.advance(spec, equityStopBar))
+    }
+
     @Test fun simulatedStopAndTargetUseWorstCaseWhenBothTouch() {
         val state = ReplayState(0).open(spec, start, Side.BUY, 100, 9_950, 10_050)
         val done = state.advance(spec, Candle(2, 10_000, 10_075, 9_925, 10_000))

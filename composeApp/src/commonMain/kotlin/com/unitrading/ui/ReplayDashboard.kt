@@ -154,8 +154,9 @@ internal fun ReplayDashboard(record: ReplayRecord, modifier: Modifier = Modifier
                 Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f)) {
                         Text("${trade.symbol} · ${if (trade.side == Side.BUY) "多" else "空"} · ${formatFixed(trade.lotsHundredths, 2)}", fontWeight = FontWeight.Medium)
-                        val entry = record.priceDecimals?.let { formatFixed(trade.entryPrice, it) } ?: "—"
-                        val exit = record.priceDecimals?.let { formatFixed(trade.exitPrice, it) } ?: "—"
+                        val decimals = record.tradePriceDecimals[trade.symbol] ?: record.priceDecimals
+                        val entry = decimals?.let { formatFixed(trade.entryPrice, it) } ?: "—"
+                        val exit = decimals?.let { formatFixed(trade.exitPrice, it) } ?: "—"
                         Text("平仓 ${dateTime(trade.closedAtMs)} · $entry → $exit · ${trade.reason}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text(trade.netPnlMicros?.let { money(it, true) } ?: "—", color = if ((trade.netPnlMicros ?: 0) >= 0) ReplayGreen else ReplayRed)
