@@ -82,18 +82,26 @@ class MarketWatchConcurrencyTest {
                         "md/getChart" -> {
                             val body = json(text.substringAfter("\n\n"))
                             val symbol = requireNotNull(body.str("symbol"))
-                            assertEquals(5L, body["chartDescription"]!!.jsonObject.long("elementSize"))
+                            val description = body["chartDescription"]!!.jsonObject
                             val range = body["timeRange"]!!.jsonObject
                             val start = requireNotNull(range.str("asFarAsTimestamp")?.let(::timestamp))
-                            assertEquals(start + 599_999L, range.str("closestTimestamp")?.let(::timestamp))
+                            val daily = description.str("underlyingType") == "DailyBar"
+                            if (!daily) {
+                                assertEquals(5L, description.long("elementSize"))
+                                assertEquals(start + 599_999L, range.str("closestTimestamp")?.let(::timestamp))
+                                closedBarRequests.add(symbol)
+                            }
                             val id = ++nextChart
-                            closedBarRequests.add(symbol)
                             activeCharts.add(id)
                             val alias = symbol.startsWith("@")
                             val root = if (alias) symbol.removePrefix("@") else roots.first { symbol.startsWith(it) }
                             val base = 5500 + roots.indexOf(root) * 100 +
                                 if (alias || symbol.endsWith("Z6")) 0 else if (symbol.endsWith("H7")) 10 else 20
-                            val bars = (0..1).joinToString(",") { index ->
+                            val bars = if (daily) {
+                                val time = kotlin.time.Instant.fromEpochMilliseconds(start)
+                                val volume = if (alias || symbol.endsWith("Z6")) 1000 else 10
+                                """{"timestamp":"$time","open":$base,"high":$base,"low":$base,"close":$base,"upVolume":$volume,"downVolume":0}"""
+                            } else (0..1).joinToString(",") { index ->
                                 val time = kotlin.time.Instant.fromEpochMilliseconds(start + index * 300_000L)
                                 val price = base + index * 0.25
                                 """{"timestamp":"$time","open":$price,"high":$price,"low":$price,"close":$price}"""

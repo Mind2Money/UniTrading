@@ -23,7 +23,11 @@ class ContinuousContractsTest {
         var currentDailyBar = false
         var currentOnlySymbols = emptySet<String>()
         var quoteAtClock = false
-        var closedPriceFixture = false
+        var closedPriceFixture = true
+        var boundBroker: TradovateBroker? = null
+        var fingerprintValues = emptyMap<String, Pair<Int, Int>>()
+        var fingerprintByDate = emptyMap<Pair<String, String>, Pair<Int, Int>>()
+        var dailyMissingClose = emptySet<String>()
         var fiveMinuteCloses = emptyMap<String, List<Long?>>()
         var oneMinuteCloses = emptyMap<String, List<Long?>>()
         var closeHistoryMode: String? = "RealTime"
@@ -61,7 +65,7 @@ class ContinuousContractsTest {
         val contracts get() = (if (fourMonths) listOf("Z6", "H7", "J7", "M7") else listOf("Z6", "H7")).mapIndexed { i, month ->
             json("""{"id":${200+i},"name":"$root$month","contractMaturityId":${300+i}}""")
         }
-        val sessions get() = sessionRows ?: listOf(300L, 301L).flatMap { id -> (28..31).map { day ->
+        val sessions get() = sessionRows ?: maturities.map { requireNotNull(it.long("id")) }.flatMap { id -> (28..31).map { day ->
             json("""{"contractMaturityId":$id,"tradeDate":{"year":2026,"month":12,"day":$day},"startTime":"2026-12-${day-1}T23:30Z","openTime":"2026-12-${day-1}T23:00Z","closeTime":"2026-12-${day}T23:29Z","endTime":"2026-12-${day}T23:00Z"}""")
         } }
         init {
@@ -189,8 +193,12 @@ class ContinuousContractsTest {
                     // Deliver data before the response to exercise subscription registration races.
                     val bars = when {
                         closedPriceFixture -> {
-                            val value = if (body.str("symbol") == "@MES" || body.str("symbol") == "MESZ6") 5500 else 5400
-                            """[{"timestamp":"$barTime","open":$value,"high":$value,"low":$value,"close":$value,"upVolume":1,"downVolume":0}]"""
+                            val name = body.str("symbol").orEmpty()
+                            val (value, count) = fingerprintByDate[name to barTime.take(10)] ?: fingerprintValues[name]
+                                ?: (if (name == "@$root" || name == "${root}Z6") 5500 to 1000 else 5400 to 10)
+                            val close = if (name in dailyMissingClose) "" else ",\"close\":$value"
+                            val down = if (missingVolume) "" else ",\"downVolume\":0"
+                            """[{"timestamp":"$barTime","open":$value,"high":$value,"low":$value$close,"upVolume":$count$down}]"""
                         }
                         // The API treats a count limit as a different time-range strategy.
                         // Mixing it with bounds may return only the current, unfinished bar.
@@ -213,6 +221,126 @@ class ContinuousContractsTest {
         val values = mutableMapOf<String, String>()
         override suspend fun read(key: String) = values[key]
         override suspend fun write(key: String, value: String) { values[key] = value }
+    }
+
+    @Test fun loginDailyMatchEnablesDatedQuotesWhileBackgroundIsWaiting() = runTest {
+        val wire = Wire().apply { closedPriceFixture = true; closeHistoryComplete = false; matchFiveMinuteCloses(); quoteAtClock = true }
+        val broker = ready(wire)
+        advanceTimeBy(20_000); runCurrent()
+        val alias = broker.instruments.single { it.symbol == "@MES" }
+        assertEquals("MESZ6", alias.executionSymbol)
+        assertEquals("MESZ6", alias.quoteSymbol)
+        assertTrue("MESZ6" in wire.quoteSubscriptions)
+        assertTrue(broker.openSession("100").preview(request()).valid, "Background review cannot block a matched live quote")
+        assertTrue(wire.dailyRequests.any { it.str("symbol") == "@MES" })
+        assertTrue(wire.closeRequests.any { it.str("symbol") == "@MES" })
+        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+    }
+
+    @Test fun loginDailyMatchRetainsMonthAfterFiveUnsuccessfulReviews() = runTest {
+        val wire = Wire().apply { closedPriceFixture = true; quoteAtClock = true }
+        val broker = ready(wire)
+        advanceTimeBy(120_000); runCurrent()
+        val referenceReads = wire.closeRequests.count { it.str("symbol") == "@MES" }
+        assertEquals(5, referenceReads, "There must be no sixth background comparison")
+        val alias = broker.instruments.single { it.symbol == "@MES" }
+        assertEquals("MESZ6", alias.executionSymbol)
+        assertEquals("MESZ6", alias.quoteSymbol)
+        assertTrue(alias.tradeSymbolStatus.orEmpty().contains("保留"))
+        advanceTimeBy(120_000); runCurrent()
+        assertEquals(referenceReads, wire.closeRequests.count { it.str("symbol") == "@MES" })
+    }
+
+    @Test fun loginDailyMatchBackgroundConfirmsSameMonthAndStops() = runTest {
+        val wire = Wire().apply { closedPriceFixture = true; quoteAtClock = true; matchFiveMinuteCloses("MESZ6") }
+        val broker = ready(wire)
+        advanceTimeBy(30_000); runCurrent()
+        val instrument = broker.instruments.single { it.symbol == "@MES" }
+        assertEquals("MESZ6", instrument.executionSymbol)
+        assertTrue(instrument.tradeSymbolStatus.orEmpty().contains("5m"))
+        val requests = wire.closeRequests.size
+        assertTrue(requests > 0)
+        advanceTimeBy(120_000); runCurrent()
+        assertEquals(requests, wire.closeRequests.size)
+    }
+
+    @Test fun loginDailyMatchBackgroundChangesMonthOnlyAfterOneMinuteConfirmation() = runTest {
+        val wire = Wire().apply {
+            closedPriceFixture = true; quoteAtClock = true
+            matchFiveMinuteCloses("MESH7")
+            val new = listOf(550_000L, 550_025L, 550_050L)
+            val old = listOf(549_900L, 549_925L, 549_950L)
+            oneMinuteCloses = mapOf("@MES" to new, "MESZ6" to old, "MESH7" to new)
+        }
+        val broker = ready(wire)
+        advanceTimeBy(30_000); runCurrent()
+        val alias = broker.instruments.single { it.symbol == "@MES" }
+        assertEquals("MESH7", alias.executionSymbol)
+        assertEquals("MESH7", alias.quoteSymbol)
+        assertTrue(alias.tradeSymbolStatus.orEmpty().contains("1m"))
+        assertTrue("MESH7" in wire.quoteSubscriptions)
+        assertTrue(wire.closeRequests.any { it["chartDescription"]!!.jsonObject.long("elementSize") == 1L })
+        val session = broker.openSession("100")
+        assertFalse(session.preview(request()).valid, "An order prepared for the old month must be rejected")
+        assertTrue(session.preview(request().copy(symbol = "MESH7")).valid)
+    }
+
+    @Test fun loginDailyMatchManualRefreshUsesClosedBarsAndKeepsOldMonthOnFailure() = runTest {
+        val wire = Wire().apply { closedPriceFixture = true; quoteAtClock = true; closeHistoryComplete = false; matchFiveMinuteCloses() }
+        val broker = ready(wire)
+        advanceTimeBy(20_000); runCurrent()
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        wire.closeHistoryComplete = true
+        wire.fiveMinuteCloses = emptyMap()
+        val before = wire.dailyRequests.size
+        broker.refreshContinuousQuotes(setOf("@MES"))
+        runCurrent()
+        assertEquals(before, wire.dailyRequests.size, "Manual refresh uses 5m/1m rather than daily fingerprints")
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertTrue(broker.openSession("100").preview(request()).valid)
+        assertTrue(broker.instruments.single { it.symbol == "@MES" }.tradeSymbolStatus.orEmpty().contains("保留"))
+    }
+
+    @Test fun loginDailyMatchRequiresCompleteCloseAndVolume() = runTest {
+        for (missingClose in listOf(true, false)) {
+            val wire = Wire().apply {
+                closedPriceFixture = true; quoteAtClock = true
+                if (missingClose) dailyMissingClose = setOf("@MES") else missingVolume = true
+            }
+            val broker = ready(wire)
+            advanceTimeBy(30_000); runCurrent()
+            assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+            assertFalse(broker.openSession("100").preview(request()).valid)
+            assertTrue(wire.closeRequests.isEmpty(), "An invalid daily result must not be treated as a bound route")
+        }
+    }
+
+    @Test fun loginDailyMatchCannotUsePriorDayIfLatestDayDoesNotMatch() = runTest {
+        val wire = Wire().apply {
+            fingerprintValues = mapOf("@MES" to (5500 to 1000), "MESZ6" to (5400 to 900), "MESH7" to (5300 to 100))
+            fingerprintByDate = mapOf(
+                ("@MES" to "2026-12-28") to (5400 to 900),
+                ("MESZ6" to "2026-12-28") to (5400 to 900),
+            )
+        }
+        val broker = ready(wire)
+        advanceTimeBy(30_000); runCurrent()
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertTrue(wire.closeRequests.isEmpty())
+        assertFalse(broker.openSession("100").preview(request()).valid)
+    }
+
+    @Test fun loginDailyMatchManualRefreshSupersedesPendingDailyRequest() = runTest {
+        val wire = Wire().apply { endHistory = false; quoteAtClock = true }
+        val broker = ready(wire)
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        wire.endHistory = true
+        wire.matchFiveMinuteCloses("MESH7")
+        broker.refreshContinuousQuotes(setOf("@MES")); runCurrent()
+        assertEquals("MESH7", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        advanceTimeBy(30_000); runCurrent()
+        assertEquals("MESH7", broker.instruments.single { it.symbol == "@MES" }.executionSymbol,
+            "An older daily response must not overwrite a newer manual result")
     }
 
     @Test fun legacyEvidenceDropsVolumesButRetainsDisplayOnlyLeaders() = runTest {
@@ -272,6 +400,7 @@ class ContinuousContractsTest {
     }
     private suspend fun TestScope.ready(wire: Wire, cache: CandleCacheStore? = null): TradovateBroker {
         val broker = broker(wire, cache)
+        wire.boundBroker = broker
         broker.connect()
         broker.watch("@${wire.root}", Timeframe.M5)
         advanceTimeBy(5_000)
@@ -283,150 +412,109 @@ class ContinuousContractsTest {
     private suspend fun TestScope.matchIndex(wire: Wire) {
         wire.matchFiveMinuteCloses()
         wire.clock += Timeframe.M5.millis
+        requireNotNull(wire.boundBroker).refreshContinuousQuotes(setOf("@${wire.root}"))
         advanceTimeBy(5_000)
         runCurrent()
-        val at = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
-        wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$at","open":5500.50,"high":5500.50,"low":5500.50,"close":5500.50}]}]}}]""")
         wire.delegate.market.quote(time = wire.clock)
         runCurrent()
     }
 
-    @Test fun sameDayCachedMatchRestoresWithoutRankingAndStillRequiresLiveQuotes() = runTest {
+    @Test fun loginRechecksSavedMatchesAndStillRequiresLiveQuotes() = runTest {
         val cache = MemoryCache()
-        val wire = Wire()
-        val key = "continuous-daily-v1-demo-42"
-        val saved = DailyContinuousMatches(cache, key)
-        saved.load()
-        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
-            timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
-        saved.save(saved.snapshot())
-        val broker = ready(wire, cache)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals(0, wire.mappingRequests)
-        assertTrue(wire.quoteSubscriptions.contains("MESZ6"))
-        assertFalse(wire.quoteSubscriptions.contains("MESH7"))
-        wire.clock += 60_000
-        assertFalse(broker.openSession("100").preview(request()).valid, "A restored mapping still needs fresh Bid/Ask")
-        broker.refreshContinuousQuotes(setOf("@MES"))
-        runCurrent()
-        assertTrue(wire.mappingRequests > 0, "Manual refresh performs a new match")
-        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-    }
-
-    @Test fun transientMetadataFailureKeepsSavedMatchAndDoesNotRematch() = runTest {
-        val cache = MemoryCache()
-        val wire = Wire()
+        val wire = Wire().apply { quoteAtClock = true }
         val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
         saved.load()
-        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
-            timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
+        saved.put("@MES", DailyContinuousMatch(400, 201, "MESH7", timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
         saved.save(saved.snapshot())
-        wire.failSavedContractLookup = true
         val broker = ready(wire, cache)
-        assertEquals(0, wire.mappingRequests, "An unavailable metadata check must not rerun matching")
-        val pending = broker.instruments.single { it.symbol == "@MES" }
-        assertNull(pending.executionSymbol)
-        assertEquals("已保存匹配待核对", pending.tradeSymbolStatus)
-        assertFalse(broker.openSession("100").preview(request()).valid)
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertTrue(wire.dailyRequests.any { it.str("symbol") == "@MES" })
+        assertTrue(broker.openSession("100").preview(request()).valid)
+        wire.clock += 60_000
+        assertFalse(broker.openSession("100").preview(request()).valid, "A daily match still needs fresh Bid/Ask")
+    }
 
-        wire.failSavedContractLookup = false
-        wire.clock += 61_000
-        broker.refreshContinuous("@MES")
-        advanceTimeBy(5_000)
-        runCurrent()
-        assertEquals(0, wire.mappingRequests, "Rechecking the saved contract must not rank candidates")
+    @Test fun loginDoesNotReuseSavedMonthWhenMetadataFails() = runTest {
+        val cache = MemoryCache()
+        val wire = Wire().apply { failMapping = true; quoteAtClock = true }
+        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
+        saved.load()
+        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6", timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
+        saved.save(saved.snapshot())
+        val broker = ready(wire, cache)
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertFalse(broker.openSession("100").preview(request()).valid)
+        wire.failMapping = false
+        matchIndex(wire)
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
     }
 
     @Test fun openAppKeepsMatchOverDayBoundaryAndNextLoginRematches() = runTest {
         val cache = MemoryCache()
-        val wire = Wire().apply { clock = timestamp("2026-12-30T23:59:00Z")!! }
-        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
-        saved.load()
-        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
-            timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
-        saved.save(saved.snapshot())
+        val wire = Wire().apply { clock = timestamp("2026-12-30T23:59:00Z")!!; quoteAtClock = true; matchFiveMinuteCloses() }
         val broker = ready(wire, cache)
+        advanceTimeBy(20_000); runCurrent()
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals(0, wire.mappingRequests)
-
+        val before = wire.dailyRequests.size
         wire.clock = timestamp("2026-12-31T00:00:01Z")!!
         wire.delegate.market.quote(time = wire.clock)
-        advanceTimeBy(10_000)
-        runCurrent()
+        advanceTimeBy(10_000); runCurrent()
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals(0, wire.mappingRequests, "Leaving the app open does not trigger another match")
-        assertTrue(broker.openSession("100").preview(request()).valid, "The retained match can use fresh quotes")
-
-        val nextLoginWire = Wire().apply { clock = wire.clock }
-        val nextLogin = ready(nextLoginWire, cache)
-        advanceTimeBy(10_000)
-        runCurrent()
-        assertTrue(nextLoginWire.mappingRequests > 0, "A login after Beijing 08:00 requests a new match")
-        assertNull(nextLogin.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals(before, wire.dailyRequests.size, "A day boundary alone does not trigger another daily match")
+        assertTrue(broker.openSession("100").preview(request()).valid)
+        val nextWire = Wire().apply { clock = wire.clock; quoteAtClock = true }
+        val next = ready(nextWire, cache)
+        advanceTimeBy(10_000); runCurrent()
+        assertTrue(nextWire.dailyRequests.any { it.str("symbol") == "@MES" })
+        assertEquals("MESZ6", next.instruments.single { it.symbol == "@MES" }.executionSymbol)
     }
 
     @Test fun expiryClearsTheQuoteMonthAndWaitsForManualRefresh() = runTest {
         val expiry = timestamp("2027-03-20T00:00:00Z")!!
-        val wire = Wire().apply { clock = expiry - 60_000 }
-        val cache = MemoryCache()
-        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
-        saved.load()
-        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6", expiry, wire.clock))
-        saved.save(saved.snapshot())
-        val broker = ready(wire, cache)
+        val wire = Wire().apply { quoteAtClock = true; matchFiveMinuteCloses() }
+        val broker = ready(wire)
+        advanceTimeBy(30_000); runCurrent()
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        val before = wire.mappingRequests
         wire.clock = expiry + 1
-        advanceTimeBy(70_000); runCurrent()
+        advanceTimeBy(5_000); runCurrent()
         val expired = broker.instruments.single { it.symbol == "@MES" }
         assertNull(expired.executionSymbol)
         assertNull(expired.quoteSymbol)
         assertEquals("已到期，请点击行情更新", expired.tradeSymbolStatus)
-        assertEquals(0, wire.mappingRequests)
-        assertTrue(wire.closeRequests.isEmpty())
+        assertEquals(before, wire.mappingRequests)
     }
 
-    @Test fun runningAppRematchesOnceAtWeeklyOpen() = runTest {
-        val cache = MemoryCache()
-        val open = timestamp("2026-12-27T23:00:00Z")!!
-        val wire = Wire().apply { clock = open - 60_000 }
-        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
-        saved.load()
-        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
-            timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
-        saved.save(saved.snapshot())
-        val broker = ready(wire, cache)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals(0, wire.mappingRequests)
-        wire.clock = open + 1000
-        assertFalse(broker.openSession("100").preview(request()).valid, "Last week's mapping is not authorized")
-        advanceTimeBy(15_000)
-        runCurrent()
-        assertTrue(wire.mappingRequests > 0, "Weekly opening triggers a background match")
-        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        val requested = wire.mappingRequests
-        advanceTimeBy(10_000)
-        runCurrent()
-        assertEquals(requested, wire.mappingRequests, "The unresolved match is not restarted on every tick")
-    }
-
-    @Test fun usesFiveMinuteClosedBarsAndIgnoresLivePriceAgreement() = runTest {
-        val wire = Wire()
+    @Test fun weeklyOpenDoesNotStartAnotherAutomaticMatch() = runTest {
+        val wire = Wire().apply { quoteAtClock = true; matchFiveMinuteCloses() }
         val broker = ready(wire)
+        advanceTimeBy(30_000); runCurrent()
+        val mappings = wire.mappingRequests
+        val closes = wire.closeRequests.size
+        wire.clock = timestamp("2027-01-03T23:00:01Z")!!
+        wire.delegate.market.quote(time = wire.clock)
+        advanceTimeBy(15_000); runCurrent()
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals(mappings, wire.mappingRequests)
+        assertEquals(closes, wire.closeRequests.size)
+        assertTrue(broker.openSession("100").preview(request()).valid)
+    }
+
+    @Test fun manualReviewUsesFiveMinuteClosedBarsAndIgnoresLivePriceAgreement() = runTest {
+        val wire = Wire().apply { quoteAtClock = true }
+        val broker = ready(wire)
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
         val at = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
-        wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$at","open":5500,"high":5501,"low":5499,"close":5500.50}]}]}}]""")
-        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Trade":{"price":5500.50},"Bid":{"price":5500.50},"Offer":{"price":5500.75}}},{"contractId":201,"timestamp":"$at","entries":{"Trade":{"price":5499.50}}}]}}]""")
+        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":201,"timestamp":"$at","entries":{"Trade":{"price":5500.50}}}]}}]""")
         runCurrent()
-        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
         wire.includeLiveClosePacket = true
         matchIndex(wire)
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
         assertTrue(wire.closeRequests.all { it["chartDescription"]!!.jsonObject.long("elementSize") == 5L })
         assertTrue(wire.closeIds.all { it in wire.cancelledCharts })
-        val session = broker.openSession("100")
-        assertTrue(session.preview(request()).valid)
-        assertFalse(session.preview(request().copy(symbol = "MESH7")).valid)
-        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+        assertFalse(broker.openSession("100").preview(request().copy(symbol = "MESH7")).valid)
     }
 
     @Test fun usesOneMatchingFiveMinuteCloseWhenTheOtherIsMissingOrDifferent() = runTest {
@@ -444,76 +532,63 @@ class ContinuousContractsTest {
         }
     }
 
-    @Test fun closedPriceReferenceDisplaysLastQuoteButNeverAuthorizesOrder() = runTest {
-        val wire = Wire().apply { closedPriceFixture = true; clock = timestamp("2026-12-31T23:15:00Z")!! }
+    @Test fun dailyFingerprintAuthorizesOnlyFreshCompleteDatedQuote() = runTest {
+        val wire = Wire().apply { quoteAtClock = true }
         val broker = ready(wire)
-        advanceTimeBy(8_000); runCurrent()
-        val symbol = broker.instruments.single { it.symbol == "@MES" }
-        assertEquals("MESZ6", symbol.quoteSymbol)
-        assertNull(symbol.executionSymbol, "Daily close agreement is only a display reference")
-        wire.delegate.market.quote(time = wire.clock - 60_000)
-        runCurrent()
-        val quote = assertNotNull(broker.market.value.quotes["MESZ6"])
-        assertTrue(wire.clock - quote.timeMs >= 60_000)
-        val at = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
-        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Bid":{"price":5500}}}]}}]""")
-        runCurrent()
-        assertTrue(wire.clock - assertNotNull(broker.market.value.quotes["MESZ6"]).timeMs >= 60_000,
-            "A fresh bid must not make an old ask tradable")
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
         val session = broker.openSession("100")
+        assertTrue(session.preview(request()).valid)
+        wire.clock += 60_000
         assertFalse(session.preview(request()).valid)
-        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
-    }
-
-    @Test fun closedReferenceIsSavedAndReusedOnSameDayWithoutMatchingAgain() = runTest {
-        val cache = MemoryCache()
-        val firstWire = Wire().apply { closedPriceFixture = true; clock = timestamp("2026-12-31T23:15:00Z")!! }
-        val first = ready(firstWire, cache)
-        advanceTimeBy(8_000); runCurrent()
-        assertEquals("MESZ6", first.instruments.single { it.symbol == "@MES" }.quoteSymbol)
-        assertTrue(firstWire.mappingRequests > 0)
-        assertNotNull(cache.values["continuous-daily-v1-demo-42"])
-
-        val secondWire = Wire().apply { closedPriceFixture = true; clock = firstWire.clock }
-        val second = ready(secondWire, cache)
-        val restored = second.instruments.single { it.symbol == "@MES" }
-        assertEquals("MESZ6", restored.quoteSymbol)
-        assertNull(restored.executionSymbol, "A cached close-price reference must not authorize orders")
-        assertEquals(0, secondWire.mappingRequests, "Restart must reuse the reference without looking up candidate months")
-        assertFalse(second.openSession("100").preview(request()).valid)
-        second.refreshContinuousQuotes(setOf("@MES"))
+        val at = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
+        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Bid":{"price":5500.50}}}]}}]""")
         runCurrent()
-        assertTrue(secondWire.mappingRequests > 0, "Manual refresh still starts a new match")
+        assertFalse(session.preview(request()).valid, "A fresh bid must not make an old ask tradable")
     }
 
-    @Test fun closedBarMatchIsSavedAndReusedAfterBrokerRestart() = runTest {
+    @Test fun nextLoginUsesFreshDailyDataInsteadOfSavedReference() = runTest {
         val cache = MemoryCache()
-        val firstWire = Wire()
+        val firstWire = Wire().apply { quoteAtClock = true }
         val first = ready(firstWire, cache)
-        matchIndex(firstWire)
+        advanceTimeBy(10_000); runCurrent()
         assertEquals("MESZ6", first.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        val secondWire = Wire().apply { clock = firstWire.clock }
+        val secondWire = Wire().apply {
+            quoteAtClock = true
+            fingerprintValues = mapOf("@MES" to (5500 to 1000), "MESZ6" to (5400 to 10), "MESH7" to (5500 to 1000))
+        }
         val second = ready(secondWire, cache)
-        assertEquals("MESZ6", second.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertEquals(0, secondWire.mappingRequests)
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals("MESH7", second.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertTrue(secondWire.dailyRequests.any { it.str("symbol") == "@MES" })
     }
 
-    @Test fun runningAppRematchesSavedClosedReferenceAtWeeklyOpen() = runTest {
-        val cache = MemoryCache()
-        val open = timestamp("2026-12-27T23:00:00Z")!!
-        val wire = Wire().apply { clock = open - 60_000 }
-        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
-        saved.load()
-        saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6", timestamp("2027-03-20T00:00:00Z")!!,
-            wire.clock, liveConfirmed = false))
-        saved.save(saved.snapshot())
-        val broker = ready(wire, cache)
-        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.quoteSymbol)
-        assertEquals(0, wire.mappingRequests)
-        wire.clock = open + 1_000
-        advanceTimeBy(15_000); runCurrent()
-        assertTrue(wire.mappingRequests > 0)
-        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+    @Test fun verifiedMonthIsNotRepeatedWhileAppRemainsOpen() = runTest {
+        val wire = Wire().apply { matchFiveMinuteCloses() }
+        val broker = ready(wire)
+        advanceTimeBy(30_000); runCurrent()
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        val daily = wire.dailyRequests.size
+        val closed = wire.closeRequests.size
+        wire.clock += 86_400_000
+        advanceTimeBy(30_000); runCurrent()
+        assertEquals(daily, wire.dailyRequests.size)
+        assertEquals(closed, wire.closeRequests.size)
+    }
+
+    @Test fun previousTradingDayOnlyDisambiguatesALatestDayTie() = runTest {
+        val wire = Wire().apply {
+            fingerprintValues = mapOf("@MES" to (5500 to 1000), "MESZ6" to (5500 to 1000), "MESH7" to (5500 to 1000))
+            fingerprintByDate = mapOf(
+                ("@MES" to "2026-12-28") to (5400 to 900),
+                ("MESZ6" to "2026-12-28") to (5400 to 900),
+                ("MESH7" to "2026-12-28") to (5300 to 100),
+            )
+        }
+        val broker = ready(wire)
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertTrue(wire.dailyRequests.any { it["timeRange"]!!.jsonObject.str("asFarAsTimestamp")?.startsWith("2026-12-28") == true })
     }
 
     @Test fun continuousChartAndDatedExecutionUseSeparateSymbols() = runTest {
@@ -523,9 +598,9 @@ class ContinuousContractsTest {
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
         assertEquals("@MES", json(wire.delegate.market.bodies.getValue("md/getChart")).str("symbol"))
         assertTrue("MESZ6" in wire.quoteSubscriptions, "The matched dated contract must be subscribed")
-        assertEquals(2, broker.history("@MES", Timeframe.M5).size)
+        assertTrue(broker.history("@MES", Timeframe.M5).isNotEmpty())
         assertTrue(broker.history("MESZ6", Timeframe.M5).isEmpty())
-        assertTrue(wire.dailyRequests.isEmpty(), "Live matching does not request volume rankings")
+        assertTrue(wire.dailyRequests.any { it.str("symbol") == "@MES" }, "The login match uses completed daily history")
         assertNull(broker.market.value.quotes["@MES"], "Do not invent a continuous Bid/Ask")
         val session = broker.openSession("100")
         assertTrue(session.preview(request()).valid)
@@ -561,69 +636,54 @@ class ContinuousContractsTest {
     @Test fun requestsClosedBarsForTheFirstThreeUnexpiredMonths() = runTest {
         val wire = Wire(root = "MCL", fourMonths = true)
         val shared = listOf(550_000L, 550_050L)
-        wire.fiveMinuteCloses = mapOf("@MCL" to shared, "MCLZ6" to shared, "MCLH7" to shared)
+        wire.fiveMinuteCloses = mapOf("@MCL" to shared, "MCLZ6" to shared, "MCLH7" to shared, "MCLJ7" to listOf(540_000L, 540_050L))
         val broker = ready(wire)
+        advanceTimeBy(20_000); runCurrent()
+        assertEquals(setOf("@MCL", "MCLZ6", "MCLH7", "MCLJ7"), wire.dailyRequests.map { it.str("symbol") }.toSet())
         assertEquals(setOf("@MCL", "MCLZ6", "MCLH7", "MCLJ7"), wire.closeRequests.map { it.str("symbol") }.toSet())
-        assertTrue(wire.quoteSubscriptions.isEmpty())
-        assertNull(broker.instruments.single { it.symbol == "@MCL" }.executionSymbol)
+        assertEquals("MCLZ6", broker.instruments.single { it.symbol == "@MCL" }.executionSymbol)
+        assertTrue("MCLZ6" in wire.quoteSubscriptions)
     }
 
     @Test fun boundMonthStaysFixedUntilRefreshAndSuspectedRolloverUsesThreeClosedMinutes() = runTest {
         val wire = Wire(root = "MCL").apply {
             quoteAtClock = true
+            fingerprintValues = mapOf("@MCL" to (5500 to 1000), "MCLZ6" to (5400 to 10), "MCLH7" to (5500 to 1000))
             matchFiveMinuteCloses("MCLH7")
         }
         val broker = ready(wire)
-        val matched = OrderRequest("MCLH7", Side.BUY, OrderKind.MARKET, 100, sourceSymbol = "@MCL")
+        advanceTimeBy(30_000); runCurrent()
+        val old = OrderRequest("MCLH7", Side.BUY, OrderKind.MARKET, 100, sourceSymbol = "@MCL")
         val session = broker.openSession("100")
         assertEquals("MCLH7", broker.instruments.single { it.symbol == "@MCL" }.executionSymbol)
-        assertTrue(session.preview(matched).valid)
-
+        assertTrue(session.preview(old).valid)
         val checks = wire.closeRequests.size
         wire.clock += 16 * 60_000
         wire.matchFiveMinuteCloses("MCLZ6")
         val at = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
         wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":201,"timestamp":"$at","entries":{"Bid":{"price":5500.50},"Offer":{"price":5500.75}}}]}}]""")
         advanceTimeBy(5_000); runCurrent()
-        assertEquals(checks, wire.closeRequests.size, "A confirmed month is not checked on later 5m closes")
+        assertEquals(checks, wire.closeRequests.size)
+        val newer = listOf(550_000L, 550_025L, 550_050L)
+        val older = listOf(549_900L, 549_925L, 549_950L)
+        wire.oneMinuteCloses = mapOf("@MCL" to newer, "MCLZ6" to newer.take(2), "MCLH7" to older)
+        broker.refreshContinuousQuotes(setOf("@MCL")); runCurrent()
         assertEquals("MCLH7", broker.instruments.single { it.symbol == "@MCL" }.executionSymbol)
-        assertTrue(session.preview(matched).valid)
-
-        val new = listOf(550_000L, 550_025L, 550_050L)
-        val old = listOf(549_900L, 549_925L, 549_950L)
-        wire.oneMinuteCloses = mapOf("@MCL" to new, "MCLZ6" to new.take(2), "MCLH7" to old)
-        broker.refreshContinuousQuotes(setOf("@MCL"))
-        runCurrent()
-        val pending = broker.instruments.single { it.symbol == "@MCL" }
-        assertEquals("MCLH7", pending.quoteSymbol)
-        assertNull(pending.executionSymbol)
-        assertTrue(pending.tradeSymbolStatus?.contains("1m") == true)
-        assertFalse(session.preview(matched).valid)
-
-        val beforeRetry = wire.closeRequests.size
-        wire.oneMinuteCloses = mapOf("@MCL" to new, "MCLZ6" to new, "MCLH7" to old)
-        wire.clock += Timeframe.M1.millis
-        advanceTimeBy(5_000); runCurrent()
+        assertTrue(session.preview(old).valid, "An incomplete review retains the prior usable match")
+        wire.oneMinuteCloses = mapOf("@MCL" to newer, "MCLZ6" to newer, "MCLH7" to older)
+        broker.refreshContinuousQuotes(setOf("@MCL")); runCurrent()
         assertEquals("MCLZ6", broker.instruments.single { it.symbol == "@MCL" }.executionSymbol)
-        assertTrue(wire.closeRequests.drop(beforeRetry).isNotEmpty())
-        assertTrue(wire.closeRequests.drop(beforeRetry).all { it["chartDescription"]!!.jsonObject.long("elementSize") == 1L })
-        assertFalse(session.preview(matched).valid)
-        val replacement = matched.copy(symbol = "MCLZ6")
-        assertTrue(session.preview(replacement).valid)
-        assertTrue(session.placeOrder("matched", replacement).accepted)
-        assertEquals("MCLZ6", wire.delegate.requests.single { it.path == "order/placeorder" }.body?.str("symbol"))
+        assertFalse(session.preview(old).valid)
+        assertTrue(session.preview(old.copy(symbol = "MCLZ6")).valid)
     }
 
-    @Test fun incompleteOrDelayedHistoryCannotAuthorizeAnOrder() = runTest {
+    @Test fun incompleteOrDelayedReviewKeepsValidDailyMatch() = runTest {
         for ((mode, complete) in listOf("Delayed" to true, "RealTime" to false)) {
-            val wire = Wire().apply {
-                matchFiveMinuteCloses()
-                closeHistoryMode = mode
-                closeHistoryComplete = complete
-            }
+            val wire = Wire().apply { matchFiveMinuteCloses(); closeHistoryMode = mode; closeHistoryComplete = complete; quoteAtClock = true }
             val broker = ready(wire)
-            assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-            assertFalse(broker.openSession("100").preview(request()).valid)
+            advanceTimeBy(10_000); runCurrent()
+            assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+            assertTrue(broker.openSession("100").preview(request()).valid)
         }
     }
 
@@ -705,16 +765,18 @@ class ContinuousContractsTest {
     }
 
     @Test fun manualRefreshBetweenReviewAndSubmitRejectsTheOldOrder() = runTest {
-        val wire = Wire()
+        val wire = Wire().apply { quoteAtClock = true }
         val broker = ready(wire)
-        matchIndex(wire)
+        advanceTimeBy(10_000); runCurrent()
         val session = broker.openSession("100")
         assertTrue(session.preview(request()).valid)
-        wire.fiveMinuteCloses = emptyMap()
-        broker.refreshContinuousQuotes(setOf("@MES"))
-        advanceTimeBy(5_000); runCurrent()
-        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertFalse(session.placeOrder("refresh-pending", request()).accepted)
+        wire.matchFiveMinuteCloses("MESH7")
+        val newer = listOf(550_000L, 550_025L, 550_050L)
+        val older = listOf(549_900L, 549_925L, 549_950L)
+        wire.oneMinuteCloses = mapOf("@MES" to newer, "MESZ6" to older, "MESH7" to newer)
+        broker.refreshContinuousQuotes(setOf("@MES")); runCurrent()
+        assertEquals("MESH7", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertFalse(session.placeOrder("refresh-changed", request()).accepted)
         assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
     }
 
