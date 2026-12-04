@@ -42,7 +42,7 @@ internal fun SavedLoginControls(runtime: TradingRuntime, grouped: Boolean = fals
         }
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("清除已保存登录？") },
-        text = { Text("清除后将断开本机已保存的 Tradovate / Rithmic 连接，并删除保存的登录状态（含已记住的 Rithmic 密码）和本机缓存的交易分析平仓记录。浏览器密码、服务器订单和仓位不受影响。") },
+        text = { Text("清除后将断开本机已保存的 Tradovate、Rithmic 和 Hyperprop 连接，并删除保存的登录状态、API 密钥和本机缓存的交易分析平仓记录。浏览器密码、服务器订单和仓位不受影响。") },
         confirmButton = { TextButton({
             confirm = false
             scope.launch { busy = true; try {

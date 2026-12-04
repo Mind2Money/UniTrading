@@ -47,6 +47,42 @@ class SavedTradovateAccountsTest {
     private fun managerWithRithmic(registry: BrokerRegistry, store: Store, connect: suspend (RithmicCredentials) -> BrokerPlugin = ::rithmicPlugin) =
         SavedTradovateAccounts(registry, store, { now }, connect = { s, _, _ -> plugin(s) }, connectRithmic = { c, _ -> connect(c) })
 
+    @Test fun hyperpropKeySurvivesLoginChangesAndIsRemovedWithSavedLogins() = runTest {
+        val store = Store()
+        val accounts = managerWithRithmic(registry(), store)
+        accounts.signIn(session()) {}
+        assertTrue(accounts.saveHyperpropKey("hpp_test_opaque"))
+        accounts.signInRithmic(rithmic(), remember = true) {}
+        accounts.select(rithmic().brokerId, "ACC1")
+        val restored = managerWithRithmic(registry(), store)
+        assertEquals("hpp_test_opaque", restored.hyperpropKey())
+        assertTrue(restored.saved(session().brokerId))
+        assertTrue(restored.saved(rithmic().brokerId))
+        assertTrue(restored.saveHyperpropKey(null))
+        assertNull(managerWithRithmic(registry(), store).hyperpropKey())
+        assertTrue(restored.saveHyperpropKey("hpp_other_key"))
+        assertTrue(restored.forgetAll())
+        assertNull(store.value)
+    }
+
+    @Test fun hyperpropKeyDoesNotOverwriteAnUnreadableStoreOrReportAWriteFailureAsSaved() = runTest {
+        val store = Store()
+        val accounts = manager(registry(), store)
+        assertTrue(accounts.saveHyperpropKey("hpp_original"))
+        store.failWrite = true
+        assertFalse(accounts.saveHyperpropKey("hpp_new_value"))
+        assertEquals("hpp_original", accounts.hyperpropKey())
+        store.failWrite = false
+        store.failRead = true
+        val unreadable = manager(registry(), store)
+        assertNull(unreadable.hyperpropKey())
+        assertFalse(unreadable.saveHyperpropKey("hpp_other_value"))
+        store.failRead = false
+        assertEquals("hpp_original", manager(registry(), store).hyperpropKey())
+        val withoutStore = SavedTradovateAccounts(registry(), null, { now }) { s, _, _ -> plugin(s) }
+        assertFalse(withoutStore.saveHyperpropKey("hpp_not_persisted"))
+    }
+
     @Test fun rithmicPasswordIsStoredOnlyWhenRememberIsChosenAndRestoresWithoutABrowser() = runTest {
         val store = Store()
         val brokers = registry()
