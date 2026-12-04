@@ -162,6 +162,7 @@ class RangeWorkspaceUiTest {
         onNodeWithTag("chart-layout-TWO_COLUMNS").performClick()
         onNodeWithTag("chart-session-menu").performScrollTo().performClick()
         mainClock.autoAdvance = false
+        mainClock.advanceTimeBy(1000)
         onNodeWithTag("chart-session-REGULAR").performClick()
         mainClock.advanceTimeBy(1000)
         waitUntil(timeoutMillis = 10_000) { runtime.chartPreferences.preferences.value.sessionForChart("main") == ChartSession.REGULAR }

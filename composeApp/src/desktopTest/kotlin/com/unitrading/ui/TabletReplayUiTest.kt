@@ -133,23 +133,36 @@ class TabletReplayUiTest {
 
     private fun checkTabletReplayOrderDraft(platform: ChartPlatform, width: Int, height: Int) =
         runDesktopComposeUiTest(width = width, height = height) {
+            fun trace(step: String) = println("Tablet replay UI: ${platform.name} ${width}x$height order draft $step")
+            trace("open setup")
             val broker = openTabletReplaySetup(platform, width, height)
             beginTabletReplay()
+            trace("step and collapse the ticket")
+            mainClock.autoAdvance = false
             onNodeWithTag("replay-next").performClick()
+            mainClock.advanceTimeBy(1000)
             onNodeWithTag("replay-order-collapse").performClick()
+            mainClock.advanceTimeBy(1000)
             val chart = onAllNodesWithTag("trading-chart").onLast()
             val size = chart.fetchSemanticsNode().size
+            trace("open chart context menu")
+            mainClock.autoAdvance = true
             chart.performTouchInput { longClick(Offset(size.width * .6f, size.height * .6f)) }
-            onNodeWithTag("compact-plot-menu").assertExists()
             mainClock.autoAdvance = false
+            mainClock.advanceTimeBy(1000)
+            onNodeWithTag("compact-plot-menu").assertExists()
+            trace("select buy and inspect the ticket")
             onNodeWithTag("plot-menu-BUY-MARKET").performClick()
             mainClock.advanceTimeBy(1000)
             onNodeWithTag("replay-order-ticket").assertExists()
             assertTrue(broker.placed.isEmpty(), "Replay drafts must never reach the broker")
-            mainClock.autoAdvance = true
+            trace("step and close replay")
             onNodeWithTag("replay-next").performClick()
+            mainClock.advanceTimeBy(1000)
             onNodeWithTag("replay-close").performClick()
+            mainClock.advanceTimeBy(1000)
             onNodeWithText("关闭回放？").assertExists()
+            mainClock.autoAdvance = true
         }
 
     @Test fun androidLandscape() = checkTablet(ChartPlatform.ANDROID, 1024, 768)
