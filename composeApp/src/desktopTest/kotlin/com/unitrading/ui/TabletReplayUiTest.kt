@@ -115,14 +115,20 @@ class TabletReplayUiTest {
             assertTrue(menu.width <= 300f)
             ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-menu.png"))
             trace("reset the chart")
+            mainClock.autoAdvance = false
             onNodeWithTag("plot-reset").performClick()
-            waitForIdle()
+            mainClock.advanceTimeBy(1000)
             val state = chart.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
             assertEquals("80.0", state.split(';').associate { it.substringBefore(':') to it.substringAfter(':') }["bars"])
+            mainClock.autoAdvance = true
+            trace("reopen chart context menu")
             chart.performTouchInput { longClick(Offset(size.width * .6f, size.height * .6f)) }
+            mainClock.autoAdvance = false
             onNodeWithTag("plot-menu-BUY-MARKET").performClick()
+            mainClock.advanceTimeBy(1000)
             onNodeWithTag("replay-order-ticket").assertExists()
             assertTrue(broker.placed.isEmpty(), "Replay drafts must never reach the broker")
+            mainClock.autoAdvance = true
             onNodeWithTag("replay-next").performClick()
             trace("close replay")
             onNodeWithTag("replay-close").performClick()
