@@ -83,7 +83,7 @@ class PineParserTest {
     @Test
     fun parsesBlocksAcrossBlankLinesAndAlignedElseIf() {
         val source = listOf(
-            "//@version=5",
+            "//@version=6",
             "var float acc = na",
             "if barstate.isfirst",
             " // A comment at a non-block indentation",
@@ -149,7 +149,7 @@ class PineParserTest {
         assertTrue(parsePine("// just a comment\r \t\r").statements.isEmpty())
         val statements = parsePine(
             "strategy(\"if\", \"not\", \"=\", \"[\", \"#00ff00\")\r" +
-                "// a version annotation may be after the declaration\r//@version=5\r" +
+                "// a version annotation may be after the declaration\r//@version=6\r" +
                 "custom := custom.function(missing, unknown = 0)\r",
         ).statements
         val strategy = assertIs<PineExpr.Call>(assertIs<PineStmt.Evaluate>(statements.first()).expression)
@@ -167,9 +167,10 @@ class PineParserTest {
 
     @Test
     fun reportsUnsupportedConstructsAndMalformedLiteralsAtTheirSourceLine() {
-        assertRejected("// license\r\n//@version=4\r\nplot(close)", "仅支持 Pine v5 或 v6", line = 2)
+        assertRejected("// license\r\n//@version=4\r\nplot(close)", "仅支持 Pine v6", line = 2)
+        assertRejected("//@version=5\nplot(close)", "仅支持 Pine v6", line = 1)
         assertRejected("//@version ???", "版本指令应写", line = 1)
-        assertRejected("plot(close)\nvarip int a = 1", "varip", line = 2)
+        assertTrue(assertIs<PineStmt.Declare>(parsePine("varip int a = 1").statements.single()).intrabar)
         assertRejected("table t = na", "类型标注 'table'", line = 1)
         assertRejected("if true\n  x = 1", "每层须缩进四个空格", line = 2)
         assertRejected("if true\n    // a comment is not a body", "缺少缩进代码块", line = 1)

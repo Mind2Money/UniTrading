@@ -332,7 +332,7 @@ private fun PineSourceEditor(index: Int, source: String, inputs: Map<String, Str
         else -> error
     }
     Column(Modifier.fillMaxWidth().padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("仅支持 Pine v5/v6 子集。indicator(…, overlay=true) 叠加在 K 线上；省略 overlay 或设为 false 时显示为独立副图。",
+        Text("仅支持 Pine v6 子集，旧版脚本请先转换为 v6。indicator(…, overlay=true) 叠加在 K 线上；省略 overlay 或设为 false 时显示为独立副图。",
             style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
         if (specs.isNotEmpty()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

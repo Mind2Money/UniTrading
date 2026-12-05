@@ -24,6 +24,37 @@ internal class PineArray(val type: String, internal val values: MutableList<Any?
 internal class PineArrays(private val objects: PineObjects, private val version: Int) {
     private var allocations = 0
     private var elements = 0
+    private val allocated = mutableListOf<PineArray>()
+
+    /** Preserve aliases while separating mutable array contents across realtime forks. */
+    fun checkpoint(newObjects: PineObjects): Pair<PineArrays, Map<PineArray, PineArray>> {
+        val copy = PineArrays(newObjects, version)
+        copy.allocations = allocations
+        copy.elements = elements
+        val references = mutableMapOf<PineArray, PineArray>()
+        allocated.forEach { original ->
+            val cloned = PineArray(original.type, original.values.toMutableList())
+            copy.allocated.add(cloned)
+            references[original] = cloned
+        }
+        return copy to references
+    }
+
+    fun restoreIntrabar(existing: PineArray?, type: String, values: List<Any?>, line: Int): PineArray {
+        if (type !in setOf("int", "float", "bool", "string", "color")) {
+            throw PineException("varip 数组暂只支持数值、布尔、文字或颜色", line)
+        }
+        val target = existing?.takeIf { it.type == type } ?: run {
+            if (++allocations > MAX_ARRAY_ALLOCATIONS) throw PineException("数组总量超过限制", line)
+            PineArray(type, mutableListOf()).also(allocated::add)
+        }
+        val nextCount = elements - target.values.size + values.size
+        if (values.size > MAX_ARRAY_SIZE || nextCount > MAX_ARRAY_ELEMENTS) throw PineException("数组容量超过限制", line)
+        elements = nextCount
+        target.values.clear()
+        target.values.addAll(values)
+        return target
+    }
 
     fun requireArray(value: Any?, line: Int): PineArray = value as? PineArray
         ?: throw PineException("需要有效的数组对象", line)
@@ -37,7 +68,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             if (++allocations > MAX_ARRAY_ALLOCATIONS || elements + size > MAX_ARRAY_ELEMENTS) args.error("数组总量超过限制")
             elements += size
             charge(size)
-            return PineArray(type, MutableList(size) { initial })
+            return PineArray(type, MutableList(size) { initial }).also(allocated::add)
         }
         val array = requireArray(args["id"], args.line)
         val values = array.values

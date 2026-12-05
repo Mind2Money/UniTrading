@@ -98,7 +98,7 @@ class PineRuntimeTest {
 
     @Test fun objectsCanBeUpdatedDeletedAndReplayedOnTheChangingLastBar() {
         val script = compilePine("""
-            //@version=5
+            //@version=6
             indicator("Objects", overlay=true, max_labels_count=2)
             var line guide = na
             if barstate.isfirst
@@ -192,7 +192,7 @@ class PineRuntimeTest {
         assertContentEquals(doubleArrayOf(1.0, 2.0, 3.0, 3.0, 3.0), result.plots[2].values)
     }
 
-    @Test fun missingElsePreservesV5NaAndV6BooleanDefaults() {
+    @Test fun missingElseUsesV6BooleanDefaults() {
         val body = """
             signal = if bar_index > 0
                 close > close[1]
@@ -204,9 +204,6 @@ class PineRuntimeTest {
         val v6 = run(body)
         assertContentEquals(doubleArrayOf(1.0, 0.0, 0.0, 1.0, 0.0), v6.plots[0].values)
         assertContentEquals(doubleArrayOf(1.0, 0.0, 0.0, 1.0, 0.0), v6.plots[1].values)
-        val v5 = runPine(compilePine("//@version=5\nindicator(\"Test\")\n$body"), candles, instrument, Timeframe.M1)
-        assertEquals(2.0, v5.plots[0].values.first())
-        assertEquals(0.0, v5.plots[1].values.first())
     }
 
     @Test fun conditionalValueCanReassignAndLocalNamesRemainScoped() {
@@ -262,17 +259,13 @@ class PineRuntimeTest {
         assertEquals(PineTextAlign.RIGHT, box.textAlign)
     }
 
-    @Test fun arrayBoundsAndNegativeIndexesFollowTheDeclaredVersion() {
+    @Test fun arrayBoundsAndNegativeIndexesFollowV6() {
         val body = """
             var xs = array.new<float>(1, 3)
             xs.push(7)
             plot(xs.get(-1))
         """.trimIndent()
         assertEquals(7.0, run(body).plots.single().values.first())
-        val error = assertFailsWith<PineException> {
-            runPine(compilePine("//@version=5\nindicator(\"Test\")\n$body"), candles, instrument, Timeframe.M1)
-        }
-        assertTrue(error.message.orEmpty().contains("不能为负数"))
     }
 
     @Test fun gradientsInterpolateColorsAndTransparentEndpoints() {
@@ -308,7 +301,7 @@ class PineRuntimeTest {
 
     @Test fun lastUnconfirmedBarDoesNotProduceConfirmedOnlySignals() {
         val script = compilePine("""
-            //@version=5
+            //@version=6
             indicator("Confirmed")
             plot(barstate.isconfirmed ? 1 : 0)
             plot(barstate.islastconfirmedhistory ? 1 : 0)
@@ -320,20 +313,18 @@ class PineRuntimeTest {
         assertEquals(1.0, closed.plots[0].values.last())
     }
 
-    @Test fun booleanOperandsUseV5StrictAndV6LazyEvaluation() {
+    @Test fun booleanOperandsUseV6LazyEvaluation() {
         val body = """
             value = bar_index == 2 and ta.crossover(close, 12)
             plot(value ? 1 : 0)
         """.trimIndent()
-        val v5 = runPine(compilePine("//@version=5\nindicator(\"Strict\")\n$body"), candles, instrument, Timeframe.M1)
         val v6 = run(body)
-        assertEquals(1.0, v5.plots.single().values[2])
         assertEquals(0.0, v6.plots.single().values[2])
     }
 
     @Test fun declaredScalarInputsCanBeOverriddenAndValidatedWithoutChangingSource() {
         val source = """
-            //@version=5
+            //@version=6
             indicator("Inputs")
             count = input.int(6, "Count", minval=1, maxval=10)
             enabled = input.bool(false, "Enabled")

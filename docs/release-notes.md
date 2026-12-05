@@ -2,11 +2,11 @@
 
 ## 简体中文
 
-- 扩展 Pine v5/v6 指标子集，支持 `if` 和 `switch` 的条件赋值、部分数组操作及 `for … in` 遍历；支持矩形文字对齐、图表前景色和渐变颜色，可运行更多 FVG 指标。脚本中的常量数字、开关和颜色输入可在指标设置中修改。尚不支持完整 Pine 语言。
+- 扩展 Pine v6 指标子集，支持 `if` 和 `switch` 的条件赋值、部分数组操作及 `for … in` 遍历；支持矩形文字对齐、图表前景色和渐变颜色，可运行更多 FVG 指标。脚本中的常量数字、开关和颜色输入可在指标设置中修改。实时 K 线采用收线状态回滚和 `varip` 保存，独立脚本在后台计算；旧版 Pine 脚本须先转换为 v6。尚不支持完整 Pine 语言。
 
 ## English
 
-- Extend the Pine v5/v6 indicator subset with conditional `if` and `switch` values, selected array operations and `for … in` loops, box text alignment, chart colors, and color gradients. Configure supported constant numeric, boolean, and color inputs in indicator settings. Full Pine language compatibility is not claimed.
+- Extend the Pine v6 indicator subset with conditional `if` and `switch` values, selected array operations and `for … in` loops, box text alignment, chart colors, and gradients. Configure supported inputs in indicator settings. Realtime candles roll back to the last committed state while preserving `varip`; independent scripts run in the background. Convert older Pine scripts to v6 before use. Full Pine compatibility is not claimed.
 
 # v1.8.6
 

@@ -22,7 +22,7 @@ import kotlin.test.assertNull
 class PineIndicatorSettingsUiTest {
     private val store = MemorySnapshotStore()
     private val controller = IndicatorController(store)
-    private val edited = """//@version=5
+    private val edited = """//@version=6
 indicator("Custom", overlay=false)
 plot(close, "Close")"""
 
@@ -112,7 +112,7 @@ plot(close, "Close")"""
 
     @Test fun scalarInputsCanBeEditedValidatedSavedAndRestored() = runDesktopComposeUiTest(width = 480, height = 650) {
         val inputSource = """
-            //@version=5
+            //@version=6
             indicator("Options", overlay=true)
             count = input.int(6, "Blocks", minval=1, maxval=10)
             show = input.bool(false, "Show signals")

@@ -26,6 +26,7 @@ internal sealed interface PineStmt {
         val persistent: Boolean,
         override val line: Int,
         val declaredType: String? = null,
+        val intrabar: Boolean = false,
     ) : PineStmt
 
     data class Assign(val name: String, val operator: String, val value: PineExpr, override val line: Int) : PineStmt
@@ -153,9 +154,9 @@ private class PineLexer(private val source: String) {
         val valueStart = start + prefix.length
         if (source.getOrNull(valueStart)?.isWordPart() == true) return
         val annotation = source.substring(valueStart, position).trimStart()
-        if (!annotation.startsWith('=')) fail("版本指令应写为 //@version=5 或 //@version=6")
+        if (!annotation.startsWith('=')) fail("版本指令应写为 //@version=6")
         val value = annotation.substring(1).substringBefore("//").trim()
-        if (value != "5" && value != "6") fail("版本指令仅支持 Pine v5 或 v6")
+        if (value != "6") fail("仅支持 Pine v6，请先将旧版本脚本转换为 v6")
         version = value.toInt()
     }
 
@@ -283,7 +284,7 @@ private class PineLexer(private val source: String) {
 private val declarationTypes = setOf("int", "float", "bool", "string", "color", "line", "label", "box")
 private val reassignmentOperators = setOf(":=", "+=", "-=", "*=", "/=", "%=")
 private val unsupportedWords = setOf(
-    "varip", "while", "break", "continue", "import", "export", "type", "enum", "method",
+    "while", "break", "continue", "import", "export", "type", "enum", "method",
     "const", "simple",
 )
 private val syntaxWords = setOf("if", "else", "switch", "for", "to", "by", "in", "var", "series", "not", "and", "or", "true", "false")
@@ -319,7 +320,8 @@ private class PineParser(private val tokens: List<Token>) {
 
     private fun simpleStatement(start: Token, depth: Int): PineStmt {
         val series = match("series")
-        val persistent = match("var")
+        val intrabar = match("varip")
+        val persistent = intrabar || match("var")
         val typed = current.isIdentifier() && next.isIdentifier()
         if (series && (!typed || persistent)) start.fail("series 须用于带类型的变量声明")
         var blockValue = false
@@ -347,7 +349,7 @@ private class PineParser(private val tokens: List<Token>) {
                 } else null
                 val name = identifier("变量名")
                 expect("=", "变量声明须用 '=' 初始化")
-                PineStmt.Declare(name, initializer(), persistent, start.line, typeName)
+                PineStmt.Declare(name, initializer(), persistent, start.line, typeName, intrabar)
             }
             current.isIdentifier() && next.isReassignment() -> {
                 val name = advance().text

@@ -289,13 +289,15 @@ fun TradingChart(
         }
     }
     val priceFactor = pinePriceFactor(instrument)
-    // Pine runs on the latest candle snapshot in the background; align completed output to the chart's time axis.
+    // Pine sessions run independently in the background; align their output to the chart's time axis.
     val indicatorTimeframe = if (rangeBars == null) timeframe else Timeframe.M1
     val builtin = remember(candles, indicators, indicatorTimeframe) { computeIndicators(indicators, candles, indicatorTimeframe) }
-    val pineConfirmed = pineLastBarConfirmed(candles.lastOrNull(), timeframe, (quote ?: chrome.statusQuote)?.timeMs,
-        environment != BrokerEnvironment.LOCAL_DEMO && chrome.replayAxisSession == null)
+    // Replay may reveal a partial higher-timeframe bar; its clock must not mark that bar confirmed.
+    val pineRealtime = chrome.replayAxisSession != null || environment != BrokerEnvironment.LOCAL_DEMO || quote != null
+    // Another pane's status quote cannot confirm this symbol's candle.
+    val pineConfirmed = pineLastBarConfirmed(candles.lastOrNull(), timeframe, quote?.timeMs, pineRealtime)
     val pineFrame = if (rangeBars == null) rememberChartPine(accountKey, instrument, timeframe, indicators, candles,
-        colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed) else null
+        colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed, pineRealtime, chrome.replayAxisSession) else null
     val pineOffset = remember(pineFrame, candles) { pineFrame?.let { pineSampleOffset(it.candles, candles) } }
     val computedIndicators = remember(indicators, builtin, pineFrame, pineOffset) { mergeChartIndicators(indicators, builtin, pineFrame, pineOffset) }
     val localObjectLayers = remember { ChartObjectLayers(MemorySnapshotStore()) }

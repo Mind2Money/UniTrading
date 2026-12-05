@@ -79,6 +79,11 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
 internal class PineFunctions() {
     private val sites = mutableMapOf<Int, Site>()
 
+    /** A realtime execution must start from the last closed bar's function state. */
+    fun checkpoint(): PineFunctions = PineFunctions().also { copy ->
+        sites.forEach { (id, site) -> copy.sites[id] = site.checkpoint() }
+    }
+
     fun call(name: String, id: Int, args: PineArgs, bar: Int, trueRange: Double, high: Double, low: Double, charge: (Int) -> Unit): Any? = when (name) {
         "ta.sma", "ta.wma", "ta.stdev", "math.sum" -> site(id, args, ::RollingSite).run {
             advance(bar, charge)
@@ -236,6 +241,9 @@ private abstract class Site {
     }
 
     protected open fun commit(charge: (Int) -> Unit) = Unit
+
+    protected fun <T : Site> copied(value: T): T = value.also { it.bar = bar }
+    abstract fun checkpoint(): Site
 }
 
 private class ValidRing {
@@ -245,6 +253,13 @@ private class ValidRing {
         private set
     var sum = 0.0
         private set
+
+    fun copyFrom(other: ValidRing) {
+        other.values.copyInto(values)
+        next = other.next
+        size = other.size
+        sum = other.sum
+    }
 
     /** Offset 0 is the newest committed sample. */
     operator fun get(offset: Int): Double = values[(next - 1 - offset + MAX_PERIOD) % MAX_PERIOD]
@@ -273,6 +288,11 @@ private class RollingSite : Site() {
     private var pending = Double.NaN
     private var committed = Moments()
     private var sinceRebuild = 0
+
+    override fun checkpoint(): Site = copied(RollingSite()).also {
+        it.history.copyFrom(history); it.length = length; it.pending = pending
+        it.committed = committed; it.sinceRebuild = sinceRebuild
+    }
 
     override fun commit(charge: (Int) -> Unit) {
         if (!pending.isFinite()) return
@@ -333,6 +353,11 @@ private class EmaSite : Site() {
     private var previousLength: Int? = null
     private var pendingLength: Int? = null
 
+    override fun checkpoint(): Site = copied(EmaSite()).also {
+        it.previous = previous; it.pending = pending
+        it.previousLength = previousLength; it.pendingLength = pendingLength
+    }
+
     override fun commit(charge: (Int) -> Unit) {
         previous = pending
         previousLength = pendingLength
@@ -356,6 +381,11 @@ private class WilderSite(rsi: Boolean) : Site() {
     private val loss = if (rsi) WilderAverage() else null
     private var previous = Double.NaN
     private var pending = Double.NaN
+
+    override fun checkpoint(): Site = copied(WilderSite(loss != null)).also {
+        it.average.copyFrom(average); if (loss != null) it.loss!!.copyFrom(loss)
+        it.previous = previous; it.pending = pending
+    }
 
     override fun commit(charge: (Int) -> Unit) {
         previous = pending
@@ -384,6 +414,12 @@ private class WilderAverage {
     private var previous = Double.NaN
     private var next = Double.NaN
     private var input = Double.NaN
+
+    fun copyFrom(other: WilderAverage) {
+        history.copyFrom(other.history)
+        previousLength = other.previousLength; nextLength = other.nextLength
+        previous = other.previous; next = other.next; input = other.input
+    }
 
     fun commit() {
         history.append(input)
@@ -420,6 +456,11 @@ private class ExtremeSite(private val highest: Boolean) : Site() {
     private var next = 0
     private var size = 0
     private var pending = Double.NaN
+
+    override fun checkpoint(): Site = copied(ExtremeSite(highest)).also {
+        tree.copyInto(it.tree); bars.copyInto(it.bars)
+        it.next = next; it.size = size; it.pending = pending
+    }
 
     override fun commit(charge: (Int) -> Unit) {
         if (!pending.isFinite()) return
@@ -484,6 +525,10 @@ private class LagSite : Site() {
     private val history = arrayOfNulls<Any>(MAX_PERIOD + 1)
     private val stamps = IntArray(history.size)
 
+    override fun checkpoint(): Site = copied(LagSite()).also {
+        history.copyInto(it.history); stamps.copyInto(it.stamps)
+    }
+
     fun put(bar: Int, value: Any?) {
         val index = bar % history.size
         stamps[index] = bar
@@ -503,6 +548,11 @@ private class CrossSite : Site() {
     private var previousB = Double.NaN
     private var pendingA = Double.NaN
     private var pendingB = Double.NaN
+
+    override fun checkpoint(): Site = copied(CrossSite()).also {
+        it.previousBar = previousBar; it.previousA = previousA; it.previousB = previousB
+        it.pendingA = pendingA; it.pendingB = pendingB
+    }
 
     override fun commit(charge: (Int) -> Unit) {
         previousBar = bar
@@ -528,6 +578,8 @@ private class BarsSinceSite : Site() {
     private var previous = -1
     private var pending = -1
 
+    override fun checkpoint(): Site = copied(BarsSinceSite()).also { it.previous = previous; it.pending = pending }
+
     override fun commit(charge: (Int) -> Unit) { previous = pending }
 
     fun evaluate(condition: Boolean): Double {
@@ -539,6 +591,8 @@ private class BarsSinceSite : Site() {
 private class CumSite : Site() {
     private var previous = 0.0
     private var pending = 0.0
+
+    override fun checkpoint(): Site = copied(CumSite()).also { it.previous = previous; it.pending = pending }
 
     override fun commit(charge: (Int) -> Unit) { previous = pending }
 

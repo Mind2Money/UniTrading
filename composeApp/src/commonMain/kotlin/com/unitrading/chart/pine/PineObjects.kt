@@ -64,6 +64,12 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
     private val objects = List(Kind.entries.size) { linkedMapOf<Ref, PineDrawing>() }
     private var nextId = 0L
 
+    /** Drawing values are immutable; retain reference identity when cloning a committed bar. */
+    fun checkpoint(): PineObjects = PineObjects(limits[0], limits[1], limits[2]).also { copy ->
+        copy.nextId = nextId
+        objects.forEachIndexed { index, values -> copy.objects[index].putAll(values) }
+    }
+
     fun isReference(namespace: String, value: Any?): Boolean = value is Ref && value.kind.namespace == namespace
 
     fun call(name: String, args: PineArgs, overlay: Boolean): Any? {
