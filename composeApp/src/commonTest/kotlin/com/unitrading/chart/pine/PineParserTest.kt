@@ -183,7 +183,7 @@ class PineParserTest {
         assertRejected("x = (1]", "没有匹配的开括号", line = 1)
         assertRejected("x = close[1][2]", "连续使用两次历史引用", line = 1)
         assertRejected("c.value := 1", "赋值目标须为简单变量名", line = 1)
-        assertRejected("f(x) => x", "函数定义", line = 1)
+        assertIs<PineStmt.Function>(parsePine("f(x) => x").statements.single())
         assertRejected("for i values\n    f(i)", "仅支持 for", line = 1)
     }
 

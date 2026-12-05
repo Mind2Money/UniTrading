@@ -63,6 +63,11 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("str.tostring", pineSignature(1, "value", "format"))
     put("str.tonumber", pineSignature(1, "string"))
     put("str.length", pineSignature(1, "string"))
+    for (name in listOf("str.contains", "str.startswith", "str.endswith", "str.pos")) put(name, pineSignature(2, "source", "str"))
+    for (name in listOf("str.upper", "str.lower")) put(name, pineSignature(1, "source"))
+    put("str.substring", pineSignature(2, "source", "begin_pos", "end_pos"))
+    put("str.replace", pineSignature(3, "source", "target", "replacement", "occurrence"))
+    put("str.replace_all", pineSignature(3, "source", "target", "replacement"))
 }
 
 /**
@@ -184,6 +189,42 @@ internal class PineFunctions() {
             if (text.length <= 64 && numberText.matches(text)) text.toDoubleOrNull() ?: Double.NaN else Double.NaN
         }
         "str.length" -> args.text("string").length.toDouble()
+        "str.contains", "str.startswith", "str.endswith", "str.pos" -> {
+            val source = args.text("source"); val search = args.text("str")
+            charge(source.length + search.length)
+            when (name) {
+                "str.contains" -> source.contains(search)
+                "str.startswith" -> source.startsWith(search)
+                "str.endswith" -> source.endsWith(search)
+                else -> source.indexOf(search).let { if (it < 0) Double.NaN else it.toDouble() }
+            }
+        }
+        "str.upper", "str.lower" -> {
+            val source = args.text("source"); charge(source.length)
+            source.map { char ->
+                if (name == "str.upper" && char in 'a'..'z') char - 32
+                else if (name == "str.lower" && char in 'A'..'Z') char + 32 else char
+            }.joinToString("")
+        }
+        "str.substring" -> {
+            val source = args.text("source")
+            val begin = args.integer("begin_pos", 0, 0, source.length)
+            val end = args.integer("end_pos", source.length, begin, Int.MAX_VALUE).coerceAtMost(source.length)
+            charge(end - begin); source.substring(begin, end)
+        }
+        "str.replace", "str.replace_all" -> {
+            val source = args.text("source"); val target = args.text("target"); val replacement = args.text("replacement")
+            charge(source.length * maxOf(1, target.length))
+            if (name == "str.replace_all") source.replace(target, replacement) else {
+                val occurrence = args.integer("occurrence", 0, 0, MAX_PINE_TEXT)
+                var offset = 0; var index = -1
+                repeat(occurrence + 1) {
+                    index = if (offset <= source.length) source.indexOf(target, offset) else -1
+                    offset = if (index < 0) source.length + 1 else index + maxOf(1, target.length)
+                }
+                if (index < 0) source else source.replaceRange(index, index + target.length, replacement)
+            }
+        }
         else -> unaryMath[name]?.invoke(args.number(mathParameter(name))) ?: args.error("不支持函数 $name")
     }
 
