@@ -32,8 +32,8 @@ fill(upper, lower, color.new(color.blue, 90))
 
 ## 兼容范围
 
-- 支持 Pine **v5/v6 子集**：变量与 `var`、重赋值、运算和三元表达式、`[n]` 历史引用、`if` / `else` 和有界的 `for`。可读当前品种的 OHLCV、时间与部分品种/周期信息。`input.*` 取源码中的默认值；要改参数，请修改源码中的默认值。
+- 支持 Pine **v5/v6 子集**：变量与 `var`、`series` 类型标注、重赋值、运算和三元表达式、`[n]` 历史引用、`if` / `else if` / `else`、`switch` 及其条件赋值、有界的 `for` 和 `for … in`。可读当前品种的 OHLCV、时间与部分品种/周期信息。直接赋给变量、且默认值可静态识别的 `input.int/float/bool/color` 可在指标设置中修改并保存；其余输入使用源码默认值。修改源码会重置输入值。
 - 支持 `plot`（普通线、断点线、柱、直方图、圆点、十字）、`hline`、`fill`、`plotshape`、`plotchar`、`bgcolor`、`barcolor`，以及数值坐标版本的 `line.new`、`label.new`、`box.new` 和常用 `set_*`、`get_*`、`copy`、`delete`。支持 `xloc.bar_index` 和 `xloc.bar_time`；`box` 的延伸只延长两条横边，不延长填充。无值的填充会断开。
-- 支持常用的 `ta.sma/ema/rma/rsi/wma/stdev/highest/lowest/atr/tr/change/crossover/crossunder` 等、基础 `math.*`、颜色和文本格式化。并非 TradingView 的完整运行时；依赖数组、元组、自定义函数、库导入、其他品种/周期的 `request.*`、策略、告警、`table` 或 `polyline` 的脚本不能直接使用。脚本没有联网、文件或交易接口，不会下单。
-- 脚本使用最近至多 **5,000 根已加载 K 线**，`bar_index` 从这段样本的第一根算起；没有分钟内逐笔执行状态。每次重算都回放快照，因此 `barstate.islast` 标记最后一根，`barstate.isrealtime` 始终为 `false`。数据源没有成交量时 `volume` 为 `na`。回放和缺失数据处理可能与 TradingView 不同。
+- 支持常用的 `ta.sma/ema/rma/rsi/wma/stdev/highest/lowest/atr/tr/change/crossover/crossunder` 等、基础 `math.*`、`color.from_gradient` 和文本格式化。支持 `array.new<类型>`、`push`、`size`、`get`、`set`、`indexof`、`remove`、`shift`、`pop` 和 `clear` 的部分数组操作，支持矩形对象的 `get_top/get_bottom` 方法、文字大小及水平对齐。数组和运算量有安全上限。并非 TradingView 的完整运行时；依赖其他数组接口、元组、自定义函数、库导入、其他品种/周期的 `request.*`、策略、告警、`table` 或 `polyline` 的脚本不能直接使用。脚本没有联网、文件或交易接口，不会下单。
+- 脚本使用最近至多 **5,000 根已加载 K 线**，`bar_index` 从这段样本的第一根算起；没有分钟内逐笔执行状态。每次重算都回放快照，因此 `barstate.islast` 标记最后一根，`barstate.isrealtime` 始终为 `false`。`barstate.isconfirmed` 对历史 K 线为真，对最新 K 线通过行情或回放时间与周期结束时间比较；实时行情缺少时间时会保守等待，新行情未到时收线确认可能延迟。数据源没有成交量时 `volume` 为 `na`。回放和缺失数据处理可能与 TradingView 不同。
 - 每份源码最多 32,768 个字符，常用 `ta.*` 周期为 1–1,000。运行限制历史引用、循环工作量及绘图输出；绘图非常密集时会省略部分几何或文字，极端价格也不会拉伸主图交易价格轴。可用 `show_last` 或减少对象数量。保存时会显示语法或不支持调用的行号；依赖行情才出现的运行错误显示在图表上，其他指标照常工作。

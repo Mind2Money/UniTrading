@@ -37,12 +37,14 @@ private val pineDispatcher = Dispatchers.Default.limitedParallelism(2)
 @Composable
 internal fun rememberChartPine(
     accountKey: String, instrument: Instrument, timeframe: Timeframe, settings: List<IndicatorConfig>, candles: List<Candle>,
+    chartForeground: Int, chartBackground: Int, lastBarConfirmed: Boolean,
 ): ChartPineFrame? {
     val configs = remember(settings) { settings.filter { it.visible && it.kind == IndicatorKind.PINE } }
     val latest by rememberUpdatedState(candles)
     var frame by remember(accountKey, instrument, timeframe, configs) { mutableStateOf<ChartPineFrame?>(null) }
-    LaunchedEffect(accountKey, instrument, timeframe, configs) {
+    LaunchedEffect(accountKey, instrument, timeframe, configs, chartForeground, chartBackground, lastBarConfirmed) {
         if (configs.isEmpty()) return@LaunchedEffect
+        val byId = configs.associateBy { it.id }
         val scripts = withContext(pineDispatcher) {
             configs.associate { config ->
                 ensureActive()
@@ -54,12 +56,13 @@ internal fun rememberChartPine(
         snapshotFlow { latest }.conflate().collect { bars ->
             frame = withContext(pineDispatcher) {
                 val sample = pineReplaySample(bars)
-                val results = scripts.mapValues { (_, compiled) ->
+                val results = scripts.mapValues { (id, compiled) ->
                     val (script, error) = compiled
                     if (script == null) ChartPineRun(error = error)
                     else if (sample.isEmpty()) ChartPineRun()
                     else try {
-                        ChartPineRun(runPine(script, sample, instrument, timeframe, checkCancelled = { ensureActive() }))
+                        ChartPineRun(runPine(script, sample, instrument, timeframe, chartForeground, chartBackground, lastBarConfirmed,
+                            inputOverrides = byId.getValue(id).pineInputs, checkCancelled = { ensureActive() }))
                     } catch (failure: PineException) { ChartPineRun(error = failure.message) }
                 }
                 ChartPineFrame(sample, results)
@@ -69,6 +72,15 @@ internal fun rememberChartPine(
         }
     }
     return frame
+}
+
+/** A quote/replay timestamp before the candle end cannot confirm that the current bar has closed. */
+internal fun pineLastBarConfirmed(last: Candle?, timeframe: Timeframe, timestamp: Long?, liveExpected: Boolean): Boolean {
+    if (last == null) return true
+    if (timestamp == null) return !liveExpected
+    val duration = timeframe.millis
+    if (duration <= 0 || last.timeMs > Long.MAX_VALUE - duration) return false
+    return timestamp >= last.timeMs + duration
 }
 
 /** Align a completed replay with the current chart by time, not the old size. A new prepend/roll can shift indices. */

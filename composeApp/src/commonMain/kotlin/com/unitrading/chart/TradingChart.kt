@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -291,7 +292,10 @@ fun TradingChart(
     // Pine runs on the latest candle snapshot in the background; align completed output to the chart's time axis.
     val indicatorTimeframe = if (rangeBars == null) timeframe else Timeframe.M1
     val builtin = remember(candles, indicators, indicatorTimeframe) { computeIndicators(indicators, candles, indicatorTimeframe) }
-    val pineFrame = if (rangeBars == null) rememberChartPine(accountKey, instrument, timeframe, indicators, candles) else null
+    val pineConfirmed = pineLastBarConfirmed(candles.lastOrNull(), timeframe, (quote ?: chrome.statusQuote)?.timeMs,
+        environment != BrokerEnvironment.LOCAL_DEMO && chrome.replayAxisSession == null)
+    val pineFrame = if (rangeBars == null) rememberChartPine(accountKey, instrument, timeframe, indicators, candles,
+        colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed) else null
     val pineOffset = remember(pineFrame, candles) { pineFrame?.let { pineSampleOffset(it.candles, candles) } }
     val computedIndicators = remember(indicators, builtin, pineFrame, pineOffset) { mergeChartIndicators(indicators, builtin, pineFrame, pineOffset) }
     val localObjectLayers = remember { ChartObjectLayers(MemorySnapshotStore()) }

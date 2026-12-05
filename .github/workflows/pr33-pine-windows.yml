@@ -1,0 +1,98 @@
+name: Pine Windows portable preview
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pine-windows-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Test Pine and package Windows x64
+    if: github.head_ref == 'feature/pine-conditional-support' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      # Android SDK is required to configure the multiplatform Gradle project; no APK is built.
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Test Pine and build the desktop distribution
+        run: >-
+          ./gradlew.bat :composeApp:desktopTest
+          --tests com.unitrading.chart.pine.PineParserTest
+          --tests com.unitrading.chart.pine.PineRuntimeTest
+          --tests com.unitrading.chart.PineChartDrawingTest
+          --tests com.unitrading.app.IndicatorSettingsTest
+          :composeApp:createDistributable --no-daemon
+      - name: Include and verify the published replay data
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.8.6 --repo $env:GITHUB_REPOSITORY --pattern 'UniTrading-1.8.6-windows-x64.zip' --dir "$env:RUNNER_TEMP/replay-source"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the published replay archive' }
+          $zip = "$env:RUNNER_TEMP/replay-source/UniTrading-1.8.6-windows-x64.zip"
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne 'E5111D2848FCA175B70D9140E6B1F72C074B17777D6125C1444B04F5E4625ADE') { throw 'Published replay source checksum differs' }
+          $env:REPLAY_SOURCE = $zip
+          $env:REPLAY_DEST = 'composeApp/build/compose/binaries/main/app/UniTrading/replay-data'
+          @'
+          import os
+          from pathlib import Path
+          from zipfile import ZipFile
+          expected = {f'{symbol}_{period}.kxz' for symbol in ('ES','NQ','GC','CL','MES','MNQ','MGC','MCL') for period in ('1min','1day')}
+          out = Path(os.environ['REPLAY_DEST'])
+          out.mkdir(parents=True, exist_ok=True)
+          with ZipFile(os.environ['REPLAY_SOURCE']) as archive:
+              names = archive.namelist()
+              for name in expected:
+                  matches = [p for p in names if p.endswith('/replay-data/' + name)]
+                  if len(matches) != 1:
+                      raise RuntimeError(f'Expected exactly one replay file: {name}')
+                  (out / name).write_bytes(archive.read(matches[0]))
+          if {p.name for p in out.glob('*.kxz')} != expected:
+              raise RuntimeError('Replay files are incomplete')
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Replay archive verification failed' }
+      - name: Verify and archive the portable application
+        shell: pwsh
+        env:
+          PR_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $revision = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -ne $env:PR_SOURCE_SHA) { throw 'Unexpected pull request checkout' }
+          $source = git rev-parse --short=7 HEAD
+          $versionCheck = python scripts/check-release-versions.py
+          if ($LASTEXITCODE -ne 0 -or $versionCheck -notmatch '^Release versions match: ([0-9]+\.[0-9]+\.[0-9]+)$') { throw 'Application version check failed' }
+          $version = $Matches[1]
+          $app = 'composeApp/build/compose/binaries/main/app/UniTrading'
+          if ((Get-Item "$app/UniTrading.exe").VersionInfo.ProductVersion -ne $version) { throw 'Unexpected launcher version' }
+          if (!(Test-Path -LiteralPath "$app/runtime/bin/server/jvm.dll" -PathType Leaf)) { throw 'Missing Windows runtime' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $preview = "dist/UniTrading-$version-PR33-Pine-$source-Windows-x64-Portable.zip"
+          Compress-Archive -Path $app -DestinationPath $preview
+          python -m zipfile -t $preview
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid portable archive' }
+          Get-FileHash -Algorithm SHA256 $preview | Format-List
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: UniTrading-PR33-Pine-Windows-x64-Portable
+          path: dist/*-Windows-x64-Portable.zip
+          compression-level: 0
+          if-no-files-found: error

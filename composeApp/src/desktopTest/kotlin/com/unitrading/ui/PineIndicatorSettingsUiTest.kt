@@ -12,6 +12,7 @@ import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
+import com.unitrading.chart.pine.compilePine
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -107,5 +108,43 @@ plot(close, "Close")"""
         source(0).performTextReplacement("")
         onNodeWithTag("indicators-save").assertIsNotEnabled()
         onNodeWithText("请输入 Pine 源码。", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun scalarInputsCanBeEditedValidatedSavedAndRestored() = runDesktopComposeUiTest(width = 480, height = 650) {
+        val inputSource = """
+            //@version=5
+            indicator("Options", overlay=true)
+            count = input.int(6, "Blocks", minval=1, maxval=10)
+            show = input.bool(false, "Show signals")
+            tint = input.color(color.rgb(194, 25, 25), "Tint")
+            plot(show ? close : na, color=tint)
+        """.trimIndent()
+        val keys = compilePine(inputSource).inputs.associate { it.title to it.key }
+        render()
+        addPine()
+        source(0).performTextReplacement(inputSource)
+        val countTag = "pine-input-0-${keys.getValue("Blocks")}"
+        val showTag = "pine-input-0-${keys.getValue("Show signals")}"
+        val tintTag = "pine-input-0-${keys.getValue("Tint")}"
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(countTag).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag(countTag).performScrollTo().performTextReplacement("11")
+        onNodeWithTag("indicators-save").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-pine-error").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag(countTag).performScrollTo().performTextReplacement("8")
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-pine-error").fetchSemanticsNodes().isEmpty() }
+        onNodeWithTag(showTag).performScrollTo().performClick().assertIsOn()
+        onNodeWithTag(tintTag).performScrollTo().performTextReplacement("#112233")
+        onNodeWithTag("indicators-save").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
+        val saved = IndicatorController(store).settings.value.indicators.single()
+        assertEquals(inputSource, saved.pineSource)
+        assertEquals(mapOf(keys.getValue("Blocks") to "8", keys.getValue("Show signals") to "true", keys.getValue("Tint") to "#112233"), saved.pineInputs)
+        openIndicators()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(countTag).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag(countTag).performScrollTo().assertTextContains("8")
+        onNodeWithTag(showTag).performScrollTo().assertIsOn()
+        onNodeWithTag(tintTag).performScrollTo().assertTextContains("#112233")
+        onNodeWithTag("pine-input-reset-0").performScrollTo().performClick()
+        onNodeWithTag(countTag).performScrollTo().assertTextContains("6")
     }
 }

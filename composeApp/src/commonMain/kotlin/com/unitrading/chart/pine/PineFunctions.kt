@@ -58,6 +58,7 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("nz", pineSignature(1, "source", "replacement"))
     put("color.new", pineSignature(2, "color", "transp"))
     put("color.rgb", pineSignature(3, "red", "green", "blue", "transp"))
+    put("color.from_gradient", pineSignature(5, "value", "bottom_value", "top_value", "bottom_color", "top_color"))
     for (name in listOf("color.r", "color.g", "color.b", "color.t")) put(name, pineSignature(1, "color"))
     put("str.tostring", pineSignature(1, "value", "format"))
     put("str.tonumber", pineSignature(1, "string"))
@@ -163,6 +164,7 @@ internal class PineFunctions() {
             if (red == null || green == null || blue == null || alpha == null) null
             else PineColor((alpha shl 24) or (red shl 16) or (green shl 8) or blue)
         }
+        "color.from_gradient" -> gradient(args)
         "color.r", "color.g", "color.b", "color.t" -> args.color("color")?.let { argb ->
             when (name) {
                 "color.r" -> ((argb ushr 16) and 255).toDouble()
@@ -186,6 +188,30 @@ internal class PineFunctions() {
         if (sites.size >= MAX_TA_SITES) args.error("有状态 Pine 函数位置不能超过 $MAX_TA_SITES 个")
         return create().also { sites[id] = it }
     }
+}
+
+private fun gradient(args: PineArgs): PineColor? = with(args) {
+    val value = number("value")
+    val low = number("bottom_value")
+    val high = number("top_value")
+    if (!value.isFinite() || !low.isFinite() || !high.isFinite()) return null
+    val bottom = color("bottom_color")
+    val top = color("top_color")
+    if (bottom == null && top == null) return null
+    if (high < low) error("渐变的 top_value 不能小于 bottom_value")
+    if (value <= low && high != low) return bottom?.let(::PineColor)
+    if (value >= high) return top?.let(::PineColor)
+    val fraction = (value - low) / (high - low)
+    val a = bottom ?: (top!! and 0x00FFFFFF)
+    val b = top ?: (bottom!! and 0x00FFFFFF)
+    var result = 0
+    for (shift in listOf(0, 8, 16, 24)) {
+        val lo = (a ushr shift) and 255
+        val hi = (b ushr shift) and 255
+        val channel = kotlin.math.floor(lo + (hi - lo) * fraction + 0.5).toInt().coerceIn(0, 255)
+        result = result or (channel shl shift)
+    }
+    PineColor(result)
 }
 
 private fun isMissing(value: Any?) = value == null || (value is Double && value.isNaN())

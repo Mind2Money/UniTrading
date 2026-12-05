@@ -37,13 +37,13 @@ class PineParserTest {
             listOf(PineArg("title", PineExpr.Literal("示例 // \"引号\"", 4)), PineArg("overlay", PineExpr.Literal(true, 7))),
             indicator.arguments,
         )
-        assertEquals(PineStmt.Declare("text", PineExpr.Literal("line\n\t'//\\", 9), false, 9), statements[1])
+        assertEquals(PineStmt.Declare("text", PineExpr.Literal("line\n\t'//\\", 9), false, 9, "string"), statements[1])
         assertEquals(
-            PineStmt.Declare("number", PineExpr.Unary("+", PineExpr.Literal(50.0, 10), 10), false, 10),
+            PineStmt.Declare("number", PineExpr.Unary("+", PineExpr.Literal(50.0, 10), 10), false, 10, "float"),
             statements[2],
         )
         assertEquals(PineStmt.Assign("number", "+=", PineExpr.Literal(1.0, 11), 11), statements[3])
-        assertEquals(PineStmt.Declare("trend", PineExpr.Name("na", 12), true, 12), statements[4])
+        assertEquals(PineStmt.Declare("trend", PineExpr.Name("na", 12), true, 12, "line"), statements[4])
         val plot = assertIs<PineExpr.Call>(assertIs<PineStmt.Evaluate>(statements[5]).expression)
         assertEquals("plot", plot.name)
         assertEquals("series", plot.arguments.single().name)
@@ -177,13 +177,13 @@ class PineParserTest {
         assertRejected("x = #1234567", "#RRGGBB", line = 1)
         assertRejected("x = 1e+", "指数缺少数字", line = 1)
         assertRejected("x = 'unterminated", "字符串未闭合", line = 1)
-        assertRejected("x = if close > open\n    1", "作为表达式", line = 1)
+        assertRejected("x = if close > open\nplot(close)", "缺少缩进代码块", line = 2)
         assertRejected("before = 1\nx = (\n  1 + 2", "未闭合", line = 2)
         assertRejected("x = (1]", "没有匹配的开括号", line = 1)
         assertRejected("x = close[1][2]", "连续使用两次历史引用", line = 1)
         assertRejected("c.value := 1", "赋值目标须为简单变量名", line = 1)
         assertRejected("f(x) => x", "函数定义", line = 1)
-        assertRejected("for i in values\n    f(i)", "仅支持 for", line = 1)
+        assertRejected("for i values\n    f(i)", "仅支持 for", line = 1)
     }
 
     @Test
