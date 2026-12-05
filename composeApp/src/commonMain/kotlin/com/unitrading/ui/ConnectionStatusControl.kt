@@ -11,7 +11,8 @@ import androidx.compose.ui.unit.dp
 import com.unitrading.broker.MarketSnapshot
 
 @Composable
-internal fun ConnectionStatusControl(market: MarketSnapshot, compact: Boolean, busy: Boolean, onSync: (() -> Unit)?) {
+internal fun ConnectionStatusControl(market: MarketSnapshot, compact: Boolean, busy: Boolean, onSync: (() -> Unit)?,
+    tradingWarning: String? = null) {
     var expanded by remember { mutableStateOf(false) }
     val colors = TradingColors
     val ready = market.connected && market.tradingReady
@@ -19,11 +20,14 @@ internal fun ConnectionStatusControl(market: MarketSnapshot, compact: Boolean, b
     val color = if (ready) colors.Profit else colors.Loss
     Box {
         val description = "连接状态：$label，点击查看详情"
-        if (compact) IconButton({ expanded = !expanded }, Modifier.testTag("connection-status").semantics { contentDescription = description }) { StatusDot(color, size = 10.dp) }
-        else TextButton({ expanded = !expanded }, Modifier.testTag("connection-status").semantics { contentDescription = description }) {
-            StatusDot(color)
-            Spacer(Modifier.width(8.dp))
-            Text(label, color = color)
+        Row {
+            tradingWarning?.let { StatusBadge(it, colors.Loss, Modifier.padding(vertical = 6.dp).testTag("hyperprop-trading-unavailable")) }
+            if (compact) IconButton({ expanded = !expanded }, Modifier.testTag("connection-status").semantics { contentDescription = description }) { StatusDot(color, size = 10.dp) }
+            else TextButton({ expanded = !expanded }, Modifier.testTag("connection-status").semantics { contentDescription = description }) {
+                StatusDot(color)
+                Spacer(Modifier.width(8.dp))
+                Text(label, color = color)
+            }
         }
         DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 240.dp, max = 360.dp).testTag("connection-details")) {
             Text(market.statusMessage.ifBlank { label }, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)

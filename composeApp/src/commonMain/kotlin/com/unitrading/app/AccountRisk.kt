@@ -128,6 +128,10 @@ internal data class AccountRiskRule(
         else brackets.prices(order, spec, currency, quote, lotRoom(snapshot, hedging, order), capacity)
 }
 
+/** The same broker contract and account already have a net position. A hedging account opens independent positions. */
+internal fun isExistingNetMarket(snapshot: AccountSnapshot, hedging: Boolean, order: OrderRequest): Boolean =
+    !hedging && order.kind == OrderKind.MARKET && snapshot.positions.any { it.symbol == order.symbol && it.lotsHundredths > 0 }
+
 /**
  * The first trading day after a freeze taken on [tradingDay]: the next weekday, so a Friday's ends on the Monday, or
  * the Monday after it for a week.
@@ -207,6 +211,7 @@ internal class AccountRiskController(
     private val io: CoroutineContext = Dispatchers.Default,
 ) {
     private val storageMutex = Mutex()
+    internal val protectionRecoveries = ProtectionRecoveries(store, io)
     /** Accounts a bulk flatten has reserved. Read and changed under [storageMutex]. */
     private val bulkTargets = mutableSetOf<Pair<String, String>>()
     private val commandMutexes = mutableMapOf<Pair<String, String>, Mutex>()

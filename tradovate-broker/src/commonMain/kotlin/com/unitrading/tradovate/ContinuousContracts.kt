@@ -85,7 +85,8 @@ internal class ContinuousEvidence(private val store: CandleCacheStore?, private 
 }
 
 /** Exchange calendar, including overnight/holiday sessions; device calendar and isFront are irrelevant. */
-internal fun completedSession(rows: List<JsonObject>, maturity: Long, now: Long): CompletedSession {
+internal fun completedSessions(rows: List<JsonObject>, maturity: Long, now: Long, count: Int = 2): List<CompletedSession> {
+    require(count > 0) { "交易日数量无效" }
     data class Session(val day: Long, val start: Long, val end: Long)
     val sessions = rows.filter { it.long("contractMaturityId") == maturity }.map { row ->
         val date = requireNotNull(row["tradeDate"] as? JsonObject)
@@ -100,7 +101,8 @@ internal fun completedSession(rows: List<JsonObject>, maturity: Long, now: Long)
     }
     require(sessions.map { it.day }.distinct().size == sessions.size) { "交易日时段不唯一" }
     require(sessions.sortedBy { it.end }.zipWithNext().all { (a, b) -> b.day > a.day && b.start >= a.end }) { "交易日时段重叠" }
-    val previous = requireNotNull(sessions.filter { it.end <= now }.maxByOrNull { it.end }) { "缺少上一完整交易日" }
+    val completed = sessions.filter { it.end <= now }.sortedByDescending { it.end }.take(count)
+    val previous = requireNotNull(completed.firstOrNull()) { "缺少上一完整交易日" }
     val next = sessions.filter { it.end > now }.minByOrNull { it.end }
     if (next == null) {
         // Live calendars may end on Friday without publishing Monday yet. The last
@@ -108,11 +110,14 @@ internal fun completedSession(rows: List<JsonObject>, maturity: Long, now: Long)
         // deadline. The caller must refresh the calendar and completed volume promptly.
         val deadline = checkedAdd(previous.end, MAX_CALENDAR_TAIL_AGE_MS)
         require(now < deadline) { "交易日历末尾已超过72小时，等待更新" }
-        return CompletedSession(previous.day, previous.start, previous.end, deadline, refreshCompletedVolume = true)
+        return completed.map { CompletedSession(it.day, it.start, it.end, deadline, refreshCompletedVolume = true) }
     }
     require(next.day > previous.day && next.start >= previous.end) { "交易日时段重叠" }
-    return CompletedSession(previous.day, previous.start, previous.end, next.end)
+    return completed.map { CompletedSession(it.day, it.start, it.end, next.end) }
 }
+
+internal fun completedSession(rows: List<JsonObject>, maturity: Long, now: Long): CompletedSession =
+    completedSessions(rows, maturity, now, count = 1).single()
 
 /** Enumerate all listed, unexpired dated contracts. Incomplete candidates/data never become zero volume. */
 internal suspend fun selectVolumeLeader(productId: Long, root: String, now: Long,
@@ -175,12 +180,15 @@ internal fun dailyVolumeRange(session: CompletedSession) = buildJsonObject {
 }
 
 /** Collects a fixed-date history. Only RealTime with explicit history end may imply zero volume. */
-internal class DailyVolumeHistory(private val day: Long, private val allowEmpty: Boolean = false) {
+internal class DailyVolumeHistory(private val day: Long, private val allowEmpty: Boolean = false, private val requireClose: Boolean = false) {
     val result = CompletableDeferred<Long>()
     var invalidated = false
         private set
     private var confirmedVolume: Long? = null
+    var confirmedClose: Long? = null
+        private set
     private val bars = mutableMapOf<Long, Long>()
+    private val closes = mutableMapOf<Long, Long>()
     fun accept(packet: JsonObject) {
         if (invalidated) return
         try {
@@ -208,10 +216,12 @@ internal class DailyVolumeHistory(private val day: Long, private val allowEmpty:
                     return value / 1_000_000
                 }
                 bars[time] = checkedAdd(count("upVolume"), count("downVolume"))
+                if (requireClose) closes[time] = requireNotNull(bar.priceValue("close")?.takeIf { it > 0 }) { "日线收盘价缺失" }
             }
             if (result.isCompleted) {
                 // Target-date corrections before cancellation still invalidate the result.
                 if (bars.isNotEmpty()) require(bars.values.singleOrNull() == confirmedVolume) { "已完成日线发生更新" }
+                if (requireClose && closes.isNotEmpty()) require(closes.values.singleOrNull() == confirmedClose) { "已完成日线收盘价发生更新" }
                 return
             }
             if (packet.bool("eoh") == true) {
@@ -219,6 +229,7 @@ internal class DailyVolumeHistory(private val day: Long, private val allowEmpty:
                 // month did not trade on the target date. Their volume never counts.
                 confirmedVolume = if (bars.isEmpty() && allowEmpty) 0
                     else requireNotNull(bars.values.singleOrNull()) { "完整交易日日线缺失或不唯一" }
+                if (requireClose) confirmedClose = requireNotNull(closes.values.singleOrNull()) { "完整交易日收盘价缺失或不唯一" }
                 result.complete(confirmedVolume!!)
             }
         } catch (e: Exception) { invalidated = true; result.completeExceptionally(e) }

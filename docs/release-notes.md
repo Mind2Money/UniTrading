@@ -1,3 +1,27 @@
+# Unreleased
+
+## 简体中文
+
+- Hyperprop 按账户返回的基础合约上限、持仓与未成交开仓挂单估算并校验下单数量；止盈止损与明确的仅减仓单不占用开仓额度。基础上限不可用或无法确认合约换算时暂只允许仅减仓。若其他挂单已占满额度，减仓单将以仅减仓提交，持仓变化时可能缩量或取消，且该单不能附带止盈止损。实际限制仍以 Hyperprop 和 TL 规则为准。
+- Hyperprop 连接只列出 Traders Launch 账户；切换 TL 子账户时保留已选行情源。账户总览可查看券商返回的方案、基础合约上限和订单日志，浮动盈亏使用行情源估算；未取得的爆仓线显示为未知。
+- Tradovate 下单报价异常时区分连接、订阅、买卖价缺失及过期；行情时间明显超前于电脑时提示检查系统时间，并显示可用的 Bid、Ask 更新时间。
+- Tradovate 连续合约登录后先用上一完整交易日的收盘价和成交量匹配月份，报价和下单使用该月份；后台最多复核五次，未匹配时保留原结果。手动刷新按已收盘 K 线重新匹配。
+- 回放推进时保留已加载的历史 K 线，重新开始时恢复初始视图。
+- 市价单受理后清除本次订单的止盈止损预览，下一单不继承旧预览；子账户自动保护及风险手数仍按原规则处理。本软件不自动撤销或重建原保护单，保护单数量与持仓不一致时提示核对。
+- 从市价单切换到限价单或突破单时，以当前买卖报价作为初始价位。
+- 修复 macOS、Android 平板和 iPad 的本地 KXZ 回放加载。正式包内置八个连续合约的分钟线和日线，缺失区间可由券商补齐。
+
+## English
+
+- Estimate and check Hyperprop order quantities against the returned base contract limit, positions, and unfilled entry orders. Identified protection and reduce-only orders do not consume entry capacity. When the base limit is unavailable or contract conversion is unknown, allow only reduce-only orders. When other orders use the available capacity, reductions are submitted reduce-only and may be trimmed or cancelled if the position changes; such orders cannot carry brackets. Hyperprop and TL can apply additional rules.
+- Hyperprop shows only Traders Launch accounts and keeps the selected market feed when switching children. The account overview shows the returned plan, base contract rule, and order journal. Floating P&L is estimated from the feed, and an unavailable loss floor stays unknown.
+- Explain whether a Tradovate order quote is unavailable because of connectivity, subscription, missing sides, or age. When quote timestamps are ahead of the computer, suggest checking system time and show the available Bid and Ask update times.
+- Match Tradovate continuous contracts at login using the last completed trading day's close and volume, then use the matched month's quotes and orders. Review in the background up to five times and retain the prior match if review fails; manual refresh uses closed candles.
+- Keep loaded replay candles as replay advances, and restore the initial view on restart.
+- Clear the previous market ticket's stop and target preview after acceptance. Account-level automatic protection and risk-based sizing retain their existing rules. The app does not cancel or recreate existing protection, and flags quantity mismatches for broker-side review.
+- Initialize a limit or stop ticket at the current market bid or ask when switching from a market order.
+- Restore local KXZ replay on macOS, Android tablets, and iPad. Release packages include minute and daily history for eight continuous contracts, and the broker can fill missing ranges.
+
 # v1.8.6
 
 ## 简体中文

@@ -470,6 +470,18 @@ class ChartContextMenuUiTest {
         compose.waitForIdle()
     }
 
+    @Test fun submittingTheMarketDraftOnTheChartClearsItsOldProtectionPreview() {
+        render(skipConfirmation = true)
+        compose.onNodeWithTag("order-sl-enabled").performClick()
+        compose.onNodeWithTag("order-tp-enabled").performClick()
+        clickDraftButton("提交买入订单")
+        compose.waitUntil(5000) { broker.placed.size == 1 }
+        assertNotNull(broker.placed.single().stopLoss)
+        assertNotNull(broker.placed.single().takeProfit)
+        compose.onNodeWithTag("order-sl-enabled").assertIsOff()
+        compose.onNodeWithTag("order-tp-enabled").assertIsOff()
+    }
+
     @Test fun chartSettingsMenuOpensSameSettingsAsSidebarAndAxisButtonStaysUnchanged() {
         render()
         rightClick(549_000)

@@ -178,6 +178,21 @@ class TradovateTests {
         return broker to wire
     }
 
+    @Test fun datedOrderAlsoExplainsFutureQuoteWithoutChangingItsGuard() = runTest {
+        val (broker, wire) = ready()
+        val request = OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)
+        val session = broker.openSession("100")
+        assertTrue(session.preview(request).valid)
+        wire.market.quote(time = TEST_TIME + 5_001)
+        runCurrent()
+        val preview = session.preview(request)
+        assertFalse(preview.valid)
+        assertContains(preview.errors.single(), "MESZ6 券商报价时间比电脑快")
+        assertContains(preview.errors.single(), "同步系统时间")
+        assertFalse(session.placeOrder("dated-future", request).accepted)
+        assertTrue(wire.requests.none { it.path.startsWith("order/") })
+    }
+
     @Test fun latencyProbeMeasuresAccountSocketAndClearsOnDisconnect() = runTest {
         val (broker, wire) = ready()
         val sample = broker.market.value.connectionLatencyMs

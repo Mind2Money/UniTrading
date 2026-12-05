@@ -100,6 +100,7 @@ internal data class RithmicOrder(
     val timeMs: Long,
     val sequence: String?,
     val origPriceType: Int = 0,
+    val duration: Int? = null,
 ) {
     val isBracketChild: Boolean get() = !originalBasketId.isNullOrBlank() && originalBasketId != basketId
     /** A plain stop or limit the app placed as a position's stop loss or take profit; see [PROTECTION_TAG_PREFIX]. */
@@ -147,7 +148,8 @@ internal fun parseOrderNotification(data: ProtoMessage, previous: RithmicOrder?,
         data.double(Rf.AVG_FILL_PRICE) ?: previous?.avgFillPrice,
         data.str(Rf.COMPLETION_REASON)?.trim()?.takeIf { it.isNotEmpty() } ?: previous?.completionReason,
         data.timeMs() ?: previous?.timeMs ?: fallbackTime, data.str(Rf.SEQUENCE_NUMBER) ?: previous?.sequence,
-        data.int(Rf.ORIG_PRICE_TYPE)?.takeIf { it > 0 } ?: previous?.origPriceType ?: 0)
+        data.int(Rf.ORIG_PRICE_TYPE)?.takeIf { it > 0 } ?: previous?.origPriceType ?: 0,
+        data.int(Rf.DURATION) ?: previous?.duration)
 }
 
 internal data class RithmicFill(val id: String, val basketId: String, val accountId: String, val symbol: String, val side: Side, val quantity: Long, val price: Double, val timeMs: Long)

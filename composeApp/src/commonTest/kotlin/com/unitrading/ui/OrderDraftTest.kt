@@ -49,8 +49,12 @@ class OrderDraftTest {
         assertEquals(draft, draft.withSide(Side.BUY, fx, quote))
         assertTrue(fx.parsePrice(draft.withSide(Side.SELL, fx, quote).stopLoss)!! > fx.parsePrice(draft.entry)!!)
         assertEquals("", draft.withKind(fx, quote, OrderKind.MARKET).entry)
-        assertTrue(OrderDraft().withKind(fx, quote, OrderKind.LIMIT).request(fx)!!.entryPrice!! < quote.ask)
-        assertTrue(OrderDraft().withKind(fx, quote, OrderKind.STOP).request(fx)!!.entryPrice!! > quote.ask)
+        assertEquals(quote.ask, OrderDraft().withKind(fx, quote, OrderKind.LIMIT).request(fx)!!.entryPrice)
+        assertEquals(quote.ask, OrderDraft().withKind(fx, quote, OrderKind.STOP).request(fx)!!.entryPrice)
+        assertEquals(quote.bid, OrderDraft(side = Side.SELL).withKind(fx, quote, OrderKind.LIMIT).request(fx)!!.entryPrice)
+        assertEquals(quote.bid, OrderDraft(side = Side.SELL).withKind(fx, quote, OrderKind.STOP).request(fx)!!.entryPrice)
+        assertEquals(draft.entry, draft.withKind(fx, quote, OrderKind.STOP).entry)
+        assertEquals("", OrderDraft().withKind(fx, null, OrderKind.LIMIT).entry)
     }
 
     @Test fun protectionCheckboxesSeedOnlyTheSelectedLineAndOmitUncheckedPrices() {

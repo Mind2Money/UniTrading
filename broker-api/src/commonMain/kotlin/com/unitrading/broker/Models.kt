@@ -115,7 +115,8 @@ data class Candle(val timeMs: Long, val open: Long, val high: Long, val low: Lon
 @Serializable
 enum class BrokerEnvironment(val label: String, val live: Boolean = false) {
     LOCAL_DEMO("本地模拟"), REMOTE_DEMO("Tradovate Demo"), LIVE("Tradovate Live · 真实账户", true),
-    RITHMIC_TEST("Rithmic Test"), RITHMIC_PAPER("Rithmic Paper Trading"), RITHMIC_LIVE("Rithmic Live · 真实账户", true);
+    RITHMIC_TEST("Rithmic Test"), RITHMIC_PAPER("Rithmic Paper Trading"), RITHMIC_LIVE("Rithmic Live · 真实账户", true),
+    HYPERPROP("Hyperprop · 账户", true);
     /** Server-backed environments; local demos are the only ones that are not. */
     val remote: Boolean get() = this != LOCAL_DEMO
 }
@@ -256,6 +257,10 @@ data class PendingOrder(
      * so of one group no more fills than the larger of its stops' and its targets' lots.
      */
     val ocoGroup: String? = null,
+    /** True only when the adapter can recreate this leg without changing its order type or time in force. */
+    val protectionReplaceable: Boolean = false,
+    /** True only when the broker explicitly says this working order cannot increase or reverse a position. */
+    val reduceOnly: Boolean = false,
 ) {
     val isProtection: Boolean get() = role == OrderRole.STOP_LOSS || role == OrderRole.TAKE_PROFIT
 }
@@ -308,6 +313,8 @@ data class AccountSnapshot(
     val dailyPnl: DailyPnl? = null,
     /** The broker's drawdown line and the room above it; null for an account without a known rule. */
     val drawdown: AccountDrawdown? = null,
+    /** Changes when a broker-reported order-capacity rule changes, even if holdings did not. */
+    val orderCapacityRevision: String? = null,
 ) {
     val freeMarginMicros: Long get() = equityMicros - marginMicros
     val floatingPnlMicros: Long get() = equityMicros - balanceMicros

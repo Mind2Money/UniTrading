@@ -24,7 +24,7 @@ import com.unitrading.ui.TradingTheme
 import com.unitrading.ui.WindowsTitleBar
 import com.unitrading.app.AnalyticsTradeCache
 import com.unitrading.app.LicenseController
-import com.unitrading.app.KxzReplayArchive
+import com.unitrading.app.jvmReplayArchive
 import com.unitrading.app.jvmReplayCache
 import com.unitrading.app.CheckOnlyUpdateTarget
 import com.unitrading.app.ReleaseUpdater
@@ -106,9 +106,12 @@ private fun desktopApplication(args: Array<String>) = application {
                 chartCacheMaximum = 100_000, automaticHistoryLimit = 10_000,
                 replayStore = jvmReplayCache(cacheDirectory.toFile(), DesktopSnapshotStore(cacheDirectory))).apply {
                 val launcherDirectory = System.getProperty("jpackage.app-path")?.let(::File)?.absoluteFile?.parentFile
+                val adjacentArchive = (launcherDirectory ?: File(".")).resolve("replay-data")
                 val archiveDirectory = System.getProperty("unitrading.replayDataDir")?.let(::File)
-                    ?: (launcherDirectory ?: File(".")).resolve("replay-data")
-                replayHistoryArchive = KxzReplayArchive(archiveDirectory)
+                    ?: adjacentArchive.takeIf { it.isDirectory }
+                    ?: System.getProperty("compose.application.resources.dir")?.let { File(it, "replay-data") }
+                    ?: adjacentArchive
+                replayHistoryArchive = jvmReplayArchive(archiveDirectory)
             }
         }
     }

@@ -429,6 +429,8 @@ class RithmicBrokerTest {
         runCurrent()
         assertTrue(session.state.value.orders.isEmpty())
         assertTrue(broker.market.value.tradingReady)
+        assertTrue(session.confirmProtectionCancelled("E1", 0).accepted)
+        assertFalse(session.confirmProtectionCancelled("E1", 100).accepted)
     }
 
     @Test fun aRestingEntryCanBeRepricedToACrossingLimit() = runTest {
@@ -506,6 +508,27 @@ class RithmicBrokerTest {
         assertTrue(stops.all { it.positionId == position.id && !it.editable && it.note != null })
     }
 
+    @Test fun manuallyMovingAnOldProtectionLegDoesNotResizeItAfterAnAdd() = runTest {
+        val server = FakeRithmicServer().apply {
+            positions += positionRow(2, 5500.0)
+            openOrders += limitEntry("S1", RithmicEnums.SELL, 1, 5490.0, originalBasket = "E1", priceType = RithmicEnums.PRICE_STOP_MARKET)
+            openOrders += limitEntry("T1", RithmicEnums.SELL, 1, 5510.0, originalBasket = "E1")
+        }
+        val broker = ready(server)
+        val session = broker.openSession("ACC1")
+        val position = session.state.value.positions.single()
+        assertEquals(200, position.lotsHundredths)
+        assertTrue(position.protectionEditable)
+        assertEquals(100, session.state.value.orders.first { it.id == "S1" }.request.lotsHundredths)
+        assertFalse(broker.capabilities.modifyOrderQuantity)
+        val result = session.modifyProtection("manual-after-add", position.id, position.version, 548500, position.takeProfit)
+        assertTrue(result.accepted, result.message)
+        val sent = server.requests(Rt.REQUEST_MODIFY_ORDER).single()
+        assertEquals("S1", sent.str(Rf.BASKET_ID))
+        assertEquals(1, sent.int(Rf.QUANTITY), "Moving the old stop keeps its old quantity")
+        assertTrue(server.requests(Rt.REQUEST_CANCEL_ORDER).isEmpty())
+    }
+
     /** Two stops leave the position's protection locked; each leg still changes on its own, by its basket id, its price only. */
     @Test fun bracketLegsLockedByTheirPositionChangeOnTheirOwn() = runTest {
         val server = FakeRithmicServer().apply {
@@ -538,6 +561,18 @@ class RithmicBrokerTest {
     private fun ProtoMessage.doubles(field: Int) = values(field).map { Double.fromBits((it as ProtoValue.Fixed64).value) }
     private fun taggedStop(basket: String, tag: String = "${PROTECTION_TAG_PREFIX}first"): ProtoWriter.() -> Unit =
         { limitEntry(basket, RithmicEnums.SELL, 1, 5490.0, priceType = RithmicEnums.PRICE_STOP_MARKET)(); string(Rf.USER_TAG, tag) }
+
+    @Test fun automaticReplacementRequiresKnownDayDurationAndAStopMarketOrLimit() = runTest {
+        val server = FakeRithmicServer().apply { positions += positionRow(1, 5500.0); openOrders += taggedStop("S1") }
+        val session = ready(server).openSession("ACC1")
+        assertFalse(session.state.value.orders.single().protectionReplaceable)
+        server.notifyOrder("S1", "open") { int32(Rf.DURATION, RithmicEnums.DURATION_DAY) }
+        runCurrent()
+        assertTrue(session.state.value.orders.single().protectionReplaceable)
+        server.notifyOrder("S1", "open") { int32(Rf.PRICE_TYPE, RithmicEnums.PRICE_STOP_LIMIT) }
+        runCurrent()
+        assertFalse(session.state.value.orders.single().protectionReplaceable)
+    }
 
     @Test fun aStopAddedToABarePositionIsOnePlainTaggedStop() = runTest {
         val server = FakeRithmicServer().apply { positions += positionRow(1, 5500.0) }
