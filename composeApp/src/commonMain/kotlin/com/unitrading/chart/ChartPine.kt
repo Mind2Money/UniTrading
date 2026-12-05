@@ -16,14 +16,16 @@ import com.unitrading.broker.formatFixed
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.PineException
 import com.unitrading.chart.pine.PineResult
+import com.unitrading.chart.pine.PineRealtimeSession
 import com.unitrading.chart.pine.compilePine
 import com.unitrading.chart.pine.pinePriceFactor
 import com.unitrading.chart.pine.pineReplaySample
-import com.unitrading.chart.pine.runPine
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -37,38 +39,52 @@ private val pineDispatcher = Dispatchers.Default.limitedParallelism(2)
 @Composable
 internal fun rememberChartPine(
     accountKey: String, instrument: Instrument, timeframe: Timeframe, settings: List<IndicatorConfig>, candles: List<Candle>,
+    chartForeground: Int, chartBackground: Int, lastBarConfirmed: Boolean, realtime: Boolean, sessionKey: String?,
 ): ChartPineFrame? {
     val configs = remember(settings) { settings.filter { it.visible && it.kind == IndicatorKind.PINE } }
     val latest by rememberUpdatedState(candles)
-    var frame by remember(accountKey, instrument, timeframe, configs) { mutableStateOf<ChartPineFrame?>(null) }
-    LaunchedEffect(accountKey, instrument, timeframe, configs) {
+    val confirmed by rememberUpdatedState(lastBarConfirmed)
+    val live by rememberUpdatedState(realtime)
+    var frame by remember(accountKey, instrument, timeframe, configs, sessionKey) { mutableStateOf<ChartPineFrame?>(null) }
+    LaunchedEffect(accountKey, instrument, timeframe, configs, chartForeground, chartBackground, sessionKey) {
         if (configs.isEmpty()) return@LaunchedEffect
+        val job = coroutineContext[Job]!!
         val scripts = withContext(pineDispatcher) {
             configs.associate { config ->
                 ensureActive()
                 config.id to try {
-                    compilePine(config.pineSource ?: DEFAULT_PINE_SOURCE) to null
+                    val script = compilePine(config.pineSource ?: DEFAULT_PINE_SOURCE)
+                    PineRealtimeSession(script, instrument, timeframe, chartForeground, chartBackground, config.pineInputs,
+                        checkCancelled = { job.ensureActive() }) to null
                 } catch (error: PineException) { null to error.message }
             }
         }
-        snapshotFlow { latest }.conflate().collect { bars ->
+        snapshotFlow { Triple(latest, confirmed, live) }.collect { (bars, lastConfirmed, isLive) ->
             frame = withContext(pineDispatcher) {
-                val sample = pineReplaySample(bars)
-                val results = scripts.mapValues { (_, compiled) ->
-                    val (script, error) = compiled
-                    if (script == null) ChartPineRun(error = error)
-                    else if (sample.isEmpty()) ChartPineRun()
-                    else try {
-                        ChartPineRun(runPine(script, sample, instrument, timeframe, checkCancelled = { ensureActive() }))
-                    } catch (failure: PineException) { ChartPineRun(error = failure.message) }
+                val sample = pineReplaySample(bars).toList()
+                val results = coroutineScope {
+                    scripts.map { (id, compiled) -> async {
+                        val (session, error) = compiled
+                        id to if (session == null) ChartPineRun(error = error)
+                        else if (sample.isEmpty()) ChartPineRun()
+                        else try { ChartPineRun(session.update(sample, isLive, lastConfirmed)) }
+                        catch (failure: PineException) { ChartPineRun(error = failure.message) }
+                    } }.awaitAll().toMap()
                 }
                 ChartPineFrame(sample, results)
             }
-            // Process the newest buffered snapshot instead of queuing a replay for every tick.
-            delay(200)
         }
     }
     return frame
+}
+
+/** A quote/replay timestamp before the candle end cannot confirm that the current bar has closed. */
+internal fun pineLastBarConfirmed(last: Candle?, timeframe: Timeframe, timestamp: Long?, liveExpected: Boolean): Boolean {
+    if (last == null) return true
+    if (timestamp == null) return !liveExpected
+    val duration = timeframe.millis
+    if (duration <= 0 || last.timeMs > Long.MAX_VALUE - duration) return false
+    return timestamp >= last.timeMs + duration
 }
 
 /** Align a completed replay with the current chart by time, not the old size. A new prepend/roll can shift indices. */

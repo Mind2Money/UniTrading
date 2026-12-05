@@ -4,6 +4,7 @@ private const val MAX_OBJECTS_PER_KIND = 500
 private const val MAX_TIME_MS = 9_007_199_254_740_991.0 // Largest exactly representable safe integer.
 
 internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
+    for (kind in listOf("line", "label", "box")) put(kind, pineSignature(1, "x"))
     // Keep the numeric overloads' positional slots; unsupported ones are rejected by the binder.
     put("line.new", pineSignature(4, "x1", "y1", "x2", "y2", "xloc", "extend", "color", "style", "width", "force_overlay"))
     put("label.new", PineSignature(2,
@@ -11,7 +12,7 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
         setOf("textalign", "tooltip", "text_font_family", "text_formatting")))
     put("box.new", PineSignature(4,
         "left top right bottom border_color border_width border_style extend xloc bgcolor text text_size text_color text_halign text_valign text_wrap text_font_family force_overlay text_formatting".split(' '),
-        setOf("text_size", "text_halign", "text_valign", "text_wrap", "text_font_family", "text_formatting")))
+        setOf("text_valign", "text_wrap", "text_font_family", "text_formatting")))
 
     fun member(namespace: String, name: String, vararg parameters: String) {
         put("$namespace.$name", pineSignature(1 + parameters.size, "id", *parameters))
@@ -63,8 +64,22 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
     private val objects = List(Kind.entries.size) { linkedMapOf<Ref, PineDrawing>() }
     private var nextId = 0L
 
+    /** Drawing values are immutable; retain reference identity when cloning a committed bar. */
+    fun checkpoint(): PineObjects = PineObjects(limits[0], limits[1], limits[2]).also { copy ->
+        copy.nextId = nextId
+        objects.forEachIndexed { index, values -> copy.objects[index].putAll(values) }
+    }
+
+    fun isReference(namespace: String, value: Any?): Boolean = value is Ref && value.kind.namespace == namespace
+
     fun call(name: String, args: PineArgs, overlay: Boolean): Any? {
         if (name !in pineObjectSignatures) args.error("不支持的绘图对象函数 $name")
+        if (name in setOf("line", "label", "box")) {
+            val value = args["x"]
+            if (pineNa(value)) return null
+            if (!isReference(name, value)) args.error("需要 $name 对象或 na")
+            return value
+        }
         val namespace = name.substringBefore('.')
         val kind = Kind.entries.first { it.namespace == namespace }
         val operation = name.substringAfter('.')
@@ -121,7 +136,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
                 number("left"), number("top"), number("right"), number("bottom"), byTime(),
                 enum("extend", PineExtend.NONE), color("border_color", PINE_BLUE), enum("border_style", PineStroke.SOLID),
                 integer("border_width", 1, 0, 100).toFloat(), color("bgcolor", PINE_BLUE), text("text").take(MAX_PINE_TEXT),
-                color("text_color", 0xFF363A45.toInt()), onPrice,
+                color("text_color", 0xFF363A45.toInt()), onPrice, textSize("text_size"), enum("text_halign", PineTextAlign.CENTER),
             )
         }
     }
@@ -200,8 +215,12 @@ private fun PineArgs.labelLocation(): PineLocation = when (val location = enum("
 }
 
 private fun PineArgs.labelSize(): Float {
-    val size = number("size", 12.0)
-    if (size !in 0.0..100.0) error("参数 size 必须在 0–100 之间")
+    return textSize("size")
+}
+
+private fun PineArgs.textSize(name: String): Float {
+    val size = number(name, 12.0)
+    if (size !in 0.0..100.0) error("参数 $name 必须在 0–100 之间")
     return if (size == 0.0) 12f else size.toFloat()
 }
 

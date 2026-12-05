@@ -5,11 +5,58 @@ import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.DEFAULT_INDICATOR_GUIDE_COLOR
 import com.unitrading.chart.IndicatorLineStyle
 import com.unitrading.chart.IndicatorLinePattern
+import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class IndicatorSettingsTest {
+    // The public JSON shape used before Pine input settings were added.
+    @Serializable
+    private data class LegacyIndicator(
+        val id: String,
+        val kind: IndicatorKind,
+        val params: Map<String, Double> = emptyMap(),
+        val colors: Map<String, String> = emptyMap(),
+        val visible: Boolean = true,
+        val referenceLevels: List<Double>? = null,
+        val referenceColors: Map<String, String> = emptyMap(),
+        val lineStyles: Map<String, IndicatorLineStyle> = emptyMap(),
+        val pineSource: String? = null,
+    )
+
+    @Serializable
+    private data class LegacyIndicators(val indicators: List<LegacyIndicator>)
+
+    @Test fun pineInputsPersistWithoutBreakingTheOlderIndicatorFormat() = runTest {
+        val source = "//@version=5\nindicator(\"Test\")\nint n = input.int(3, \"Period\")\nplot(close)\n"
+        val inputs = mapOf("3:n" to "8")
+        val config = IndicatorConfig("pine", IndicatorKind.PINE, pineSource = source, pineInputs = inputs)
+        val store = MemorySnapshotStore()
+        assertTrue(IndicatorController(store).apply(IndicatorSettings(listOf(config))))
+        val persisted = store.read("indicators-v1")!!
+        val legacy = Json.decodeFromString<LegacyIndicators>(persisted).indicators.single()
+        assertTrue(legacy.pineSource!!.startsWith(source))
+        assertTrue(legacy.pineSource.endsWith("7d")) // Last UTF-8 byte of the encoded JSON object.
+        assertFalse(persisted.contains("\"pineInputs\""))
+        assertEquals(config, IndicatorController(store).settings.value.indicators.single())
+        assertEquals(config, Json.decodeFromString<IndicatorSettings>(persisted).indicators.single())
+
+        val untouched = config.copy(pineInputs = emptyMap())
+        assertEquals(source, Json.decodeFromString<LegacyIndicators>(Json.encodeToString(IndicatorSettings(listOf(untouched))))
+            .indicators.single().pineSource)
+    }
+
+    @Test fun invalidPineSettingsCommentIsNotRemovedAndStorageLimitIsEnforced() {
+        val malformed = "//@version=5\nindicator(\"Test\")\n// unitrading:pinesettings:v1:not-hex"
+        val oldJson = Json.encodeToString(LegacyIndicators(listOf(LegacyIndicator("p", IndicatorKind.PINE, pineSource = malformed))))
+        assertEquals(malformed, Json.decodeFromString<IndicatorSettings>(oldJson).indicators.single().pineSource)
+        val source = "x".repeat(MAX_PINE_SOURCE_LENGTH - 1)
+        assertFailsWith<IllegalArgumentException> {
+            IndicatorConfig("p", IndicatorKind.PINE, pineSource = source, pineInputs = mapOf("1:x" to "2")).validate()
+        }
+    }
     @Test fun eachChartRemovesAndRestoresItsOwnIndicatorsAndDrawings() = runTest {
         val store = MemorySnapshotStore()
         val runtime = TradingRuntime(store)

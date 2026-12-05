@@ -58,10 +58,16 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("nz", pineSignature(1, "source", "replacement"))
     put("color.new", pineSignature(2, "color", "transp"))
     put("color.rgb", pineSignature(3, "red", "green", "blue", "transp"))
+    put("color.from_gradient", pineSignature(5, "value", "bottom_value", "top_value", "bottom_color", "top_color"))
     for (name in listOf("color.r", "color.g", "color.b", "color.t")) put(name, pineSignature(1, "color"))
     put("str.tostring", pineSignature(1, "value", "format"))
     put("str.tonumber", pineSignature(1, "string"))
     put("str.length", pineSignature(1, "string"))
+    for (name in listOf("str.contains", "str.startswith", "str.endswith", "str.pos")) put(name, pineSignature(2, "source", "str"))
+    for (name in listOf("str.upper", "str.lower")) put(name, pineSignature(1, "source"))
+    put("str.substring", pineSignature(2, "source", "begin_pos", "end_pos"))
+    put("str.replace", pineSignature(3, "source", "target", "replacement", "occurrence"))
+    put("str.replace_all", pineSignature(3, "source", "target", "replacement"))
 }
 
 /**
@@ -77,6 +83,11 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
  */
 internal class PineFunctions() {
     private val sites = mutableMapOf<Int, Site>()
+
+    /** A realtime execution must start from the last closed bar's function state. */
+    fun checkpoint(): PineFunctions = PineFunctions().also { copy ->
+        sites.forEach { (id, site) -> copy.sites[id] = site.checkpoint() }
+    }
 
     fun call(name: String, id: Int, args: PineArgs, bar: Int, trueRange: Double, high: Double, low: Double, charge: (Int) -> Unit): Any? = when (name) {
         "ta.sma", "ta.wma", "ta.stdev", "math.sum" -> site(id, args, ::RollingSite).run {
@@ -163,6 +174,7 @@ internal class PineFunctions() {
             if (red == null || green == null || blue == null || alpha == null) null
             else PineColor((alpha shl 24) or (red shl 16) or (green shl 8) or blue)
         }
+        "color.from_gradient" -> gradient(args)
         "color.r", "color.g", "color.b", "color.t" -> args.color("color")?.let { argb ->
             when (name) {
                 "color.r" -> ((argb ushr 16) and 255).toDouble()
@@ -177,6 +189,42 @@ internal class PineFunctions() {
             if (text.length <= 64 && numberText.matches(text)) text.toDoubleOrNull() ?: Double.NaN else Double.NaN
         }
         "str.length" -> args.text("string").length.toDouble()
+        "str.contains", "str.startswith", "str.endswith", "str.pos" -> {
+            val source = args.text("source"); val search = args.text("str")
+            charge(source.length + search.length)
+            when (name) {
+                "str.contains" -> source.contains(search)
+                "str.startswith" -> source.startsWith(search)
+                "str.endswith" -> source.endsWith(search)
+                else -> source.indexOf(search).let { if (it < 0) Double.NaN else it.toDouble() }
+            }
+        }
+        "str.upper", "str.lower" -> {
+            val source = args.text("source"); charge(source.length)
+            source.map { char ->
+                if (name == "str.upper" && char in 'a'..'z') char - 32
+                else if (name == "str.lower" && char in 'A'..'Z') char + 32 else char
+            }.joinToString("")
+        }
+        "str.substring" -> {
+            val source = args.text("source")
+            val begin = args.integer("begin_pos", 0, 0, source.length)
+            val end = args.integer("end_pos", source.length, begin, Int.MAX_VALUE).coerceAtMost(source.length)
+            charge(end - begin); source.substring(begin, end)
+        }
+        "str.replace", "str.replace_all" -> {
+            val source = args.text("source"); val target = args.text("target"); val replacement = args.text("replacement")
+            charge(source.length * maxOf(1, target.length))
+            if (name == "str.replace_all") source.replace(target, replacement) else {
+                val occurrence = args.integer("occurrence", 0, 0, MAX_PINE_TEXT)
+                var offset = 0; var index = -1
+                repeat(occurrence + 1) {
+                    index = if (offset <= source.length) source.indexOf(target, offset) else -1
+                    offset = if (index < 0) source.length + 1 else index + maxOf(1, target.length)
+                }
+                if (index < 0) source else source.replaceRange(index, index + target.length, replacement)
+            }
+        }
         else -> unaryMath[name]?.invoke(args.number(mathParameter(name))) ?: args.error("不支持函数 $name")
     }
 
@@ -186,6 +234,30 @@ internal class PineFunctions() {
         if (sites.size >= MAX_TA_SITES) args.error("有状态 Pine 函数位置不能超过 $MAX_TA_SITES 个")
         return create().also { sites[id] = it }
     }
+}
+
+private fun gradient(args: PineArgs): PineColor? = with(args) {
+    val value = number("value")
+    val low = number("bottom_value")
+    val high = number("top_value")
+    if (!value.isFinite() || !low.isFinite() || !high.isFinite()) return null
+    val bottom = color("bottom_color")
+    val top = color("top_color")
+    if (bottom == null && top == null) return null
+    if (high < low) error("渐变的 top_value 不能小于 bottom_value")
+    if (value <= low && high != low) return bottom?.let(::PineColor)
+    if (value >= high) return top?.let(::PineColor)
+    val fraction = (value - low) / (high - low)
+    val a = bottom ?: (top!! and 0x00FFFFFF)
+    val b = top ?: (bottom!! and 0x00FFFFFF)
+    var result = 0
+    for (shift in listOf(0, 8, 16, 24)) {
+        val lo = (a ushr shift) and 255
+        val hi = (b ushr shift) and 255
+        val channel = kotlin.math.floor(lo + (hi - lo) * fraction + 0.5).toInt().coerceIn(0, 255)
+        result = result or (channel shl shift)
+    }
+    PineColor(result)
 }
 
 private fun isMissing(value: Any?) = value == null || (value is Double && value.isNaN())
@@ -210,6 +282,9 @@ private abstract class Site {
     }
 
     protected open fun commit(charge: (Int) -> Unit) = Unit
+
+    protected fun <T : Site> copied(value: T): T = value.also { it.bar = bar }
+    abstract fun checkpoint(): Site
 }
 
 private class ValidRing {
@@ -219,6 +294,13 @@ private class ValidRing {
         private set
     var sum = 0.0
         private set
+
+    fun copyFrom(other: ValidRing) {
+        other.values.copyInto(values)
+        next = other.next
+        size = other.size
+        sum = other.sum
+    }
 
     /** Offset 0 is the newest committed sample. */
     operator fun get(offset: Int): Double = values[(next - 1 - offset + MAX_PERIOD) % MAX_PERIOD]
@@ -247,6 +329,11 @@ private class RollingSite : Site() {
     private var pending = Double.NaN
     private var committed = Moments()
     private var sinceRebuild = 0
+
+    override fun checkpoint(): Site = copied(RollingSite()).also {
+        it.history.copyFrom(history); it.length = length; it.pending = pending
+        it.committed = committed; it.sinceRebuild = sinceRebuild
+    }
 
     override fun commit(charge: (Int) -> Unit) {
         if (!pending.isFinite()) return
@@ -307,6 +394,11 @@ private class EmaSite : Site() {
     private var previousLength: Int? = null
     private var pendingLength: Int? = null
 
+    override fun checkpoint(): Site = copied(EmaSite()).also {
+        it.previous = previous; it.pending = pending
+        it.previousLength = previousLength; it.pendingLength = pendingLength
+    }
+
     override fun commit(charge: (Int) -> Unit) {
         previous = pending
         previousLength = pendingLength
@@ -330,6 +422,11 @@ private class WilderSite(rsi: Boolean) : Site() {
     private val loss = if (rsi) WilderAverage() else null
     private var previous = Double.NaN
     private var pending = Double.NaN
+
+    override fun checkpoint(): Site = copied(WilderSite(loss != null)).also {
+        it.average.copyFrom(average); if (loss != null) it.loss!!.copyFrom(loss)
+        it.previous = previous; it.pending = pending
+    }
 
     override fun commit(charge: (Int) -> Unit) {
         previous = pending
@@ -358,6 +455,12 @@ private class WilderAverage {
     private var previous = Double.NaN
     private var next = Double.NaN
     private var input = Double.NaN
+
+    fun copyFrom(other: WilderAverage) {
+        history.copyFrom(other.history)
+        previousLength = other.previousLength; nextLength = other.nextLength
+        previous = other.previous; next = other.next; input = other.input
+    }
 
     fun commit() {
         history.append(input)
@@ -394,6 +497,11 @@ private class ExtremeSite(private val highest: Boolean) : Site() {
     private var next = 0
     private var size = 0
     private var pending = Double.NaN
+
+    override fun checkpoint(): Site = copied(ExtremeSite(highest)).also {
+        tree.copyInto(it.tree); bars.copyInto(it.bars)
+        it.next = next; it.size = size; it.pending = pending
+    }
 
     override fun commit(charge: (Int) -> Unit) {
         if (!pending.isFinite()) return
@@ -458,6 +566,10 @@ private class LagSite : Site() {
     private val history = arrayOfNulls<Any>(MAX_PERIOD + 1)
     private val stamps = IntArray(history.size)
 
+    override fun checkpoint(): Site = copied(LagSite()).also {
+        history.copyInto(it.history); stamps.copyInto(it.stamps)
+    }
+
     fun put(bar: Int, value: Any?) {
         val index = bar % history.size
         stamps[index] = bar
@@ -477,6 +589,11 @@ private class CrossSite : Site() {
     private var previousB = Double.NaN
     private var pendingA = Double.NaN
     private var pendingB = Double.NaN
+
+    override fun checkpoint(): Site = copied(CrossSite()).also {
+        it.previousBar = previousBar; it.previousA = previousA; it.previousB = previousB
+        it.pendingA = pendingA; it.pendingB = pendingB
+    }
 
     override fun commit(charge: (Int) -> Unit) {
         previousBar = bar
@@ -502,6 +619,8 @@ private class BarsSinceSite : Site() {
     private var previous = -1
     private var pending = -1
 
+    override fun checkpoint(): Site = copied(BarsSinceSite()).also { it.previous = previous; it.pending = pending }
+
     override fun commit(charge: (Int) -> Unit) { previous = pending }
 
     fun evaluate(condition: Boolean): Double {
@@ -513,6 +632,8 @@ private class BarsSinceSite : Site() {
 private class CumSite : Site() {
     private var previous = 0.0
     private var pending = 0.0
+
+    override fun checkpoint(): Site = copied(CumSite()).also { it.previous = previous; it.pending = pending }
 
     override fun commit(charge: (Int) -> Unit) { previous = pending }
 

@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.OrderPreview
+import com.unitrading.broker.Quote
 import com.unitrading.broker.Timeframe
 import com.unitrading.ui.TradingTheme
 import java.io.File
@@ -73,7 +74,7 @@ class PineChartUiTest {
                     label.new(bar_index - 14, 101.6, "P", color=#00FF00, textcolor=#000000)
             """.trimIndent()),
             IndicatorConfig("pane", IndicatorKind.PINE, pineSource = """
-                //@version=5
+                //@version=6
                 indicator("Pine pane")
                 hline(30, color=#FFFF00, linewidth=2)
                 plot(ta.rsi(close, 4), color=#4555FF, linewidth=2)
@@ -135,6 +136,29 @@ class PineChartUiTest {
         }
         compose.runOnIdle { configs.value = listOf(indicator.copy(visible = false)) }
         compose.waitUntil(5_000) { chartValue("overlays") == "0" }
+    }
+
+    @Test fun replayChartDoesNotConfirmAnUnfinishedHigherTimeframeBar() {
+        val replayQuote = mutableStateOf(Quote(10_000, 10_000, bars.last().timeMs + Timeframe.M1.millis))
+        configs.value = listOf(IndicatorConfig("flag", IndicatorKind.PINE, pineSource = """
+            //@version=6
+            indicator("Replay flag", overlay=true)
+            plot(barstate.isconfirmed ? 123 : 456)
+        """.trimIndent()))
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                TradingTheme {
+                    TradingChart("replay", instrument, replayQuote.value, candles.value, Timeframe.M5, {},
+                        emptyList(), emptyList(), null, null, null, null, emptyList(), actions,
+                        modifier = Modifier.size(720.dp, 460.dp), indicators = configs.value,
+                        chrome = ChartChrome(replayAxisSession = "test-replay", sharedToolbar = true,
+                            showNavigation = false, desktopAxisStyle = true))
+                }
+            }
+        }
+        compose.waitUntil(15_000) { compose.onAllNodes(hasText("456.00")).fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle { replayQuote.value = replayQuote.value.copy(timeMs = bars.last().timeMs + Timeframe.M5.millis) }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("123.00")).fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun chartValue(key: String): String = compose.onNodeWithTag("trading-chart").fetchSemanticsNode()

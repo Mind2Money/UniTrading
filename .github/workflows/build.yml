@@ -33,7 +33,9 @@ jobs:
   # Only main/master and v* tag pushes go on to signing and Telegram.
   build-android:
     name: Android APK
-    if: github.ref != 'refs/heads/feature/separate-replay-history-cache' && github.head_ref != 'feature/separate-replay-history-cache'
+    if: >-
+      github.ref != 'refs/heads/feature/separate-replay-history-cache' && github.head_ref != 'feature/separate-replay-history-cache' &&
+      github.ref != 'refs/heads/feature/pine-conditional-support' && github.head_ref != 'feature/pine-conditional-support'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     outputs:

@@ -28,6 +28,14 @@ class PineChartDrawingTest {
         Candle(start + offset * period, 10_000, 10_324L + 50L * i, 9_876L - 25L * i, 10_001)
     }
 
+    @Test fun currentBarNeedsATimestampAtOrAfterItsEndToBeConfirmed() {
+        val last = bars.last()
+        assertFalse(pineLastBarConfirmed(last, com.unitrading.broker.Timeframe.M1, last.timeMs + 59_999, true))
+        assertTrue(pineLastBarConfirmed(last, com.unitrading.broker.Timeframe.M1, last.timeMs + 60_000, true))
+        assertFalse(pineLastBarConfirmed(last, com.unitrading.broker.Timeframe.M1, null, true))
+        assertTrue(pineLastBarConfirmed(last, com.unitrading.broker.Timeframe.M1, null, false))
+    }
+
     @Test fun timeCoordinatesCollapseSessionGapsAndExtrapolateByPeriod() {
         fun at(minutes: Double) = pineBarIndex(start + minutes * period, true, bars, period)
         assertEquals(-1.25, at(-1.25))

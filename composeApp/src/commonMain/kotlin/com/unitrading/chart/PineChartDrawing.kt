@@ -26,6 +26,7 @@ import com.unitrading.chart.pine.PinePlotStyle
 import com.unitrading.chart.pine.PineResult
 import com.unitrading.chart.pine.PineShape
 import com.unitrading.chart.pine.PineStroke
+import com.unitrading.chart.pine.PineTextAlign
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -609,7 +610,7 @@ private fun PineWindow.measureBoxText(
     val padding = with(scope) { 3.dp.toPx() }
     val available = (b.toDouble() - a - 2 * padding).coerceAtMost(2048.0).toInt()
     if (available < 1 || !inMarkerWindow(a / 2f + b / 2f, c / 2f + d / 2f, maxOf(available / 2f, padding * 30)) || !budget.take()) return null
-    return pineText(textMeasurer, box.text, ink, 12f, available)
+    return pineText(textMeasurer, box.text, ink, box.textSize, available)
 }
 
 private fun PineWindow.markerRow(
@@ -697,7 +698,13 @@ private fun PineWindow.drawBoxIn(
     if (text == null || a >= b || c >= d || b <= left || a >= right || d <= top || c >= bottom) return@with
     val centerX = a / 2f + b / 2f
     val centerY = c / 2f + d / 2f
-    val origin = Offset(centerX - text.size.width / 2f, centerY - text.size.height / 2f)
+    val padding = 3.dp.toPx()
+    val originX = when (box.textAlign) {
+        PineTextAlign.LEFT -> a + padding
+        PineTextAlign.CENTER -> centerX - text.size.width / 2f
+        PineTextAlign.RIGHT -> b - padding - text.size.width
+    }
+    val origin = Offset(originX, centerY - text.size.height / 2f)
     if (!inMarkerWindow(centerX, centerY, maxOf(text.size.width, text.size.height).toFloat())) return@with
     clipRect(maxOf(left, a), maxOf(top, c), minOf(right, b), minOf(bottom, d)) { drawText(text, topLeft = origin) }
 }

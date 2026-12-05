@@ -34,6 +34,7 @@ internal enum class PineExtend { NONE, LEFT, RIGHT, BOTH }
 internal enum class PineLocation { ABOVE_BAR, BELOW_BAR, TOP, BOTTOM, ABSOLUTE }
 internal enum class PineShape { CIRCLE, TRIANGLE_UP, TRIANGLE_DOWN, ARROW_UP, ARROW_DOWN, CROSS, X_CROSS, DIAMOND, SQUARE, LABEL_UP, LABEL_DOWN, FLAG, TEXT }
 internal enum class PineXloc { BAR_INDEX, BAR_TIME }
+internal enum class PineTextAlign { LEFT, CENTER, RIGHT }
 internal data class PineColor(val argb: Int)
 
 internal sealed interface PineDrawing {
@@ -48,6 +49,7 @@ internal sealed interface PineDrawing {
         val left: Double, val top: Double, val right: Double, val bottom: Double, val byTime: Boolean,
         val extend: PineExtend, val border: Int?, val borderPattern: PineStroke, val borderWidth: Float,
         val background: Int?, val text: String, val textColor: Int?, override val onPrice: Boolean,
+        val textSize: Float = 12f, val textAlign: PineTextAlign = PineTextAlign.CENTER,
     ) : PineDrawing
 
     data class Label(
