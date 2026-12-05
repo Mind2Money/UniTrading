@@ -100,6 +100,7 @@ internal fun hyperpropWorkingOrders(data: JsonObject, accountId: String, specs: 
         createdAtMs = time(row.text("created_at") ?: row.text("processed_at")), role = role,
         positionId = if (role == OrderRole.UNRESOLVED) null else row.text("position_id"),
         version = time(row.text("updated_at")), editable = false, protectionEditable = false, filledLotsHundredths = filled * 100,
+        reduceOnly = (row["reduce_only"] as? JsonPrimitive)?.booleanOrNull == true,
         note = "订单与保护关系待确认，请在 Hyperprop 核对")
 }
 

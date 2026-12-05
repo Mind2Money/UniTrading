@@ -23,6 +23,11 @@ class HyperpropSnapshotTest {
         assertEquals(100L, orders.single().filledLotsHundredths); assertEquals(OrderRole.UNRESOLVED, orders.single().role)
         assertFalse(orders.single().editable)
     }
+    @Test fun onlyExplicitReduceOnlyOrdersAreRecognized() {
+        val orders = hyperpropWorkingOrders(obj("""{"success":true,"data":[{"id":"r","account_id":"a","contract":"MESZ6","quantity":2,"side":"sell","order_type":"limit","limit_price":5485.25,"status":"working","reduce_only":true},{"id":"u","account_id":"a","contract":"MESZ6","quantity":1,"side":"sell","order_type":"limit","limit_price":5485.25,"status":"working"}]}"""), "a", listOf(spec))
+        assertTrue(orders.first { it.id == "r" }.reduceOnly)
+        assertFalse(orders.first { it.id == "u" }.reduceOnly)
+    }
     @Test fun unknownOrUnavailableDataDoesNotAppearFlat() {
         assertFails { hyperpropPositions(obj("""{"success":false,"data":null}"""), "a", listOf(spec)) }
         assertFails { hyperpropPositions(obj("""{"success":true,"data":[{"account_id":"a","contract":"NQZ6","quantity":1,"avg_entry_price":2}]}"""), "a", listOf(spec)) }

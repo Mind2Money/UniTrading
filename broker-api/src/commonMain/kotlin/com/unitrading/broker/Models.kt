@@ -259,6 +259,8 @@ data class PendingOrder(
     val ocoGroup: String? = null,
     /** True only when the adapter can recreate this leg without changing its order type or time in force. */
     val protectionReplaceable: Boolean = false,
+    /** True only when the broker explicitly says this working order cannot increase or reverse a position. */
+    val reduceOnly: Boolean = false,
 ) {
     val isProtection: Boolean get() = role == OrderRole.STOP_LOSS || role == OrderRole.TAKE_PROFIT
 }
@@ -311,6 +313,8 @@ data class AccountSnapshot(
     val dailyPnl: DailyPnl? = null,
     /** The broker's drawdown line and the room above it; null for an account without a known rule. */
     val drawdown: AccountDrawdown? = null,
+    /** Changes when a broker-reported order-capacity rule changes, even if holdings did not. */
+    val orderCapacityRevision: String? = null,
 ) {
     val freeMarginMicros: Long get() = equityMicros - marginMicros
     val floatingPnlMicros: Long get() = equityMicros - balanceMicros

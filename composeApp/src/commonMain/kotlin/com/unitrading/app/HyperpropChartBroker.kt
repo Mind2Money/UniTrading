@@ -86,7 +86,8 @@ internal class HyperpropChartBroker(
                 // Account and position responses are separate snapshots; a pre-fill equity cannot mark an open futures position.
                 val safeFigures = if (positions.isNotEmpty()) figures.copy(equityKnown = false, equityMicros = 0) else figures
                 val snapshot = safeFigures.copy(positions = hyperpropBindProtections(positions, orders), orders = orders,
-                    trades = snapshots.getValue(account.id).value.trades)
+                    trades = snapshots.getValue(account.id).value.trades,
+                    orderCapacityRevision = details.getValue(account.id).capacityRevision)
                 account.id to hyperpropApplyDrawdown(hyperpropEstimateEquity(snapshot, source.market.value, specs,
                     Clock.System.now().toEpochMilliseconds()), details.getValue(account.id))
             }
@@ -131,12 +132,16 @@ internal class HyperpropChartBroker(
                 if (error != null) return OrderPreview(null, errors = listOf(error), marginKnown = false, feesKnown = false)
                 val quote = source.market.value.quotes[request.symbol]!!
                 val entry = if (request.kind == OrderKind.MARKET) (if (request.side == Side.BUY) quote.ask else quote.bid) else request.entryPrice
+                val onlyReduce = hyperpropRequiresReduceOnly(accountDetailsMutable.value[accountId], state.value, request)
                 return OrderPreview(entry, marginKnown = false, feesKnown = false, quoteRevision = source.market.value.revision,
-                    warnings = listOf("请核对 Hyperprop 到期合约；报价来自 ${source.descriptor.name}，成交以 Hyperprop 为准"))
+                    warnings = listOf("请核对 Hyperprop 到期合约；报价来自 ${source.descriptor.name}，成交以 Hyperprop 为准") +
+                        if (onlyReduce) listOf("本单将作为仅减仓单提交；持仓减少后可能被缩量或取消") else emptyList())
             }
             override fun previewOrderModification(orderId: String, entryPrice: Long) = OrderPreview(null, errors = listOf("挂单修改正在验证"))
-            override suspend fun orderCapacity(request: OrderRequest, lastKnown: Long?) = OrderCapacity(
-                message = accountDetailsMutable.value[accountId]?.capacityMessage ?: "券商规则尚未取得，可用数量由 Hyperprop 在提交时校验")
+            override suspend fun orderCapacity(request: OrderRequest, lastKnown: Long?): OrderCapacity {
+                if (!ready.value || uncertain.value || mutating.value) return OrderCapacity(message = "Hyperprop 账户状态未确认")
+                return hyperpropOrderCapacity(accountDetailsMutable.value[accountId], state.value, request)
+            }
             override suspend fun modifyOrder(requestId: String, orderId: String, expectedVersion: Long, entryPrice: Long) = refused()
             override suspend fun placeOrder(requestId: String, request: OrderRequest): TradeResult = write(requestId) {
                 entryError(account, request)?.let { throw IllegalArgumentException(it) }
@@ -147,6 +152,8 @@ internal class HyperpropChartBroker(
                 val withBrackets = JsonObject(body + buildMap {
                     request.stopLoss?.let { put("stop_loss", Json.parseToJsonElement(formatFixed(it, spec.priceDecimals))) }
                     request.takeProfit?.let { put("take_profit", Json.parseToJsonElement(formatFixed(it, spec.priceDecimals))) }
+                    if (hyperpropRequiresReduceOnly(accountDetailsMutable.value[accountId], state.value, request))
+                        put("reduce_only", JsonPrimitive(true))
                 })
                 "/trade/order" to withBrackets
             }
@@ -262,6 +269,13 @@ internal class HyperpropChartBroker(
         hyperpropContractError(binding, source.descriptor.id, spec, request.symbol, quote, Clock.System.now().toEpochMilliseconds())?.let { return it }
         if (request.kind != OrderKind.MARKET && request.entryPrice?.let { it > 0 && it % spec.tickSize == 0L } != true)
             return "请输入符合最小变动单位的价格"
+        val capacity = hyperpropOrderCapacity(accountDetailsMutable.value[account.id], snapshots.getValue(account.id).value, request)
+        val maximum = capacity.maximumLotsHundredths
+        if (maximum != null && request.lotsHundredths > maximum)
+            return capacity.message?.let { "$it，请调整数量" } ?: "下单数量超过 Hyperprop 基础规则估算上限，请调整数量"
+        if ((request.stopLoss != null || request.takeProfit != null) &&
+            hyperpropRequiresReduceOnly(accountDetailsMutable.value[account.id], snapshots.getValue(account.id).value, request))
+            return "当前额度下本单需作为仅减仓单提交；请取消本单止盈止损，并检查账户规则和挂单"
         return entryProtectionError(spec, request, quote!!)
     }
 }

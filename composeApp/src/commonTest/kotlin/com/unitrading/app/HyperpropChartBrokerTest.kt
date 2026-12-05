@@ -105,6 +105,52 @@ class HyperpropChartTradingTest {
         override fun openSession(accountId: String): AccountSession = error("Never send Hyperprop orders through the feed")
     }
 
+    @Test fun rechecksBaseCapacityAndWorkingOrdersImmediatelyBeforeSubmitting() = runTest {
+        var pending = 2
+        var pendingSide = "buy"
+        var submits = 0
+        var reduceOnlySent = false
+        val engine = HyperpropTestEngine { request ->
+            val payload = when (request.url.encodedPath) {
+                "/trade/api-keys/session" -> """{"access_token":"fake","session_type":"personal_api_key","scope":"trade","account_ids":["a"]}"""
+                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","organization":{"name":"Traders Launch"},"rule":{"max_contracts":1,"micro_conversion_ratio":10}}]}"""
+                "/trade/positions" -> """{"success":true,"data":[{"account_id":"a","contract":"MESZ6","quantity":3,"avg_entry_price":5485.25}]}"""
+                "/trade/orders/pending" -> """{"success":true,"data":[{"id":"o1","account_id":"a","contract":"MESZ6","quantity":$pending,"filled_quantity":0,"side":"$pendingSide","order_type":"limit","limit_price":5485.25,"status":"working"}]}"""
+                "/trade/order" -> {
+                    val body = Json.parseToJsonElement((request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()).jsonObject
+                    reduceOnlySent = (body["reduce_only"] as? JsonPrimitive)?.booleanOrNull == true
+                    submits++
+                    """{"accepted":true,"command_id":"01234567-89ab-cdef-0123-456789abcdef","status":"queued"}"""
+                }
+                "/trade/commands/01234567-89ab-cdef-0123-456789abcdef" -> """{"success":true,"data":{"status":"succeeded"}}"""
+                else -> error("Unexpected endpoint")
+            }
+            respond(payload, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        val broker = HyperpropChartBroker(Feed(), HyperpropPersonalSession.connect("hpp_test_example") { HttpClient(engine) })
+        try {
+            broker.resynchronize()
+            val session = broker.openSession("a")
+            val request = OrderRequest(contract, Side.BUY, OrderKind.MARKET, 300)
+            assertEquals(500L, session.orderCapacity(request).maximumLotsHundredths)
+            pending = 5 // Another client changed working exposure after the UI's calculation.
+            assertFalse(session.placeOrder("too-large", request).accepted)
+            assertEquals(0, submits)
+            assertEquals(200L, session.orderCapacity(request).maximumLotsHundredths)
+            assertTrue(session.placeOrder("within-limit", request.copy(lotsHundredths = 200)).accepted)
+            assertTrue(session.placeOrder("reduce", request.copy(side = Side.SELL)).accepted)
+            assertEquals(2, submits)
+            assertFalse(reduceOnlySent, "An ordinary reduction within the base cap retains its previous behavior")
+            pending = 13; pendingSide = "sell"
+            broker.resynchronize()
+            val reduction = request.copy(side = Side.SELL)
+            assertTrue(session.preview(reduction).warnings.any { it.contains("仅减仓") })
+            assertFalse(session.preview(reduction.copy(stopLoss = 548000)).valid, "Reduce-only orders cannot carry brackets")
+            assertTrue(session.placeOrder("safe-reduction", reduction).accepted)
+            assertTrue(reduceOnlySent)
+        } finally { broker.disconnect() }
+    }
+
     @Test fun practiceOrderAndCancelUseHyperpropAndAreIdempotent() = runTest { orderAndCancel("PRACTICE-1", "practice") }
     @Test fun nonPracticeOrderAndCancelUseHyperpropAndAreIdempotent() = runTest { orderAndCancel("LIVE-1", "live") }
 
@@ -115,7 +161,7 @@ class HyperpropChartTradingTest {
         val engine = HyperpropTestEngine { request ->
             val payload = when (request.url.encodedPath) {
                 "/trade/api-keys/session" -> """{"success":true,"data":{"access_token":"fake","session_type":"personal_api_key","scope":"trade","account_ids":["a"]}}"""
-                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","organization":{"name":"Traders Launch"},"account_number":"$accountNumber","account_type":"$accountType","current_balance":50000}]}"""
+                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","organization":{"name":"Traders Launch"},"account_number":"$accountNumber","account_type":"$accountType","current_balance":50000,"rule":{"max_contracts":1,"micro_conversion_ratio":10}}]}"""
                 "/trade/positions" -> """{"success":true,"data":[]}"""
                 "/trade/orders/pending" -> if (!working) """{"success":true,"data":[]}""" else """{"success":true,"data":[{"id":"o1","account_id":"a","contract":"MESZ6","quantity":1,"filled_quantity":0,"side":"buy","order_type":"limit","limit_price":5485.25,"status":"working"}]}"""
                 "/trade/order" -> { assertEquals("req-place", request.headers["x-idempotency-key"]); submits++; working = true; """{"accepted":true,"command_id":"01234567-89ab-cdef-0123-456789abcdef","status":"queued"}""" }
@@ -178,19 +224,23 @@ class HyperpropChartTradingTest {
 
     @Test fun existingPositionCanBeAdjustedAndUsesDatedFeedContract() = runTest {
         var requests = 0
+        var hasRule = true
+        var lastReduceOnly = false
         val feed = Feed()
         feed.catalog.value = BrokerCatalog(feed.instruments + Instrument("@MES", "MES", "continuous", 2,
             tickSize = 25, tickValueMicrosPerLot = 1_250_000, isContinuous = true, tradeSymbol = "MESZ6"), feed.accounts)
         val engine = HyperpropTestEngine { request ->
             val payload = when (request.url.encodedPath) {
                 "/trade/api-keys/session" -> """{"access_token":"fake","session_type":"personal_api_key","scope":"trade","account_ids":["a"]}"""
-                "/trade/accounts" -> """{"success":true,"data":[{"id":"a","organization":{"name":"Traders Launch"},"account_number":"PRACTICE-1"}]}"""
+                "/trade/accounts" -> if (hasRule) """{"success":true,"data":[{"id":"a","organization":{"name":"Traders Launch"},"account_number":"PRACTICE-1","rule":{"max_contracts":1,"micro_conversion_ratio":10}}]}"""
+                    else """{"success":true,"data":[{"id":"a","organization":{"name":"Traders Launch"},"account_number":"PRACTICE-1"}]}"""
                 "/trade/positions" -> """{"success":true,"data":{"positions":[{"account_id":"a","contract":"MESZ6","quantity":2,"avg_entry_price":5485.25,"state_version":7}]}}"""
                 "/trade/orders/pending" -> """{"success":true,"data":[]}"""
                 "/trade/order" -> {
                     val body = Json.parseToJsonElement((request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()).jsonObject
                     assertEquals("MESZ6", body["contract"]?.jsonPrimitive?.content)
                     assertFalse("stop_loss" in body); assertFalse("take_profit" in body)
+                    lastReduceOnly = (body["reduce_only"] as? JsonPrimitive)?.booleanOrNull == true
                     requests++
                     """{"accepted":true,"command_id":"01234567-89ab-cdef-0123-456789abcdef","status":"queued"}"""
                 }
@@ -208,11 +258,17 @@ class HyperpropChartTradingTest {
             assertTrue(session.placeOrder("add", add).accepted)
             assertTrue(session.placeOrder("reduce", reduce).accepted)
             assertEquals(2, requests)
+            hasRule = false
+            broker.resynchronize()
+            assertFalse(session.placeOrder("missing-rule-add", add).accepted, "Missing base rule must block adding risk")
+            assertTrue(session.placeOrder("missing-rule-reduce", reduce).accepted, "A position may still be reduced")
+            assertTrue(lastReduceOnly, "Missing base rule must send the reduction as reduce-only")
+            assertEquals(3, requests)
             feed.catalog.value = feed.catalog.value.copy(instruments = feed.catalog.value.instruments.map {
                 if (it.symbol == "@MES") it.copy(tradeSymbol = "MESH7") else it
             })
             assertFalse(session.placeOrder("stale-contract", add).accepted)
-            assertEquals(2, requests)
+            assertEquals(3, requests)
         } finally { broker.disconnect() }
     }
 

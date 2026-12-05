@@ -2,6 +2,7 @@ package com.unitrading.ui
 
 import androidx.compose.runtime.*
 import com.unitrading.app.CachedCapacity
+import com.unitrading.app.HYPERPROP_BROKER_ID
 import com.unitrading.app.OrderCapacityCache
 import com.unitrading.broker.*
 import kotlinx.coroutines.CancellationException
@@ -32,13 +33,17 @@ internal fun rememberQuantityCapacity(cache: OrderCapacityCache, brokerId: Strin
     val entry = if (draft.kind == OrderKind.MARKET) null else instrument.parsePrice(draft.entry)
     val symbol = instrument.executionSymbol
     val cacheKey = symbol?.let { OrderCapacityCache.key(brokerId, session.account.id, it, draft.side) }
-    val cached = cache.entries.collectAsState().value[cacheKey.orEmpty()]
-    val holdings = account.positions.map { listOf(it.symbol, it.side, it.lotsHundredths) } +
-        account.orders.map { listOf(it.id, it.request.side, it.request.lotsHundredths, it.filledLotsHundredths) }
+    val dynamicCapacity = brokerId == HYPERPROP_BROKER_ID
+    // Hyperprop's limit depends on the current portfolio; a prior session's cached number must not bound a new order.
+    val cacheEntries = cache.entries.collectAsState().value
+    val cached = if (dynamicCapacity) null else cacheEntries[cacheKey.orEmpty()]
+    val holdings = listOf(account.orderCapacityRevision) + account.positions.map { listOf(it.symbol, it.side, it.lotsHundredths) } +
+        account.orders.map { listOf(it.id, it.request.symbol, it.request.side, it.request.lotsHundredths, it.filledLotsHundredths, it.role, it.reduceOnly) }
     val latestHoldings by rememberUpdatedState(holdings)
     val context = listOf(session, instrument.symbol, symbol, draft.side, draft.kind, entry, ready)
     var refresh by remember { mutableIntStateOf(0) }
     var refreshing by remember(context) { mutableStateOf(true) }
+    var liveCapacity by remember(context) { mutableStateOf<OrderCapacity?>(null) }
     // Why there is no limit to show yet; a limit already known outranks it.
     var unavailable by remember(context, refresh) { mutableStateOf<String?>(null) }
     LaunchedEffect(context, refresh) {
@@ -52,18 +57,23 @@ internal fun rememberQuantityCapacity(cache: OrderCapacityCache, brokerId: Strin
             refreshing = true
             delay(400) // Coalesce typing and account pushes.
             val request = OrderRequest(symbol, draft.side, draft.kind, instrument.minLotsHundredths, entry, sourceSymbol = instrument.symbol.takeIf { instrument.isContinuous })
-            val result = try { session.orderCapacity(request, cache.hint(brokerId, session.account.id, symbol, draft.side)) }
+            val result = try { session.orderCapacity(request, if (dynamicCapacity) null else cache.hint(brokerId, session.account.id, symbol, draft.side)) }
                 catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { OrderCapacity(message = "可下单数量暂时无法确认，请刷新") }
             val maximum = result.maximumLotsHundredths
             if (maximum != null) {
                 unavailable = null
-                cache.put(cacheKey, CachedCapacity(maximum, result.message))
-            } else unavailable = result.message ?: "可下单数量未知"
+                if (dynamicCapacity) liveCapacity = result else cache.put(cacheKey, CachedCapacity(maximum, result.message))
+            } else {
+                liveCapacity = null
+                unavailable = result.message ?: "可下单数量未知"
+            }
             refreshing = false
         }
     }
     val state = when {
+        dynamicCapacity && refreshing -> QuantityCapacityState(message = "正在核对 Hyperprop 基础上限", loading = true)
+        dynamicCapacity && liveCapacity != null -> QuantityCapacityState(liveCapacity?.maximumLotsHundredths, liveCapacity?.message)
         cached != null && refreshing -> QuantityCapacityState(cached.maximum,
             "正在核对券商上限，当前显示上次缓存", loading = true)
         cached != null && unavailable != null -> QuantityCapacityState(cached.maximum,

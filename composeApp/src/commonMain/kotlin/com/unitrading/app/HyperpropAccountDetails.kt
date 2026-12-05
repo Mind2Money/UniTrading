@@ -16,6 +16,7 @@ internal data class HyperpropAccountDetails(
     val maxLossMicros: Long? = null,
     val drawdown: DrawdownRule? = null,
 ) {
+    val capacityRevision: String get() = listOf(maxContracts, microRatio, scalingReported.toString()).joinToString("|")
     val capacityMessage: String get() = buildString {
         val limit = maxContracts?.let { parseFixed(it, 3) }
         val ratio = microRatio?.toLongOrNull()?.takeIf { it in 1..1000 }
