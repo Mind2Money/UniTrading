@@ -50,6 +50,13 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("ta.tr", pineSignature(1, "handle_na"))
     put("ta.barssince", pineSignature(1, "condition"))
     put("ta.cum", pineSignature(1, "source"))
+    put("ta.bb", pineSignature(3, "series", "length", "mult"))
+    put("ta.bbw", pineSignature(3, "series", "length", "mult"))
+    put("ta.macd", pineSignature(4, "source", "fastlen", "slowlen", "siglen"))
+    put("ta.vwma", pineSignature(2, "source", "length"))
+    put("ta.supertrend", pineSignature(2, "factor", "atrPeriod"))
+    for (name in listOf("ta.pivothigh", "ta.pivotlow")) put(name, pineSignature(0, "source", "leftbars", "rightbars"))
+    put("ta.valuewhen", pineSignature(3, "condition", "source", "occurrence"))
     for (name in unaryMath.keys) put(name, pineSignature(1, mathParameter(name)))
     put("math.pow", pineSignature(2, "base", "exponent"))
     put("math.round", pineSignature(1, "number", "precision"))
@@ -89,7 +96,8 @@ internal class PineFunctions() {
         sites.forEach { (id, site) -> copy.sites[id] = site.checkpoint() }
     }
 
-    fun call(name: String, id: Int, args: PineArgs, bar: Int, trueRange: Double, high: Double, low: Double, charge: (Int) -> Unit): Any? = when (name) {
+    fun call(name: String, id: Int, args: PineArgs, bar: Int, trueRange: Double, high: Double, low: Double,
+        volume: Double = Double.NaN, close: Double = Double.NaN, charge: (Int) -> Unit): Any? = when (name) {
         "ta.sma", "ta.wma", "ta.stdev", "math.sum" -> site(id, args, ::RollingSite).run {
             advance(bar, charge)
             evaluate(name, args.number("source"), args.period(), name != "ta.stdev" || args.bool("biased", true), charge)
@@ -142,6 +150,37 @@ internal class PineFunctions() {
         "ta.cum" -> site(id, args, ::CumSite).run {
             advance(bar, charge)
             evaluate(args.number("source"))
+        }
+        "ta.bb", "ta.bbw" -> site(id, args, ::BandsSite).run {
+            advance(bar, charge)
+            val result = evaluate(bar, args.number("series"), args.period(), args.number("mult"), charge)
+            if (name == "ta.bb") PineTuple(result) else {
+                val (middle, upper, lower) = result.map { it as Double }
+                if (middle == 0.0) Double.NaN else (upper - lower) / middle
+            }
+        }
+        "ta.macd" -> site(id, args, ::MacdSite).run {
+            advance(bar, charge)
+            PineTuple(evaluate(bar, args.number("source"), args.period("fastlen"), args.period("slowlen"), args.period("siglen"), charge))
+        }
+        "ta.vwma" -> site(id, args, ::VwmaSite).run {
+            advance(bar, charge)
+            evaluate(bar, args.number("source"), volume, args.period(), charge)
+        }
+        "ta.supertrend" -> site(id, args, ::SupertrendSite).run {
+            advance(bar, charge)
+            PineTuple(evaluate(args.number("factor"), args.period("atrPeriod"), fallbackRange(trueRange, high, low), high, low, close, charge))
+        }
+        "ta.pivothigh", "ta.pivotlow" -> site(id, args) { PivotSite(name == "ta.pivothigh") }.run {
+            advance(bar, charge)
+            val left = args.distance("leftbars"); val right = args.distance("rightbars")
+            val source = if (args.has("source")) args.number("source") else if (name == "ta.pivothigh") high else low
+            evaluate(bar, source, left, right, charge)
+        }
+        "ta.valuewhen" -> site(id, args, ::ValueWhenSite).run {
+            advance(bar, charge)
+            val occurrence = args.integer("occurrence", 0, 0, MAX_PERIOD)
+            evaluate(args.bool("condition"), args["source"], occurrence, charge)
         }
         "math.pow" -> args.number("base").pow(args.number("exponent"))
         "math.round" -> {
@@ -266,6 +305,13 @@ private fun PineArgs.period(name: String = "length", default: Double = Double.Na
     val value = number(name, default)
     if (value.isNaN()) return null
     if (value < 1.0 || value > MAX_PERIOD || value != floor(value)) error("周期必须是 1–$MAX_PERIOD 的整数")
+    return value.toInt()
+}
+
+private fun PineArgs.distance(name: String): Int? {
+    val value = number(name)
+    if (value.isNaN()) return null
+    if (value < 0.0 || value > MAX_PERIOD || value != floor(value)) error("参数 $name 必须是 0–$MAX_PERIOD 的整数")
     return value.toInt()
 }
 
@@ -483,6 +529,143 @@ private class WilderAverage {
             }
         }
         return if (length == null) Double.NaN else next
+    }
+}
+
+private class BandsSite : Site() {
+    private var mean = RollingSite()
+    private var deviation = RollingSite()
+    override fun checkpoint(): Site = copied(BandsSite()).also {
+        it.mean = mean.checkpoint() as RollingSite
+        it.deviation = deviation.checkpoint() as RollingSite
+    }
+    fun evaluate(bar: Int, source: Double, length: Int?, multiplier: Double, charge: (Int) -> Unit): List<Any?> {
+        mean.advance(bar, charge); deviation.advance(bar, charge)
+        val middle = mean.evaluate("ta.sma", source, length, true, charge)
+        val width = multiplier * deviation.evaluate("ta.stdev", source, length, true, charge)
+        return listOf(middle, middle + width, middle - width)
+    }
+}
+
+private class MacdSite : Site() {
+    private var fast = EmaSite()
+    private var slow = EmaSite()
+    private var signal = EmaSite()
+    override fun checkpoint(): Site = copied(MacdSite()).also {
+        it.fast = fast.checkpoint() as EmaSite; it.slow = slow.checkpoint() as EmaSite
+        it.signal = signal.checkpoint() as EmaSite
+    }
+    fun evaluate(bar: Int, source: Double, fastLength: Int?, slowLength: Int?, signalLength: Int?, charge: (Int) -> Unit): List<Any?> {
+        fast.advance(bar, charge); slow.advance(bar, charge); signal.advance(bar, charge)
+        val macd = fast.evaluate(source, fastLength) - slow.evaluate(source, slowLength)
+        val average = signal.evaluate(macd, signalLength)
+        return listOf(macd, average, macd - average)
+    }
+}
+
+private class VwmaSite : Site() {
+    private var weighted = RollingSite()
+    private var volumes = RollingSite()
+    override fun checkpoint(): Site = copied(VwmaSite()).also {
+        it.weighted = weighted.checkpoint() as RollingSite; it.volumes = volumes.checkpoint() as RollingSite
+    }
+    fun evaluate(bar: Int, source: Double, volume: Double, length: Int?, charge: (Int) -> Unit): Double {
+        weighted.advance(bar, charge); volumes.advance(bar, charge)
+        val numerator = weighted.evaluate("ta.sma", source * volume, length, true, charge)
+        val denominator = volumes.evaluate("ta.sma", volume, length, true, charge)
+        return if (denominator == 0.0) Double.NaN else numerator / denominator
+    }
+}
+
+private class SupertrendSite : Site() {
+    private val atr = WilderAverage()
+    private var previousClose = Double.NaN
+    private var previousUpper = Double.NaN
+    private var previousLower = Double.NaN
+    private var previousTrend = Double.NaN
+    private var previousAtr = Double.NaN
+    private var nextClose = Double.NaN
+    private var nextUpper = Double.NaN
+    private var nextLower = Double.NaN
+    private var nextTrend = Double.NaN
+    private var nextAtr = Double.NaN
+    override fun checkpoint(): Site = copied(SupertrendSite()).also {
+        it.atr.copyFrom(atr)
+        it.previousClose = previousClose; it.previousUpper = previousUpper; it.previousLower = previousLower
+        it.previousTrend = previousTrend; it.previousAtr = previousAtr
+        it.nextClose = nextClose; it.nextUpper = nextUpper; it.nextLower = nextLower
+        it.nextTrend = nextTrend; it.nextAtr = nextAtr
+    }
+    override fun commit(charge: (Int) -> Unit) {
+        atr.commit(); previousClose = nextClose; previousUpper = nextUpper; previousLower = nextLower
+        previousTrend = nextTrend; previousAtr = nextAtr
+    }
+    fun evaluate(factor: Double, period: Int?, range: Double, high: Double, low: Double, close: Double, charge: (Int) -> Unit): List<Any?> {
+        val currentAtr = atr.evaluate(range, period, charge)
+        val middle = (high + low) / 2.0
+        val basicUpper = middle + factor * currentAtr
+        val basicLower = middle - factor * currentAtr
+        val prevUpper = if (previousUpper.isFinite()) previousUpper else 0.0
+        val prevLower = if (previousLower.isFinite()) previousLower else 0.0
+        val upper = if (basicUpper < prevUpper || previousClose > prevUpper) basicUpper else prevUpper
+        val lower = if (basicLower > prevLower || previousClose < prevLower) basicLower else prevLower
+        val direction = when {
+            previousAtr.isNaN() -> 1.0
+            previousTrend == prevUpper -> if (close > upper) -1.0 else 1.0
+            else -> if (close < lower) 1.0 else -1.0
+        }
+        val trend = if (currentAtr.isNaN()) Double.NaN else if (direction < 0) lower else upper
+        nextClose = close; nextUpper = if (currentAtr.isNaN()) Double.NaN else upper
+        nextLower = if (currentAtr.isNaN()) Double.NaN else lower; nextTrend = trend; nextAtr = currentAtr
+        return listOf(trend, direction)
+    }
+}
+
+private class PivotSite(private val highest: Boolean) : Site() {
+    private val values = DoubleArray(MAX_PERIOD * 2 + 1) { Double.NaN }
+    private val stamps = IntArray(values.size) { -1 }
+    override fun checkpoint(): Site = copied(PivotSite(highest)).also {
+        values.copyInto(it.values); stamps.copyInto(it.stamps)
+    }
+    fun evaluate(bar: Int, source: Double, left: Int?, right: Int?, charge: (Int) -> Unit): Double {
+        val slot = bar % values.size
+        stamps[slot] = bar; values[slot] = source
+        if (left == null || right == null || bar < left + right) return Double.NaN
+        val pivotBar = bar - right
+        val candidate = values[pivotBar % values.size]
+        if (stamps[pivotBar % values.size] != pivotBar || !candidate.isFinite()) return Double.NaN
+        charge(left + right + 1)
+        for (i in pivotBar - left..bar) {
+            if (i == pivotBar) continue
+            val index = i % values.size
+            if (stamps[index] != i || !values[index].isFinite()) return Double.NaN
+            val other = values[index]
+            // Ties to the right are newer and therefore supersede this pivot.
+            if (if (highest) other > candidate || i > pivotBar && other == candidate
+                else other < candidate || i > pivotBar && other == candidate) return Double.NaN
+        }
+        return candidate
+    }
+}
+
+private class ValueWhenSite : Site() {
+    private val events = mutableListOf<Any?>()
+    private var pending = false
+    private var value: Any? = null
+    override fun checkpoint(): Site = copied(ValueWhenSite()).also {
+        it.events.addAll(events); it.pending = pending; it.value = value
+    }
+    override fun commit(charge: (Int) -> Unit) {
+        if (!pending) return
+        charge(minOf(events.size + 1, MAX_PERIOD + 1))
+        events.add(0, value)
+        if (events.size > MAX_PERIOD + 1) events.removeAt(events.lastIndex)
+    }
+    fun evaluate(condition: Boolean, source: Any?, occurrence: Int, charge: (Int) -> Unit): Any? {
+        pending = condition; value = source; charge(1)
+        if (condition && occurrence == 0) return source
+        val index = occurrence - if (condition) 1 else 0
+        return events.getOrNull(index) ?: if (source is Boolean) false else null
     }
 }
 
@@ -715,6 +898,7 @@ private fun stringify(args: PineArgs, charge: (Int) -> Unit): String {
         isMissing(value) -> "NaN"
         value is String -> value
         value is Boolean -> value.toString()
+        value is PineEnumValue -> value.title
         value !is Double -> args.error("str.tostring() 仅支持数值、布尔值或字符串")
         format.isEmpty() -> formatDecimal(value, 0, 8, 1)
         format == "percent" -> formatDecimal(value, 2, 2, 1) + "%"

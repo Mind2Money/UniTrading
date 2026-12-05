@@ -355,6 +355,22 @@ private fun PineSourceEditor(index: Int, source: String, inputs: Map<String, Str
                     PineInputKind.COLOR -> ColorField(spec.title, value, spec.parse(value) != null, "选择 ${spec.title} 颜色",
                         "pine-input-$index-${spec.key}", Modifier.fillMaxWidth(), { onPickColor(spec) }, ::setValue,
                         pickerTag = "pick-pine-input-$index-${spec.key}")
+                    PineInputKind.ENUM -> {
+                        var expanded by remember(spec.key) { mutableStateOf(false) }
+                        val selected = spec.parse(value) as? com.unitrading.chart.pine.PineEnumValue
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(spec.title, Modifier.weight(1f))
+                            Box {
+                                OutlinedButton(onClick = { expanded = true }, enabled = !saving,
+                                    modifier = Modifier.testTag("pine-input-$index-${spec.key}")) { Text(selected?.title ?: value) }
+                                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                    for (option in spec.enumOptions) DropdownMenuItem(text = { Text(option.title) }, onClick = {
+                                        setValue("${option.typeName}.${option.member}"); expanded = false
+                                    })
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Text("修改源码会重置脚本参数。", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)

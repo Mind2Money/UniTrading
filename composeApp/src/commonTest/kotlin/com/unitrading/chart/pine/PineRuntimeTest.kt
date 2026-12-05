@@ -198,7 +198,7 @@ class PineRuntimeTest {
                 close > close[1]
             bool typed = if bar_index > 0
                 close > close[1]
-            plot(na(signal) ? 2 : signal ? 0 : 1)
+            plot(signal ? 0 : 1)
             plot(typed == false ? 1 : 0)
         """.trimIndent()
         val v6 = run(body)

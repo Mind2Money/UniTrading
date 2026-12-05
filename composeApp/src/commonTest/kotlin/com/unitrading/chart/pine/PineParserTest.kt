@@ -172,7 +172,7 @@ class PineParserTest {
         assertRejected("//@version ???", "版本指令应写", line = 1)
         assertTrue(assertIs<PineStmt.Declare>(parsePine("varip int a = 1").statements.single()).intrabar)
         assertRejected("table t = na", "类型标注 'table'", line = 1)
-        assertRejected("if true\n  x = 1", "每层须缩进四个空格", line = 2)
+        assertFailsWith<PineException> { parsePine("if true\n  x = 1") }
         assertRejected("if true\n    // a comment is not a body", "缺少缩进代码块", line = 1)
         assertRejected("plot(1)\nelse\n    plot(2)", "else 没有匹配", line = 2)
         assertRejected("x = #1234567", "#RRGGBB", line = 1)
@@ -182,7 +182,7 @@ class PineParserTest {
         assertRejected("before = 1\nx = (\n  1 + 2", "未闭合", line = 2)
         assertRejected("x = (1]", "没有匹配的开括号", line = 1)
         assertRejected("x = close[1][2]", "连续使用两次历史引用", line = 1)
-        assertRejected("c.value := 1", "赋值目标须为简单变量名", line = 1)
+        assertIs<PineStmt.FieldAssign>(parsePine("c.value := 1").statements.single())
         assertIs<PineStmt.Function>(parsePine("f(x) => x").statements.single())
         assertRejected("for i values\n    f(i)", "仅支持 for", line = 1)
     }

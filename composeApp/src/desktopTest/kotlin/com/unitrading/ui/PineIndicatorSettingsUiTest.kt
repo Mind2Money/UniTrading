@@ -147,4 +147,30 @@ plot(close, "Close")"""
         onNodeWithTag("pine-input-reset-0").performScrollTo().performClick()
         onNodeWithTag(countTag).performScrollTo().assertTextContains("6")
     }
+
+    @Test fun enumInputCanBeChangedAndRestored() = runDesktopComposeUiTest(width = 480, height = 650) {
+        val inputSource = """
+            //@version=6
+            indicator("Enum")
+            enum Direction
+                Up = "上涨"
+                Down = "下跌"
+            selected = input.enum(Direction.Up, "方向")
+            plot(selected == Direction.Up ? 1 : -1)
+        """.trimIndent()
+        val key = compilePine(inputSource).inputs.single().key
+        val tag = "pine-input-0-$key"
+        render()
+        addPine()
+        source(0).performTextReplacement(inputSource)
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag(tag).performScrollTo().assertTextContains("上涨").performClick()
+        onNodeWithText("下跌").performClick()
+        onNodeWithTag("indicators-save").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
+        assertEquals("Direction.Down", IndicatorController(store).settings.value.indicators.single().pineInputs[key])
+        openIndicators()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag(tag).performScrollTo().assertTextContains("下跌")
+    }
 }

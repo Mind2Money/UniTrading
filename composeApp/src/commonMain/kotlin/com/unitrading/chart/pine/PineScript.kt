@@ -23,6 +23,7 @@ private fun visual(required: Int, parameters: String, unsupported: String = "") 
     PineSignature(required, parameters.split(' '), unsupported.split(' ').filter(String::isNotEmpty).toSet())
 
 internal enum class PineDisplay { ALL, PANE, NONE }
+internal enum class PineOrder { ASCENDING, DESCENDING }
 
 internal val pineConstants: Map<String, Any> = buildMap {
     mapOf(
@@ -50,6 +51,8 @@ internal val pineConstants: Map<String, Any> = buildMap {
     put("math.e", kotlin.math.E)
     put("math.phi", 1.618033988749895)
     put("math.rphi", 0.618033988749895)
+    put("order.ascending", PineOrder.ASCENDING)
+    put("order.descending", PineOrder.DESCENDING)
     mapOf("tiny" to 8.0, "small" to 10.0, "normal" to 12.0, "large" to 16.0, "huge" to 20.0, "auto" to 12.0)
         .forEach { (name, value) -> put("size.$name", value) }
     mapOf(
@@ -103,6 +106,7 @@ internal val pineInputSignatures = mapOf(
     "input.string" to visual(1, "defval title options tooltip inline group confirm display active", "options"),
     "input.color" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "confirm", "display", "active"),
     "input.source" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "display", "active"),
+    "input.enum" to pineSignature(1, "defval", "title", "options", "tooltip", "inline", "group", "confirm", "display", "active"),
 )
 
 internal data class PineScript(
@@ -117,6 +121,11 @@ internal data class PineScript(
     val inputs: List<PineInputSpec>,
     val userFunctions: Map<String, PineStmt.Function>,
     val booleanFunctions: Set<String>,
+    val arrayConstructTypes: Map<String, String>,
+    val enumValues: Map<String, PineEnumValue>,
+    val userTypes: Map<String, PineStmt.TypeDef>,
+    val booleanConditionalSites: Set<String>,
+    val booleanCallSites: Set<String>,
 )
 
 internal fun pineScriptError(source: String, overrides: Map<String, String> = emptyMap()): String? = try {
@@ -135,17 +144,25 @@ private class PineCompiler(private val program: PineProgram) {
     private val inputs = mutableListOf<PineInputSpec>()
     private val userFunctions = linkedMapOf<String, PineStmt.Function>()
     private val booleanFunctions = mutableSetOf<String>()
+    private val enumValues = linkedMapOf<String, PineEnumValue>()
+    private val userTypes = linkedMapOf<String, PineStmt.TypeDef>()
+    private val globalConstants = mutableMapOf<String, Any?>()
     private var compilingFunction: String? = null
+    private var declaringType: String? = null
     private var loopDepth = 0
     private lateinit var indicator: PineExpr.Call
 
     fun compile(): PineScript {
-        val first = (program.statements.firstOrNull() as? PineStmt.Evaluate)?.expression as? PineExpr.Call
+        val indicatorIndex = program.statements.indexOfFirst {
+            ((it as? PineStmt.Evaluate)?.expression as? PineExpr.Call)?.name == "indicator"
+        }
+        val first = program.statements.getOrNull(indicatorIndex)?.let { (it as? PineStmt.Evaluate)?.expression as? PineExpr.Call }
         if (first?.name != "indicator") {
             throw PineException("脚本必须以 indicator(…) 开始；不支持 strategy(…) 或下单", program.statements.firstOrNull()?.line ?: 1)
         }
         indicator = first
         block(program.statements, Scope(null))
+        val typeAnalysis = PineTypeChecker(program, arguments, userFunctions, enumValues, userTypes).check()
         val values = arguments.getValue(first.id).zip(first.arguments.map { constant(it.value) }).toMap()
         val args = PineArgs(first.line, values)
         val title = args.text("title").trim()
@@ -154,7 +171,8 @@ private class PineCompiler(private val program: PineProgram) {
         return PineScript(program, args.text("shorttitle").trim().ifEmpty { title }.take(96), args.bool("overlay"),
             args.integer("max_lines_count", 50, 1, 500), args.integer("max_labels_count", 50, 1, 500),
             args.integer("max_boxes_count", 50, 1, 500), arguments.toMap(), booleanIfLines.toSet(), inputs.toList(),
-            userFunctions.toMap(), booleanFunctions.toSet())
+            userFunctions.toMap(), booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
+            typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls)
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -196,14 +214,27 @@ private class PineCompiler(private val program: PineProgram) {
                     (statement.initializer as? PineExpr.Call)?.let { registerInput(statement.name, it) }
                     val boolean = statement.declaredType == "bool" || isBoolean(statement.initializer, scope)
                     declare(statement.name, statement.line, scope)
+                    val reference = statement.declaredType?.let { it.startsWith("array<") || it.startsWith("matrix<") || it.startsWith("map<") } == true ||
+                        statement.declaredType in setOf("line", "label", "box") ||
+                        statement.declaredType in userTypes
+                    val constantValue = if (reference) DynamicInput else staticInput(statement.initializer)
+                    if (statement.qualifier == "const") {
+                        scope.readOnly.add(statement.name)
+                        if (!reference && constantValue === DynamicInput) throw PineException("const 变量需要编译期常量", statement.line)
+                    }
+                    if (scope.parent == null && constantValue !== DynamicInput) globalConstants[statement.name] = constantValue
                     if (boolean) scope.booleans.add(statement.name)
-                    if (isSeries(statement.initializer, scope)) scope.series.add(statement.name)
+                    if (statement.qualifier == "series" || isSeries(statement.initializer, scope)) scope.series.add(statement.name)
                 }
                 is PineStmt.Assign -> {
                     if (!scope.contains(statement.name)) throw PineException("未声明变量 ${statement.name}", statement.line)
-                    if (!scope.canAssign(statement.name)) throw PineException("函数不能重新赋值参数或全局变量 ${statement.name}", statement.line)
+                    if (!scope.canAssign(statement.name)) throw PineException("不能重新赋值常量、函数参数或函数中的全局变量 ${statement.name}", statement.line)
                     if (scope.isBoolean(statement.name) && statement.value.isConditionalValue())
                         booleanIfLines.add(statement.value.line)
+                    expression(statement.value, scope)
+                }
+                is PineStmt.FieldAssign -> {
+                    if (!scope.contains(statement.path.substringBefore('.'))) throw PineException("未声明对象 ${statement.path.substringBefore('.')}", statement.line)
                     expression(statement.value, scope)
                 }
                 is PineStmt.Evaluate -> expression(statement.expression, scope)
@@ -212,6 +243,21 @@ private class PineCompiler(private val program: PineProgram) {
                     for (name in statement.names) if (name != "_") { declare(name, statement.line, scope); scope.series.add(name) }
                 }
                 is PineStmt.Function -> function(statement, scope)
+                is PineStmt.Enum -> {
+                    if (scope.parent != null || statement.name in scope.locals || statement.name in setOf("array", "math", "ta", "str", "input", "color", "syminfo", "timeframe", "chart"))
+                        throw PineException("枚举名称重复或与内置类型冲突：${statement.name}", statement.line)
+                    scope.locals.add(statement.name)
+                    for (member in statement.members) enumValues["${statement.name}.${member.name}"] = PineEnumValue(statement.name, member.name, member.title)
+                }
+                is PineStmt.TypeDef -> {
+                    if (scope.parent != null || statement.name in scope.locals) throw PineException("自定义类型名称重复：${statement.name}", statement.line)
+                    scope.locals.add(statement.name)
+                    userTypes[statement.name] = statement
+                    val previous = declaringType
+                    declaringType = statement.name
+                    try { statement.fields.forEach { it.default?.let { value -> expression(value, scope) } } }
+                    finally { declaringType = previous }
+                }
                 is PineStmt.If -> conditional(statement, scope)
                 is PineStmt.Switch -> conditional(statement, scope)
                 is PineStmt.For -> {
@@ -291,7 +337,8 @@ private class PineCompiler(private val program: PineProgram) {
     private fun staticInput(expr: PineExpr): Any? = when (expr) {
         is PineExpr.Literal -> expr.value
         is PineExpr.ColorLiteral -> parsePineInputColor(expr.hex) ?: DynamicInput
-        is PineExpr.Name -> if (expr.path == "na") null else pineConstants[expr.path] ?: DynamicInput
+        is PineExpr.Name -> if (expr.path == "na") null else if (expr.path in enumValues) enumValues[expr.path] else if (expr.path in globalConstants) globalConstants[expr.path]
+            else pineConstants[expr.path] ?: DynamicInput
         is PineExpr.Unary -> {
             val value = staticInput(expr.value)
             when {
@@ -304,7 +351,8 @@ private class PineCompiler(private val program: PineProgram) {
         is PineExpr.Binary -> {
             val left = staticInput(expr.left)
             val right = staticInput(expr.right)
-            if (left !is Double || right !is Double) DynamicInput else when (expr.operator) {
+            if (left is String && right is String && expr.operator == "+") left + right
+            else if (left !is Double || right !is Double) DynamicInput else when (expr.operator) {
                 "+" -> left + right
                 "-" -> left - right
                 "*" -> left * right
@@ -323,6 +371,7 @@ private class PineCompiler(private val program: PineProgram) {
                 }.getOrElse { DynamicInput }
             }
         }
+        is PineExpr.Tuple -> expr.values.map(::staticInput).let { if (it.any { item -> item === DynamicInput }) DynamicInput else it }
         else -> DynamicInput
     }
 
@@ -332,6 +381,7 @@ private class PineCompiler(private val program: PineProgram) {
             "input.float" -> PineInputKind.FLOAT
             "input.bool" -> PineInputKind.BOOL
             "input.color" -> PineInputKind.COLOR
+            "input.enum" -> PineInputKind.ENUM
             else -> return
         }
         val names = arguments[call.id] ?: return
@@ -342,11 +392,22 @@ private class PineCompiler(private val program: PineProgram) {
             PineInputKind.FLOAT -> (default as? Double)?.takeIf(Double::isFinite)?.toString()
             PineInputKind.BOOL -> (default as? Boolean)?.toString()
             PineInputKind.COLOR -> (default as? PineColor)?.let(::pineInputColorText)
+            PineInputKind.ENUM -> (default as? PineEnumValue)?.let { "${it.typeName}.${it.member}" }
         } ?: return
+        val enumOptions = if (default is PineEnumValue) {
+            val declared = expressions["options"]?.let(::staticInput)
+            if (declared === DynamicInput) throw PineException("input.enum 的 options 必须是枚举常量", call.line)
+            val options = if (declared == null) enumValues.values.filter { it.typeName == default.typeName }
+                else (declared as? List<*>)?.map { it as? PineEnumValue ?: throw PineException("input.enum 的选项必须是枚举值", call.line) }
+                    ?: throw PineException("input.enum 的 options 必须是枚举列表", call.line)
+            if (options.isEmpty() || options.any { it.typeName != default.typeName } || default !in options)
+                throw PineException("input.enum 的默认值必须在同一枚举类型的选项内", call.line)
+            options
+        } else emptyList()
         fun numeric(name: String): Double? = (expressions[name]?.let(::staticInput) as? Double)?.takeIf(Double::isFinite)
         val title = (expressions["title"]?.let(::staticInput) as? String)?.trim().orEmpty().ifEmpty { variable }.take(96)
         val spec = PineInputSpec("${call.line}:$variable", call.id, title, kind, display,
-            numeric("minval"), numeric("maxval"), numeric("step"), call.line)
+            numeric("minval"), numeric("maxval"), numeric("step"), call.line, enumOptions)
         if (spec.parse(display) == null) return
         if (inputs.size >= MAX_PINE_INPUTS) throw PineException("可配置输入不能超过 $MAX_PINE_INPUTS 个", call.line)
         inputs += spec
@@ -372,7 +433,11 @@ private class PineCompiler(private val program: PineProgram) {
         is PineExpr.Binary -> expr.operator in setOf("and", "or", "==", "!=", "<", "<=", ">", ">=")
         is PineExpr.Choose -> isBoolean(expr.yes, scope) || isBoolean(expr.no, scope)
         is PineExpr.History -> isBoolean(expr.value, scope)
-        is PineExpr.Call -> expr.name in booleanFunctions || expr.name in setOf("bool", "na", "input.bool", "ta.cross", "ta.crossover", "ta.crossunder")
+        is PineExpr.Call -> expr.name in booleanFunctions || expr.name in setOf("bool", "na", "input.bool", "ta.cross", "ta.crossover", "ta.crossunder",
+            "array.includes", "str.contains", "str.startswith", "str.endswith") ||
+            expr.name in setOf("ta.change", "ta.valuewhen") && arguments[expr.id]?.indexOf("source")?.let { index ->
+                index >= 0 && isBoolean(expr.arguments[index].value, scope)
+            } == true
         is PineExpr.IfValue -> returnsBoolean(expr.conditional.thenBranch, scope) || returnsBoolean(expr.conditional.elseBranch, scope)
         is PineExpr.SwitchValue -> expr.conditional.cases.any { returnsBoolean(it.body, scope) }
         is PineExpr.Tuple, is PineExpr.LoopValue -> false
@@ -396,7 +461,8 @@ private class PineCompiler(private val program: PineProgram) {
             is PineStmt.For -> returnsBoolean(statement.body, local)
             is PineStmt.ForEach -> returnsBoolean(statement.body, local)
             is PineStmt.While -> returnsBoolean(statement.body, local)
-            is PineStmt.TupleDeclare, is PineStmt.Function, is PineStmt.Break, is PineStmt.Continue -> false
+            is PineStmt.FieldAssign -> isBoolean(statement.value, local)
+            is PineStmt.TupleDeclare, is PineStmt.Function, is PineStmt.Enum, is PineStmt.TypeDef, is PineStmt.Break, is PineStmt.Continue -> false
         }
         return result
     }
@@ -407,7 +473,8 @@ private class PineCompiler(private val program: PineProgram) {
                 throw PineException("文本最多 $MAX_PINE_TEXT 个字符", expr.line)
             }
             is PineExpr.ColorLiteral -> Unit
-            is PineExpr.Name -> if (expr.path != "na" && expr.path !in pineConstants && expr.path !in pineMarketNames && !scope.contains(expr.path)) {
+            is PineExpr.Name -> if (expr.path != "na" && expr.path !in pineConstants && expr.path !in pineMarketNames && expr.path !in enumValues &&
+                !scope.contains(expr.path) && !(expr.path.contains('.') && scope.contains(expr.path.substringBefore('.')))) {
                 throw PineException("不支持或未声明的名称 ${expr.path}", expr.line)
             }
             is PineExpr.Unary -> expression(expr.value, scope)
@@ -428,6 +495,7 @@ private class PineCompiler(private val program: PineProgram) {
                 expression(expr.value, scope); expression(expr.offset, scope)
             }
             is PineExpr.Call -> {
+                if (expr.name == "${declaringType}.new") throw PineException("类型字段默认值不能递归创建自身", expr.line)
                 val signature = when (expr.name) {
                     "indicator" -> if (expr.id == indicator.id) indicatorSignature else throw PineException("只能声明一个 indicator", expr.line)
                     else -> userFunctions[expr.name]?.let { fn ->
@@ -437,18 +505,24 @@ private class PineCompiler(private val program: PineProgram) {
                         if (scope.parent != null) throw PineException("${expr.name} 必须在脚本顶层调用", expr.line)
                         if (++visuals > MAX_PINE_VISUAL_CALLS) throw PineException("绘图调用最多 $MAX_PINE_VISUAL_CALLS 个", expr.line)
                     } ?: pineInputSignatures[expr.name] ?: pineFunctionSignatures[expr.name] ?: pineObjectSignatures[expr.name]
+                    ?: pineCollectionSignatures[expr.name]
+                    ?: (if (expr.name == "array.get" && expr.arguments.size == 3) pineSignature(3, "id", "index", "column")
+                        else if (expr.name == "array.set" && expr.arguments.size == 4) pineSignature(4, "id", "index", "column", "value") else null)
                     ?: pineArraySignatures[expr.name]
+                    ?: (if (expr.name.startsWith("matrix.new<")) pineSignature(0, "rows", "columns", "initial_value")
+                        else if (expr.name.startsWith("map.new<")) pineSignature(0) else null)
+                    ?: (if (expr.name.startsWith("array.new<") &&
+                        (enumValues.values.any { it.typeName == expr.name.substringAfter('<').substringBefore('>') } ||
+                            expr.name.substringAfter('<').substringBefore('>') in userTypes)) pineSignature(0, "size", "initial_value") else null)
+                    ?: userTypes[expr.name.substringBeforeLast('.', "")]?.let { type -> when (expr.name.substringAfterLast('.')) {
+                        "new" -> PineSignature(0, type.fields.map { it.name })
+                        "copy" -> pineSignature(1, "id")
+                        else -> null
+                    } }
                     ?: throw PineException("不支持的函数 ${expr.name}", expr.line)
                 }
                 arguments[expr.id] = bind(expr, signature)
                 expr.arguments.forEach { expression(it.value, scope) }
-                userFunctions[expr.name]?.let { fn ->
-                    val names = arguments.getValue(expr.id)
-                    expr.arguments.forEachIndexed { i, arg ->
-                        if (fn.parameters.first { it.name == names[i] }.qualifier == "simple" && isSeries(arg.value, scope))
-                            throw PineException("函数参数 ${names[i]} 需要 simple 值，不能传入逐 K 线变化的序列", expr.line)
-                    }
-                }
             }
         }
     }
@@ -462,11 +536,15 @@ private class PineCompiler(private val program: PineProgram) {
                 when {
                     call.name == "fill" && name == "hline1" -> "plot1"
                     call.name == "fill" && name == "hline2" -> "plot2"
+                    call.name in setOf("array.get", "array.set", "array.remove") && name in setOf("row", "key") -> "index"
                     else -> name
                 }
             } ?: run {
                 if (named) throw PineException("位置参数不能放在命名参数之后", call.line)
-                signature.parameters.getOrNull(index) ?: throw PineException("${call.name} 的参数过多", call.line)
+                val pivot = call.name in setOf("ta.pivothigh", "ta.pivotlow") && call.arguments.size == 2 &&
+                    call.arguments.none { it.name == "source" }
+                val position = if (pivot) index + 1 else index
+                signature.parameters.getOrNull(position) ?: throw PineException("${call.name} 的参数过多", call.line)
             }
             if (name !in signature.parameters || name in signature.unsupported) throw PineException("${call.name} 不支持参数 $name", call.line)
             if (!seen.add(name)) throw PineException("参数 $name 重复", call.line)
@@ -476,6 +554,10 @@ private class PineCompiler(private val program: PineProgram) {
             if (name !in seen && !(call.name in setOf("ta.highest", "ta.lowest") && name == "source" && "length" in seen)) {
                 throw PineException("${call.name} 缺少参数 $name", call.line)
             }
+        }
+        if (call.name in setOf("ta.pivothigh", "ta.pivotlow")) {
+            for (required in listOf("leftbars", "rightbars")) if (required !in seen)
+                throw PineException("${call.name} 缺少参数 $required", call.line)
         }
         return names
     }
@@ -488,7 +570,7 @@ private class PineCompiler(private val program: PineProgram) {
             "not" -> !pineTruth(constant(expr.value), expr.line)
             else -> throw PineException("indicator 参数必须是常量", expr.line)
         }
-        else -> throw PineException("indicator 参数必须是常量", expr.line)
+        else -> staticInput(expr).let { if (it === DynamicInput) throw PineException("indicator 参数必须是常量", expr.line) else it }
     }
 }
 

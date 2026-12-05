@@ -1,5 +1,7 @@
 package com.unitrading.chart.pine
 
+import kotlin.math.sqrt
+
 private const val MAX_ARRAY_SIZE = 5_000
 private const val MAX_ARRAY_ELEMENTS = 100_000
 private const val MAX_ARRAY_ALLOCATIONS = 10_000
@@ -20,6 +22,14 @@ internal val pineArraySignatures: Map<String, PineSignature> = buildMap {
     for (name in listOf("unshift", "includes", "lastindexof")) put("array.$name", pineSignature(2, "id", "value"))
     put("array.insert", pineSignature(3, "id", "index", "value"))
     put("array.concat", pineSignature(2, "id", "array_id"))
+    put("array.from", PineSignature(1, List(128) { "value$it" }))
+    put("array.sort", pineSignature(1, "id", "order"))
+    put("array.sort_indices", pineSignature(1, "id", "order"))
+    put("array.fill", pineSignature(2, "id", "value", "index_from", "index_to"))
+    put("array.join", pineSignature(1, "id", "separator"))
+    for (name in listOf("variance", "stdev")) put("array.$name", pineSignature(1, "id", "biased"))
+    for (name in listOf("median", "range")) put("array.$name", pineSignature(1, "id"))
+    put("str.split", pineSignature(2, "source", "separator"))
 }
 
 internal class PineArray(val type: String, internal val values: MutableList<Any?>)
@@ -63,11 +73,31 @@ internal class PineArrays(private val objects: PineObjects, private val version:
     fun requireArray(value: Any?, line: Int): PineArray = value as? PineArray
         ?: throw PineException("需要有效的数组对象", line)
 
-    fun call(name: String, args: PineArgs, charge: (Int) -> Unit): Any? {
+    fun create(type: String, data: List<Any?>, line: Int, charge: (Int) -> Unit): PineArray {
+        val args = PineArgs(line, emptyMap())
+        data.forEach { validate(type, it, args) }
+        if (++allocations > MAX_ARRAY_ALLOCATIONS || data.size > MAX_ARRAY_SIZE || elements + data.size > MAX_ARRAY_ELEMENTS)
+            args.error("数组容量超过限制")
+        elements += data.size; charge(data.size)
+        return PineArray(type, data.toMutableList()).also(allocated::add)
+    }
+
+    fun call(name: String, args: PineArgs, charge: (Int) -> Unit, elementType: String? = null): Any? {
+        if (name == "array.from" || name == "str.split") {
+            val data: List<Any?> = if (name == "str.split") {
+                val source = args.text("source"); val separator = args.text("separator")
+                charge(source.length)
+                if (separator.isEmpty()) source.map(Char::toString) else source.split(separator)
+            } else buildList<Any?> {
+                for (index in 0 until 128) if (args.has("value$index")) add(args["value$index"])
+            }
+            val type = if (name == "str.split") "string" else elementType ?: args.error("无法推断 array.from 的元素类型")
+            return create(type, data, args.line, charge)
+        }
         if (name.startsWith("array.new<")) {
             val type = name.substringAfter('<').substringBefore('>')
             val size = args.integer("size", 0, 0, MAX_ARRAY_SIZE)
-            val initial = args["initial_value"]
+            val initial = if (!args.has("initial_value") && type == "bool" && version >= 6) false else args["initial_value"]
             validate(type, initial, args)
             if (++allocations > MAX_ARRAY_ALLOCATIONS || elements + size > MAX_ARRAY_ELEMENTS) args.error("数组总量超过限制")
             elements += size
@@ -135,6 +165,72 @@ internal class PineArrays(private val objects: PineObjects, private val version:
                 if (name == "array.first") values.first() else values.last()
             }
             "array.reverse" -> { charge(values.size); values.reverse(); null }
+            "array.sort", "array.sort_indices" -> {
+                if (array.type !in setOf("int", "float", "string")) args.error("数组排序仅支持数值和文本")
+                val descending = args.enum("order", PineOrder.ASCENDING) == PineOrder.DESCENDING
+                val comparator = Comparator<Int> { a, b ->
+                    val left = values[a]; val right = values[b]
+                    val missingLeft = pineNa(left) || left == ""
+                    val missingRight = pineNa(right) || right == ""
+                    val result = when {
+                        missingLeft && missingRight -> 0
+                        missingLeft -> 1
+                        missingRight -> -1
+                        left is Double && right is Double -> left.compareTo(right)
+                        left is String && right is String -> left.compareTo(right)
+                        else -> args.error("数组排序类型无效")
+                    }
+                    if (descending) -result else result
+                }
+                charge(values.size * (1 + (if (values.size < 2) 0 else 32 - values.size.countLeadingZeroBits())))
+                val positions = values.indices.sortedWith(comparator)
+                if (name == "array.sort") {
+                    val sorted = positions.map { values[it] }
+                    values.clear(); values.addAll(sorted); null
+                } else {
+                    if (++allocations > MAX_ARRAY_ALLOCATIONS || elements + positions.size > MAX_ARRAY_ELEMENTS) args.error("数组容量超过限制")
+                    elements += positions.size
+                    PineArray("int", positions.map { it.toDouble() as Any? }.toMutableList()).also(allocated::add)
+                }
+            }
+            "array.fill" -> {
+                validate(array.type, args["value"], args)
+                val start = args.integer("index_from", 0, 0, values.size)
+                val end = args.integer("index_to", values.size, start, values.size)
+                charge(end - start)
+                for (i in start until end) values[i] = args["value"]
+                null
+            }
+            "array.join" -> {
+                val separator = args.text("separator", ",")
+                charge(values.size)
+                values.joinToString(separator) { value -> when (value) {
+                    null -> "NaN"
+                    is Double -> if (value.isNaN()) "NaN" else if (array.type == "int") value.toLong().toString() else value.toString()
+                    is String, is Boolean -> value.toString()
+                    else -> args.error("暂不支持连接这种数组类型")
+                } }
+            }
+            "array.variance", "array.stdev", "array.median", "array.range" -> {
+                if (array.type !in setOf("int", "float")) args.error("数组统计函数需要数值数组")
+                charge(values.size)
+                val numbers = values.mapNotNull { (it as? Double)?.takeIf(Double::isFinite) }
+                if (numbers.isEmpty()) Double.NaN else when (name) {
+                    "array.range" -> numbers.maxOrNull()!! - numbers.minOrNull()!!
+                    "array.median" -> {
+                        charge(numbers.size * (1 + 32 - numbers.size.countLeadingZeroBits()))
+                        val sorted = numbers.sorted(); val middle = sorted.size / 2
+                        if (sorted.size % 2 == 0) (sorted[middle - 1] + sorted[middle]) / 2 else sorted[middle]
+                    }
+                    else -> {
+                        val mean = numbers.average(); val divisor = numbers.size - if (args.bool("biased", true)) 0 else 1
+                        if (divisor <= 0) Double.NaN else {
+                            val variance = numbers.sumOf { (it - mean) * (it - mean) } / divisor
+                            if (name == "array.stdev") sqrt(variance) else variance
+                        }
+                    }
+                }
+            }
             "array.sum", "array.avg", "array.min", "array.max" -> {
                 if (array.type !in setOf("int", "float")) args.error("数组统计函数需要数值数组")
                 charge(values.size)
@@ -159,7 +255,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             "string" -> value is String
             "color" -> value is PineColor
             "box", "line", "label" -> objects.isReference(type, value)
-            else -> false
+            else -> value is PineEnumValue && value.typeName == type || value is PineRecordRef && value.typeName == type
         }
         if (!valid) args.error("数组需要 $type 类型的元素")
     }

@@ -4,6 +4,7 @@ import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.pow
 
 internal fun pinePriceFactor(instrument: Instrument): Double = 10.0.pow(instrument.priceDecimals)
@@ -22,7 +23,7 @@ internal sealed interface PineIntrabarValue {
     data class Scalar(val value: Any?) : PineIntrabarValue
     data class ArrayValue(val reference: PineArray, val type: String, val values: List<Any?>) : PineIntrabarValue
 }
-private data class PineTuple(val values: List<Any?>)
+internal data class PineTuple(val values: List<Any?>)
 private object PineBreak : RuntimeException()
 private object PineContinue : RuntimeException()
 private const val MAX_RUNTIME_SERIES = 512
@@ -93,6 +94,8 @@ internal class PineRuntime(
     private var functions = PineFunctions()
     private var objects = PineObjects(script.lineLimit, script.labelLimit, script.boxLimit)
     private var arrays = PineArrays(objects, script.program.version)
+    private var records = PineRecords()
+    private var collections = PineCollections(objects)
     private val parsedInputs = buildMap<Int, Any> {
         for (spec in script.inputs) {
             val raw = inputOverrides[spec.key] ?: continue
@@ -166,6 +169,8 @@ internal class PineRuntime(
         copy.objects = objects.checkpoint()
         val (newArrays, references) = arrays.checkpoint(copy.objects)
         copy.arrays = newArrays
+        copy.records = records.checkpoint(references)
+        copy.collections = collections.checkpoint(copy.objects, references)
         val clonedScopes = mutableMapOf<Scope, Scope>()
         fun cloneScope(original: Scope): Scope {
             clonedScopes[original]?.let { return it }
@@ -198,7 +203,7 @@ internal class PineRuntime(
                         throw PineException("varip 数组暂只支持数值、布尔、文字或颜色", activeLine)
                     PineIntrabarValue.ArrayValue(value, value.type, value.values.toList())
                 }
-                null, is Double, is Boolean, is String, is PineColor -> PineIntrabarValue.Scalar(value)
+                null, is Double, is Boolean, is String, is PineColor, is PineEnumValue -> PineIntrabarValue.Scalar(value)
                 else -> throw PineException("varip 暂不支持这种对象类型", activeLine)
             }
             put("${local.key}:$name", stored)
@@ -245,6 +250,22 @@ internal class PineRuntime(
                     series.set(bar, next, charge)
                     next
                 }
+                is PineStmt.FieldAssign -> {
+                    val parts = statement.path.split('.')
+                    var reference = scope.variable(parts.first())?.get(bar)
+                        ?: throw PineException("未声明对象 ${parts.first()}", statement.line)
+                    for (field in parts.drop(1).dropLast(1)) reference = records.get(reference, field, statement.line)
+                        ?: throw PineException("对象字段 $field 为 na", statement.line)
+                    val ref = reference as? PineRecordRef ?: throw PineException("需要自定义对象", statement.line)
+                    val field = script.userTypes[ref.typeName]?.fields?.firstOrNull { it.name == parts.last() }
+                        ?: throw PineException("类型 ${ref.typeName} 没有字段 ${parts.last()}", statement.line)
+                    val value = eval(statement.value, scope)
+                    val next = if (statement.operator == ":=") value else binary(records.get(ref, field.name, statement.line),
+                        statement.operator.removeSuffix("="), value, statement.line, charge)
+                    validateParameter(PineParameter(field.name, field.type, null, null, field.line), next, statement.line)
+                    records.set(ref, field.name, next, statement.line)
+                    next
+                }
                 is PineStmt.Evaluate -> eval(statement.expression, scope)
                 is PineStmt.TupleDeclare -> {
                     val tuple = eval(statement.initializer, scope) as? PineTuple
@@ -260,6 +281,8 @@ internal class PineRuntime(
                     tuple
                 }
                 is PineStmt.Function -> NoBranch
+                is PineStmt.Enum -> NoBranch
+                is PineStmt.TypeDef -> NoBranch
                 is PineStmt.If -> conditional(statement, scope)
                 is PineStmt.Switch -> conditional(statement, scope)
                 is PineStmt.For -> loop(statement, scope)
@@ -404,11 +427,11 @@ internal class PineRuntime(
             is PineExpr.LoopValue -> evaluateLoop(expr.loop, scope).let { if (it === NoBranch) null else it }
             is PineExpr.IfValue -> {
                 val result = conditional(expr.conditional, scope)
-                if (result !== NoBranch) result else if (script.program.version >= 6 && expr.line in script.booleanIfLines) false else null
+                if (result !== NoBranch) result else if (script.program.version >= 6 && "${scope.key}:${expr.line}" in script.booleanConditionalSites) false else null
             }
             is PineExpr.SwitchValue -> {
                 val result = conditional(expr.conditional, scope)
-                if (result !== NoBranch) result else if (script.program.version >= 6 && expr.line in script.booleanIfLines) false else null
+                if (result !== NoBranch) result else if (script.program.version >= 6 && "${scope.key}:${expr.line}" in script.booleanConditionalSites) false else null
             }
             is PineExpr.History -> history(expr, scope)
             is PineExpr.Call -> call(expr, scope)
@@ -435,9 +458,14 @@ internal class PineRuntime(
     private fun name(expr: PineExpr.Name, scope: Scope, index: Int): Any? {
         val path = expr.path
         if (path in pineMarketNames) return market(path, index)
+        script.enumValues[path]?.let { return it }
         pineConstants[path]?.let { return it }
         if (path == "na") return null
-        return scope.variable(path)?.get(index)
+        scope.variable(path)?.let { return it.get(index) }
+        val parts = path.split('.')
+        var value: Any? = scope.variable(parts.first())?.get(index) ?: return null
+        for (field in parts.drop(1)) value = records.get(value, field, expr.line)
+        return value
     }
 
     private fun market(name: String, index: Int): Any? {
@@ -498,6 +526,20 @@ internal class PineRuntime(
         activeLine = call.line
         val args = PineArgs(call.line, values)
         val candle = candles[bar]
+        script.userTypes[call.name.substringBeforeLast('.', "")]?.let { definition ->
+            when (call.name.substringAfterLast('.')) {
+                "new" -> {
+                    val fields = definition.fields.associate { field ->
+                        val value = if (args.has(field.name)) args[field.name] else field.default?.let { eval(it, this.scope) }
+                            ?: if (field.type == "bool") false else null
+                        validateParameter(PineParameter(field.name, field.type, null, null, field.line), value, call.line)
+                        field.name to value
+                    }
+                    return records.create(definition.name, fields, call.line)
+                }
+                "copy" -> return records.copy(args["id"], call.line)
+            }
+        }
         script.userFunctions[call.name]?.let { fn ->
             val key = "${scope.key}/call:${call.id}"
             val local = childScope(this.scope, key)
@@ -510,7 +552,7 @@ internal class PineRuntime(
             }
             val result = block(fn.body, local, params)
             return if (result === NoBranch) {
-                if (script.program.version >= 6 && call.name in script.booleanFunctions) false else null
+                if (script.program.version >= 6 && "${scope.key}:${call.id}" in script.booleanCallSites) false else null
             } else result
         }
         val runtimeSite = callSites.getOrPut("${scope.key}:${call.id}") {
@@ -519,10 +561,18 @@ internal class PineRuntime(
         }
         val value = when (call.name) {
             in pineInputSignatures -> defaultInput(call.name, call.id, args)
-            in pineFunctionSignatures -> functions.call(call.name, runtimeSite, args, bar, trueRange(bar), candle.high / factor, candle.low / factor, charge)
+            in pineFunctionSignatures -> functions.call(call.name, runtimeSite, args, bar, trueRange(bar), candle.high / factor, candle.low / factor,
+                candle.volume?.toDouble() ?: Double.NaN, candle.close / factor, charge)
             in pineObjectSignatures -> objects.call(call.name, args, script.overlay)
-            in pineArraySignatures -> arrays.call(call.name, args, charge)
-            else -> visuals.call(call.name, call.id, args, bar)
+            in pineCollectionSignatures -> collections.call(call.name, args, arrays, charge)
+            in pineArraySignatures -> if (call.name == "array.copy" && args["id"] is PineRecordRef) records.copy(args["id"], call.line)
+                else if (args["id"] is PineMapRef || args["id"] is PineMatrixRef) collections.call(call.name, args, arrays, charge)
+                else arrays.call(call.name, args, charge, script.arrayConstructTypes["${scope.key}:${call.id}"])
+            else -> when {
+                call.name.startsWith("array.new<") -> arrays.call(call.name, args, charge)
+                call.name.startsWith("map.new<") || call.name.startsWith("matrix.new<") -> collections.call(call.name, args, arrays, charge)
+                else -> visuals.call(call.name, call.id, args, bar)
+            }
         }
         return when (value) {
             is Double -> value.finiteOrNaN()
@@ -540,7 +590,11 @@ internal class PineRuntime(
             type == "string" -> value is String
             type == "color" -> value is PineColor
             type.startsWith("array<") -> value is PineArray && value.type == type.substringAfter('<').substringBefore('>')
+            type.startsWith("map<") -> value is PineMapRef && value.typeName == type
+            type.startsWith("matrix<") -> value is PineMatrixRef && value.typeName == type
             type in setOf("line", "label", "box") -> objects.isReference(type, value)
+            value is PineEnumValue -> value.typeName == type
+            value is PineRecordRef -> value.typeName == type
             else -> false
         }
         if (!valid) throw PineException("函数参数 ${parameter.name} 需要 $type 类型", line)
@@ -553,6 +607,7 @@ internal class PineRuntime(
             "bool" -> args.bool("defval")
             "string" -> args.text("defval")
             "color" -> args.color("defval")?.let(::PineColor)
+            "enum" -> args["defval"] as? PineEnumValue ?: args.error("input.enum 需要枚举默认值")
             "int", "float", "source" -> {
                 val value = args.number("defval")
                 if (kind == "int" && value.isFinite() && value % 1.0 != 0.0) args.error("input.int 需要整数默认值")
@@ -592,7 +647,7 @@ private fun binary(left: Any?, operator: String, right: Any?, line: Int, charge:
         "-" -> (a - b).finiteOrNaN()
         "*" -> (a * b).finiteOrNaN()
         "/" -> (a / b).finiteOrNaN()
-        "%" -> (a % b).finiteOrNaN()
+        "%" -> (a - b * floor(a / b)).finiteOrNaN()
         "<" -> a < b
         "<=" -> a <= b
         ">" -> a > b
