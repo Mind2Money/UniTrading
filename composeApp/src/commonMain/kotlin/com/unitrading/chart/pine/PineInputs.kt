@@ -50,7 +50,7 @@ internal fun pineInputColorText(value: PineColor): String {
 internal fun pineInputError(script: PineScript, overrides: Map<String, String>): String? {
     for (spec in script.inputs) {
         val value = overrides[spec.key] ?: continue
-        if (spec.parse(value) == null) return "第 ${spec.line} 行：参数 ${spec.title} 的值无效"
+        if (spec.parse(value) == null) return "第 ${spec.line} 行：参数 ${spec.chineseTitle} 的值无效"
     }
     return null
 }

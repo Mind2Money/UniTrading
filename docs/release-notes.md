@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 内置指标显示中文名称，Pine 设置与图表使用已收录的中文译名。桌面指标行在悬停时显示操作，手机和平板点按指标行显示操作。回放水印显示回放、商品代码和周期。
+- 共用完整源码的 Pine 编译结果，缓存同一指标中数据与收线状态一致的跨周期序列。指标首次加载继续进行完整历史预热。
 - 指标图例使用透明背景，左下角箭头负责收起和展开。指标设置增加输入、样式和可见范围三个标签页，Pine 会话显示为 24 小时制的起止时间。
 - 已运行的 Pine 指标在隐藏时保留状态。实时追加新柱优先使用增量计算，与脚本无关的跨周期数据变化跳过历史重算。
 - 桌面、手机和平板使用统一的指标弹窗，可收藏内置与 Pine 指标，粘贴源码或导入 `.pine`、`.txt`。编译成功的 Pine 源码自动保存，可在其他图表重新添加。图表可独立折叠指标列表，每项提供显示、设置和删除按钮。
@@ -20,6 +22,8 @@
 
 ## English
 
+- Show Chinese names for built-in indicators and available translations for Pine settings and chart labels. Hover over a desktop indicator row or tap a phone or tablet row to reveal its actions. Replay watermarks show the replay mode, symbol, and interval.
+- Reuse compiled Pine scripts and cache cross-timeframe series when their data and confirmation state match. Keep the full indicator warm-up on initial load.
 - Use a transparent indicator legend with a collapse and expand arrow beneath the list. Indicator settings provide Inputs, Style, and Visibility tabs, with 24-hour start and end fields for Pine sessions.
 - Preserve the state of running Pine indicators when hidden. Update new live bars incrementally within the retained window and skip historical replays for unrelated feed changes.
 - Use the same indicator picker on desktop, phones, and tablets. Favorite built-in or Pine indicators, paste Pine source, or import a `.pine` or `.txt` file. Compiled scripts are saved locally for reuse across charts. Collapse the chart's indicator list independently and show, edit, or remove each indicator from its row.

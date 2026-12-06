@@ -107,6 +107,7 @@ class HistoricalReplayUiTest {
         awaitReplay()
         compose.onNodeWithTag("replay-chart-main").assertContentDescriptionEquals("回放 MES ${frame.label}")
         val chart = compose.onNodeWithTag("trading-chart")
+            .assert(hasContentDescription("回放 · MES · ${frame.label}", substring = true))
         val first = chart.chartAxis(1f)
         repeat(3) {
             compose.onNodeWithTag("replay-next").performClick()

@@ -4,7 +4,7 @@ import com.unitrading.chart.IndicatorConfig
 import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
 import com.unitrading.chart.pine.PineException
-import com.unitrading.chart.pine.compilePine
+import com.unitrading.chart.pine.pineCompileCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -51,7 +51,7 @@ internal class IndicatorLibrary(private val store: SnapshotStore) {
         if (source.isBlank()) return "请输入 Pine 源码。"
         if (source.length > MAX_PINE_SOURCE_LENGTH) return "Pine 源码最多 $MAX_PINE_SOURCE_LENGTH 个字符。"
         val script = try {
-            withContext(Dispatchers.Default) { compilePine(source) }
+            withContext(Dispatchers.Default) { pineCompileCache.compile(source) }
         } catch (error: PineException) {
             return error.message ?: "Pine 编译失败。"
         }

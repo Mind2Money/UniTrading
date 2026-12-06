@@ -121,6 +121,7 @@ fun TradingChart(
     val views = chrome.views
     val rangeBars = chrome.rangeBars
     val rangeTicks = intervals.range?.ticks
+    val watermark = if (chrome.showWatermark) chartWatermarkText(instrument.symbol, timeframe, rangeTicks, chrome.replayAxisSession != null) else null
     val rangeSeries = chrome.rangeSeries
     val viewKey = if (rangeBars != null) "${instrument.symbol}|${environment.name}|${rangeSeries?.symbol.orEmpty()}|${rangeTicks}r"
         else chartViewKey(instrument.symbol, timeframe)
@@ -766,7 +767,7 @@ fun TradingChart(
                                     else "已开启键盘下单：图表获得焦点后按 ${it.buy} 市价买入，按 ${it.sell} 市价卖出。"
                                 } ?: "") + (displayQuote?.let {
                                     "${if (quote == null || marketState != MarketSessionState.OPEN) "最后报价" else "实时报价"} Bid ${instrument.formatPrice(it.bid)}，Ask ${instrument.formatPrice(it.ask)}。"
-                                } ?: "暂无 Bid/Ask 报价。")
+                                } ?: "暂无 Bid/Ask 报价。") + (watermark?.let { "水印 $it。" } ?: "")
                             stateDescription = "style:${chrome.chartStyle};bars:${viewport.count};offset:${viewport.offset};low:${scale.low};high:${scale.high};auto:${manualScale == null};locked:$locked;panes:${panes.size};overlays:${overlays.size};cross:$crosshairState;plotBottom:$plotBottom;lockedTime:${chrome.lockedCrosshairTime ?: "none"};barStep:$step;barBody:${candleWidth.body};plotTop:$top;countdown:${countdown ?: "none"};history:${if (showHistory) trades.size + executions.size else 0};priceColumn:$priceColumn;windowStart:${plotViewport.start(candles.size)};priceLine:${chartPrice?.let { if (it.rthClose) "close/${it.bid}" else "quote/${it.bid}/${it.ask}" } ?: "none"}"
                             customActions = lines.flatMap { it.cells }.mapNotNull { cell -> cell.action?.let { action -> CustomAccessibilityAction(cell.hint) { currentActions.onLineAction(action); true } } }
                             set(OrderTagButtons, orderTags.flatMap { it.cells }.filter { it.cell.action != null || it.cell.drag != null }.associate { it.cell.hint to it.bounds })
@@ -1100,8 +1101,12 @@ fun TradingChart(
                     pineOverlays.forEach { pane ->
                         drawPineBackground(pane.result, pane.local(range), left, right, top, plotBottom, step) { barX(it + pane.offset) }
                     }
-                    if (chrome.showWatermark) {
-                        val mark = textMeasurer.measure("${instrument.symbol} · ${rangeTicks?.let { "${it}r" } ?: timeframe.label}", TextStyle(color = colors.Muted.copy(alpha = .12f), fontSize = 40.sp))
+                    if (watermark != null) {
+                        val style = TextStyle(color = colors.Muted.copy(alpha = .12f), fontSize = 40.sp)
+                        val full = textMeasurer.measure(watermark, style, softWrap = false, maxLines = 1)
+                        val width = (plotWidth - 16.dp.toPx()).coerceAtLeast(1f)
+                        val mark = if (full.size.width <= width) full else textMeasurer.measure(watermark,
+                            style.copy(fontSize = (40f * width / full.size.width).coerceAtLeast(8f).sp), softWrap = false, maxLines = 1)
                         drawText(mark, topLeft = Offset((left + right - mark.size.width) / 2f, (top + plotBottom - mark.size.height) / 2f))
                     }
                     if (activeDraft != null && draftEntry != null) {
@@ -1491,7 +1496,7 @@ fun TradingChart(
                         val chartHeight = bottom - top
                         val minimum = minimumPaneFraction(paneLayout.size, chartHeight, minimumPaneHeight)
                         val maximum = (MAX_PANE_AREA_FRACTION - paneLayout.filter { it.id != pane.id }.sumOf { (it.height / chartHeight).toDouble() }.toFloat()).coerceAtLeast(minimum)
-                        IndicatorPaneResizeHandle(pane.id, panes[index].config.kind.label, pane.height / chartHeight,
+                        IndicatorPaneResizeHandle(pane.id, panes[index].title, pane.height / chartHeight,
                             minimum, maximum, chartHeight,
                             onChange = { fraction ->
                                 pointAt(null, null)

@@ -36,6 +36,7 @@ import com.unitrading.chart.IndicatorConfig
 import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
+import com.unitrading.chart.pine.pineChineseText
 import kotlinx.coroutines.launch
 
 private enum class IndicatorSection(val label: String, val tag: String) {
@@ -139,7 +140,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                 }
                                 val scripts = shelf.scripts.filter {
                                     (section == IndicatorSection.PINE || section == IndicatorSection.FAVORITES && it.favorite) &&
-                                        it.title.contains(search, ignoreCase = true)
+                                        (it.title.contains(search, ignoreCase = true) || pineChineseText(it.title).contains(search, ignoreCase = true))
                                 }
                                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -178,21 +179,22 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                                     }
                                     items(builtIns, key = { it.name }) { kind ->
-                                        IndicatorPickerRow(kind.label, kind.title, kind in shelf.favorites, "favorite-indicator-${kind.name}",
+                                        IndicatorPickerRow(kind.title, kind in shelf.favorites, "favorite-indicator-${kind.name}",
                                             "add-indicator-${kind.name}", canAdd = !working && !chartFull, canFavorite = !working,
                                             onFavorite = { perform { if (library.toggleFavorite(kind)) null else "收藏保存失败，请重试。" } },
                                             onAdd = {
-                                                perform("已添加 ${kind.label}。") {
+                                                perform("已添加 ${kind.title}。") {
                                                     if (controller.update { it + IndicatorConfig(newIndicatorId(), kind) }) null
                                                     else controller.error.value ?: "添加指标失败。"
                                                 }
                                             })
                                     }
                                     items(scripts, key = { it.id }) { script ->
-                                        IndicatorPickerRow(script.title, null, script.favorite, "favorite-pine-${script.id}", "add-saved-pine-${script.id}",
+                                        val title = pineChineseText(script.title)
+                                        IndicatorPickerRow(title, script.favorite, "favorite-pine-${script.id}", "add-saved-pine-${script.id}",
                                             canAdd = !working && !chartFull, canFavorite = !working,
                                             onFavorite = { perform { if (library.toggleFavorite(script.id)) null else "收藏保存失败，请重试。" } },
-                                            onAdd = { perform("已添加 ${script.title}。") { library.addPine(controller, script.source) } })
+                                            onAdd = { perform("已添加 $title。") { library.addPine(controller, script.source) } })
                                     }
                                 }
                             }
@@ -234,7 +236,7 @@ private fun IndicatorSectionButton(item: IndicatorSection, selected: Boolean, co
 }
 
 @Composable
-private fun IndicatorPickerRow(title: String, subtitle: String?, favorite: Boolean, favoriteTag: String, addTag: String,
+private fun IndicatorPickerRow(title: String, favorite: Boolean, favoriteTag: String, addTag: String,
     canAdd: Boolean, canFavorite: Boolean, onFavorite: () -> Unit, onAdd: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -244,11 +246,7 @@ private fun IndicatorPickerRow(title: String, subtitle: String?, favorite: Boole
             .clickable(enabled = canAdd, onClickLabel = "添加 $title", role = Role.Button, onClick = onAdd)
             .heightIn(min = 46.dp).padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.weight(1f)) {
-                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                if (!subtitle.isNullOrBlank()) Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-            }
+            Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             Icon(AppIcons.Add, contentDescription = null, Modifier.size(18.dp), tint = if (canAdd) scheme.primary else scheme.onSurfaceVariant)
         }
     }

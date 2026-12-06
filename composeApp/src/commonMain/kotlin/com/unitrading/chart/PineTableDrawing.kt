@@ -17,6 +17,7 @@ import com.unitrading.chart.pine.PineTable
 import com.unitrading.chart.pine.PineTableRegion
 import com.unitrading.chart.pine.PineTextVertical
 import com.unitrading.chart.pine.PineTextAlign
+import com.unitrading.chart.pine.pineChineseDrawingText
 import kotlin.math.ceil
 
 internal fun DrawScope.drawPineTables(
@@ -41,7 +42,7 @@ internal fun DrawScope.drawPineTables(
             val text = table.cells.mapNotNull { (idx, cell) ->
                 val color = cell.color
                 if (occupied[idx] || cell.text.isEmpty() || color == null || color ushr 24 == 0) null
-                else idx to measurer.measure(cell.text, TextStyle(color = Color(color), fontSize = cell.size.sp),
+                else idx to measurer.measure(pineChineseDrawingText(cell.text), TextStyle(color = Color(color), fontSize = cell.size.sp),
                     maxLines = 3, overflow = TextOverflow.Ellipsis,
                     constraints = Constraints(maxWidth = ceil(availableWidth).toInt().coerceIn(1, 2048)))
             }.toMap()

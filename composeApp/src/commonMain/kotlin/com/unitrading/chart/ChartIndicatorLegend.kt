@@ -1,6 +1,11 @@
 package com.unitrading.chart
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -9,29 +14,39 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
+import com.unitrading.chart.pine.pineChineseText
 import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
+import com.unitrading.ui.ChartPlatform
+import com.unitrading.ui.LocalChartPlatform
 
 private val pineTitleDeclaration = Regex("""^\s*indicator\s*\(\s*(?:title\s*=\s*)?(["'])(.*?)\1""", RegexOption.MULTILINE)
 
 /** Use a literal declaration as a fallback while a Pine indicator is hidden or still calculating. */
 internal fun IndicatorConfig.indicatorTitle(): String =
     if (kind == IndicatorKind.PINE)
-        pineSource?.let { pineTitleDeclaration.find(it)?.groupValues?.get(2)?.take(96) }?.takeIf { it.isNotBlank() } ?: label
-    else label
+        pineSource?.let { pineTitleDeclaration.find(it)?.groupValues?.get(2)?.take(96) }?.takeIf { it.isNotBlank() }
+            ?.let(::pineChineseText) ?: kind.title
+    else kind.title + label.removePrefix(kind.label)
 
 @Composable
 internal fun ChartIndicatorControls(configs: List<IndicatorConfig>, computed: List<ComputedIndicator>, barIndex: Int,
@@ -66,17 +81,30 @@ private fun ChartIndicatorLegend(configs: List<IndicatorConfig>, computed: List<
     barIndex: Int, instrument: Instrument, chrome: ChartChrome, touch: Boolean, timeframe: Timeframe,
     modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
-    val controls = Modifier.size(if (touch) 42.dp else 32.dp)
+    val controlSize = if (touch) 42.dp else 32.dp
+    val controls = Modifier.size(controlSize)
+    val revealOnHover = LocalChartPlatform.current == ChartPlatform.DESKTOP
+    val actionCount = listOfNotNull(chrome.onIndicatorVisibility, chrome.onEditIndicator, chrome.onDeleteIndicator).size
+    var touchedRow by remember { mutableStateOf<String?>(null) }
     val computedById = remember(computed) { computed.groupBy { it.config.id } }
     Column(modifier.testTag("indicator-legend-list").verticalScroll(rememberScrollState())) {
         for (config in configs) key(config.id) {
+            val interaction = remember { MutableInteractionSource() }
+            val hovered by interaction.collectIsHoveredAsState()
+            var focused by remember { mutableStateOf(false) }
+            val actionsVisible = if (revealOnHover) hovered || focused else touchedRow == config.id
             val readout = computedById[config.id]?.let { indicators ->
                 val outputs = indicators.map { it.readout(barIndex, instrument) }
                 outputs.firstOrNull { it.values.isNotEmpty() } ?: outputs.firstOrNull()
             }
             val title = readout?.title ?: remember(config) { config.indicatorTitle() }
+            val revealActions = if (revealOnHover) Modifier.hoverable(interaction).onFocusChanged { focused = it.hasFocus }.focusGroup()
+                else Modifier.clickable(enabled = actionCount > 0, indication = null, interactionSource = null,
+                    onClickLabel = if (actionsVisible) "收起 $title 操作" else "显示 $title 操作") {
+                    touchedRow = config.id.takeUnless { actionsVisible }
+                }
             Row(Modifier.fillMaxWidth().heightIn(min = if (touch) 42.dp else 32.dp).padding(start = 8.dp, end = 2.dp)
-                .testTag("indicator-row-${config.id}"), verticalAlignment = Alignment.CenterVertically) {
+                .testTag("indicator-row-${config.id}").then(revealActions), verticalAlignment = Alignment.CenterVertically) {
                 val inRange = config.visibility.includes(timeframe, chrome.rangeBars != null)
                 val textColor = if (config.visible && inRange) scheme.onSurface else scheme.onSurfaceVariant
                 Row(Modifier.weight(1f).testTag("indicator-readout"), horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -90,18 +118,25 @@ private fun ChartIndicatorLegend(configs: List<IndicatorConfig>, computed: List<
                             style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                chrome.onIndicatorVisibility?.let { change ->
-                    ActionIcon(if (config.visible) AppIcons.Visibility else AppIcons.VisibilityOff,
-                        if (config.visible) "隐藏 $title" else "显示 $title", "indicator-row-visibility-${config.id}", controls,
-                        iconSize = 17.dp) { change(config.id) }
-                }
-                chrome.onEditIndicator?.let { edit ->
-                    ActionIcon(AppIcons.Settings, "$title 设置", "indicator-row-settings-${config.id}", controls,
-                        iconSize = 17.dp) { edit(config.id, title) }
-                }
-                chrome.onDeleteIndicator?.let { delete ->
-                    ActionIcon(AppIcons.Delete, "删除 $title", "indicator-row-delete-${config.id}", controls,
-                        iconSize = 17.dp) { delete(config.id) }
+                Row(Modifier.alpha(if (actionsVisible) 1f else 0f).testTag("indicator-row-actions-${config.id}")
+                    .semantics { stateDescription = if (actionsVisible) "操作可见" else "操作已收起" }) {
+                    if (!actionsVisible && !revealOnHover) {
+                        Spacer(Modifier.width(controlSize * actionCount))
+                        return@Row
+                    }
+                    chrome.onIndicatorVisibility?.let { change ->
+                        ActionIcon(if (config.visible) AppIcons.Visibility else AppIcons.VisibilityOff,
+                            if (config.visible) "隐藏 $title" else "显示 $title", "indicator-row-visibility-${config.id}", controls,
+                            iconSize = 17.dp) { change(config.id) }
+                    }
+                    chrome.onEditIndicator?.let { edit ->
+                        ActionIcon(AppIcons.Settings, "$title 设置", "indicator-row-settings-${config.id}", controls,
+                            iconSize = 17.dp) { edit(config.id, title) }
+                    }
+                    chrome.onDeleteIndicator?.let { delete ->
+                        ActionIcon(AppIcons.Delete, "删除 $title", "indicator-row-delete-${config.id}", controls,
+                            iconSize = 17.dp) { delete(config.id) }
+                    }
                 }
             }
         }

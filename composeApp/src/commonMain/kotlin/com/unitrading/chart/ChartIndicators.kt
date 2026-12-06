@@ -24,7 +24,7 @@ import kotlin.math.roundToLong
 
 internal class ComputedIndicator(val config: IndicatorConfig, val series: List<IndicatorSeries>, val pine: ChartPinePanel? = null) {
     val overlay: Boolean get() = pine?.result?.overlay ?: (config.kind.pane == IndicatorPane.OVERLAY)
-    val title: String get() = pine?.result?.title ?: config.label
+    val title: String get() = pine?.title ?: config.indicatorTitle()
 
     fun readout(index: Int, instrument: Instrument): IndicatorReadout = pine?.readout(index, instrument) ?: IndicatorReadout(title,
         series.map { formatIndicatorValue(config.kind, it.values.getOrNull(index) ?: Double.NaN, instrument) to if (it.line.histogram) "" else it.color })

@@ -120,7 +120,7 @@ class PineChartUiTest {
         display()
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("chart-pine-error").fetchSemanticsNodes().isNotEmpty() }
         assertTrue(chartValue("overlays") == "1")
-        compose.onNodeWithText("MA(20)").assertExists()
+        compose.onNodeWithText("简单移动平均(20)").assertExists()
         compose.runOnIdle { configs.value = listOf(working) }
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("chart-pine-error").fetchSemanticsNodes().isEmpty() }
     }

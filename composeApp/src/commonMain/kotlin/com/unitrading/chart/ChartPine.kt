@@ -23,7 +23,9 @@ import com.unitrading.chart.pine.PineResult
 import com.unitrading.chart.pine.PineRealtimeSession
 import com.unitrading.chart.pine.PineSecurityContext
 import com.unitrading.chart.pine.PineSecurityPending
-import com.unitrading.chart.pine.compilePine
+import com.unitrading.chart.pine.PineTargetCache
+import com.unitrading.chart.pine.pineCompileCache
+import com.unitrading.chart.pine.pineChineseText
 import com.unitrading.chart.pine.pinePriceFactor
 import com.unitrading.chart.pine.pineReplaySample
 import kotlinx.coroutines.Dispatchers
@@ -90,7 +92,7 @@ internal fun rememberChartPine(
                 val job = coroutineContext[Job]!!
                 val session = try {
                     withContext(pineDispatcher) {
-                        val script = compilePine(config.pineSource ?: DEFAULT_PINE_SOURCE)
+                        val script = pineCompileCache.compile(config.pineSource ?: DEFAULT_PINE_SOURCE)
                         PineRealtimeSession(script, instrument, timeframe, chartForeground, chartBackground, config.pineInputs,
                             checkCancelled = { job.ensureActive() })
                     }
@@ -99,6 +101,7 @@ internal fun rememberChartPine(
                     return@LaunchedEffect
                 }
                 val limit = session.historyLimit
+                val targetCache = PineTargetCache()
                 worker = ChartPineWorker(limit, session.usesFootprint)
                 snapshotFlow { ChartPineInput(latest, confirmed, live, feeds, clock, partialFrames, unavailableFrames,
                     latestCrossInstruments, latestCrossFeeds, latestCrossUnavailable, warmupBars, liveTape) }.conflate().collect { input ->
@@ -106,7 +109,8 @@ internal fun rememberChartPine(
                         val history = if (limit <= MAX_PINE_BARS) input.bars else pineChartWarmupSample(input.bars, input.warmup, limit)
                         val context = PineSecurityContext(input.feeds, regular, electronic, sessionKey != null, input.clock,
                             input.replayPartialFrames, input.unavailable, instruments = input.crossInstruments,
-                            crossFeeds = input.crossFeeds, crossUnavailable = input.crossUnavailable, footprintTape = input.tape)
+                            crossFeeds = input.crossFeeds, crossUnavailable = input.crossUnavailable, footprintTape = input.tape,
+                            targetCache = targetCache)
                         fun outcome(result: PineResult? = null, message: String? = null) =
                             ChartPineRun(result, message, session.evaluatedBars, context.requested.toSet(), context.crossRequested.toSet())
                         try {
@@ -171,8 +175,9 @@ internal fun pineSampleOffset(sample: List<Candle>, current: List<Candle>): Int?
 }
 
 internal class ChartPinePanel(val result: PineResult, val offset: Int) {
+    val title: String get() = pineChineseText(result.title)
     fun local(range: IntRange): IntRange = if (range.isEmpty()) IntRange.EMPTY else (range.first - offset)..(range.last - offset)
-    fun readout(index: Int, instrument: Instrument): IndicatorReadout = IndicatorReadout(result.title, result.plots.asSequence()
+    fun readout(index: Int, instrument: Instrument): IndicatorReadout = IndicatorReadout(title, result.plots.asSequence()
         .filter { it.displayed || it.dataWindow }.take(6).map { plot ->
             val dataIndex = index - offset - plot.offset
             val value = plot.values.getOrNull(dataIndex) ?: Double.NaN

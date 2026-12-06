@@ -16,7 +16,11 @@ import com.unitrading.chart.IndicatorIntervalRange
 import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
+import com.unitrading.chart.pine.chineseTitle
 import com.unitrading.chart.pine.compilePine
+import com.unitrading.chart.pine.optionLabel
+import com.unitrading.chart.pine.pineChineseHelp
+import com.unitrading.chart.pine.pineChineseText
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -157,6 +161,35 @@ plot(close, "Close")"""
         waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag(tag).performScrollTo().assertTextContains("下跌")
     }
+
+    @Test fun liqSweepSettingsUseChineseLabelsAndKeepOriginalOptionValues() = runDesktopComposeUiTest(width = 680, height = 720) {
+        val source = checkNotNull(javaClass.getResourceAsStream("/pine-v6/liq-sweep-ifvg.pine")).bufferedReader().use { it.readText() }
+        val program = compilePine(source)
+        for (spec in program.inputs) {
+            if (spec.showTitle) assertTrue(spec.chineseTitle != spec.title, spec.title)
+            if (spec.group.isNotEmpty()) assertTrue(pineChineseText(spec.group) != spec.group, spec.group)
+            if (spec.tooltip.isNotEmpty()) assertTrue(pineChineseHelp(spec.tooltip) != spec.tooltip, spec.title)
+            for (raw in spec.stringOptions) assertTrue(spec.optionLabel(raw) != raw, raw)
+        }
+        render(source)
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithText("纽约时段高低点").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("01. 交易时段（纽约时间）").assertIsDisplayed()
+        onNodeWithText("NY levels").assertDoesNotExist()
+        val ny = program.inputs.single { it.title == "NY levels" }
+        onNodeWithTag("pine-help-${ny.key}").performClick()
+        onNodeWithText("用纽约交易时段的最高价和最低价追踪流动性价位。", substring = true).assertIsDisplayed()
+        onNodeWithText("关闭").performClick()
+        val trigger = program.inputs.single { it.title == "Trigger after a raid" }
+        val field = onNodeWithTag("pine-input-0-${trigger.key}").performScrollTo()
+        field.assertTextContains("缺口反转").performClick()
+        onNodeWithText("收盘穿回价位").performClick()
+        onNodeWithTag("indicators-save").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
+        val saved = IndicatorController(store).settings.value.indicators.single()
+        assertEquals("Return through level", saved.pineInputs[trigger.key])
+        assertEquals(source, saved.pineSource)
+    }
+
     @Test fun groupedSessionTimeEditorsKeepOvernightAndStoredDays() = runDesktopComposeUiTest(width = 400, height = 720) {
         val script = """
             //@version=6
@@ -173,7 +206,7 @@ plot(close, "Close")"""
         render(script)
         val tag = "pine-input-0-${specs[1].key}"
         waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("$tag-start").fetchSemanticsNodes().isNotEmpty() }
-        onNodeWithText("America/New_York").assertIsDisplayed()
+        onNodeWithText("纽约时间").assertIsDisplayed()
         val row = onNodeWithTag("pine-input-0-${specs[0].key}").fetchSemanticsNode().boundsInRoot
         val field = onNodeWithTag("$tag-start").assertTextContains("20:00").fetchSemanticsNode().boundsInRoot
         assertTrue(row.left < field.left && row.top < field.bottom && field.top < row.bottom)

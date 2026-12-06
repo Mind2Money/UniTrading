@@ -186,7 +186,7 @@ class IndicatorUiTest {
         compose.onNodeWithTag("indicator-reference-color-2-0").performTextReplacement("#ff00ff")
         compose.onNodeWithTag("indicator-reference-value-2-1").performScrollTo().assertTextContains("70").performTextReplacement("25.5")
         compose.onNodeWithTag("pick-indicator-reference-color-2-1").performScrollTo().performClick()
-        compose.onNodeWithText("RSI 参考线 2 颜色").assertExists()
+        compose.onNodeWithText("参考线 2 颜色").assertExists()
         val sliders = compose.onAllNodes(SemanticsMatcher("RGB channel slider") {
             it.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.range == 0f..255f
         })
@@ -212,8 +212,8 @@ class IndicatorUiTest {
         assertEquals(saved, IndicatorController(store).settings.value.indicators)
         compose.onNodeWithTag("indicator-settings").assertDoesNotExist()
         compose.onAllNodesWithTag("indicator-readout").assertCountEquals(3)
-        compose.onNodeWithText("EXPMA(30)", substring = true).assertExists()
-        compose.onNodeWithText("BOLL(20,2)", substring = true).assertExists()
+        compose.onNodeWithText("指数移动平均(30)", substring = true).assertExists()
+        compose.onNodeWithText("布林带(20,2)", substring = true).assertExists()
         assertEquals("1", chartState()["panes"])
         assertEquals("2", chartState()["overlays"])
         val target = File("../artifacts/chart-indicators.png")
@@ -284,6 +284,20 @@ class IndicatorUiTest {
         assertEquals(emptyList(), runtime.indicators.settings.value.indicators.single().guides)
     }
 
+
+    @Test fun desktopRowButtonsFollowTheMouse() {
+        val indicator = com.unitrading.chart.IndicatorConfig("hover-ma", com.unitrading.chart.IndicatorKind.MA)
+        kotlinx.coroutines.runBlocking { runtime.indicators.apply(com.unitrading.app.IndicatorSettings(listOf(indicator))) }
+        render()
+        val actions = compose.onNodeWithTag("indicator-row-actions-hover-ma")
+        val folded = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "操作已收起")
+        val shown = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "操作可见")
+        actions.assert(folded)
+        compose.onNodeWithTag("indicator-row-hover-ma").performMouseInput { moveTo(center) }
+        actions.assert(shown)
+        compose.onNodeWithTag("trading-chart").performMouseInput { moveTo(Offset(width * .88f, height * .8f)) }
+        actions.assert(folded)
+    }
     @Test fun savedIndicatorsLoadWithTheChartAndCanBeRemoved() {
         val custom = com.unitrading.app.IndicatorSettings(listOf(
             com.unitrading.chart.IndicatorConfig("m", com.unitrading.chart.IndicatorKind.MACD),
@@ -294,7 +308,7 @@ class IndicatorUiTest {
         render()
         assertEquals("2", chartState()["panes"])
         assertEquals("1", chartState()["overlays"])
-        compose.onNodeWithText("MA(5)", substring = true).assertExists()
+        compose.onNodeWithText("简单移动平均(5)", substring = true).assertExists()
         compose.onNodeWithTag("indicator-list-toggle").performClick()
         compose.onNodeWithTag("indicator-legend-list").assertDoesNotExist()
         assertEquals("2", chartState()["panes"])

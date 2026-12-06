@@ -3,12 +3,15 @@ package com.unitrading.chart.pine
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class PineRuntimeTest {
@@ -21,6 +24,19 @@ class PineRuntimeTest {
     private fun run(body: String, overlay: Boolean = true, bars: List<Candle> = candles) =
         runPine(compilePine("//@version=6\nindicator(\"Test\", overlay=$overlay)\n${body.trimIndent()}"), bars, instrument, Timeframe.M1)
 
+
+    @Test fun compiledProgramsAreReusedAndEvictedByExactSource() = runTest {
+        val cache = PineCompileCache(maxEntries = 2)
+        val first = cache.compile(DEFAULT_PINE_SOURCE)
+        val secondSource = DEFAULT_PINE_SOURCE.replace("布林带", "布林通道")
+        val second = cache.compile(secondSource)
+        assertNotSame(first, second)
+        assertSame(first, cache.compile(DEFAULT_PINE_SOURCE))
+        cache.compile(DEFAULT_PINE_SOURCE.replace("布林带", "布林指标"))
+        assertSame(first, cache.compile(DEFAULT_PINE_SOURCE))
+        assertNotSame(second, cache.compile(secondSource))
+        assertSame(first, cache.compile(DEFAULT_PINE_SOURCE))
+    }
     @Test fun defaultScriptDrawsTwentyPeriodBollingerBandsOnThePriceChart() {
         val bars = List(21) { i ->
             val close = (i + 1) * 100L
@@ -136,7 +152,7 @@ class PineRuntimeTest {
             "indicator(\"X\")\nplot(noSuchSeries)" to 2,
         )
         for ((source, line) in invalid) assertEquals(line, assertFailsWith<PineException>(source) { compilePine(source) }.line)
-        assertNull(pineScriptError(DEFAULT_PINE_SOURCE))
+        assertNull(pineInputError(compilePine(DEFAULT_PINE_SOURCE), emptyMap()))
         val limit = assertFailsWith<PineException> {
             run("""
                 var total = 0

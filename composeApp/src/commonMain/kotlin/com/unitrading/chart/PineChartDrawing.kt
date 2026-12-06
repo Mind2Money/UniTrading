@@ -33,6 +33,8 @@ import com.unitrading.chart.pine.PineShape
 import com.unitrading.chart.pine.PineStroke
 import com.unitrading.chart.pine.PineTextAlign
 import com.unitrading.chart.pine.PineTextVertical
+import com.unitrading.chart.pine.pineChineseDrawingText
+import com.unitrading.chart.pine.pineChineseHelp
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -666,7 +668,7 @@ internal fun DrawScope.drawPineVisuals(
                     val anchor = index(drawing.x, drawing.byTime) ?: continue
                     val value = pineLabelValue(drawing, anchor, candles, priceFactor, barOrigin)
                     val hover: ((Rect) -> Unit)? = if (tooltip != null && drawing.tooltip.isNotBlank()) {
-                        { bounds -> tooltip.hit(bounds, Rect(left, top, right, bottom), drawing.tooltip) }
+                        { bounds -> tooltip.hit(bounds, Rect(left, top, right, bottom), pineChineseHelp(drawing.tooltip)) }
                     } else null
                     drawMarkerIn(this@drawPineVisuals, x(anchor), value, drawing.location, drawing.shape, drawing.color,
                         drawing.size, drawing.onPrice, layouts[i], y, hover)
@@ -734,7 +736,7 @@ private fun PineWindow.measureBoxText(
     val padding = with(scope) { 3.dp.toPx() }
     val available = (b.toDouble() - a - 2 * padding).coerceAtMost(2048.0).toInt()
     if (available < 1 || !inMarkerWindow(a / 2f + b / 2f, c / 2f + d / 2f, maxOf(available / 2f, padding * 30)) || !budget.take()) return null
-    return pineText(textMeasurer, box.text, ink, box.textSize, available)
+    return pineText(textMeasurer, pineChineseDrawingText(box.text), ink, box.textSize, available)
 }
 
 private fun PineWindow.markerRow(
@@ -761,7 +763,7 @@ private fun PineWindow.measureMarkerText(
     val row = markerRow(value, location, radius, gap, onPrice, y)
     val available = (right - left).coerceAtMost(512f).toInt()
     if (!inMarkerWindow(px, row, maxOf(radius * 6, available / 2f)) || !budget.take()) return null
-    return pineText(textMeasurer, text, ink, unit, available)
+    return pineText(textMeasurer, pineChineseDrawingText(text), ink, unit, available)
 }
 
 private fun PineWindow.drawPineBands(

@@ -26,6 +26,8 @@ import com.unitrading.broker.parseFixed
 import com.unitrading.chart.*
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.PineInputSpec
+import com.unitrading.chart.pine.chineseTitle
+import com.unitrading.chart.pine.pineChineseText
 import com.unitrading.chart.pine.pineScriptError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelChildren
@@ -157,7 +159,7 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
                 shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.fillMaxSize().testTag("indicator-settings")) {
                     Row(Modifier.fillMaxWidth().height(58.dp).padding(start = side, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("$title 设置", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
+                        Text("${pineChineseText(title)} 设置", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         ActionIcon(AppIcons.Close, "关闭设置", "indicator-settings-close", enabled = !saving, onClick = dismiss)
                     }
@@ -199,14 +201,14 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
             }
         }
         editingColor?.let { line ->
-            ColorPicker("${draft.kind.label} ${line}颜色", parseHexColor(draft.colors[line]) ?: TradingColors.Accent, { editingColor = null }) { value ->
+            ColorPicker("${pineChineseText(line)}颜色", parseHexColor(draft.colors[line]) ?: TradingColors.Accent, { editingColor = null }) { value ->
                 update(draft.copy(colors = draft.colors + (line to colorHex(value))))
                 editingColor = null
             }
         }
         editingReferenceColor?.let { rowIndex ->
             val row = draft.referenceLevels.getOrNull(rowIndex) ?: return@let
-            ColorPicker("RSI 参考线 ${rowIndex + 1} 颜色", parseHexColor(row.color) ?: parseHexColor(DEFAULT_INDICATOR_GUIDE_COLOR)!!,
+            ColorPicker("参考线 ${rowIndex + 1} 颜色", parseHexColor(row.color) ?: parseHexColor(DEFAULT_INDICATOR_GUIDE_COLOR)!!,
                 { editingReferenceColor = null }) { value ->
                 update(draft.copy(referenceLevels = draft.referenceLevels.mapIndexed { i, level ->
                     if (i == rowIndex) level.copy(color = colorHex(value)) else level
@@ -216,7 +218,7 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
         }
         editingPineColor?.let { spec ->
             val old = draft.pineInputs[spec.key] ?: spec.defaultValue
-            ColorPicker(spec.title, parseHexColor(old.take(7)) ?: TradingColors.Accent, { editingPineColor = null }) { value ->
+            ColorPicker(spec.chineseTitle, parseHexColor(old.take(7)) ?: TradingColors.Accent, { editingPineColor = null }) { value ->
                 val alpha = if (old.matches(Regex("#[0-9a-fA-F]{8}"))) old.takeLast(2) else ""
                 update(draft.copy(pineInputs = draft.pineInputs + (spec.key to (colorHex(value) + alpha))))
                 editingPineColor = null
@@ -254,7 +256,8 @@ private fun IndicatorEditor(
             draft.kind.lines.filterNot { it.histogram }.forEach { line ->
                 val lineStyle = draft.lineStyles[line.name] ?: IndicatorLineStyle()
                 Column(Modifier.fillMaxWidth().padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ColorField("${line.name}颜色", draft.colors[line.name] ?: "", draft.colorValid(line.name), "选择${draft.kind.label}${line.name}颜色",
+                    val lineTitle = pineChineseText(line.name)
+                    ColorField("${lineTitle}颜色", draft.colors[line.name] ?: "", draft.colorValid(line.name), "选择${lineTitle}颜色",
                         "indicator-color-$index-${line.name}", Modifier.fillMaxWidth(), { onPickColor(line.name) },
                         { onChange(draft.copy(colors = draft.colors + (line.name to it.uppercase()))) })
                     IndicatorStylePicker(index, line.name, lineStyle) { style ->
@@ -288,7 +291,7 @@ private fun IndicatorEditor(
         if (tab == IndicatorSettingsTab.INPUTS) {
             if (draft.kind == IndicatorKind.VWAP) Text("仅显示最新交易时段：北京时间冬令时 07:00 至次日 05:59，夏令时 06:00 至次日 04:59，自动切换；休市一小时不计入。按已加载的日内 K 线及成交量近似计算，日线及以上不显示。", style = type.bodySmall, color = colors.Muted)
             if (draft.kind == IndicatorKind.VOLUME) Text("柱体颜色跟随 K 线涨跌；无成交量数据时留空。", style = type.bodySmall, color = colors.Muted)
-            if (draft.kind == IndicatorKind.MACD) Text("MACD 柱 = (DIF − DEA) × 2，按涨跌颜色绘制。", style = type.bodySmall, color = colors.Muted)
+            if (draft.kind == IndicatorKind.MACD) Text("柱值为差离线与信号线之差的两倍，按涨跌颜色绘制。", style = type.bodySmall, color = colors.Muted)
         }
     }
 }

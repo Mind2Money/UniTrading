@@ -4,6 +4,7 @@ import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
@@ -137,6 +138,60 @@ class PineSecurityTest {
         assertTrue(result.plots[1].values.last().isNaN())
     }
 
+
+    @Test fun cachedTargetReusesIdenticalValuesButReevaluatesChangedCandlesAndParameters() {
+        val code = script("""
+            n = input.int(2, "Length")
+            plot(request.security(syminfo.tickerid, "5", ta.sma(close, n)))
+        """)
+        val cache = PineTargetCache()
+        val key = code.inputs.single().key
+        fun evaluate(feed: List<Candle>, overrides: Map<String, String> = emptyMap()): Pair<PineResult, Int> {
+            var checks = 0
+            val result = runPine(code, minutes, instrument, Timeframe.M1, inputOverrides = overrides,
+                security = PineSecurityContext(mapOf(Timeframe.M5 to feed), targetCache = cache), checkCancelled = { checks++ })
+            return result to checks
+        }
+        val (first, work) = evaluate(five)
+        val (same, reusedWork) = evaluate(five.toList())
+        assertContentEquals(first.plots.single().values, same.plots.single().values)
+        assertTrue(work >= reusedWork + five.size)
+        assertEquals(7.5, same.plots.single().values.last())
+
+        val updated = five.take(1) + five.last().copy(close = 1_200, high = 1_200)
+        assertEquals(8.5, evaluate(updated).first.plots.single().values.last())
+        assertEquals(12.0, evaluate(updated, mapOf(key to "1")).first.plots.single().values.last())
+    }
+
+    @Test fun cacheRespectsReplayCutoffAndHigherBarConfirmation() {
+        val code = script("""plot(request.security(syminfo.tickerid, "5", barstate.isconfirmed ? close : -close))""")
+        val cache = PineTargetCache()
+        fun evaluate(clock: Long, replay: Boolean, allowPartial: Boolean): Double {
+            val context = PineSecurityContext(mapOf(Timeframe.M5 to five), replay = replay, asOf = clock,
+                replayPartialFrames = if (allowPartial) setOf(Timeframe.M5) else emptySet(), targetCache = cache)
+            val bars = if (clock < 600_000) minutes.take(6) else minutes
+            return runPine(code, bars, instrument, Timeframe.M1, lastBarConfirmed = clock >= 600_000,
+                security = context).plots.single().values.last()
+        }
+        assertEquals(5.0, evaluate(360_000, replay = true, allowPartial = false))
+        assertEquals(-10.0, evaluate(360_000, replay = true, allowPartial = true))
+        assertEquals(10.0, evaluate(600_000, replay = true, allowPartial = true))
+        assertEquals(5.0, evaluate(360_000, replay = true, allowPartial = false))
+        assertEquals(-10.0, evaluate(360_000, replay = false, allowPartial = false))
+    }
+
+    @Test fun wallClockExpressionsBypassTheTargetCache() {
+        val code = script("""plot(request.security(syminfo.tickerid, "5", timenow))""")
+        val cache = PineTargetCache()
+        fun evaluate(): Int {
+            var checks = 0
+            runPine(code, minutes, instrument, Timeframe.M1,
+                security = PineSecurityContext(mapOf(Timeframe.M5 to five), targetCache = cache),
+                checkCancelled = { checks++ })
+            return checks
+        }
+        assertEquals(evaluate(), evaluate())
+    }
     @Test fun requestedExpressionsRemainAlignedAcrossFiveThousandBars() {
         val manyMinutes = List(5000) { i ->
             val price = (i + 1) * 100L

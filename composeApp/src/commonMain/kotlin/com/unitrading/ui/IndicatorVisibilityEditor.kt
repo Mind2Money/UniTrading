@@ -78,7 +78,7 @@ internal fun IndicatorVisibilityEditor(draft: IndicatorVisibilityDraft, enabled:
                     numbersEnabled, invalid = valid == null, keyboardType = KeyboardType.Number, placeholder = "不限")
             }
         }
-        IndicatorCheckbox("Range 范围图", draft.rangeBars, enabled, "indicator-visibility-range") { onChange(draft.copy(rangeBars = it)) }
+        IndicatorCheckbox("范围图", draft.rangeBars, enabled, "indicator-visibility-range") { onChange(draft.copy(rangeBars = it)) }
         if (draft.value() != IndicatorVisibility() && enabled) {
             TextButton({ onChange(IndicatorVisibilityDraft()) }, Modifier.testTag("indicator-visibility-reset")) { Text("恢复全部周期") }
         }

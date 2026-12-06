@@ -95,6 +95,11 @@ fun barCountdown(barOpenMs: Long, periodMs: Long, nowMs: Long): String? {
 fun axisTimeLabel(timeMs: Long, timeframe: Timeframe, zoneId: String = "Asia/Shanghai"): String =
     if (timeframe.seconds >= Timeframe.DAY) dateTime(timeMs).substring(5, 10) else chartDateTime(timeMs, seconds = timeframe.isSeconds, zoneId = zoneId).substring(11)
 
+internal fun chartWatermarkText(symbol: String, timeframe: Timeframe, rangeTicks: Int?, replay: Boolean): String {
+    val interval = rangeTicks?.let { "${it}r" } ?: timeframe.label
+    return (if (replay) "回放 · " else "") + "$symbol · $interval"
+}
+
 /**
  * Chart controls: symbol, interval, indicators and layers, with the favourite intervals inline. Wide layouts float them
  * over the plot; phones pin one row above the plot, scrolling sideways when it is too narrow, with [trailing] (the

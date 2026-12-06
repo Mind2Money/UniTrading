@@ -166,17 +166,18 @@ internal data class PineScript(
     val behindChart: Boolean?,
     val usesMatrixRows: Boolean,
     val usesFootprint: Boolean,
+    val usesWallClock: Boolean = false,
 )
 
-internal fun pineScriptError(source: String, overrides: Map<String, String> = emptyMap()): String? = try {
-    pineInputError(compilePine(source), overrides)
+internal suspend fun pineScriptError(source: String, overrides: Map<String, String> = emptyMap()): String? = try {
+    pineInputError(pineCompileCache.compile(source), overrides)
 } catch (error: PineException) {
     error.message
 }
 
-internal fun compilePine(source: String): PineScript = PineCompiler(parsePine(source)).compile()
+internal fun compilePine(source: String): PineScript = PineCompiler(parsePine(source), "timenow" in source).compile()
 
-private class PineCompiler(private val program: PineProgram) {
+private class PineCompiler(private val program: PineProgram, private val usesWallClock: Boolean) {
     private val arguments = mutableMapOf<Int, List<String>>()
     private var variables = 0
     private var visuals = 0
@@ -225,7 +226,7 @@ private class PineCompiler(private val program: PineProgram) {
             args.integer("max_boxes_count", 50, 1, 500), arguments.toMap(), booleanIfLines.toSet(), inputs.toList(),
             userFunctions.toMap(), typeAnalysis.methodCalls, booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
             typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls, typeAnalysis.securityTypes,
-            valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint)
+            valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint, usesWallClock)
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
