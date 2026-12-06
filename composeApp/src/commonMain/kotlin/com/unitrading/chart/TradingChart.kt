@@ -297,7 +297,9 @@ fun TradingChart(
     // Another pane's status quote cannot confirm this symbol's candle.
     val pineConfirmed = pineLastBarConfirmed(candles.lastOrNull(), timeframe, quote?.timeMs, pineRealtime)
     val pineFrame = if (rangeBars == null) rememberChartPine(accountKey, instrument, timeframe, indicators, candles,
-        colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed, pineRealtime, chrome.replayAxisSession) else null
+        colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed, pineRealtime, chrome.replayAxisSession,
+        chrome.pineSecurityFeeds, chrome.regularSession, chrome.pineElectronicSession,
+        quote?.timeMs, chrome.pineReplayPartialFrames, chrome.pineUnavailableFrames, chrome.onPineSecurityRequests) else null
     val pineOffset = remember(pineFrame, candles) { pineFrame?.let { pineSampleOffset(it.candles, candles) } }
     val computedIndicators = remember(indicators, builtin, pineFrame, pineOffset) { mergeChartIndicators(indicators, builtin, pineFrame, pineOffset) }
     val localObjectLayers = remember { ChartObjectLayers(MemorySnapshotStore()) }
@@ -1569,6 +1571,12 @@ class ChartChrome(
     val objectLayers: ChartObjectLayers? = null,
     /** Identifies the replay start and session whose automatically following price axis should stay stable. */
     val replayAxisSession: String? = null,
+    /** Higher-timeframe inputs are supplied by the current market or replay, never by the order account. */
+    val pineSecurityFeeds: Map<Timeframe, List<Candle>> = emptyMap(),
+    val onPineSecurityRequests: ((Set<Timeframe>) -> Unit)? = null,
+    val pineElectronicSession: Boolean = false,
+    val pineReplayPartialFrames: Set<Timeframe> = emptySet(),
+    val pineUnavailableFrames: Map<Timeframe, String> = emptyMap(),
     /** The live chart requests the next page when the user pans near the oldest loaded candle. */
     val onNeedEarlierHistory: ((Long) -> Unit)? = null,
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),

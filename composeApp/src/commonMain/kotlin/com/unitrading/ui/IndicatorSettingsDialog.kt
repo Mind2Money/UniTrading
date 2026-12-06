@@ -355,6 +355,10 @@ private fun PineSourceEditor(index: Int, source: String, inputs: Map<String, Str
                     PineInputKind.COLOR -> ColorField(spec.title, value, spec.parse(value) != null, "选择 ${spec.title} 颜色",
                         "pine-input-$index-${spec.key}", Modifier.fillMaxWidth(), { onPickColor(spec) }, ::setValue,
                         pickerTag = "pick-pine-input-$index-${spec.key}")
+                    PineInputKind.TIMEFRAME -> OutlinedTextField(value, ::setValue,
+                        Modifier.fillMaxWidth().testTag("pine-input-$index-${spec.key}"), label = { Text(spec.title) },
+                        enabled = !saving, singleLine = true, isError = spec.parse(value) == null,
+                        supportingText = { Text("例如 5、60、240 或 D；留空表示当前周期") })
                     PineInputKind.ENUM -> {
                         var expanded by remember(spec.key) { mutableStateOf(false) }
                         val selected = spec.parse(value) as? com.unitrading.chart.pine.PineEnumValue

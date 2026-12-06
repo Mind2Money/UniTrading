@@ -1,7 +1,7 @@
 package com.unitrading.chart.pine
 
 internal const val MAX_PINE_INPUTS = 64
-internal enum class PineInputKind { INT, FLOAT, BOOL, COLOR, ENUM }
+internal enum class PineInputKind { INT, FLOAT, BOOL, COLOR, ENUM, TIMEFRAME }
 
 /** Only statically identifiable scalar inputs are exposed; the source remains authoritative. */
 internal data class PineInputSpec(
@@ -17,6 +17,7 @@ internal data class PineInputSpec(
         }
         PineInputKind.COLOR -> parsePineInputColor(text)
         PineInputKind.ENUM -> enumOptions.firstOrNull { "${it.typeName}.${it.member}" == text }
+        PineInputKind.TIMEFRAME -> text.trim().takeIf { it.isEmpty() || pineParseTimeframe(it) != null }
     }
 }
 

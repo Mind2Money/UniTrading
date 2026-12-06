@@ -1,0 +1,148 @@
+package com.unitrading.chart.pine
+
+import com.unitrading.broker.Candle
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.Timeframe
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class PineSecurityTest {
+    private val instrument = Instrument("TEST", "Test", "期货", 2, tickValueMicrosPerLot = 1)
+    private val minutes = (0..9).map { i -> Candle(i * 60_000L, (i + 1) * 100L, (i + 1) * 100L, (i + 1) * 100L, (i + 1) * 100L, 1) }
+    private val five = listOf(Candle(0, 100, 500, 100, 500, 5), Candle(300_000, 600, 1000, 600, 1000, 5))
+    private fun script(body: String) = compilePine("//@version=6\nindicator(\"test\")\n${body.trimIndent()}")
+    private fun run(body: String, bars: List<Candle> = minutes, feeds: Map<Timeframe, List<Candle>> = mapOf(Timeframe.M5 to five),
+        context: PineSecurityContext = PineSecurityContext(feeds)) = runPine(script(body), bars, instrument, Timeframe.M1, security = context)
+
+    @Test fun intervalStringsFollowPineV6UnitsAndBounds() {
+        assertEquals(Timeframe.H1, pineParseTimeframe("60"))
+        assertEquals(Timeframe.D1, pineParseTimeframe("1D"))
+        assertEquals(Timeframe.ofSeconds(45), pineParseTimeframe("45S"))
+        assertNull(pineParseTimeframe("1H")); assertNull(pineParseTimeframe("2S")); assertNull(pineParseTimeframe("1500"))
+    }
+
+    @Test fun confirmedHistoryAndGapsAlignAtHigherBarClose() {
+        val result = run("""
+            plot(request.security(syminfo.tickerid, "5", close))
+            plot(request.security(syminfo.tickerid, "5", close, gaps=barmerge.gaps_on))
+        """)
+        val a = result.plots[0].values
+        assertTrue(a.take(4).all { it.isNaN() })
+        assertEquals(listOf(5.0, 5.0, 5.0, 5.0, 5.0, 10.0), a.drop(4))
+        val b = result.plots[1].values
+        assertTrue(b.take(4).all { it.isNaN() }); assertEquals(5.0, b[4]); assertTrue(b[5].isNaN()); assertEquals(10.0, b[9])
+    }
+
+    @Test fun lookaheadAndHistoryReferenceAreEvaluatedOnRequestedBars() {
+        val result = run("""
+            plot(request.security(syminfo.tickerid, "5", close, lookahead=barmerge.lookahead_on))
+            plot(request.security(syminfo.tickerid, "5", close[1], lookahead=barmerge.lookahead_on))
+            plot(request.security(syminfo.tickerid, "5", ta.ema(close, 2)))
+        """)
+        assertEquals(List(5) { 5.0 } + List(5) { 10.0 }, result.plots[0].values.toList())
+        assertTrue(result.plots[1].values.take(5).all { it.isNaN() })
+        assertEquals(List(5) { 5.0 }, result.plots[1].values.drop(5))
+        assertEquals(5.0 + 5.0 * 2.0 / 3.0, result.plots[2].values.last(), 1e-9)
+    }
+
+    @Test fun samePeriodAndTuplesNeedNoAdditionalFeed() {
+        val result = run("""
+            [h, l] = request.security(syminfo.tickerid, timeframe.period, [high, low])
+            plot(h)
+            plot(l)
+        """, feeds = emptyMap())
+        assertEquals(10.0, result.plots[0].values.last())
+        assertEquals(10.0, result.plots[1].values.last())
+    }
+
+    @Test fun higherPeriodCanEvaluateUserFunctionsInputsAndTuples() {
+        val result = run("""
+            int length = input.int(2, "Length")
+            string tf = input.timeframe("5", "Period")
+            f(x) => ta.sma(x, length)
+            [h, l] = request.security(syminfo.tickerid, tf, [high, low])
+            plot(request.security(syminfo.tickerid, tf, f(close)))
+            plot(h)
+            plot(l)
+        """)
+        assertEquals(7.5, result.plots[0].values.last())
+        assertEquals(10.0, result.plots[1].values.last())
+        assertEquals(6.0, result.plots[2].values.last())
+    }
+
+    @Test fun missingFeedIsRequestedAndUnsupportedTargetsAreRejected() {
+        val context = PineSecurityContext(emptyMap())
+        assertFailsWith<PineSecurityPending> { run("plot(request.security(syminfo.tickerid, \"5\", close))", context = context) }
+        assertEquals(setOf(Timeframe.M5), context.requested)
+        assertFailsWith<PineException> { run("plot(request.security(\"OTHER\", \"5\", close))") }
+        assertFailsWith<PineException> { run("plot(request.security(syminfo.tickerid, \"30S\", close))") }
+        assertFailsWith<PineException> { script("plot(request.security(syminfo.tickerid, \"5\", close, currency=\"USD\"))") }
+    }
+
+    @Test fun developingFeedUpdatesWithoutUsingAClosedBarFromTheFuture() {
+        val code = script("plot(request.security(syminfo.tickerid, \"5\", close))")
+        val session = PineRealtimeSession(code, instrument, Timeframe.M1, 0, 0, emptyMap())
+        val chart = minutes.take(6)
+        val developing = five.take(1) + five[1].copy(close = 600, high = 600)
+        val first = assertNotNull(session.update(chart, true, false, PineSecurityContext(mapOf(Timeframe.M5 to developing), asOf = 330_000)))
+        assertEquals(6.0, first.plots.single().values.last())
+        val revised = developing.dropLast(1) + developing.last().copy(close = 650, high = 650)
+        val second = assertNotNull(session.update(chart, true, false, PineSecurityContext(mapOf(Timeframe.M5 to revised), asOf = 340_000)))
+        assertEquals(6.5, second.plots.single().values.last())
+        val replay = PineSecurityContext(mapOf(Timeframe.M5 to five), replay = true, asOf = 360_000)
+        val safe = runPine(code, chart, instrument, Timeframe.M1, security = replay)
+        assertEquals(5.0, safe.plots.single().values.last())
+        val partial = PineSecurityContext(mapOf(Timeframe.M5 to developing), replay = true, asOf = 360_000,
+            replayPartialFrames = setOf(Timeframe.M5))
+        assertEquals(6.0, runPine(code, chart, instrument, Timeframe.M1, security = partial).plots.single().values.last())
+    }
+
+    @Test fun revisedHigherBarPreservesVaripOnTheOpenChartBar() {
+        val code = script("""
+            varip int count = 0
+            count += 1
+            plot(count)
+            plot(barstate.isnew ? 1 : 0)
+            plot(request.security(syminfo.tickerid, "5", close))
+        """)
+        val session = PineRealtimeSession(code, instrument, Timeframe.M1, 0, 0, emptyMap())
+        val chart = minutes.take(6)
+        val developing = five.take(1) + five[1].copy(close = 600, high = 600)
+        val a = assertNotNull(session.update(chart, true, false, PineSecurityContext(mapOf(Timeframe.M5 to developing), asOf = 330_000)))
+        assertEquals(6.0, a.plots[0].values.last()); assertEquals(1.0, a.plots[1].values.last())
+        val revised = developing.dropLast(1) + developing.last().copy(close = 650, high = 650)
+        val b = assertNotNull(session.update(chart, true, false, PineSecurityContext(mapOf(Timeframe.M5 to revised), asOf = 340_000)))
+        assertEquals(7.0, b.plots[0].values.last()); assertEquals(0.0, b.plots[1].values.last())
+    }
+
+    @Test fun realtimeGapsOnWaitsForConfirmationRegardlessOfLookahead() {
+        val code = script("""
+            plot(request.security(syminfo.tickerid, "5", close, gaps=barmerge.gaps_on, lookahead=barmerge.lookahead_on))
+            plot(request.security(syminfo.tickerid, "5", close, gaps=barmerge.gaps_on, lookahead=barmerge.lookahead_off))
+        """)
+        val chart = minutes.take(6)
+        val developing = five.take(1) + five[1].copy(close = 600, high = 600)
+        val session = PineRealtimeSession(code, instrument, Timeframe.M1, 0, 0, emptyMap())
+        val result = assertNotNull(session.update(chart, true, false, PineSecurityContext(mapOf(Timeframe.M5 to developing), asOf = 330_000)))
+        assertTrue(result.plots[0].values.last().isNaN())
+        assertTrue(result.plots[1].values.last().isNaN())
+    }
+
+    @Test fun requestedExpressionsRemainAlignedAcrossFiveThousandBars() {
+        val manyMinutes = List(5000) { i ->
+            val price = (i + 1) * 100L
+            Candle(i * 60_000L, price, price, price, price, 1)
+        }
+        val manyFive = manyMinutes.chunked(5).map { group ->
+            Candle(group.first().timeMs, group.first().open, group.maxOf { it.high }, group.minOf { it.low }, group.last().close, 5)
+        }
+        val result = run("plot(request.security(syminfo.tickerid, \"5\", ta.sma(close, 2)))", manyMinutes,
+            mapOf(Timeframe.M5 to manyFive))
+        assertEquals(5000, result.plots.single().values.size)
+        assertEquals(4997.5, result.plots.single().values.last())
+    }
+}

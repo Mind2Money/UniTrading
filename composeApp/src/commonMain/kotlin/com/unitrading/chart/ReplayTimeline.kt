@@ -5,6 +5,13 @@ import com.unitrading.broker.Timeframe
 import com.unitrading.broker.aggregateCmeElectronicBars
 import com.unitrading.broker.aggregateRegularMinutes
 import com.unitrading.broker.cmeElectronicSessionAt
+import com.unitrading.chart.pine.pineSecurityWindow
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
+import kotlin.time.Instant
 
 /**
  * Builds a chart solely from completed source bars through [through]. The last displayed candle is deliberately
@@ -47,6 +54,26 @@ internal fun replayCompletedBrokerBars(bars: List<Candle>, frame: Timeframe, rep
         if (session != null) session.bucketEnd(bar.timeMs, frame) <= replayEndMs
         else bar.timeMs <= replayEndMs && frame.millis <= replayEndMs - bar.timeMs
     }.sortedBy(Candle::timeMs).toList()
+
+/** Final daily bars come from the archive. A developing day is built only from revealed minutes. */
+internal fun replaySecurityDailyBars(native: List<Candle>, revealed: List<Candle>, symbol: String, replayEnd: Long): List<Candle>? {
+    val completed = native.filter { pineSecurityWindow(it, Timeframe.D1, symbol, false, false).end <= replayEnd }
+    val session = cmeElectronicSessionAt(replayEnd - 1) ?: return completed
+    if (replayEnd >= session.closeMs) return completed
+    val today = revealed.filter { it.timeMs >= session.openMs && it.timeMs < replayEnd }
+    if (today.isEmpty()) return completed
+    // A partial input beginning after the session open cannot establish the true daily high/low/open.
+    if (revealed.first().timeMs > session.openMs) return null
+    val date = Instant.fromEpochMilliseconds(session.closeMs).toLocalDateTime(TimeZone.of("America/Chicago")).date
+    val stamp = LocalDateTime(date, LocalTime(0, 0)).toInstant(TimeZone.UTC).toEpochMilliseconds()
+    var volume: Long? = 0
+    for (bar in today) {
+        val n = bar.volume
+        volume = if (volume == null || n == null || n > Long.MAX_VALUE - volume) null else volume + n
+    }
+    val developing = Candle(stamp, today.first().open, today.maxOf { it.high }, today.minOf { it.low }, today.last().close, volume)
+    return completed + developing
+}
 
 private object MathFloorDiv {
     fun floor(value: Long, divisor: Long): Long = value / divisor - if (value % divisor < 0) 1 else 0

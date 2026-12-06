@@ -130,7 +130,7 @@ class PineRuntimeTest {
         val invalid = listOf(
             "indicator(\"X\")\nstrategy.entry(\"buy\", strategy.long)" to 2,
             "strategy(\"X\")" to 1,
-            "indicator(\"X\")\nplot(request.security(\"ES\", \"60\", close))" to 2,
+            "indicator(\"X\")\nplot(request.security_lower_tf(\"ES\", \"1\", close))" to 2,
             "indicator(\"X\")\nif true\n    plot(close)" to 3,
             "indicator(\"X\")\nplot(close, color=color.red, color=color.green)" to 2,
             "indicator(\"X\")\nplot(noSuchSeries)" to 2,

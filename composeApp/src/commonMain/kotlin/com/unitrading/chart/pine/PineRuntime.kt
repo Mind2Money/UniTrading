@@ -35,8 +35,9 @@ internal fun runPine(
     script: PineScript, candles: List<Candle>, instrument: Instrument, timeframe: Timeframe,
     chartForeground: Int = 0xFF363A45.toInt(), chartBackground: Int = 0xFFFFFFFF.toInt(), lastBarConfirmed: Boolean = true,
     inputOverrides: Map<String, String> = emptyMap(),
+    security: PineSecurityContext? = null,
     checkCancelled: () -> Unit = {},
-): PineResult = PineRuntime(script, pineReplaySample(candles), instrument, timeframe, chartForeground, chartBackground, lastBarConfirmed, inputOverrides, checkCancelled).run()
+): PineResult = PineRuntime(script, pineReplaySample(candles), instrument, timeframe, chartForeground, chartBackground, lastBarConfirmed, inputOverrides, checkCancelled, security).run()
 
 internal class PineRuntime(
     private val script: PineScript,
@@ -48,6 +49,7 @@ internal class PineRuntime(
     private val lastBarConfirmed: Boolean,
     private val inputOverrides: Map<String, String>,
     private val checkCancelled: () -> Unit,
+    private val security: PineSecurityContext? = null,
 ) {
     private object NoBranch
     private class Scope(val parent: Scope?, val key: String) {
@@ -160,11 +162,13 @@ internal class PineRuntime(
         return visuals.result(script.title, objects.snapshot())
     }
 
+    internal fun evaluateSecurityExpression(expression: PineExpr): Any? = eval(expression, scope)
+
     /** Fork the last committed execution. Mutable arrays and visual buffers are never shared. */
-    fun checkpoint(nextCandles: List<Candle>): PineRuntime {
+    fun checkpoint(nextCandles: List<Candle>, nextSecurity: PineSecurityContext? = security): PineRuntime {
         require(nextCandles.size >= candles.size)
         val copy = PineRuntime(script, nextCandles, instrument, timeframe, chartForeground, chartBackground,
-            lastBarConfirmed, inputOverrides, checkCancelled)
+            lastBarConfirmed, inputOverrides, checkCancelled, nextSecurity)
         copy.functions = functions.checkpoint()
         copy.objects = objects.checkpoint()
         val (newArrays, references) = arrays.checkpoint(copy.objects)
@@ -521,6 +525,7 @@ internal class PineRuntime(
 
     private fun call(call: PineExpr.Call, scope: Scope): Any? {
         if (call.name == "indicator") return null
+        if (call.name == "request.security") return security(call, scope)
         val names = script.arguments.getValue(call.id)
         val values = buildMap { call.arguments.forEachIndexed { index, arg -> put(names[index], eval(arg.value, scope)) } }
         activeLine = call.line
@@ -581,6 +586,33 @@ internal class PineRuntime(
         }
     }
 
+    private fun security(call: PineExpr.Call, scope: Scope): Any? {
+        val names = script.arguments.getValue(call.id)
+        val expressions = names.zip(call.arguments.map { it.value }).toMap()
+        val symbol = eval(expressions.getValue("symbol"), scope) as? String
+            ?: throw PineException("request.security 的品种必须是字符串", call.line)
+        if (symbol.isNotEmpty() && symbol != instrument.symbol)
+            throw PineException("request.security 暂只支持当前品种 ${instrument.symbol}", call.line)
+        val text = eval(expressions.getValue("timeframe"), scope) as? String
+            ?: throw PineException("request.security 的周期必须是字符串", call.line)
+        val target = if (text.isBlank()) timeframe else pineParseTimeframe(text)
+            ?: throw PineException("不支持的跨周期格式：$text", call.line)
+        if (target.seconds < timeframe.seconds) throw PineException("request.security 暂不支持比图表更小的周期", call.line)
+        val expression = expressions.getValue("expression")
+        val gaps = expressions["gaps"]?.let { eval(it, scope) } ?: PineBarMerge.GAPS_OFF
+        val lookahead = expressions["lookahead"]?.let { eval(it, scope) } ?: PineBarMerge.LOOKAHEAD_OFF
+        if (gaps !in setOf(PineBarMerge.GAPS_ON, PineBarMerge.GAPS_OFF) ||
+            lookahead !in setOf(PineBarMerge.LOOKAHEAD_ON, PineBarMerge.LOOKAHEAD_OFF))
+            throw PineException("request.security 的 gaps 或 lookahead 参数无效", call.line)
+        if (target == timeframe) return eval(expression, scope)
+        if (scope !== this.scope && pineSecurityReferencesLocal(expression) { name ->
+                scope.variable(name)?.let { it !== this.scope.variable(name) } == true
+            }) throw PineException("跨周期表达式暂不支持引用局部变量", call.line)
+        val data = security ?: throw PineSecurityPending(target)
+        return data.value(script, call, scope.key, instrument, timeframe, candles, bar, states[bar], target, expression,
+            gaps as PineBarMerge, lookahead as PineBarMerge, chartForeground, chartBackground, inputOverrides, checkCancelled)
+    }
+
     private fun validateParameter(parameter: PineParameter, value: Any?, line: Int) {
         val type = parameter.type ?: return
         val valid = if (pineNa(value)) type != "bool" else when {
@@ -605,7 +637,7 @@ internal class PineRuntime(
         val kind = name.removePrefix("input.")
         return when (kind) {
             "bool" -> args.bool("defval")
-            "string" -> args.text("defval")
+            "string", "timeframe" -> args.text("defval")
             "color" -> args.color("defval")?.let(::PineColor)
             "enum" -> args["defval"] as? PineEnumValue ?: args.error("input.enum 需要枚举默认值")
             "int", "float", "source" -> {

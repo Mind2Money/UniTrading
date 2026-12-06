@@ -7,7 +7,13 @@ private data class ValueType(val kind: String, val qualifier: Qualifier = Qualif
 }
 private data class TypeVariable(val name: String, val key: String, val type: ValueType, val limit: Qualifier?, val immutable: Boolean,
     val persistent: Boolean = false)
-internal data class PineTypeAnalysis(val arrayTypes: Map<String, String>, val booleanConditionals: Set<String>, val booleanCalls: Set<String>)
+internal sealed interface PineSecurityType {
+    data object Value : PineSecurityType
+    data object BooleanValue : PineSecurityType
+    data class Tuple(val items: List<PineSecurityType>) : PineSecurityType
+}
+internal data class PineTypeAnalysis(val arrayTypes: Map<String, String>, val booleanConditionals: Set<String>, val booleanCalls: Set<String>,
+    val securityTypes: Map<String, PineSecurityType>)
 
 /** Static checking for the value and reference types that the runtime can execute. */
 internal class PineTypeChecker(
@@ -21,6 +27,7 @@ internal class PineTypeChecker(
     private val arrayTypes = mutableMapOf<String, String>()
     private val booleanConditionals = mutableSetOf<String>()
     private val booleanCalls = mutableSetOf<String>()
+    private val securityTypes = mutableMapOf<String, PineSecurityType>()
     private var changed = false
     private var checking = false
     private var calls = 0
@@ -43,9 +50,9 @@ internal class PineTypeChecker(
     }
 
     private fun finish(): PineTypeAnalysis {
-        checking = true; calls = 0; arrayTypes.clear(); booleanConditionals.clear(); booleanCalls.clear()
+        checking = true; calls = 0; arrayTypes.clear(); booleanConditionals.clear(); booleanCalls.clear(); securityTypes.clear()
         analyze(program.statements, Scope(null, null, "root"), Qualifier.CONST)
-        return PineTypeAnalysis(arrayTypes.toMap(), booleanConditionals.toSet(), booleanCalls.toSet())
+        return PineTypeAnalysis(arrayTypes.toMap(), booleanConditionals.toSet(), booleanCalls.toSet(), securityTypes.toMap())
     }
 
     private fun report(message: String, line: Int) { if (checking) throw PineException(message, line) }
@@ -301,7 +308,7 @@ internal class PineTypeChecker(
         if (path in setOf("timeframe.period", "syminfo.ticker", "syminfo.tickerid", "syminfo.currency")) return type("string", Qualifier.SIMPLE)
         if (path in setOf("timeframe.multiplier", "bar_index", "last_bar_index", "last_bar_time", "time", "time_close")) return type("int", if (path == "timeframe.multiplier") Qualifier.SIMPLE else Qualifier.SERIES)
         if (path.startsWith("chart.") || path.startsWith("color.")) return type("color", if (path.startsWith("chart.")) Qualifier.SIMPLE else Qualifier.CONST)
-        if (path.startsWith("order.") || path.startsWith("format.") || path.startsWith("display.") || path.startsWith("extend.") ||
+        if (path.startsWith("barmerge.") || path.startsWith("order.") || path.startsWith("format.") || path.startsWith("display.") || path.startsWith("extend.") ||
             path.startsWith("xloc.") || path.startsWith("yloc.") || path.startsWith("location.") || path.startsWith("shape.") ||
             path.startsWith("text.") || path.startsWith("plot.style_") || path.startsWith("line.style_") || path.startsWith("label.style_") || path.startsWith("hline.style_")) return type("enum")
         if (path.startsWith("size.")) return type("int")
@@ -320,6 +327,21 @@ internal class PineTypeChecker(
         if (call.name == "indicator") {
             args.forEach { (name, value) -> requireQualifier(value, Qualifier.CONST, call.line, "indicator 的 $name") }
             return type("void")
+        }
+        if (call.name == "request.security") {
+            requireType(arg("symbol"), "string", call.line, "request.security 的 symbol")
+            requireType(arg("timeframe"), "string", call.line, "request.security 的 timeframe")
+            for (name in listOf("gaps", "lookahead")) args[name]?.let { requireType(it, "enum", call.line, "request.security 的 $name") }
+            val value = arg("expression")
+            fun resultType(t: ValueType): PineSecurityType = when (t.kind) {
+                "bool" -> PineSecurityType.BooleanValue
+                "tuple" -> PineSecurityType.Tuple(t.items.map(::resultType))
+                else -> PineSecurityType.Value
+            }
+            if (value.kind !in setOf("int", "float", "bool", "string", "color", "tuple", "unknown"))
+                report("request.security 暂只支持基本类型和元组", call.line)
+            if (checking) securityTypes["${scope.path}:${call.id}"] = resultType(value)
+            return value.with(Qualifier.SERIES)
         }
         functions[call.name]?.let { fn ->
             if (++calls > 4096) { report("函数调用类型推断超过限制", call.line); return type("unknown", q) }
@@ -440,7 +462,7 @@ internal class PineTypeChecker(
             }
         }
         if (call.name.startsWith("input")) {
-            val kind = when (call.name) { "input.int" -> "int"; "input.float", "input.source" -> "float"; "input.bool" -> "bool"; "input.color" -> "color"; "input.string" -> "string"; else -> arg("defval").kind }
+            val kind = when (call.name) { "input.int" -> "int"; "input.float", "input.source" -> "float"; "input.bool" -> "bool"; "input.color" -> "color"; "input.string", "input.timeframe" -> "string"; else -> arg("defval").kind }
             if (call.name == "input.enum" && kind != "unknown" && enumValues.values.none { it.typeName == kind })
                 report("input.enum 需要枚举类型的默认值", call.line)
             val sourceInput = call.name == "input.source" || call.name == "input" && arg("defval").qualifier == Qualifier.SERIES

@@ -51,6 +51,7 @@ import com.unitrading.broker.*
 import com.unitrading.chart.chartSessionCandles
 import com.unitrading.chart.chartSessionSource
 import com.unitrading.chart.isRegularWarmTime
+import com.unitrading.chart.isRithmicChartSource
 import com.unitrading.chart.ChartLayerState
 import com.unitrading.chart.ChartToggle
 import com.unitrading.chart.ChartToolbar
@@ -582,9 +583,15 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         if (rangeFeed != null && showRangeDiagnostics) {
             RangeDiagnosticDialog(rangeFeed, plugin.descriptor.environment, rangeCharts) { showRangeDiagnostics = false }
         }
+        val pineSecurityRequests = remember(plugin) { mutableStateMapOf<String, Set<Timeframe>>() }
         val timeCharts = watchedCharts.filter { rangeTicksFor(it.id) == null }
+        val securityCharts = timeCharts.flatMap { slot ->
+            pineSecurityRequests[slot.id].orEmpty().map { frame -> slot.copy(timeframe = frame) }
+        }
+        // Keep the visible charts first: requested Pine periods use the same broker subscription and session paths.
+        val dataCharts = (timeCharts + securityCharts).distinct()
         val regularHistory = plugin as? RegularChartHistory
-        val regularCharts = timeCharts.filter { chartPreferences.sessionForChart(it.id) == ChartSession.REGULAR }
+        val regularCharts = dataCharts.filter { chartPreferences.sessionForChart(it.id) == ChartSession.REGULAR }
         val sessionClock = LocalChartSessionClock.current
         val regularOpen by produceState(isRegularWarmTime(sessionClock()), sessionClock) {
             while (true) {
@@ -593,11 +600,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             }
         }
         // Both streams stay resident through a session switch while the regular session is open.
-        val warmCharts = if (regularHistory != null && regularOpen) timeCharts else regularCharts
+        val warmCharts = if (regularHistory != null && regularOpen) dataCharts else regularCharts
         val regularTargets = warmCharts.map { it.symbol to it.timeframe }
             .filter { (name, frame) -> supportsRegularHistory(name, frame) }.distinct()
             .let { targets -> if (regularHistory != null && regularOpen) targets.sortedWith(compareBy({ it.first }, { it.second.seconds })) else targets }
-        val liveSeries = timeCharts.flatMap { slot ->
+        val liveSeries = dataCharts.flatMap { slot ->
             if (regularHistory != null && regularOpen && supportsRegularHistory(slot.symbol, slot.timeframe)) {
                 listOf(slot.symbol to slot.timeframe, slot.symbol to chartSessionSource(slot.symbol, slot.timeframe, true))
             } else {
@@ -1490,6 +1497,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val regularSession = rangeTicks == null && chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
                     val sessionResult = if (rangeBars == null) displayedChartHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, market.revision)
                     else SessionResult(remember(rangeBars) { rangeBars.map(RangeCandle::asCandle) }, rangeNotice)
+                    val pineSecurityFeeds = pineSecurityRequests[chartId].orEmpty().sortedBy { it.seconds }.associateWith { frame ->
+                        key(frame) { displayedChartHistory(plugin, shownInstrument.symbol, frame, regularSession, market.revision).candles }
+                    }
+                    DisposableEffect(plugin, chartId) { onDispose { pineSecurityRequests.remove(chartId) } }
                     val olderHistory = if (rangeBars != null) null else remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession, resetRevision) {
                         DesktopOlderHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, scope,
                             useCache = cacheProvider == CandleCacheProvider.TRADOVATE, writeCache = { span, bars, regular ->
@@ -1622,6 +1633,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onNeedEarlierHistory = requestOlder,
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
                             regularSession = regularSession,
+                            pineSecurityFeeds = pineSecurityFeeds,
+                            pineElectronicSession = !regularSession && plugin.descriptor.environment.isRithmicChartSource && usesCmeElectronicSession(shownInstrument.symbol),
+                            onPineSecurityRequests = { frames ->
+                                if (pineSecurityRequests[chartId].orEmpty() != frames) {
+                                    if (frames.isEmpty()) pineSecurityRequests.remove(chartId) else pineSecurityRequests[chartId] = frames
+                                }
+                            },
                             onOpenSettings = { showActivity = false; showSettings = true },
                             priceAxis = priceAxis, onPriceAxis = { value ->
                                 runtime.chartPreferences.selectPriceAxis(value)

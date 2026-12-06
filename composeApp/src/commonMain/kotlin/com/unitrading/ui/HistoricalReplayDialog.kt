@@ -1052,6 +1052,43 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         val revealed = remember(product, product.bars, product.earlier, replayEnd, useSource) {
                             if (useSource) product.revealed(replayEnd) else emptyList()
                         }
+                        var pineFrames by remember(recordId, id, instrument.symbol) { mutableStateOf<Set<Timeframe>>(emptySet()) }
+                        val pineRevealed = remember(product, product.bars, product.earlier, replayEnd) { product.revealed(replayEnd) }
+                        val pineDailyEnd = (replayEnd / dayMs + 2) * dayMs
+                        val pineDailyStart = firstDaily ?: product.bars.firstOrNull()?.let { it.timeMs / dayMs * dayMs }
+                        val pineDaily by produceState<HistoricalRangeResult?>(null, instrument.symbol, pineDailyStart, pineDailyEnd,
+                            Timeframe.D1 in pineFrames, cellRegular, replayHistoryRange) {
+                            if (cellRegular || Timeframe.D1 !in pineFrames || pineDailyStart == null || replayHistoryRange == null) return@produceState
+                            value = try { replayHistoryRange(instrument.symbol, Timeframe.D1, pineDailyStart, pineDailyEnd) }
+                                catch (cancel: CancellationException) { throw cancel }
+                                catch (failure: Exception) { HistoricalRangeResult(emptyList(), failure.message ?: "回放日线读取失败") }
+                        }
+                        val pineFeeds = mutableMapOf<Timeframe, List<Candle>>()
+                        val pineUnavailable = mutableMapOf<Timeframe, String>()
+                        val pinePartial = mutableSetOf<Timeframe>()
+                        for (target in pineFrames) {
+                            val targetElectronic = !cellRegular && target.seconds in Timeframe.HOUR until Timeframe.DAY &&
+                                historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(instrument.symbol)
+                            if (target == Timeframe.D1 && !cellRegular) {
+                                if (replayHistoryRange == null) pineUnavailable[target] = "回放无法读取跨周期日线历史"
+                                else if (pineDaily != null) {
+                                    val history = pineDaily!!
+                                    if (history.candles.isEmpty() && history.warning != null)
+                                        pineUnavailable[target] = history.warning ?: "回放日线读取失败"
+                                    else {
+                                        val daily = replaySecurityDailyBars(history.candles, pineRevealed, instrument.symbol, replayEnd)
+                                        if (daily == null) pineUnavailable[target] = "回放当前日线缺少开盘前数据，请先向左加载历史"
+                                        else { pineFeeds[target] = daily; pinePartial.add(target) }
+                                    }
+                                }
+                            } else if (target.seconds >= sourceFrame.seconds && target.seconds % sourceFrame.seconds == 0 &&
+                                (target.seconds < Timeframe.DAY || cellRegular && target == Timeframe.D1)) {
+                                val bars = runCatching { replayChartBars(pineRevealed, pineRevealed.lastIndex, sourceFrame, target,
+                                    instrument.symbol, cellRegular, targetElectronic) }
+                                bars.onSuccess { pineFeeds[target] = it; pinePartial.add(target) }
+                                    .onFailure { pineUnavailable[target] = it.message ?: "无法计算回放跨周期数据" }
+                            } else pineUnavailable[target] = "回放数据周期不能生成所请求的跨周期 K 线"
+                        }
                         val visible = remember(revealed, instrument.symbol, sourceFrame, frame, cellRegular, electronic, brokerBars, replayEnd, useSource) {
                             if (useSource) runCatching {
                                 replayChartBars(revealed, revealed.lastIndex, sourceFrame, frame, instrument.symbol, cellRegular, electronic)
@@ -1116,6 +1153,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     desktopAxisStyle = true, tabletCompactAxis = tablet, phoneContextMenu = phone, compactContextMenu = tablet,
                                     onNeedEarlierHistory = earlier, historyNotice = if (window != null && useSource) product.earlierNotice else olderHistory?.notice,
                                     replayAxisSession = "$recordId:$cellRegular",
+                                    pineSecurityFeeds = pineFeeds, pineReplayPartialFrames = pinePartial, pineUnavailableFrames = pineUnavailable,
+                                    pineElectronicSession = !cellRegular && historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(instrument.symbol),
+                                    onPineSecurityRequests = { pineFrames = it },
                                     showNavigation = false, showWatermark = true, chartTimeZone = input.zone,
                                     tradingDayDivider = tradingDayDivider, regularSession = cellRegular))
                             if (!useSource && visible.isEmpty()) Surface(Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.small,

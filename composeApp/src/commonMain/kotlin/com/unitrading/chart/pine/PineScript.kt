@@ -24,6 +24,7 @@ private fun visual(required: Int, parameters: String, unsupported: String = "") 
 
 internal enum class PineDisplay { ALL, PANE, NONE }
 internal enum class PineOrder { ASCENDING, DESCENDING }
+internal enum class PineBarMerge { GAPS_ON, GAPS_OFF, LOOKAHEAD_ON, LOOKAHEAD_OFF }
 
 internal val pineConstants: Map<String, Any> = buildMap {
     mapOf(
@@ -53,6 +54,10 @@ internal val pineConstants: Map<String, Any> = buildMap {
     put("math.rphi", 0.618033988749895)
     put("order.ascending", PineOrder.ASCENDING)
     put("order.descending", PineOrder.DESCENDING)
+    put("barmerge.gaps_on", PineBarMerge.GAPS_ON)
+    put("barmerge.gaps_off", PineBarMerge.GAPS_OFF)
+    put("barmerge.lookahead_on", PineBarMerge.LOOKAHEAD_ON)
+    put("barmerge.lookahead_off", PineBarMerge.LOOKAHEAD_OFF)
     mapOf("tiny" to 8.0, "small" to 10.0, "normal" to 12.0, "large" to 16.0, "huge" to 20.0, "auto" to 12.0)
         .forEach { (name, value) -> put("size.$name", value) }
     mapOf(
@@ -104,6 +109,7 @@ internal val pineInputSignatures = mapOf(
     "input.float" to pineSignature(1, "defval", "title", "minval", "maxval", "step", "tooltip", "inline", "group", "confirm", "display", "active"),
     "input.bool" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "confirm", "display", "active"),
     "input.string" to visual(1, "defval title options tooltip inline group confirm display active", "options"),
+    "input.timeframe" to visual(1, "defval title options tooltip inline group confirm display active", "options"),
     "input.color" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "confirm", "display", "active"),
     "input.source" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "display", "active"),
     "input.enum" to pineSignature(1, "defval", "title", "options", "tooltip", "inline", "group", "confirm", "display", "active"),
@@ -126,6 +132,7 @@ internal data class PineScript(
     val userTypes: Map<String, PineStmt.TypeDef>,
     val booleanConditionalSites: Set<String>,
     val booleanCallSites: Set<String>,
+    val securityTypes: Map<String, PineSecurityType>,
 )
 
 internal fun pineScriptError(source: String, overrides: Map<String, String> = emptyMap()): String? = try {
@@ -172,7 +179,7 @@ private class PineCompiler(private val program: PineProgram) {
             args.integer("max_lines_count", 50, 1, 500), args.integer("max_labels_count", 50, 1, 500),
             args.integer("max_boxes_count", 50, 1, 500), arguments.toMap(), booleanIfLines.toSet(), inputs.toList(),
             userFunctions.toMap(), booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
-            typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls)
+            typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls, typeAnalysis.securityTypes)
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -322,7 +329,7 @@ private class PineCompiler(private val program: PineProgram) {
         is PineExpr.Choose -> isSeries(expr.condition, scope) || isSeries(expr.yes, scope) || isSeries(expr.no, scope)
         is PineExpr.Tuple -> expr.values.any { isSeries(it, scope) }
         is PineExpr.History, is PineExpr.IfValue, is PineExpr.SwitchValue, is PineExpr.LoopValue -> true
-        is PineExpr.Call -> expr.name.startsWith("ta.") || expr.name.startsWith("array.") || expr.name in userFunctions ||
+        is PineExpr.Call -> expr.name.startsWith("ta.") || expr.name.startsWith("array.") || expr.name == "request.security" || expr.name in userFunctions ||
             expr.arguments.any { isSeries(it.value, scope) }
     }
 
@@ -382,6 +389,7 @@ private class PineCompiler(private val program: PineProgram) {
             "input.bool" -> PineInputKind.BOOL
             "input.color" -> PineInputKind.COLOR
             "input.enum" -> PineInputKind.ENUM
+            "input.timeframe" -> PineInputKind.TIMEFRAME
             else -> return
         }
         val names = arguments[call.id] ?: return
@@ -393,6 +401,7 @@ private class PineCompiler(private val program: PineProgram) {
             PineInputKind.BOOL -> (default as? Boolean)?.toString()
             PineInputKind.COLOR -> (default as? PineColor)?.let(::pineInputColorText)
             PineInputKind.ENUM -> (default as? PineEnumValue)?.let { "${it.typeName}.${it.member}" }
+            PineInputKind.TIMEFRAME -> default as? String
         } ?: return
         val enumOptions = if (default is PineEnumValue) {
             val declared = expressions["options"]?.let(::staticInput)
@@ -504,7 +513,8 @@ private class PineCompiler(private val program: PineProgram) {
                     } ?: visualSignatures[expr.name]?.also {
                         if (scope.parent != null) throw PineException("${expr.name} 必须在脚本顶层调用", expr.line)
                         if (++visuals > MAX_PINE_VISUAL_CALLS) throw PineException("绘图调用最多 $MAX_PINE_VISUAL_CALLS 个", expr.line)
-                    } ?: pineInputSignatures[expr.name] ?: pineFunctionSignatures[expr.name] ?: pineObjectSignatures[expr.name]
+                    } ?: (if (expr.name == "request.security") visual(3, "symbol timeframe expression gaps lookahead ignore_invalid_symbol currency calc_bars_count", "ignore_invalid_symbol currency calc_bars_count") else null)
+                    ?: pineInputSignatures[expr.name] ?: pineFunctionSignatures[expr.name] ?: pineObjectSignatures[expr.name]
                     ?: pineCollectionSignatures[expr.name]
                     ?: (if (expr.name == "array.get" && expr.arguments.size == 3) pineSignature(3, "id", "index", "column")
                         else if (expr.name == "array.set" && expr.arguments.size == 4) pineSignature(4, "id", "index", "column", "value") else null)
