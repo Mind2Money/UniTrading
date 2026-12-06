@@ -70,6 +70,7 @@ internal class PineSecurityContext(
 
     private val results = mutableMapOf<PineTargetSite, TargetResult>()
     private val preparedFeeds = mutableListOf<PreparedFeed>()
+    private val historyUsesDeveloping = mutableSetOf<Timeframe>()
     private var resultScript: PineScript? = null
     private var chartWindows: PineChartWindows? = null
 
@@ -78,8 +79,11 @@ internal class PineSecurityContext(
         gaps: PineBarMerge, lookahead: PineBarMerge, foreground: Int, background: Int, inputs: Map<String, String>,
         checkCancelled: () -> Unit, chartInstrument: Instrument = instrument, barsCount: Int = 0,
         chartSource: List<Candle>? = null, chartIntervals: List<PineSecurityWindow>? = null): Any? {
+        val cross = chartInstrument.symbol != instrument.symbol
+        if (!cross && (lookahead == PineBarMerge.LOOKAHEAD_ON || target.aggregated))
+            historyUsesDeveloping.add(target.sourceFrame)
         val (windows, values) = targetData(script, call, scopeKey, instrument, target, expression,
-            foreground, background, inputs, checkCancelled, cross = chartInstrument.symbol != instrument.symbol,
+            foreground, background, inputs, checkCancelled, cross = cross,
             barsCount = barsCount, chartSource = chartSource, sourceIntervals = chartIntervals.takeIf { chartSource != null })
         fun missing() = script.securityTypes["$scopeKey:${call.id}"].pineMissingValue()
         if (windows.isEmpty()) throw PineSecurityPending(target.sourceFrame, instrument.symbol.takeIf { it != chartInstrument.symbol })
@@ -130,6 +134,12 @@ internal class PineSecurityContext(
             if (gaps == PineBarMerge.GAPS_ON && index >= 0 && previousEnd >= windows[index].end) index = -1
         }
         return values.getOrNull(index) ?: missing()
+    }
+
+    fun previousBarsCanSeeDeveloping(frame: Timeframe): Boolean = frame in historyUsesDeveloping
+
+    fun retainHistoricalRequests(previous: PineSecurityContext) {
+        historyUsesDeveloping.addAll(previous.historyUsesDeveloping)
     }
 
     fun intrabars(

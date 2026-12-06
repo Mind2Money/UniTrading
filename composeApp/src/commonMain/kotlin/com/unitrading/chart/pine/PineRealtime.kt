@@ -22,6 +22,8 @@ internal class PineRealtimeSession(
     private val checkCancelled: () -> Unit = {},
     private val executionFrame: PineResolution? = null,
 ) {
+    private enum class SecurityUpdate { UNCHANGED, OPEN_BAR, HISTORY }
+
     val historyLimit = script.historyLimit(timeframe)
     val usesFootprint = script.usesFootprint
     val hasManyDeclarations = script.hasManyDeclarations
@@ -79,7 +81,9 @@ internal class PineRealtimeSession(
         priorFootprintFeeds = footprintFeeds
         priorFootprintTape = tape
         priorFootprintClock = clock
-        if (changedFootprintHistory || script.securityTypes.isNotEmpty() && securityChanged(security))
+        val requestUpdate = if (script.securityTypes.isEmpty()) SecurityUpdate.UNCHANGED
+            else securityUpdate(security, sample, realtime)
+        if (changedFootprintHistory || requestUpdate == SecurityUpdate.HISTORY)
             return rebuild(sample, realtime, lastConfirmed, security, windows)
         val previous = bars
         val windowChanges = windows != null && (priorWindows == null ||
@@ -101,6 +105,7 @@ internal class PineRealtimeSession(
                 return lastResult
             }
             if (sample.last() == previous.last() && !lastConfirmed && !footprintChanged && !wallClockChanged &&
+                requestUpdate == SecurityUpdate.UNCHANGED &&
                 windows?.lastOrNull() == priorWindows?.lastOrNull()) {
                 security?.requested?.addAll(lastRequested)
                 security?.crossRequested?.addAll(lastCrossRequested)
@@ -171,18 +176,41 @@ internal class PineRealtimeSession(
         return recent
     }
 
-    private fun securityChanged(next: PineSecurityContext?): Boolean {
+    private fun securityUpdate(next: PineSecurityContext?, sample: List<Candle>, realtime: Boolean): SecurityUpdate {
         val previous = lastSecurity
-        if (previous == null || next == null) return previous !== next
+        if (previous == null || next == null)
+            return if (previous === next) SecurityUpdate.UNCHANGED else SecurityUpdate.HISTORY
         val usesLower = lastRequested.any { it.seconds < timeframe.seconds } || lastCrossRequested.any { it.second.seconds < timeframe.seconds }
-        return previous.regular != next.regular || previous.electronic != next.electronic || previous.replay != next.replay ||
+        if (previous.regular != next.regular || previous.electronic != next.electronic || previous.replay != next.replay ||
             previous.replayPartialFrames != next.replayPartialFrames || previous.instruments != next.instruments ||
             (next.replay && previous.asOf != next.asOf) || (usesLower && previous.asOf?.div(1_000L) != next.asOf?.div(1_000L)) ||
-            lastRequested.any { previous.feeds[it] != next.feeds[it] || previous.unavailable[it] != next.unavailable[it] } ||
-            lastCrossRequested.any { previous.crossFeeds[it] != next.crossFeeds[it] || previous.crossUnavailable[it] != next.crossUnavailable[it] }
+            lastCrossRequested.any { previous.crossFeeds[it] != next.crossFeeds[it] || previous.crossUnavailable[it] != next.crossUnavailable[it] }) {
+            return SecurityUpdate.HISTORY
+        }
+        var update = SecurityUpdate.UNCHANGED
+        for (frame in lastRequested) {
+            if (previous.unavailable[frame] != next.unavailable[frame]) return SecurityUpdate.HISTORY
+            val before = previous.feeds[frame]
+            val after = next.feeds[frame]
+            if (before == after) continue
+            if (!live || !open || !realtime || next.replay || usesFootprint || script.usesWallClock ||
+                executionFrame != null || sample.size != bars.size || sample.last().timeMs != bars.last().timeMs ||
+                frame.seconds <= timeframe.seconds || previous.previousBarsCanSeeDeveloping(frame) ||
+                before.isNullOrEmpty() || after.isNullOrEmpty() || before.size != after.size ||
+                before.last().timeMs != after.last().timeMs || (0 until before.lastIndex).any { before[it] != after[it] }) {
+                return SecurityUpdate.HISTORY
+            }
+            // With lookahead off, closed chart bars can only have read completed target candles.
+            val changedEnd = pineSecurityWindow(after.last(), frame, instrument.symbol, next.regular, next.electronic).end
+            if (sample.size > 1 && changedEnd <= next.chartWindow(sample, sample.lastIndex - 1, timeframe, instrument).end)
+                return SecurityUpdate.HISTORY
+            update = SecurityUpdate.OPEN_BAR
+        }
+        return update
     }
 
     private fun recordRequests(security: PineSecurityContext?, rebuilt: Boolean = false) {
+        if (!rebuilt && security != null) lastSecurity?.let(security::retainHistoricalRequests)
         lastSecurity = security
         if (rebuilt) {
             lastRequested = emptySet()

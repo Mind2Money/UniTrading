@@ -17,33 +17,37 @@ internal val pineChartPointSignatures = mapOf(
 )
 
 internal class PineRecords {
-    private val records = mutableMapOf<PineRecordRef, Map<String, Any?>>()
-    private var nextId = 0
+    private data class Record(val type: String, val fields: Map<String, Any?>)
+    private val records = mutableListOf<Record>()
 
     fun create(typeName: String, fields: Map<String, Any?>, line: Int): PineRecordRef {
         if (records.size >= MAX_PINE_RECORDS) throw PineException("自定义对象数量超过限制", line)
-        val ref = PineRecordRef(typeName, nextId++)
-        records[ref] = fields
+        val ref = PineRecordRef(typeName, records.size)
+        records.add(Record(typeName, fields))
         return ref
     }
 
+    private fun record(ref: PineRecordRef, line: Int): Record =
+        records.getOrNull(ref.id)?.takeIf { it.type == ref.typeName } ?: throw PineException("自定义对象不存在", line)
+
     fun get(reference: Any?, field: String, line: Int): Any? {
         val ref = reference as? PineRecordRef ?: throw PineException("需要有效的自定义对象", line)
-        val fields = records[ref] ?: throw PineException("自定义对象不存在", line)
-        if (field !in fields) throw PineException("类型 ${ref.typeName} 没有字段 $field", line)
-        return fields[field]
+        val fields = record(ref, line).fields
+        val value = fields[field]
+        if (value == null && field !in fields) throw PineException("类型 ${ref.typeName} 没有字段 $field", line)
+        return value
     }
 
     fun set(reference: Any?, field: String, value: Any?, line: Int) {
         val ref = reference as? PineRecordRef ?: throw PineException("需要有效的自定义对象", line)
-        val fields = records[ref] ?: throw PineException("自定义对象不存在", line)
-        if (field !in fields) throw PineException("类型 ${ref.typeName} 没有字段 $field", line)
-        records[ref] = fields + (field to value)
+        val record = record(ref, line)
+        if (field !in record.fields) throw PineException("类型 ${ref.typeName} 没有字段 $field", line)
+        records[ref.id] = record.copy(fields = record.fields + (field to value))
     }
 
     fun copy(reference: Any?, line: Int): PineRecordRef {
         val ref = reference as? PineRecordRef ?: throw PineException("需要有效的自定义对象", line)
-        return create(ref.typeName, records[ref] ?: throw PineException("自定义对象不存在", line), line)
+        return create(ref.typeName, record(ref, line).fields, line)
     }
 
     fun point(name: String, args: PineArgs, time: Double, index: Int): PineRecordRef? {
@@ -63,16 +67,19 @@ internal class PineRecords {
         if (pineNa(value)) return PinePolylineVertex(Double.NaN, Double.NaN)
         val ref = value as? PineRecordRef
         if (ref?.typeName != "chart.point") throw PineException("需要 chart.point 对象", line)
-        val fields = records.getValue(ref)
+        val fields = record(ref, line).fields
         return PinePolylineVertex((fields[if (byTime) "time" else "index"] as? Double) ?: Double.NaN,
             (fields["price"] as? Double) ?: Double.NaN)
     }
 
     fun checkpoint(arrays: Map<PineArray, PineArray>): PineRecords = PineRecords().also { copy ->
-        copy.nextId = nextId
-        records.forEach { (ref, fields) ->
-            copy.records[ref] = if (arrays.isEmpty() || fields.values.none { it is PineArray }) fields
-                else fields.mapValues { (_, value) -> if (value is PineArray) arrays[value] ?: value else value }
+        if (arrays.isEmpty()) {
+            copy.records.addAll(records)
+        } else for (record in records) {
+            val fields = record.fields
+            val snapshot = if (fields.values.none { it is PineArray }) record else record.copy(
+                fields = fields.mapValues { (_, value) -> if (value is PineArray) arrays[value] ?: value else value })
+            copy.records.add(snapshot)
         }
     }
 }

@@ -213,6 +213,46 @@ class PineV6FunctionsTest {
         assertContentEquals(DoubleArray(4) { 3.0 }, result.plots[4].values)
     }
 
+    @Test fun arraySizeLoopBoundsFollowResizedAndReplacedArrays() {
+        val result = run("""
+            grow = array.from(1, 2, 3)
+            grown = 0
+            for i = 0 to grow.size() - 1
+                if i == 0
+                    grow.push(4)
+                grown += 1
+            shrink = array.from(1, 2, 3, 4)
+            shrunk = 0
+            for i = 0 to array.size(shrink) - 1
+                shrink.pop()
+                shrunk += 1
+            replace = array.from(1, 2)
+            replaced = 0
+            for i = 0 to replace.size() - 1
+                if i == 0
+                    replace := array.from(1, 2, 3)
+                replaced += 1
+            plot(grown)
+            plot(shrunk)
+            plot(replaced)
+        """)
+        assertContentEquals(DoubleArray(candles.size) { 4.0 }, result.plots[0].values)
+        assertContentEquals(DoubleArray(candles.size) { 2.0 }, result.plots[1].values)
+        assertContentEquals(DoubleArray(candles.size) { 3.0 }, result.plots[2].values)
+    }
+
+    @Test fun boundedWorkOnEachBarCanCompleteTheWholeHistory() {
+        val code = compile("""
+            count = 0
+            for i = 1 to 2200
+                count += 1
+            plot(count)
+        """)
+        val hourly = List(MAX_PINE_BARS) { candles.first().copy(timeMs = Timeframe.H1.millis * it) }
+        val result = runPine(code, hourly, instrument, Timeframe.H1)
+        assertContentEquals(DoubleArray(hourly.size) { 2_200.0 }, result.plots.single().values)
+    }
+
     @Test fun stringsHandleOccurrencesBoundariesAndMissingSearch() {
         val result = run("""
             s = str.upper(str.replace("a-b-b", "b", "x", 1))

@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- Pine 历史预热按单根 K 线限制执行量，修复 LiqSweep+iFVG 等指标在 1 小时图长历史上的累计计算量错误。减少数组循环和自定义对象字段访问的开销。
+- 同品种高周期请求仅更新未收线柱且已收线历史可复用时，只重算当前图表柱。
 - Pine 指标可在 `indicator(timeframe=...)` 指定的周期上计算，并按 `timeframe_gaps` 对齐到图表。跨周期行情请求支持 `calc_bars_count` 和 `ignore_invalid_symbol`。`time("D")` 和 `time_close("D")` 按交易时段读取日线边界。
 - 支持 `chart.point` 和 `polyline`。脚本可按柱号或时间连接坐标，绘制直线段、曲线和闭合填充，枚举或删除多点线。
 - 复用常用的数字格式和只读字符串拆分结果，扩充长脚本的变量及作用域容量。导入指标中的 `alert()` 是空操作，适用于只查看绘图结果的场景。
@@ -29,6 +31,8 @@
 
 ## English
 
+- Apply Pine execution limits per bar during warm-up. Fix cumulative work errors in long hourly histories, including LiqSweep+iFVG. Reduce array-loop and record-field overhead.
+- Recompute only the open chart bar when a developing higher-timeframe candle for the same symbol changes and the confirmed chart state can be reused.
 - Evaluate Pine indicators in their declared timeframe and align the output using `timeframe_gaps`. Security requests accept `calc_bars_count` and `ignore_invalid_symbol`. `time("D")` and `time_close("D")` read daily session boundaries.
 - Add `chart.point` and `polyline` with bar-index and time coordinates, straight and curved segments, closed fills, enumeration, and deletion.
 - Cache common number formats and read-only string splits. Increase variable and scope capacity for long indicators. Treat `alert()` as a no-op in imported indicators.

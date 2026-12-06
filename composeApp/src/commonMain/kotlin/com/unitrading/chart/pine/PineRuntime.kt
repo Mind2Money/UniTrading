@@ -44,8 +44,6 @@ private const val MAX_RUNTIME_SCOPES = 256
 private const val MAX_LONG_SCRIPT_SERIES = 1_536
 private const val MAX_LONG_SCRIPT_SCOPES = 768
 private const val MAX_RUNTIME_CALL_SITES = 2048
-private const val MAX_HISTORICAL_WORK = 40_000_000
-private const val MAX_LONG_SCRIPT_WORK = 72_000_000
 private const val MAX_HISTORICAL_BAR_WORK = 25_000
 private const val MAX_LONG_SCRIPT_BAR_WORK = 125_000
 private const val MAX_LAST_BAR_WORK = 500_000
@@ -252,7 +250,6 @@ internal class PineRuntime(
     private val appliedSeeds = mutableSetOf<String>()
     private val restoredArrays = mutableMapOf<PineArray, PineArray>()
     private var bar = 0
-    private var totalWork = 0
     private var barWork = 0
     private var barLimit = MAX_HISTORICAL_BAR_WORK
     private var untilCancellationCheck = 512
@@ -260,9 +257,6 @@ internal class PineRuntime(
     private var seriesCount = 0
     private val seriesLimit = if (script.hasManyDeclarations) MAX_LONG_SCRIPT_SERIES else MAX_RUNTIME_SERIES
     private val scopeLimit = if (script.hasManyDeclarations) MAX_LONG_SCRIPT_SCOPES else MAX_RUNTIME_SCOPES
-    private val normalWorkLimit = MAX_HISTORICAL_WORK * if (script.usesMatrixRows)
-        maxOf(1, (candles.size + MAX_PINE_BARS - 1) / MAX_PINE_BARS) else 1
-    private val workLimit = if (script.hasManyDeclarations) maxOf(normalWorkLimit, MAX_LONG_SCRIPT_WORK) else normalWorkLimit
     private fun newSeries(carry: Boolean = false, intrabar: Boolean = false, isBoolean: Boolean = false,
         localOnly: Boolean = false): Series {
         if (++seriesCount > seriesLimit) throw PineException("运行时序列数量超过限制", activeLine)
@@ -277,11 +271,9 @@ internal class PineRuntime(
 
     private val charge: (Int) -> Unit = ::chargeWork
     private fun chargeWork(cost: Int) {
-        totalWork += cost
         barWork += cost
         untilCancellationCheck -= cost
         if (barWork > barLimit) throw PineException("单根 K 线的脚本计算量超过限制", activeLine)
-        if (totalWork > workLimit) throw PineException("脚本累计计算量超过限制", activeLine)
         if (untilCancellationCheck <= 0) {
             checkCancelled()
             untilCancellationCheck = 512
@@ -503,6 +495,27 @@ internal class PineRuntime(
         return NoBranch
     }
 
+    private class ArrayLoopBound(val arrayName: PineExpr.Name, val offset: Double, val line: Int)
+
+    /** The first evaluation has already bound the call, including any user method that shadows size(). */
+    private fun arrayLoopBound(expr: PineExpr, scope: Scope): ArrayLoopBound? {
+        val binary = expr as? PineExpr.Binary
+        val call = (binary?.left ?: expr) as? PineExpr.Call ?: return null
+        val plan = scope.calls[call.id]?.plan ?: return null
+        if (plan.name != "array.size" || plan.function != null) return null
+        val name = call.arguments.singleOrNull()?.value as? PineExpr.Name ?: return null
+        if (name.parts != null) return null
+        val offset = if (binary == null) 0.0 else {
+            val literal = (binary.right as? PineExpr.Literal)?.value as? Double ?: return null
+            when (binary.operator) {
+                "+" -> literal
+                "-" -> -literal
+                else -> return null
+            }
+        }
+        return ArrayLoopBound(name, offset, call.line)
+    }
+
     private fun loop(statement: PineStmt.For, parent: Scope, oneIteration: Boolean = false): Any? {
         val from = pineNumber(eval(statement.from, parent), statement.line)
         var to = pineNumber(eval(statement.to, parent), statement.line)
@@ -514,6 +527,7 @@ internal class PineRuntime(
         }
         val scope = childScope(parent, statement.scopeKey)
         val variable = scope.variables.getOrPut(statement.variable) { newSeries() }
+        val arrayBound = arrayLoopBound(statement.to, parent)
         var index = from
         var result: Any? = NoBranch
         val ascending = to >= from
@@ -528,7 +542,13 @@ internal class PineRuntime(
             catch (_: PineContinue) { /* evaluate the next loop boundary */ }
             if (oneIteration) break
             index += if (ascending) step else -step
-            to = pineNumber(eval(statement.to, parent), statement.line)
+            to = if (arrayBound == null) pineNumber(eval(statement.to, parent), statement.line) else {
+                // Read the variable again because the body can resize or replace the array.
+                activeLine = arrayBound.line
+                chargeWork(1)
+                val array = arrays.requireArray(name(arrayBound.arrayName, parent, bar), arrayBound.line)
+                array.values.size + arrayBound.offset
+            }
             if (to.isNaN()) break
             if (!to.isFinite() || to % 1.0 != 0.0 || abs(to) > 1e12) throw PineException("for 终点必须是有效整数", statement.line)
         }
@@ -1052,9 +1072,9 @@ internal class PineRuntime(
             type == "table" -> value is PineTableRef
             type == "footprint" -> value is PineFootprint
             type == "volume_row" -> value is PineVolumeRow
-            type in setOf("line", "label", "box", "polyline") -> objects.isReference(type, value)
             value is PineEnumValue -> value.typeName == type
             value is PineRecordRef -> value.typeName == type
+            type == "line" || type == "label" || type == "box" || type == "polyline" -> objects.isReference(type, value)
             else -> false
         }
         if (!valid) throw PineException("函数参数 $name 需要 $type 类型", line)
