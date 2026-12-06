@@ -2,10 +2,19 @@ package com.unitrading.chart
 
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
+import com.unitrading.chart.pine.MAX_PINE_BARS
 import com.unitrading.chart.pine.PinePlot
 import com.unitrading.chart.pine.PinePlotStyle
 import com.unitrading.chart.pine.PineResult
+import com.unitrading.chart.pine.PineWorkers
+import com.unitrading.chart.pine.pineWorkerParallelism
 import com.unitrading.ui.ChartPlatform
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -18,9 +27,33 @@ class ChartPineTest {
         assertEquals(1, pineWorkerParallelism(1, ChartPlatform.DESKTOP))
         assertEquals(1, pineWorkerParallelism(2, ChartPlatform.ANDROID))
         assertEquals(3, pineWorkerParallelism(4, ChartPlatform.DESKTOP))
-        assertEquals(4, pineWorkerParallelism(16, ChartPlatform.DESKTOP))
-        assertEquals(2, pineWorkerParallelism(16, ChartPlatform.ANDROID))
-        assertEquals(2, pineWorkerParallelism(16, ChartPlatform.IOS))
+        assertEquals(6, pineWorkerParallelism(16, ChartPlatform.DESKTOP))
+        assertEquals(4, pineWorkerParallelism(16, ChartPlatform.ANDROID))
+        assertEquals(4, pineWorkerParallelism(16, ChartPlatform.IOS))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun longHistoriesLeaveSlotsForOrdinaryWork() = runTest {
+        val workers = PineWorkers(8, ChartPlatform.ANDROID)
+        val finish = CompletableDeferred<Unit>()
+        var started = 0
+        val pending = List(4) {
+            launch {
+                workers.withHistoryBudget(MAX_PINE_BARS + 1) {
+                    started++
+                    finish.await()
+                }
+            }
+        }
+        runCurrent()
+        assertEquals(2, started)
+        assertEquals("tick", workers.withHistoryBudget(MAX_PINE_BARS) { "tick" })
+        pending.first().cancel()
+        runCurrent()
+        assertEquals(3, started)
+        finish.complete(Unit)
+        pending.joinAll()
+        assertEquals(4, started)
     }
 
     @Test fun alignsPrependAndRolloverButRejectsInteriorChanges() {

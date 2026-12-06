@@ -63,6 +63,18 @@ class PineSecurityTest {
         assertEquals(10.0, result.plots[1].values.last())
     }
 
+    @Test fun sameFrameIntrabarsUseTheAppendedChartSourceAfterImplicitClose() {
+        val code = script("""
+            a = request.security_lower_tf(syminfo.tickerid, timeframe.period, close)
+            plot(array.size(a) > 0 ? array.get(a, 0) : na)
+        """)
+        val session = PineRealtimeSession(code, instrument, Timeframe.M1, 0, 0, emptyMap())
+        val initial = assertNotNull(session.update(minutes.take(2), true, false, PineSecurityContext(emptyMap())))
+        assertEquals(2.0, initial.plots.single().values.last())
+        val next = assertNotNull(session.update(minutes.take(3), true, false, PineSecurityContext(emptyMap())))
+        assertEquals(listOf(1.0, 2.0, 3.0), next.plots.single().values.toList())
+    }
+
     @Test fun higherPeriodCanEvaluateUserFunctionsInputsAndTuples() {
         val result = run("""
             int length = input.int(2, "Length")

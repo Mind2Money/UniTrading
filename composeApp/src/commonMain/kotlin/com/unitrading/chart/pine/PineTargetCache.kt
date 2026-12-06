@@ -5,6 +5,10 @@ import com.unitrading.broker.Instrument
 
 internal typealias PineTargetSeries = Pair<List<PineSecurityWindow>, List<Any?>>
 
+internal data class PineTargetSite(
+    val scope: String, val call: Int, val resolution: PineResolution, val intrabars: Boolean, val symbol: String,
+)
+
 internal data class PineTargetSignature(
     val script: PineScript, val instrument: Instrument, val regular: Boolean, val electronic: Boolean,
     val confirmed: Boolean, val foreground: Int, val background: Int, val inputs: Map<String, String>,
@@ -13,10 +17,10 @@ internal data class PineTargetSignature(
 /** A single chart script owns this cache, and accesses it from its sequential background worker. */
 internal class PineTargetCache {
     private data class Entry(val signature: PineTargetSignature, val candles: List<Candle>, val series: PineTargetSeries, val cost: Long)
-    private val entries = linkedMapOf<String, Entry>()
+    private val entries = linkedMapOf<PineTargetSite, Entry>()
     private var used = 0L
 
-    fun series(site: String, signature: PineTargetSignature, candles: List<Candle>, compute: () -> PineTargetSeries): PineTargetSeries {
+    fun series(site: PineTargetSite, signature: PineTargetSignature, candles: List<Candle>, compute: () -> PineTargetSeries): PineTargetSeries {
         val hit = entries.remove(site)
         if (hit != null) {
             if (hit.signature == signature && hit.candles == candles) {

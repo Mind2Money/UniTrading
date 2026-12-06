@@ -3,6 +3,10 @@ package com.unitrading.chart.pine
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -37,6 +41,22 @@ class PineRuntimeTest {
         assertNotSame(second, cache.compile(secondSource))
         assertSame(first, cache.compile(DEFAULT_PINE_SOURCE))
     }
+
+    @Test fun concurrentCompilesShareTheProgramForTheSameSource() = runTest {
+        val cache = PineCompileCache()
+        val start = CompletableDeferred<Unit>()
+        val calls = List(12) { index ->
+            async(Dispatchers.Default) {
+                start.await()
+                cache.compile(DEFAULT_PINE_SOURCE.replace("布林带", "Bands ${index % 2}"))
+            }
+        }
+        start.complete(Unit)
+        val programs = calls.awaitAll()
+        assertNotSame(programs[0], programs[1])
+        programs.forEachIndexed { index, program -> assertSame(programs[index % 2], program) }
+    }
+
     @Test fun defaultScriptDrawsTwentyPeriodBollingerBandsOnThePriceChart() {
         val bars = List(21) { i ->
             val close = (i + 1) * 100L

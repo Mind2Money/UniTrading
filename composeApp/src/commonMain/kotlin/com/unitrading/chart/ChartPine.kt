@@ -2,6 +2,7 @@ package com.unitrading.chart
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -28,15 +29,11 @@ import com.unitrading.chart.pine.pineCompileCache
 import com.unitrading.chart.pine.pineChineseText
 import com.unitrading.chart.pine.pinePriceFactor
 import com.unitrading.chart.pine.pineReplaySample
-import com.unitrading.ui.ChartPlatform
-import com.unitrading.ui.nativeChartPlatform
-import com.unitrading.ui.nativeProcessorCount
-import kotlinx.coroutines.Dispatchers
+import com.unitrading.chart.pine.pineWorkers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToLong
@@ -49,14 +46,6 @@ private data class ChartPineInput(val bars: List<Candle>, val confirmed: Boolean
     val feeds: Map<Timeframe, List<Candle>>, val clock: Long?, val replayPartialFrames: Set<Timeframe>, val unavailable: Map<Timeframe, String>,
     val crossInstruments: List<Instrument>, val crossFeeds: Map<Pair<String, Timeframe>, List<Candle>>,
     val crossUnavailable: Map<Pair<String, Timeframe>, String>, val warmup: List<Candle>, val tape: OrderFlowSnapshot?)
-
-internal fun pineWorkerParallelism(processors: Int, platform: ChartPlatform): Int =
-    (processors - 1).coerceIn(1, if (platform == ChartPlatform.DESKTOP) 4 else 2)
-
-// Live and replay charts share one limit. Keep one processor available for other app work when possible.
-private val pineDispatcher = Dispatchers.Default.limitedParallelism(
-    pineWorkerParallelism(nativeProcessorCount, nativeChartPlatform),
-)
 
 @Composable
 internal fun rememberChartPine(
@@ -73,20 +62,13 @@ internal fun rememberChartPine(
 ): Map<String, ChartPineRun> {
     val configs = remember(settings) { settings.filter { it.kind == IndicatorKind.PINE } }
     val active by rememberUpdatedState(activeIds)
-    val latest by rememberUpdatedState(candles)
-    val confirmed by rememberUpdatedState(lastBarConfirmed)
-    val live by rememberUpdatedState(realtime)
-    val feeds by rememberUpdatedState(securityFeeds)
-    val clock by rememberUpdatedState(asOf)
-    val partialFrames by rememberUpdatedState(replayPartialFrames)
-    val unavailableFrames by rememberUpdatedState(unavailable)
+    val input = ChartPineInput(candles, lastBarConfirmed, realtime, securityFeeds, asOf, replayPartialFrames, unavailable,
+        crossInstruments, crossFeeds, crossUnavailable, warmup, footprintTape)
+    // Collect the newest chart state once. Each indicator can advance independently or skip superseded inputs.
+    val inputs = remember(accountKey, instrument, timeframe, sessionKey, regular, electronic) { MutableStateFlow(input) }
+    SideEffect { inputs.value = input }
     val reportRequests by rememberUpdatedState(onRequests)
     val reportCrossRequests by rememberUpdatedState(onCrossRequests)
-    val latestCrossInstruments by rememberUpdatedState(crossInstruments)
-    val latestCrossFeeds by rememberUpdatedState(crossFeeds)
-    val latestCrossUnavailable by rememberUpdatedState(crossUnavailable)
-    val warmupBars by rememberUpdatedState(warmup)
-    val liveTape by rememberUpdatedState(footprintTape)
     val reportWarmup by rememberUpdatedState(onWarmupRequest)
     val reportFootprint by rememberUpdatedState(onFootprintRequest)
     val workers = mutableMapOf<String, ChartPineWorker>()
@@ -99,7 +81,7 @@ internal fun rememberChartPine(
                 snapshotFlow { config.id in active }.first { it }
                 val job = coroutineContext[Job]!!
                 val session = try {
-                    withContext(pineDispatcher) {
+                    pineWorkers.execute {
                         val script = pineCompileCache.compile(config.pineSource ?: DEFAULT_PINE_SOURCE)
                         PineRealtimeSession(script, instrument, timeframe, chartForeground, chartBackground, config.pineInputs,
                             checkCancelled = { job.ensureActive() })
@@ -111,23 +93,24 @@ internal fun rememberChartPine(
                 val limit = session.historyLimit
                 val targetCache = PineTargetCache()
                 worker = ChartPineWorker(limit, session.usesFootprint)
-                snapshotFlow { ChartPineInput(latest, confirmed, live, feeds, clock, partialFrames, unavailableFrames,
-                    latestCrossInstruments, latestCrossFeeds, latestCrossUnavailable, warmupBars, liveTape) }.conflate().collect { input ->
-                    val next = withContext(pineDispatcher) {
+                inputs.collect { input ->
+                    val next = pineWorkers.execute {
                         val history = if (limit <= MAX_PINE_BARS) input.bars else pineChartWarmupSample(input.bars, input.warmup, limit)
-                        val context = PineSecurityContext(input.feeds, regular, electronic, sessionKey != null, input.clock,
-                            input.replayPartialFrames, input.unavailable, instruments = input.crossInstruments,
-                            crossFeeds = input.crossFeeds, crossUnavailable = input.crossUnavailable, footprintTape = input.tape,
-                            targetCache = targetCache)
-                        fun outcome(result: PineResult? = null, message: String? = null) =
-                            ChartPineRun(result, message, session.evaluatedBars, context.requested.toSet(), context.crossRequested.toSet())
-                        try {
-                            outcome(session.update(history, input.live, input.confirmed, context))
-                        } catch (pending: PineSecurityPending) {
-                            val symbol = pending.symbol?.let { "$it " }.orEmpty()
-                            outcome(message = "正在读取 $symbol${pending.frame.label} 跨周期数据")
-                        } catch (failure: PineException) {
-                            outcome(message = failure.message)
+                        pineWorkers.withHistoryBudget(minOf(history.size, limit)) {
+                            val context = PineSecurityContext(input.feeds, regular, electronic, sessionKey != null, input.clock,
+                                input.replayPartialFrames, input.unavailable, instruments = input.crossInstruments,
+                                crossFeeds = input.crossFeeds, crossUnavailable = input.crossUnavailable, footprintTape = input.tape,
+                                targetCache = targetCache)
+                            fun outcome(result: PineResult? = null, message: String? = null) =
+                                ChartPineRun(result, message, session.evaluatedBars, context.requested.toSet(), context.crossRequested.toSet())
+                            try {
+                                outcome(session.update(history, input.live, input.confirmed, context))
+                            } catch (pending: PineSecurityPending) {
+                                val symbol = pending.symbol?.let { "$it " }.orEmpty()
+                                outcome(message = "正在读取 $symbol${pending.frame.label} 跨周期数据")
+                            } catch (failure: PineException) {
+                                outcome(message = failure.message)
+                            }
                         }
                     }
                     worker = worker.copy(run = next)
