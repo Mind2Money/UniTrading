@@ -12,9 +12,13 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
     private val plots = mutableMapOf<Int, PinePlot>()
     private val levels = mutableMapOf<Int, PineLevel>()
     private val fills = mutableMapOf<Int, PineFill>()
+    private val candlePlots = mutableMapOf<Int, PineCandlePlot>()
+    private val alerts = mutableMapOf<Int, PineAlertCondition>()
+    private val visualOrder = mutableListOf<Int>()
     private val marks = mutableListOf<PineMark>()
     private val markOrigins = mutableListOf<Pair<Int, Int>>()
     private val plotWindows = mutableMapOf<Int, Int>()
+    private val candleWindows = mutableMapOf<Int, Int>()
     private val fillWindows = mutableMapOf<Int, Int>()
     private val markWindows = mutableMapOf<Int, Int>()
     private val backgrounds = arrayOfNulls<Int>(candles.size)
@@ -29,10 +33,20 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
             copy.plots[id] = plot.copy(values = values, colors = plot.colors.copyOf(nextCandles.size))
         }
         copy.levels.putAll(levels)
-        fills.forEach { (id, fill) -> copy.fills[id] = fill.copy(colors = fill.colors.copyOf(nextCandles.size)) }
+        fills.forEach { (id, fill) -> copy.fills[id] = fill.copy(colors = fill.colors.copyOf(nextCandles.size),
+            gradient = fill.gradient?.let { gradient -> PineGradient(gradient.top.copyOf(nextCandles.size), gradient.bottom.copyOf(nextCandles.size),
+                gradient.topColors.copyOf(nextCandles.size), gradient.bottomColors.copyOf(nextCandles.size)) }) }
+        candlePlots.forEach { (id, plot) ->
+            fun DoubleArray.resized() = copyOf(nextCandles.size).also { if (nextCandles.size > size) it.fill(Double.NaN, size, nextCandles.size) }
+            copy.candlePlots[id] = plot.copy(opens = plot.opens.resized(), highs = plot.highs.resized(), lows = plot.lows.resized(), closes = plot.closes.resized(),
+                colors = plot.colors.copyOf(nextCandles.size), wickColors = plot.wickColors.copyOf(nextCandles.size), borderColors = plot.borderColors.copyOf(nextCandles.size))
+        }
+        alerts.forEach { (id, alert) -> copy.alerts[id] = alert.copy(values = alert.values.copyOf(nextCandles.size)) }
+        copy.visualOrder.addAll(visualOrder)
         copy.marks.addAll(marks)
         copy.markOrigins.addAll(markOrigins)
-        copy.plotWindows.putAll(plotWindows); copy.fillWindows.putAll(fillWindows); copy.markWindows.putAll(markWindows)
+        copy.plotWindows.putAll(plotWindows); copy.candleWindows.putAll(candleWindows)
+        copy.fillWindows.putAll(fillWindows); copy.markWindows.putAll(markWindows)
         backgrounds.copyInto(copy.backgrounds, endIndex = minOf(backgrounds.size, nextCandles.size))
         if (!overlay) priceBackgrounds.copyInto(copy.priceBackgrounds, endIndex = minOf(priceBackgrounds.size, nextCandles.size))
         barColors.copyInto(copy.barColors, endIndex = minOf(barColors.size, nextCandles.size))
@@ -52,17 +66,33 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
             val (id, origin) = markOrigins[index]
             origin >= candles.size - (markWindows[id] ?: candles.size)
         }.sortedBy { it.index }
+        val filteredCandles = candlePlots.values.map { plot ->
+            val cutoff = (candles.size - (candleWindows[plot.id] ?: candles.size)).coerceAtLeast(0)
+            if (cutoff == 0) plot else plot.copy(
+                opens = plot.opens.copyOf().also { it.fill(Double.NaN, 0, cutoff) },
+                highs = plot.highs.copyOf().also { it.fill(Double.NaN, 0, cutoff) },
+                lows = plot.lows.copyOf().also { it.fill(Double.NaN, 0, cutoff) },
+                closes = plot.closes.copyOf().also { it.fill(Double.NaN, 0, cutoff) },
+                colors = plot.colors.copyOf().also { it.fill(null, 0, cutoff) },
+                wickColors = plot.wickColors.copyOf().also { it.fill(null, 0, cutoff) },
+                borderColors = plot.borderColors.copyOf().also { it.fill(null, 0, cutoff) })
+        }
         return PineResult(title, overlay, filteredPlots, levels.values.toList(), filteredFills, filteredMarks,
-            drawings, backgrounds, barColors, priceBackgrounds)
+            drawings, backgrounds, barColors, priceBackgrounds, filteredCandles, alerts.values.toList(), visualOrder.toList())
     }
 
-    fun call(name: String, id: Int, args: PineArgs, bar: Int): Any? = when (name) {
+    fun call(name: String, id: Int, args: PineArgs, bar: Int): Any? {
+        if (name in setOf("plot", "hline", "fill", "plotcandle", "plotshape", "plotchar") && id !in visualOrder) visualOrder.add(id)
+        return when (name) {
         "plot" -> plot(id, args, bar)
         "hline" -> hline(id, args)
         "fill" -> fill(id, args, bar)
+        "plotcandle" -> candle(id, args, bar)
+        "alertcondition" -> alert(id, args, bar)
         "plotshape", "plotchar" -> mark(name, id, args, bar)
         "bgcolor", "barcolor" -> tint(name, args, bar)
         else -> args.error("不支持的绘图函数 $name")
+        }
     }
 
     private fun plot(id: Int, args: PineArgs, bar: Int): VisualRef {
@@ -92,8 +122,40 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
         val first = args["plot1"] as? VisualRef ?: args.error("fill 需要 plot 或 hline 返回的引用")
         val second = args["plot2"] as? VisualRef ?: args.error("fill 需要 plot 或 hline 返回的引用")
         if (first.level != second.level || first.onPrice != second.onPrice) args.error("fill 的两个引用必须同类型且位于同一窗格")
-        val item = fills.getOrPut(id) { PineFill(first.id, second.id, arrayOfNulls(candles.size), first.onPrice) }
-        if (args.showsBar(bar)) item.colors[bar] = args.color("color")
+        val isGradient = args.has("top_value")
+        val item = fills.getOrPut(id) { PineFill(first.id, second.id, arrayOfNulls(candles.size), first.onPrice, id,
+            if (isGradient) PineGradient(DoubleArray(candles.size) { Double.NaN }, DoubleArray(candles.size) { Double.NaN },
+                arrayOfNulls(candles.size), arrayOfNulls(candles.size)) else null) }
+        if (args.displayed() && args.showsBar(bar)) {
+            if (isGradient) {
+                val gradient = item.gradient!!
+                gradient.top[bar] = args.number("top_value"); gradient.bottom[bar] = args.number("bottom_value")
+                gradient.topColors[bar] = args.color("top_color"); gradient.bottomColors[bar] = args.color("bottom_color")
+                item.colors[bar] = listOfNotNull(gradient.topColors[bar], gradient.bottomColors[bar]).firstOrNull { it ushr 24 != 0 }
+            } else item.colors[bar] = args.color("color")
+        }
+    }
+
+    private fun candle(id: Int, args: PineArgs, bar: Int) {
+        if (args.has("show_last")) candleWindows[id] = args.integer("show_last", candles.size, 1, 100_000)
+        val item = candlePlots.getOrPut(id) {
+            fun data() = DoubleArray(candles.size) { Double.NaN }
+            PineCandlePlot(id, args.text("title", "Candle"), data(), data(), data(), data(), arrayOfNulls(candles.size),
+                arrayOfNulls(candles.size), arrayOfNulls(candles.size), args.onPrice(), args.displayed())
+        }
+        if (!args.displayed() || !args.showsBar(bar)) return
+        val open = args.number("open"); val high = args.number("high"); val low = args.number("low"); val close = args.number("close")
+        if (listOf(open, high, low, close).any { !it.isFinite() }) return
+        item.opens[bar] = open; item.closes[bar] = close
+        item.highs[bar] = maxOf(open, high, low, close); item.lows[bar] = minOf(open, high, low, close)
+        item.colors[bar] = args.color("color", PINE_BLUE)
+        item.wickColors[bar] = args.color("wickcolor", 0xFF787B86.toInt())
+        item.borderColors[bar] = args.color("bordercolor", 0xFF787B86.toInt())
+    }
+
+    private fun alert(id: Int, args: PineArgs, bar: Int) {
+        val item = alerts.getOrPut(id) { PineAlertCondition(args.text("title"), args.text("message"), BooleanArray(candles.size)) }
+        item.values[bar] = args.bool("condition")
     }
 
     private fun mark(name: String, id: Int, args: PineArgs, bar: Int) {
@@ -119,7 +181,7 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
         if (color == null && (textColor == null || text.isEmpty())) return
         if (marks.size >= MAX_PINE_MARKS) args.error("图形标记超过 $MAX_PINE_MARKS 个，请使用 show_last 或减少标记")
         marks += PineMark(target, value, location, shape, color, text.take(MAX_PINE_TEXT), textColor,
-            args.integer("size", 12, 1, 100).toFloat(), onPrice)
+            args.integer("size", 12, 1, 100).toFloat(), onPrice, id)
         markOrigins += id to bar
     }
 

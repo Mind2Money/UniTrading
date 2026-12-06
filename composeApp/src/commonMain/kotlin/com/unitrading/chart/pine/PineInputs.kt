@@ -1,13 +1,15 @@
 package com.unitrading.chart.pine
 
 internal const val MAX_PINE_INPUTS = 64
-internal enum class PineInputKind { INT, FLOAT, BOOL, COLOR, ENUM, TIMEFRAME }
+internal enum class PineInputKind { INT, FLOAT, BOOL, COLOR, ENUM, TIMEFRAME, STRING, SOURCE }
+internal val pineSourceOptions = listOf("open", "high", "low", "close", "hl2", "hlc3", "ohlc4", "hlcc4")
 
 /** Only statically identifiable scalar inputs are exposed; the source remains authoritative. */
 internal data class PineInputSpec(
     val key: String, val callId: Int, val title: String, val kind: PineInputKind, val defaultValue: String,
     val min: Double? = null, val max: Double? = null, val step: Double? = null, val line: Int,
     val enumOptions: List<PineEnumValue> = emptyList(),
+    val stringOptions: List<String> = emptyList(),
 ) {
     fun parse(text: String): Any? = when (kind) {
         PineInputKind.BOOL -> when (text.trim()) { "true" -> true; "false" -> false; else -> null }
@@ -18,6 +20,8 @@ internal data class PineInputSpec(
         PineInputKind.COLOR -> parsePineInputColor(text)
         PineInputKind.ENUM -> enumOptions.firstOrNull { "${it.typeName}.${it.member}" == text }
         PineInputKind.TIMEFRAME -> text.trim().takeIf { it.isEmpty() || pineParseResolution(it) != null }
+        PineInputKind.STRING -> text.takeIf { it.length <= 64 && (stringOptions.isEmpty() || it in stringOptions) }
+        PineInputKind.SOURCE -> text.takeIf { it in pineSourceOptions }
     }
 }
 

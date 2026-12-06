@@ -161,7 +161,8 @@ internal class PineRuntime(
 
     fun result(): PineResult {
         checkCancelled()
-        return visuals.result(script.title, objects.snapshot())
+        return visuals.result(script.title, objects.snapshot()).copy(valueFormat = script.valueFormat, precision = script.precision,
+            explicitPlotZorder = script.explicitPlotZorder, behindChart = script.behindChart)
     }
 
     internal fun evaluateSecurityExpression(expression: PineExpr): Any? = eval(expression, scope)
@@ -636,7 +637,10 @@ internal class PineRuntime(
     }
 
     private fun defaultInput(name: String, id: Int, args: PineArgs): Any? {
-        parsedInputs[id]?.let { return it }
+        parsedInputs[id]?.let { value ->
+            val spec = script.inputs.firstOrNull { it.callId == id }
+            return if (spec?.kind == PineInputKind.SOURCE) market(value as String, bar) else value
+        }
         val kind = name.removePrefix("input.")
         return when (kind) {
             "bool" -> args.bool("defval")

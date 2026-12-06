@@ -1,0 +1,62 @@
+package com.unitrading.chart
+
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.font.createFontFamilyResolver
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import com.unitrading.broker.Candle
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.Timeframe
+import com.unitrading.chart.pine.compilePine
+import com.unitrading.chart.pine.runPine
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class PineVisualBitmapTest {
+    private val instrument = Instrument("MES", "Micro ES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1)
+    private val measurer = TextMeasurer(createFontFamilyResolver(), Density(1f), LayoutDirection.Ltr)
+
+    private fun paint(source: String, candles: List<Candle>, x: (Double) -> Float, y: (Double) -> Float): IntArray {
+        val result = runPine(compilePine(source), candles, instrument, Timeframe.M1)
+        val bitmap = ImageBitmap(120, 120)
+        CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bitmap), Size(120f, 120f)) {
+            drawRect(Color.White)
+            drawPineVisuals(result, candles.indices, candles.indices, candles, 60_000L,
+                0f, 120f, 0f, 120f, 24f, measurer, x = x, y = y)
+        }
+        return IntArray(120 * 120).also { bitmap.readPixels(it) }
+    }
+
+    @Test fun bollingerBarsDrawTheBodyAboveTheEarlierWickLayer() {
+        val candles = listOf(Candle(0, 1_800, 2_000, 1_000, 1_200, 10))
+        val pixels = paint("""
+            //@version=6
+            indicator("Bars", overlay=true, explicit_plot_zorder=true, behind_chart=false)
+            plotcandle(high, high, low, low, color=#0D349E, bordercolor=#0D349E, wickcolor=na)
+            plotcandle(open, high, low, close, color=#F23645, bordercolor=#F23645, wickcolor=na)
+        """.trimIndent(), candles, { 60f }, { 100f - it.toFloat() * 4f })
+        assertEquals(0xFF0D349E.toInt(), pixels[25 * 120 + 60])
+        assertEquals(0xFFF23645.toInt(), pixels[40 * 120 + 60])
+    }
+
+    @Test fun rsiGradientChangesColorWithinTheBand() {
+        val candles = listOf(Candle(0, 100, 100, 100, 100), Candle(60_000, 100, 100, 100, 100))
+        val pixels = paint("""
+            //@version=6
+            indicator("Gradient")
+            p = plot(100, color=na)
+            q = plot(0, color=na)
+            fill(p, q, 100, 0, top_color=color.red, bottom_color=color.green)
+        """.trimIndent(), candles, { 20f + it.toFloat() * 80f }, { 100f - it.toFloat() })
+        val upper = pixels[10 * 120 + 60]
+        val lower = pixels[90 * 120 + 60]
+        assertTrue((upper ushr 16 and 255) > (lower ushr 16 and 255))
+        assertTrue((lower ushr 8 and 255) > (upper ushr 8 and 255))
+    }
+}

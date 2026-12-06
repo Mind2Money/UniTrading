@@ -359,6 +359,27 @@ private fun PineSourceEditor(index: Int, source: String, inputs: Map<String, Str
                         Modifier.fillMaxWidth().testTag("pine-input-$index-${spec.key}"), label = { Text(spec.title) },
                         enabled = !saving, singleLine = true, isError = spec.parse(value) == null,
                         supportingText = { Text("例如 5、60、2D、1W 或 1M；留空表示当前周期") })
+                    PineInputKind.STRING, PineInputKind.SOURCE -> {
+                        val options = if (spec.kind == PineInputKind.SOURCE) com.unitrading.chart.pine.pineSourceOptions else spec.stringOptions
+                        if (options.isEmpty()) {
+                            OutlinedTextField(value, ::setValue, Modifier.fillMaxWidth().testTag("pine-input-$index-${spec.key}"),
+                                label = { Text(spec.title) }, enabled = !saving, singleLine = true, isError = spec.parse(value) == null)
+                        } else {
+                            var expanded by remember(spec.key) { mutableStateOf(false) }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(spec.title, Modifier.weight(1f))
+                                Box {
+                                    OutlinedButton(onClick = { expanded = true }, enabled = !saving,
+                                        modifier = Modifier.testTag("pine-input-$index-${spec.key}")) { Text(value) }
+                                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                        for (option in options) DropdownMenuItem(text = { Text(option) }, onClick = {
+                                            setValue(option); expanded = false
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
                     PineInputKind.ENUM -> {
                         var expanded by remember(spec.key) { mutableStateOf(false) }
                         val selected = spec.parse(value) as? com.unitrading.chart.pine.PineEnumValue

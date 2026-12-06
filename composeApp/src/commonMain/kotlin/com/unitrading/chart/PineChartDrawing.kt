@@ -2,6 +2,7 @@ package com.unitrading.chart
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -17,6 +18,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unitrading.broker.Candle
 import com.unitrading.chart.pine.PineDrawing
+import com.unitrading.chart.pine.PineCandlePlot
+import com.unitrading.chart.pine.PineFill
 import com.unitrading.chart.pine.PineExtend
 import com.unitrading.chart.pine.PineLevel
 import com.unitrading.chart.pine.PineLocation
@@ -111,7 +114,7 @@ private fun mix(a: Double, b: Double, t: Double): Double = when {
  * samples are needed so a fill never bridges an NA, even if its boundary is an ordinary LINE plot. */
 private inline fun PineResult.forEachBand(
     slots: IntRange, work: PineGeometryBudget? = null,
-    emit: (Int, Double, Double, Double, Double, Double, Double, Int) -> Unit,
+    emit: (Int, Double, Double, Double, Double, Double, Double, Int, Int) -> Unit,
 ) {
     if (fills.isEmpty() || slots.isEmpty() || work?.exhausted == true) return
     val plotsById = plots.associateBy { it.id }
@@ -134,19 +137,19 @@ private inline fun PineResult.forEachBand(
             if (!a1.isFinite() || !a2.isFinite() || !b1.isFinite() || !b2.isFinite()) continue
             val a = index.toDouble()
             val b = a + 1.0
-            if (leftColor != null && leftColor == rightColor) {
+            if (leftColor != null && leftColor == rightColor && fill.gradient == null) {
                 if (work?.take() == false) return
-                emit(fillIndex, a, a1, b1, b, a2, b2, leftColor)
+                emit(fillIndex, a, a1, b1, b, a2, b2, leftColor, index)
             } else {
                 val midA = mix(a1, a2, .5)
                 val midB = mix(b1, b2, .5)
                 if (leftColor != null) {
                     if (work?.take() == false) return
-                    emit(fillIndex, a, a1, b1, a + .5, midA, midB, leftColor)
+                    emit(fillIndex, a, a1, b1, a + .5, midA, midB, leftColor, index)
                 }
                 if (rightColor != null) {
                     if (work?.take() == false) return
-                    emit(fillIndex, a + .5, midA, midB, b, a2, b2, rightColor)
+                    emit(fillIndex, a + .5, midA, midB, b, a2, b2, rightColor, index + 1)
                 }
             }
         }
@@ -249,10 +252,19 @@ internal fun pineValueBounds(
     for (level in result.levels) {
         if (level.displayed && level.color.visibleColor() != null && level.width.validSize()) include(level.value)
     }
-    result.forEachBand(slots) { _, x1, a1, b1, x2, a2, b2, _ ->
+    result.forEachBand(slots) { _, x1, a1, b1, x2, a2, b2, _, _ ->
         if (x1 < window.right && x2 > window.left) {
             includeLine(x1, a1, x2, a2)
             includeLine(x1, b1, x2, b2)
+        }
+    }
+    for (plot in result.candlePlots) {
+        if (!plot.displayed) continue
+        for (index in slots.intersect(range)) {
+            if (plot.colors.getOrNull(index).visibleColor() == null && plot.wickColors.getOrNull(index).visibleColor() == null &&
+                plot.borderColors.getOrNull(index).visibleColor() == null) continue
+            include(plot.lows.getOrNull(index) ?: Double.NaN)
+            include(plot.highs.getOrNull(index) ?: Double.NaN)
         }
     }
     for (i in result.marks.markSlots(slots)) {
@@ -449,7 +461,7 @@ internal fun DrawScope.drawPineVisuals(
         val visibleMarks = result.marks.markSlots(slots)
         var firstMark = visibleMarks.last + 1
         // Do not let a run of markers crowd out all plot data. The newest marks get the available space.
-        val hasPlots = result.plots.any { it.displayed }
+        val hasPlots = result.plots.any { it.displayed } || result.candlePlots.any { it.displayed }
         val markLimit = if (!hasPlots && result.fills.isEmpty()) geometryBudget.remaining else geometryBudget.remaining / 3
         var markWork = 0
         while (firstMark > visibleMarks.first) {
@@ -458,34 +470,32 @@ internal fun DrawScope.drawPineVisuals(
             markWork += cost
             firstMark--
         }
-        // Dense fills are optional when the cap is hit; leave at least half of the remaining work for plot strokes.
-        if (result.fills.isNotEmpty() && !geometryBudget.exhausted) {
-            val fillLimit = if (hasPlots) geometryBudget.remaining / 2 else geometryBudget.remaining
-            val fillBudget = PineGeometryBudget(fillLimit)
-            drawPineBands(this@drawPineVisuals, result, slots, fillBudget, x, y)
-            geometryBudget.take(fillLimit - fillBudget.remaining)
+        val fillBudget = PineGeometryBudget(if (hasPlots) geometryBudget.remaining / 2 else geometryBudget.remaining)
+        fun paintFill(fill: PineFill) {
+            if (geometryBudget.exhausted || fillBudget.exhausted) return
+            val before = fillBudget.remaining
+            drawPineBands(this@drawPineVisuals, result.copy(fills = listOf(fill)), slots, fillBudget, x, y)
+            geometryBudget.take(before - fillBudget.remaining)
         }
-        for (i in 0 until levelCount) {
-            val level = levels[i]
-            val color = level.color.visibleColor() ?: continue
+        fun paintLevel(level: PineLevel) {
+            val color = level.color.visibleColor() ?: return
             val width = pineStrokeWidth(level.width)
-            if (!level.displayed || !width.validSize() || !level.value.isFinite()) continue
+            if (!level.displayed || !width.validSize() || !level.value.isFinite()) return
             val row = y(level.value)
             segment(left, row, right, row, Color(color), width, pineEffect(level.pattern, width))
         }
-        for (plot in result.plots) {
-            if (geometryBudget.exhausted) break
-            if (!plot.displayed) continue
+        fun paintPlot(plot: PinePlot) {
+            if (geometryBudget.exhausted || !plot.displayed) return
             val width = pineStrokeWidth(plot.width)
-            if (!width.validSize()) continue
+            if (!width.validSize()) return
             if (plot.isLine()) {
                 plot.forEachSegment(slots, geometryBudget) { x1, y1, x2, y2, color ->
                     segment(x(x1), y(y1), x(x2), y(y2), Color(color), width)
                 }
-                continue
+                return
             }
             val baseline = if (plot.hasBaseline()) pineBaselineY(plot.baseline, nonPositiveBaselineY, y) else Float.NaN
-            if (plot.hasBaseline() && !baseline.isFinite()) continue
+            if (plot.hasBaseline() && !baseline.isFinite()) return
             val targets = if (plot.offset == 0) slots.intersect(range) else slots
             val cost = if (plot.style == PinePlotStyle.CROSS) 2 else 1
             for (index in plot.sourceSlots(targets)) {
@@ -507,6 +517,33 @@ internal fun DrawScope.drawPineVisuals(
                         segment(px, py - width, px, py + width, color, width / 2f)
                     }
                     else -> Unit
+                }
+            }
+        }
+        fun paintCandles(plot: PineCandlePlot) {
+            if (!plot.displayed) return
+            val half = maxOf(0.5f, step * .35f)
+            val width = maxOf(1f, minOf(step * .12f, 2f))
+            for (index in slots.intersect(range)) {
+                val open = plot.opens.getOrNull(index) ?: continue
+                val high = plot.highs.getOrNull(index) ?: continue
+                val low = plot.lows.getOrNull(index) ?: continue
+                val close = plot.closes.getOrNull(index) ?: continue
+                if (!open.isFinite() || !high.isFinite() || !low.isFinite() || !close.isFinite()) continue
+                val fill = plot.colors.getOrNull(index).visibleColor()
+                val wick = plot.wickColors.getOrNull(index).visibleColor()
+                val border = plot.borderColors.getOrNull(index).visibleColor()
+                if (fill == null && wick == null && border == null) continue
+                if (!geometryBudget.take(6)) break
+                val px = x(index.toDouble()); val openY = y(open); val closeY = y(close)
+                if (!px.isFinite() || !openY.isFinite() || !closeY.isFinite()) continue
+                wick?.let { segment(px, y(high), px, y(low), Color(it), width) }
+                val a = minOf(openY, closeY); val b = maxOf(maxOf(openY, closeY), a + 1f)
+                fill?.let { rect(Color(it), px - half, a, px + half, b) }
+                border?.let {
+                    val color = Color(it)
+                    segment(px - half, a, px + half, a, color, width); segment(px - half, b, px + half, b, color, width)
+                    segment(px - half, a, px - half, b, color, width); segment(px + half, a, px + half, b, color, width)
                 }
             }
         }
@@ -543,10 +580,32 @@ internal fun DrawScope.drawPineVisuals(
                 mark.onPrice, mark.text, mark.textColor, textMeasurer, textBudget, y)
             if (layout != null) markLayouts[i] = layout
         }
-        for (i in firstMark..visibleMarks.last) {
-            val mark = result.marks[i]
-            drawMarkerIn(this@drawPineVisuals, x(mark.index.toDouble()), mark.value, mark.location, mark.shape,
-                mark.color, mark.size, mark.onPrice, markLayouts[i], y)
+        fun paintMarks(site: Int? = null) {
+            for (i in firstMark..visibleMarks.last) {
+                val mark = result.marks[i]
+                if (site != null && mark.siteId != site) continue
+                drawMarkerIn(this@drawPineVisuals, x(mark.index.toDouble()), mark.value, mark.location, mark.shape,
+                    mark.color, mark.size, mark.onPrice, markLayouts[i], y)
+            }
+        }
+        if (result.explicitPlotZorder && result.visualOrder.isNotEmpty()) {
+            val plots = result.plots.associateBy { it.id }
+            val candlesById = result.candlePlots.associateBy { it.id }
+            val fills = result.fills.associateBy { it.id }
+            val displayedLevels = levels.take(levelCount).associateBy { it.id }
+            for (id in result.visualOrder) {
+                fills[id]?.let(::paintFill)
+                displayedLevels[id]?.let(::paintLevel)
+                plots[id]?.let(::paintPlot)
+                candlesById[id]?.let(::paintCandles)
+                paintMarks(id)
+            }
+        } else {
+            result.fills.forEach(::paintFill)
+            levels.take(levelCount).forEach(::paintLevel)
+            result.plots.forEach(::paintPlot)
+            result.candlePlots.forEach(::paintCandles)
+            paintMarks()
         }
         for (i in firstDrawing..drawings.lastIndex) {
             when (val drawing = drawings[i]) {
@@ -653,7 +712,7 @@ private fun PineWindow.drawPineBands(
     }
     val lo = top - 1_000_000f
     val hi = bottom + 1_000_000f
-    result.forEachBand(slots, budget) { fill, i1, v1, w1, i2, v2, w2, argb ->
+    result.forEachBand(slots, budget) { fill, i1, v1, w1, i2, v2, w2, argb, sourceIndex ->
         val x1 = x(i1)
         val x2 = x(i2)
         if (!x1.isFinite() || !x2.isFinite() || x1 == x2 || maxOf(x1, x2) <= left || minOf(x1, x2) >= right) return@forEachBand
@@ -663,6 +722,23 @@ private fun PineWindow.drawPineBands(
         val b2 = y(w2)
         if (!a1.isFinite() || !b1.isFinite() || !a2.isFinite() || !b2.isFinite() ||
             maxOf(a1, b1, a2, b2) <= top || minOf(a1, b1, a2, b2) >= bottom) return@forEachBand
+        val gradient = result.fills[fill].gradient
+        if (gradient != null) {
+            flush()
+            val topValue = gradient.top.getOrNull(sourceIndex) ?: return@forEachBand
+            val bottomValue = gradient.bottom.getOrNull(sourceIndex) ?: return@forEachBand
+            val topColor = gradient.topColors.getOrNull(sourceIndex) ?: return@forEachBand
+            val bottomColor = gradient.bottomColors.getOrNull(sourceIndex) ?: return@forEachBand
+            val topY = y(topValue); val bottomY = y(bottomValue)
+            if (!topY.isFinite() || !bottomY.isFinite()) return@forEachBand
+            val path = Path().apply { addPinePolygon(Offset(x1, a1.coerceIn(lo, hi)), Offset(x2, a2.coerceIn(lo, hi)),
+                Offset(x2, b2.coerceIn(lo, hi)), Offset(x1, b1.coerceIn(lo, hi))) }
+            if (topY == bottomY) drawPath(path, Color(bottomColor)) else {
+                val colors = if (topY < bottomY) listOf(Color(topColor), Color(bottomColor)) else listOf(Color(bottomColor), Color(topColor))
+                drawPath(path, Brush.verticalGradient(colors, minOf(topY, bottomY), maxOf(topY, bottomY)))
+            }
+            return@forEachBand
+        }
         // One fill's slices occupy disjoint x intervals. Batch their colors, but never reorder different fills.
         if (fill != activeFill || contours == 128 || paths.size == 8 && argb !in paths) flush()
         activeFill = fill

@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 改进 Pine v6 常用指标兼容性：支持 `indicator()` 的空周期声明、数值格式和绘图层级，支持 `plotcandle`、渐变填充、文本选项和常用价格来源。指标声明的非空 `timeframe` 尚未实现；Pine 提醒条件可计算，但不会发送提醒。增加 SMA、RSI、Bollinger Bars 与 FVG 回归测试。
 - Pine v6 的 `request.security()` 支持同一品种的低周期、同周期以及多日、周线和月线。表达式在请求的周期计算；回放只向指标暴露已播放的数据，缺少更低周期历史时按需向券商读取。多日按可用日线交易日期分组，周月按日历分组；交易所节假日或缺失数据可能影响边界，需与券商核对。跨品种、`request.security_lower_tf()`、部分局部变量、集合和嵌套请求尚未支持。
 - 加强 Pine v6 类型和限定符检查，增加基础枚举、自定义对象、映射和矩阵类型；扩展常用数组和技术指标函数，支持三引号与部分换行写法。仍仅支持 Pine v6 子集，复杂类型、`varip` 对象及部分集合操作尚未实现。
 - 扩展 Pine v6 自定义函数、局部变量与元组返回，增加 `while`、循环控制、索引遍历以及部分数组和字符串方法。不同函数调用位置分别保存自身状态；不支持的语言功能仍会提示，尚未实现完整 Pine v6。
@@ -9,6 +10,7 @@
 
 ## English
 
+- Improve Pine v6 compatibility with common indicators: support empty `indicator()` timeframe declarations, value formatting, plot order, `plotcandle`, gradient fills, string options and common price sources. Nonempty declaration timeframes remain unsupported. Pine alert conditions are calculated without sending notifications. Add SMA, RSI, Bollinger Bars and FVG regression tests.
 - Extend Pine v6 `request.security()` for the current symbol to lower intervals and multi-day, weekly and monthly intervals. Expressions execute in the requested interval; replay exposes only revealed data and requests missing finer history from the broker. Multi-day grouping uses available daily trading dates, while weekly and monthly grouping uses calendar boundaries; holidays and missing data can affect the result. Cross-symbol requests, `request.security_lower_tf()`, nested requests, collections and some local references remain unsupported.
 - Add partial Pine v6 type and qualifier checks, basic enums, user-defined objects, maps and matrices, more array and technical analysis functions, triple-quoted strings, and selected line wrapping. This remains a Pine v6 subset; complex types, `varip` objects and some collection operations are not implemented.
 - Extend the Pine v6 subset with user functions, local state and tuple returns, `while`, loop control, indexed iteration, and selected array and string methods. Each written function call keeps its own state. Unsupported language features still report an error; this is not full Pine v6 compatibility.

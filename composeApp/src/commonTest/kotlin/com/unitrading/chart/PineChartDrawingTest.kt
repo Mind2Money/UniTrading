@@ -2,6 +2,7 @@ package com.unitrading.chart
 
 import com.unitrading.broker.Candle
 import com.unitrading.chart.pine.PineDrawing
+import com.unitrading.chart.pine.PineCandlePlot
 import com.unitrading.chart.pine.PineExtend
 import com.unitrading.chart.pine.PineFill
 import com.unitrading.chart.pine.PineLevel
@@ -26,6 +27,14 @@ class PineChartDrawingTest {
     private val start = 1_700_000_000_000L
     private val bars = listOf(0L, 1L, 2880L).mapIndexed { i, offset ->
         Candle(start + offset * period, 10_000, 10_324L + 50L * i, 9_876L - 25L * i, 10_001)
+    }
+
+    @Test fun visibleCandlePlotsContributeToPaneBounds() {
+        val plot = PineCandlePlot(1, "Candles", doubleArrayOf(10.0, 20.0), doubleArrayOf(13.0, 23.0),
+            doubleArrayOf(8.0, 18.0), doubleArrayOf(11.0, 21.0), arrayOf(blue, null), arrayOf(null, blue),
+            arrayOf(null, null), false, true)
+        assertEquals(8.0..23.0, bounds(result().copy(candlePlots = listOf(plot)), 0..1, 0..1))
+        assertNull(bounds(result().copy(candlePlots = listOf(plot.copy(displayed = false))), 0..1, 0..1))
     }
 
     @Test fun currentBarNeedsATimestampAtOrAfterItsEndToBeConfirmed() {

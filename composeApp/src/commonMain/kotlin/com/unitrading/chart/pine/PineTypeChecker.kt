@@ -326,6 +326,10 @@ internal class PineTypeChecker(
         val q = args.values.maxOfOrNull { it.qualifier } ?: Qualifier.CONST
         if (call.name == "indicator") {
             args.forEach { (name, value) -> requireQualifier(value, Qualifier.CONST, call.line, "indicator 的 $name") }
+            for (name in listOf("title", "shorttitle", "timeframe")) args[name]?.let { requireType(it, "string", call.line, "indicator 的 $name") }
+            for (name in listOf("overlay", "timeframe_gaps", "explicit_plot_zorder", "behind_chart"))
+                args[name]?.let { requireType(it, "bool", call.line, "indicator 的 $name") }
+            integer("precision"); integer("max_bars_back"); integer("max_lines_count"); integer("max_labels_count"); integer("max_boxes_count")
             return type("void")
         }
         if (call.name == "request.security") {
@@ -536,6 +540,14 @@ internal class PineTypeChecker(
         if (call.name == "plot") {
             numeric("series"); integer("offset", Qualifier.SIMPLE)
             return type("plot", Qualifier.SERIES)
+        }
+        if (call.name == "plotcandle") {
+            for (name in listOf("open", "high", "low", "close")) numeric(name)
+            return type("void")
+        }
+        if (call.name == "alertcondition") {
+            requireType(arg("condition"), "bool", call.line, "alertcondition 的 condition")
+            return type("void")
         }
         if (call.name == "hline") { numeric("price"); return type("hline") }
         if (call.name in setOf("line.new", "box.new", "label.new")) return type(call.name.substringBefore('.'))

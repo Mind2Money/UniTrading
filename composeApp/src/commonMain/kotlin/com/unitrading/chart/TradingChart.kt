@@ -1050,7 +1050,10 @@ fun TradingChart(
                     val drawingFrame = drawingLayer?.let { prepareLayerFrame(it) { id -> objectRanks[drawingLayerKey(id)] ?: 0L } }
                     val plotRect = Rect(left, top, right, plotBottom)
                     val priceObjects = buildList<PriceObject> {
-                        overlays.forEach { add(PriceObject.Indicator(it, objectRanks[indicatorLayerKey(it.config.id)] ?: 0L)) }
+                        overlays.forEach { indicator ->
+                            val defaultRank = if (indicator.pine?.result?.behindChart == true) -1L else 0L
+                            add(PriceObject.Indicator(indicator, objectRanks[indicatorLayerKey(indicator.config.id)] ?: defaultRank))
+                        }
                         drawingFrame?.scenes?.forEach { add(PriceObject.Drawing(it, objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L)) }
                     }.sortedBy { it.rank }
                     fun paintPriceObjects(behindCandles: Boolean) {

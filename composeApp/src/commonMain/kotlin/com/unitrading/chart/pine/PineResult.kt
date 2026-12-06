@@ -12,6 +12,13 @@ internal data class PineResult(
     val backgrounds: Array<Int?>,
     val barColors: Array<Int?>,
     val priceBackgrounds: Array<Int?> = emptyArray(),
+    val candlePlots: List<PineCandlePlot> = emptyList(),
+    val alerts: List<PineAlertCondition> = emptyList(),
+    val visualOrder: List<Int> = emptyList(),
+    val valueFormat: String = "inherit",
+    val precision: Int? = null,
+    val explicitPlotZorder: Boolean = false,
+    val behindChart: Boolean? = null,
 )
 
 internal data class PinePlot(
@@ -23,10 +30,17 @@ internal data class PineLevel(
     val id: Int, val title: String, val value: Double, val color: Int?, val pattern: PineStroke, val width: Float, val onPrice: Boolean,
     val displayed: Boolean = true,
 )
-internal data class PineFill(val first: Int, val second: Int, val colors: Array<Int?>, val onPrice: Boolean)
+internal data class PineFill(val first: Int, val second: Int, val colors: Array<Int?>, val onPrice: Boolean,
+    val id: Int = -1, val gradient: PineGradient? = null)
+internal data class PineGradient(val top: DoubleArray, val bottom: DoubleArray, val topColors: Array<Int?>, val bottomColors: Array<Int?>)
+internal data class PineCandlePlot(
+    val id: Int, val title: String, val opens: DoubleArray, val highs: DoubleArray, val lows: DoubleArray, val closes: DoubleArray,
+    val colors: Array<Int?>, val wickColors: Array<Int?>, val borderColors: Array<Int?>, val onPrice: Boolean, val displayed: Boolean,
+)
+internal data class PineAlertCondition(val title: String, val message: String, val values: BooleanArray)
 internal data class PineMark(
     val index: Int, val value: Double, val location: PineLocation, val shape: PineShape, val color: Int?,
-    val text: String, val textColor: Int?, val size: Float, val onPrice: Boolean,
+    val text: String, val textColor: Int?, val size: Float, val onPrice: Boolean, val siteId: Int = -1,
 )
 internal enum class PinePlotStyle { LINE, LINE_BREAK, HISTOGRAM, COLUMNS, CIRCLES, CROSS }
 internal enum class PineStroke { SOLID, DASHED, DOTTED }

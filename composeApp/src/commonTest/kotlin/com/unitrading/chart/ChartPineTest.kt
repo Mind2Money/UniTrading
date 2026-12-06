@@ -1,6 +1,7 @@
 package com.unitrading.chart
 
 import com.unitrading.broker.Candle
+import com.unitrading.broker.Instrument
 import com.unitrading.chart.pine.PinePlot
 import com.unitrading.chart.pine.PinePlotStyle
 import com.unitrading.chart.pine.PineResult
@@ -33,5 +34,15 @@ class ChartPineTest {
         val negative = pane(-1e10, 0.0)
         assertEquals(listOf(9_800L, 10_200L), pineOverlayScaleValues(listOf(near, far, negative), range, range, candles, 60_000, 100.0))
         assertEquals(emptyList(), pineOverlayScaleValues(listOf(far), range, range, candles, 60_000, 100.0))
+    }
+
+    @Test fun indicatorFormatControlsReadoutAndSupportsHighPrecision() {
+        val instrument = Instrument("MES", "Micro ES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1)
+        val result = PineResult("RSI", false, emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyArray(), emptyArray(),
+            valueFormat = "price", precision = 2)
+        assertEquals("37.50", formatPineResultValue(37.5, result, instrument))
+        assertEquals("37.50%", formatPineResultValue(37.5, result.copy(valueFormat = "percent"), instrument))
+        assertEquals("0.1250000000", formatPineResultValue(.125, result.copy(precision = 10), instrument))
+        assertEquals("1.50K", formatPineResultValue(1_500.0, result.copy(valueFormat = "volume"), instrument))
     }
 }

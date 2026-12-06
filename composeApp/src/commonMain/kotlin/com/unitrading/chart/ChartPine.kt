@@ -31,6 +31,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToLong
 
 internal class ChartPineRun(val result: PineResult? = null, val error: String? = null, val requests: Set<Timeframe> = emptySet())
@@ -131,7 +132,7 @@ internal class ChartPinePanel(val result: PineResult, val offset: Int) {
             val value = plot.values.getOrNull(dataIndex) ?: Double.NaN
             val color = plot.colors.getOrNull(dataIndex)
             val hex = color?.takeIf { it ushr 24 != 0 }?.let { "#" + (it and 0xFFFFFF).toString(16).padStart(6, '0') }
-            (if (result.overlay) formatPinePrice(value, instrument) else formatPineNumber(value)) to hex.orEmpty()
+            formatPineResultValue(value, result, instrument) to hex.orEmpty()
         }.toList())
 
     fun candleColor(index: Int): Color? = result.barColors.getOrNull(index - offset)?.takeIf { it ushr 24 != 0 }?.let(::Color)
@@ -169,6 +170,7 @@ internal fun mergeChartIndicators(
         overlay = onPrice,
         plots = plots.filter { it.onPrice == onPrice }, levels = levels.filter { it.onPrice == onPrice },
         fills = fills.filter { it.onPrice == onPrice }, marks = marks.filter { it.onPrice == onPrice },
+        candlePlots = candlePlots.filter { it.onPrice == onPrice },
         drawings = drawings.filter { it.onPrice == onPrice },
         backgrounds = if (onPrice) priceBackgrounds else backgrounds,
         barColors = if (onPrice) barColors else emptyArray(),
@@ -183,7 +185,7 @@ internal fun mergeChartIndicators(
             val result = frame.runs[config.id]?.result ?: continue
             if (!result.overlay) add(ComputedIndicator(config, emptyList(), ChartPinePanel(result.forPane(false), offset)))
             val price = result.forPane(true)
-            if (result.overlay || price.plots.isNotEmpty() || price.levels.isNotEmpty() || price.fills.isNotEmpty() || price.marks.isNotEmpty() ||
+            if (result.overlay || price.plots.isNotEmpty() || price.levels.isNotEmpty() || price.fills.isNotEmpty() || price.candlePlots.isNotEmpty() || price.marks.isNotEmpty() ||
                 price.drawings.isNotEmpty() || price.backgrounds.any { it != null } || price.barColors.any { it != null }) {
                 add(ComputedIndicator(config, emptyList(), ChartPinePanel(price, offset)))
             }
@@ -199,6 +201,38 @@ internal fun formatPineNumber(value: Double): String = when {
 
 private fun formatPinePrice(value: Double, instrument: Instrument): String =
     pinePriceUnits(value, pinePriceFactor(instrument))?.let(instrument::formatPrice) ?: "—"
+
+internal fun formatPineResultValue(value: Double, result: PineResult, instrument: Instrument): String {
+    if (!value.isFinite()) return "—"
+    val format = result.valueFormat
+    val precision = result.precision
+    fun fixed(number: Double, digits: Int): String {
+        val factor = 10.0.pow(digits.toDouble())
+        val scaled = number * factor
+        if (!scaled.isFinite() || abs(scaled) >= Long.MAX_VALUE.toDouble()) return number.toString()
+        val rounded = scaled.roundToLong()
+        val sign = if (rounded < 0) "-" else ""
+        val raw = rounded.toString().removePrefix("-").padStart(digits + 1, '0')
+        return if (digits == 0) sign + raw else sign + raw.dropLast(digits) + "." + raw.takeLast(digits)
+    }
+    if (format == "volume") {
+        val magnitude = abs(value)
+        val (divisor, suffix) = when {
+            magnitude >= 1e12 -> 1e12 to "T"
+            magnitude >= 1e9 -> 1e9 to "B"
+            magnitude >= 1e6 -> 1e6 to "M"
+            magnitude >= 1e3 -> 1e3 to "K"
+            else -> 1.0 to ""
+        }
+        return fixed(value / divisor, precision ?: 2) + suffix
+    }
+    val formatted = when {
+        precision != null -> fixed(value, precision)
+        format == "price" || result.overlay && format == "inherit" -> formatPinePrice(value, instrument)
+        else -> formatPineNumber(value)
+    }
+    return formatted + if (format == "percent") "%" else ""
+}
 
 internal fun pinePriceUnits(value: Double, factor: Double): Long? = (value * factor)
     .takeIf { it.isFinite() && abs(it) < Long.MAX_VALUE.toDouble() }?.roundToLong()

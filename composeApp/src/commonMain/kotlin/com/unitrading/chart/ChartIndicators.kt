@@ -41,7 +41,7 @@ internal class ComputedIndicator(val config: IndicatorConfig, val series: List<I
     fun bounds(range: IntRange, slots: IntRange, candles: List<Candle>, periodMs: Long): ClosedFloatingPointRange<Double> =
         pine?.let { paddedPineRange(it.bounds(range, slots, candles, periodMs)) } ?: paneRange(config.kind, series, range)
 
-    fun formatPaneValue(value: Double, instrument: Instrument): String = if (pine == null) formatIndicatorValue(config.kind, value, instrument) else formatPineNumber(value)
+    fun formatPaneValue(value: Double, instrument: Instrument): String = if (pine == null) formatIndicatorValue(config.kind, value, instrument) else formatPineResultValue(value, pine.result, instrument)
 }
 
 internal fun computeIndicators(configs: List<IndicatorConfig>, candles: List<Candle>, timeframe: com.unitrading.broker.Timeframe): List<ComputedIndicator> =
