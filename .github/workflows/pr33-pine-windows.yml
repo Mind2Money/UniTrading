@@ -44,6 +44,7 @@ jobs:
           --tests com.unitrading.chart.pine.PineSecurityTest
           --tests com.unitrading.chart.pine.PineCalendarSecurityTest
           --tests com.unitrading.chart.pine.PineReportedIndicatorsTest
+          --tests com.unitrading.chart.pine.PineIndicatorsNineToThirteenTest
           --tests com.unitrading.chart.ReplayPineSecurityTest
           --tests com.unitrading.chart.PineChartDrawingTest
           --tests com.unitrading.chart.ChartPineTest

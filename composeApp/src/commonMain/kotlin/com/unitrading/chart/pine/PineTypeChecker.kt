@@ -43,7 +43,7 @@ internal class PineTypeChecker(
         repeat(16) {
             changed = false
             calls = 0
-            analyze(program.statements, Scope(null, null, "root"), Qualifier.CONST)
+            analyze(program.statements, Scope(null, null, "root"), Qualifier.CONST, resultUsed = false)
             if (!changed) return finish()
         }
         throw PineException("类型推断未收敛，请简化变量依赖", 1)
@@ -51,7 +51,7 @@ internal class PineTypeChecker(
 
     private fun finish(): PineTypeAnalysis {
         checking = true; calls = 0; arrayTypes.clear(); booleanConditionals.clear(); booleanCalls.clear(); securityTypes.clear()
-        analyze(program.statements, Scope(null, null, "root"), Qualifier.CONST)
+        analyze(program.statements, Scope(null, null, "root"), Qualifier.CONST, resultUsed = false)
         return PineTypeAnalysis(arrayTypes.toMap(), booleanConditionals.toSet(), booleanCalls.toSet(), securityTypes.toMap())
     }
 
@@ -85,9 +85,11 @@ internal class PineTypeChecker(
         return ValueType("unknown", q)
     }
 
-    private fun analyze(statements: List<PineStmt>, scope: Scope, flow: Qualifier): ValueType {
+    private fun analyze(statements: List<PineStmt>, scope: Scope, flow: Qualifier, resultUsed: Boolean = true): ValueType {
         var result = ValueType("void")
-        for (statement in statements) result = when (statement) {
+        for ((index, statement) in statements.withIndex()) {
+        val used = resultUsed && index == statements.lastIndex
+        result = when (statement) {
             is PineStmt.Declare -> {
                 val initial = expression(statement.initializer, scope, flow)
                 val specified = statement.declaredType
@@ -142,7 +144,7 @@ internal class PineTypeChecker(
                 }
                 value
             }
-            is PineStmt.Evaluate -> expression(statement.expression, scope, flow)
+            is PineStmt.Evaluate -> expression(statement.expression, scope, flow, resultUsed = used)
             is PineStmt.TupleDeclare -> {
                 val value = expression(statement.initializer, scope, flow)
                 if (value.kind !in setOf("tuple", "unknown")) report("元组声明需要多个返回值", statement.line)
@@ -161,7 +163,7 @@ internal class PineTypeChecker(
                     local.variables[parameter.name] = TypeVariable(parameter.name, "${local.path}:${parameter.name}",
                         type(parameter.type ?: "unknown", q), null, true)
                 }
-                analyze(statement.body, local, Qualifier.CONST)
+                analyze(statement.body, local, Qualifier.CONST, resultUsed = false)
                 ValueType("void")
             }
             is PineStmt.Enum -> ValueType("void")
@@ -171,15 +173,15 @@ internal class PineTypeChecker(
                 } }
                 ValueType("void")
             }
-            is PineStmt.If -> conditional(statement, scope, flow)
-            is PineStmt.Switch -> conditional(statement, scope, flow)
+            is PineStmt.If -> conditional(statement, scope, flow, used)
+            is PineStmt.Switch -> conditional(statement, scope, flow, used)
             is PineStmt.For -> {
                 val start = expression(statement.from, scope, flow); val end = expression(statement.to, scope, flow)
                 requireType(start, "int", statement.line, "for 起点"); requireType(end, "int", statement.line, "for 终点")
                 statement.step?.let { requireType(expression(it, scope, flow), "int", it.line, "for 步长") }
                 val body = scope.child("for:${statement.line}")
                 body.variables[statement.variable] = TypeVariable(statement.variable, "${body.path}:${statement.variable}", type("int", Qualifier.SERIES), null, false)
-                analyze(statement.body, body, maxOf(flow, stronger(start, end))).with(stronger(start, end))
+                analyze(statement.body, body, maxOf(flow, stronger(start, end)), resultUsed = used).with(stronger(start, end))
             }
             is PineStmt.ForEach -> {
                 val collection = expression(statement.collection, scope, flow)
@@ -190,28 +192,29 @@ internal class PineTypeChecker(
                 statement.indexVariable?.takeIf { it != "_" }?.let {
                     body.variables[it] = TypeVariable(it, "${body.path}:$it", type("int", Qualifier.SERIES), null, false)
                 }
-                analyze(statement.body, body, maxOf(flow, collection.qualifier)).with(collection.qualifier)
+                analyze(statement.body, body, maxOf(flow, collection.qualifier), resultUsed = used).with(collection.qualifier)
             }
             is PineStmt.While -> {
                 val condition = expression(statement.condition, scope, flow)
                 requireType(condition, "bool", statement.line, "while 条件")
-                analyze(statement.body, scope.child("while:${statement.line}"), maxOf(flow, condition.qualifier)).with(condition.qualifier)
+                analyze(statement.body, scope.child("while:${statement.line}"), maxOf(flow, condition.qualifier), resultUsed = used).with(condition.qualifier)
             }
             is PineStmt.Break, is PineStmt.Continue -> ValueType("void")
-        }
+        } }
         return result
     }
 
-    private fun conditional(statement: PineStmt.If, scope: Scope, flow: Qualifier): ValueType {
+    private fun conditional(statement: PineStmt.If, scope: Scope, flow: Qualifier, resultUsed: Boolean = true): ValueType {
         val condition = expression(statement.condition, scope, flow)
         requireType(condition, "bool", statement.line, "if 条件")
         val nextFlow = maxOf(flow, condition.qualifier)
-        val yes = analyze(statement.thenBranch, scope.child("if:${statement.line}:true"), nextFlow)
-        val no = if (statement.elseBranch.isEmpty()) null else analyze(statement.elseBranch, scope.child("if:${statement.line}:false"), nextFlow)
+        val yes = analyze(statement.thenBranch, scope.child("if:${statement.line}:true"), nextFlow, resultUsed)
+        val no = if (statement.elseBranch.isEmpty()) null else analyze(statement.elseBranch, scope.child("if:${statement.line}:false"), nextFlow, resultUsed)
+        if (!resultUsed) return type("void")
         return (if (no == null) yes else merged(yes, no, statement.line)).with(condition.qualifier)
     }
 
-    private fun conditional(statement: PineStmt.Switch, scope: Scope, flow: Qualifier): ValueType {
+    private fun conditional(statement: PineStmt.Switch, scope: Scope, flow: Qualifier, resultUsed: Boolean = true): ValueType {
         val subject = statement.subject?.let { expression(it, scope, flow) }
         var q = subject?.qualifier ?: Qualifier.CONST
         var result: ValueType? = null
@@ -220,13 +223,13 @@ internal class PineTypeChecker(
             if (subject == null && condition != null) requireType(condition, "bool", case.line, "switch 条件")
             if (subject != null && condition != null) merged(subject, condition, case.line)
             q = maxOf(q, condition?.qualifier ?: Qualifier.CONST)
-            val value = analyze(case.body, scope.child("switch:${statement.line}:$index"), maxOf(flow, q))
-            result = result?.let { merged(it, value, case.line) } ?: value
+            val value = analyze(case.body, scope.child("switch:${statement.line}:$index"), maxOf(flow, q), resultUsed)
+            if (resultUsed) result = result?.let { merged(it, value, case.line) } ?: value
         }
         return (result ?: ValueType("unknown")).with(q)
     }
 
-    private fun expression(expr: PineExpr, scope: Scope, flow: Qualifier): ValueType = when (expr) {
+    private fun expression(expr: PineExpr, scope: Scope, flow: Qualifier, resultUsed: Boolean = true): ValueType = when (expr) {
         is PineExpr.Literal -> when (expr.value) {
             is Double -> type(expr.numericKind ?: "float")
             is Boolean -> type("bool")
@@ -250,7 +253,9 @@ internal class PineTypeChecker(
                     requireNumeric(left, expr.line, expr.operator); requireNumeric(right, expr.line, expr.operator)
                     type("bool", q)
                 }
-                "+" -> if (left.kind == "string" && right.kind == "string") type("string", q) else {
+                "+" -> if (left.kind == "string" || right.kind == "string") {
+                    requireType(left, "string", expr.line, "+"); requireType(right, "string", expr.line, "+"); type("string", q)
+                } else {
                     requireNumeric(left, expr.line, "+"); requireNumeric(right, expr.line, "+"); merged(left, right, expr.line)
                 }
                 else -> { requireNumeric(left, expr.line, expr.operator); requireNumeric(right, expr.line, expr.operator)
@@ -281,7 +286,7 @@ internal class PineTypeChecker(
             val offset = expression(expr.offset, scope, flow); requireType(offset, "int", expr.line, "历史偏移")
             expression(expr.value, scope, flow).with(Qualifier.SERIES)
         }
-        is PineExpr.Call -> call(expr, scope, flow)
+        is PineExpr.Call -> call(expr, scope, flow, resultUsed)
     }
 
     private fun name(path: String, scope: Scope, line: Int): ValueType {
@@ -306,9 +311,9 @@ internal class PineTypeChecker(
         if (path.startsWith("barstate.")) return type("bool", Qualifier.SERIES)
         if (path.startsWith("timeframe.is")) return type("bool", Qualifier.SIMPLE)
         if (path in setOf("timeframe.period", "syminfo.ticker", "syminfo.tickerid", "syminfo.currency")) return type("string", Qualifier.SIMPLE)
-        if (path in setOf("timeframe.multiplier", "bar_index", "last_bar_index", "last_bar_time", "time", "time_close")) return type("int", if (path == "timeframe.multiplier") Qualifier.SIMPLE else Qualifier.SERIES)
+        if (path in setOf("timeframe.multiplier", "bar_index", "last_bar_index", "last_bar_time", "time", "time_close", "year")) return type("int", if (path == "timeframe.multiplier") Qualifier.SIMPLE else Qualifier.SERIES)
         if (path.startsWith("chart.") || path.startsWith("color.")) return type("color", if (path.startsWith("chart.")) Qualifier.SIMPLE else Qualifier.CONST)
-        if (path.startsWith("barmerge.") || path.startsWith("order.") || path.startsWith("format.") || path.startsWith("display.") || path.startsWith("extend.") ||
+        if (path.startsWith("barmerge.") || path.startsWith("earnings.") || path.startsWith("dividends.") || path.startsWith("splits.") || path.startsWith("order.") || path.startsWith("format.") || path.startsWith("display.") || path.startsWith("extend.") ||
             path.startsWith("xloc.") || path.startsWith("yloc.") || path.startsWith("location.") || path.startsWith("shape.") ||
             path.startsWith("text.") || path.startsWith("plot.style_") || path.startsWith("line.style_") || path.startsWith("label.style_") || path.startsWith("hline.style_")) return type("enum")
         if (path.startsWith("size.")) return type("int")
@@ -317,7 +322,7 @@ internal class PineTypeChecker(
         return type("float", Qualifier.SERIES)
     }
 
-    private fun call(call: PineExpr.Call, scope: Scope, flow: Qualifier): ValueType {
+    private fun call(call: PineExpr.Call, scope: Scope, flow: Qualifier, resultUsed: Boolean = true): ValueType {
         val names = boundArguments[call.id].orEmpty()
         val args = names.zip(call.arguments.map { expression(it.value, scope, flow) }).toMap()
         fun arg(name: String) = args[name] ?: type("unknown")
@@ -363,7 +368,7 @@ internal class PineTypeChecker(
                 local.variables[parameter.name] = TypeVariable(parameter.name, "${local.path}:${parameter.name}",
                     type(parameter.type ?: actual.kind, parameterQualifier), limit, true)
             }
-            val result = analyze(fn.body, local, flow)
+            val result = analyze(fn.body, local, flow, resultUsed)
             if (checking && result.kind == "bool") booleanCalls.add("${scope.path}:${call.id}")
             return result
         }
@@ -474,14 +479,15 @@ internal class PineTypeChecker(
             return type(kind, if (sourceInput) Qualifier.SERIES else Qualifier.INPUT)
         }
         if (call.name.startsWith("ta.") || call.name == "math.sum") {
-            for (name in listOf("source", "source1", "source2", "series", "mult", "factor")) {
+            for (name in listOf("source", "source1", "source2", "series", "mult", "factor", "peak", "valley", "stdev_mult")) {
                 if (!(name == "source" && (call.name == "ta.valuewhen" || call.name == "ta.change" && arg(name).kind == "bool"))) numeric(name)
             }
-            for (name in listOf("length", "fastlen", "slowlen", "siglen", "atrPeriod", "leftbars", "rightbars", "occurrence")) {
-                val limit = if (call.name in setOf("ta.ema", "ta.rma", "ta.atr", "ta.rsi", "ta.macd", "ta.supertrend") || name == "occurrence") Qualifier.SIMPLE else null
+            for (name in listOf("length", "period", "diLength", "adxSmoothing", "fastlen", "slowlen", "siglen", "atrPeriod", "leftbars", "rightbars", "occurrence")) {
+                val limit = if (call.name in setOf("ta.ema", "ta.rma", "ta.atr", "ta.rsi", "ta.macd", "ta.supertrend", "ta.dmi") || name == "occurrence") Qualifier.SIMPLE else null
                 integer(name, limit)
             }
             args["condition"]?.let { requireType(it, "bool", call.line, "${call.name} 条件") }
+            args["anchor"]?.let { requireType(it, "bool", call.line, "${call.name} 的 anchor") }
             if (call.name == "ta.valuewhen" && arg("source").kind !in setOf("int", "float", "bool", "color", "unknown"))
                 report("ta.valuewhen 的 source 需要数值、布尔值或颜色", call.line)
             val result = when (call.name) {
@@ -489,7 +495,8 @@ internal class PineTypeChecker(
                 "ta.barssince" -> type("int", Qualifier.SERIES)
                 "ta.change" -> arg("source").with(Qualifier.SERIES)
                 "ta.valuewhen" -> arg("source").with(Qualifier.SERIES)
-                "ta.bb", "ta.macd" -> ValueType("tuple", Qualifier.SERIES, List(3) { type("float", Qualifier.SERIES) })
+                "ta.bb", "ta.macd", "ta.dmi" -> ValueType("tuple", Qualifier.SERIES, List(3) { type("float", Qualifier.SERIES) })
+                "ta.vwap" -> if ("stdev_mult" in args) ValueType("tuple", Qualifier.SERIES, List(3) { type("float", Qualifier.SERIES) }) else type("float", Qualifier.SERIES)
                 "ta.supertrend" -> ValueType("tuple", Qualifier.SERIES, listOf(type("float", Qualifier.SERIES), type("int", Qualifier.SERIES)))
                 else -> type("float", Qualifier.SERIES)
             }
@@ -500,6 +507,13 @@ internal class PineTypeChecker(
             if (arg("source").kind == "bool") report("Pine v6 的 bool 不支持 nz()", call.line)
             return arg("source").with(q)
         }
+        if (call.name == "fixnan") {
+            if (arg("source").kind !in setOf("int", "float", "color", "na", "unknown")) report("fixnan 需要数值或颜色", call.line)
+            return arg("source").with(Qualifier.SERIES)
+        }
+        if (call.name == "timeframe.change") { requireType(arg("timeframe"), "string", call.line, "timeframe.change 的 timeframe"); return type("bool", Qualifier.SERIES) }
+        if (call.name.startsWith("request.")) return type("float", Qualifier.SERIES)
+        if (call.name == "runtime.error") { requireType(arg("message"), "string", call.line, "runtime.error 的 message"); return type("void") }
         if (call.name in setOf("float", "int")) { numeric("x"); return type(call.name, q) }
         if (call.name == "bool") {
             if (arg("x").kind !in setOf("int", "float", "bool", "na", "unknown")) report("bool() 需要数值或布尔值", call.line)

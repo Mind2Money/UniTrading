@@ -414,7 +414,7 @@ internal class PineGeometryBudget(limit: Int = 16_000) {
 
 private fun PineShape.geometryCost() = when (this) {
     PineShape.ARROW_UP, PineShape.ARROW_DOWN -> 4
-    PineShape.CROSS, PineShape.X_CROSS, PineShape.LABEL_UP, PineShape.LABEL_DOWN, PineShape.FLAG -> 3
+    PineShape.CROSS, PineShape.X_CROSS, PineShape.LABEL_UP, PineShape.LABEL_DOWN, PineShape.LABEL_LEFT, PineShape.LABEL_RIGHT, PineShape.FLAG -> 3
     PineShape.TEXT -> 1
     else -> 2
 }
@@ -797,10 +797,25 @@ private fun PineWindow.drawMarkerIn(
     val above = location == PineLocation.ABOVE_BAR
     val below = location == PineLocation.BELOW_BAR
     val row = markerRow(value, location, radius, gap, onPrice, y)
-    val label = shape == PineShape.LABEL_UP || shape == PineShape.LABEL_DOWN
-    val pad = maxOf(radius * 4, (layout?.size?.width ?: 0) / 2f, (layout?.size?.height ?: 0) + radius)
+    val label = shape in setOf(PineShape.LABEL_UP, PineShape.LABEL_DOWN, PineShape.LABEL_LEFT, PineShape.LABEL_RIGHT)
+    val horizontal = shape == PineShape.LABEL_LEFT || shape == PineShape.LABEL_RIGHT
+    val pad = maxOf(radius * 4, (layout?.size?.width ?: 0) / if (horizontal) 1f else 2f, (layout?.size?.height ?: 0) + radius)
     if (!inMarkerWindow(px, row, pad)) return@with
     if (label) {
+        if (horizontal) {
+            val right = shape == PineShape.LABEL_LEFT
+            val width = maxOf(radius * 2, (layout?.size?.width ?: 0) + gap * 2)
+            val height = maxOf(radius * 2, (layout?.size?.height ?: 0) + gap * 2)
+            val edge = px + (if (right) 1f else -1f) * radius * .65f
+            val left = if (right) edge else edge - width
+            val top = row - height / 2
+            if (color != null) {
+                rect(color, left, top, left + width, top + height)
+                drawPinePolygon(color, Offset(edge, row - radius / 2), Offset(edge, row + radius / 2), Offset(px, row))
+            }
+            if (layout != null) drawText(layout, topLeft = Offset(left + (width - layout.size.width) / 2, row - layout.size.height / 2f))
+            return@with
+        }
         val up = shape == PineShape.LABEL_UP
         val height = maxOf(radius * 2f, (layout?.size?.height ?: 0) + gap * 2f)
         val half = maxOf(radius, (layout?.size?.width ?: 0) / 2f + gap)
@@ -858,6 +873,6 @@ private fun DrawScope.drawGlyph(x: Float, y: Float, r: Float, shape: PineShape, 
             line(-.75f, 1f, -.75f, -1f)
             drawPinePolygon(color, point(-.75f, -1f), point(.95f, -.7f), point(.35f, -.33f), point(-.75f, -.18f))
         }
-        PineShape.LABEL_UP, PineShape.LABEL_DOWN, PineShape.TEXT -> Unit
+        PineShape.LABEL_UP, PineShape.LABEL_DOWN, PineShape.LABEL_LEFT, PineShape.LABEL_RIGHT, PineShape.TEXT -> Unit
     }
 }

@@ -54,6 +54,14 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("ta.bbw", pineSignature(3, "series", "length", "mult"))
     put("ta.macd", pineSignature(4, "source", "fastlen", "slowlen", "siglen"))
     put("ta.vwma", pineSignature(2, "source", "length"))
+    put("ta.stoch", pineSignature(4, "source", "peak", "valley", "period"))
+    put("ta.dmi", pineSignature(2, "diLength", "adxSmoothing"))
+    put("ta.vwap", pineSignature(1, "source", "anchor", "stdev_mult"))
+    put("timeframe.change", pineSignature(1, "timeframe"))
+    put("runtime.error", pineSignature(1, "message"))
+    for (name in listOf("request.earnings", "request.dividends"))
+        put(name, pineSignature(2, "ticker", "field", "gaps", "lookahead", "ignore_invalid_symbol", "currency"))
+    put("request.splits", pineSignature(2, "ticker", "field", "gaps", "lookahead", "ignore_invalid_symbol"))
     put("ta.supertrend", pineSignature(2, "factor", "atrPeriod"))
     for (name in listOf("ta.pivothigh", "ta.pivotlow")) put(name, pineSignature(0, "source", "leftbars", "rightbars"))
     put("ta.valuewhen", pineSignature(3, "condition", "source", "occurrence"))
@@ -63,6 +71,7 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     for (name in listOf("math.min", "math.max", "math.avg")) put(name, PineSignature(2, aggregateParameters))
     for (name in listOf("na", "float", "int", "bool", "color")) put(name, pineSignature(1, "x"))
     put("nz", pineSignature(1, "source", "replacement"))
+    put("fixnan", pineSignature(1, "source"))
     put("color.new", pineSignature(2, "color", "transp"))
     put("color.rgb", pineSignature(3, "red", "green", "blue", "transp"))
     put("color.from_gradient", pineSignature(5, "value", "bottom_value", "top_value", "bottom_color", "top_color"))
@@ -97,7 +106,7 @@ internal class PineFunctions() {
     }
 
     fun call(name: String, id: Int, args: PineArgs, bar: Int, trueRange: Double, high: Double, low: Double,
-        volume: Double = Double.NaN, close: Double = Double.NaN, charge: (Int) -> Unit): Any? = when (name) {
+        volume: Double = Double.NaN, close: Double = Double.NaN, sessionChanged: Boolean = false, charge: (Int) -> Unit): Any? = when (name) {
         "ta.sma", "ta.wma", "ta.stdev", "math.sum" -> site(id, args, ::RollingSite).run {
             advance(bar, charge)
             evaluate(name, args.number("source"), args.period(), name != "ta.stdev" || args.bool("biased", true), charge)
@@ -167,6 +176,20 @@ internal class PineFunctions() {
             advance(bar, charge)
             evaluate(bar, args.number("source"), volume, args.period(), charge)
         }
+        "ta.stoch" -> site(id, args, ::StochSite).run {
+            advance(bar, charge)
+            evaluate(bar, args.number("source"), args.number("peak"), args.number("valley"), args.period("period"), charge)
+        }
+        "ta.dmi" -> site(id, args, ::DmiSite).run {
+            advance(bar, charge)
+            PineTuple(evaluate(high, low, trueRange, args.period("diLength"), args.period("adxSmoothing"), charge))
+        }
+        "ta.vwap" -> site(id, args, ::VwapSite).run {
+            advance(bar, charge)
+            val values = evaluate(args.number("source"), volume, if (args.has("anchor")) args.bool("anchor") else sessionChanged,
+                args.has("anchor"), args.number("stdev_mult", 1.0))
+            if (args.has("stdev_mult")) PineTuple(values) else values.first()
+        }
         "ta.supertrend" -> site(id, args, ::SupertrendSite).run {
             advance(bar, charge)
             PineTuple(evaluate(args.number("factor"), args.period("atrPeriod"), fallbackRange(trueRange, high, low), high, low, close, charge))
@@ -196,6 +219,7 @@ internal class PineFunctions() {
         "math.min", "math.max", "math.avg" -> aggregate(name, args, charge)
         "na" -> isMissing(args["x"])
         "nz" -> replaceNa(args)
+        "fixnan" -> site(id, args, ::FixNanSite).run { advance(bar, charge); evaluate(args["source"], args.line) }
         "float" -> args.number("x")
         "int" -> args.number("x").let { if (it < 0) ceil(it) else floor(it) }
         "bool" -> args.bool("x")
@@ -574,6 +598,99 @@ private class VwmaSite : Site() {
         val numerator = weighted.evaluate("ta.sma", source * volume, length, true, charge)
         val denominator = volumes.evaluate("ta.sma", volume, length, true, charge)
         return if (denominator == 0.0) Double.NaN else numerator / denominator
+    }
+}
+
+private class StochSite : Site() {
+    private var highest = ExtremeSite(true)
+    private var lowest = ExtremeSite(false)
+    private var completed = 0
+    private var pendingValid = false
+    override fun checkpoint(): Site = copied(StochSite()).also {
+        it.highest = highest.checkpoint() as ExtremeSite; it.lowest = lowest.checkpoint() as ExtremeSite
+        it.completed = completed; it.pendingValid = pendingValid
+    }
+    override fun commit(charge: (Int) -> Unit) { if (pendingValid) completed++ }
+    fun evaluate(bar: Int, source: Double, peak: Double, valley: Double, period: Int?, charge: (Int) -> Unit): Double {
+        highest.advance(bar, charge); lowest.advance(bar, charge)
+        val top = highest.evaluate(peak, period, charge); val bottom = lowest.evaluate(valley, period, charge)
+        pendingValid = peak.isFinite() && valley.isFinite()
+        if (period == null || completed + (if (pendingValid) 1 else 0) < period || !source.isFinite() || !top.isFinite() || !bottom.isFinite() || top == bottom)
+            return Double.NaN
+        return 100.0 * (source - bottom) / (top - bottom)
+    }
+}
+
+private class FixNanSite : Site() {
+    private var previous: Any? = null
+    private var pending: Any? = null
+    override fun checkpoint(): Site = copied(FixNanSite()).also { it.previous = previous; it.pending = pending }
+    override fun commit(charge: (Int) -> Unit) { previous = pending }
+    fun evaluate(value: Any?, line: Int): Any? {
+        if (!isMissing(value) && value !is Double && value !is PineColor) throw PineException("fixnan 只支持数值或颜色", line)
+        pending = if (isMissing(value)) previous else value
+        return pending
+    }
+}
+
+private class DmiSite : Site() {
+    private val range = WilderAverage()
+    private val positive = WilderAverage()
+    private val negative = WilderAverage()
+    private val adx = WilderAverage()
+    private var previousHigh = Double.NaN
+    private var previousLow = Double.NaN
+    private var pendingHigh = Double.NaN
+    private var pendingLow = Double.NaN
+    private var previousPlus = Double.NaN
+    private var previousMinus = Double.NaN
+    private var pendingPlus = Double.NaN
+    private var pendingMinus = Double.NaN
+    override fun checkpoint(): Site = copied(DmiSite()).also {
+        it.range.copyFrom(range); it.positive.copyFrom(positive); it.negative.copyFrom(negative); it.adx.copyFrom(adx)
+        it.previousHigh = previousHigh; it.previousLow = previousLow; it.pendingHigh = pendingHigh; it.pendingLow = pendingLow
+        it.previousPlus = previousPlus; it.previousMinus = previousMinus; it.pendingPlus = pendingPlus; it.pendingMinus = pendingMinus
+    }
+    override fun commit(charge: (Int) -> Unit) {
+        range.commit(); positive.commit(); negative.commit(); adx.commit()
+        previousHigh = pendingHigh; previousLow = pendingLow; previousPlus = pendingPlus; previousMinus = pendingMinus
+    }
+    fun evaluate(high: Double, low: Double, trueRange: Double, length: Int?, smooth: Int?, charge: (Int) -> Unit): List<Any?> {
+        val up = high - previousHigh
+        val down = previousLow - low
+        pendingHigh = high; pendingLow = low
+        val plusDm = if (!up.isFinite()) Double.NaN else if (up > down && up > 0) up else 0.0
+        val minusDm = if (!down.isFinite()) Double.NaN else if (down > up && down > 0) down else 0.0
+        val tr = range.evaluate(trueRange, length, charge)
+        val plusRaw = 100.0 * positive.evaluate(plusDm, length, charge) / tr
+        val minusRaw = 100.0 * negative.evaluate(minusDm, length, charge) / tr
+        pendingPlus = if (plusRaw.isFinite()) plusRaw else previousPlus
+        pendingMinus = if (minusRaw.isFinite()) minusRaw else previousMinus
+        val sum = pendingPlus + pendingMinus
+        val ratio = abs(pendingPlus - pendingMinus) / if (sum == 0.0) 1.0 else sum
+        return listOf(pendingPlus, pendingMinus, 100.0 * adx.evaluate(ratio, smooth, charge))
+    }
+}
+
+private data class VwapState(val active: Boolean = false, val weight: Double = 0.0, val mean: Double = 0.0, val m2: Double = 0.0)
+private class VwapSite : Site() {
+    private var previous = VwapState()
+    private var pending = VwapState()
+    override fun checkpoint(): Site = copied(VwapSite()).also { it.previous = previous; it.pending = pending }
+    override fun commit(charge: (Int) -> Unit) { previous = pending }
+    fun evaluate(source: Double, volume: Double, anchor: Boolean, anchorRequired: Boolean, multiplier: Double): List<Any?> {
+        val base = if (anchor) VwapState(active = true) else if (!anchorRequired && !previous.active) VwapState(active = true) else previous
+        pending = base
+        if (!base.active) return listOf(Double.NaN, Double.NaN, Double.NaN)
+        if (source.isFinite() && volume.isFinite() && volume > 0.0) {
+            val weight = base.weight + volume
+            val delta = source - base.mean
+            val mean = base.mean + delta * volume / weight
+            pending = VwapState(true, weight, mean, base.m2 + volume * delta * (source - mean))
+        }
+        if (pending.weight <= 0.0) return listOf(Double.NaN, Double.NaN, Double.NaN)
+        val width = sqrt(maxOf(0.0, pending.m2 / pending.weight)) * multiplier
+        return listOf(pending.mean, pending.mean + width, pending.mean - width)
     }
 }
 

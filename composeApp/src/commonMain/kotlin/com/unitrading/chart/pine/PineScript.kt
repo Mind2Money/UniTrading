@@ -13,7 +13,7 @@ internal const val MAX_PINE_BARS = 5_000
 internal const val MAX_PINE_HISTORY = 5_000
 internal const val PINE_BLUE = 0xFF2962FF.toInt()
 internal const val PINE_WHITE = 0xFFFFFFFF.toInt()
-private const val MAX_PINE_VARIABLES = 96
+private const val MAX_PINE_VARIABLES = 512
 private const val MAX_PINE_VISUAL_CALLS = 24
 internal const val MAX_PINE_TEXT = 512
 
@@ -67,7 +67,7 @@ internal val pineConstants: Map<String, Any> = buildMap {
         "labelup" to PineShape.LABEL_UP, "labeldown" to PineShape.LABEL_DOWN, "flag" to PineShape.FLAG,
     ).forEach { (name, shape) -> put("shape.$name", shape) }
     PineShape.entries.filterNot { it == PineShape.TEXT }.forEach {
-        val style = if (it == PineShape.LABEL_UP || it == PineShape.LABEL_DOWN) it.name.lowercase() else it.name.lowercase().replace("_", "")
+        val style = if (it in setOf(PineShape.LABEL_UP, PineShape.LABEL_DOWN, PineShape.LABEL_LEFT, PineShape.LABEL_RIGHT)) it.name.lowercase() else it.name.lowercase().replace("_", "")
         put("label.style_$style", it)
     }
     put("label.style_none", PineShape.TEXT)
@@ -77,6 +77,8 @@ internal val pineConstants: Map<String, Any> = buildMap {
     put("format.volume", "volume")
     put("format.price", "price")
     put("format.inherit", "inherit")
+    for (field in listOf("earnings.actual", "earnings.standardized", "dividends.gross", "splits.denominator", "splits.numerator"))
+        put(field, field)
 }
 
 internal val pineMarketNames = setOf(
@@ -84,7 +86,7 @@ internal val pineMarketNames = setOf(
     "last_bar_time", "syminfo.ticker", "syminfo.tickerid", "syminfo.mintick", "syminfo.currency",
     "chart.fg_color", "chart.bg_color",
     "timeframe.period", "timeframe.multiplier", "timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday", "timeframe.isdaily",
-    "timeframe.isweekly", "timeframe.ismonthly",
+    "timeframe.isweekly", "timeframe.ismonthly", "timeframe.isdwm", "year",
     "barstate.isfirst", "barstate.islast", "barstate.isnew", "barstate.ishistory", "barstate.isrealtime", "barstate.isconfirmed",
     "barstate.islastconfirmedhistory", "ta.tr",
 )
@@ -109,7 +111,7 @@ private val visualSignatures = mapOf(
 )
 
 internal val pineInputSignatures = mapOf(
-    "input" to pineSignature(1, "defval", "title", "tooltip", "inline", "group"),
+    "input" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "display", "active"),
     "input.int" to pineSignature(1, "defval", "title", "minval", "maxval", "step", "tooltip", "inline", "group", "confirm", "display", "active"),
     "input.float" to pineSignature(1, "defval", "title", "minval", "maxval", "step", "tooltip", "inline", "group", "confirm", "display", "active"),
     "input.bool" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "confirm", "display", "active"),
@@ -405,6 +407,7 @@ private class PineCompiler(private val program: PineProgram) {
         val names = arguments[call.id] ?: return
         val expressions = names.zip(call.arguments.map { it.value }).toMap()
         val source = (expressions["defval"] as? PineExpr.Name)?.path
+        val generic = expressions["defval"]?.let(::staticInput)
         val kind = when (call.name) {
             "input.int" -> PineInputKind.INT
             "input.float" -> PineInputKind.FLOAT
@@ -413,7 +416,15 @@ private class PineCompiler(private val program: PineProgram) {
             "input.enum" -> PineInputKind.ENUM
             "input.timeframe" -> PineInputKind.TIMEFRAME
             "input.string" -> PineInputKind.STRING
-            "input.source", "input" -> if (source in pineSourceOptions) PineInputKind.SOURCE else return
+            "input.source" -> if (source in pineSourceOptions) PineInputKind.SOURCE else return
+            "input" -> when {
+                source in pineSourceOptions -> PineInputKind.SOURCE
+                generic is Boolean -> PineInputKind.BOOL
+                generic is PineColor -> PineInputKind.COLOR
+                generic is String -> PineInputKind.STRING
+                generic is Double -> if ((expressions["defval"] as? PineExpr.Literal)?.numericKind == "int") PineInputKind.INT else PineInputKind.FLOAT
+                else -> return
+            }
             else -> return
         }
         val default = if (kind == PineInputKind.SOURCE) source else expressions["defval"]?.let(::staticInput) ?: return
@@ -468,12 +479,12 @@ private class PineCompiler(private val program: PineProgram) {
     private fun isBoolean(expr: PineExpr, scope: Scope): Boolean = when (expr) {
         is PineExpr.Literal -> expr.value is Boolean
         is PineExpr.Name -> scope.isBoolean(expr.path) || expr.path.startsWith("barstate.is") ||
-            expr.path in setOf("timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday", "timeframe.isdaily")
+            expr.path in setOf("timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday", "timeframe.isdaily", "timeframe.isweekly", "timeframe.ismonthly", "timeframe.isdwm")
         is PineExpr.Unary -> expr.operator == "not"
         is PineExpr.Binary -> expr.operator in setOf("and", "or", "==", "!=", "<", "<=", ">", ">=")
         is PineExpr.Choose -> isBoolean(expr.yes, scope) || isBoolean(expr.no, scope)
         is PineExpr.History -> isBoolean(expr.value, scope)
-        is PineExpr.Call -> expr.name in booleanFunctions || expr.name in setOf("bool", "na", "input.bool", "ta.cross", "ta.crossover", "ta.crossunder",
+        is PineExpr.Call -> expr.name in booleanFunctions || expr.name in setOf("bool", "na", "input.bool", "timeframe.change", "ta.cross", "ta.crossover", "ta.crossunder",
             "array.includes", "str.contains", "str.startswith", "str.endswith") ||
             expr.name in setOf("ta.change", "ta.valuewhen") && arguments[expr.id]?.indexOf("source")?.let { index ->
                 index >= 0 && isBoolean(expr.arguments[index].value, scope)

@@ -46,7 +46,7 @@ internal enum class PinePlotStyle { LINE, LINE_BREAK, HISTOGRAM, COLUMNS, CIRCLE
 internal enum class PineStroke { SOLID, DASHED, DOTTED }
 internal enum class PineExtend { NONE, LEFT, RIGHT, BOTH }
 internal enum class PineLocation { ABOVE_BAR, BELOW_BAR, TOP, BOTTOM, ABSOLUTE }
-internal enum class PineShape { CIRCLE, TRIANGLE_UP, TRIANGLE_DOWN, ARROW_UP, ARROW_DOWN, CROSS, X_CROSS, DIAMOND, SQUARE, LABEL_UP, LABEL_DOWN, FLAG, TEXT }
+internal enum class PineShape { CIRCLE, TRIANGLE_UP, TRIANGLE_DOWN, ARROW_UP, ARROW_DOWN, CROSS, X_CROSS, DIAMOND, SQUARE, LABEL_UP, LABEL_DOWN, LABEL_LEFT, LABEL_RIGHT, FLAG, TEXT }
 internal enum class PineXloc { BAR_INDEX, BAR_TIME }
 internal enum class PineTextAlign { LEFT, CENTER, RIGHT }
 internal data class PineColor(val argb: Int)

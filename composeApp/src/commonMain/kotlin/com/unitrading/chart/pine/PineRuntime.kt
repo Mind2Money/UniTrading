@@ -3,6 +3,13 @@ package com.unitrading.chart.pine
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.cmeElectronicSessionAt
+import com.unitrading.broker.regularChartBucket
+import com.unitrading.broker.usesCmeElectronicSession
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+import kotlin.time.Instant
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.pow
@@ -52,6 +59,7 @@ internal class PineRuntime(
     private val security: PineSecurityContext? = null,
     private val frameResolution: PineResolution? = null,
     private val frameWindows: List<PineSecurityWindow>? = null,
+    private val sessionRegular: Boolean = security?.regular == true,
 ) {
     private object NoBranch
     private class Scope(val parent: Scope?, val key: String) {
@@ -171,7 +179,8 @@ internal class PineRuntime(
     fun checkpoint(nextCandles: List<Candle>, nextSecurity: PineSecurityContext? = security): PineRuntime {
         require(nextCandles.size >= candles.size)
         val copy = PineRuntime(script, nextCandles, instrument, timeframe, chartForeground, chartBackground,
-            lastBarConfirmed, inputOverrides, checkCancelled, nextSecurity, frameResolution, frameWindows)
+            lastBarConfirmed, inputOverrides, checkCancelled, nextSecurity, frameResolution, frameWindows,
+            nextSecurity?.regular ?: sessionRegular)
         copy.functions = functions.checkpoint()
         copy.objects = objects.checkpoint()
         val (newArrays, references) = arrays.checkpoint(copy.objects)
@@ -459,7 +468,7 @@ internal class PineRuntime(
         if (index < 0) return if (value is PineExpr.Name &&
             (scope.variable(value.path)?.isBoolean == true || value.path.startsWith("barstate.") ||
                 value.path in setOf("timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday", "timeframe.isdaily",
-                    "timeframe.isweekly", "timeframe.ismonthly"))) false else null
+                    "timeframe.isweekly", "timeframe.ismonthly", "timeframe.isdwm"))) false else null
         return if (value is PineExpr.Name) name(value, scope, index) else series?.get(index)
     }
 
@@ -507,6 +516,9 @@ internal class PineRuntime(
             "timeframe.isdaily" -> (frameResolution ?: PineResolution.fromChart(timeframe)).unit == PineResolutionUnit.DAY
             "timeframe.isweekly" -> (frameResolution ?: PineResolution.fromChart(timeframe)).unit == PineResolutionUnit.WEEK
             "timeframe.ismonthly" -> (frameResolution ?: PineResolution.fromChart(timeframe)).unit == PineResolutionUnit.MONTH
+            "timeframe.isdwm" -> !(frameResolution ?: PineResolution.fromChart(timeframe)).isIntraday
+            "year" -> Instant.fromEpochMilliseconds(frameWindows?.getOrNull(index)?.start ?: candle.timeMs)
+                .toLocalDateTime(if (usesCmeElectronicSession(instrument.symbol)) TimeZone.of("America/Chicago") else TimeZone.UTC).year.toDouble()
             "barstate.isfirst" -> index == 0
             "barstate.islast" -> states[index].last
             "barstate.islastconfirmedhistory" -> states[index].lastConfirmedHistory
@@ -526,6 +538,44 @@ internal class PineRuntime(
         return maxOf(candle.high.toDouble() - candle.low, abs(candle.high - previous), abs(candle.low - previous)) / factor
     }
 
+    private fun tradingDate(index: Int): LocalDate {
+        val candle = candles[index]
+        val cme = usesCmeElectronicSession(instrument.symbol)
+        if (cme && timeframe == Timeframe.D1 && !sessionRegular)
+            return Instant.fromEpochMilliseconds(candle.timeMs).toLocalDateTime(TimeZone.UTC).date
+        val zone = if (cme) TimeZone.of("America/Chicago") else TimeZone.UTC
+        val moment = if (cme && !sessionRegular && timeframe.seconds < Timeframe.DAY)
+            cmeElectronicSessionAt(candle.timeMs)?.closeMs ?: candle.timeMs else candle.timeMs
+        return Instant.fromEpochMilliseconds(moment).toLocalDateTime(zone).date
+    }
+
+    private fun timeframeChanged(periodText: String, line: Int): Boolean {
+        val period = pineParseResolution(periodText) ?: throw PineException("timeframe.change 的周期无效：$periodText", line)
+        if (period.unit == PineResolutionUnit.DAY && period.count != 1 || period.unit == PineResolutionUnit.WEEK && period.count != 1 ||
+            period.unit == PineResolutionUnit.MONTH && 12 % period.count != 0)
+            throw PineException("timeframe.change 暂不支持此多日历周期：$periodText", line)
+        if (bar == 0) return false
+        fun key(index: Int): Long {
+            if (period.isIntraday) {
+                val time = candles[index].timeMs
+                val span = if (period.unit == PineResolutionUnit.SECOND) period.count * 1_000L else period.count * 60_000L
+                if (sessionRegular) return regularChartBucket(instrument.symbol, period.nominalFrame, time)
+                    ?: throw PineException("K 线时间不在常规交易时段内，无法计算周期边界", line)
+                val session = if (usesCmeElectronicSession(instrument.symbol)) cmeElectronicSessionAt(time) else null
+                val quotient = time / span - if (time < 0 && time % span != 0L) 1 else 0
+                return if (session != null) session.openMs + (time - session.openMs) / span * span else quotient * span
+            }
+            val date = tradingDate(index)
+            return when (period.unit) {
+                PineResolutionUnit.DAY -> date.toEpochDays().toLong()
+                PineResolutionUnit.WEEK -> (date.toEpochDays() - date.dayOfWeek.ordinal).toLong()
+                PineResolutionUnit.MONTH -> (date.year.toLong() * 12 + date.month.ordinal) / period.count
+                else -> 0L
+            }
+        }
+        return key(bar) != key(bar - 1)
+    }
+
     private fun call(call: PineExpr.Call, scope: Scope): Any? {
         if (call.name == "indicator") return null
         if (call.name == "request.security") return security(call, scope)
@@ -534,6 +584,12 @@ internal class PineRuntime(
         activeLine = call.line
         val args = PineArgs(call.line, values)
         val candle = candles[bar]
+        when (call.name) {
+            "timeframe.change" -> return timeframeChanged(args.text("timeframe"), call.line)
+            "runtime.error" -> throw PineException(args.text("message"), call.line)
+            "request.earnings", "request.dividends", "request.splits" ->
+                throw PineException("当前行情源不提供财报、分红或拆股数据，无法使用此锚点", call.line)
+        }
         script.userTypes[call.name.substringBeforeLast('.', "")]?.let { definition ->
             when (call.name.substringAfterLast('.')) {
                 "new" -> {
@@ -570,7 +626,8 @@ internal class PineRuntime(
         val value = when (call.name) {
             in pineInputSignatures -> defaultInput(call.name, call.id, args)
             in pineFunctionSignatures -> functions.call(call.name, runtimeSite, args, bar, trueRange(bar), candle.high / factor, candle.low / factor,
-                candle.volume?.toDouble() ?: Double.NaN, candle.close / factor, charge)
+                candle.volume?.toDouble() ?: Double.NaN, candle.close / factor,
+                sessionChanged = if (call.name == "ta.vwap" && !args.has("anchor")) timeframeChanged("1D", call.line) else false, charge = charge)
             in pineObjectSignatures -> objects.call(call.name, args, script.overlay)
             in pineCollectionSignatures -> collections.call(call.name, args, arrays, charge)
             in pineArraySignatures -> if (call.name == "array.copy" && args["id"] is PineRecordRef) records.copy(args["id"], call.line)

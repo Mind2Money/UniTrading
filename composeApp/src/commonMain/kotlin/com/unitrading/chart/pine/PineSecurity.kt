@@ -60,7 +60,7 @@ internal class PineSecurityContext(
                 throw PineException("跨周期 K 线时间顺序无效", call.line)
             val childScript = pineSecurityScript(script, expression, call.line)
             val runtime = PineRuntime(childScript, bars, instrument, target.nominalFrame, foreground, background, false, inputs,
-                checkCancelled, frameResolution = target, frameWindows = intervals)
+                checkCancelled, frameResolution = target, frameWindows = intervals, sessionRegular = regular)
             val data = bars.indices.map { index ->
                 checkCancelled()
                 runtime.step(index, PineBarState(last = index == bars.lastIndex,
