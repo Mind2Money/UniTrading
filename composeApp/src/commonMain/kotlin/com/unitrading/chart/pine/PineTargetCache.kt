@@ -59,6 +59,7 @@ internal class PineTargetCache {
         null, is Double, is Boolean, is PineColor -> 1L
         is String -> 1L + value.length / 8
         is PineTuple -> 1L + value.values.sumOf(::valueCost)
+        is PineSecurityArray -> 1L + value.values.sumOf(::valueCost)
         else -> CELL_LIMIT + 1L
     }
 

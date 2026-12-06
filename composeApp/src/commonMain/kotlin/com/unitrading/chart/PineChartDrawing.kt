@@ -15,6 +15,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -667,7 +668,7 @@ internal fun DrawScope.drawPineVisuals(
                     val anchor = index(drawing.x, drawing.byTime) ?: continue
                     val value = pineLabelValue(drawing, anchor, candles, priceFactor, barOrigin)
                     measureMarkerText(this@drawPineVisuals, x(anchor), value, drawing.location, drawing.size, drawing.onPrice,
-                        drawing.text, drawing.textColor, textMeasurer, textBudget, y)
+                        drawing.text, drawing.textColor, textMeasurer, textBudget, y, drawing.textAlign)
                 }
                 else -> null
             }
@@ -842,8 +843,9 @@ private fun DrawScope.drawPinePolygon(color: Color, a: Offset, b: Offset, c: Off
 private fun PineWindow.inMarkerWindow(x: Float, y: Float, pad: Float) =
     x.isFinite() && y.isFinite() && x in left - pad..right + pad && y in top - pad..bottom + pad
 
-private fun pineText(textMeasurer: TextMeasurer, text: String, color: Int, size: Float, maxWidth: Int): TextLayoutResult =
-    textMeasurer.measure(text.take(512), TextStyle(color = Color(color), fontSize = size.sp), overflow = TextOverflow.Ellipsis,
+private fun pineText(textMeasurer: TextMeasurer, text: String, color: Int, size: Float, maxWidth: Int,
+    align: TextAlign = TextAlign.Unspecified): TextLayoutResult =
+    textMeasurer.measure(text.take(512), TextStyle(color = Color(color), fontSize = size.sp, textAlign = align), overflow = TextOverflow.Ellipsis,
         maxLines = 4, constraints = Constraints(maxWidth = maxWidth.coerceIn(1, 2048)))
 
 private fun PineWindow.measureBoxText(
@@ -877,6 +879,7 @@ private fun PineWindow.markerRow(
 private fun PineWindow.measureMarkerText(
     scope: DrawScope, px: Float, value: Double, location: PineLocation, size: Float, onPrice: Boolean,
     text: String, textColor: Int?, textMeasurer: TextMeasurer, budget: PineTextBudget, y: (Double) -> Float,
+    align: PineTextAlign? = null,
 ): TextLayoutResult? {
     val ink = textColor.visibleColor() ?: return null
     if (text.isEmpty() || !size.validSize()) return null
@@ -887,7 +890,13 @@ private fun PineWindow.measureMarkerText(
     val row = markerRow(value, location, radius, gap, onPrice, y)
     val available = (right - left).coerceAtMost(512f).toInt()
     if (!inMarkerWindow(px, row, maxOf(radius * 6, available / 2f)) || !budget.take()) return null
-    return pineText(textMeasurer, pineChineseDrawingText(text), ink, unit, available)
+    val textAlign = when (align) {
+        PineTextAlign.LEFT -> TextAlign.Left
+        PineTextAlign.CENTER -> TextAlign.Center
+        PineTextAlign.RIGHT -> TextAlign.Right
+        null -> TextAlign.Unspecified
+    }
+    return pineText(textMeasurer, pineChineseDrawingText(text), ink, unit, available, textAlign)
 }
 
 private fun PineWindow.drawPineBands(
@@ -1022,7 +1031,7 @@ private fun PineWindow.drawMarkerIn(
         val height = maxOf(radius * 2f, (layout?.size?.height ?: 0) + gap * 2f)
         val half = maxOf(radius, (layout?.size?.width ?: 0) / 2f + gap)
         // Preserve the orientation of the pointer but keep a relative marker's body away from its bar or pane edge.
-        val center = when (location) {
+        val center = if (shape == PineShape.LABEL_CENTER) row else when (location) {
             PineLocation.TOP -> row + height / 2f
             PineLocation.BOTTOM -> row - height / 2f
             PineLocation.ABOVE_BAR -> row + if (onPrice) -height / 2f else height / 2f
@@ -1034,9 +1043,11 @@ private fun PineWindow.drawMarkerIn(
             val topEdge = center - height / 2f
             val bottomEdge = center + height / 2f
             rect(color, px - half, topEdge, px + half, bottomEdge)
-            val edge = if (up) topEdge else bottomEdge
-            drawPinePolygon(color, Offset(px - radius / 2f, edge), Offset(px + radius / 2f, edge),
-                Offset(px, edge + (if (up) -1f else 1f) * radius * .65f))
+            if (shape != PineShape.LABEL_CENTER) {
+                val edge = if (up) topEdge else bottomEdge
+                drawPinePolygon(color, Offset(px - radius / 2f, edge), Offset(px + radius / 2f, edge),
+                    Offset(px, edge + (if (up) -1f else 1f) * radius * .65f))
+            }
         }
         if (layout != null) drawText(layout, topLeft = Offset(px - layout.size.width / 2f, center - layout.size.height / 2f))
         return@with
@@ -1081,7 +1092,7 @@ private fun DrawScope.drawGlyph(x: Float, y: Float, r: Float, shape: PineShape, 
             line(-.75f, 1f, -.75f, -1f)
             drawPinePolygon(color, point(-.75f, -1f), point(.95f, -.7f), point(.35f, -.33f), point(-.75f, -.18f))
         }
-        PineShape.LABEL_UP, PineShape.LABEL_DOWN, PineShape.LABEL_LEFT, PineShape.LABEL_RIGHT,
+        PineShape.LABEL_UP, PineShape.LABEL_DOWN, PineShape.LABEL_CENTER, PineShape.LABEL_LEFT, PineShape.LABEL_RIGHT,
         PineShape.LABEL_UPPER_LEFT, PineShape.LABEL_UPPER_RIGHT, PineShape.LABEL_LOWER_LEFT, PineShape.LABEL_LOWER_RIGHT, PineShape.TEXT -> Unit
     }
 }

@@ -15,6 +15,7 @@ internal val pineArraySignatures: Map<String, PineSignature> = buildMap {
     put("array.size", pineSignature(1, "id"))
     put("array.push", pineSignature(2, "id", "value"))
     put("array.indexof", pineSignature(2, "id", "value"))
+    put("array.binary_search_leftmost", pineSignature(2, "id", "val"))
     put("array.remove", pineSignature(2, "id", "index"))
     put("array.get", pineSignature(2, "id", "index"))
     put("array.set", pineSignature(3, "id", "index", "value"))
@@ -39,7 +40,7 @@ internal val pineArraySignatures: Map<String, PineSignature> = buildMap {
 internal val pineArrayReaders = setOf(
     "array.size", "array.get", "array.first", "array.last", "array.indexof", "array.lastindexof", "array.includes",
     "array.sum", "array.avg", "array.min", "array.max", "array.variance", "array.stdev", "array.median", "array.range",
-    "array.join", "array.copy", "array.sort_indices",
+    "array.join", "array.copy", "array.sort_indices", "array.binary_search_leftmost",
 )
 
 internal class PineArray(val type: String, internal val values: MutableList<Any?>, val readOnly: Boolean = false) {
@@ -167,7 +168,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             val data = buildList<Any?> {
                 for (index in 0 until 128) if (args.has("value$index")) add(args["value$index"])
             }
-            return create(elementType ?: args.error("无法推断 array.from 的元素类型"), data, args.line, charge)
+            return create(elementType ?: args.error("无法推断 array.from 的元素类型"), data, args.line, charge, temporary = temporary)
         }
         if (name.startsWith("array.new<")) {
             val type = name.substringAfter('<').substringBefore('>')
@@ -213,6 +214,19 @@ internal class PineArrays(private val objects: PineObjects, private val version:
                 val found = if (name == "array.lastindexof") values.indexOfLast { matches(it, target) }
                     else values.indexOfFirst { matches(it, target) }
                 if (name == "array.includes") found >= 0 else found.toDouble()
+            }
+            "array.binary_search_leftmost" -> {
+                val key = args.number("val")
+                if (values.isEmpty() || !key.isFinite()) -1.0 else {
+                    var low = 0
+                    var high = values.size
+                    while (low < high) {
+                        charge(1)
+                        val middle = (low + high) ushr 1
+                        if (pineNumber(values[middle], args.line) < key) low = middle + 1 else high = middle
+                    }
+                    if (low < values.size && values[low] == key) low.toDouble() else (low - 1).coerceAtLeast(0).toDouble()
+                }
             }
             "array.push" -> {
                 validate(array.type, args["value"], args)

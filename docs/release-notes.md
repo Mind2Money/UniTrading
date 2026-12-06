@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- Pine 支持 TradingView 部分指定版本的内置指标依赖库，覆盖 Aroon Oscillator、Chandelier Exit、Relative Volume at Time、Technical Ratings、Up/Down Volume 和 Zigzag 所用的导出接口。库源码随应用提供。
+- 增加 `ta.mfi()`、`ta.sar()` 和枢轴点计算，支持矩阵增删行。跨周期请求可重算不可变局部参数，并返回由基本类型组成的数组。使用日线数据时，枢轴点读取行情源存储的收盘值。
+- 标签支持文字对齐与居中样式，表格位置可由字符串组成。修复整型表达式作为历史偏移和绘图偏移的兼容性问题，并支持 16 位小数格式。
 - Pine 表格支持单元格提示，以及单独更新提示、文本和背景色。桌面悬停和触摸设备点按均可查看表格提示。
 - `time()` 和 `time_close()` 支持周月边界、图表柱偏移与目标周期偏移。`indicator(calc_bars_count=...)` 可按指标运行周期设定初始历史根数，并在输入设置中调整。
 - 支持 `linefill` 和 `ta.linreg()`，用于线性回归通道和双线填充。扩展跨周期表达式中的方法调用和嵌套请求。
@@ -34,6 +37,9 @@
 
 ## English
 
+- Bundle selected, version-pinned TradingView library exports used by Aroon Oscillator, Chandelier Exit, Relative Volume at Time, Technical Ratings, Up/Down Volume, and Zigzag.
+- Add `ta.mfi()`, `ta.sar()`, pivot point levels, and matrix row insertion and removal. Cross-timeframe requests reevaluate immutable local bindings and can return arrays of fundamental types. Daily pivot calculations use the close stored by the data provider.
+- Add label text alignment, centered labels, and table positions built from strings. Support integer expressions in history and plot offsets, and numeric masks with up to 16 decimal places.
 - Add Pine table-cell tooltips and separate tooltip, text, and background updates. View tooltips by hovering on desktop or tapping on touch devices.
 - Add weekly and monthly boundaries, chart-bar offsets, and target-timeframe offsets to `time()` and `time_close()`. `indicator(calc_bars_count=...)` sets the initial history count in the indicator’s execution timeframe and exposes it in Inputs.
 - Add `linefill` and `ta.linreg()` for regression channels and fills between drawing lines. Extend method calls and nested requests in cross-timeframe expressions.

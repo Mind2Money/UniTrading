@@ -26,7 +26,7 @@ class PineV6FunctionsTest {
                 str.tonumber(array.get(parts, 0)) * 60 + str.tonumber(array.get(parts, 1))
             plot(minutes(str.tostring(int(close)) + ":30") + minutes("12:00") + minutes("06:30"))
         """)
-        assertEquals(1, script.localSplitCalls.size)
+        assertEquals(1, script.temporaryArrayCalls.size)
         val bars = List(MAX_PINE_BARS) { index -> Candle(index * 60_000L, 1_000, 1_000, 1_000, 1_000, 1) }
         val worker = PineRealtimeSession(script, instrument, Timeframe.M1, 0, 0, emptyMap())
         val before = assertNotNull(worker.update(bars, true, false))
@@ -57,7 +57,7 @@ class PineV6FunctionsTest {
             plot(history(value))
             plot(aliasValue(value))
         """)
-        assertTrue(script.localSplitCalls.isEmpty())
+        assertTrue(script.temporaryArrayCalls.isEmpty())
         val result = runPine(script, candles, instrument, Timeframe.M1)
         assertContentEquals(doubleArrayOf(-1.0, 0.0, 1.0, 2.0), result.plots[0].values)
         assertContentEquals(result.plots[0].values, result.plots[1].values)

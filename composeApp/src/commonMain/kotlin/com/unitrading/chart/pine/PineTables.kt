@@ -4,6 +4,12 @@ internal enum class PineTablePosition {
     TOP_LEFT, TOP_CENTER, TOP_RIGHT, MIDDLE_LEFT, MIDDLE_CENTER, MIDDLE_RIGHT, BOTTOM_LEFT, BOTTOM_CENTER, BOTTOM_RIGHT
 }
 
+private fun PineArgs.tablePosition(): PineTablePosition {
+    val value = text("position")
+    return PineTablePosition.entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
+        ?: error("参数 position 的表格位置无效")
+}
+
 internal data class PineTableCell(
     val text: String, val color: Int?, val background: Int?, val size: Int,
     val horizontal: PineTextAlign, val vertical: PineTextVertical, val width: Int, val height: Int,
@@ -67,7 +73,7 @@ internal class PineTables(private val overlay: Boolean) {
                 args.error("每个脚本的表格总容量不能超过 1024 个单元格")
             val id = nextId++
             entries[id] = Entry(overlay || args.bool("force_overlay"), PineTable(
-                args.enum("position", PineTablePosition.TOP_RIGHT), columns, rows, args.color("bgcolor"),
+                args.tablePosition(), columns, rows, args.color("bgcolor"),
                 args.color("frame_color", 0xFF808080.toInt()), args.integer("frame_width", 0, 0, 20),
                 args.color("border_color", 0xFF808080.toInt()), args.integer("border_width", 0, 0, 20)))
             return PineTableRef(id)
@@ -80,7 +86,7 @@ internal class PineTables(private val overlay: Boolean) {
         val entry = entries[ref.id] ?: args.error("表格已删除")
         val table = entry.table
         when (name) {
-            "table.set_position" -> entry.table = table.copy(position = args.enum("position", table.position))
+            "table.set_position" -> entry.table = table.copy(position = args.tablePosition())
             "table.cell", "table.cell_set_tooltip", "table.cell_set_text", "table.cell_set_bgcolor" -> {
                 val column = args.integer("column", 0, 0, table.columns - 1)
                 val row = args.integer("row", 0, 0, table.rows - 1)
@@ -93,7 +99,7 @@ internal class PineTables(private val overlay: Boolean) {
                     else -> PineTableCell(
                         args.text("text").take(MAX_PINE_TEXT), args.color("text_color", defaultPineTableCell.color),
                         args.color("bgcolor"), args.namedSize("text_size") ?: args.integer("text_size", defaultPineTableCell.size, 1, 96),
-                        args.enum("text_halign", defaultPineTableCell.horizontal), args.textVertical(),
+                        args.textHorizontal("text_halign", defaultPineTableCell.horizontal), args.textVertical(),
                         args.integer("width", 0, 0, 100), args.integer("height", 0, 0, 100),
                         args.text("tooltip").take(MAX_PINE_STRING),
                     )

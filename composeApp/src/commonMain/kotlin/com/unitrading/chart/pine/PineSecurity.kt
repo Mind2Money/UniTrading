@@ -20,6 +20,19 @@ internal const val MAX_PINE_REQUEST_DEPTH = 8
 
 internal class PineSecurityPending(val frame: Timeframe, val symbol: String? = null) : RuntimeException()
 
+internal data class PineSecurityCapture(
+    val name: String, val owner: String, val expression: PineExpr, val scope: String,
+    val locals: Set<String>, val boolean: Boolean,
+)
+
+internal data class PineSecurityCapturePlan(
+    val values: List<PineSecurityCapture>, val parents: Map<String, String>, val locals: Set<String>, val unsupported: Boolean,
+)
+
+/** Snapshots cross contexts by value and are copied once into each receiving runtime. */
+internal class PineSecurityArray(val kind: String, val values: List<Any?>)
+internal val pineSecurityArrayKinds = setOf("int", "float", "bool", "string", "color")
+
 internal data class PineRequestOrigin(
     val script: PineScript,
     val instrument: Instrument,
@@ -256,7 +269,7 @@ internal class PineSecurityContext(
             if (preparedFeeds.size < 32) preparedFeeds.add(PreparedFeed(input, source, instrument.symbol, acceptPartial, it))
         }
         val expressionSite = scopeKey to call.id
-        fun createPlan() = pineSecurityScript(origin.script, expression, scopeKey, call.line)
+        fun createPlan() = pineSecurityScript(origin.script, expression, scopeKey, call)
         val plan = plans.getOrPut(expressionSite) {
             targetCache?.plan(origin.script, expressionSite, ::createPlan) ?: createPlan()
         }
@@ -308,10 +321,8 @@ internal class PineSecurityContext(
             val last = index == sample.lastIndex
             val confirmed = !last || asOf == null || windows[index].end <= asOf
             runtime.step(index, PineBarState(last = last, confirmed = confirmed, realtime = !replay && !confirmed))
-            val value = runtime.evaluateSecurityExpression(expression, scopeKey)
-            if (!pineTargetValueIsPortable(value))
-                throw PineException("跨周期表达式暂只支持返回基本类型及其元组", call.line)
-            value
+            val value = runtime.evaluateSecurityExpression(expression, scopeKey, script.securityCaptures["$scopeKey:${call.id}"])
+            exportSecurityValue(value, call.name == "request.security", call.line)
         }
         return windows to data
     }
@@ -429,18 +440,24 @@ internal fun PineSecurityType?.pineMissingValue(): Any? = when (this) {
     else -> null
 }
 
-/** Collection and drawing references belong to the runtime that created them. */
-private fun pineTargetValueIsPortable(value: Any?): Boolean = when (value) {
-    null, is Double, is Boolean, is String, is PineColor -> true
-    is PineTuple -> value.values.all(::pineTargetValueIsPortable)
-    else -> false
+private fun pineTargetScalar(value: Any?) = value == null || value is Double || value is Boolean || value is String || value is PineColor
+
+private fun exportSecurityValue(value: Any?, canCopyArray: Boolean, line: Int): Any? = when {
+    pineTargetScalar(value) -> value
+    value is PineTuple -> if (value.values.all(::pineTargetScalar)) value else
+        PineTuple(value.values.map { exportSecurityValue(it, canCopyArray, line) })
+    canCopyArray && value is PineArray && value.type in pineSecurityArrayKinds && value.values.all(::pineTargetScalar) ->
+        PineSecurityArray(value.type, value.values.toList())
+    else -> throw PineException("跨周期表达式包含当前无法传输的对象或集合", line)
 }
 
 /** Copy the declarations required by a requested expression into its target context. */
-private fun pineSecurityScript(script: PineScript, expression: PineExpr, scopeKey: String, line: Int): PineTargetPlan {
+private fun pineSecurityScript(script: PineScript, expression: PineExpr, scopeKey: String, call: PineExpr.Call): PineTargetPlan {
     val dependencies = PineSecurityDependencies(script)
-    dependencies.visit(expression, scopeKey, emptySet())
-    return dependencies.plan(line)
+    val capture = script.securityCaptures["$scopeKey:${call.id}"]
+    capture?.values?.forEach { dependencies.visit(it.expression, it.scope, it.locals) }
+    dependencies.visit(expression, scopeKey, capture?.locals.orEmpty())
+    return dependencies.plan(call.line)
 }
 
 private class PineSecurityDependencies(private val script: PineScript) {

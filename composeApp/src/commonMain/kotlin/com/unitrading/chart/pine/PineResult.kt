@@ -54,7 +54,7 @@ internal enum class PineExtend { NONE, LEFT, RIGHT, BOTH }
 internal enum class PineLocation { ABOVE_BAR, BELOW_BAR, TOP, BOTTOM, ABSOLUTE }
 internal enum class PineShape {
     CIRCLE, TRIANGLE_UP, TRIANGLE_DOWN, ARROW_UP, ARROW_DOWN, CROSS, X_CROSS, DIAMOND, SQUARE, FLAG, TEXT,
-    LABEL_UP, LABEL_DOWN, LABEL_LEFT, LABEL_RIGHT, LABEL_UPPER_LEFT, LABEL_UPPER_RIGHT, LABEL_LOWER_LEFT, LABEL_LOWER_RIGHT;
+    LABEL_UP, LABEL_DOWN, LABEL_CENTER, LABEL_LEFT, LABEL_RIGHT, LABEL_UPPER_LEFT, LABEL_UPPER_RIGHT, LABEL_LOWER_LEFT, LABEL_LOWER_RIGHT;
 
     val isLabel: Boolean get() = this >= LABEL_UP
     val isSideLabel: Boolean get() = this >= LABEL_LEFT
@@ -88,7 +88,7 @@ internal sealed interface PineDrawing {
     data class Label(
         val x: Double, val y: Double, val byTime: Boolean, val location: PineLocation, val shape: PineShape,
         val color: Int?, val text: String, val textColor: Int?, val size: Float, override val onPrice: Boolean,
-        val tooltip: String = "",
+        val tooltip: String = "", val textAlign: PineTextAlign = PineTextAlign.CENTER,
     ) : PineDrawing
 
     data class Polyline(

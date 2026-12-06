@@ -27,12 +27,14 @@ internal val pineCollectionSignatures: Map<String, PineSignature> = mapOf(
     "matrix.rows" to pineSignature(1, "id"),
     "matrix.columns" to pineSignature(1, "id"),
     "matrix.row" to pineSignature(2, "id", "row"),
+    "matrix.add_row" to pineSignature(1, "id", "row", "array_id"),
+    "matrix.remove_row" to pineSignature(1, "id", "row"),
     "matrix.copy" to pineSignature(1, "id"),
 )
 
 /** Mutable contents are cloned with each realtime snapshot; references retain their identity. */
 internal class PineCollections(private val objects: PineObjects) {
-    private data class Matrix(val rows: Int, val columns: Int, val values: Array<Any?>)
+    private data class Matrix(val rows: Int, val columns: Int, val values: MutableList<Any?>)
     private val maps = mutableMapOf<PineMapRef, LinkedHashMap<Any, Any?>>()
     private val matrices = mutableMapOf<PineMatrixRef, Matrix>()
     private var nextId = 0
@@ -46,7 +48,7 @@ internal class PineCollections(private val objects: PineObjects) {
             data.forEach { (key, value) -> result[key] = clone(value) }
             copy.maps[ref] = result
         }
-        matrices.forEach { (ref, data) -> copy.matrices[ref] = data.copy(values = data.values.copyOf()) }
+        matrices.forEach { (ref, data) -> copy.matrices[ref] = data.copy(values = data.values.mapTo(ArrayList(data.values.size), ::clone)) }
     }
 
     fun call(name: String, args: PineArgs, arrays: PineArrays, charge: (Int) -> Unit, temporary: Boolean = false): Any? {
@@ -68,7 +70,7 @@ internal class PineCollections(private val objects: PineObjects) {
             val initial = if (args.has("initial_value")) args["initial_value"] else if (element == "bool") false else null
             validate(element, initial, args)
             val ref = PineMatrixRef(element, nextId++)
-            matrices[ref] = Matrix(rows, columns, Array(count.toInt()) { initial })
+            matrices[ref] = Matrix(rows, columns, MutableList(count.toInt()) { initial })
             elements += count.toInt(); charge(1 + count.toInt() / 16)
             return ref
         }
@@ -130,10 +132,39 @@ internal class PineCollections(private val objects: PineObjects) {
                         arrays.create(ref.elementType, List(data.columns) { column -> data.values[start + column] },
                             args.line, charge, temporary = temporary)
                     }
+                    "add_row" -> {
+                        val row = args.integer("row", data.rows, 0, data.rows)
+                        val added = if (args.has("array_id")) {
+                            val array = args["array_id"] as? PineArray ?: args.error("array_id 需要数组")
+                            if (array.type != ref.elementType) args.error("数组元素类型与矩阵不匹配")
+                            array.values
+                        } else List(data.columns) { if (ref.elementType == "bool") false else null }
+                        val columns = if (data.rows == 0 && data.columns == 0) added.size else data.columns
+                        if (added.size != columns) args.error("新增行的长度须与矩阵列数一致")
+                        if (data.rows >= MAX_COLLECTION_SIZE || data.values.size + columns > MAX_MATRIX_ELEMENTS ||
+                            elements + columns > MAX_COLLECTION_ELEMENTS) args.error("矩阵容量超过限制")
+                        val position = row * columns
+                        charge(columns + (data.values.size - position) / 16)
+                        data.values.addAll(position, added)
+                        elements += columns
+                        matrices[ref] = data.copy(rows = data.rows + 1, columns = columns)
+                        null
+                    }
+                    "remove_row" -> {
+                        val row = args.integer("row", data.rows - 1, 0, data.rows - 1)
+                        val start = row * data.columns
+                        val removed = data.values.subList(start, start + data.columns)
+                        val result = arrays.create(ref.elementType, removed, args.line, charge, temporary = temporary)
+                        charge((data.values.size - start) / 16)
+                        removed.clear()
+                        elements -= data.columns
+                        matrices[ref] = data.copy(rows = data.rows - 1)
+                        result
+                    }
                     "copy" -> {
                         if (maps.size + matrices.size >= MAX_COLLECTIONS || elements + data.values.size > MAX_COLLECTION_ELEMENTS) args.error("集合容量超过限制")
                         val result = PineMatrixRef(ref.elementType, nextId++)
-                        matrices[result] = data.copy(values = data.values.copyOf())
+                        matrices[result] = data.copy(values = data.values.toMutableList())
                         elements += data.values.size; charge(1 + data.values.size / 16); result
                     }
                     else -> args.error("不支持矩阵方法 $action")

@@ -47,9 +47,8 @@ internal val pineConstants: Map<String, Any> = buildMap {
     PineXloc.entries.forEach { put("xloc.${it.name.lowercase()}", it) }
     pineWeekdays.forEachIndexed { index, name -> put("dayofweek.$name", (index + 1).toDouble()) }
     PineDisplayFlag.entries.forEach { put("display.${it.name.lowercase()}", PineDisplay(it.bits)) }
-    PineTablePosition.entries.forEach { put("position.${it.name.lowercase()}", it) }
-    PineTextVertical.entries.forEach { put("text.align_${it.name.lowercase()}", it) }
-    put("text.align_center", PineTextAlign.CENTER)
+    PineTablePosition.entries.forEach { put("position.${it.name.lowercase()}", it.name.lowercase()) }
+    PineTextVertical.entries.forEach { put("text.align_${it.name.lowercase()}", it.name.lowercase()) }
     put("yloc.price", PineLocation.ABSOLUTE)
     put("yloc.abovebar", PineLocation.ABOVE_BAR)
     put("yloc.belowbar", PineLocation.BELOW_BAR)
@@ -76,12 +75,13 @@ internal val pineConstants: Map<String, Any> = buildMap {
         "labelup" to PineShape.LABEL_UP, "labeldown" to PineShape.LABEL_DOWN, "flag" to PineShape.FLAG,
     ).forEach { (name, shape) -> put("shape.$name", shape) }
     for (style in pineLabelStyles.keys) put("label.style_$style", style)
-    PineTextAlign.entries.forEach { put("text.align_${it.name.lowercase()}", it) }
+    PineTextAlign.entries.forEach { put("text.align_${it.name.lowercase()}", it.name.lowercase()) }
     put("format.mintick", "mintick")
     put("format.percent", "percent")
     put("format.volume", "volume")
     put("format.price", "price")
     put("format.inherit", "inherit")
+    for (option in listOf("on", "off", "default")) put("settlement_as_close.$option", option)
     for (name in listOf("freq_once_per_bar", "freq_once_per_bar_close", "freq_all")) put("alert.$name", name)
     for (field in listOf("earnings.actual", "earnings.standardized", "dividends.gross", "splits.denominator", "splits.numerator"))
         put(field, field)
@@ -163,12 +163,16 @@ internal data class PineScript(
     val usesMatrixRows: Boolean,
     val usesFootprint: Boolean,
     val usesWallClock: Boolean = false,
-    val localSplitCalls: Set<Int> = emptySet(),
+    val temporaryArrayCalls: Set<Int> = emptySet(),
     val declaredTimeframe: PineResolution? = null,
     val timeframeGaps: Boolean = true,
     val usesRequestBarLimit: Boolean = false,
     val declarationCount: Int = 0,
     val calculatedBars: Int = 0,
+    val securityCaptures: Map<String, PineSecurityCapturePlan> = emptyMap(),
+    val integerHistoryOffsets: Set<String> = emptySet(),
+    val integerPlotOffsets: Set<String> = emptySet(),
+    val tupleTypes: Map<String, PineSecurityType.Tuple> = emptyMap(),
 ) {
     val hasManyDeclarations get() = declarationCount > 512
 }
@@ -179,9 +183,9 @@ internal suspend fun pineScriptError(source: String, overrides: Map<String, Stri
     error.message
 }
 
-internal fun compilePine(source: String): PineScript = PineCompiler(parsePine(source), "timenow" in source).compile()
+internal fun compilePine(source: String): PineScript = PineCompiler(parsePine(source)).compile()
 
-private class PineCompiler(private val program: PineProgram, private val usesWallClock: Boolean) {
+private class PineCompiler(private val program: PineProgram) {
     private val arguments = mutableMapOf<Int, List<String>>()
     private var variables = 0
     private var visuals = 0
@@ -193,7 +197,9 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
     private val enumValues = linkedMapOf<String, PineEnumValue>()
     private val userTypes = linkedMapOf<String, PineStmt.TypeDef>()
     private val globalConstants = mutableMapOf<String, Any?>()
-    private val localSplitCalls = mutableSetOf<Int>()
+    private val temporaryArrayCalls = mutableSetOf<Int>()
+    private val customMethodNames = program.statements.filterIsInstance<PineStmt.Function>()
+        .filter { it.isMethod }.map { it.name }.toSet()
     private var compilingFunction: String? = null
     private var declaringType: String? = null
     private var firstDrawingLine: Int? = null
@@ -245,8 +251,10 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
             arguments.toMap(), booleanIfLines.toSet(), inputs.toList(),
             userFunctions.toMap(), typeAnalysis.methodCalls, booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
             typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls, typeAnalysis.securityTypes,
-            valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint, usesWallClock,
-            localSplitCalls.toSet(), declaredTimeframe, timeframeGaps, usesRequestBarLimit, variables, calculatedBars)
+            valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint, program.usesWallClock,
+            temporaryArrayCalls.toSet(), declaredTimeframe, timeframeGaps, usesRequestBarLimit, variables, calculatedBars,
+            securityCaptures = typeAnalysis.securityCaptures, integerHistoryOffsets = typeAnalysis.integerHistoryOffsets,
+            integerPlotOffsets = typeAnalysis.integerPlotOffsets, tupleTypes = typeAnalysis.tupleTypes)
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -254,9 +262,9 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
         val booleans = mutableSetOf<String>()
         val readOnly = mutableSetOf<String>()
         val series = mutableSetOf<String>()
-        val splitCalls = mutableMapOf<String, Int>()
+        val arrayCalls = mutableMapOf<String, Int>()
         fun contains(name: String): Boolean = name in locals || parent?.contains(name) == true
-        fun splitCall(name: String): Int? = if (name in locals) splitCalls[name] else parent?.splitCall(name)
+        fun arrayCall(name: String): Int? = if (name in locals) arrayCalls[name] else parent?.arrayCall(name)
         fun isBoolean(name: String): Boolean = if (name in locals) name in booleans else parent?.isBoolean(name) == true
         fun isSeries(name: String): Boolean = if (name in locals) name in series else parent?.isSeries(name) == true
         fun canAssign(name: String): Boolean {
@@ -290,12 +298,12 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
                     (statement.initializer as? PineExpr.Call)?.takeUnless { it.isMethod }?.let { registerInput(statement.name, it) }
                     val boolean = statement.declaredType == "bool" || isBoolean(statement.initializer, scope)
                     declare(statement.name, statement.line, scope)
-                    val split = statement.initializer as? PineExpr.Call
+                    val array = statement.initializer as? PineExpr.Call
                     // The result of a block is its last statement, which can return the array to its caller.
-                    if (scope.inFunction && !statement.persistent && index < statements.lastIndex &&
-                        split != null && !split.isMethod && split.name == "str.split") {
-                        scope.splitCalls[statement.name] = split.id
-                        localSplitCalls.add(split.id)
+                    if (!statement.persistent && index < statements.lastIndex && array != null && !array.isMethod &&
+                        (array.name == "array.from" || scope.inFunction && array.name == "str.split")) {
+                        scope.arrayCalls[statement.name] = array.id
+                        temporaryArrayCalls.add(array.id)
                     }
                     val reference = statement.declaredType?.let { it.startsWith("array<") || it.startsWith("matrix<") || it.startsWith("map<") } == true ||
                         statement.declaredType in setOf("line", "label", "box", "polyline", "linefill", "chart.point") ||
@@ -310,7 +318,7 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
                     if (statement.qualifier == "series" || isSeries(statement.initializer, scope)) scope.series.add(statement.name)
                 }
                 is PineStmt.Assign -> {
-                    scope.splitCall(statement.name)?.let(localSplitCalls::remove)
+                    scope.arrayCall(statement.name)?.let(temporaryArrayCalls::remove)
                     if (!scope.contains(statement.name)) throw PineException("未声明变量 ${statement.name}", statement.line)
                     if (!scope.canAssign(statement.name)) throw PineException("不能重新赋值常量、函数参数或函数中的全局变量 ${statement.name}", statement.line)
                     if (scope.isBoolean(statement.name) && statement.value.isConditionalValue())
@@ -318,7 +326,7 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
                     expression(statement.value, scope)
                 }
                 is PineStmt.FieldAssign -> {
-                    scope.splitCall(statement.path.substringBefore('.'))?.let(localSplitCalls::remove)
+                    scope.arrayCall(statement.path.substringBefore('.'))?.let(temporaryArrayCalls::remove)
                     if (!scope.contains(statement.path.substringBefore('.'))) throw PineException("未声明对象 ${statement.path.substringBefore('.')}", statement.line)
                     expression(statement.value, scope)
                 }
@@ -384,7 +392,9 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
             if (parameter.default != null) {
                 optional = true
                 expression(parameter.default, scope)
-                if (staticInput(parameter.default) === DynamicInput) throw PineException("函数默认参数须为常量", parameter.line)
+                if (staticInput(parameter.default) === DynamicInput &&
+                    (parameter.default as? PineExpr.Name)?.path !in pineMarketNames)
+                    throw PineException("函数默认参数须为常量或内置序列", parameter.line)
             } else if (optional) throw PineException("必填参数须在默认参数之前", parameter.line)
             declare(parameter.name, parameter.line, local)
             local.readOnly.add(parameter.name)
@@ -603,7 +613,7 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
             is PineExpr.ColorLiteral -> Unit
             is PineExpr.Name -> {
                 val path = expr.path
-                if (!readsArray || expr.parts != null) scope.splitCall(path.substringBefore('.'))?.let(localSplitCalls::remove)
+                if (!readsArray || expr.parts != null) scope.arrayCall(path.substringBefore('.'))?.let(temporaryArrayCalls::remove)
                 if (path != "na" && path !in pineConstants && path !in pineMarketNames && path !in enumValues &&
                     path !in pineDrawingEnumerations && !scope.contains(path) &&
                     !(expr.parts != null && scope.contains(expr.parts.first()))) {
@@ -630,7 +640,9 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
             }
             is PineExpr.Call -> {
                 if (expr.isMethod) {
-                    expr.arguments.forEach { expression(it.value, scope) }
+                    val method = expr.name.substringAfterLast('.')
+                    val readsReceiver = "array.$method" in pineArrayReaders && method !in customMethodNames
+                    expr.arguments.forEachIndexed { index, arg -> expression(arg.value, scope, readsArray = readsReceiver && index == 0) }
                     return
                 }
                 if (expr.name == "${declaringType}.new") throw PineException("类型字段默认值不能递归创建自身", expr.line)
@@ -664,7 +676,9 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
                     ?: throw PineException("不支持的函数 ${expr.name}", expr.line)
                 }
                 val names = pinePointDrawingSignatures[expr.name]?.let { alternate ->
-                    try { bindPineArguments(expr, signature) } catch (_: PineException) { bindPineArguments(expr, alternate) }
+                    try { bindPineArguments(expr, signature) } catch (numeric: PineException) {
+                        try { bindPineArguments(expr, alternate) } catch (_: PineException) { throw numeric }
+                    }
                 } ?: bindPineArguments(expr, signature)
                 if (expr.name in pineRequestSignatures && "calc_bars_count" in names) usesRequestBarLimit = true
                 arguments[expr.id] = names

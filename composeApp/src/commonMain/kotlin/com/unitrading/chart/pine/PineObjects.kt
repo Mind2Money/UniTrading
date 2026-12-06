@@ -8,7 +8,7 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     put("line.new", pineSignature(4, "x1", "y1", "x2", "y2", "xloc", "extend", "color", "style", "width", "force_overlay"))
     put("label.new", PineSignature(2,
         "x y text xloc yloc color style textcolor size textalign tooltip text_font_family force_overlay text_formatting".split(' '),
-        setOf("textalign", "text_font_family", "text_formatting")))
+        setOf("text_font_family", "text_formatting")))
     put("box.new", PineSignature(4,
         "left top right bottom border_color border_width border_style extend xloc bgcolor text text_size text_color text_halign text_valign text_wrap text_font_family force_overlay text_formatting".split(' '),
         setOf("text_wrap", "text_font_family", "text_formatting")))
@@ -48,6 +48,7 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     member("label", "set_xy", "x", "y")
     member("label", "set_xloc", "x", "xloc")
     member("label", "set_tooltip", "tooltip")
+    member("label", "set_textalign", "textalign")
     member("label", "set_point", "point")
 
     for (coordinate in listOf("left", "top", "right", "bottom")) {
@@ -221,7 +222,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
                 val point = coordinate("point", "x", "y")
                 PineDrawing.Label(point.x, point.y, byTime, labelLocation(), labelStyle(),
                     color("color", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("textcolor", PINE_WHITE), labelSize(), onPrice,
-                    text("tooltip").take(MAX_PINE_STRING))
+                    text("tooltip").take(MAX_PINE_STRING), textHorizontal("textalign", PineTextAlign.CENTER))
             }
             Kind.BOX -> {
                 val first = coordinate("top_left", "left", "top")
@@ -229,7 +230,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
                 PineDrawing.Box(first.x, first.y, second.x, second.y, byTime, enum("extend", PineExtend.NONE),
                     color("border_color", PINE_BLUE), enum("border_style", PineStroke.SOLID), integer("border_width", 1, 0, 100).toFloat(),
                     color("bgcolor", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("text_color", 0xFF363A45.toInt()),
-                    onPrice, textSize("text_size"), enum("text_halign", PineTextAlign.CENTER), textVertical())
+                    onPrice, textSize("text_size"), textHorizontal("text_halign", PineTextAlign.CENTER), textVertical())
             }
             Kind.POLYLINE -> {
                 val points = this["points"] as? PineArray ?: error("polyline.new 需要 array<chart.point>")
@@ -286,6 +287,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
             "set_textcolor" -> d.copy(textColor = color("textcolor"))
             "set_size" -> d.copy(size = labelSize())
             "set_tooltip" -> d.copy(tooltip = text("tooltip").take(MAX_PINE_STRING))
+            "set_textalign" -> d.copy(textAlign = textHorizontal("textalign", PineTextAlign.CENTER))
             else -> error("不支持的绘图对象函数 label.$op")
         }
     }
@@ -312,7 +314,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
             "set_bgcolor" -> d.copy(background = color("color"))
             "set_text" -> d.copy(text = text("text").take(MAX_PINE_TEXT))
             "set_text_color" -> d.copy(textColor = color("text_color"))
-            "set_text_halign" -> d.copy(textAlign = enum("text_halign", PineTextAlign.CENTER))
+            "set_text_halign" -> d.copy(textAlign = textHorizontal("text_halign", PineTextAlign.CENTER))
             "set_text_valign" -> d.copy(textVertical = textVertical())
             else -> error("不支持的绘图对象函数 box.$op")
         }
@@ -338,8 +340,17 @@ private fun PineArgs.labelStyle(): PineShape =
     (this["style"] as? String)?.let { pineLabelStyles[it] ?: error("参数 style 的标签样式无效") }
         ?: enum("style", PineShape.LABEL_DOWN)
 
-internal fun PineArgs.textVertical(): PineTextVertical =
-    if (this["text_valign"] == PineTextAlign.CENTER) PineTextVertical.CENTER else enum("text_valign", PineTextVertical.CENTER)
+internal fun PineArgs.textHorizontal(name: String, default: PineTextAlign): PineTextAlign {
+    if (!has(name)) return default
+    val value = text(name)
+    return PineTextAlign.entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: error("参数 $name 的对齐方式无效")
+}
+
+internal fun PineArgs.textVertical(): PineTextVertical {
+    if (!has("text_valign")) return PineTextVertical.CENTER
+    val value = text("text_valign")
+    return PineTextVertical.entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: error("参数 text_valign 的对齐方式无效")
+}
 
 private fun PineArgs.byTime() = enum("xloc", PineXloc.BAR_INDEX) == PineXloc.BAR_TIME
 

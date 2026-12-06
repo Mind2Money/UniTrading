@@ -11,11 +11,14 @@ internal fun parsePine(source: String): PineProgram {
         throw PineException("脚本长度不能超过 $MAX_PINE_SOURCE_LENGTH 个字符", 1)
     }
     val lexer = PineLexer(source)
-    val tokens = lexer.lex()
-    return PineParser(tokens).parse().copy(version = lexer.version ?: 6)
+    val linked = linkPineLibraries(lexer.lex())
+    return PineParser(linked.tokens).parse().copy(version = lexer.version ?: 6,
+        usesWallClock = linked.tokens.any { it.isSyntax("timenow") }, additionalTaSites = linked.additionalTaSites)
 }
 
-internal data class PineProgram(val statements: List<PineStmt>, val version: Int = 6)
+internal data class PineProgram(
+    val statements: List<PineStmt>, val version: Int = 6, val usesWallClock: Boolean = false, val additionalTaSites: Int = 0,
+)
 
 internal data class PineArg(val name: String?, val value: PineExpr)
 internal data class PineParameter(val name: String, val type: String?, val qualifier: String?, val default: PineExpr?, val line: Int)
@@ -131,6 +134,68 @@ private enum class Kind { WORD, NUMBER, STRING, COLOR, SYMBOL, NEWLINE, INDENT, 
 private data class Token(val kind: Kind, val text: String, val line: Int) {
     fun isSyntax(value: String): Boolean = (kind == Kind.WORD || kind == Kind.SYMBOL) && text == value
     fun fail(message: String): Nothing = throw PineException(message, line)
+}
+
+private data class PineLinkedSource(val tokens: List<Token>, val additionalTaSites: Int = 0)
+
+/** Link the bundled, versioned API without rewriting user text or moving its line numbers. */
+private fun linkPineLibraries(tokens: List<Token>): PineLinkedSource {
+    if (tokens.none { it.isSyntax("import") }) return PineLinkedSource(tokens)
+    val aliases = mutableMapOf<String, PineBundledLibrary>()
+    val user = mutableListOf<Token>()
+    var depth = 0
+    var index = 0
+    while (index < tokens.lastIndex) {
+        val token = tokens[index++]
+        when (token.kind) {
+            Kind.INDENT -> depth++
+            Kind.DEDENT -> depth--
+            else -> Unit
+        }
+        if (!token.isSyntax("import")) {
+            user.add(token)
+            continue
+        }
+        if (depth != 0 || user.lastOrNull()?.kind?.let { it !in setOf(Kind.NEWLINE, Kind.DEDENT) } == true)
+            token.fail("import 只能单独写在脚本顶层")
+        val start = index
+        while (index < tokens.lastIndex && tokens[index].kind != Kind.NEWLINE) index++
+        val parts = tokens.subList(start, index)
+        if (parts.size !in listOf(5, 7) || !parts[0].isIdentifier() || !parts[1].isSyntax("/") ||
+            !parts[2].isIdentifier() || !parts[3].isSyntax("/") || parts[4].kind != Kind.NUMBER ||
+            parts.size == 7 && (!parts[5].isSyntax("as") || !parts[6].isIdentifier()))
+            token.fail("库导入格式应为 import 作者/库名/版本 [as 别名]")
+        val version = parts[4].text.toIntOrNull()?.takeIf { it > 0 } ?: token.fail("库版本必须是正整数")
+        val path = "${parts[0].text}/${parts[2].text}/$version"
+        val library = pineBundledLibraries[path] ?: token.fail("暂不支持导入库 $path")
+        val alias = parts.getOrNull(6)?.text ?: parts[2].text
+        if (alias in aliases) token.fail("库别名 $alias 重复")
+        aliases[alias] = library
+        if (index < tokens.lastIndex) index++
+    }
+    val linked = mutableListOf<Token>()
+    val seen = mutableSetOf<PineBundledLibrary>()
+    var line = tokens.last().line
+    fun addLibrary(library: PineBundledLibrary) {
+        if (!seen.add(library)) return
+        library.dependencies.forEach { addLibrary(pineBundledLibraries.getValue(it)) }
+        val code = PineLexer(library.source).lex()
+        linked.addAll(code.dropLast(1).map { it.copy(line = it.line + line) })
+        line += code.last().line
+    }
+    aliases.values.forEach(::addLibrary)
+    index = 0
+    while (index < user.size) {
+        val token = user[index]
+        val member = user.getOrNull(index + 2)
+        val exported = if (token.kind == Kind.WORD && user.getOrNull(index - 1)?.isSyntax(".") != true &&
+            user.getOrNull(index + 1)?.isSyntax(".") == true && member?.kind == Kind.WORD)
+            aliases[token.text]?.symbols?.get(member.text) else null
+        linked.add(if (exported == null) token else token.copy(text = exported))
+        index += if (exported == null) 1 else 3
+    }
+    linked.add(tokens.last())
+    return PineLinkedSource(linked, seen.sumOf { it.additionalTaSites })
 }
 
 private fun Char.isDigitAscii(): Boolean = this in '0'..'9'
@@ -368,10 +433,11 @@ private val declarationTypes = setOf("int", "float", "bool", "string", "color", 
 private val reassignmentOperators = setOf(":=", "+=", "-=", "*=", "/=", "%=")
 private val callNamespaces = setOf(
     "array", "box", "chart", "color", "input", "label", "line", "linefill", "map", "math", "matrix",
-    "polyline", "request", "runtime", "str", "ta", "table", "timeframe", "footprint", "volume_row",
+    "polyline", "request", "runtime", "str", "ta", "table", "ticker", "timeframe", "footprint", "volume_row",
 )
 private val unsupportedWords = setOf("import", "export")
 private val syntaxWords = setOf("if", "else", "switch", "for", "while", "break", "continue", "to", "by", "in", "var", "varip", "const", "simple", "series", "enum", "type", "method", "not", "and", "or", "true", "false")
+private fun Token.isIdentifier(): Boolean = kind == Kind.WORD && text !in syntaxWords && text !in unsupportedWords
 
 private class PineParser(private val tokens: List<Token>) {
     private var position = 0
@@ -904,7 +970,6 @@ private class PineParser(private val tokens: List<Token>) {
         }
     }
 
-    private fun Token.isIdentifier(): Boolean = kind == Kind.WORD && text !in syntaxWords && text !in unsupportedWords
     private fun Token.isReassignment(): Boolean = kind == Kind.SYMBOL && text in reassignmentOperators
 
     private fun identifier(description: String): String {

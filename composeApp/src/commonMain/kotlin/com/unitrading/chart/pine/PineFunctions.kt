@@ -41,7 +41,7 @@ private fun mathParameter(name: String) = when (name) {
 internal val pineExtremeFunctions = setOf("ta.highest", "ta.lowest", "ta.highestbars", "ta.lowestbars")
 
 internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
-    for (name in listOf("ta.sma", "ta.wma", "ta.ema", "ta.rma", "ta.rsi", "ta.roc", "math.sum")) {
+    for (name in listOf("ta.sma", "ta.wma", "ta.ema", "ta.rma", "ta.rsi", "ta.roc", "ta.cci", "ta.mom", "ta.hma", "ta.mfi", "math.sum")) {
         put(name, pineSignature(2, "source", "length"))
     }
     put("ta.stdev", pineSignature(2, "source", "length", "biased"))
@@ -52,6 +52,11 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
         put(name, pineSignature(2, "source1", "source2"))
     }
     put("ta.atr", pineSignature(1, "length"))
+    put("ta.wpr", pineSignature(1, "length"))
+    put("ta.sar", pineSignature(3, "start", "inc", "max"))
+    put("ta.pivot_point_levels", pineSignature(2, "type", "anchor", "developing"))
+    put("ticker.modify", PineSignature(1, listOf("tickerid", "session", "adjustment", "backadjustment", "settlement_as_close"),
+        setOf("session", "adjustment", "backadjustment")))
     put("ta.tr", pineSignature(1, "handle_na"))
     put("ta.barssince", pineSignature(1, "condition"))
     put("ta.cum", pineSignature(1, "source"))
@@ -114,17 +119,20 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
  * first valid input; RMA/ATR/RSI use Wilder seeds. Changing a normally simple Wilder length reseeds
  * from recent inputs. An explicit `na` length masks the result without discarding the source history.
  */
-internal class PineFunctions(private val minimumTick: Double = Double.NaN, private val tickDecimals: Int = 0) {
+internal class PineFunctions(private val minimumTick: Double = Double.NaN, private val tickDecimals: Int = 0,
+    private val additionalSites: Int = 0) {
     private val sites = mutableMapOf<Int, Site>()
+    private val siteLimit = MAX_TA_SITES + additionalSites
 
     /** A realtime execution must start from the last closed bar's function state. */
-    fun checkpoint(): PineFunctions = PineFunctions(minimumTick, tickDecimals).also { copy ->
+    fun checkpoint(): PineFunctions = PineFunctions(minimumTick, tickDecimals, additionalSites).also { copy ->
         sites.forEach { (id, site) -> copy.sites[id] = site.checkpoint() }
     }
 
     fun call(name: String, id: Int, args: PineArgs, bar: Int, trueRange: Double, high: Double, low: Double,
-        volume: Double = Double.NaN, close: Double = Double.NaN, sessionChanged: Boolean = false, charge: (Int) -> Unit): Any? = when (name) {
-        "ta.sma", "ta.wma", "ta.stdev", "math.sum" -> site(id, args, ::RollingSite).run {
+        volume: Double = Double.NaN, close: Double = Double.NaN, sessionChanged: Boolean = false,
+        open: Double = Double.NaN, charge: (Int) -> Unit): Any? = when (name) {
+        "ta.sma", "ta.wma", "ta.stdev", "ta.cci", "math.sum" -> site(id, args, ::RollingSite).run {
             advance(bar, charge)
             evaluate(name, args.number("source"), args.period(), name != "ta.stdev" || args.bool("biased", true), charge)
         }
@@ -169,11 +177,11 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
                 offset
             }
         }
-        "ta.change", "ta.roc" -> {
+        "ta.change", "ta.roc", "ta.mom" -> {
             val source = args["source"]
             val roc = name == "ta.roc"
             if (!isMissing(source) && source !is Double && (roc || source !is Boolean)) args.error("参数 source 类型不支持")
-            val length = args.period(default = if (roc) Double.NaN else 1.0)
+            val length = args.period(default = if (name == "ta.change") 1.0 else Double.NaN)
             val previous = site(id, args, ::LagSite).run {
                 put(bar, source)
                 length?.let { get(bar - it) }
@@ -215,9 +223,26 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
             advance(bar, charge)
             evaluate(bar, args.number("source"), volume, args.period(), charge)
         }
+        "ta.hma" -> site(id, args, ::HmaSite).evaluate(bar, args.number("source"), args.period(), charge)
+        "ta.mfi" -> site(id, args, ::MoneyFlowSite).run {
+            advance(bar, charge)
+            evaluate(bar, args.number("source"), volume, args.period(), charge)
+        }
+        "ta.sar" -> site(id, args, ::SarSite).run {
+            advance(bar, charge)
+            evaluate(high, low, close, args.number("start"), args.number("inc"), args.number("max"))
+        }
+        "ta.pivot_point_levels" -> site(id, args, ::PivotLevelsSite).run {
+            advance(bar, charge)
+            evaluate(args, open, high, low, close)
+        }
         "ta.stoch" -> site(id, args, ::StochSite).run {
             advance(bar, charge)
             evaluate(bar, args.number("source"), args.number("peak"), args.number("valley"), args.period("period"), charge)
+        }
+        "ta.wpr" -> site(id, args, ::StochSite).run {
+            advance(bar, charge)
+            evaluate(bar, close, high, low, args.period(), charge) - 100.0
         }
         "ta.dmi" -> site(id, args, ::DmiSite).run {
             advance(bar, charge)
@@ -350,7 +375,7 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
     private inline fun <reified S : Site> site(id: Int, args: PineArgs, create: () -> S): S {
         val existing = sites[id]
         if (existing != null) return existing as? S ?: args.error("Pine 函数位置重复")
-        if (sites.size >= MAX_TA_SITES) args.error("有状态 Pine 函数位置不能超过 $MAX_TA_SITES 个")
+        if (sites.size >= siteLimit) args.error("有状态 Pine 函数位置不能超过 $siteLimit 个")
         return create().also { sites[id] = it }
     }
 }
@@ -498,6 +523,14 @@ private class RollingSite : Site() {
             "math.sum" -> current.sum
             "ta.sma" -> current.sum / length
             "ta.wma" -> current.weighted / (length * (length + 1.0) / 2.0)
+            "ta.cci" -> {
+                val mean = current.sum / length
+                val count = length - if (source.isFinite()) 1 else 0
+                charge(count)
+                var deviation = if (source.isFinite()) abs(source - mean) else 0.0
+                for (offset in 0 until count) deviation += abs(history[offset] - mean)
+                ((source - mean) / (0.015 * deviation / length)).finiteOrNa()
+            }
             else -> {
                 val divisor = if (biased) length else length - 1
                 if (divisor == 0) Double.NaN else sqrt(maxOf(0.0, current.m2) / divisor)
@@ -667,6 +700,158 @@ private class VwmaSite : Site() {
         val numerator = weighted.evaluate("ta.sma", source * volume, length, true, charge)
         val denominator = volumes.evaluate("ta.sma", volume, length, true, charge)
         return if (denominator == 0.0) Double.NaN else numerator / denominator
+    }
+}
+
+private class HmaSite : Site() {
+    private var short = RollingSite()
+    private var full = RollingSite()
+    private var smooth = RollingSite()
+
+    override fun checkpoint(): Site = copied(HmaSite()).also {
+        it.short = short.checkpoint() as RollingSite
+        it.full = full.checkpoint() as RollingSite
+        it.smooth = smooth.checkpoint() as RollingSite
+    }
+
+    fun evaluate(bar: Int, source: Double, length: Int?, charge: (Int) -> Unit): Double {
+        short.advance(bar, charge); full.advance(bar, charge); smooth.advance(bar, charge)
+        val fast = short.evaluate("ta.wma", source, length?.let { maxOf(1, it / 2) }, true, charge)
+        val slow = full.evaluate("ta.wma", source, length, true, charge)
+        return smooth.evaluate("ta.wma", 2.0 * fast - slow, length?.let { roundUp(sqrt(it.toDouble())).toInt() }, true, charge)
+    }
+}
+
+private class MoneyFlowSite : Site() {
+    private var positive = RollingSite()
+    private var negative = RollingSite()
+    private var previous = Double.NaN
+    private var pending = Double.NaN
+
+    override fun checkpoint(): Site = copied(MoneyFlowSite()).also {
+        it.positive = positive.checkpoint() as RollingSite
+        it.negative = negative.checkpoint() as RollingSite
+        it.previous = previous; it.pending = pending
+    }
+
+    override fun commit(charge: (Int) -> Unit) { previous = pending }
+
+    fun evaluate(bar: Int, source: Double, volume: Double, length: Int?, charge: (Int) -> Unit): Double {
+        positive.advance(bar, charge); negative.advance(bar, charge)
+        pending = source
+        val change = source - previous
+        val flow = source * volume
+        val up = positive.evaluate("math.sum", if (change <= 0.0) 0.0 else flow, length, true, charge)
+        val down = negative.evaluate("math.sum", if (change >= 0.0) 0.0 else flow, length, true, charge)
+        return 100.0 - 100.0 / (1.0 + up / down)
+    }
+}
+
+private class SarSite : Site() {
+    private data class Prices(val high: Double, val low: Double, val close: Double)
+    private data class Trend(val rising: Boolean, val stop: Double, val extreme: Double, val acceleration: Double)
+    private var previous: Prices? = null
+    private var earlier: Prices? = null
+    private var current: Prices? = null
+    private var committed: Trend? = null
+    private var pending: Trend? = null
+
+    override fun checkpoint(): Site = copied(SarSite()).also {
+        it.previous = previous; it.earlier = earlier; it.current = current
+        it.committed = committed; it.pending = pending
+    }
+
+    override fun commit(charge: (Int) -> Unit) { earlier = previous; previous = current; committed = pending }
+
+    fun evaluate(high: Double, low: Double, close: Double, start: Double, inc: Double, max: Double): Double {
+        current = Prices(high, low, close)
+        val prior = previous ?: return Double.NaN
+        val base = committed ?: if (close > prior.close) Trend(true, prior.low, high, start)
+            else Trend(false, prior.high, low, start)
+        var rising = base.rising
+        var extreme = base.extreme
+        var acceleration = base.acceleration
+        var stop = base.stop + acceleration * (extreme - base.stop)
+        val reversal = if (rising) stop > low else stop < high
+        if (reversal) {
+            rising = !rising
+            stop = if (rising) minOf(low, extreme) else maxOf(high, extreme)
+            extreme = if (rising) high else low
+            acceleration = start
+        } else if (committed != null && (if (rising) high > extreme else low < extreme)) {
+            extreme = if (rising) high else low
+            acceleration = minOf(acceleration + inc, max)
+        }
+        stop = if (rising) minOf(stop, prior.low, earlier?.low ?: prior.low)
+            else maxOf(stop, prior.high, earlier?.high ?: prior.high)
+        pending = Trend(rising, stop, extreme, acceleration)
+        return stop
+    }
+}
+
+internal data class PinePivotValues(val levels: List<Any?>)
+
+private class PivotLevelsSite : Site() {
+    private data class Period(val open: Double, val high: Double, val low: Double, val close: Double)
+    private var period: Period? = null
+    private var pending: Period? = null
+    private var static: PinePivotValues? = null
+    private var pendingStatic: PinePivotValues? = null
+
+    override fun checkpoint(): Site = copied(PivotLevelsSite()).also {
+        it.period = period; it.pending = pending; it.static = static; it.pendingStatic = pendingStatic
+    }
+
+    override fun commit(charge: (Int) -> Unit) { period = pending; static = pendingStatic }
+
+    fun evaluate(args: PineArgs, open: Double, high: Double, low: Double, close: Double): PinePivotValues {
+        val type = args.text("type")
+        if (type !in pivotTypes) args.error("不支持的枢轴点类型 $type")
+        val developing = args.bool("developing")
+        if (type == "Woodie" && developing) args.error("Woodie 不支持 developing=true")
+        val previous = period
+        val anchor = args.bool("anchor")
+        val next = if (anchor || previous == null) Period(open, high, low, close)
+            else Period(previous.open, maxOf(previous.high, high), minOf(previous.low, low), close)
+        pending = next
+        pendingStatic = if (anchor && previous != null) levels(type, previous, open) else static
+        return if (developing) levels(type, next, open) else pendingStatic ?: missing
+    }
+
+    private fun levels(type: String, p: Period, open: Double): PinePivotValues {
+        val h = p.high; val l = p.low; val c = p.close
+        val range = h - l
+        val central = (h + l + c) / 3.0
+        val values = when (type) {
+            "Traditional" -> listOf(central, 2 * central - l, 2 * central - h,
+                central + range, central - range, 2 * central + h - 2 * l, 2 * central - 2 * h + l,
+                3 * central + h - 3 * l, 3 * central - 3 * h + l, 4 * central + h - 4 * l, 4 * central - 4 * h + l)
+            "Fibonacci" -> listOf(central, central + .382 * range, central - .382 * range,
+                central + .618 * range, central - .618 * range, central + range, central - range)
+            "Classic" -> listOf(central, 2 * central - l, 2 * central - h, central + range, central - range,
+                central + 2 * range, central - 2 * range, central + 3 * range, central - 3 * range)
+            "Woodie" -> {
+                val center = (h + l + 2 * open) / 4.0
+                val r3 = h + 2 * (center - l); val s3 = l - 2 * (h - center)
+                listOf(center, 2 * center - l, 2 * center - h, center + range, center - range, r3, s3, r3 + range, s3 - range)
+            }
+            "DM" -> {
+                val base = h + l + c + when { c > p.open -> h; c < p.open -> l; else -> c }
+                listOf(base / 4.0, base / 2.0 - l, base / 2.0 - h)
+            }
+            else -> {
+                val width = 1.1 * range
+                val r5 = (h * c / l).finiteOrNa()
+                listOf(central, c + width / 12, c - width / 12, c + width / 6, c - width / 6,
+                    c + width / 4, c - width / 4, c + width / 2, c - width / 2, r5, 2 * c - r5)
+            }
+        }
+        return PinePivotValues(values + missing.levels.take(11 - values.size))
+    }
+
+    private companion object {
+        val pivotTypes = setOf("Traditional", "Fibonacci", "Classic", "Woodie", "DM", "Camarilla")
+        val missing = PinePivotValues(List(11) { null })
     }
 }
 
@@ -1134,14 +1319,14 @@ private fun alpha(args: PineArgs, default: Double): Int? {
     return roundUp((100.0 - transparency) * 255.0 / 100.0).toInt()
 }
 
-private val decimalFormat = Regex("[#0]{1,12}(?:\\.[#0]{1,10})?%?")
+private val decimalFormat = Regex("[#0]{1,12}(?:\\.[#0]{1,16})?%?")
 private val numberText = Regex("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 /** Locale-independent masks with `#`, `0`, a decimal point and optional trailing `%`. */
 private fun stringify(args: PineArgs, charge: (Int) -> Unit, minimumTick: Double, tickDecimals: Int): String {
     val format = args.text("format")
     charge(format.length)
-    if (format.isNotEmpty() && format != "percent" && format != "volume" && format != "mintick" && (format.length > 24 || !decimalFormat.matches(format))) {
+    if (format.isNotEmpty() && format != "percent" && format != "volume" && format != "mintick" && (format.length > 30 || !decimalFormat.matches(format))) {
         args.error("str.tostring() 不支持该格式；可使用 0.00、#.##%、format.percent 或 format.volume")
     }
     val value = args["value"]
