@@ -19,6 +19,33 @@ class PineRealtimeTest {
     )
     private fun PineResult.last(plot: Int) = plots[plot].values.last()
 
+    @Test fun volumeIndicesAndExtremaForkFromTheLastClosedBar() {
+        val worker = session("""
+            plot(ta.accdist)
+            plot(ta.nvi)
+            plot(ta.pvi)
+            plot(ta.nvi[1])
+            plot(ta.highestbars(close, 3))
+        """)
+        val bars = listOf(
+            candle(0, 10000).copy(high = 11000, low = 9000, volume = 100),
+            candle(1, 11000).copy(low = 10000, volume = 80),
+            candle(2, 9900).copy(high = 11000, volume = 120),
+        )
+        val first = assertNotNull(worker.update(bars, realtime = true, lastConfirmed = false))
+        val changed = bars.dropLast(1) + bars.last().copy(close = 11000)
+        val tick = assertNotNull(worker.update(changed, realtime = true, lastConfirmed = false))
+        assertEquals(-40.0, first.last(0))
+        assertEquals(1.1, first.last(1), 1e-12)
+        assertEquals(0.9, first.last(2), 1e-12)
+        assertEquals(-1.0, first.last(4))
+        assertEquals(200.0, tick.last(0))
+        assertEquals(1.1, tick.last(1), 1e-12)
+        assertEquals(1.0, tick.last(2), 1e-12)
+        assertEquals(1.1, tick.last(3), 1e-12)
+        assertEquals(0.0, tick.last(4))
+    }
+
     @Test fun calculatedBarsLimitsStartupHistoryWhileNewLiveBarsAccumulate() {
         val code = compilePine("""
             //@version=6

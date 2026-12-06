@@ -438,7 +438,7 @@ private val callNamespaces = setOf(
     "polyline", "request", "runtime", "str", "ta", "table", "ticker", "timeframe", "footprint", "volume_row",
 )
 private val unsupportedWords = setOf("import", "export")
-private val syntaxWords = setOf("if", "else", "switch", "for", "while", "break", "continue", "to", "by", "in", "var", "varip", "const", "simple", "series", "enum", "type", "method", "not", "and", "or", "true", "false")
+private val syntaxWords = setOf("if", "else", "switch", "for", "while", "break", "continue", "to", "by", "in", "var", "varip", "const", "simple", "series", "enum", "method", "not", "and", "or", "true", "false")
 private fun Token.isIdentifier(): Boolean = kind == Kind.WORD && text !in syntaxWords && text !in unsupportedWords
 
 private class PineParser(private val tokens: List<Token>) {
@@ -470,7 +470,7 @@ private class PineParser(private val tokens: List<Token>) {
             match("break") -> { expect(Kind.NEWLINE, "break 后应结束语句"); PineStmt.Break(start.line) }
             match("continue") -> { expect(Kind.NEWLINE, "continue 后应结束语句"); PineStmt.Continue(start.line) }
             match("enum") -> enumDefinition(start, depth)
-            match("type") -> userTypeDefinition(start, depth)
+            start.isSyntax("type") && next.isIdentifier() -> userTypeDefinition(advance(), depth)
             match("method") -> function(start, depth, isMethod = true)
             isFunctionHeader() -> function(start, depth)
             start.isSyntax("[") && isTupleDeclaration() -> tupleDeclaration(start, depth)

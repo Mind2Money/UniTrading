@@ -94,7 +94,7 @@ internal val pineMarketNames = setOf(
     "timeframe.period", "timeframe.multiplier", "timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday", "timeframe.isdaily",
     "timeframe.isweekly", "timeframe.ismonthly", "timeframe.isdwm", "year",
     "barstate.isfirst", "barstate.islast", "barstate.isnew", "barstate.ishistory", "barstate.isrealtime", "barstate.isconfirmed",
-    "barstate.islastconfirmedhistory", "ta.tr",
+    "barstate.islastconfirmedhistory", "ta.tr", "ta.accdist", "ta.nvi", "ta.pvi",
 ) + pineDateFields
 
 private val indicatorSignature = visual(1,
@@ -252,7 +252,8 @@ private class PineCompiler(private val program: PineProgram) {
             userFunctions.toMap(), typeAnalysis.methodCalls, booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
             typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls, typeAnalysis.securityTypes,
             valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint, program.usesWallClock,
-            temporaryArrayCalls.toSet(), declaredTimeframe, timeframeGaps, usesRequestBarLimit, variables, calculatedBars,
+            temporaryArrayCalls.toSet(), declaredTimeframe, timeframeGaps, usesRequestBarLimit,
+            maxOf(variables, typeAnalysis.runtimeVariables), calculatedBars,
             securityCaptures = typeAnalysis.securityCaptures, integerHistoryOffsets = typeAnalysis.integerHistoryOffsets,
             integerPlotOffsets = typeAnalysis.integerPlotOffsets, tupleTypes = typeAnalysis.tupleTypes)
     }

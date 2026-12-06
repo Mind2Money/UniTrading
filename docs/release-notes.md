@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- Pine 新增指定版本的 `TradingView/ZigZag/7`，并补齐 `TradingView/ta/11` 的 KAMA、PMO、Special K 和 Ulcer Index。支持 Auto Fib 与 Auto Pitchfork 用到的函数参数和坐标对象。
+- Pine 新增 ALMA、相关系数、RCI、平均绝对偏差、百分位排名、最近秩百分位、SWMA、TSI、A/D、NVI 和 PVI。最高与最低值及其柱偏移使用滚动计算，支持可变周期和并列极值时取最近柱。
 - Pine 预先识别行情名称，数组求和、均值和极值直接遍历原数据。Zigzag 提前结束已无法确认的枢轴检查，候选价格达不到反转阈值时跳过投影查找。
 - Pine 支持 TradingView 部分指定版本的内置指标依赖库，覆盖 Aroon Oscillator、Chandelier Exit、Relative Volume at Time、Technical Ratings、Up/Down Volume 和 Zigzag 所用的导出接口。库源码随应用提供。
 - 增加 `ta.mfi()`、`ta.sar()` 和枢轴点计算，支持矩阵增删行。跨周期请求可重算不可变局部参数，并返回由基本类型组成的数组。使用日线数据时，枢轴点读取行情源存储的收盘值。
@@ -38,6 +40,8 @@
 
 ## English
 
+- Bundle `TradingView/ZigZag/7` and add KAMA, PMO, Special K, and Ulcer Index exports from `TradingView/ta/11`. Support the function parameters and chart points used by Auto Fib and Auto Pitchfork.
+- Add ALMA, correlation, RCI, mean absolute deviation, percent rank, nearest-rank percentile, SWMA, TSI, A/D, NVI, and PVI. Roll highs, lows, and their bar offsets forward with variable lookbacks and resolve offset ties to the newest bar.
 - Resolve market names before execution and scan arrays directly for sums, averages, and extrema. Zigzag exits failed pivot checks early and skips its projection search when the strongest candidate falls below the reversal threshold.
 - Bundle selected, version-pinned TradingView library exports used by Aroon Oscillator, Chandelier Exit, Relative Volume at Time, Technical Ratings, Up/Down Volume, and Zigzag.
 - Add `ta.mfi()`, `ta.sar()`, pivot point levels, and matrix row insertion and removal. Cross-timeframe requests reevaluate immutable local bindings and can return arrays of fundamental types. Daily pivot calculations use the close stored by the data provider.

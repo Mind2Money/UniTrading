@@ -5,7 +5,7 @@
 // Sources: https://www.tradingview.com/script/BICzyhq0-ta/ (versions 7, 8, 9, 11)
 //          https://www.tradingview.com/script/cZnSLls2-RelativeValue/ (version 2)
 //          https://www.tradingview.com/script/jDWyb5PG-TechnicalRating/ (version 3)
-//          https://www.tradingview.com/script/bzIRuGXC-ZigZag/ (version 9)
+//          https://www.tradingview.com/script/bzIRuGXC-ZigZag/ (versions 7 and 9)
 // Only the APIs needed by the bundled indicators and their dependencies are included.
 // Names are qualified internally. Examples and unrelated exports are omitted.
 
@@ -151,6 +151,56 @@ __tvTa11_aroon(simple int length) =>
 __tvTa11_chandelier(series int length, simple int atrLength, series float mult) =>
     float atr = ta.atr(atrLength) * mult
     [ta.highest(length) - atr, ta.lowest(length) + atr]
+
+__tvTa11_ewma(series float source, series float alpha) =>
+    if alpha < 0
+        runtime.error("Invalid smoothing factor. The value must not be negative.")
+    float result = na
+    result := alpha * source + (1.0 - alpha) * nz(result[1], source)
+
+__tvTa11_changePercent(series float newValue, series float oldValue) =>
+    float result = 100 * (newValue - oldValue) / oldValue
+
+__tvTa11_ema2(series float source, series float length) =>
+    if length < 1
+        runtime.error(str.format("Invalid length ({0}). The value must be greater than or equal to 1.", length))
+    float alpha  = 2.0 / (math.max(1.0, length) + 1.0)
+    float result = __tvTa11_ewma(source, alpha)
+
+__tvTa11_er(series float source, series int length) =>
+    float absChange  = math.abs(ta.change(source, length))
+    float sumChanges = math.sum(math.abs(ta.change(source)), length)
+    float result = sumChanges == 0.0 ? 0.0 : absChange / sumChanges
+
+__tvTa11_kama(series float source, series int erLen, series float fastLen, series float slowLen) =>
+    float alphaFast = 2.0 / (fastLen + 1.0)
+    float alphaSlow = 2.0 / (slowLen + 1.0)
+    float alpha     = math.pow(__tvTa11_er(source, erLen) * (alphaFast - alphaSlow) + alphaSlow, 2)
+    float result    = __tvTa11_ewma(source, alpha)
+
+__tvTa11_pmo(series float source, series float length1, series float length2, series float sigLen) =>
+    float roc    = ta.roc(source, 1)
+    float __tvTa11_pmo    = __tvTa11_ewma(10.0 * __tvTa11_ewma(roc, 2.0 / length1), 2.0 / length2)
+    float signal = __tvTa11_ema2(__tvTa11_pmo, sigLen)
+    [__tvTa11_pmo, signal]
+
+__tvTa11_rms(series float source, series int length) =>
+    float result = math.sqrt(math.sum(math.pow(source, 2), length) / length)
+
+__tvTa11_specialK(series float source, series int sigLen1, series int sigLen2) =>
+    float sk = (
+                  ta.sma(ta.roc(source, 10), 10) + ta.sma(ta.roc(source,  40),  50) + ta.sma(ta.roc(source, 195), 130)
+         + 2.0 * (ta.sma(ta.roc(source, 15), 10) + ta.sma(ta.roc(source,  65),  65) + ta.sma(ta.roc(source, 265), 130))
+         + 3.0 * (ta.sma(ta.roc(source, 20), 10) + ta.sma(ta.roc(source,  75),  75) + ta.sma(ta.roc(source, 390), 130))
+         + 4.0 * (ta.sma(ta.roc(source, 30), 15) + ta.sma(ta.roc(source, 100), 100) + ta.sma(ta.roc(source, 530), 195))
+    )
+    float signal = ta.sma(ta.sma(sk, sigLen1), sigLen2)
+    [sk, signal]
+
+__tvTa11_ulcerIndex(series float source, series int length) =>
+    float highest  = ta.highest(source, length)
+    float drawdown = __tvTa11_changePercent(source, highest)
+    float result   = __tvTa11_rms(drawdown, length)
 """.trimIndent()
 
 private val technicalRating3 = """
@@ -252,6 +302,191 @@ __tvRating3_ratingStatus(series float ratingValue, series float strongBound = 0.
         ratingValue >  strongBound => "Strong\nBuy "
         ratingValue >  weakBound   => "Buy"
         =>                            "Neutral"
+""".trimIndent()
+
+private val zigZag7 = """
+type __tvZigZag7_Settings
+    float  devThreshold = 5.0
+    int    depth = 10
+    color  lineColor = #2962FF
+    bool   extendLast = true
+    bool   displayReversalPrice = true
+    bool   displayCumulativeVolume = true
+    bool   displayReversalPriceChange = true
+    string differencePriceMode = "Absolute"
+    bool   draw = true
+    bool   allowZigZagOnOneBar = true
+
+
+type __tvZigZag7_Pivot
+    line        ln
+    label       lb
+    bool        isHigh
+    float       vol
+    chart.point start
+    chart.point end
+
+
+type __tvZigZag7_ZigZag
+    __tvZigZag7_Settings     settings
+    array<__tvZigZag7_Pivot> pivots
+    float        sumVol = 0
+    __tvZigZag7_Pivot        extend = na
+
+
+
+__tvZigZag7_findPivotPoint(series float src, series int length, simple bool isHigh) =>
+    float pivotPrice = nz(src[length])
+    if length == 0
+        chart.point.new(time, bar_index, pivotPrice)
+    else if length * 2 <= bar_index
+        bool isFound = true
+        for i = 0 to length - 1
+            if (isHigh and src[i] > pivotPrice) or (not isHigh and src[i] < pivotPrice)
+                isFound := false
+                break
+        for i = length + 1 to 2 * length
+            if (isHigh and src[i] >= pivotPrice) or (not isHigh and src[i] <= pivotPrice)
+                isFound := false
+                break
+        if isFound
+            chart.point.new(time[length], bar_index[length], pivotPrice)
+
+
+__tvZigZag7_calcDev(series float basePrice, series float price) =>
+    float result = 100 * (price - basePrice) / math.abs(basePrice)
+
+
+__tvZigZag7_priceRotationDiff(series float start, series float end, __tvZigZag7_Settings settings) =>
+    float  diff    = end - start
+    string sign    = math.sign(diff) > 0 ? "+" : ""
+    string diffStr = switch settings.differencePriceMode
+        "Absolute" => str.tostring(diff, format.mintick)
+        =>            str.tostring(diff * 100 / start, format.percent)
+    string result  = str.format("({0}{1})", sign, diffStr)
+
+
+__tvZigZag7_priceRotationAggregate(series float start, series float end, series float vol, __tvZigZag7_Settings settings) =>
+    string str = ""
+    if settings.displayReversalPrice
+        str += str.tostring(end, format.mintick) + " "
+    if settings.displayReversalPriceChange
+        str += __tvZigZag7_priceRotationDiff(start, end, settings) + " "
+    if settings.displayCumulativeVolume
+        str += "\n" + str.tostring(vol, format.volume)
+    str
+
+
+__tvZigZag7_makePivotLabel(series bool isHigh, chart.point point, __tvZigZag7_Settings settings) =>
+    if settings.displayReversalPrice or settings.displayReversalPriceChange or settings.displayCumulativeVolume
+        [yloc, txtColor] = switch
+            isHigh => [yloc.abovebar, color.green]
+            =>        [yloc.belowbar, color.red]
+        label.new(point, style = label.style_none, xloc = xloc.bar_time, yloc = yloc, textcolor = txtColor)
+
+
+method updatePivot(__tvZigZag7_Pivot this, chart.point end, float vol, __tvZigZag7_Settings settings) =>
+    this.end := end
+    this.vol := vol
+    if not na(this.lb)
+        this.lb.set_point(this.end)
+        this.lb.set_text(__tvZigZag7_priceRotationAggregate(this.start.price, this.end.price, this.vol, settings))
+    this.ln.set_second_point(this.end)
+
+
+__tvZigZag7_newPivot(
+     series chart.point start, series chart.point end, series float vol, series bool isHigh, series __tvZigZag7_Settings settings
+ ) =>
+    __tvZigZag7_Pivot p = __tvZigZag7_Pivot.new(na, na, isHigh, vol, start, end)
+    if settings.draw
+        p.ln := line.new(start, end, xloc = xloc.bar_time, color = settings.lineColor, width = 2)
+        p.lb := __tvZigZag7_makePivotLabel(isHigh, end, settings)
+    p.updatePivot(end, vol, settings)
+    p
+
+
+method delete(series __tvZigZag7_Pivot this) =>
+    if not na(this.ln)
+        this.ln.delete()
+    if not na(this.lb)
+        this.lb.delete()
+
+
+method isMorePrice(series __tvZigZag7_Pivot this, series chart.point point) =>
+    int m = this.isHigh ? 1 : -1
+    bool result = point.price * m > this.end.price * m
+
+
+method lastPivot(series __tvZigZag7_ZigZag this) =>
+    int numberOfPivots = this.pivots.size()
+    __tvZigZag7_Pivot result = numberOfPivots > 0 ? this.pivots.get(numberOfPivots - 1) : na
+
+
+method updateLastPivot(series __tvZigZag7_ZigZag this, series chart.point point) =>
+    __tvZigZag7_Pivot lastPivot = this.lastPivot()
+    if this.pivots.size() == 1
+        lastPivot.start := point
+        if this.settings.draw
+            lastPivot.ln.set_first_point(point)
+    lastPivot.updatePivot(point, lastPivot.vol + this.sumVol, this.settings)
+    this.sumVol := 0
+
+
+method newPivotFound(series __tvZigZag7_ZigZag this, series __tvZigZag7_Pivot new) =>
+    this.pivots.push(new)
+    this.sumVol := 0
+
+
+method newPivotPointFound(series __tvZigZag7_ZigZag this, simple bool isHigh, series chart.point point) =>
+    bool result = false
+    __tvZigZag7_Pivot lastPivot = this.lastPivot()
+    if not na(lastPivot)
+        if lastPivot.isHigh == isHigh
+            if lastPivot.isMorePrice(point)
+                this.updateLastPivot(point)
+                result := true
+        else
+            float dev = __tvZigZag7_calcDev(lastPivot.end.price, point.price)
+            if (not lastPivot.isHigh and dev >= this.settings.devThreshold) or
+                 (lastPivot.isHigh and dev <= -1 * this.settings.devThreshold)
+                this.newPivotFound(__tvZigZag7_newPivot(lastPivot.end, point, this.sumVol, isHigh, this.settings))
+                result := true
+    else
+        this.newPivotFound(__tvZigZag7_newPivot(point, point, this.sumVol, isHigh, this.settings))
+        result := true
+    result
+
+
+method tryFindPivot(
+     series __tvZigZag7_ZigZag this, series float src, simple bool isHigh, series int depth, series bool registerPivot = true
+ ) =>
+    chart.point point = __tvZigZag7_findPivotPoint(src, depth, isHigh)
+    bool result = not na(point) and registerPivot ? this.newPivotPointFound(isHigh, point) : false
+
+
+method update(series __tvZigZag7_ZigZag this) =>
+    int depth = math.max(2, math.floor(this.settings.depth / 2))
+    this.sumVol += nz(volume[depth])
+    bool somethingChanged = this.tryFindPivot(high, true, depth)
+    somethingChanged := this.tryFindPivot(
+         low, false, depth, this.settings.allowZigZagOnOneBar or not somethingChanged
+     ) or somethingChanged
+    __tvZigZag7_Pivot lastPivot = this.lastPivot()
+    float remVol = math.sum(volume, math.max(depth, 1))
+    if this.settings.extendLast and barstate.islast and not na(lastPivot)
+        bool isHigh = not lastPivot.isHigh
+        float curSeries = isHigh ? high : low
+        chart.point end = chart.point.new(time, bar_index, curSeries)
+        if na(this.extend) or somethingChanged
+            if not na(this.extend)
+                this.extend.delete()
+            this.extend := __tvZigZag7_newPivot(lastPivot.end, end, this.sumVol, isHigh, this.settings)
+        this.extend.updatePivot(end, this.sumVol + remVol, this.settings)
+    somethingChanged
+
+
+__tvZigZag7_newInstance(series __tvZigZag7_Settings settings = na) =>
+    __tvZigZag7_ZigZag result = __tvZigZag7_ZigZag.new(na(settings) ? __tvZigZag7_Settings.new() : settings, array.new<__tvZigZag7_Pivot>())
 """.trimIndent()
 
 private val zigZag9 = """
@@ -572,10 +807,18 @@ internal val pineBundledLibraries = mapOf(
         "ao" to "__tvTa9_ao", "ichimoku" to "__tvTa9_ichimoku", "stochFull" to "__tvTa9_stochFull",
         "stochRsi" to "__tvTa9_stochRsi", "uo" to "__tvTa9_uo",
     )),
-    "TradingView/ta/11" to PineBundledLibrary(ta11, mapOf("aroon" to "__tvTa11_aroon", "chandelier" to "__tvTa11_chandelier")),
+    "TradingView/ta/11" to PineBundledLibrary(ta11, mapOf(
+        "aroon" to "__tvTa11_aroon", "chandelier" to "__tvTa11_chandelier",
+        "changePercent" to "__tvTa11_changePercent", "ema2" to "__tvTa11_ema2", "er" to "__tvTa11_er", "rms" to "__tvTa11_rms",
+        "kama" to "__tvTa11_kama", "pmo" to "__tvTa11_pmo", "specialK" to "__tvTa11_specialK", "ulcerIndex" to "__tvTa11_ulcerIndex",
+    )),
     "TradingView/TechnicalRating/3" to PineBundledLibrary(technicalRating3, mapOf(
         "calcRatingAll" to "__tvRating3_calcRatingAll", "countRising" to "__tvRating3_countRising", "ratingStatus" to "__tvRating3_ratingStatus",
     ), dependencies = listOf("TradingView/ta/9"), additionalTaSites = 32),
+    "TradingView/ZigZag/7" to PineBundledLibrary(zigZag7, mapOf(
+        "Settings" to "__tvZigZag7_Settings", "Pivot" to "__tvZigZag7_Pivot", "ZigZag" to "__tvZigZag7_ZigZag",
+        "newInstance" to "__tvZigZag7_newInstance",
+    )),
     "TradingView/ZigZag/9" to PineBundledLibrary(zigZag9, mapOf(
         "Settings" to "__tvZigZag9_Settings", "Pivot" to "__tvZigZag9_Pivot", "ZigZag" to "__tvZigZag9_ZigZag",
         "newInstance" to "__tvZigZag9_newInstance",

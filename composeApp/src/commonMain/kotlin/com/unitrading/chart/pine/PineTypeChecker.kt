@@ -13,7 +13,8 @@ internal sealed interface PineSecurityType {
 internal data class PineTypeAnalysis(val arrayTypes: Map<String, String>, val booleanConditionals: Set<String>, val booleanCalls: Set<String>,
     val securityTypes: Map<String, PineSecurityType>, val methodCalls: Map<String, PineMethodCall>,
     val usesMatrixRows: Boolean, val usesFootprint: Boolean, val securityCaptures: Map<String, PineSecurityCapturePlan>,
-    val integerHistoryOffsets: Set<String>, val integerPlotOffsets: Set<String>, val tupleTypes: Map<String, PineSecurityType.Tuple>)
+    val integerHistoryOffsets: Set<String>, val integerPlotOffsets: Set<String>, val tupleTypes: Map<String, PineSecurityType.Tuple>,
+    val runtimeVariables: Int)
 
 internal data class PineMethodCall(
     val name: String, val arguments: List<String>, val function: PineStmt.Function? = null,
@@ -39,6 +40,7 @@ internal class PineTypeChecker(
     private val integerPlotOffsets = mutableSetOf<String>()
     private val tupleTypes = mutableMapOf<String, PineSecurityType.Tuple>()
     private val methodCalls = mutableMapOf<String, PineMethodCall>()
+    private val variablesByRuntimeScope = mutableMapOf<String, Int>()
     private var usesMatrixRows = false
     private var usesFootprint = false
     private val activeFunctions = mutableSetOf<Int>()
@@ -75,7 +77,7 @@ internal class PineTypeChecker(
         analyze(program.statements, Scope(null, null, "root"), Qualifier.CONST, resultUsed = false)
         return PineTypeAnalysis(arrayTypes.toMap(), booleanConditionals.toSet(), booleanCalls.toSet(),
             securityTypes.toMap(), methodCalls.toMap(), usesMatrixRows, usesFootprint, securityCaptures.toMap(),
-            integerHistoryOffsets.toSet(), integerPlotOffsets.toSet(), tupleTypes.toMap())
+            integerHistoryOffsets.toSet(), integerPlotOffsets.toSet(), tupleTypes.toMap(), variablesByRuntimeScope.values.sum())
     }
 
     private fun report(message: String, line: Int) { if (checking) throw PineException(message, line) }
@@ -236,6 +238,10 @@ internal class PineTypeChecker(
             }
             is PineStmt.Break, is PineStmt.Continue -> ValueType("void")
         } }
+        // A function's variables occupy separate history slots at each invocation site.
+        if (checking && "/definition:" !in scope.path && scope.variables.isNotEmpty()) {
+            variablesByRuntimeScope[scope.path] = scope.variables.size
+        }
         return result
     }
 
@@ -715,6 +721,24 @@ internal class PineTypeChecker(
                 integer(name, limit)
             }
             if (call.name == "ta.linreg") integer("offset", Qualifier.SIMPLE)
+            if (call.name == "ta.alma") {
+                for (parameter in listOf("offset", "sigma")) {
+                    numeric(parameter)
+                    requireQualifier(arg(parameter), Qualifier.SIMPLE, call.line, "参数 $parameter")
+                }
+                args["floor"]?.let {
+                    requireType(it, "bool", call.line, "floor")
+                    requireQualifier(it, Qualifier.SIMPLE, call.line, "floor")
+                }
+            }
+            if (call.name == "ta.percentile_nearest_rank") {
+                numeric("percentage")
+                requireQualifier(arg("percentage"), Qualifier.SIMPLE, call.line, "percentage")
+            }
+            if (call.name == "ta.tsi") {
+                integer("short_length", Qualifier.SIMPLE)
+                integer("long_length", Qualifier.SIMPLE)
+            }
             args["condition"]?.let { requireType(it, "bool", call.line, "${call.name} 条件") }
             args["anchor"]?.let { requireType(it, "bool", call.line, "${call.name} 的 anchor") }
             if (call.name == "ta.valuewhen" && arg("source").kind !in setOf("int", "float", "bool", "color", "unknown"))

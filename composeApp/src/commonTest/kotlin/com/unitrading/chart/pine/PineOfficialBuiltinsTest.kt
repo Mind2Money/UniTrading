@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlin.math.sqrt
 
 class PineOfficialBuiltinsTest {
     private val market = Instrument("TEST", "Test", "Futures", 2, tickValueMicrosPerLot = 1)
@@ -155,5 +156,47 @@ class PineOfficialBuiltinsTest {
         assertEquals(PineStroke.DASHED, projection.pattern)
         assertEquals(104.0, projection.y1)
         assertEquals(101.0, projection.y2)
+    }
+
+    @Test fun zigzagSevenExtendsItsLastPivotWhileNineRequiresAProjection() {
+        val bars = listOf(100L, 102L, 104L, 103L, 102L, 101L, 102L).mapIndexed { i, price ->
+            val value = price * 100
+            Candle(i * Timeframe.M1.millis, value, value, value, value, 10)
+        }
+        val result = run("""
+            import TradingView/ZigZag/7 as Old
+            import TradingView/ZigZag/9 as New
+            var old = Old.newInstance(Old.Settings.new(5.0, 4, extendLast=true))
+            var latest = New.newInstance(New.Settings.new(5.0, 4, projectionPivots=true))
+            old.update()
+            latest.update()
+            plot(na(old.extend) ? na : old.extend.end.price)
+            plot(na(latest.projection) ? na : latest.projection.end.price)
+        """, bars)
+        val line = result.drawings.filterIsInstance<PineDrawing.Line>().single { it.x1 != it.x2 }
+        assertEquals(PineStroke.SOLID, line.pattern)
+        assertEquals(104.0, line.y1)
+        assertEquals(102.0, line.y2)
+        assertEquals(102.0, result.plots[0].values.last())
+        assertTrue(result.plots[1].values.last().isNaN())
+    }
+
+    @Test fun taElevenExportsUseTheVersionedSmoothingAndDrawdown() {
+        val bars = listOf(1_000L, 1_100L, 1_300L, 1_200L).mapIndexed { i, price ->
+            Candle(i * Timeframe.M1.millis, price, price, price, price, 10)
+        }
+        val plots = run("""
+            import TradingView/ta/11 as TV
+            plot(TV.kama(close, 2, 2, 30))
+            [pmo, signal] = TV.pmo(close, 4, 2, 3)
+            plot(pmo)
+            plot(signal)
+            plot(TV.ulcerIndex(close, 2))
+        """, bars).plots
+        val smoothing = (2.0 / 3 - 2.0 / 31) / 3 + 2.0 / 31
+        assertEquals(13 - smoothing * smoothing, plots[0].values.last(), 1e-10)
+        assertEquals(100.0, plots[1].values[1], 1e-10)
+        assertEquals(100.0, plots[2].values[1], 1e-10)
+        assertEquals(100 / (13 * sqrt(2.0)), plots[3].values.last(), 1e-10)
     }
 }

@@ -237,6 +237,7 @@ internal class PineRuntime(
 
     private val factor = pinePriceFactor(instrument)
     private val scope = Scope(null, "root")
+    private val volumeSeries = mutableMapOf<String, Series>()
     private val argumentFrames = mutableListOf<PineArgs>()
     private var argumentDepth = 0
     private var scopeCount = 0
@@ -378,6 +379,7 @@ internal class PineRuntime(
             }
         }
         cloneScope(scope, copy.scope)
+        volumeSeries.forEach { (name, series) -> copy.volumeSeries[name] = series.checkpoint(nextCandles.size, emptyMap()) }
         copy.scopeCount = scopeCount
         copy.callSiteCount = callSiteCount
         copy.intrabarCount = intrabarCount
@@ -768,8 +770,41 @@ internal class PineRuntime(
             "barstate.ishistory" -> !states[index].realtime
             "barstate.isrealtime" -> states[index].realtime
             "ta.tr" -> trueRange(index)
+            "ta.accdist", "ta.nvi", "ta.pvi" -> volumeIndicator(name, index)
             else -> null
         }
+    }
+
+    private fun volumeIndicator(name: String, index: Int): Double {
+        val series = volumeSeries.getOrPut(name) { newSeries() }
+        if (index <= series.last) return series.get(index) as? Double ?: Double.NaN
+        val accumulation = name == "ta.accdist"
+        val positive = name == "ta.pvi"
+        var total = series.get(series.last) as? Double ?: if (accumulation) 0.0 else 1.0
+        chargeWork(1 + (index - series.last) / 4)
+        for (i in series.last + 1..index) {
+            if (i % 256 == 0) checkCancelled()
+            val current = candles[i]
+            val volume = current.volume
+            if (accumulation) {
+                if (volume != null && current.high != current.low) {
+                    val range = current.high.toDouble() - current.low
+                    total += (2.0 * current.close - current.low - current.high) / range * volume
+                }
+            } else {
+                // The reference indices seed from 1 when the prior value is zero or missing.
+                if (total == 0.0 || !total.isFinite()) total = 1.0
+                val previous = candles.getOrNull(i - 1)
+                if (volume != null && current.close != 0L && previous != null && previous.close != 0L) {
+                    val previousVolume = previous.volume ?: 0L
+                    if (if (positive) volume > previousVolume else volume < previousVolume) {
+                        total += (current.close.toDouble() - previous.close) / previous.close * total
+                    }
+                }
+            }
+            series.set(i, total, charge)
+        }
+        return total
     }
 
     private fun trueRange(index: Int): Double {
