@@ -47,7 +47,7 @@ internal val pineConstants: Map<String, Any> = buildMap {
     pineWeekdays.forEachIndexed { index, name -> put("dayofweek.$name", (index + 1).toDouble()) }
     PineDisplayFlag.entries.forEach { put("display.${it.name.lowercase()}", PineDisplay(it.bits)) }
     PineTablePosition.entries.forEach { put("position.${it.name.lowercase()}", it) }
-    PineTableVertical.entries.forEach { put("text.align_${it.name.lowercase()}", it) }
+    PineTextVertical.entries.forEach { put("text.align_${it.name.lowercase()}", it) }
     put("text.align_center", PineTextAlign.CENTER)
     put("yloc.price", PineLocation.ABSOLUTE)
     put("yloc.abovebar", PineLocation.ABOVE_BAR)
@@ -149,6 +149,7 @@ internal data class PineScript(
     val booleanIfLines: Set<Int>,
     val inputs: List<PineInputSpec>,
     val userFunctions: Map<String, PineStmt.Function>,
+    val methodCalls: Map<String, PineMethodCall>,
     val booleanFunctions: Set<String>,
     val arrayConstructTypes: Map<String, String>,
     val enumValues: Map<String, PineEnumValue>,
@@ -177,6 +178,7 @@ private class PineCompiler(private val program: PineProgram) {
     private val booleanIfLines = mutableSetOf<Int>()
     private val inputs = mutableListOf<PineInputSpec>()
     private val userFunctions = linkedMapOf<String, PineStmt.Function>()
+    private val userMethods = mutableMapOf<String, MutableList<PineStmt.Function>>()
     private val booleanFunctions = mutableSetOf<String>()
     private val enumValues = linkedMapOf<String, PineEnumValue>()
     private val userTypes = linkedMapOf<String, PineStmt.TypeDef>()
@@ -188,7 +190,9 @@ private class PineCompiler(private val program: PineProgram) {
 
     fun compile(): PineScript {
         val indicatorIndex = program.statements.indexOfFirst {
-            ((it as? PineStmt.Evaluate)?.expression as? PineExpr.Call)?.name == "indicator"
+            ((it as? PineStmt.Evaluate)?.expression as? PineExpr.Call)?.let { call ->
+                !call.isMethod && call.name == "indicator"
+            } == true
         }
         val first = program.statements.getOrNull(indicatorIndex)?.let { (it as? PineStmt.Evaluate)?.expression as? PineExpr.Call }
         if (first?.name != "indicator") {
@@ -196,7 +200,7 @@ private class PineCompiler(private val program: PineProgram) {
         }
         indicator = first
         block(program.statements, Scope(null))
-        val typeAnalysis = PineTypeChecker(program, arguments, userFunctions, enumValues, userTypes).check()
+        val typeAnalysis = PineTypeChecker(program, arguments, userFunctions, userMethods, enumValues, userTypes).check()
         val values = arguments.getValue(first.id).zip(first.arguments.map { constant(it.value) }).toMap()
         val args = PineArgs(first.line, values)
         val title = args.text("title").trim()
@@ -214,7 +218,7 @@ private class PineCompiler(private val program: PineProgram) {
         return PineScript(program, args.text("shorttitle").trim().ifEmpty { title }.take(96), args.bool("overlay"),
             args.integer("max_lines_count", 50, 1, 500), args.integer("max_labels_count", 50, 1, 500),
             args.integer("max_boxes_count", 50, 1, 500), arguments.toMap(), booleanIfLines.toSet(), inputs.toList(),
-            userFunctions.toMap(), booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
+            userFunctions.toMap(), typeAnalysis.methodCalls, booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
             typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls, typeAnalysis.securityTypes,
             valueFormat, precision, explicitPlotZorder, behindChart)
     }
@@ -255,7 +259,7 @@ private class PineCompiler(private val program: PineProgram) {
                     if (statement.declaredType == "bool" && statement.initializer.isConditionalValue())
                         booleanIfLines.add(statement.initializer.line)
                     expression(statement.initializer, scope)
-                    (statement.initializer as? PineExpr.Call)?.let { registerInput(statement.name, it) }
+                    (statement.initializer as? PineExpr.Call)?.takeUnless { it.isMethod }?.let { registerInput(statement.name, it) }
                     val boolean = statement.declaredType == "bool" || isBoolean(statement.initializer, scope)
                     declare(statement.name, statement.line, scope)
                     val reference = statement.declaredType?.let { it.startsWith("array<") || it.startsWith("matrix<") || it.startsWith("map<") } == true ||
@@ -332,8 +336,8 @@ private class PineCompiler(private val program: PineProgram) {
     }
 
     private fun function(statement: PineStmt.Function, scope: Scope) {
-        if (scope.parent != null || statement.name in userFunctions || statement.name in pineFunctionSignatures ||
-            statement.name in pineInputSignatures || statement.name in visualSignatures || statement.name == "indicator") {
+        if (scope.parent != null || !statement.isMethod && (statement.name in userFunctions || statement.name in pineFunctionSignatures ||
+                statement.name in pineInputSignatures || statement.name in visualSignatures || statement.name == "indicator")) {
             throw PineException("函数 ${statement.name} 重复或不在顶层", statement.line)
         }
         if (statement.parameters.size > 32) throw PineException("函数参数最多 32 个", statement.line)
@@ -350,17 +354,27 @@ private class PineCompiler(private val program: PineProgram) {
             if (parameter.type == "bool") local.booleans.add(parameter.name)
             if (parameter.qualifier != "simple") local.series.add(parameter.name)
         }
-        userFunctions[statement.name] = statement
+        if (statement.isMethod) {
+            val overloads = userMethods.getOrPut(statement.name) { mutableListOf() }
+            if (overloads.any { existing ->
+                    existing.parameters.size == statement.parameters.size &&
+                        existing.parameters.zip(statement.parameters).all { (a, b) -> a.type == b.type && a.qualifier == b.qualifier }
+                }) throw PineException("method ${statement.name} 的参数类型重复", statement.line)
+            overloads.add(statement)
+        } else {
+            userFunctions[statement.name] = statement
+        }
         val previous = compilingFunction
-        compilingFunction = statement.name
+        compilingFunction = statement.name.takeUnless { statement.isMethod }
         try { block(statement.body, local) } finally { compilingFunction = previous }
-        if (returnsBoolean(statement.body, local)) booleanFunctions.add(statement.name)
+        if (!statement.isMethod && returnsBoolean(statement.body, local)) booleanFunctions.add(statement.name)
     }
 
     private fun isSeries(expr: PineExpr, scope: Scope): Boolean = when (expr) {
         is PineExpr.Literal, is PineExpr.ColorLiteral -> false
         is PineExpr.Name -> scope.isSeries(expr.path) || expr.path in pineMarketNames &&
             !expr.path.startsWith("syminfo.") && !expr.path.startsWith("timeframe.") && !expr.path.startsWith("chart.")
+        is PineExpr.Field -> true
         is PineExpr.Unary -> isSeries(expr.value, scope)
         is PineExpr.Binary -> isSeries(expr.left, scope) || isSeries(expr.right, scope)
         is PineExpr.Choose -> isSeries(expr.condition, scope) || isSeries(expr.yes, scope) || isSeries(expr.no, scope)
@@ -504,15 +518,15 @@ private class PineCompiler(private val program: PineProgram) {
         is PineExpr.Binary -> expr.operator in setOf("and", "or", "==", "!=", "<", "<=", ">", ">=")
         is PineExpr.Choose -> isBoolean(expr.yes, scope) || isBoolean(expr.no, scope)
         is PineExpr.History -> isBoolean(expr.value, scope)
-        is PineExpr.Call -> expr.name in booleanFunctions || expr.name in setOf("bool", "na", "input.bool", "timeframe.change", "ta.cross", "ta.crossover", "ta.crossunder",
+        is PineExpr.Call -> !expr.isMethod && (expr.name in booleanFunctions || expr.name in setOf("bool", "na", "input.bool", "timeframe.change", "ta.cross", "ta.crossover", "ta.crossunder",
             "array.includes", "str.contains", "str.startswith", "str.endswith") ||
             expr.name in setOf("ta.change", "ta.valuewhen") && arguments[expr.id]?.indexOf("source")?.let { index ->
                 index >= 0 && isBoolean(expr.arguments[index].value, scope)
-            } == true
+            } == true)
         is PineExpr.IfValue -> returnsBoolean(expr.conditional.thenBranch, scope) || returnsBoolean(expr.conditional.elseBranch, scope)
         is PineExpr.SwitchValue -> expr.conditional.cases.any { returnsBoolean(it.body, scope) }
         is PineExpr.Tuple, is PineExpr.LoopValue -> false
-        is PineExpr.ColorLiteral -> false
+        is PineExpr.ColorLiteral, is PineExpr.Field -> false
     }
 
     private fun returnsBoolean(statements: List<PineStmt>, parent: Scope): Boolean {
@@ -548,6 +562,7 @@ private class PineCompiler(private val program: PineProgram) {
                 !scope.contains(expr.path) && !(expr.path.contains('.') && scope.contains(expr.path.substringBefore('.')))) {
                 throw PineException("不支持或未声明的名称 ${expr.path}", expr.line)
             }
+            is PineExpr.Field -> expression(expr.receiver, scope)
             is PineExpr.Unary -> expression(expr.value, scope)
             is PineExpr.Binary -> { expression(expr.left, scope); expression(expr.right, scope) }
             is PineExpr.Choose -> { expression(expr.condition, scope); expression(expr.yes, scope); expression(expr.no, scope) }
@@ -566,6 +581,10 @@ private class PineCompiler(private val program: PineProgram) {
                 expression(expr.value, scope); expression(expr.offset, scope)
             }
             is PineExpr.Call -> {
+                if (expr.isMethod) {
+                    expr.arguments.forEach { expression(it.value, scope) }
+                    return
+                }
                 if (expr.name == "${declaringType}.new") throw PineException("类型字段默认值不能递归创建自身", expr.line)
                 val signature = when (expr.name) {
                     "indicator" -> if (expr.id == indicator.id) indicatorSignature else throw PineException("只能声明一个 indicator", expr.line)
@@ -594,7 +613,7 @@ private class PineCompiler(private val program: PineProgram) {
                     } }
                     ?: throw PineException("不支持的函数 ${expr.name}", expr.line)
                 }
-                arguments[expr.id] = bind(expr, signature)
+                arguments[expr.id] = bindPineArguments(expr, signature)
                 expr.arguments.forEach { expression(it.value, scope) }
             }
         }
@@ -613,41 +632,6 @@ private class PineCompiler(private val program: PineProgram) {
         return fifth is PineColor || sixth is PineColor
     }
 
-    private fun bind(call: PineExpr.Call, signature: PineSignature): List<String> {
-        val seen = mutableSetOf<String>()
-        var named = false
-        val names = call.arguments.mapIndexed { index, argument ->
-            val name = argument.name?.let { name ->
-                named = true
-                when {
-                    call.name == "fill" && name == "hline1" -> "plot1"
-                    call.name == "fill" && name == "hline2" -> "plot2"
-                    call.name in setOf("array.get", "array.set", "array.remove") && name in setOf("row", "key") -> "index"
-                    else -> name
-                }
-            } ?: run {
-                if (named) throw PineException("位置参数不能放在命名参数之后", call.line)
-                val pivot = call.name in setOf("ta.pivothigh", "ta.pivotlow") && call.arguments.size == 2 &&
-                    call.arguments.none { it.name == "source" }
-                val position = if (pivot) index + 1 else index
-                signature.parameters.getOrNull(position) ?: throw PineException("${call.name} 的参数过多", call.line)
-            }
-            if (name !in signature.parameters || name in signature.unsupported) throw PineException("${call.name} 不支持参数 $name", call.line)
-            if (!seen.add(name)) throw PineException("参数 $name 重复", call.line)
-            name
-        }
-        for (name in signature.parameters.take(signature.required)) {
-            if (name !in seen && !(call.name in setOf("ta.highest", "ta.lowest") && name == "source" && "length" in seen)) {
-                throw PineException("${call.name} 缺少参数 $name", call.line)
-            }
-        }
-        if (call.name in setOf("ta.pivothigh", "ta.pivotlow")) {
-            for (required in listOf("leftbars", "rightbars")) if (required !in seen)
-                throw PineException("${call.name} 缺少参数 $required", call.line)
-        }
-        return names
-    }
-
     private fun constant(expr: PineExpr): Any? = when (expr) {
         is PineExpr.Literal -> expr.value
         is PineExpr.Unary -> when (expr.operator) {
@@ -659,6 +643,42 @@ private class PineCompiler(private val program: PineProgram) {
         else -> staticInput(expr).let { if (it === DynamicInput) throw PineException("indicator 参数必须是常量", expr.line) else it }
     }
 }
+
+internal fun bindPineArguments(call: PineExpr.Call, signature: PineSignature): List<String> {
+    val seen = mutableSetOf<String>()
+    var named = false
+    val names = call.arguments.mapIndexed { index, argument ->
+        val name = argument.name?.let { name ->
+            named = true
+            when {
+                call.name == "fill" && name == "hline1" -> "plot1"
+                call.name == "fill" && name == "hline2" -> "plot2"
+                call.name in setOf("array.get", "array.set", "array.remove") && name in setOf("row", "key") -> "index"
+                else -> name
+            }
+        } ?: run {
+            if (named) throw PineException("位置参数不能放在命名参数之后", call.line)
+            val pivot = call.name in setOf("ta.pivothigh", "ta.pivotlow") && call.arguments.size == 2 &&
+                call.arguments.none { it.name == "source" }
+            val position = if (pivot) index + 1 else index
+            signature.parameters.getOrNull(position) ?: throw PineException("${call.name} 的参数过多", call.line)
+        }
+        if (name !in signature.parameters || name in signature.unsupported) throw PineException("${call.name} 不支持参数 $name", call.line)
+        if (!seen.add(name)) throw PineException("参数 $name 重复", call.line)
+        name
+    }
+    for (name in signature.parameters.take(signature.required)) {
+        if (name !in seen && !(call.name in pineExtremeFunctions && name == "source" && "length" in seen)) {
+            throw PineException("${call.name} 缺少参数 $name", call.line)
+        }
+    }
+    if (call.name in setOf("ta.pivothigh", "ta.pivotlow")) {
+        for (required in listOf("leftbars", "rightbars")) if (required !in seen)
+            throw PineException("${call.name} 缺少参数 $required", call.line)
+    }
+    return names
+}
+
 
 internal class PineArgs(val line: Int, private val values: Map<String, Any?>) {
     fun has(name: String) = name in values

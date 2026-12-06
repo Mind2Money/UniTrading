@@ -36,6 +36,9 @@ private object PineContinue : RuntimeException()
 private const val MAX_RUNTIME_SERIES = 512
 private const val MAX_RUNTIME_SCOPES = 256
 private const val MAX_RUNTIME_CALL_SITES = 2048
+private const val MAX_HISTORICAL_WORK = 40_000_000
+private const val MAX_HISTORICAL_BAR_WORK = 25_000
+private const val MAX_LAST_BAR_WORK = 500_000
 
 /** Snapshot replay makes the changing last bar deterministic: no speculative object or variable survives a replay. */
 internal fun runPine(
@@ -73,6 +76,7 @@ internal class PineRuntime(
 
     private class Series(size: Int, val carry: Boolean, val intrabar: Boolean = false, var isBoolean: Boolean = false) {
         private val values = arrayOfNulls<Any?>(size)
+        private var holdsArrays = false
         var scopeEntry = -1
         var last = -1
             private set
@@ -80,6 +84,7 @@ internal class PineRuntime(
         fun get(index: Int): Any? = if (index < 0) null else values[if (carry && last >= 0) minOf(index, last) else index]
         fun set(bar: Int, value: Any?, charge: (Int) -> Unit) {
             if (value is Boolean) isBoolean = true
+            if (value is PineArray) holdsArrays = true
             if (carry && last >= 0 && bar > last + 1) {
                 charge(bar - last - 1)
                 values.fill(values[last], last + 1, bar)
@@ -89,10 +94,15 @@ internal class PineRuntime(
         }
 
         fun checkpoint(size: Int, arrays: Map<PineArray, PineArray>): Series = Series(size, carry, intrabar, isBoolean).also { copy ->
-            for (index in 0 until minOf(size, values.size)) {
-                val value = values[index]
-                copy.values[index] = if (value is PineArray) arrays[value] ?: value else value
+            val end = minOf(size, values.size, last + 1)
+            values.copyInto(copy.values, endIndex = end)
+            if (holdsArrays && arrays.isNotEmpty()) {
+                for (index in 0 until end) {
+                    val value = values[index]
+                    if (value is PineArray) copy.values[index] = arrays[value] ?: value
+                }
             }
+            copy.holdsArrays = holdsArrays
             copy.scopeEntry = scopeEntry
             copy.last = last
         }
@@ -117,7 +127,7 @@ internal class PineRuntime(
     }
     private var tables = PineTables(script.overlay)
     private var visuals = PineVisuals(script.overlay, candles, factor)
-    private val states = MutableList(candles.size) { PineBarState() }
+    private val states = PineBarState().let { initial -> MutableList(candles.size) { initial } }
     private var intrabarSeeds: Map<String, PineIntrabarValue> = emptyMap()
     private val appliedSeeds = mutableSetOf<String>()
     private val restoredArrays = mutableMapOf<PineArray, PineArray>()
@@ -139,10 +149,10 @@ internal class PineRuntime(
         totalWork += cost
         barWork += cost
         untilCancellationCheck -= cost
-        // Profiles can build their geometry on the last bar. Keep the historical per-bar limit
-        // and the total limit while allowing a larger final-bar calculation.
-        val barLimit = if (states[bar].last) 500_000 else 25_000
-        if (totalWork > 20_000_000 || barWork > barLimit) throw PineException("脚本计算量超过限制", activeLine)
+        // Indicators such as Volume Profile build their geometry on the last bar.
+        val barLimit = if (states[bar].last) MAX_LAST_BAR_WORK else MAX_HISTORICAL_BAR_WORK
+        if (barWork > barLimit) throw PineException("单根 K 线的脚本计算量超过限制", activeLine)
+        if (totalWork > MAX_HISTORICAL_WORK) throw PineException("脚本累计计算量超过限制", activeLine)
         if (untilCancellationCheck <= 0) {
             checkCancelled()
             untilCancellationCheck = 512
@@ -420,6 +430,7 @@ internal class PineRuntime(
                 PineColor(if (hex.length == 8) (value ushr 8) or (value shl 24) else value or 0xFF000000.toInt())
             }
             is PineExpr.Name -> name(expr, scope, bar)
+            is PineExpr.Field -> records.get(eval(expr.receiver, scope), expr.name, expr.line)
             is PineExpr.Unary -> {
                 val value = eval(expr.value, scope)
                 when (expr.operator) {
@@ -606,19 +617,25 @@ internal class PineRuntime(
     }
 
     private fun call(call: PineExpr.Call, scope: Scope): Any? {
-        if (call.name == "indicator") return null
-        if (call.name in pineRequestSignatures) return security(call, scope)
-        val names = script.arguments.getValue(call.id)
+        if (!call.isMethod && call.name == "indicator") return null
+        if (!call.isMethod && call.name in pineRequestSignatures) return security(call, scope)
+        val site = "${scope.key}:${call.id}"
+        val method = if (call.isMethod) script.methodCalls[site]
+            ?: throw PineException("无法确定方法 ${call.name} 的接收类型", call.line) else null
+        val name = method?.name ?: call.name
+        val names = method?.arguments ?: script.arguments.getValue(call.id)
         val values = buildMap { call.arguments.forEachIndexed { index, arg -> put(names[index], eval(arg.value, scope)) } }
         activeLine = call.line
         val args = PineArgs(call.line, values)
+        val function = if (method == null) script.userFunctions[name] else method.function
+        if (function != null) return userFunction(function, call, args, scope, site)
         val candle = candles[bar]
-        when (call.name) {
-            "time", "time_close" -> return sessionTime(call.name == "time_close", args)
+        when (name) {
+            "time", "time_close" -> return sessionTime(name == "time_close", args)
             in pineDateFields -> {
                 val time = args.number("time")
                 return if (time.isFinite() && time in -62_135_596_800_000.0..253_402_300_799_999.0)
-                    pineDateField(call.name, time.toLong(), pineTimeZone(args.text("timezone"), exchangeTimeZone, args))
+                    pineDateField(name, time.toLong(), pineTimeZone(args.text("timezone"), exchangeTimeZone, args))
                 else Double.NaN
             }
             "timestamp" -> return pineTimestamp(args, exchangeTimeZone)
@@ -634,8 +651,8 @@ internal class PineRuntime(
             "request.earnings", "request.dividends", "request.splits" ->
                 throw PineException("当前行情源不提供财报、分红或拆股数据，无法使用此锚点", call.line)
         }
-        script.userTypes[call.name.substringBeforeLast('.', "")]?.let { definition ->
-            when (call.name.substringAfterLast('.')) {
+        script.userTypes[name.substringBeforeLast('.', "")]?.let { definition ->
+            when (name.substringAfterLast('.')) {
                 "new" -> {
                     val fields = definition.fields.associate { field ->
                         val value = if (args.has(field.name)) args[field.name] else field.default?.let { eval(it, this.scope) }
@@ -648,46 +665,46 @@ internal class PineRuntime(
                 "copy" -> return records.copy(args["id"], call.line)
             }
         }
-        script.userFunctions[call.name]?.let { fn ->
-            val key = "${scope.key}/call:${call.id}"
-            val local = childScope(this.scope, key)
-            val params = fn.parameters.map { parameter ->
-                val value = if (args.has(parameter.name)) args[parameter.name]
-                    else eval(parameter.default ?: throw PineException("缺少参数 ${parameter.name}", call.line), scope)
-                validateParameter(parameter, value, call.line)
-                local.variables.getOrPut(parameter.name) { newSeries(isBoolean = parameter.type == "bool") }
-                    .also { it.set(bar, value, charge) }
-            }
-            val result = block(fn.body, local, params)
-            return if (result === NoBranch) {
-                if (script.program.version >= 6 && "${scope.key}:${call.id}" in script.booleanCallSites) false else null
-            } else result
-        }
-        val runtimeSite = callSites.getOrPut("${scope.key}:${call.id}") {
+        val runtimeSite = callSites.getOrPut(site) {
             if (callSites.size >= MAX_RUNTIME_CALL_SITES) throw PineException("函数调用实例数量超过限制", call.line)
             callSites.size
         }
-        val value = when (call.name) {
-            in pineInputSignatures -> defaultInput(call.name, call.id, args)
-            in pineFunctionSignatures -> functions.call(call.name, runtimeSite, args, bar, trueRange(bar), candle.high / factor, candle.low / factor,
+        val value = when (name) {
+            in pineInputSignatures -> defaultInput(name, call.id, args)
+            in pineFunctionSignatures -> functions.call(name, runtimeSite, args, bar, trueRange(bar), candle.high / factor, candle.low / factor,
                 candle.volume?.toDouble() ?: Double.NaN, candle.close / factor,
-                sessionChanged = if (call.name == "ta.vwap" && !args.has("anchor")) timeframeChanged("1D", call.line) else false, charge = charge)
-            in pineTableSignatures -> tables.call(call.name, args, charge)
-            in pineObjectSignatures -> objects.call(call.name, args, script.overlay)
-            in pineCollectionSignatures -> collections.call(call.name, args, arrays, charge)
-            in pineArraySignatures -> if (call.name == "array.copy" && args["id"] is PineRecordRef) records.copy(args["id"], call.line)
-                else if (args["id"] is PineMapRef || args["id"] is PineMatrixRef) collections.call(call.name, args, arrays, charge)
-                else arrays.call(call.name, args, charge, script.arrayConstructTypes["${scope.key}:${call.id}"])
+                sessionChanged = if (name == "ta.vwap" && !args.has("anchor")) timeframeChanged("1D", call.line) else false, charge = charge)
+            in pineTableSignatures -> tables.call(name, args, charge)
+            in pineObjectSignatures -> objects.call(name, args, script.overlay)
+            in pineCollectionSignatures -> collections.call(name, args, arrays, charge)
+            in pineArraySignatures -> if (name == "array.copy" && args["id"] is PineRecordRef) records.copy(args["id"], call.line)
+                else if (args["id"] is PineMapRef || args["id"] is PineMatrixRef) collections.call(name, args, arrays, charge)
+                else arrays.call(name, args, charge, script.arrayConstructTypes[site])
             else -> when {
-                call.name.startsWith("array.new<") -> arrays.call(call.name, args, charge)
-                call.name.startsWith("map.new<") || call.name.startsWith("matrix.new<") -> collections.call(call.name, args, arrays, charge)
-                else -> visuals.call(call.name, call.id, args, bar)
+                name.startsWith("array.new<") -> arrays.call(name, args, charge)
+                name.startsWith("map.new<") || name.startsWith("matrix.new<") -> collections.call(name, args, arrays, charge)
+                else -> visuals.call(name, call.id, args, bar)
             }
         }
         return when (value) {
             is Double -> value.finiteOrNaN()
             is String -> value.take(MAX_PINE_TEXT)
             else -> value
+        }
+    }
+
+    private fun userFunction(fn: PineStmt.Function, call: PineExpr.Call, args: PineArgs, scope: Scope, site: String): Any? {
+        val local = childScope(this.scope, "${scope.key}/call:${call.id}")
+        val params = fn.parameters.map { parameter ->
+            val value = if (args.has(parameter.name)) args[parameter.name]
+                else eval(parameter.default ?: throw PineException("缺少参数 ${parameter.name}", call.line), scope)
+            validateParameter(parameter, value, call.line)
+            local.variables.getOrPut(parameter.name) { newSeries(isBoolean = parameter.type == "bool") }
+                .also { it.set(bar, value, charge) }
+        }
+        val result = block(fn.body, local, params)
+        return if (result !== NoBranch) result else {
+            if (script.program.version >= 6 && site in script.booleanCallSites) false else null
         }
     }
 

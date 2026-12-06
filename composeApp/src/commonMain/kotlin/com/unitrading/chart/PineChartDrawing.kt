@@ -30,6 +30,7 @@ import com.unitrading.chart.pine.PineResult
 import com.unitrading.chart.pine.PineShape
 import com.unitrading.chart.pine.PineStroke
 import com.unitrading.chart.pine.PineTextAlign
+import com.unitrading.chart.pine.PineTextVertical
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -58,7 +59,7 @@ private fun IntRange.intersect(other: IntRange) = maxOf(first, other.first)..min
 private fun PineExtend.leftward() = this == PineExtend.LEFT || this == PineExtend.BOTH
 private fun PineExtend.rightward() = this == PineExtend.RIGHT || this == PineExtend.BOTH
 private fun Float.validSize() = isFinite() && this > 0f
-private fun PinePlot.isLine() = style == PinePlotStyle.LINE || style == PinePlotStyle.LINE_BREAK
+private fun PinePlot.isLine() = style == PinePlotStyle.LINE || style == PinePlotStyle.LINE_BREAK || style == PinePlotStyle.STEPLINE
 private fun PinePlot.hasBaseline() = style == PinePlotStyle.COLUMNS || style == PinePlotStyle.HISTOGRAM
 
 /** Invert the offset without wrapping at the ends of Int. The source index may be outside the visible loaded range. */
@@ -73,7 +74,8 @@ private inline fun PinePlot.forEachSegment(slots: IntRange, work: PineGeometryBu
     if (slots.isEmpty() || values.size < 2 || slots.last < offset || slots.first.toLong() > values.lastIndex.toLong() + offset) return
     val first = (slots.first.toLong() - offset).coerceIn(0, values.size.toLong()).toInt()
     val last = (slots.last.toLong() - offset).coerceIn(-1, values.lastIndex.toLong()).toInt()
-    val bridge = style == PinePlotStyle.LINE
+    val stepped = style == PinePlotStyle.STEPLINE
+    val bridge = style == PinePlotStyle.LINE || stepped
     // Take a neighbor on either side of the visible window, even if a LINE gap straddles that edge.
     var before = first - 1
     while (bridge && before >= 0 && !values[before].isFinite()) {
@@ -89,16 +91,27 @@ private inline fun PinePlot.forEachSegment(slots: IntRange, work: PineGeometryBu
     for (index in maxOf(0, before)..minOf(values.lastIndex, after)) {
         if (work?.take() == false) return
         val value = values[index]
+        val color = colors.getOrNull(index).visibleColor()
         if (!value.isFinite()) {
-            if (!bridge) previous = -1
+            if (!bridge || stepped && color == null) previous = -1
             continue
         }
-        val color = colors.getOrNull(index).visibleColor()
         if (color == null) {
             previous = -1
             continue
         }
-        if (previous >= 0) emit(previous.toDouble() + offset, values[previous], index.toDouble() + offset, value, color)
+        if (previous >= 0) {
+            val left = previous.toDouble() + offset
+            val right = index.toDouble() + offset
+            val prior = values[previous]
+            if (stepped && prior != value) {
+                if (work?.take(2) == false) return
+                val middle = (left + right) / 2
+                emit(left, prior, middle, prior, colors.getOrNull(previous).visibleColor() ?: color)
+                emit(middle, prior, middle, value, color)
+                emit(middle, value, right, value, color)
+            } else emit(left, prior, right, value, color)
+        }
         previous = index
     }
 }
@@ -790,7 +803,12 @@ private fun PineWindow.drawBoxIn(
         PineTextAlign.CENTER -> centerX - text.size.width / 2f
         PineTextAlign.RIGHT -> b - padding - text.size.width
     }
-    val origin = Offset(originX, centerY - text.size.height / 2f)
+    val originY = when (box.textVertical) {
+        PineTextVertical.TOP -> c + padding
+        PineTextVertical.CENTER -> centerY - text.size.height / 2f
+        PineTextVertical.BOTTOM -> d - padding - text.size.height
+    }
+    val origin = Offset(originX, originY)
     if (!inMarkerWindow(centerX, centerY, maxOf(text.size.width, text.size.height).toFloat())) return@with
     clipRect(maxOf(left, a), maxOf(top, c), minOf(right, b), minOf(bottom, d)) { drawText(text, topLeft = origin) }
 }

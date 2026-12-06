@@ -6,10 +6,9 @@ internal enum class PineTablePosition {
 
 internal data class PineTableCell(
     val text: String, val color: Int?, val background: Int?, val size: Int,
-    val horizontal: PineTextAlign, val vertical: PineTableVertical, val width: Int, val height: Int,
+    val horizontal: PineTextAlign, val vertical: PineTextVertical, val width: Int, val height: Int,
 )
 
-internal enum class PineTableVertical { TOP, CENTER, BOTTOM }
 
 internal data class PineTableRegion(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     fun contains(column: Int, row: Int) = column in left..right && row in top..bottom
@@ -81,7 +80,7 @@ internal class PineTables(private val overlay: Boolean) {
                 entry.cells[row * table.columns + column] = PineTableCell(
                     args.text("text").take(MAX_PINE_TEXT), args.color("text_color", 0xFF131722.toInt()),
                     args.color("bgcolor"), args.integer("text_size", 12, 1, 96),
-                    args.enum("text_halign", PineTextAlign.CENTER), if (args["text_valign"] == PineTextAlign.CENTER) PineTableVertical.CENTER else args.enum("text_valign", PineTableVertical.CENTER),
+                    args.enum("text_halign", PineTextAlign.CENTER), args.textVertical(),
                     args.integer("width", 0, 0, 100), args.integer("height", 0, 0, 100))
             }
             "table.clear", "table.merge_cells" -> {

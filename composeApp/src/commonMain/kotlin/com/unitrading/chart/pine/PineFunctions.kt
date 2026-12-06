@@ -35,13 +35,14 @@ private fun mathParameter(name: String) = when (name) {
     else -> "number"
 }
 
+internal val pineExtremeFunctions = setOf("ta.highest", "ta.lowest", "ta.highestbars", "ta.lowestbars")
+
 internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     for (name in listOf("ta.sma", "ta.wma", "ta.ema", "ta.rma", "ta.rsi", "ta.roc", "math.sum")) {
         put(name, pineSignature(2, "source", "length"))
     }
     put("ta.stdev", pineSignature(2, "source", "length", "biased"))
-    put("ta.highest", pineSignature(1, "source", "length"))
-    put("ta.lowest", pineSignature(1, "source", "length"))
+    for (name in pineExtremeFunctions) put(name, pineSignature(1, "source", "length"))
     put("ta.change", pineSignature(1, "source", "length"))
     for (name in listOf("ta.crossover", "ta.crossunder", "ta.cross")) {
         put(name, pineSignature(2, "source1", "source2"))
@@ -134,6 +135,25 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
             site(id, args) { ExtremeSite(highest) }.run {
                 advance(bar, charge)
                 evaluate(source, length, charge)
+            }
+        }
+        "ta.highestbars", "ta.lowestbars" -> {
+            val highest = name == "ta.highestbars"
+            val source = if (args.has("source") && args.has("length")) args.number("source") else if (highest) high else low
+            val length = args.period(if (args.has("length")) "length" else "source")
+            site(id, args, ::LagSite).run {
+                put(bar, source)
+                var best = if (highest) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
+                var offset = Double.NaN
+                for (ago in 0 until minOf(bar + 1, length ?: 0)) {
+                    charge(1)
+                    val value = get(bar - ago) as? Double ?: continue
+                    if (value.isFinite() && (if (highest) value > best else value < best)) {
+                        best = value
+                        offset = (-ago).toDouble()
+                    }
+                }
+                offset
             }
         }
         "ta.change", "ta.roc" -> {

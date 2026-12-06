@@ -13,13 +13,18 @@ internal sealed interface PineSecurityType {
     data class Tuple(val items: List<PineSecurityType>) : PineSecurityType
 }
 internal data class PineTypeAnalysis(val arrayTypes: Map<String, String>, val booleanConditionals: Set<String>, val booleanCalls: Set<String>,
-    val securityTypes: Map<String, PineSecurityType>)
+    val securityTypes: Map<String, PineSecurityType>, val methodCalls: Map<String, PineMethodCall>)
+
+internal data class PineMethodCall(
+    val name: String, val arguments: List<String>, val function: PineStmt.Function? = null,
+)
 
 /** Static checking for the value and reference types that the runtime can execute. */
 internal class PineTypeChecker(
     private val program: PineProgram,
     private val boundArguments: Map<Int, List<String>>,
     private val functions: Map<String, PineStmt.Function>,
+    private val methods: Map<String, List<PineStmt.Function>>,
     private val enumValues: Map<String, PineEnumValue>,
     private val userTypes: Map<String, PineStmt.TypeDef>,
 ) {
@@ -28,6 +33,8 @@ internal class PineTypeChecker(
     private val booleanConditionals = mutableSetOf<String>()
     private val booleanCalls = mutableSetOf<String>()
     private val securityTypes = mutableMapOf<String, PineSecurityType>()
+    private val methodCalls = mutableMapOf<String, PineMethodCall>()
+    private val activeFunctions = mutableSetOf<Int>()
     private var changed = false
     private var checking = false
     private var calls = 0
@@ -51,8 +58,10 @@ internal class PineTypeChecker(
 
     private fun finish(): PineTypeAnalysis {
         checking = true; calls = 0; arrayTypes.clear(); booleanConditionals.clear(); booleanCalls.clear(); securityTypes.clear()
+        methodCalls.clear()
         analyze(program.statements, Scope(null, null, "root"), Qualifier.CONST, resultUsed = false)
-        return PineTypeAnalysis(arrayTypes.toMap(), booleanConditionals.toSet(), booleanCalls.toSet(), securityTypes.toMap())
+        return PineTypeAnalysis(arrayTypes.toMap(), booleanConditionals.toSet(), booleanCalls.toSet(),
+            securityTypes.toMap(), methodCalls.toMap())
     }
 
     private fun report(message: String, line: Int) { if (checking) throw PineException(message, line) }
@@ -157,13 +166,13 @@ internal class PineTypeChecker(
                 value
             }
             is PineStmt.Function -> {
-                val local = Scope(scope.global(), scope.global(), "${scope.path}/definition:${statement.name}")
+                val local = Scope(scope.global(), scope.global(), "${scope.path}/definition:${statement.line}")
                 for (parameter in statement.parameters) {
                     val q = when (parameter.qualifier) { "series" -> Qualifier.SERIES; "simple" -> Qualifier.SIMPLE; else -> Qualifier.CONST }
                     local.variables[parameter.name] = TypeVariable(parameter.name, "${local.path}:${parameter.name}",
                         type(parameter.type ?: "unknown", q), null, true)
                 }
-                analyze(statement.body, local, Qualifier.CONST, resultUsed = false)
+                analyzeFunction(statement, local, Qualifier.CONST, resultUsed = false, statement.line)
                 ValueType("void")
             }
             is PineStmt.Enum -> ValueType("void")
@@ -238,6 +247,7 @@ internal class PineTypeChecker(
         }
         is PineExpr.ColorLiteral -> type("color")
         is PineExpr.Name -> name(expr.path, scope, expr.line)
+        is PineExpr.Field -> field(expression(expr.receiver, scope, flow), expr.name, expr.line)
         is PineExpr.Unary -> {
             val value = expression(expr.value, scope, flow)
             if (expr.operator == "not") { requireType(value, "bool", expr.line, "not"); type("bool", value.qualifier) }
@@ -281,7 +291,7 @@ internal class PineTypeChecker(
         is PineExpr.History -> {
             if (expr.value is PineExpr.Literal || expr.value is PineExpr.ColorLiteral)
                 report("Pine v6 不允许直接引用字面量的历史", expr.line)
-            if (expr.value is PineExpr.Name && '.' in expr.value.path &&
+            if (expr.value is PineExpr.Field || expr.value is PineExpr.Name && '.' in expr.value.path &&
                 scope.find(expr.value.path.substringBefore('.'))?.type?.kind in userTypes)
                 report("Pine v6 不允许直接引用自定义对象字段的历史", expr.line)
             val offset = expression(expr.offset, scope, flow); requireType(offset, "int", expr.line, "历史偏移")
@@ -297,15 +307,7 @@ internal class PineTypeChecker(
             val parts = path.split('.')
             val root = scope.find(parts.first())
             if (root != null) {
-                var value = root.type
-                for (field in parts.drop(1)) {
-                    if (value.kind == "unknown") return type("unknown", Qualifier.SERIES)
-                    val definition = userTypes[value.kind]
-                    val member = definition?.fields?.firstOrNull { it.name == field }
-                    if (member == null) { report("类型 ${value.kind} 没有字段 $field", line); return type("unknown", Qualifier.SERIES) }
-                    value = type(member.type, Qualifier.SERIES)
-                }
-                return value
+                return parts.drop(1).fold(root.type) { value, member -> field(value, member, line) }
             }
         }
         if (path == "na") return type("na")
@@ -327,14 +329,92 @@ internal class PineTypeChecker(
         return type("float", Qualifier.SERIES)
     }
 
-    private fun call(call: PineExpr.Call, scope: Scope, flow: Qualifier, resultUsed: Boolean = true): ValueType {
-        val names = boundArguments[call.id].orEmpty()
-        val args = names.zip(call.arguments.map { expression(it.value, scope, flow) }).toMap()
+    private fun field(receiver: ValueType, name: String, line: Int): ValueType {
+        val member = userTypes[receiver.kind]?.fields?.firstOrNull { it.name == name }
+        if (member == null && receiver.kind != "unknown") report("类型 ${receiver.kind} 没有字段 $name", line)
+        return type(member?.type ?: "unknown", Qualifier.SERIES)
+    }
+
+    private fun analyzeFunction(fn: PineStmt.Function, scope: Scope, flow: Qualifier, resultUsed: Boolean, line: Int): ValueType {
+        val error = when {
+            fn.line in activeFunctions -> "Pine v6 不允许递归函数或方法"
+            activeFunctions.size >= 64 -> "函数与方法的调用嵌套超过限制"
+            else -> null
+        }
+        if (error != null) {
+            report(error, line)
+            return type("unknown", flow)
+        }
+        activeFunctions.add(fn.line)
+        return try { analyze(fn.body, scope, flow, resultUsed) } finally { activeFunctions.remove(fn.line) }
+    }
+
+    private fun bindMethod(call: PineExpr.Call, signature: PineSignature): List<String>? =
+        try { bindPineArguments(call, signature) } catch (_: PineException) { null }
+
+    private fun resolveMethod(call: PineExpr.Call, values: List<ValueType>): PineMethodCall? {
+        val receiver = values.first()
+        if (receiver.kind == "unknown") return null // Bound when an enclosing generic function is instantiated.
+        val method = call.name.substringAfterLast('.')
+        val matches = methods[method].orEmpty().mapNotNull { fn ->
+            if (!accepts(fn.parameters.first().type!!, receiver)) return@mapNotNull null
+            val signature = PineSignature(fn.parameters.count { it.default == null }, fn.parameters.map { it.name })
+            val names = bindMethod(call, signature) ?: return@mapNotNull null
+            val actual = names.zip(values).toMap()
+            var promotions = 0
+            var generic = 0
+            for (parameter in fn.parameters) {
+                val value = actual[parameter.name] ?: continue
+                val expected = parameter.type
+                if (expected != null && !accepts(expected, value)) return@mapNotNull null
+                val limit = when (parameter.qualifier) {
+                    "const" -> Qualifier.CONST
+                    "simple" -> Qualifier.SIMPLE
+                    else -> Qualifier.SERIES
+                }
+                if (value.qualifier > limit && value.kind != "unknown") return@mapNotNull null
+                if (expected == null) generic++ else if (expected != value.kind) promotions++
+            }
+            // Prefer exact types, then numeric promotion, then an untyped parameter.
+            PineMethodCall(method, names, fn) to (generic * 33 + promotions)
+        }
+        if (matches.isNotEmpty()) {
+            val min = matches.minOf { it.second }
+            val best = matches.filter { it.second == min }
+            if (best.size == 1) return best.single().first
+            if (values.none { it.kind == "unknown" }) report("存在多个匹配的 method $method", call.line)
+            return null
+        }
+        val namespace = receiver.kind.substringBefore('<')
+        val name = "$namespace.$method"
+        val signature = when (namespace) {
+            "array" -> pineArraySignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
+            "map", "matrix" -> pineCollectionSignatures[name]
+            "line", "box", "label" -> pineObjectSignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
+            "table" -> pineTableSignatures[name]?.takeIf { it.parameters.firstOrNull() == "table_id" }
+            in userTypes -> if (method == "copy") pineSignature(1, "id") else null
+            else -> null
+        }
+        if (signature != null) {
+            val arguments = bindMethod(call.copy(name = name), signature)
+            if (arguments != null) return PineMethodCall(name, arguments)
+        }
+        report("${receiver.kind} 没有匹配的方法 $method", call.line)
+        return null
+    }
+
+    private fun call(source: PineExpr.Call, scope: Scope, flow: Qualifier, resultUsed: Boolean = true): ValueType {
+        val values = source.arguments.map { expression(it.value, scope, flow) }
+        val resolved = if (source.isMethod) resolveMethod(source, values) ?: return type("unknown", Qualifier.SERIES) else null
+        if (checking && resolved != null) methodCalls["${scope.path}:${source.id}"] = resolved
+        val call = if (resolved == null) source else source.copy(name = resolved.name)
+        val names = resolved?.arguments ?: boundArguments[call.id].orEmpty()
+        val args = names.zip(values).toMap()
         fun arg(name: String) = args[name] ?: type("unknown")
         fun numeric(name: String) { args[name]?.let { requireNumeric(it, call.line, "${call.name} 的 $name") } }
         fun integer(name: String, limit: Qualifier? = null) { args[name]?.let { requireType(it, "int", call.line, "${call.name} 的 $name"); if (limit != null) requireQualifier(it, limit, call.line, "${call.name} 的 $name") } }
         val q = args.values.maxOfOrNull { it.qualifier } ?: Qualifier.CONST
-        if (call.name == "indicator") {
+        if (resolved == null && call.name == "indicator") {
             args.forEach { (name, value) -> requireQualifier(value, Qualifier.CONST, call.line, "indicator 的 $name") }
             for (name in listOf("title", "shorttitle", "timeframe")) args[name]?.let { requireType(it, "string", call.line, "indicator 的 $name") }
             for (name in listOf("overlay", "timeframe_gaps", "explicit_plot_zorder", "behind_chart"))
@@ -364,7 +444,7 @@ internal class PineTypeChecker(
             }
             return value.with(Qualifier.SERIES)
         }
-        functions[call.name]?.let { fn ->
+        (resolved?.function ?: functions[call.name].takeIf { resolved == null })?.let { fn ->
             if (++calls > 4096) { report("函数调用类型推断超过限制", call.line); return type("unknown", q) }
             val local = Scope(scope.global(), scope.global(), "${scope.path}/call:${call.id}")
             for (parameter in fn.parameters) {
@@ -380,7 +460,7 @@ internal class PineTypeChecker(
                 local.variables[parameter.name] = TypeVariable(parameter.name, "${local.path}:${parameter.name}",
                     type(parameter.type ?: actual.kind, parameterQualifier), limit, true)
             }
-            val result = analyze(fn.body, local, flow, resultUsed)
+            val result = analyzeFunction(fn, local, flow, resultUsed, call.line)
             if (checking && result.kind == "bool") booleanCalls.add("${scope.path}:${call.id}")
             return result
         }
@@ -491,6 +571,7 @@ internal class PineTypeChecker(
             return type(kind, if (sourceInput) Qualifier.SERIES else Qualifier.INPUT)
         }
         if (call.name.startsWith("ta.") || call.name == "math.sum") {
+            if (call.name in pineExtremeFunctions && "length" !in args) integer("source")
             for (name in listOf("source", "source1", "source2", "series", "mult", "factor", "peak", "valley", "stdev_mult")) {
                 if (!(name == "source" && (call.name == "ta.valuewhen" || call.name == "ta.change" && arg(name).kind == "bool"))) numeric(name)
             }
@@ -504,7 +585,7 @@ internal class PineTypeChecker(
                 report("ta.valuewhen 的 source 需要数值、布尔值或颜色", call.line)
             val result = when (call.name) {
                 "ta.cross", "ta.crossover", "ta.crossunder" -> type("bool", Qualifier.SERIES)
-                "ta.barssince" -> type("int", Qualifier.SERIES)
+                "ta.barssince", "ta.highestbars", "ta.lowestbars" -> type("int", Qualifier.SERIES)
                 "ta.change" -> arg("source").with(Qualifier.SERIES)
                 "ta.valuewhen" -> arg("source").with(Qualifier.SERIES)
                 "ta.bb", "ta.macd", "ta.dmi" -> ValueType("tuple", Qualifier.SERIES, List(3) { type("float", Qualifier.SERIES) })
@@ -611,7 +692,11 @@ internal class PineTypeChecker(
             return type("void")
         }
         if (call.name == "hline") { numeric("price"); return type("hline") }
-        if (call.name in setOf("line.new", "box.new", "label.new")) return type(call.name.substringBefore('.'))
+        if (call.name in setOf("line.new", "box.new", "label.new", "line.copy", "box.copy", "label.copy"))
+            return type(call.name.substringBefore('.'))
+        if (call.name == "label.get_text") return type("string", Qualifier.SERIES)
+        if (call.name in setOf("line.get_x1", "line.get_x2", "box.get_left", "box.get_right", "label.get_x"))
+            return type("int", Qualifier.SERIES)
         if (call.name.startsWith("line.get_") || call.name.startsWith("box.get_") || call.name.startsWith("label.get_")) return type("float", Qualifier.SERIES)
         return type("void")
     }

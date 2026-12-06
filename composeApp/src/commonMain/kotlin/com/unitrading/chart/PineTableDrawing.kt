@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unitrading.chart.pine.PineTable
 import com.unitrading.chart.pine.PineTableRegion
-import com.unitrading.chart.pine.PineTableVertical
+import com.unitrading.chart.pine.PineTextVertical
 import com.unitrading.chart.pine.PineTextAlign
 import kotlin.math.ceil
 
@@ -92,9 +92,9 @@ internal fun DrawScope.drawPineTables(
                     PineTextAlign.RIGHT -> x2 - pad - layout.size.width
                 }
                 val ty = when (cell.vertical) {
-                    PineTableVertical.TOP -> y1 + rowPadding
-                    PineTableVertical.CENTER -> y1 + (cellSize.height - layout.size.height) / 2
-                    PineTableVertical.BOTTOM -> y2 - rowPadding - layout.size.height
+                    PineTextVertical.TOP -> y1 + rowPadding
+                    PineTextVertical.CENTER -> y1 + (cellSize.height - layout.size.height) / 2
+                    PineTextVertical.BOTTOM -> y2 - rowPadding - layout.size.height
                 }
                 clipRect(x1, y1, x2, y2) { drawText(layout, topLeft = Offset(tx, ty)) }
             }

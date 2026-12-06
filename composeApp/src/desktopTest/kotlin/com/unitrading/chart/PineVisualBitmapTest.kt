@@ -60,6 +60,33 @@ class PineVisualBitmapTest {
         assertTrue((lower ushr 8 and 255) > (upper ushr 8 and 255))
     }
 
+    @Test fun steppedPlotChangesVerticallyBetweenTheCandleCenters() {
+        val candles = listOf(Candle(0, 1_000, 1_000, 1_000, 1_000), Candle(60_000, 2_000, 2_000, 2_000, 2_000))
+        val color = 0xFF0D349E.toInt()
+        val pixels = paint("""
+            //@version=6
+            indicator("Steps", overlay=true)
+            plot(close, color=#0D349E, linewidth=4, style=plot.style_stepline)
+        """.trimIndent(), candles, { 20f + it.toFloat() * 80f }, { 100f - it.toFloat() * 3f })
+        assertEquals(color, pixels[70 * 120 + 40])
+        assertEquals(color, pixels[55 * 120 + 60])
+        assertEquals(color, pixels[40 * 120 + 80])
+        assertEquals(0xFFFFFFFF.toInt(), pixels[62 * 120 + 40])
+    }
+
+    @Test fun boxTextUsesTheRequestedVerticalAlignment() {
+        val candles = listOf(Candle(0, 100, 100, 100, 100), Candle(60_000, 100, 100, 100, 100))
+        val pixels = paint("""
+            //@version=6
+            indicator("Text")
+            area = box.new(0, 80, 1, 20, bgcolor=na, border_color=na, text="BOTTOM", text_color=#000000)
+            area.set_text_valign(text.align_bottom)
+        """.trimIndent(), candles, { 20f + it.toFloat() * 80f }, { 110f - it.toFloat() })
+        fun hasInk(rows: IntRange) = rows.any { row -> (22..98).any { pixels[row * 120 + it] != 0xFFFFFFFF.toInt() } }
+        assertTrue(hasInk(68..88))
+        assertTrue(!hasInk(32..60))
+    }
+
     @Test fun mergedTableCellStaysAnchoredInItsPane() {
         val result = runPine(compilePine("""
             //@version=6

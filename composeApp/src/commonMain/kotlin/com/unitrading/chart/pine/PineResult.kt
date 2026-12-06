@@ -45,13 +45,14 @@ internal data class PineMark(
     val index: Int, val value: Double, val location: PineLocation, val shape: PineShape, val color: Int?,
     val text: String, val textColor: Int?, val size: Float, val onPrice: Boolean, val siteId: Int = -1,
 )
-internal enum class PinePlotStyle { LINE, LINE_BREAK, HISTOGRAM, COLUMNS, CIRCLES, CROSS }
+internal enum class PinePlotStyle { LINE, LINE_BREAK, STEPLINE, HISTOGRAM, COLUMNS, CIRCLES, CROSS }
 internal enum class PineStroke { SOLID, DASHED, DOTTED }
 internal enum class PineExtend { NONE, LEFT, RIGHT, BOTH }
 internal enum class PineLocation { ABOVE_BAR, BELOW_BAR, TOP, BOTTOM, ABSOLUTE }
 internal enum class PineShape { CIRCLE, TRIANGLE_UP, TRIANGLE_DOWN, ARROW_UP, ARROW_DOWN, CROSS, X_CROSS, DIAMOND, SQUARE, LABEL_UP, LABEL_DOWN, LABEL_LEFT, LABEL_RIGHT, FLAG, TEXT }
 internal enum class PineXloc { BAR_INDEX, BAR_TIME }
 internal enum class PineTextAlign { LEFT, CENTER, RIGHT }
+internal enum class PineTextVertical { TOP, CENTER, BOTTOM }
 internal data class PineColor(val argb: Int)
 
 internal sealed interface PineDrawing {
@@ -67,6 +68,7 @@ internal sealed interface PineDrawing {
         val extend: PineExtend, val border: Int?, val borderPattern: PineStroke, val borderWidth: Float,
         val background: Int?, val text: String, val textColor: Int?, override val onPrice: Boolean,
         val textSize: Float = 12f, val textAlign: PineTextAlign = PineTextAlign.CENTER,
+        val textVertical: PineTextVertical = PineTextVertical.CENTER,
     ) : PineDrawing
 
     data class Label(

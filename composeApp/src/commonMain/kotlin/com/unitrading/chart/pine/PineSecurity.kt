@@ -215,6 +215,7 @@ internal class PineSecurityContext(
 /** A target expression must not reuse the current chart's local-function or block variables. */
 internal fun pineSecurityReferencesLocal(expression: PineExpr, isLocal: (String) -> Boolean): Boolean = when (expression) {
     is PineExpr.Name -> isLocal(expression.path.substringBefore('.'))
+    is PineExpr.Field -> pineSecurityReferencesLocal(expression.receiver, isLocal)
     is PineExpr.Unary -> pineSecurityReferencesLocal(expression.value, isLocal)
     is PineExpr.Binary -> pineSecurityReferencesLocal(expression.left, isLocal) || pineSecurityReferencesLocal(expression.right, isLocal)
     is PineExpr.Choose -> pineSecurityReferencesLocal(expression.condition, isLocal) ||
@@ -264,12 +265,14 @@ private fun pineSecurityScript(script: PineScript, expression: PineExpr, line: I
             is PineExpr.Name -> names.add(expr.path.substringBefore('.'))
             is PineExpr.Call -> {
                 if (expr.name in setOf("request.security", "request.security_lower_tf")) throw PineException("暂不支持嵌套 request.security", expr.line)
+                if (expr.isMethod) throw PineException("跨周期表达式暂不支持方法调用", expr.line)
                 if (expr.name.startsWith("array.") || expr.name.startsWith("map.") || expr.name.startsWith("matrix.") ||
                     expr.name.startsWith("line.") || expr.name.startsWith("box.") || expr.name.startsWith("label.") || expr.name.startsWith("table."))
                     throw PineException("跨周期表达式暂不支持集合或绘图对象", expr.line)
                 functions.add(expr.name)
                 expr.arguments.forEach { visitExpression(it.value) }
             }
+            is PineExpr.Field -> throw PineException("跨周期表达式暂不支持读取对象字段", expr.line)
             is PineExpr.Unary -> visitExpression(expr.value)
             is PineExpr.Binary -> { visitExpression(expr.left); visitExpression(expr.right) }
             is PineExpr.Choose -> { visitExpression(expr.condition); visitExpression(expr.yes); visitExpression(expr.no) }

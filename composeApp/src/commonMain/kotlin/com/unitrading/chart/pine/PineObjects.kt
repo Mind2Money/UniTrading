@@ -12,7 +12,7 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
         setOf("textalign", "tooltip", "text_font_family", "text_formatting")))
     put("box.new", PineSignature(4,
         "left top right bottom border_color border_width border_style extend xloc bgcolor text text_size text_color text_halign text_valign text_wrap text_font_family force_overlay text_formatting".split(' '),
-        setOf("text_valign", "text_wrap", "text_font_family", "text_formatting")))
+        setOf("text_wrap", "text_font_family", "text_formatting")))
 
     fun member(namespace: String, name: String, vararg parameters: String) {
         put("$namespace.$name", pineSignature(1 + parameters.size, "id", *parameters))
@@ -52,6 +52,8 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     member("box", "set_bgcolor", "color")
     member("box", "set_text", "text")
     member("box", "set_text_color", "text_color")
+    member("box", "set_text_halign", "text_halign")
+    member("box", "set_text_valign", "text_valign")
 }
 
 internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
@@ -137,6 +139,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
                 enum("extend", PineExtend.NONE), color("border_color", PINE_BLUE), enum("border_style", PineStroke.SOLID),
                 integer("border_width", 1, 0, 100).toFloat(), color("bgcolor", PINE_BLUE), text("text").take(MAX_PINE_TEXT),
                 color("text_color", 0xFF363A45.toInt()), onPrice, textSize("text_size"), enum("text_halign", PineTextAlign.CENTER),
+                textVertical(),
             )
         }
     }
@@ -202,10 +205,15 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
             "set_bgcolor" -> d.copy(background = color("color"))
             "set_text" -> d.copy(text = text("text").take(MAX_PINE_TEXT))
             "set_text_color" -> d.copy(textColor = color("text_color"))
+            "set_text_halign" -> d.copy(textAlign = enum("text_halign", PineTextAlign.CENTER))
+            "set_text_valign" -> d.copy(textVertical = textVertical())
             else -> error("不支持的绘图对象函数 box.$op")
         }
     }
 }
+
+internal fun PineArgs.textVertical(): PineTextVertical =
+    if (this["text_valign"] == PineTextAlign.CENTER) PineTextVertical.CENTER else enum("text_valign", PineTextVertical.CENTER)
 
 private fun PineArgs.byTime() = enum("xloc", PineXloc.BAR_INDEX) == PineXloc.BAR_TIME
 

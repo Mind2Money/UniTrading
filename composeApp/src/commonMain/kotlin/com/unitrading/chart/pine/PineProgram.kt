@@ -1,6 +1,6 @@
 package com.unitrading.chart.pine
 
-internal const val MAX_PINE_SOURCE_LENGTH = 32_768
+internal const val MAX_PINE_SOURCE_LENGTH = 131_072
 
 internal class PineException(message: String, val line: Int) : IllegalArgumentException("第 $line 行：$message")
 
@@ -38,7 +38,10 @@ internal sealed interface PineStmt {
     data class FieldAssign(val path: String, val operator: String, val value: PineExpr, override val line: Int) : PineStmt
     data class Evaluate(val expression: PineExpr, override val line: Int) : PineStmt
     data class TupleDeclare(val names: List<String>, val initializer: PineExpr, override val line: Int) : PineStmt
-    data class Function(val name: String, val parameters: List<PineParameter>, val body: List<PineStmt>, override val line: Int) : PineStmt
+    data class Function(
+        val name: String, val parameters: List<PineParameter>, val body: List<PineStmt>,
+        override val line: Int, val isMethod: Boolean = false,
+    ) : PineStmt
     data class Enum(val name: String, val members: List<PineEnumMember>, override val line: Int) : PineStmt
     data class TypeDef(val name: String, val fields: List<PineTypeField>, override val line: Int) : PineStmt
     data class While(val condition: PineExpr, val body: List<PineStmt>, override val line: Int) : PineStmt
@@ -77,6 +80,7 @@ internal sealed interface PineExpr {
     }
     data class ColorLiteral(val hex: String, override val line: Int) : PineExpr
     data class Name(val path: String, override val line: Int) : PineExpr
+    data class Field(val receiver: PineExpr, val name: String, override val line: Int) : PineExpr
     data class Unary(val operator: String, val value: PineExpr, override val line: Int) : PineExpr
     data class Binary(val left: PineExpr, val operator: String, val right: PineExpr, override val line: Int) : PineExpr
     data class Choose(val condition: PineExpr, val yes: PineExpr, val no: PineExpr, override val line: Int) : PineExpr
@@ -88,10 +92,14 @@ internal sealed interface PineExpr {
     /** [id] identifies this history buffer within its program. */
     data class History(val value: PineExpr, val offset: PineExpr, override val line: Int, val id: Int) : PineExpr
 
-    data class Call(val name: String, val arguments: List<PineArg>, val id: Int, override val line: Int) : PineExpr
+    /** Method calls include their receiver as the first positional argument. */
+    data class Call(
+        val name: String, val arguments: List<PineArg>, val id: Int, override val line: Int,
+        val isMethod: Boolean = false,
+    ) : PineExpr
 }
 
-private const val MAX_TOKENS = 8_192
+private const val MAX_TOKENS = 32_768
 private const val MAX_IDENTIFIER_LENGTH = 128
 private const val MAX_NUMBER_LENGTH = 128
 private const val MAX_PATH_LENGTH = 256
@@ -340,10 +348,12 @@ private class PineLexer(private val source: String) {
 
 private val declarationTypes = setOf("int", "float", "bool", "string", "color", "line", "label", "box", "table")
 private val reassignmentOperators = setOf(":=", "+=", "-=", "*=", "/=", "%=")
-private val unsupportedWords = setOf(
-    "import", "export", "method",
+private val callNamespaces = setOf(
+    "array", "box", "chart", "color", "input", "label", "line", "linefill", "map", "math", "matrix",
+    "polyline", "request", "runtime", "str", "ta", "table", "timeframe",
 )
-private val syntaxWords = setOf("if", "else", "switch", "for", "while", "break", "continue", "to", "by", "in", "var", "varip", "const", "simple", "series", "enum", "type", "not", "and", "or", "true", "false")
+private val unsupportedWords = setOf("import", "export")
+private val syntaxWords = setOf("if", "else", "switch", "for", "while", "break", "continue", "to", "by", "in", "var", "varip", "const", "simple", "series", "enum", "type", "method", "not", "and", "or", "true", "false")
 
 private class PineParser(private val tokens: List<Token>) {
     private var position = 0
@@ -375,14 +385,15 @@ private class PineParser(private val tokens: List<Token>) {
             match("continue") -> { expect(Kind.NEWLINE, "continue 后应结束语句"); PineStmt.Continue(start.line) }
             match("enum") -> enumDefinition(start, depth)
             match("type") -> userTypeDefinition(start, depth)
+            match("method") -> function(start, depth, isMethod = true)
             isFunctionHeader() -> function(start, depth)
             start.isSyntax("[") && isTupleDeclaration() -> tupleDeclaration(start, depth)
             start.isSyntax("else") -> start.fail("else 没有匹配的 if")
-            else -> simpleStatement(start, depth)
+            else -> simpleStatement(start, depth, allowComma = true)
         }
     }
 
-    private fun simpleStatement(start: Token, depth: Int, inline: Boolean = false): PineStmt {
+    private fun simpleStatement(start: Token, depth: Int, inline: Boolean = false, allowComma: Boolean = false): PineStmt {
         var qualifier = typeQualifier()
         val intrabar = match("varip")
         val persistent = intrabar || match("var")
@@ -437,8 +448,16 @@ private class PineParser(private val tokens: List<Token>) {
             }
         }
         if (inline && blockValue) start.fail("单行函数不能包含缩进代码块")
-        if (!blockValue && !inline) expect(Kind.NEWLINE, "预期语句结束；此处语法不受支持")
+        if (!blockValue && !inline) endStatement("预期语句结束；此处语法不受支持", allowComma)
         return result
+    }
+
+    private fun endStatement(message: String, allowComma: Boolean) {
+        if (allowComma && match(",")) {
+            if (current.kind in setOf(Kind.NEWLINE, Kind.DEDENT, Kind.EOF)) current.fail("逗号后须有同一行的语句")
+        } else {
+            expect(Kind.NEWLINE, message)
+        }
     }
 
     private fun typeName(): String {
@@ -537,8 +556,8 @@ private class PineParser(private val tokens: List<Token>) {
         return false
     }
 
-    private fun function(start: Token, depth: Int): PineStmt.Function {
-        if (depth != 0) start.fail("自定义函数只能在脚本顶层定义")
+    private fun function(start: Token, depth: Int, isMethod: Boolean = false): PineStmt.Function {
+        if (depth != 0) start.fail("自定义函数与方法只能在脚本顶层定义")
         val name = identifier("函数名")
         expect("(", "函数缺少 '('")
         val params = mutableListOf<PineParameter>()
@@ -555,6 +574,8 @@ private class PineParser(private val tokens: List<Token>) {
             } while (match(","))
             expect(")", "函数参数缺少 ')'")
         }
+        if (isMethod && params.firstOrNull()?.type == null)
+            start.fail("method 必须声明第一个接收参数的类型")
         val arrow = current
         expect("=>", "函数定义缺少 '=>'")
         val body = if (current.kind == Kind.NEWLINE) block(arrow, depth + 1) else {
@@ -563,7 +584,7 @@ private class PineParser(private val tokens: List<Token>) {
             expect(Kind.NEWLINE, "函数表达式后应结束语句")
             statements
         }
-        return PineStmt.Function(name, params, body, start.line)
+        return PineStmt.Function(name, params, body, start.line, isMethod)
     }
 
     private fun tupleDeclaration(start: Token, depth: Int): PineStmt.TupleDeclare {
@@ -579,7 +600,7 @@ private class PineParser(private val tokens: List<Token>) {
             current.isSyntax("while") -> { val token = advance(); PineExpr.LoopValue(whileLoop(token, depth), token.line) to true }
             else -> expression().node to false
         }
-        if (!blockValue) expect(Kind.NEWLINE, "元组声明后应结束语句")
+        if (!blockValue) endStatement("元组声明后应结束语句", allowComma = true)
         return PineStmt.TupleDeclare(names, value, start.line)
     }
 
@@ -708,16 +729,27 @@ private class PineParser(private val tokens: List<Token>) {
     }
 
     private fun postfix(depth: Int): Expr {
-        val value = primary(depth)
-        if (!current.isSyntax("[")) return value
-        val bracket = advance()
-        if (value.node is PineExpr.History) bracket.fail("同一值不能连续使用两次历史引用 '[]'")
-        val id = nextHistoryId++
-        val offset = expression(depth = depth + 1)
-        expect("]", "历史引用缺少 ']'")
-        if (current.isSyntax("[")) current.fail("同一值不能连续使用两次历史引用 '[]'")
-        return branch(bracket, maxOf(value.depth, offset.depth)) {
-            PineExpr.History(value.node, offset.node, bracket.line, id)
+        var value = primary(depth)
+        while (true) {
+            val token = current
+            value = when {
+                match("[") -> {
+                    if (value.node is PineExpr.History) token.fail("同一值不能连续使用两次历史引用 '[]'")
+                    val id = nextHistoryId++
+                    val offset = expression(depth = depth + 1)
+                    expect("]", "历史引用缺少 ']'")
+                    branch(token, maxOf(value.depth, offset.depth)) {
+                        PineExpr.History(value.node, offset.node, token.line, id)
+                    }
+                }
+                match(".") -> {
+                    val member = current
+                    val name = identifier("字段或方法名")
+                    if (match("(")) call(member, name, depth, value)
+                    else branch(member, value.depth) { PineExpr.Field(value.node, name, member.line) }
+                }
+                else -> return value
+            }
         }
     }
 
@@ -791,9 +823,18 @@ private class PineParser(private val tokens: List<Token>) {
             if (type in declarationTypes) path = "array.new<$type>"
         }
         if (!match("(")) return Expr(PineExpr.Name(path, origin.line))
+        val prefix = path.substringBeforeLast('.', "")
+        val receiver = if (prefix.isNotEmpty() && path.substringBefore('.') !in callNamespaces &&
+            !(prefix in userTypes && path.substringAfterLast('.') in setOf("new", "copy")))
+            Expr(PineExpr.Name(prefix, origin.line)) else null
+        return call(origin, path, depth, receiver)
+    }
+
+    private fun call(origin: Token, name: String, depth: Int, receiver: Expr? = null): Expr {
         val id = nextCallId++
         val arguments = mutableListOf<PineArg>()
-        var childDepth = 0
+        receiver?.let { arguments.add(PineArg(null, it.node)) }
+        var childDepth = receiver?.depth ?: 0
         var sawNamed = false
         if (!match(")")) {
             do {
@@ -813,22 +854,7 @@ private class PineParser(private val tokens: List<Token>) {
             } while (match(","))
             expect(")", "调用参数之间应有 ','，末尾应有 ')'")
         }
-        val receiver = path.substringBefore('.')
-        val method = path.substringAfter('.', "")
-        val mapped = if (path.count { it == '.' } == 1 && receiver !in setOf("array", "map", "matrix", "box", "line", "label", "table", "ta", "math", "color", "str", "input")) {
-            when (method) {
-                "push", "remove", "indexof", "lastindexof", "includes", "size", "shift", "get", "set", "pop", "clear",
-                "unshift", "insert", "copy", "concat", "first", "last", "reverse", "sum", "avg", "min", "max",
-                "sort", "sort_indices", "fill", "join", "variance", "stdev", "median", "range" -> "array.$method"
-                "cell", "merge_cells", "set_position" -> "table.$method"
-                "put", "contains", "keys", "values" -> "map.$method"
-                "rows", "columns" -> "matrix.$method"
-                "get_top", "get_bottom", "get_left", "get_right", "set_top", "set_bottom", "set_left", "set_right" -> "box.$method"
-                else -> null
-            }
-        } else null
-        val finalArguments = if (mapped == null) arguments else listOf(PineArg(null, PineExpr.Name(receiver, origin.line))) + arguments
-        return branch(origin, childDepth) { PineExpr.Call(mapped ?: path, finalArguments, id, origin.line) }
+        return branch(origin, childDepth) { PineExpr.Call(name, arguments, id, origin.line, isMethod = receiver != null) }
     }
 
     private fun Token.precedence(): Int {

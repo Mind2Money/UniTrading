@@ -137,7 +137,9 @@ class PineParserTest {
             val outer = assertIs<PineExpr.Call>(assertIs<PineStmt.Declare>(parsePine(source).statements.single()).initializer)
             assertEquals("my.namespace.f", outer.name)
             assertEquals(0, outer.id)
-            val histories = outer.arguments.map { assertIs<PineExpr.History>(it.value) }
+            assertTrue(outer.isMethod)
+            assertEquals(PineExpr.Name("my.namespace", 1), outer.arguments.first().value)
+            val histories = outer.arguments.drop(1).map { assertIs<PineExpr.History>(it.value) }
             assertEquals(listOf(0, 1, 2), histories.map { it.id })
             assertEquals(1, assertIs<PineExpr.Call>(histories[1].value).id)
             assertEquals(3, assertIs<PineExpr.History>(histories[2].offset).id)
@@ -192,7 +194,7 @@ class PineParserTest {
         val withinLimit = "//" + "x".repeat(MAX_PINE_SOURCE_LENGTH - 2)
         assertTrue(parsePine(withinLimit).statements.isEmpty())
         assertRejected("${withinLimit}x", "脚本长度", line = 1)
-        assertRejected("x = 1\n".repeat(3_000), "脚本记号数")
+        assertRejected("x = 1\n".repeat(8_193), "脚本记号数")
         assertRejected("plot(close)\n" + "x".repeat(129) + " = 1", "标识符长度", line = 2)
         assertRejected("x = " + "a.".repeat(128) + "z", "名称路径长度", line = 1)
         assertRejected("x = " + "9".repeat(129), "数字字面量长度", line = 1)

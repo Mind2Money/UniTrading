@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- Pine v6 支持自定义方法、方法重载和链式调用，支持阶梯线、矩形文字垂直对齐和极值柱偏移。源码最多 131,072 个字符，另设词法记号、执行和绘图上限。增加 Functions and methods 与 LiqSweep+iFVG 原版回归。
 - Pine v6 支持日期和周期换算、`request.security_lower_tf()` 柱内数组及常用期货连续合约跨品种行情。增加 Daily Open 和 Volume Profile 原版回归，覆盖夏令时、缺失分钟及回放截止。
 - Pine v6 指标支持固定位置表格、合并单元格和仅供读数的序列。增加三份开源 v6 指标的原版回归测试。
 - Pine v6 支持 `fillgaps` 与可编辑的 `input.session()`。日内交易时段筛选支持跨午夜、星期限制和时区。
@@ -14,6 +15,7 @@
 
 ## English
 
+- Support Pine v6 user-defined methods, method overloads, and chained calls. Add step plots, vertical box-text alignment, and offsets to recent extrema. Accept up to 131,072 source characters, with separate limits for tokens, execution, and drawings. Add upstream Functions and methods and LiqSweep+iFVG regressions.
 - Add Pine v6 calendar and interval conversion, intrabar arrays through `request.security_lower_tf()`, and cross-symbol data for common continuous futures. Run upstream Daily Open and Volume Profile regressions with DST, missing-minute, and replay-cutoff checks.
 - Pine v6 indicators support fixed-position tables, merged cells, and readout-only series. Three upstream v6 indicators now run in regression tests.
 - Support Pine v6 `fillgaps` and editable `input.session()`. Intraday session filtering supports overnight ranges, weekdays and time zones.
