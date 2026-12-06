@@ -1069,7 +1069,30 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         for (target in pineFrames) {
                             val targetElectronic = !cellRegular && target.seconds in Timeframe.HOUR until Timeframe.DAY &&
                                 historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(instrument.symbol)
-                            if (target == Timeframe.D1 && !cellRegular) {
+                            if (target.seconds < sourceFrame.seconds) {
+                                // The replay's source may be 1m while Pine requests seconds. Load a bounded broker window;
+                                // PineSecurityContext filters all bars after the replay clock before evaluating expressions.
+                                val block = target.millis * 2_500L
+                                val slot = replayEnd / block
+                                val earliest = window?.bounds?.start ?: product.bars.first().timeMs
+                                val latest = window?.bounds?.end ?: (product.bars.last().timeMs + sourceFrame.millis)
+                                val from = maxOf(earliest, (slot - 1).coerceAtLeast(0) * block)
+                                val until = minOf(latest, (slot + 2) * block)
+                                val finer by key(target) {
+                                    produceState<Pair<Pair<Long, Long>, HistoricalRangeResult>?>(null, instrument.symbol, target, from, until, replayHistoryRange) {
+                                        if (replayHistoryRange == null || from >= until) return@produceState
+                                        val result = try { replayHistoryRange(instrument.symbol, target, from, until) }
+                                            catch (cancel: CancellationException) { throw cancel }
+                                            catch (failure: Exception) { HistoricalRangeResult(emptyList(), failure.message ?: "低周期历史读取失败") }
+                                        value = (from to until) to result
+                                    }
+                                }
+                                val history = finer?.takeIf { it.first == (from to until) }?.second
+                                if (replayHistoryRange == null) pineUnavailable[target] = "当前回放无法向券商读取更低周期历史"
+                                else if (history != null && history.candles.isEmpty())
+                                    pineUnavailable[target] = history.warning ?: "券商未返回该低周期历史数据"
+                                else if (history != null) pineFeeds[target] = history.candles
+                            } else if (target == Timeframe.D1 && !cellRegular) {
                                 if (replayHistoryRange == null) pineUnavailable[target] = "回放无法读取跨周期日线历史"
                                 else if (pineDaily != null) {
                                     val history = pineDaily!!
@@ -1153,6 +1176,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     desktopAxisStyle = true, tabletCompactAxis = tablet, phoneContextMenu = phone, compactContextMenu = tablet,
                                     onNeedEarlierHistory = earlier, historyNotice = if (window != null && useSource) product.earlierNotice else olderHistory?.notice,
                                     replayAxisSession = "$recordId:$cellRegular",
+                                    pineReplayTime = replayEnd,
                                     pineSecurityFeeds = pineFeeds, pineReplayPartialFrames = pinePartial, pineUnavailableFrames = pineUnavailable,
                                     pineElectronicSession = !cellRegular && historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(instrument.symbol),
                                     onPineSecurityRequests = { pineFrames = it },

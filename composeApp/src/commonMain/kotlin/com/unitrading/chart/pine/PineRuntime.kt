@@ -50,6 +50,8 @@ internal class PineRuntime(
     private val inputOverrides: Map<String, String>,
     private val checkCancelled: () -> Unit,
     private val security: PineSecurityContext? = null,
+    private val frameResolution: PineResolution? = null,
+    private val frameWindows: List<PineSecurityWindow>? = null,
 ) {
     private object NoBranch
     private class Scope(val parent: Scope?, val key: String) {
@@ -168,7 +170,7 @@ internal class PineRuntime(
     fun checkpoint(nextCandles: List<Candle>, nextSecurity: PineSecurityContext? = security): PineRuntime {
         require(nextCandles.size >= candles.size)
         val copy = PineRuntime(script, nextCandles, instrument, timeframe, chartForeground, chartBackground,
-            lastBarConfirmed, inputOverrides, checkCancelled, nextSecurity)
+            lastBarConfirmed, inputOverrides, checkCancelled, nextSecurity, frameResolution, frameWindows)
         copy.functions = functions.checkpoint()
         copy.objects = objects.checkpoint()
         val (newArrays, references) = arrays.checkpoint(copy.objects)
@@ -455,7 +457,8 @@ internal class PineRuntime(
         val index = bar - offset.toInt()
         if (index < 0) return if (value is PineExpr.Name &&
             (scope.variable(value.path)?.isBoolean == true || value.path.startsWith("barstate.") ||
-                value.path in setOf("timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday", "timeframe.isdaily"))) false else null
+                value.path in setOf("timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday", "timeframe.isdaily",
+                    "timeframe.isweekly", "timeframe.ismonthly"))) false else null
         return if (value is PineExpr.Name) name(value, scope, index) else series?.get(index)
     }
 
@@ -481,7 +484,8 @@ internal class PineRuntime(
             "close" -> candle.close / factor
             "volume" -> candle.volume?.toDouble() ?: Double.NaN
             "time" -> candle.timeMs.toDouble()
-            "time_close" -> candle.timeMs.toDouble() + timeframe.millis
+            "time_close" -> frameWindows?.getOrNull(index)?.end?.let { if (it == Long.MAX_VALUE) Double.NaN else it.toDouble() }
+                ?: (candle.timeMs.toDouble() + timeframe.millis)
             "hl2" -> (candle.high.toDouble() + candle.low) / (factor * 2)
             "hlc3" -> (candle.high.toDouble() + candle.low + candle.close) / (factor * 3)
             "ohlc4" -> (candle.open.toDouble() + candle.high + candle.low + candle.close) / (factor * 4)
@@ -494,16 +498,14 @@ internal class PineRuntime(
             "syminfo.currency" -> instrument.currency.take(MAX_PINE_TEXT)
             "chart.fg_color" -> PineColor(chartForeground)
             "chart.bg_color" -> PineColor(chartBackground)
-            "timeframe.period" -> when {
-                timeframe.isDaily -> "${timeframe.seconds / Timeframe.DAY}D"
-                timeframe.isSeconds -> "${timeframe.seconds}S"
-                else -> (timeframe.seconds / Timeframe.MINUTE).toString()
-            }
-            "timeframe.multiplier" -> (if (timeframe.isDaily) timeframe.seconds / Timeframe.DAY else if (timeframe.isSeconds) timeframe.seconds else timeframe.seconds / Timeframe.MINUTE).toDouble()
-            "timeframe.isseconds" -> timeframe.isSeconds
-            "timeframe.isminutes" -> !timeframe.isDaily && !timeframe.isSeconds
-            "timeframe.isintraday" -> timeframe.seconds < Timeframe.DAY
-            "timeframe.isdaily" -> timeframe.isDaily
+            "timeframe.period" -> (frameResolution ?: PineResolution.fromChart(timeframe)).period
+            "timeframe.multiplier" -> (frameResolution ?: PineResolution.fromChart(timeframe)).count.toDouble()
+            "timeframe.isseconds" -> (frameResolution ?: PineResolution.fromChart(timeframe)).unit == PineResolutionUnit.SECOND
+            "timeframe.isminutes" -> (frameResolution ?: PineResolution.fromChart(timeframe)).unit == PineResolutionUnit.MINUTE
+            "timeframe.isintraday" -> (frameResolution ?: PineResolution.fromChart(timeframe)).isIntraday
+            "timeframe.isdaily" -> (frameResolution ?: PineResolution.fromChart(timeframe)).unit == PineResolutionUnit.DAY
+            "timeframe.isweekly" -> (frameResolution ?: PineResolution.fromChart(timeframe)).unit == PineResolutionUnit.WEEK
+            "timeframe.ismonthly" -> (frameResolution ?: PineResolution.fromChart(timeframe)).unit == PineResolutionUnit.MONTH
             "barstate.isfirst" -> index == 0
             "barstate.islast" -> states[index].last
             "barstate.islastconfirmedhistory" -> states[index].lastConfirmedHistory
@@ -595,20 +597,21 @@ internal class PineRuntime(
             throw PineException("request.security 暂只支持当前品种 ${instrument.symbol}", call.line)
         val text = eval(expressions.getValue("timeframe"), scope) as? String
             ?: throw PineException("request.security 的周期必须是字符串", call.line)
-        val target = if (text.isBlank()) timeframe else pineParseTimeframe(text)
+        val current = frameResolution ?: PineResolution.fromChart(timeframe)
+        val target = if (text.isBlank()) current else pineParseResolution(text)
             ?: throw PineException("不支持的跨周期格式：$text", call.line)
-        if (target.seconds < timeframe.seconds) throw PineException("request.security 暂不支持比图表更小的周期", call.line)
         val expression = expressions.getValue("expression")
         val gaps = expressions["gaps"]?.let { eval(it, scope) } ?: PineBarMerge.GAPS_OFF
         val lookahead = expressions["lookahead"]?.let { eval(it, scope) } ?: PineBarMerge.LOOKAHEAD_OFF
         if (gaps !in setOf(PineBarMerge.GAPS_ON, PineBarMerge.GAPS_OFF) ||
             lookahead !in setOf(PineBarMerge.LOOKAHEAD_ON, PineBarMerge.LOOKAHEAD_OFF))
             throw PineException("request.security 的 gaps 或 lookahead 参数无效", call.line)
-        if (target == timeframe) return eval(expression, scope)
+        if (target == current || frameResolution == null && !target.aggregated && target.nominalFrame == timeframe)
+            return eval(expression, scope)
         if (scope !== this.scope && pineSecurityReferencesLocal(expression) { name ->
                 scope.variable(name)?.let { it !== this.scope.variable(name) } == true
             }) throw PineException("跨周期表达式暂不支持引用局部变量", call.line)
-        val data = security ?: throw PineSecurityPending(target)
+        val data = security ?: throw PineSecurityPending(target.sourceFrame)
         return data.value(script, call, scope.key, instrument, timeframe, candles, bar, states[bar], target, expression,
             gaps as PineBarMerge, lookahead as PineBarMerge, chartForeground, chartBackground, inputOverrides, checkCancelled)
     }

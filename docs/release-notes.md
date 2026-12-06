@@ -2,14 +2,14 @@
 
 ## 简体中文
 
-- Pine v6 新增同一品种、同周期及日线以内更高周期的 `request.security()`，支持时间周期输入、元组及 `gaps`、`lookahead`；高周期表达式在目标周期计算。回放只使用已播放的数据构造未完成的高周期 K 线。暂不支持跨品种、低周期、多日及周月线，部分局部变量、集合和嵌套请求也尚未支持。
+- Pine v6 的 `request.security()` 支持同一品种的低周期、同周期以及多日、周线和月线。表达式在请求的周期计算；回放只向指标暴露已播放的数据，缺少更低周期历史时按需向券商读取。多日按可用日线交易日期分组，周月按日历分组；交易所节假日或缺失数据可能影响边界，需与券商核对。跨品种、`request.security_lower_tf()`、部分局部变量、集合和嵌套请求尚未支持。
 - 加强 Pine v6 类型和限定符检查，增加基础枚举、自定义对象、映射和矩阵类型；扩展常用数组和技术指标函数，支持三引号与部分换行写法。仍仅支持 Pine v6 子集，复杂类型、`varip` 对象及部分集合操作尚未实现。
 - 扩展 Pine v6 自定义函数、局部变量与元组返回，增加 `while`、循环控制、索引遍历以及部分数组和字符串方法。不同函数调用位置分别保存自身状态；不支持的语言功能仍会提示，尚未实现完整 Pine v6。
 - 扩展 Pine v6 指标子集，支持 `if` 和 `switch` 的条件赋值、部分数组操作及 `for … in` 遍历；支持矩形文字对齐、图表前景色和渐变颜色，可运行更多 FVG 指标。脚本中的常量数字、开关和颜色输入可在指标设置中修改。实时 K 线采用收线状态回滚和 `varip` 保存，独立脚本在后台计算；旧版 Pine 脚本须先转换为 v6。尚不支持完整 Pine 语言。
 
 ## English
 
-- Add a Pine v6 `request.security()` subset for the current symbol at the chart interval or higher intervals through one day, including timeframe inputs, tuples, `gaps` and `lookahead`. Evaluate expressions in the requested interval, and build developing replay bars only from revealed data. Cross-symbol, lower, multi-day, weekly and monthly requests, nested requests, collections and some local references remain unsupported.
+- Extend Pine v6 `request.security()` for the current symbol to lower intervals and multi-day, weekly and monthly intervals. Expressions execute in the requested interval; replay exposes only revealed data and requests missing finer history from the broker. Multi-day grouping uses available daily trading dates, while weekly and monthly grouping uses calendar boundaries; holidays and missing data can affect the result. Cross-symbol requests, `request.security_lower_tf()`, nested requests, collections and some local references remain unsupported.
 - Add partial Pine v6 type and qualifier checks, basic enums, user-defined objects, maps and matrices, more array and technical analysis functions, triple-quoted strings, and selected line wrapping. This remains a Pine v6 subset; complex types, `varip` objects and some collection operations are not implemented.
 - Extend the Pine v6 subset with user functions, local state and tuple returns, `while`, loop control, indexed iteration, and selected array and string methods. Each written function call keeps its own state. Unsupported language features still report an error; this is not full Pine v6 compatibility.
 - Extend the Pine v6 indicator subset with conditional `if` and `switch` values, selected array operations and `for … in` loops, box text alignment, chart colors, and gradients. Configure supported inputs in indicator settings. Realtime candles roll back to the last committed state while preserving `varip`; independent scripts run in the background. Convert older Pine scripts to v6 before use. Full Pine compatibility is not claimed.

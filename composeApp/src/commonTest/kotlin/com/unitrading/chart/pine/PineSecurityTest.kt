@@ -19,10 +19,13 @@ class PineSecurityTest {
         context: PineSecurityContext = PineSecurityContext(feeds)) = runPine(script(body), bars, instrument, Timeframe.M1, security = context)
 
     @Test fun intervalStringsFollowPineV6UnitsAndBounds() {
-        assertEquals(Timeframe.H1, pineParseTimeframe("60"))
-        assertEquals(Timeframe.D1, pineParseTimeframe("1D"))
-        assertEquals(Timeframe.ofSeconds(45), pineParseTimeframe("45S"))
-        assertNull(pineParseTimeframe("1H")); assertNull(pineParseTimeframe("2S")); assertNull(pineParseTimeframe("1500"))
+        assertEquals(Timeframe.H1, pineParseResolution("60")?.nominalFrame)
+        assertEquals(Timeframe.D1, pineParseResolution("1D")?.nominalFrame)
+        assertEquals(Timeframe.ofSeconds(45), pineParseResolution("45S")?.nominalFrame)
+        assertEquals("1W", pineParseResolution("W")?.period)
+        assertEquals("3M", pineParseResolution("3M")?.period)
+        assertNull(pineParseResolution("1H")); assertNull(pineParseResolution("2S")); assertNull(pineParseResolution("1500"))
+        assertNull(pineParseResolution("13M")); assertNull(pineParseResolution("53W")); assertNull(pineParseResolution("1m"))
     }
 
     @Test fun confirmedHistoryAndGapsAlignAtHigherBarClose() {
@@ -79,7 +82,9 @@ class PineSecurityTest {
         assertFailsWith<PineSecurityPending> { run("plot(request.security(syminfo.tickerid, \"5\", close))", context = context) }
         assertEquals(setOf(Timeframe.M5), context.requested)
         assertFailsWith<PineException> { run("plot(request.security(\"OTHER\", \"5\", close))") }
-        assertFailsWith<PineException> { run("plot(request.security(syminfo.tickerid, \"30S\", close))") }
+        val lower = PineSecurityContext(emptyMap())
+        assertFailsWith<PineSecurityPending> { run("plot(request.security(syminfo.tickerid, \"30S\", close))", context = lower) }
+        assertEquals(setOf(Timeframe.ofSeconds(30)), lower.requested)
         assertFailsWith<PineException> { script("plot(request.security(syminfo.tickerid, \"5\", close, currency=\"USD\"))") }
     }
 

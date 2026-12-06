@@ -82,6 +82,7 @@ internal val pineMarketNames = setOf(
     "last_bar_time", "syminfo.ticker", "syminfo.tickerid", "syminfo.mintick", "syminfo.currency",
     "chart.fg_color", "chart.bg_color",
     "timeframe.period", "timeframe.multiplier", "timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday", "timeframe.isdaily",
+    "timeframe.isweekly", "timeframe.ismonthly",
     "barstate.isfirst", "barstate.islast", "barstate.isnew", "barstate.ishistory", "barstate.isrealtime", "barstate.isconfirmed",
     "barstate.islastconfirmedhistory", "ta.tr",
 )

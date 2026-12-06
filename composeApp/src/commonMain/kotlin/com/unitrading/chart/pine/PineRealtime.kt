@@ -35,7 +35,10 @@ internal class PineRealtimeSession(
             return null
         }
         checkCancelled()
-        val options = security?.let { listOf(it.regular, it.electronic, it.replay, it.replayPartialFrames, it.unavailable) }
+        val options = security?.let {
+            val clock = if (it.replay) it.asOf else if (lastRequested.any { frame -> frame.seconds < timeframe.seconds }) it.asOf?.div(1000L) else null
+            listOf(it.regular, it.electronic, it.replay, it.replayPartialFrames, it.unavailable, clock ?: -1L)
+        }
         if (script.securityTypes.isNotEmpty() && (lastFeeds != security?.feeds || lastSecurityOptions != options)) {
             val result = rebuild(sample, realtime, lastConfirmed, security)
             lastFeeds = security?.feeds; lastSecurityOptions = options; lastRequested = security?.requested?.toSet().orEmpty()

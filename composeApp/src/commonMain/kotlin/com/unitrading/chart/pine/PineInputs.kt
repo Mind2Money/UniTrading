@@ -17,7 +17,7 @@ internal data class PineInputSpec(
         }
         PineInputKind.COLOR -> parsePineInputColor(text)
         PineInputKind.ENUM -> enumOptions.firstOrNull { "${it.typeName}.${it.member}" == text }
-        PineInputKind.TIMEFRAME -> text.trim().takeIf { it.isEmpty() || pineParseTimeframe(it) != null }
+        PineInputKind.TIMEFRAME -> text.trim().takeIf { it.isEmpty() || pineParseResolution(it) != null }
     }
 }
 
