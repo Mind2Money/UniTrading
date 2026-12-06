@@ -693,21 +693,66 @@ internal fun bindPineArguments(call: PineExpr.Call, signature: PineSignature): L
 }
 
 
-internal class PineArgs(val line: Int, private val values: Map<String, Any?>) {
-    fun has(name: String) = name in values
-    operator fun get(name: String): Any? = values[name]
-    fun number(name: String, default: Double = Double.NaN): Double = if (has(name)) pineNumber(this[name], line) else default
-    fun bool(name: String, default: Boolean = false): Boolean = if (has(name)) pineTruth(this[name], line) else default
-    fun text(name: String, default: String = ""): String = if (has(name)) {
+internal class PineArgumentLayout(val names: List<String>) {
+    private val slots = if (names.size > 8) names.withIndex().associate { it.value to it.index } else null
+    fun indexOf(name: String): Int = if (slots == null) names.indexOf(name) else slots[name] ?: -1
+}
+
+/** The runtime borrows one frame per nested call and releases it as soon as that call returns. */
+internal class PineArgs() {
+    private object Missing
+    private var layout = emptyLayout
+    private var values = arrayOfNulls<Any?>(0)
+    var line = 1
+        private set
+
+    constructor(line: Int, values: Map<String, Any?>) : this() {
+        reset(line, PineArgumentLayout(values.keys.toList()))
+        values.values.forEachIndexed(::set)
+    }
+
+    fun reset(line: Int, layout: PineArgumentLayout) {
+        this.line = line
+        this.layout = layout
+        if (values.size < layout.names.size) values = arrayOfNulls(layout.names.size)
+    }
+
+    operator fun set(index: Int, value: Any?) { values[index] = value }
+
+    fun clear() {
+        values.fill(null, toIndex = layout.names.size)
+        layout = emptyLayout
+    }
+
+    private fun value(name: String): Any? {
+        val slot = layout.indexOf(name)
+        return if (slot >= 0) values[slot] else Missing
+    }
+
+    fun has(name: String) = layout.indexOf(name) >= 0
+    operator fun get(name: String): Any? = value(name).let { if (it === Missing) null else it }
+    fun number(name: String, default: Double = Double.NaN): Double =
+        value(name).let { if (it === Missing) default else pineNumber(it, line) }
+    fun bool(name: String, default: Boolean = false): Boolean =
+        value(name).let { if (it === Missing) default else pineTruth(it, line) }
+    fun text(name: String, default: String = ""): String {
+        val value = value(name)
+        if (value === Missing) return default
+        return if (pineNa(value)) "" else value as? String ?: error("参数 $name 需要文本")
+    }
+    fun color(name: String, default: Int? = null): Int? {
+        val value = value(name)
+        if (value === Missing) return default
+        return if (pineNa(value)) null else (value as? PineColor ?: error("参数 $name 需要颜色")).argb
+    }
+    inline fun <reified E : Enum<E>> enum(name: String, default: E): E {
         val value = this[name]
-        if (pineNa(value)) "" else value as? String ?: error("参数 $name 需要文本")
-    } else default
-    fun color(name: String, default: Int? = null): Int? = if (has(name)) {
-        val value = this[name]
-        if (pineNa(value)) null else (value as? PineColor ?: error("参数 $name 需要颜色")).argb
-    } else default
-    inline fun <reified E : Enum<E>> enum(name: String, default: E): E =
-        if (has(name)) this[name] as? E ?: error("参数 $name 的选项无效") else default
+        return when {
+            value is E -> value
+            value != null || has(name) -> error("参数 $name 的选项无效")
+            else -> default
+        }
+    }
     fun integer(name: String, default: Int, min: Int, max: Int): Int {
         val value = number(name, default.toDouble())
         if (!value.isFinite() || value !in min.toDouble()..max.toDouble() || value != value.toInt().toDouble()) {
@@ -716,6 +761,10 @@ internal class PineArgs(val line: Int, private val values: Map<String, Any?>) {
         return value.toInt()
     }
     fun error(message: String): Nothing = throw PineException(message, line)
+
+    private companion object {
+        val emptyLayout = PineArgumentLayout(emptyList())
+    }
 }
 
 internal fun pineNa(value: Any?): Boolean = value == null || (value is Double && value.isNaN())

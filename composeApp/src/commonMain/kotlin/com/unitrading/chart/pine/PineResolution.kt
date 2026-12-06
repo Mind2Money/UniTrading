@@ -58,16 +58,19 @@ internal fun pineFrameFromSeconds(seconds: Int): String {
     return secondsFrames.getOrElse(low) { PineResolution(PineResolutionUnit.MONTH, 12) }.period
 }
 
+private val pineResolutionSyntax = Regex("^(\\d+)?([SDWM]?)$")
+private val pineSecondsMultipliers = setOf(1, 5, 10, 15, 30, 45)
+
 internal fun pineParseResolution(value: String): PineResolution? {
     val text = value.trim()
     if (text.isEmpty()) return null
-    val match = Regex("^(\\d+)?([SDWM]?)$").matchEntire(text) ?: return null
+    val match = pineResolutionSyntax.matchEntire(text) ?: return null
     val suffix = match.groupValues[2]
     val digits = match.groupValues[1]
     val count = if (digits.isEmpty()) 1 else digits.toIntOrNull() ?: return null
     if (count <= 0 || suffix.isEmpty() && digits.isEmpty()) return null
     val unit = when (suffix) {
-        "S" -> PineResolutionUnit.SECOND.takeIf { count in setOf(1, 5, 10, 15, 30, 45) }
+        "S" -> PineResolutionUnit.SECOND.takeIf { count in pineSecondsMultipliers }
         "" -> PineResolutionUnit.MINUTE.takeIf { count <= 1440 }
         "D" -> PineResolutionUnit.DAY.takeIf { count <= 365 }
         "W" -> PineResolutionUnit.WEEK.takeIf { count <= 52 }

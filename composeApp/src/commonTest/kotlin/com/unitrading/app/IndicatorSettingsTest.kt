@@ -172,11 +172,26 @@ class IndicatorSettingsTest {
         }
         val controller = IndicatorController(store)
         assertFailsWith<IllegalArgumentException> { controller.apply(IndicatorSettings(listOf(IndicatorConfig("1", IndicatorKind.MA), IndicatorConfig("1", IndicatorKind.RSI)))) }
-        assertFailsWith<IllegalArgumentException> { controller.apply(IndicatorSettings(List(13) { IndicatorConfig("$it", IndicatorKind.MA) })) }
+        assertFailsWith<IllegalArgumentException> {
+            controller.apply(IndicatorSettings(List(26) { IndicatorConfig("$it", IndicatorKind.MA) }))
+        }
         assertFailsWith<IllegalArgumentException> { controller.apply(IndicatorSettings(listOf(IndicatorConfig("1", IndicatorKind.MA, mapOf("period" to 0.0))))) }
         assertFalse(controller.apply(custom))
         assertEquals(IndicatorSettings(), controller.settings.value)
         assertNotNull(controller.error.value)
+    }
+
+    @Test fun twentyFiveIndicatorsPersistAndAnAdditionalIndicatorIsRejected() = runTest {
+        val store = MemorySnapshotStore()
+        val controller = IndicatorController(store)
+        val indicators = List(25) { index ->
+            IndicatorConfig("$index", if (index == 0) IndicatorKind.MA else IndicatorKind.PINE)
+        }
+        assertTrue(controller.update { indicators })
+        assertFalse(controller.update { it + IndicatorConfig("extra", IndicatorKind.PINE) })
+        assertTrue(controller.error.value.orEmpty().contains("25"))
+        assertEquals(indicators, controller.settings.value.indicators)
+        assertEquals(indicators, IndicatorController(store).settings.value.indicators)
     }
 
     @Test fun corruptOrUnknownSavedIndicatorsFallBackToAnEmptyStack() {

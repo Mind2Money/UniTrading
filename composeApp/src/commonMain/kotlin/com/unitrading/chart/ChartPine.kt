@@ -28,6 +28,9 @@ import com.unitrading.chart.pine.pineCompileCache
 import com.unitrading.chart.pine.pineChineseText
 import com.unitrading.chart.pine.pinePriceFactor
 import com.unitrading.chart.pine.pineReplaySample
+import com.unitrading.ui.ChartPlatform
+import com.unitrading.ui.nativeChartPlatform
+import com.unitrading.ui.nativeProcessorCount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -47,8 +50,13 @@ private data class ChartPineInput(val bars: List<Candle>, val confirmed: Boolean
     val crossInstruments: List<Instrument>, val crossFeeds: Map<Pair<String, Timeframe>, List<Candle>>,
     val crossUnavailable: Map<Pair<String, Timeframe>, String>, val warmup: List<Candle>, val tape: OrderFlowSnapshot?)
 
-// Large/slow scripts never run in Compose's draw or input dispatch and cannot take over the worker pool.
-private val pineDispatcher = Dispatchers.Default.limitedParallelism(2)
+internal fun pineWorkerParallelism(processors: Int, platform: ChartPlatform): Int =
+    (processors - 1).coerceIn(1, if (platform == ChartPlatform.DESKTOP) 4 else 2)
+
+// Live and replay charts share one limit. Keep one processor available for other app work when possible.
+private val pineDispatcher = Dispatchers.Default.limitedParallelism(
+    pineWorkerParallelism(nativeProcessorCount, nativeChartPlatform),
+)
 
 @Composable
 internal fun rememberChartPine(

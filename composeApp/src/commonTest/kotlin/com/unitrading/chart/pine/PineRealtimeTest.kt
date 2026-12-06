@@ -106,6 +106,35 @@ class PineRealtimeTest {
         assertEquals(jumped.first(), session.evaluatedBars.first())
     }
 
+    @Test fun historyAcrossTheRingBoundaryPreservesValuesAndArrayAliasesOnRollback() {
+        val session = session("""
+            var samples = array.new<float>(1, 0)
+            if barstate.isrealtime
+                samples.set(0, samples.get(0) + close)
+            float price = close
+            plot(price[5000])
+            plot((price * 2)[5000])
+            plot(bar_index >= 5000 ? array.get(samples[5000], 0) : na)
+        """)
+        val history = List(MAX_PINE_BARS) { candle(it, 10_000L + it * 25) }
+        assertNotNull(session.update(history, true, false))
+        val boundaryBars = history + candle(5_000, 11_000)
+        val boundary = assertNotNull(session.update(boundaryBars, true, false))
+        val previousClose = history.last().close / 100.0
+        assertEquals(100.0, boundary.last(0))
+        assertEquals(200.0, boundary.last(1))
+        assertEquals(previousClose + 110.0, boundary.last(2))
+
+        val nextBars = boundaryBars + candle(5_001, 12_000)
+        val next = assertNotNull(session.update(nextBars, true, false))
+        assertEquals(100.25, next.last(0))
+        assertEquals(200.5, next.last(1))
+        assertEquals(previousClose + 110.0 + 120.0, next.last(2))
+        val revised = assertNotNull(session.update(boundaryBars + candle(5_001, 13_000), true, false))
+        assertEquals(previousClose + 110.0 + 130.0, revised.last(2))
+        assertEquals(previousClose + 110.0 + 120.0, next.last(2))
+    }
+
     @Test fun unrelatedSecurityFeedsDoNotReplayAnUnchangedOpenBar() {
         val session = session("""
             varip int calls = 0

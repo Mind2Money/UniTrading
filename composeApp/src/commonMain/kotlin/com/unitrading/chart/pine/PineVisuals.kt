@@ -82,7 +82,9 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
     }
 
     fun call(name: String, id: Int, args: PineArgs, bar: Int): Any? {
-        if (name in setOf("plot", "hline", "fill", "plotcandle", "plotshape", "plotchar") && id !in visualOrder) visualOrder.add(id)
+        when (name) {
+            "plot", "hline", "fill", "plotcandle", "plotshape", "plotchar" -> if (id !in visualOrder) visualOrder.add(id)
+        }
         return when (name) {
         "plot" -> plot(id, args, bar)
         "hline" -> hline(id, args)

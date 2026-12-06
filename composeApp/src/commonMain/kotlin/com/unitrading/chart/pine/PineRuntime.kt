@@ -73,17 +73,42 @@ internal class PineRuntime(
     private object NoBranch
     private class Scope(val parent: Scope?, val key: String) {
         val variables = mutableMapOf<String, Series>()
+        val children = mutableMapOf<String, Scope>()
+        val histories = mutableMapOf<Int, Series>()
+        val calls = mutableMapOf<Int, CallBinding>()
         var entry = 0
 
-        fun enter(predefined: List<Series>) { entry++; predefined.forEach(::define) }
+        fun enter() { entry++ }
         fun define(series: Series) { series.scopeEntry = entry }
         fun variable(name: String): Series? = variables[name]?.takeIf { it.scopeEntry == entry } ?: parent?.variable(name)
     }
 
+    private enum class Builtin { INPUT, FUNCTION, TABLE, DRAWING, FOOTPRINT, COLLECTION, ARRAY, NEW_ARRAY, NEW_COLLECTION, VISUAL }
+
+    private class CallPlan(
+        val name: String,
+        val arguments: PineArgumentLayout,
+        val function: PineStmt.Function?,
+        val functionScopeKey: String,
+        val booleanResult: Boolean,
+        val record: PineStmt.TypeDef?,
+        val copyRecord: Boolean,
+        val arrayType: String?,
+        val readsArray: Boolean,
+        val builtin: Builtin,
+    )
+
+    private data class CallBinding(val plan: CallPlan, var runtimeSite: Int = -1)
+
     private class Series(size: Int, val carry: Boolean, val intrabar: Boolean = false, var isBoolean: Boolean = false) {
-        private val values = arrayOfNulls<Any?>(minOf(size, MAX_PINE_HISTORY + 1))
-        private val stamps = if (size > values.size) IntArray(values.size) { -1 } else null
-        private var holdsArrays = false
+        private class Page(val values: Array<Any?>, val stamps: IntArray?, var holdsArrays: Boolean = false) {
+            var shared = false
+            fun fork() = Page(values.copyOf(), stamps?.copyOf(), holdsArrays)
+        }
+
+        private val capacity = minOf(size, MAX_PINE_HISTORY + 1)
+        private val ring = size > capacity
+        private val pages = arrayOfNulls<Page>((capacity + PAGE_SIZE - 1) / PAGE_SIZE)
         var scopeEntry = -1
         var last = -1
             private set
@@ -91,26 +116,54 @@ internal class PineRuntime(
         fun get(index: Int): Any? {
             val position = if (carry && last >= 0) minOf(index, last) else index
             if (position < 0 || position > last) return null
-            val slot = position % values.size
-            return if (stamps == null || stamps[slot] == position) values[slot] else null
+            val slot = if (ring) position % capacity else position
+            val page = pages[slot / PAGE_SIZE] ?: return null
+            val offset = slot % PAGE_SIZE
+            return if (page.stamps == null || page.stamps[offset] == position) page.values[offset] else null
+        }
+
+        private fun writable(pageIndex: Int): Page {
+            val current = pages[pageIndex]
+            if (current != null && !current.shared) return current
+            val next = current?.fork() ?: Page(arrayOfNulls(PAGE_SIZE), if (ring) IntArray(PAGE_SIZE) { -1 } else null)
+            pages[pageIndex] = next
+            return next
         }
 
         private fun store(index: Int, value: Any?) {
-            val slot = index % values.size
-            values[slot] = value
-            if (stamps != null) stamps[slot] = index
+            val slot = if (ring) index % capacity else index
+            val page = writable(slot / PAGE_SIZE)
+            val offset = slot % PAGE_SIZE
+            page.values[offset] = value
+            if (page.stamps != null) page.stamps[offset] = index
+            if (value is PineArray) page.holdsArrays = true
+        }
+
+        private fun fill(from: Int, until: Int, value: Any) {
+            if (ring) {
+                for (index in from until until) store(index, value)
+                return
+            }
+            var index = from
+            while (index < until) {
+                val page = writable(index / PAGE_SIZE)
+                val start = index % PAGE_SIZE
+                val count = minOf(PAGE_SIZE - start, until - index)
+                page.values.fill(value, start, start + count)
+                if (value is PineArray) page.holdsArrays = true
+                index += count
+            }
         }
 
         fun set(bar: Int, value: Any?, charge: (Int) -> Unit) {
             if (value is Boolean) isBoolean = true
-            if (value is PineArray) holdsArrays = true
             if (carry && last >= 0 && bar > last + 1) {
                 val from = maxOf(last + 1, bar - MAX_PINE_HISTORY)
                 val previous = get(last)
                 if (previous != null) {
                     // Copying a carried value into contiguous slots is much cheaper than evaluating those bars.
                     charge(1 + (bar - from) / 16)
-                    if (stamps == null) values.fill(previous, from, bar) else for (index in from until bar) store(index, previous)
+                    fill(from, bar, previous)
                 }
             }
             store(bar, value)
@@ -118,30 +171,44 @@ internal class PineRuntime(
         }
 
         fun checkpoint(size: Int, arrays: Map<PineArray, PineArray>): Series = Series(size, carry, intrabar, isBoolean).also { copy ->
-            val end = minOf(copy.values.size, values.size, last + 1)
-            values.copyInto(copy.values, endIndex = end)
-            if (copy.stamps != null) {
-                if (stamps != null) stamps.copyInto(copy.stamps, endIndex = end)
-                else for (index in 0 until end) if (values[index] != null) copy.stamps[index] = index
-            }
-            if (holdsArrays && arrays.isNotEmpty()) {
-                for (index in 0 until end) {
-                    val value = values[index]
-                    if (value is PineArray) copy.values[index] = arrays[value] ?: value
+            for (index in pages.indices) {
+                val page = pages[index] ?: continue
+                val needsStamps = copy.ring && !ring
+                val remapArrays = page.holdsArrays && arrays.isNotEmpty()
+                if (!needsStamps && !remapArrays) {
+                    // Realtime ticks usually write to just the newest page of each series.
+                    page.shared = true
+                    copy.pages[index] = page
+                    continue
                 }
+                val next = if (needsStamps) Page(page.values.copyOf(), IntArray(PAGE_SIZE) { offset ->
+                    if (page.values[offset] == null) -1 else index * PAGE_SIZE + offset
+                }, page.holdsArrays) else page.fork()
+                if (remapArrays) {
+                    for (slot in next.values.indices) {
+                        val value = next.values[slot]
+                        if (value is PineArray) next.values[slot] = arrays[value] ?: value
+                    }
+                }
+                copy.pages[index] = next
             }
-            copy.holdsArrays = holdsArrays
             copy.scopeEntry = scopeEntry
             copy.last = last
+        }
+
+        private companion object {
+            const val PAGE_SIZE = 128
         }
     }
 
     private val factor = pinePriceFactor(instrument)
-    private var scope = Scope(null, "root")
-    private val scopes = mutableMapOf<String, Scope>()
-    private val history = mutableMapOf<String, Series>()
-    private val callSites = mutableMapOf<String, Int>()
-    private var functions = PineFunctions(instrument.tickSize / pinePriceFactor(instrument),
+    private val scope = Scope(null, "root")
+    private val argumentFrames = mutableListOf<PineArgs>()
+    private var argumentDepth = 0
+    private var scopeCount = 0
+    private var callSiteCount = 0
+    private var intrabarCount = 0
+    private var functions = PineFunctions(instrument.tickSize / factor,
         (instrument.priceDecimals - instrument.tickSize.toString().takeLastWhile { it == '0' }.length).coerceIn(0, 10))
     private var objects = PineObjects(script.lineLimit, script.labelLimit, script.boxLimit)
     private var arrays = PineArrays(objects, script.program.version)
@@ -156,13 +223,14 @@ internal class PineRuntime(
     }
     private var tables = PineTables(script.overlay)
     private var visuals = PineVisuals(script.overlay, candles, factor)
-    private val states = PineBarState().let { initial -> MutableList(candles.size) { initial } }
+    private val states = PineBarState().let { initial -> Array(candles.size) { initial } }
     private var intrabarSeeds: Map<String, PineIntrabarValue> = emptyMap()
     private val appliedSeeds = mutableSetOf<String>()
     private val restoredArrays = mutableMapOf<PineArray, PineArray>()
     private var bar = 0
     private var totalWork = 0
     private var barWork = 0
+    private var barLimit = MAX_HISTORICAL_BAR_WORK
     private var untilCancellationCheck = 512
     private var activeLine = 1
     private var seriesCount = 0
@@ -170,18 +238,20 @@ internal class PineRuntime(
         MAX_HISTORICAL_WORK * maxOf(1, (candles.size + MAX_PINE_BARS - 1) / MAX_PINE_BARS) else MAX_HISTORICAL_WORK
     private fun newSeries(carry: Boolean = false, intrabar: Boolean = false, isBoolean: Boolean = false): Series {
         if (++seriesCount > MAX_RUNTIME_SERIES) throw PineException("运行时序列数量超过限制", activeLine)
+        if (intrabar) intrabarCount++
         return Series(candles.size, carry, intrabar, isBoolean)
     }
-    private fun childScope(parent: Scope, key: String): Scope = scopes.getOrPut(key) {
-        if (scopes.size >= MAX_RUNTIME_SCOPES) throw PineException("函数和代码块实例数量超过限制", activeLine)
-        Scope(parent, key)
+    private fun childScope(owner: Scope, key: String, lexicalParent: Scope = owner): Scope = owner.children.getOrPut(key) {
+        if (scopeCount >= MAX_RUNTIME_SCOPES) throw PineException("函数和代码块实例数量超过限制", activeLine)
+        scopeCount++
+        Scope(lexicalParent, "${owner.key}/$key")
     }
-    private val charge: (Int) -> Unit = { cost ->
+
+    private val charge: (Int) -> Unit = ::chargeWork
+    private fun chargeWork(cost: Int) {
         totalWork += cost
         barWork += cost
         untilCancellationCheck -= cost
-        // Indicators such as Volume Profile build their geometry on the last bar.
-        val barLimit = if (states[bar].last) MAX_LAST_BAR_WORK else MAX_HISTORICAL_BAR_WORK
         if (barWork > barLimit) throw PineException("单根 K 线的脚本计算量超过限制", activeLine)
         if (totalWork > workLimit) throw PineException("脚本累计计算量超过限制", activeLine)
         if (untilCancellationCheck <= 0) {
@@ -205,6 +275,8 @@ internal class PineRuntime(
         bar = index
         states[index] = state
         barWork = 0
+        // Indicators such as Volume Profile build their geometry on the last bar.
+        barLimit = if (state.last) MAX_LAST_BAR_WORK else MAX_HISTORICAL_BAR_WORK
         intrabarSeeds = seeds
         appliedSeeds.clear()
         restoredArrays.clear()
@@ -219,7 +291,7 @@ internal class PineRuntime(
 
     internal fun evaluateSecurityExpression(expression: PineExpr): Any? = eval(expression, scope)
 
-    /** Fork the last committed execution. Mutable arrays and visual buffers are never shared. */
+    /** Fork the last committed execution. Series share pages until a write; mutable Pine arrays are remapped. */
     fun checkpoint(nextCandles: List<Candle>, nextSecurity: PineSecurityContext? = security): PineRuntime {
         require(nextCandles.size >= candles.size)
         val copy = PineRuntime(script, nextCandles, instrument, timeframe, chartForeground, chartBackground,
@@ -231,68 +303,82 @@ internal class PineRuntime(
         copy.arrays = newArrays
         copy.records = records.checkpoint(references)
         copy.collections = collections.checkpoint(copy.objects, references)
-        val clonedScopes = mutableMapOf<Scope, Scope>()
-        fun cloneScope(original: Scope): Scope {
-            clonedScopes[original]?.let { return it }
-            val parent = original.parent?.let(::cloneScope)
-            val result = Scope(parent, original.key)
-            clonedScopes[original] = result
-            result.entry = original.entry
-            original.variables.forEach { (name, series) -> result.variables[name] = series.checkpoint(nextCandles.size, references) }
-            return result
+        fun cloneScope(original: Scope, target: Scope) {
+            target.entry = original.entry
+            original.variables.forEach { (name, series) -> target.variables[name] = series.checkpoint(nextCandles.size, references) }
+            original.histories.forEach { (id, series) -> target.histories[id] = series.checkpoint(nextCandles.size, references) }
+            original.calls.forEach { (id, binding) -> target.calls[id] = binding.copy() }
+            original.children.forEach { (key, child) ->
+                // Function bodies belong to their calling scope for state but see global variables lexically.
+                val parent = if (child.parent === original) target else copy.scope
+                val next = Scope(parent, child.key)
+                target.children[key] = next
+                cloneScope(child, next)
+            }
         }
-        copy.scope = cloneScope(scope)
-        scopes.forEach { (key, value) -> copy.scopes[key] = cloneScope(value) }
-        history.forEach { (key, value) -> copy.history[key] = value.checkpoint(nextCandles.size, references) }
-        copy.callSites.putAll(callSites)
+        cloneScope(scope, copy.scope)
+        copy.scopeCount = scopeCount
+        copy.callSiteCount = callSiteCount
+        copy.intrabarCount = intrabarCount
         copy.seriesCount = seriesCount
         copy.tables = tables.checkpoint()
         copy.visuals = visuals.checkpoint(nextCandles)
-        for (index in states.indices) copy.states[index] = states[index]
+        states.copyInto(copy.states)
         copy.bar = bar
+        copy.barLimit = barLimit
         return copy
     }
 
     fun intrabarValues(previous: Map<String, PineIntrabarValue>): Map<String, PineIntrabarValue> = buildMap {
         putAll(previous)
-        for (local in listOf(scope) + scopes.values) for ((name, series) in local.variables) {
-            if (!series.intrabar || series.last < 0) continue
-            val value = series.get(bar)
-            val stored = when (value) {
-                is PineArray -> {
-                    if (value.type !in setOf("int", "float", "bool", "string", "color"))
-                        throw PineException("varip 数组暂只支持数值、布尔、文字或颜色", activeLine)
-                    PineIntrabarValue.ArrayValue(value, value.type, value.values.toList())
+        fun collect(local: Scope) {
+            for ((name, series) in local.variables) {
+                if (!series.intrabar || series.last < 0) continue
+                val value = series.get(bar)
+                val stored = when (value) {
+                    is PineArray -> {
+                        if (value.type !in setOf("int", "float", "bool", "string", "color"))
+                            throw PineException("varip 数组暂只支持数值、布尔、文字或颜色", activeLine)
+                        PineIntrabarValue.ArrayValue(value, value.type, value.values.toList())
+                    }
+                    null, is Double, is Boolean, is String, is PineColor, is PineEnumValue -> PineIntrabarValue.Scalar(value)
+                    else -> throw PineException("varip 暂不支持这种对象类型", activeLine)
                 }
-                null, is Double, is Boolean, is String, is PineColor, is PineEnumValue -> PineIntrabarValue.Scalar(value)
-                else -> throw PineException("varip 暂不支持这种对象类型", activeLine)
+                put("${local.key}:$name", stored)
             }
-            put("${local.key}:$name", stored)
+            local.children.values.forEach(::collect)
         }
+        if (intrabarCount > 0) collect(scope)
     }
 
-    private fun block(statements: List<PineStmt>, scope: Scope, predefined: List<Series> = emptyList()): Any? {
-        scope.enter(predefined)
+    private fun block(statements: List<PineStmt>, scope: Scope): Any? {
+        scope.enter()
+        return executeBlock(statements, scope)
+    }
+
+    private fun executeBlock(statements: List<PineStmt>, scope: Scope): Any? {
         var result: Any? = NoBranch
         for (statement in statements) {
             activeLine = statement.line
-            charge(1)
+            chargeWork(1)
             result = when (statement) {
                 is PineStmt.Declare -> {
                     val series = scope.variables.getOrPut(statement.name) {
                         newSeries(statement.persistent, statement.intrabar, statement.declaredType == "bool")
                     }
-                    val seedKey = "${scope.key}:${statement.name}"
-                    val seed = intrabarSeeds[seedKey]
-                    if (statement.intrabar && seed != null && appliedSeeds.add(seedKey)) {
-                        val restored = when (seed) {
-                            is PineIntrabarValue.Scalar -> seed.value
-                            is PineIntrabarValue.ArrayValue -> restoredArrays.getOrPut(seed.reference) {
-                                val current = if (series.last >= 0) series.get(bar) as? PineArray else null
-                                arrays.restoreIntrabar(current, seed.type, seed.values, statement.line)
+                    if (statement.intrabar && intrabarSeeds.isNotEmpty()) {
+                        val seedKey = "${scope.key}:${statement.name}"
+                        val seed = intrabarSeeds[seedKey]
+                        if (seed != null && appliedSeeds.add(seedKey)) {
+                            val restored = when (seed) {
+                                is PineIntrabarValue.Scalar -> seed.value
+                                is PineIntrabarValue.ArrayValue -> restoredArrays.getOrPut(seed.reference) {
+                                    val current = if (series.last >= 0) series.get(bar) as? PineArray else null
+                                    arrays.restoreIntrabar(current, seed.type, seed.values, statement.line)
+                                }
                             }
+                            series.set(bar, restored, charge)
                         }
-                        series.set(bar, restored, charge)
                     }
                     // Locals become visible only after their declaration in this execution of the block.
                     if (!statement.persistent || series.last == -1) {
@@ -312,18 +398,21 @@ internal class PineRuntime(
                     next
                 }
                 is PineStmt.FieldAssign -> {
-                    val parts = statement.path.split('.')
+                    val parts = statement.parts
                     var reference = scope.variable(parts.first())?.get(bar)
                         ?: throw PineException("未声明对象 ${parts.first()}", statement.line)
-                    for (field in parts.drop(1).dropLast(1)) reference = records.get(reference, field, statement.line)
-                        ?: throw PineException("对象字段 $field 为 na", statement.line)
+                    for (index in 1 until parts.lastIndex) {
+                        val field = parts[index]
+                        reference = records.get(reference, field, statement.line)
+                            ?: throw PineException("对象字段 $field 为 na", statement.line)
+                    }
                     val ref = reference as? PineRecordRef ?: throw PineException("需要自定义对象", statement.line)
                     val field = script.userTypes[ref.typeName]?.fields?.firstOrNull { it.name == parts.last() }
                         ?: throw PineException("类型 ${ref.typeName} 没有字段 ${parts.last()}", statement.line)
                     val value = eval(statement.value, scope)
                     val next = if (statement.operator == ":=") value else binary(records.get(ref, field.name, statement.line),
                         statement.operator.removeSuffix("="), value, statement.line, charge)
-                    validateParameter(PineParameter(field.name, field.type, null, null, field.line), next, statement.line)
+                    validateParameter(field.name, field.type, next, statement.line)
                     records.set(ref, field.name, next, statement.line)
                     next
                 }
@@ -360,20 +449,20 @@ internal class PineRuntime(
         val yes = pineTruth(eval(statement.condition, parent), statement.line)
         val branch = if (yes) statement.thenBranch else statement.elseBranch
         return if (branch.isEmpty()) NoBranch else
-            block(branch, childScope(parent, "${parent.key}/if:${statement.line}:$yes"))
+            block(branch, childScope(parent, if (yes) statement.thenKey else statement.elseKey))
     }
 
     private fun conditional(statement: PineStmt.Switch, parent: Scope): Any? {
         val subject = statement.subject?.let { eval(it, parent) }
         for ((index, case) in statement.cases.withIndex()) {
             activeLine = case.line
-            charge(1)
+            chargeWork(1)
             val matches = if (case.condition == null) true else {
                 val value = eval(case.condition, parent)
                 if (statement.subject == null) pineTruth(value, case.line)
                 else binary(subject, "==", value, case.line, charge) == true
             }
-            if (matches) return block(case.body, childScope(parent, "${parent.key}/switch:${statement.line}:$index"))
+            if (matches) return block(case.body, childScope(parent, statement.scopeKeys[index]))
         }
         return NoBranch
     }
@@ -387,16 +476,18 @@ internal class PineRuntime(
             maxOf(abs(from), abs(to), step) > 1e12) {
             throw PineException("for 需要有效整数起止值与正步长", statement.line)
         }
-        val scope = childScope(parent, "${parent.key}/for:${statement.line}")
+        val scope = childScope(parent, statement.scopeKey)
         val variable = scope.variables.getOrPut(statement.variable) { newSeries() }
         var index = from
         var result: Any? = NoBranch
         val ascending = to >= from
         while (if (ascending) index <= to else index >= to) {
             activeLine = statement.line
-            charge(1)
+            chargeWork(1)
             variable.set(bar, index, charge)
-            try { result = block(statement.body, scope, listOf(variable)) }
+            scope.enter()
+            scope.define(variable)
+            try { result = executeBlock(statement.body, scope) }
             catch (_: PineBreak) { break }
             catch (_: PineContinue) { /* evaluate the next loop boundary */ }
             if (oneIteration) break
@@ -410,7 +501,7 @@ internal class PineRuntime(
 
     private fun loop(statement: PineStmt.ForEach, parent: Scope, oneIteration: Boolean = false): Any? {
         val array = arrays.requireArray(eval(statement.collection, parent, temporaryArray = true), statement.line)
-        val scope = childScope(parent, "${parent.key}/foreach:${statement.line}")
+        val scope = childScope(parent, statement.scopeKey)
         val variable = scope.variables.getOrPut(statement.variable) { newSeries() }
         val indexVariable = statement.indexVariable?.takeIf { it != "_" }?.let { scope.variables.getOrPut(it) { newSeries() } }
         var index = 0
@@ -418,10 +509,13 @@ internal class PineRuntime(
         // Pine rechecks the live size after every iteration, including when the body removes entries.
         while (index < array.values.size) {
             activeLine = statement.line
-            charge(1)
+            chargeWork(1)
             variable.set(bar, array.values[index], charge)
             indexVariable?.set(bar, index.toDouble(), charge)
-            try { result = block(statement.body, scope, listOfNotNull(variable, indexVariable)) }
+            scope.enter()
+            scope.define(variable)
+            if (indexVariable != null) scope.define(indexVariable)
+            try { result = executeBlock(statement.body, scope) }
             catch (_: PineBreak) { break }
             catch (_: PineContinue) { /* continue with the current array's next element */ }
             if (oneIteration) break
@@ -431,10 +525,10 @@ internal class PineRuntime(
     }
 
     private fun loop(statement: PineStmt.While, parent: Scope, oneIteration: Boolean = false): Any? {
-        val scope = childScope(parent, "${parent.key}/while:${statement.line}")
+        val scope = childScope(parent, statement.scopeKey)
         var result: Any? = NoBranch
         while (pineTruth(eval(statement.condition, parent), statement.line)) {
-            charge(1)
+            chargeWork(1)
             try { result = block(statement.body, scope) }
             catch (_: PineBreak) { break }
             catch (_: PineContinue) { /* next iteration, unless this is a var initializer */ }
@@ -452,7 +546,7 @@ internal class PineRuntime(
 
     private fun eval(expr: PineExpr, scope: Scope, temporaryArray: Boolean = false): Any? {
         activeLine = expr.line
-        charge(1)
+        chargeWork(1)
         return when (expr) {
             is PineExpr.Literal -> expr.value
             is PineExpr.ColorLiteral -> {
@@ -502,7 +596,7 @@ internal class PineRuntime(
 
     private fun history(expr: PineExpr.History, scope: Scope): Any? {
         val value = expr.value
-        val series = if (value is PineExpr.Name) null else history.getOrPut("${scope.key}:${expr.id}") { newSeries() }.also {
+        val series = if (value is PineExpr.Name) null else scope.histories.getOrPut(expr.id) { newSeries() }.also {
             it.set(bar, eval(value, scope), charge)
         }
         val offset = pineNumber(eval(expr.offset, scope), expr.line)
@@ -529,9 +623,9 @@ internal class PineRuntime(
         pineConstants[path]?.let { return it }
         if (path == "na") return null
         scope.variable(path)?.let { return it.get(index) }
-        val parts = path.split('.')
+        val parts = expr.parts ?: return null
         var value: Any? = scope.variable(parts.first())?.get(index) ?: return null
-        for (field in parts.drop(1)) value = records.get(value, field, expr.line)
+        for (part in 1..parts.lastIndex) value = records.get(value, parts[part], expr.line)
         return value
     }
 
@@ -561,15 +655,15 @@ internal class PineRuntime(
             "syminfo.timezone" -> exchangeTimeZone.id
             "chart.fg_color" -> PineColor(chartForeground)
             "chart.bg_color" -> PineColor(chartBackground)
-            "timeframe.period" -> (frameResolution ?: PineResolution.fromChart(timeframe)).period
-            "timeframe.multiplier" -> (frameResolution ?: PineResolution.fromChart(timeframe)).count.toDouble()
-            "timeframe.isseconds" -> (frameResolution ?: PineResolution.fromChart(timeframe)).unit == PineResolutionUnit.SECOND
-            "timeframe.isminutes" -> (frameResolution ?: PineResolution.fromChart(timeframe)).unit == PineResolutionUnit.MINUTE
-            "timeframe.isintraday" -> (frameResolution ?: PineResolution.fromChart(timeframe)).isIntraday
-            "timeframe.isdaily" -> (frameResolution ?: PineResolution.fromChart(timeframe)).unit == PineResolutionUnit.DAY
-            "timeframe.isweekly" -> (frameResolution ?: PineResolution.fromChart(timeframe)).unit == PineResolutionUnit.WEEK
-            "timeframe.ismonthly" -> (frameResolution ?: PineResolution.fromChart(timeframe)).unit == PineResolutionUnit.MONTH
-            "timeframe.isdwm" -> !(frameResolution ?: PineResolution.fromChart(timeframe)).isIntraday
+            "timeframe.period" -> currentPeriod
+            "timeframe.multiplier" -> currentResolution.count.toDouble()
+            "timeframe.isseconds" -> currentResolution.unit == PineResolutionUnit.SECOND
+            "timeframe.isminutes" -> currentResolution.unit == PineResolutionUnit.MINUTE
+            "timeframe.isintraday" -> currentResolution.isIntraday
+            "timeframe.isdaily" -> currentResolution.unit == PineResolutionUnit.DAY
+            "timeframe.isweekly" -> currentResolution.unit == PineResolutionUnit.WEEK
+            "timeframe.ismonthly" -> currentResolution.unit == PineResolutionUnit.MONTH
+            "timeframe.isdwm" -> !currentResolution.isIntraday
             in pineDateFields -> pineDateField(name, frameWindows?.getOrNull(index)?.start ?: candle.timeMs, exchangeTimeZone)
             "barstate.isfirst" -> index == 0
             "barstate.islast" -> states[index].last
@@ -615,15 +709,25 @@ internal class PineRuntime(
     private val sessions = mutableMapOf<String, PineSession>()
     private val currentResolution = frameResolution ?: PineResolution.fromChart(timeframe)
     private val currentPeriod = currentResolution.period
+    private val resolutions = mutableMapOf<String, PineResolution>()
+    private val symbols = mutableMapOf<String, Instrument>()
     private val sessionZones = mutableMapOf<String, TimeZone>()
 
     private fun session(text: String): PineSession? = sessions[text] ?: parsePineSession(text)?.also {
         if (sessions.size < 128) sessions[text] = it
     }
 
+    private fun parseResolution(text: String): PineResolution? =
+        resolutions[text] ?: pineParseResolution(text)?.also { if (resolutions.size < 128) resolutions[text] = it }
+
+    private fun timeZone(text: String, args: PineArgs): TimeZone =
+        sessionZones[text] ?: pineTimeZone(text, exchangeTimeZone, args).also {
+            if (sessionZones.size < 32) sessionZones[text] = it
+        }
+
     private fun sessionTime(close: Boolean, args: PineArgs): Double {
         val text = args.text("timeframe")
-        val resolution = if (text.isBlank() || text == currentPeriod) currentResolution else pineParseResolution(text)
+        val resolution = if (text.isBlank() || text == currentPeriod) currentResolution else parseResolution(text)
             ?: args.error("无效的交易时段周期：$text")
         val sessionText = args.text("session").trim()
         val candle = candles[bar]
@@ -633,15 +737,12 @@ internal class PineRuntime(
         }
         if (!resolution.isIntraday) args.error("time 的自定义交易时段目前仅支持日内周期")
         val session = session(sessionText) ?: args.error("无效的交易时段：$sessionText")
-        val zoneText = args.text("timezone")
-        val zone = sessionZones[zoneText] ?: pineTimeZone(zoneText, exchangeTimeZone, args).also {
-            if (sessionZones.size < 32) sessionZones[zoneText] = it
-        }
+        val zone = timeZone(args.text("timezone"), args)
         return session.barTime(candle.timeMs, resolution.nominalFrame.millis, zone, close)
     }
 
     private fun timeframeChanged(periodText: String, line: Int): Boolean {
-        val period = pineParseResolution(periodText) ?: throw PineException("timeframe.change 的周期无效：$periodText", line)
+        val period = parseResolution(periodText) ?: throw PineException("timeframe.change 的周期无效：$periodText", line)
         if (period.unit == PineResolutionUnit.DAY && period.count != 1 || period.unit == PineResolutionUnit.WEEK && period.count != 1 ||
             period.unit == PineResolutionUnit.MONTH && 12 % period.count != 0)
             throw PineException("timeframe.change 暂不支持此多日历周期：$periodText", line)
@@ -667,24 +768,61 @@ internal class PineRuntime(
         return key(bar) != key(bar - 1)
     }
 
-    private fun call(call: PineExpr.Call, scope: Scope, temporaryArray: Boolean): Any? {
-        if (!call.isMethod && call.name == "indicator") return null
-        if (!call.isMethod && call.name in pineRequestSignatures) return security(call, scope)
+    private fun bindCall(call: PineExpr.Call, scope: Scope): CallBinding {
         val site = "${scope.key}:${call.id}"
         val method = if (call.isMethod) script.methodCalls[site]
             ?: throw PineException("无法确定方法 ${call.name} 的接收类型", call.line) else null
         val name = method?.name ?: call.name
         val names = method?.arguments ?: script.arguments.getValue(call.id)
-        val readsArray = name in pineArrayReaders || name == "array.slice" && temporaryArray
-        val values = buildMap { call.arguments.forEachIndexed { index, arg ->
-            val parameter = names[index]
-            // An immediate read can discard its temporary row and slice at the end of this expression.
-            put(parameter, eval(arg.value, scope, temporaryArray = readsArray && parameter == "id"))
-        } }
-        activeLine = call.line
-        val args = PineArgs(call.line, values)
         val function = if (method == null) script.userFunctions[name] else method.function
-        if (function != null) return userFunction(function, call, args, scope, site)
+        val builtin = when (name) {
+            in pineInputSignatures -> Builtin.INPUT
+            in pineFunctionSignatures -> Builtin.FUNCTION
+            in pineTableSignatures -> Builtin.TABLE
+            in pineObjectSignatures -> Builtin.DRAWING
+            in pineFootprintSignatures -> Builtin.FOOTPRINT
+            in pineCollectionSignatures -> Builtin.COLLECTION
+            in pineArraySignatures -> Builtin.ARRAY
+            else -> when {
+                name.startsWith("array.new<") -> Builtin.NEW_ARRAY
+                name.startsWith("map.new<") || name.startsWith("matrix.new<") -> Builtin.NEW_COLLECTION
+                else -> Builtin.VISUAL
+            }
+        }
+        return CallBinding(CallPlan(name, PineArgumentLayout(names), function, if (function == null) "" else "call:${call.id}",
+            script.program.version >= 6 && site in script.booleanCallSites,
+            script.userTypes[name.substringBeforeLast('.', "")], name.endsWith(".copy"),
+            script.arrayConstructTypes[site], name in pineArrayReaders, builtin))
+    }
+
+    private fun call(call: PineExpr.Call, scope: Scope, temporaryArray: Boolean): Any? {
+        if (!call.isMethod && call.name == "indicator") return null
+        if (!call.isMethod && call.name in pineRequestSignatures) return security(call, scope)
+        val binding = scope.calls.getOrPut(call.id) { bindCall(call, scope) }
+        val plan = binding.plan
+        val args = if (argumentDepth < argumentFrames.size) argumentFrames[argumentDepth]
+            else PineArgs().also { argumentFrames.add(it) }
+        args.reset(call.line, plan.arguments)
+        argumentDepth++
+        try {
+            val readsArray = plan.readsArray || plan.name == "array.slice" && temporaryArray
+            for (index in call.arguments.indices) {
+                // An immediate read can discard its temporary row and slice at the end of this expression.
+                args[index] = eval(call.arguments[index].value, scope, temporaryArray = readsArray && plan.arguments.names[index] == "id")
+            }
+            activeLine = call.line
+            val function = plan.function
+            return if (function != null) userFunction(function, call.line, args, scope, plan)
+                else builtinCall(binding, call, args, temporaryArray)
+        } finally {
+            args.clear()
+            argumentDepth--
+        }
+    }
+
+    private fun builtinCall(binding: CallBinding, call: PineExpr.Call, args: PineArgs, temporaryArray: Boolean): Any? {
+        val plan = binding.plan
+        val name = plan.name
         val candle = candles[bar]
         when (name) {
             "request.footprint" -> return footprints.request(bar, candle, states[bar], args, charge)
@@ -697,14 +835,14 @@ internal class PineRuntime(
             in pineDateFields -> {
                 val time = args.number("time")
                 return if (time.isFinite() && time in -62_135_596_800_000.0..253_402_300_799_999.0)
-                    pineDateField(name, time.toLong(), pineTimeZone(args.text("timezone"), exchangeTimeZone, args))
+                    pineDateField(name, time.toLong(), timeZone(args.text("timezone"), args))
                 else Double.NaN
             }
             "timestamp" -> return pineTimestamp(args, exchangeTimeZone)
             "timeframe.in_seconds" -> {
                 val period = args.text("timeframe")
-                val selected = if (period.isBlank()) frameResolution ?: PineResolution.fromChart(timeframe)
-                    else pineParseResolution(period) ?: args.error("无效的周期：$period")
+                val selected = if (period.isBlank()) currentResolution
+                    else parseResolution(period) ?: args.error("无效的周期：$period")
                 return selected.secondsForPine.toDouble()
             }
             "timeframe.from_seconds" -> return pineFrameFromSeconds(args.integer("seconds", 1, Int.MIN_VALUE, Int.MAX_VALUE))
@@ -713,41 +851,42 @@ internal class PineRuntime(
             "request.earnings", "request.dividends", "request.splits" ->
                 throw PineException("当前行情源不提供财报、分红或拆股数据，无法使用此锚点", call.line)
         }
-        script.userTypes[name.substringBeforeLast('.', "")]?.let { definition ->
-            when (name.substringAfterLast('.')) {
-                "new" -> {
+        plan.record?.let { definition ->
+            when {
+                name.endsWith(".new") -> {
                     val fields = definition.fields.associate { field ->
                         val value = if (args.has(field.name)) args[field.name] else field.default?.let { eval(it, this.scope) }
                             ?: if (field.type == "bool") false else null
-                        validateParameter(PineParameter(field.name, field.type, null, null, field.line), value, call.line)
+                        validateParameter(field.name, field.type, value, call.line)
                         field.name to value
                     }
                     return records.create(definition.name, fields, call.line)
                 }
-                "copy" -> return records.copy(args["id"], call.line)
+                plan.copyRecord -> return records.copy(args["id"], call.line)
             }
         }
-        val runtimeSite = callSites.getOrPut(site) {
-            if (callSites.size >= MAX_RUNTIME_CALL_SITES) throw PineException("函数调用实例数量超过限制", call.line)
-            callSites.size
+        if (binding.runtimeSite < 0) {
+            if (callSiteCount >= MAX_RUNTIME_CALL_SITES) throw PineException("函数调用实例数量超过限制", call.line)
+            binding.runtimeSite = callSiteCount++
         }
-        val value = when (name) {
-            in pineInputSignatures -> defaultInput(name, call.id, args)
-            in pineFunctionSignatures -> functions.call(name, runtimeSite, args, bar, trueRange(bar), candle.high / factor, candle.low / factor,
+        val value = when (plan.builtin) {
+            Builtin.INPUT -> defaultInput(name, call.id, args)
+            Builtin.FUNCTION -> functions.call(name, binding.runtimeSite, args, bar, trueRange(bar), candle.high / factor, candle.low / factor,
                 candle.volume?.toDouble() ?: Double.NaN, candle.close / factor,
                 sessionChanged = if (name == "ta.vwap" && !args.has("anchor")) timeframeChanged("1D", call.line) else false, charge = charge)
-            in pineTableSignatures -> tables.call(name, args, charge)
-            in pineObjectSignatures -> objects.call(name, args, script.overlay)
-            in pineFootprintSignatures -> pineFootprintValue(name, args, arrays, charge)
-            in pineCollectionSignatures -> collections.call(name, args, arrays, charge, temporaryArray)
-            in pineArraySignatures -> if (name == "array.copy" && args["id"] is PineRecordRef) records.copy(args["id"], call.line)
-                else if (args["id"] is PineMapRef || args["id"] is PineMatrixRef) collections.call(name, args, arrays, charge)
-                else arrays.call(name, args, charge, script.arrayConstructTypes[site], temporaryArray)
-            else -> when {
-                name.startsWith("array.new<") -> arrays.call(name, args, charge)
-                name.startsWith("map.new<") || name.startsWith("matrix.new<") -> collections.call(name, args, arrays, charge)
-                else -> visuals.call(name, call.id, args, bar)
+            Builtin.TABLE -> tables.call(name, args, charge)
+            Builtin.DRAWING -> objects.call(name, args, script.overlay)
+            Builtin.FOOTPRINT -> pineFootprintValue(name, args, arrays, charge)
+            Builtin.COLLECTION -> collections.call(name, args, arrays, charge, temporaryArray)
+            Builtin.NEW_COLLECTION -> collections.call(name, args, arrays, charge)
+            Builtin.ARRAY -> when (val id = args["id"]) {
+                is PineRecordRef -> if (name == "array.copy") records.copy(id, call.line)
+                    else arrays.call(name, args, charge, plan.arrayType, temporaryArray)
+                is PineMapRef, is PineMatrixRef -> collections.call(name, args, arrays, charge)
+                else -> arrays.call(name, args, charge, plan.arrayType, temporaryArray)
             }
+            Builtin.NEW_ARRAY -> arrays.call(name, args, charge)
+            Builtin.VISUAL -> visuals.call(name, call.id, args, bar)
         }
         return when (value) {
             is Double -> value.finiteOrNaN()
@@ -756,45 +895,46 @@ internal class PineRuntime(
         }
     }
 
-    private fun userFunction(fn: PineStmt.Function, call: PineExpr.Call, args: PineArgs, scope: Scope, site: String): Any? {
-        val local = childScope(this.scope, "${scope.key}/call:${call.id}")
-        val params = fn.parameters.map { parameter ->
+    private fun userFunction(fn: PineStmt.Function, line: Int, args: PineArgs, scope: Scope, plan: CallPlan): Any? {
+        val local = childScope(scope, plan.functionScopeKey, this.scope)
+        local.enter()
+        for (parameter in fn.parameters) {
             val value = if (args.has(parameter.name)) args[parameter.name]
-                else eval(parameter.default ?: throw PineException("缺少参数 ${parameter.name}", call.line), scope)
-            validateParameter(parameter, value, call.line)
-            local.variables.getOrPut(parameter.name) { newSeries(isBoolean = parameter.type == "bool") }
-                .also { it.set(bar, value, charge) }
+                else eval(parameter.default ?: throw PineException("缺少参数 ${parameter.name}", line), scope)
+            validateParameter(parameter.name, parameter.type, value, line)
+            val variable = local.variables.getOrPut(parameter.name) { newSeries(isBoolean = parameter.type == "bool") }
+            variable.set(bar, value, charge)
+            local.define(variable)
         }
-        val result = block(fn.body, local, params)
-        return if (result !== NoBranch) result else {
-            if (script.program.version >= 6 && site in script.booleanCallSites) false else null
-        }
+        val result = executeBlock(fn.body, local)
+        return if (result !== NoBranch) result else if (plan.booleanResult) false else null
     }
 
     private fun security(call: PineExpr.Call, scope: Scope): Any? {
         val lower = call.name == "request.security_lower_tf"
         val names = script.arguments.getValue(call.id)
-        val expressions = names.zip(call.arguments.map { it.value }).toMap()
-        val symbol = eval(expressions.getValue("symbol"), scope) as? String
+        fun argument(name: String) = call.arguments.getOrNull(names.indexOf(name))?.value
+        val symbol = eval(requireNotNull(argument("symbol")), scope) as? String
             ?: throw PineException("request.security 的品种必须是字符串", call.line)
-        val requestedInstrument = pineResolveSymbol(symbol, instrument, security?.instruments.orEmpty())
+        val requestedInstrument = symbols[symbol] ?: pineResolveSymbol(symbol, instrument, security?.instruments.orEmpty())?.also {
+            if (symbols.size < 128) symbols[symbol] = it
+        }
             ?: throw PineException("无法匹配期货连续品种：$symbol", call.line)
-        val text = eval(expressions.getValue("timeframe"), scope) as? String
+        val text = eval(requireNotNull(argument("timeframe")), scope) as? String
             ?: throw PineException("request.security 的周期必须是字符串", call.line)
-        val current = frameResolution ?: PineResolution.fromChart(timeframe)
-        val target = if (text.isBlank()) current else pineParseResolution(text)
+        val target = if (text.isBlank()) currentResolution else parseResolution(text)
             ?: throw PineException("不支持的跨周期格式：$text", call.line)
-        val expression = expressions.getValue("expression")
-        val gaps = expressions["gaps"]?.let { eval(it, scope) } ?: PineBarMerge.GAPS_OFF
-        val lookahead = expressions["lookahead"]?.let { eval(it, scope) } ?: PineBarMerge.LOOKAHEAD_OFF
-        if (gaps !in setOf(PineBarMerge.GAPS_ON, PineBarMerge.GAPS_OFF) ||
-            lookahead !in setOf(PineBarMerge.LOOKAHEAD_ON, PineBarMerge.LOOKAHEAD_OFF))
+        val expression = requireNotNull(argument("expression"))
+        val gaps = argument("gaps")?.let { eval(it, scope) } ?: PineBarMerge.GAPS_OFF
+        val lookahead = argument("lookahead")?.let { eval(it, scope) } ?: PineBarMerge.LOOKAHEAD_OFF
+        if ((gaps != PineBarMerge.GAPS_ON && gaps != PineBarMerge.GAPS_OFF) ||
+            (lookahead != PineBarMerge.LOOKAHEAD_ON && lookahead != PineBarMerge.LOOKAHEAD_OFF))
             throw PineException("request.security 的 gaps 或 lookahead 参数无效", call.line)
         val same = requestedInstrument.symbol == instrument.symbol &&
-            (target == current || frameResolution == null && !target.aggregated && target.nominalFrame == timeframe)
+            (target == currentResolution || frameResolution == null && !target.aggregated && target.nominalFrame == timeframe)
         if (!lower && same) return eval(expression, scope)
         if (lower && target.nominalFrame.seconds > timeframe.seconds) {
-            val ignore = expressions["ignore_invalid_timeframe"]?.let { pineTruth(eval(it, scope), call.line) } ?: false
+            val ignore = argument("ignore_invalid_timeframe")?.let { pineTruth(eval(it, scope), call.line) } ?: false
             if (!ignore) throw PineException("request.security_lower_tf 的周期必须不高于图表周期", call.line)
             return intrabarArrays(call, scope, emptyList(), invalid = true)
         }
@@ -825,8 +965,8 @@ internal class PineRuntime(
         return columns(script.securityTypes["${scope.key}:${call.id}"], rows)
     }
 
-    private fun validateParameter(parameter: PineParameter, value: Any?, line: Int) {
-        val type = parameter.type ?: return
+    private fun validateParameter(name: String, type: String?, value: Any?, line: Int) {
+        if (type == null) return
         val valid = if (pineNa(value)) type != "bool" else when {
             type == "float" -> value is Double
             type == "int" -> value is Double && value.isFinite() && value % 1.0 == 0.0
@@ -839,12 +979,12 @@ internal class PineRuntime(
             type == "table" -> value is PineTableRef
             type == "footprint" -> value is PineFootprint
             type == "volume_row" -> value is PineVolumeRow
-            type in setOf("line", "label", "box") -> objects.isReference(type, value)
+            type == "line" || type == "label" || type == "box" -> objects.isReference(type, value)
             value is PineEnumValue -> value.typeName == type
             value is PineRecordRef -> value.typeName == type
             else -> false
         }
-        if (!valid) throw PineException("函数参数 ${parameter.name} 需要 $type 类型", line)
+        if (!valid) throw PineException("函数参数 $name 需要 $type 类型", line)
     }
 
     private fun defaultInput(name: String, id: Int, args: PineArgs): Any? {

@@ -5,6 +5,7 @@ import com.unitrading.broker.Instrument
 import com.unitrading.chart.pine.PinePlot
 import com.unitrading.chart.pine.PinePlotStyle
 import com.unitrading.chart.pine.PineResult
+import com.unitrading.ui.ChartPlatform
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -12,6 +13,15 @@ import kotlin.test.assertNull
 class ChartPineTest {
     private fun bar(time: Long) = Candle(time, 10_000, 10_100, 9_900, 10_000)
     private val candles = (1L..8).map { bar(it * 60_000) }
+
+    @Test fun pineWorkersReserveACoreAndCapConcurrencyByPlatform() {
+        assertEquals(1, pineWorkerParallelism(1, ChartPlatform.DESKTOP))
+        assertEquals(1, pineWorkerParallelism(2, ChartPlatform.ANDROID))
+        assertEquals(3, pineWorkerParallelism(4, ChartPlatform.DESKTOP))
+        assertEquals(4, pineWorkerParallelism(16, ChartPlatform.DESKTOP))
+        assertEquals(2, pineWorkerParallelism(16, ChartPlatform.ANDROID))
+        assertEquals(2, pineWorkerParallelism(16, ChartPlatform.IOS))
+    }
 
     @Test fun alignsPrependAndRolloverButRejectsInteriorChanges() {
         val replay = candles.subList(2, 7)

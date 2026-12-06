@@ -35,7 +35,9 @@ internal sealed interface PineStmt {
     ) : PineStmt
 
     data class Assign(val name: String, val operator: String, val value: PineExpr, override val line: Int) : PineStmt
-    data class FieldAssign(val path: String, val operator: String, val value: PineExpr, override val line: Int) : PineStmt
+    data class FieldAssign(val path: String, val operator: String, val value: PineExpr, override val line: Int) : PineStmt {
+        val parts = path.split('.')
+    }
     data class Evaluate(val expression: PineExpr, override val line: Int) : PineStmt
     data class TupleDeclare(val names: List<String>, val initializer: PineExpr, override val line: Int) : PineStmt
     data class Function(
@@ -44,7 +46,9 @@ internal sealed interface PineStmt {
     ) : PineStmt
     data class Enum(val name: String, val members: List<PineEnumMember>, override val line: Int) : PineStmt
     data class TypeDef(val name: String, val fields: List<PineTypeField>, override val line: Int) : PineStmt
-    data class While(val condition: PineExpr, val body: List<PineStmt>, override val line: Int) : PineStmt
+    data class While(val condition: PineExpr, val body: List<PineStmt>, override val line: Int) : PineStmt {
+        val scopeKey = "while:$line"
+    }
     data class Break(override val line: Int) : PineStmt
     data class Continue(override val line: Int) : PineStmt
 
@@ -53,10 +57,15 @@ internal sealed interface PineStmt {
         val thenBranch: List<PineStmt>,
         val elseBranch: List<PineStmt>,
         override val line: Int,
-    ) : PineStmt
+    ) : PineStmt {
+        val thenKey = "if:$line:true"
+        val elseKey = "if:$line:false"
+    }
 
     data class SwitchCase(val condition: PineExpr?, val body: List<PineStmt>, val line: Int)
-    data class Switch(val subject: PineExpr?, val cases: List<SwitchCase>, override val line: Int) : PineStmt
+    data class Switch(val subject: PineExpr?, val cases: List<SwitchCase>, override val line: Int) : PineStmt {
+        val scopeKeys = cases.indices.map { "switch:$line:$it" }
+    }
 
     data class For(
         val variable: String,
@@ -65,10 +74,14 @@ internal sealed interface PineStmt {
         val step: PineExpr?,
         val body: List<PineStmt>,
         override val line: Int,
-    ) : PineStmt
+    ) : PineStmt {
+        val scopeKey = "for:$line"
+    }
 
     data class ForEach(val variable: String, val collection: PineExpr, val body: List<PineStmt>, override val line: Int,
-        val indexVariable: String? = null) : PineStmt
+        val indexVariable: String? = null) : PineStmt {
+        val scopeKey = "foreach:$line"
+    }
 }
 
 internal sealed interface PineExpr {
@@ -79,7 +92,9 @@ internal sealed interface PineExpr {
         var numericKind: String? = null
     }
     data class ColorLiteral(val hex: String, override val line: Int) : PineExpr
-    data class Name(val path: String, override val line: Int) : PineExpr
+    data class Name(val path: String, override val line: Int) : PineExpr {
+        val parts = if ('.' in path) path.split('.') else null
+    }
     data class Field(val receiver: PineExpr, val name: String, override val line: Int) : PineExpr
     data class Unary(val operator: String, val value: PineExpr, override val line: Int) : PineExpr
     data class Binary(val left: PineExpr, val operator: String, val right: PineExpr, override val line: Int) : PineExpr

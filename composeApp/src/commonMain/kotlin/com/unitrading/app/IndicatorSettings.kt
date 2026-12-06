@@ -18,7 +18,7 @@ data class IndicatorSettings(val indicators: List<IndicatorConfig> = emptyList()
         require(indicators.map { it.id }.distinct().size == indicators.size) { "指标 ID 重复" }
         indicators.forEach(IndicatorConfig::validate)
     }
-    companion object { const val MAX_INDICATORS = 12 }
+    companion object { const val MAX_INDICATORS = 25 }
 }
 
 class IndicatorController(private val store: SnapshotStore) {
