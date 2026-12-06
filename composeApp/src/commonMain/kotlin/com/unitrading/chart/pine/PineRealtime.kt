@@ -2,6 +2,7 @@ package com.unitrading.chart.pine
 
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
+import com.unitrading.broker.OrderFlowSnapshot
 import com.unitrading.broker.Timeframe
 
 /**
@@ -18,6 +19,8 @@ internal class PineRealtimeSession(
     private val inputs: Map<String, String>,
     private val checkCancelled: () -> Unit = {},
 ) {
+    val historyLimit = script.historyLimit(timeframe)
+    val usesFootprint = script.usesFootprint
     private var bars: List<Candle> = emptyList()
     private var live = false
     private var open = false
@@ -28,19 +31,39 @@ internal class PineRealtimeSession(
     private var lastRequested: Set<Timeframe> = emptySet()
     private var lastCrossRequested: Set<Pair<String, Timeframe>> = emptySet()
     private var lastSecurityOptions: List<Any>? = null
+    private var priorFootprintFeeds: Map<Timeframe, List<Candle>> = emptyMap()
+    private var priorFootprintTape: OrderFlowSnapshot? = null
+    private var priorFootprintClock: Long? = null
 
     fun update(candles: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext? = null): PineResult? {
-        val sample = pineReplaySample(candles).toList()
+        val sample = pineReplaySample(candles, historyLimit).toList()
         if (sample.isEmpty()) {
             bars = emptyList(); committed = null; seeds = emptyMap(); lastResult = null
             return null
         }
         checkCancelled()
+        val footprintFeeds = if (usesFootprint) security?.feeds.orEmpty().filterKeys { it.seconds < timeframe.seconds } else emptyMap()
+        val tape = security?.footprintTape.takeIf { usesFootprint }
+        val clock = security?.asOf?.let { if (security.replay) it else it / 1_000 }.takeIf { usesFootprint }
+        if (usesFootprint && security != null) {
+            val lower = pineFootprintFrame(timeframe)
+            if (lower in lastRequested) security.requested.add(lower)
+        }
+        val footprintChanged = usesFootprint && (footprintFeeds != priorFootprintFeeds || tape != priorFootprintTape || clock != priorFootprintClock)
+        val previousStart = bars.lastOrNull()?.timeMs ?: Long.MIN_VALUE
+        val changedFootprintHistory = footprintChanged && (footprintFeeds.keys + priorFootprintFeeds.keys).any { frame ->
+            val before = priorFootprintFeeds[frame].orEmpty()
+            val after = footprintFeeds[frame].orEmpty()
+            before !== after && before.takeWhile { it.timeMs < previousStart } != after.takeWhile { it.timeMs < previousStart }
+        }
+        priorFootprintFeeds = footprintFeeds
+        priorFootprintTape = tape
+        priorFootprintClock = clock
         val options = security?.let {
             val clock = if (it.replay) it.asOf else if ((lastRequested.any { it.seconds < timeframe.seconds } || lastCrossRequested.any { it.second.seconds < timeframe.seconds })) it.asOf?.div(1000L) else null
             listOf(it.regular, it.electronic, it.replay, it.replayPartialFrames, it.unavailable, it.crossFeeds, it.crossUnavailable, it.instruments, clock ?: -1L)
         }
-        if (script.securityTypes.isNotEmpty() && (lastFeeds != security?.feeds || lastSecurityOptions != options)) {
+        if (changedFootprintHistory || script.securityTypes.isNotEmpty() && (lastFeeds != security?.feeds || lastSecurityOptions != options)) {
             val result = rebuild(sample, realtime, lastConfirmed, security)
             lastFeeds = security?.feeds; lastSecurityOptions = options; lastRequested = security?.requested?.toSet().orEmpty()
             lastCrossRequested = security?.crossRequested?.toSet().orEmpty()
@@ -55,12 +78,12 @@ internal class PineRealtimeSession(
         if (sample.size == previous.size) {
             if (sample.last().timeMs != previous.last().timeMs) return rebuild(sample, realtime, lastConfirmed, security)
             if (!open) {
-                if (sample != previous || realtime && !lastConfirmed) return rebuild(sample, realtime, lastConfirmed, security)
+                if (sample != previous || realtime && !lastConfirmed || footprintChanged) return rebuild(sample, realtime, lastConfirmed, security)
                 security?.requested?.addAll(lastRequested)
                 security?.crossRequested?.addAll(lastCrossRequested)
                 return lastResult
             }
-            if (sample.last() == previous.last() && !lastConfirmed) {
+            if (sample.last() == previous.last() && !lastConfirmed && !footprintChanged) {
                 security?.requested?.addAll(lastRequested)
                 security?.crossRequested?.addAll(lastCrossRequested)
                 return lastResult

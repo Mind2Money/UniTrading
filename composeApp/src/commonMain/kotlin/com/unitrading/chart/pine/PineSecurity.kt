@@ -2,6 +2,7 @@ package com.unitrading.chart.pine
 
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
+import com.unitrading.broker.OrderFlowSnapshot
 import com.unitrading.broker.Timeframe
 import com.unitrading.broker.cmeElectronicSessionAt
 import com.unitrading.broker.regularBucketEnd
@@ -53,6 +54,7 @@ internal class PineSecurityContext(
     val crossFeeds: Map<Pair<String, Timeframe>, List<Candle>> = emptyMap(),
     val crossUnavailable: Map<Pair<String, Timeframe>, String> = emptyMap(),
     val crossRequested: MutableSet<Pair<String, Timeframe>> = mutableSetOf(),
+    val footprintTape: OrderFlowSnapshot? = null,
 ) {
     private val results = mutableMapOf<String, Pair<List<PineSecurityWindow>, List<Any?>>>()
 
@@ -264,7 +266,8 @@ private fun pineSecurityScript(script: PineScript, expression: PineExpr, line: I
         when (expr) {
             is PineExpr.Name -> names.add(expr.path.substringBefore('.'))
             is PineExpr.Call -> {
-                if (expr.name in setOf("request.security", "request.security_lower_tf")) throw PineException("暂不支持嵌套 request.security", expr.line)
+                if (expr.name in setOf("request.security", "request.security_lower_tf", "request.footprint"))
+                    throw PineException("跨周期表达式暂不支持嵌套行情请求", expr.line)
                 if (expr.isMethod) throw PineException("跨周期表达式暂不支持方法调用", expr.line)
                 if (expr.name.startsWith("array.") || expr.name.startsWith("map.") || expr.name.startsWith("matrix.") ||
                     expr.name.startsWith("line.") || expr.name.startsWith("box.") || expr.name.startsWith("label.") || expr.name.startsWith("table."))

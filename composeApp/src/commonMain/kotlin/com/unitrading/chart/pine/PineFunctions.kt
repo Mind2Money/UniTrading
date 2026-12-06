@@ -84,6 +84,8 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     for (name in listOf("color.r", "color.g", "color.b", "color.t")) put(name, pineSignature(1, "color"))
     put("str.repeat", pineSignature(2, "source", "repeat", "separator"))
     put("str.tostring", pineSignature(1, "value", "format"))
+    put("str.trim", pineSignature(1, "source"))
+    put("max_bars_back", pineSignature(2, "var", "num"))
     put("str.tonumber", pineSignature(1, "string"))
     put("str.length", pineSignature(1, "string"))
     for (name in listOf("str.contains", "str.startswith", "str.endswith", "str.pos")) put(name, pineSignature(2, "source", "str"))
@@ -278,14 +280,14 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
             val count = args.integer("repeat", 0, 0, Int.MAX_VALUE)
             if (count == 0 || source.isEmpty() && separator.isEmpty()) "" else {
                 val stride = source.length + separator.length
-                val boundedCount = minOf(count, 2 + MAX_PINE_TEXT / stride)
-                charge(minOf(MAX_PINE_TEXT, stride * boundedCount))
+                val boundedCount = minOf(count, 2 + MAX_PINE_STRING / stride)
+                charge(minOf(MAX_PINE_STRING, stride * boundedCount))
                 buildString {
                     repeat(boundedCount) { i ->
                         if (i != 0) append(separator)
                         append(source)
                     }
-                }.take(MAX_PINE_TEXT)
+                }.take(MAX_PINE_STRING)
             }
         }
         "str.tostring" -> stringify(args, charge, minimumTick, tickDecimals)
@@ -294,6 +296,7 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
             if (text.length <= 64 && numberText.matches(text)) text.toDoubleOrNull() ?: Double.NaN else Double.NaN
         }
         "str.length" -> args.text("string").length.toDouble()
+        "str.trim" -> args.text("source").let { charge(it.length); it.trim() }
         "str.contains", "str.startswith", "str.endswith", "str.pos" -> {
             val source = args.text("source"); val search = args.text("str")
             charge(source.length + search.length)
@@ -320,7 +323,7 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
         "str.replace", "str.replace_all" -> {
             val source = args.text("source"); val target = args.text("target"); val replacement = args.text("replacement")
             charge(source.length * maxOf(1, target.length))
-            if (name == "str.replace_all") source.replace(target, replacement) else {
+            if (name == "str.replace_all") replaceAll(source, target, replacement) else {
                 val occurrence = args.integer("occurrence", 0, 0, MAX_PINE_TEXT)
                 var offset = 0; var index = -1
                 repeat(occurrence + 1) {
@@ -338,6 +341,19 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
         if (existing != null) return existing as? S ?: args.error("Pine 函数位置重复")
         if (sites.size >= MAX_TA_SITES) args.error("有状态 Pine 函数位置不能超过 $MAX_TA_SITES 个")
         return create().also { sites[id] = it }
+    }
+}
+
+private fun replaceAll(source: String, target: String, replacement: String): String = buildString {
+    var start = 0
+    while (start <= source.length && length < MAX_PINE_STRING) {
+        val index = source.indexOf(target, start)
+        val end = if (index < 0) source.length else index
+        append(source, start, minOf(end, start + MAX_PINE_STRING - length))
+        if (index < 0) break
+        append(replacement.take(MAX_PINE_STRING - length))
+        if (target.isEmpty() && index < source.length && length < MAX_PINE_STRING) append(source[index])
+        start = index + maxOf(1, target.length)
     }
 }
 

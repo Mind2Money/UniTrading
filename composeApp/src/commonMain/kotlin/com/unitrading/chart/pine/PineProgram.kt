@@ -346,11 +346,11 @@ private class PineLexer(private val source: String) {
     private fun fail(message: String): Nothing = throw PineException(message, line)
 }
 
-private val declarationTypes = setOf("int", "float", "bool", "string", "color", "line", "label", "box", "table")
+private val declarationTypes = setOf("int", "float", "bool", "string", "color", "line", "label", "box", "table", "footprint", "volume_row")
 private val reassignmentOperators = setOf(":=", "+=", "-=", "*=", "/=", "%=")
 private val callNamespaces = setOf(
     "array", "box", "chart", "color", "input", "label", "line", "linefill", "map", "math", "matrix",
-    "polyline", "request", "runtime", "str", "ta", "table", "timeframe",
+    "polyline", "request", "runtime", "str", "ta", "table", "timeframe", "footprint", "volume_row",
 )
 private val unsupportedWords = setOf("import", "export")
 private val syntaxWords = setOf("if", "else", "switch", "for", "while", "break", "continue", "to", "by", "in", "var", "varip", "const", "simple", "series", "enum", "type", "method", "not", "and", "or", "true", "false")
@@ -824,7 +824,7 @@ private class PineParser(private val tokens: List<Token>) {
         }
         if (!match("(")) return Expr(PineExpr.Name(path, origin.line))
         val prefix = path.substringBeforeLast('.', "")
-        val receiver = if (prefix.isNotEmpty() && path.substringBefore('.') !in callNamespaces &&
+        val receiver = if (prefix in pineDrawingEnumerations || prefix.isNotEmpty() && path.substringBefore('.') !in callNamespaces &&
             !(prefix in userTypes && path.substringAfterLast('.') in setOf("new", "copy")))
             Expr(PineExpr.Name(prefix, origin.line)) else null
         return call(origin, path, depth, receiver)

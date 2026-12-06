@@ -24,6 +24,7 @@ import com.unitrading.broker.parseFixed
 import com.unitrading.chart.*
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
+import com.unitrading.chart.pine.MAX_PINE_STRING
 import com.unitrading.chart.pine.PineInputKind
 import com.unitrading.chart.pine.PineInputSpec
 import com.unitrading.chart.pine.compilePine
@@ -341,7 +342,8 @@ private fun PineSourceEditor(index: Int, source: String, inputs: Map<String, Str
             }
             for (spec in specs) {
                 val value = inputs[spec.key] ?: spec.defaultValue
-                fun setValue(next: String) = onInputs(inputs + (spec.key to next.take(64)))
+                val length = if (spec.kind == PineInputKind.TEXT_AREA) MAX_PINE_STRING else 64
+                fun setValue(next: String) = onInputs(inputs + (spec.key to next.take(length)))
                 when (spec.kind) {
                     PineInputKind.BOOL -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(spec.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -355,15 +357,17 @@ private fun PineSourceEditor(index: Int, source: String, inputs: Map<String, Str
                     PineInputKind.COLOR -> ColorField(spec.title, value, spec.parse(value) != null, "选择 ${spec.title} 颜色",
                         "pine-input-$index-${spec.key}", Modifier.fillMaxWidth(), { onPickColor(spec) }, ::setValue,
                         pickerTag = "pick-pine-input-$index-${spec.key}")
-                    PineInputKind.TIMEFRAME -> OutlinedTextField(value, ::setValue,
+                    PineInputKind.TEXT_AREA -> OutlinedTextField(value, ::setValue,
                         Modifier.fillMaxWidth().testTag("pine-input-$index-${spec.key}"), label = { Text(spec.title) },
-                        enabled = !saving, singleLine = true, isError = spec.parse(value) == null,
-                        supportingText = { Text("例如 5、60、2D、1W 或 1M；留空表示当前周期") })
-                    PineInputKind.STRING, PineInputKind.SESSION, PineInputKind.SOURCE -> {
+                        enabled = !saving, minLines = 3, maxLines = 8, isError = spec.parse(value) == null)
+                    PineInputKind.TIMEFRAME, PineInputKind.STRING, PineInputKind.SESSION, PineInputKind.SOURCE -> {
                         val options = if (spec.kind == PineInputKind.SOURCE) com.unitrading.chart.pine.pineSourceOptions else spec.stringOptions
                         if (options.isEmpty()) {
                             OutlinedTextField(value, ::setValue, Modifier.fillMaxWidth().testTag("pine-input-$index-${spec.key}"),
-                                label = { Text(spec.title) }, enabled = !saving, singleLine = true, isError = spec.parse(value) == null)
+                                label = { Text(spec.title) }, enabled = !saving, singleLine = true, isError = spec.parse(value) == null,
+                                supportingText = if (spec.kind == PineInputKind.TIMEFRAME) {
+                                    { Text("例如 5、60、2D、1W 或 1M，留空表示当前周期") }
+                                } else null)
                         } else {
                             var expanded by remember(spec.key) { mutableStateOf(false) }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -396,6 +400,11 @@ private fun PineSourceEditor(index: Int, source: String, inputs: Map<String, Str
                             }
                         }
                     }
+                }
+                if (spec.tooltip.isNotBlank()) {
+                    var showHelp by remember(spec.key, spec.tooltip) { mutableStateOf(false) }
+                    TextButton({ showHelp = !showHelp }) { Text(if (showHelp) "收起参数说明" else "${spec.title}说明") }
+                    if (showHelp) Text(spec.tooltip, style = MaterialTheme.typography.bodySmall)
                 }
             }
             Text("修改源码会重置脚本参数。", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)

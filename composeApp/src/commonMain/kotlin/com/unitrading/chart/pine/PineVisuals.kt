@@ -98,9 +98,13 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
     private fun plot(id: Int, args: PineArgs, bar: Int): VisualRef {
         if (args.has("show_last")) plotWindows[id] = args.integer("show_last", candles.size, 1, 100_000)
         val item = plots.getOrPut(id) {
+            val format = args.text("format", "inherit")
+            if (format !in setOf("inherit", "price", "percent", "volume")) args.error("plot 的 format 无效")
             PinePlot(id, args.text("title", "Plot"), DoubleArray(candles.size) { Double.NaN }, arrayOfNulls(candles.size),
                 args.enum("style", PinePlotStyle.LINE), args.integer("linewidth", 1, 1, 20).toFloat(), args.offset(),
-                args.number("histbase", 0.0), args.onPrice(), args.displayed(), PineDisplayFlag.DATA_WINDOW in args.display())
+                args.number("histbase", 0.0), args.onPrice(), args.displayed(), PineDisplayFlag.DATA_WINDOW in args.display(),
+                args.enum("linestyle", PineStroke.SOLID), format.takeUnless { it == "inherit" },
+                if (args.has("precision")) args.integer("precision", 0, 0, 16) else null)
         }
         if (args.showsBar(bar)) {
             item.values[bar] = args.number("series")

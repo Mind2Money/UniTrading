@@ -5,7 +5,7 @@ import kotlin.math.sqrt
 private const val MAX_ARRAY_SIZE = 5_000
 private const val MAX_ARRAY_ELEMENTS = 100_000
 private const val MAX_ARRAY_ALLOCATIONS = 10_000
-private val arrayTypes = listOf("int", "float", "bool", "string", "color", "line", "label", "box")
+private val arrayTypes = listOf("int", "float", "bool", "string", "color", "line", "label", "box", "footprint", "volume_row")
 
 internal val pineArraySignatures: Map<String, PineSignature> = buildMap {
     for (type in arrayTypes) put("array.new<$type>", pineSignature(0, "size", "initial_value"))
@@ -21,6 +21,7 @@ internal val pineArraySignatures: Map<String, PineSignature> = buildMap {
     for (name in listOf("copy", "first", "last", "reverse", "sum", "avg", "min", "max")) put("array.$name", pineSignature(1, "id"))
     for (name in listOf("unshift", "includes", "lastindexof")) put("array.$name", pineSignature(2, "id", "value"))
     put("array.insert", pineSignature(3, "id", "index", "value"))
+    put("array.slice", pineSignature(3, "id", "index_from", "index_to"))
     put("array.concat", pineSignature(2, "id", "array_id"))
     put("array.from", PineSignature(1, List(128) { "value$it" }))
     put("array.sort", pineSignature(1, "id", "order"))
@@ -32,7 +33,49 @@ internal val pineArraySignatures: Map<String, PineSignature> = buildMap {
     put("str.split", pineSignature(2, "source", "separator"))
 }
 
-internal class PineArray(val type: String, internal val values: ArrayDeque<Any?>)
+internal val pineArrayReaders = setOf(
+    "array.size", "array.get", "array.first", "array.last", "array.indexof", "array.lastindexof", "array.includes",
+    "array.sum", "array.avg", "array.min", "array.max", "array.variance", "array.stdev", "array.median", "array.range",
+    "array.join", "array.copy", "array.sort_indices",
+)
+
+internal class PineArray(val type: String, internal val values: MutableList<Any?>, val readOnly: Boolean = false) {
+    private class Window(val parent: PineArray, val start: Int, var length: Int, val line: Int) : AbstractMutableList<Any?>() {
+        override val size: Int get() = (parent.values.size - start).coerceIn(0, length)
+        override fun get(index: Int): Any? = parent.values[start + checkedIndex(index)]
+        override fun set(index: Int, element: Any?): Any? = parent.values.set(start + checkedIndex(index), element)
+        override fun add(index: Int, element: Any?) {
+            if (index !in 0..size || start > parent.values.size)
+                throw PineException("数组切片超出可插入范围", line)
+            parent.values.add(start + index, element)
+            length++
+        }
+        override fun removeAt(index: Int): Any? {
+            val removed = parent.values.removeAt(start + checkedIndex(index))
+            length--
+            return removed
+        }
+        private fun checkedIndex(index: Int): Int {
+            if (index !in indices) throw PineException("数组切片索引超出范围", line)
+            return index
+        }
+    }
+
+    private val window get() = values as? Window
+    private val depth: Int = (window?.parent?.depth ?: -1) + 1
+    val sourceSize: Int get() = window?.parent?.sourceSize ?: values.size
+
+    fun slice(from: Int, to: Int, line: Int): PineArray {
+        if (depth >= 64) throw PineException("数组切片嵌套超过限制", line)
+        return PineArray(type, Window(this, from, to - from, line), readOnly)
+    }
+
+    fun checkpoint(references: Map<PineArray, PineArray>): PineArray {
+        val slice = window ?: return PineArray(type, ArrayDeque(values), readOnly)
+        val parent = references[slice.parent] ?: slice.parent
+        return parent.slice(slice.start, slice.start + slice.length, slice.line)
+    }
+}
 
 /** Array references and their contents are isolated to one indicator replay. */
 internal class PineArrays(private val objects: PineObjects, private val version: Int) {
@@ -49,7 +92,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         copy.requestedAllocations = requestedAllocations
         val references = mutableMapOf<PineArray, PineArray>()
         allocated.forEach { original ->
-            val cloned = PineArray(original.type, ArrayDeque(original.values))
+            val cloned = original.checkpoint(references)
             copy.allocated.add(cloned)
             references[original] = cloned
         }
@@ -64,8 +107,10 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             if (++allocations > MAX_ARRAY_ALLOCATIONS) throw PineException("数组总量超过限制", line)
             PineArray(type, ArrayDeque()).also(allocated::add)
         }
+        if (target.readOnly) throw PineException("绘图对象列表为只读数组", line)
         val nextCount = elements - target.values.size + values.size
-        if (values.size > MAX_ARRAY_SIZE || nextCount > MAX_ARRAY_ELEMENTS) throw PineException("数组容量超过限制", line)
+        if (target.sourceSize - target.values.size + values.size > MAX_ARRAY_SIZE || nextCount > MAX_ARRAY_ELEMENTS)
+            throw PineException("数组容量超过限制", line)
         elements = nextCount
         target.values.clear()
         target.values.addAll(values)
@@ -75,17 +120,29 @@ internal class PineArrays(private val objects: PineObjects, private val version:
     fun requireArray(value: Any?, line: Int): PineArray = value as? PineArray
         ?: throw PineException("需要有效的数组对象", line)
 
-    fun create(type: String, data: List<Any?>, line: Int, charge: (Int) -> Unit, requested: Boolean = false): PineArray {
+    fun readOnly(type: String, data: List<Any?>, charge: (Int) -> Unit): PineArray {
+        charge(data.size)
+        return PineArray(type, ArrayDeque(data), readOnly = true)
+    }
+
+    fun create(type: String, data: List<Any?>, line: Int, charge: (Int) -> Unit, requested: Boolean = false,
+        temporary: Boolean = false): PineArray {
         val args = PineArgs(line, emptyMap())
+        if (data.size > MAX_ARRAY_SIZE) args.error("数组容量超过限制")
         data.forEach { validate(type, it, args) }
+        if (temporary) {
+            charge(data.size)
+            return PineArray(type, ArrayDeque(data))
+        }
         val overLimit = if (requested) ++requestedAllocations > 8 * MAX_PINE_BARS else ++allocations > MAX_ARRAY_ALLOCATIONS
-        if (overLimit || data.size > MAX_ARRAY_SIZE || elements + data.size > MAX_ARRAY_ELEMENTS)
+        if (overLimit || elements + data.size > MAX_ARRAY_ELEMENTS)
             args.error("数组容量超过限制")
         elements += data.size; charge(data.size)
         return PineArray(type, ArrayDeque(data)).also(allocated::add)
     }
 
-    fun call(name: String, args: PineArgs, charge: (Int) -> Unit, elementType: String? = null): Any? {
+    fun call(name: String, args: PineArgs, charge: (Int) -> Unit, elementType: String? = null,
+        temporary: Boolean = false): Any? {
         if (name == "array.from" || name == "str.split") {
             val data: List<Any?> = if (name == "str.split") {
                 val source = args.text("source"); val separator = args.text("separator")
@@ -109,6 +166,18 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         }
         val array = requireArray(args["id"], args.line)
         val values = array.values
+        if (name == "array.slice") {
+            if (values.isEmpty()) args.error("不能切片空数组")
+            val start = args.integer("index_from", 0, 0, values.lastIndex)
+            val end = args.integer("index_to", values.size, start + 1, values.size)
+            val slice = array.slice(start, end, args.line)
+            if (!temporary && !slice.readOnly) {
+                if (++allocations > MAX_ARRAY_ALLOCATIONS) args.error("数组总量超过限制")
+                allocated.add(slice)
+            }
+            return slice
+        }
+        if (array.readOnly && name !in pineArrayReaders) args.error("绘图对象列表为只读数组")
         fun index(allowEnd: Boolean = false): Int {
             val requested = args.integer("index", 0, -MAX_ARRAY_SIZE, MAX_ARRAY_SIZE)
             if (requested < 0 && version < 6) args.error("Pine v5 数组索引不能为负数")
@@ -117,7 +186,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             return actual
         }
         fun reserve(count: Int) {
-            if (count > MAX_ARRAY_SIZE - values.size || count > MAX_ARRAY_ELEMENTS - elements) args.error("数组容量超过限制")
+            if (count > MAX_ARRAY_SIZE - array.sourceSize || count > MAX_ARRAY_ELEMENTS - elements) args.error("数组容量超过限制")
             elements += count
         }
         fun matches(value: Any?, target: Any?) = value == target || pineNa(value) && pineNa(target)
@@ -132,19 +201,19 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             }
             "array.push" -> {
                 validate(array.type, args["value"], args)
-                if (values.size >= MAX_ARRAY_SIZE || elements >= MAX_ARRAY_ELEMENTS) args.error("数组容量超过限制")
-                values.add(args["value"]); elements++; null
+                reserve(1)
+                values.add(args["value"]); null
             }
             "array.get" -> values[index()]
             "array.set" -> { validate(array.type, args["value"], args); values[index()] = args["value"]; null }
             "array.remove" -> { val i = index(); charge(1 + minOf(i, values.lastIndex - i)); elements--; values.removeAt(i) }
             "array.shift" -> {
                 if (values.isEmpty()) args.error("不能从空数组取出元素")
-                elements--; values.removeFirst()
+                elements--; values.removeAt(0)
             }
             "array.pop" -> {
                 if (values.isEmpty()) args.error("不能从空数组取出元素")
-                elements--; values.removeLast()
+                elements--; values.removeAt(values.lastIndex)
             }
             "array.clear" -> { charge(values.size); elements -= values.size; values.clear(); null }
             "array.unshift", "array.insert" -> {
@@ -189,7 +258,8 @@ internal class PineArrays(private val objects: PineObjects, private val version:
                 val positions = values.indices.sortedWith(comparator)
                 if (name == "array.sort") {
                     val sorted = positions.map { values[it] }
-                    values.clear(); values.addAll(sorted); null
+                    sorted.forEachIndexed { index, value -> values[index] = value }
+                    null
                 } else {
                     if (++allocations > MAX_ARRAY_ALLOCATIONS || elements + positions.size > MAX_ARRAY_ELEMENTS) args.error("数组容量超过限制")
                     elements += positions.size
@@ -207,12 +277,19 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             "array.join" -> {
                 val separator = args.text("separator", ",")
                 charge(values.size)
-                values.joinToString(separator) { value -> when (value) {
-                    null -> "NaN"
-                    is Double -> if (value.isNaN()) "NaN" else if (array.type == "int") value.toLong().toString() else value.toString()
-                    is String, is Boolean -> value.toString()
-                    else -> args.error("暂不支持连接这种数组类型")
-                } }
+                buildString {
+                    for ((index, value) in values.withIndex()) {
+                        if (length >= MAX_PINE_STRING) break
+                        if (index > 0) append(separator.take(MAX_PINE_STRING - length))
+                        val item = when (value) {
+                            null -> "NaN"
+                            is Double -> if (value.isNaN()) "NaN" else if (array.type == "int") value.toLong().toString() else value.toString()
+                            is String, is Boolean -> value.toString()
+                            else -> args.error("暂不支持连接这种数组类型")
+                        }
+                        append(item.take(MAX_PINE_STRING - length))
+                    }
+                }
             }
             "array.variance", "array.stdev", "array.median", "array.range" -> {
                 if (array.type !in setOf("int", "float")) args.error("数组统计函数需要数值数组")
@@ -258,6 +335,8 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             "string" -> value is String
             "color" -> value is PineColor
             "box", "line", "label" -> objects.isReference(type, value)
+            "footprint" -> value is PineFootprint
+            "volume_row" -> value is PineVolumeRow
             else -> value is PineEnumValue && value.typeName == type || value is PineRecordRef && value.typeName == type
         }
         if (!valid) args.error("数组需要 $type 类型的元素")

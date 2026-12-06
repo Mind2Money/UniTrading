@@ -52,6 +52,7 @@ jobs:
           --tests com.unitrading.chart.pine.PineTableFixtureTest
           --tests com.unitrading.chart.pine.PineRoundTwoFixtureTest
           --tests com.unitrading.chart.pine.PineRoundThreeFixtureTest
+          --tests com.unitrading.chart.pine.PineRoundFourFixtureTest
           --tests com.unitrading.app.IndicatorSettingsTest
           :composeApp:createDistributable --no-daemon
       - name: Include and verify the published replay data

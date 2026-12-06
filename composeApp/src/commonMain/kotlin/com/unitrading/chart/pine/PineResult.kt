@@ -28,6 +28,9 @@ internal data class PinePlot(
     val style: PinePlotStyle, val width: Float, val offset: Int, val baseline: Double, val onPrice: Boolean,
     val displayed: Boolean = true,
     val dataWindow: Boolean = false,
+    val pattern: PineStroke = PineStroke.SOLID,
+    val valueFormat: String? = null,
+    val precision: Int? = null,
 )
 internal data class PineLevel(
     val id: Int, val title: String, val value: Double, val color: Int?, val pattern: PineStroke, val width: Float, val onPrice: Boolean,
@@ -49,7 +52,13 @@ internal enum class PinePlotStyle { LINE, LINE_BREAK, STEPLINE, HISTOGRAM, COLUM
 internal enum class PineStroke { SOLID, DASHED, DOTTED }
 internal enum class PineExtend { NONE, LEFT, RIGHT, BOTH }
 internal enum class PineLocation { ABOVE_BAR, BELOW_BAR, TOP, BOTTOM, ABSOLUTE }
-internal enum class PineShape { CIRCLE, TRIANGLE_UP, TRIANGLE_DOWN, ARROW_UP, ARROW_DOWN, CROSS, X_CROSS, DIAMOND, SQUARE, LABEL_UP, LABEL_DOWN, LABEL_LEFT, LABEL_RIGHT, FLAG, TEXT }
+internal enum class PineShape {
+    CIRCLE, TRIANGLE_UP, TRIANGLE_DOWN, ARROW_UP, ARROW_DOWN, CROSS, X_CROSS, DIAMOND, SQUARE, FLAG, TEXT,
+    LABEL_UP, LABEL_DOWN, LABEL_LEFT, LABEL_RIGHT, LABEL_UPPER_LEFT, LABEL_UPPER_RIGHT, LABEL_LOWER_LEFT, LABEL_LOWER_RIGHT;
+
+    val isLabel: Boolean get() = this >= LABEL_UP
+    val isSideLabel: Boolean get() = this >= LABEL_LEFT
+}
 internal enum class PineXloc { BAR_INDEX, BAR_TIME }
 internal enum class PineTextAlign { LEFT, CENTER, RIGHT }
 internal enum class PineTextVertical { TOP, CENTER, BOTTOM }
@@ -74,5 +83,6 @@ internal sealed interface PineDrawing {
     data class Label(
         val x: Double, val y: Double, val byTime: Boolean, val location: PineLocation, val shape: PineShape,
         val color: Int?, val text: String, val textColor: Int?, val size: Float, override val onPrice: Boolean,
+        val tooltip: String = "",
     ) : PineDrawing
 }

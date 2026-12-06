@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- Pine v6 支持 `plot` 虚线和点线、`max_bars_back`、交易日时间戳、带选项的周期输入、多行文字输入和较长的提示。标签支持鼠标悬停提示，脚本可枚举已有矩形和标签。增加 MACD、Session Pulse v2 和 Volume Delta Histogram 原版回归。
+- 增加 `matrix.row()` 与共享底层数据的 `array.slice()`，按周期为会话基线加载更早历史。足迹数据优先读取覆盖该柱的实时逐笔成交，也可用已收线的低周期成交量重建分价量。柱内数据缺失时返回 `na`。
 - Pine v6 支持自定义方法、方法重载和链式调用，支持阶梯线、矩形文字垂直对齐和极值柱偏移。源码最多 131,072 个字符，另设词法记号、执行和绘图上限。增加 Functions and methods 与 LiqSweep+iFVG 原版回归。
 - Pine v6 支持日期和周期换算、`request.security_lower_tf()` 柱内数组及常用期货连续合约跨品种行情。增加 Daily Open 和 Volume Profile 原版回归，覆盖夏令时、缺失分钟及回放截止。
 - Pine v6 指标支持固定位置表格、合并单元格和仅供读数的序列。增加三份开源 v6 指标的原版回归测试。
@@ -15,6 +17,8 @@
 
 ## English
 
+- Add Pine v6 dashed and dotted plots, `max_bars_back`, trading-day timestamps, timeframe choices, multiline inputs, and longer tooltips. Labels display tooltips on hover, and scripts can enumerate existing boxes and labels. Add upstream MACD, Session Pulse v2, and Volume Delta Histogram regressions.
+- Add `matrix.row()`, shared `array.slice()` views, and longer history for clock-slot session baselines. Footprint requests use live trades when they cover the bar, with a fallback to volume classified from closed lower-timeframe bars. Return `na` when intrabar data is unavailable.
 - Support Pine v6 user-defined methods, method overloads, and chained calls. Add step plots, vertical box-text alignment, and offsets to recent extrema. Accept up to 131,072 source characters, with separate limits for tokens, execution, and drawings. Add upstream Functions and methods and LiqSweep+iFVG regressions.
 - Add Pine v6 calendar and interval conversion, intrabar arrays through `request.security_lower_tf()`, and cross-symbol data for common continuous futures. Run upstream Daily Open and Volume Profile regressions with DST, missing-minute, and replay-cutoff checks.
 - Pine v6 indicators support fixed-position tables, merged cells, and readout-only series. Three upstream v6 indicators now run in regression tests.

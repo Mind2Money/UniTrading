@@ -301,7 +301,8 @@ fun TradingChart(
         colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed, pineRealtime, chrome.replayAxisSession,
         chrome.pineSecurityFeeds, chrome.regularSession, chrome.pineElectronicSession,
         pineClock, chrome.pineReplayPartialFrames, chrome.pineUnavailableFrames, chrome.onPineSecurityRequests,
-        chrome.pineCrossInstruments, chrome.pineCrossFeeds, chrome.pineCrossUnavailable, chrome.onPineCrossRequests) else null
+        chrome.pineCrossInstruments, chrome.pineCrossFeeds, chrome.pineCrossUnavailable, chrome.onPineCrossRequests,
+        chrome.pineWarmup, chrome.onPineWarmupRequest, chrome.pineFootprintTape, chrome.onPineFootprintRequest) else null
     val pineOffset = remember(pineFrame, candles) { pineFrame?.let { pineSampleOffset(it.candles, candles) } }
     val computedIndicators = remember(indicators, builtin, pineFrame, pineOffset) { mergeChartIndicators(indicators, builtin, pineFrame, pineOffset) }
     val localObjectLayers = remember { ChartObjectLayers(MemorySnapshotStore()) }
@@ -979,6 +980,7 @@ fun TradingChart(
                     val barStart = plotViewport.start(candles.size)
                     val overlayTextBudget = PineTextBudget()
                     val paneTextBudget = PineTextBudget()
+                    val pineTooltip = hoverPoint?.takeIf { drag == null && hoveredButton == null }?.let(::PineTooltipHover)
                     fun barX(index: Double): Float = left + (index - barStart + .5).toFloat() * step
                     fun x(time: Long): Float? {
                         if (visible.isEmpty() || time < visible.first().timeMs) return null
@@ -1067,7 +1069,7 @@ fun TradingChart(
                                             left, right, top, plotBottom, step, textMeasurer, priceFactor = priceFactor,
                                             barOrigin = pane.offset, textBudget = overlayTextBudget, geometryBudget = PineGeometryBudget(pineGeometryLimit),
                                             nonPositiveBaselineY = if (scale.logarithmic) scale.yOf(scale.low) else Float.NaN,
-                                            x = { barX(it + pane.offset) }, y = { scale.yOf(it * priceFactor) })
+                                            tooltip = pineTooltip, x = { barX(it + pane.offset) }, y = { scale.yOf(it * priceFactor) })
                                     }
                                 }
                                 is PriceObject.Drawing -> if (drawingFrame != null) drawDrawingScene(item.scene, drawingFrame, plotRect, textMeasurer)
@@ -1234,7 +1236,7 @@ fun TradingChart(
                         val paneRank = objectRanks[indicatorLayerKey(pane.config.id)] ?: 0L
                         drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) < paneRank }, plotRect, bounds.top, bounds.bottom) }
                         drawIndicatorPanes(listOf(pane), candles, range, range.first + readoutIndex, instrument, left, right, listOf(bounds), step,
-                            textMeasurer, labelStyle, colors, axis.left, slots, periodMs, paneTextBudget, pineGeometryLimit, ::barX)
+                            textMeasurer, labelStyle, colors, axis.left, slots, periodMs, paneTextBudget, pineGeometryLimit, pineTooltip, ::barX)
                         drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) >= paneRank } + listOfNotNull(frame.draft), plotRect, bounds.top, bounds.bottom) }
                     }
                     drawLine(colors.Border, Offset(if (axis.left) left else right, top), Offset(if (axis.left) left else right, bottom))
@@ -1296,6 +1298,7 @@ fun TradingChart(
                         drawRect(colors.Ink, Offset(tagLeft, y - lineHeight / 2), Size(tagWidth, lineHeight))
                         text(value, tagLeft + labelPadding, y - labelHeight / 2, colors.Surface)
                     }
+                    pineTooltip?.draw(this, textMeasurer, colors.Ink, colors.Surface)
                     hoveredButton?.let { button ->
                         val tip = textMeasurer.measure(button.cell.hint, labelStyle.copy(color = colors.Surface))
                         val box = Size(tip.size.width + labelPadding * 2, tip.size.height + labelPadding * 2)
@@ -1591,6 +1594,10 @@ class ChartChrome(
     val pineCrossFeeds: Map<Pair<String, Timeframe>, List<Candle>> = emptyMap(),
     val pineCrossUnavailable: Map<Pair<String, Timeframe>, String> = emptyMap(),
     val onPineCrossRequests: ((Set<Pair<String, Timeframe>>) -> Unit)? = null,
+    val pineWarmup: List<Candle> = emptyList(),
+    val onPineWarmupRequest: ((Int) -> Unit)? = null,
+    val pineFootprintTape: OrderFlowSnapshot? = null,
+    val onPineFootprintRequest: ((Boolean) -> Unit)? = null,
     /** The live chart requests the next page when the user pans near the oldest loaded candle. */
     val onNeedEarlierHistory: ((Long) -> Unit)? = null,
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),

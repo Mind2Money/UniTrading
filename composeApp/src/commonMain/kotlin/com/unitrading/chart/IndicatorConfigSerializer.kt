@@ -1,5 +1,6 @@
 package com.unitrading.chart
 
+import com.unitrading.chart.pine.MAX_PINE_STRING
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -14,7 +15,7 @@ private const val PINE_SETTINGS_MARKER = "\n// unitrading:pinesettings:v1:"
 private val pineInputKey = Regex("[0-9]{1,5}:[A-Za-z_][A-Za-z0-9_]{0,127}")
 
 internal fun validPineInputs(inputs: Map<String, String>): Boolean =
-    inputs.size <= 64 && inputs.all { (key, value) -> key.matches(pineInputKey) && value.length <= 64 }
+    inputs.size <= 64 && inputs.all { (key, value) -> key.matches(pineInputKey) && value.length <= MAX_PINE_STRING }
 
 internal fun sourceWithPineInputs(source: String, inputs: Map<String, String>): String {
     if (inputs.isEmpty()) return source

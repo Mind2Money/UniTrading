@@ -1,7 +1,8 @@
 package com.unitrading.chart.pine
 
 private const val MAX_COLLECTION_SIZE = 5_000
-private const val MAX_COLLECTION_ELEMENTS = 100_000
+private const val MAX_COLLECTION_ELEMENTS = 500_000
+private const val MAX_MATRIX_ELEMENTS = 100_000
 private const val MAX_COLLECTIONS = 10_000
 
 internal data class PineMapRef(val keyType: String, val valueType: String, val id: Int) {
@@ -25,12 +26,13 @@ internal val pineCollectionSignatures: Map<String, PineSignature> = mapOf(
     "matrix.set" to pineSignature(4, "id", "row", "column", "value"),
     "matrix.rows" to pineSignature(1, "id"),
     "matrix.columns" to pineSignature(1, "id"),
+    "matrix.row" to pineSignature(2, "id", "row"),
     "matrix.copy" to pineSignature(1, "id"),
 )
 
 /** Mutable contents are cloned with each realtime snapshot; references retain their identity. */
 internal class PineCollections(private val objects: PineObjects) {
-    private data class Matrix(val rows: Int, val columns: Int, val values: MutableList<Any?>)
+    private data class Matrix(val rows: Int, val columns: Int, val values: Array<Any?>)
     private val maps = mutableMapOf<PineMapRef, LinkedHashMap<Any, Any?>>()
     private val matrices = mutableMapOf<PineMatrixRef, Matrix>()
     private var nextId = 0
@@ -44,10 +46,10 @@ internal class PineCollections(private val objects: PineObjects) {
             data.forEach { (key, value) -> result[key] = clone(value) }
             copy.maps[ref] = result
         }
-        matrices.forEach { (ref, data) -> copy.matrices[ref] = Matrix(data.rows, data.columns, data.values.map(::clone).toMutableList()) }
+        matrices.forEach { (ref, data) -> copy.matrices[ref] = data.copy(values = data.values.copyOf()) }
     }
 
-    fun call(name: String, args: PineArgs, arrays: PineArrays, charge: (Int) -> Unit): Any? {
+    fun call(name: String, args: PineArgs, arrays: PineArrays, charge: (Int) -> Unit, temporary: Boolean = false): Any? {
         if (name.startsWith("map.new<")) {
             val types = name.substringAfter('<').substringBefore('>').split(',')
             if (types.size != 2) args.error("map 需要键和值类型")
@@ -61,13 +63,13 @@ internal class PineCollections(private val objects: PineObjects) {
             val rows = args.integer("rows", 0, 0, MAX_COLLECTION_SIZE)
             val columns = args.integer("columns", 0, 0, MAX_COLLECTION_SIZE)
             val count = rows.toLong() * columns
-            if (count > MAX_COLLECTION_SIZE || count > MAX_COLLECTION_ELEMENTS - elements || maps.size + matrices.size >= MAX_COLLECTIONS)
+            if (count > MAX_MATRIX_ELEMENTS || count > MAX_COLLECTION_ELEMENTS - elements || maps.size + matrices.size >= MAX_COLLECTIONS)
                 args.error("矩阵容量超过限制")
             val initial = if (args.has("initial_value")) args["initial_value"] else if (element == "bool") false else null
             validate(element, initial, args)
             val ref = PineMatrixRef(element, nextId++)
-            matrices[ref] = Matrix(rows, columns, MutableList(count.toInt()) { initial })
-            elements += count.toInt(); charge(count.toInt())
+            matrices[ref] = Matrix(rows, columns, Array(count.toInt()) { initial })
+            elements += count.toInt(); charge(1 + count.toInt() / 16)
             return ref
         }
         return when (val ref = args["id"]) {
@@ -103,8 +105,8 @@ internal class PineCollections(private val objects: PineObjects) {
                         val result = PineMapRef(ref.keyType, ref.valueType, nextId++)
                         maps[result] = LinkedHashMap(data); elements += data.size; charge(data.size); result
                     }
-                    "keys" -> arrays.create(ref.keyType, data.keys.toList(), args.line, charge)
-                    "values" -> arrays.create(ref.valueType, data.values.toList(), args.line, charge)
+                    "keys" -> arrays.create(ref.keyType, data.keys.toList(), args.line, charge, temporary = temporary)
+                    "values" -> arrays.create(ref.valueType, data.values.toList(), args.line, charge, temporary = temporary)
                     else -> args.error("不支持映射方法 $action")
                 }
             }
@@ -122,11 +124,17 @@ internal class PineCollections(private val objects: PineObjects) {
                     "columns" -> data.columns.toDouble()
                     "get" -> data.values[offset()]
                     "set" -> { validate(ref.elementType, args["value"], args); data.values[offset()] = args["value"]; null }
+                    "row" -> {
+                        val row = args.integer("row", 0, 0, data.rows - 1)
+                        val start = row * data.columns
+                        arrays.create(ref.elementType, List(data.columns) { column -> data.values[start + column] },
+                            args.line, charge, temporary = temporary)
+                    }
                     "copy" -> {
                         if (maps.size + matrices.size >= MAX_COLLECTIONS || elements + data.values.size > MAX_COLLECTION_ELEMENTS) args.error("集合容量超过限制")
                         val result = PineMatrixRef(ref.elementType, nextId++)
-                        matrices[result] = Matrix(data.rows, data.columns, data.values.toMutableList())
-                        elements += data.values.size; charge(data.values.size); result
+                        matrices[result] = data.copy(values = data.values.copyOf())
+                        elements += data.values.size; charge(1 + data.values.size / 16); result
                     }
                     else -> args.error("不支持矩阵方法 $action")
                 }
@@ -147,6 +155,8 @@ internal class PineCollections(private val objects: PineObjects) {
             "string" -> value is String
             "color" -> value is PineColor
             "box", "line", "label" -> objects.isReference(type, value)
+            "footprint" -> value is PineFootprint
+            "volume_row" -> value is PineVolumeRow
             else -> value is PineEnumValue && value.typeName == type || value is PineRecordRef && value.typeName == type
         }
         if (!valid) args.error("集合需要 $type 类型")

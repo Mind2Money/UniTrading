@@ -585,6 +585,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
         val pineSecurityRequests = remember(plugin) { mutableStateMapOf<String, Set<Timeframe>>() }
         val pineCrossRequests = remember(plugin) { mutableStateMapOf<String, Set<Pair<String, Timeframe>>>() }
+        val pineWarmupLimits = remember(plugin) { mutableStateMapOf<String, Int>() }
+        val pineFootprintCharts = remember(plugin) { mutableStateMapOf<String, Boolean>() }
         val timeCharts = watchedCharts.filter { rangeTicksFor(it.id) == null }
         val securityCharts = timeCharts.flatMap { slot ->
             pineSecurityRequests[slot.id].orEmpty().map { frame -> slot.copy(timeframe = frame) } +
@@ -628,8 +630,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val focusedDetached = detachedWorkspaces.firstOrNull { chartWindowKey(it) == activeWindow }
         val detachedDomActive = focusedDetached?.let { detachedDomOpen[it] == true && workspaceOf(activeChart) == it } == true
         val mainDomActive = focusedDetached == null && (showOrderFlow || showDom)
-        LaunchedEffect(plugin, symbol, executionSymbol, mainDomActive, detachedDomActive, mobileTab) {
-            plugin.watchOrderFlow(symbol.takeIf { mainDomActive || detachedDomActive })
+        val pineActiveTape = pineFootprintCharts[activeChart] == true
+        LaunchedEffect(plugin, symbol, executionSymbol, mainDomActive, detachedDomActive, mobileTab, pineActiveTape) {
+            plugin.watchOrderFlow(symbol.takeIf { mainDomActive || detachedDomActive || pineActiveTape })
         }
         DisposableEffect(plugin) { onDispose { plugin.watchOrderFlow(null) } }
         LaunchedEffect(symbol, executionSymbol) {
@@ -1506,7 +1509,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         key(symbol, frame) { displayedChartHistory(plugin, symbol, frame, regularSession, market.revision).candles }
                     }
                     DisposableEffect(plugin, chartId) {
-                        onDispose { pineSecurityRequests.remove(chartId); pineCrossRequests.remove(chartId) }
+                        onDispose {
+                            pineSecurityRequests.remove(chartId)
+                            pineCrossRequests.remove(chartId)
+                            pineWarmupLimits.remove(chartId)
+                            pineFootprintCharts.remove(chartId)
+                        }
                     }
                     val olderHistory = if (rangeBars != null) null else remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession, resetRevision) {
                         DesktopOlderHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, scope,
@@ -1523,6 +1531,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val shownCandles = remember(sessionResult.candles, olderHistory?.older) {
                         olderHistory?.displayed(sessionResult.candles) ?: sessionResult.candles
                     }
+                    val pineWarmup = rememberPineWarmup(plugin.takeIf { market.connected }?.let { it to resetRevision },
+                        shownInstrument.symbol, shownTimeframe, regularSession, pineWarmupLimits[chartId] ?: 0, shownCandles) { frame, from, until ->
+                        plugin.historicalRange(shownInstrument.symbol, frame, from, until)
+                    }
+                    val pineTape = if (active && pineFootprintCharts[chartId] == true) plugin.orderFlow?.collectAsState()?.value else null
                     val requestOlder = remember(olderHistory, olderRange, recentRange, sessionResult.notice) {
                         if (olderRange != null && rangeIssue == null) { _: Long -> olderRange.request(recentRange) }
                         else olderHistory?.takeIf { !regularSession || sessionResult.notice == null }?.let { loader -> { before: Long -> loader.request(before) } }
@@ -1641,6 +1654,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
                             regularSession = regularSession,
                             pineSecurityFeeds = pineSecurityFeeds,
+                            pineWarmup = pineWarmup,
+                            onPineWarmupRequest = { limit ->
+                                if (limit > 0) pineWarmupLimits[chartId] = limit else pineWarmupLimits.remove(chartId)
+                            },
+                            pineFootprintTape = pineTape,
+                            onPineFootprintRequest = { enabled ->
+                                if (enabled) pineFootprintCharts[chartId] = true else pineFootprintCharts.remove(chartId)
+                            },
                             pineCrossInstruments = catalog.instruments,
                             pineCrossFeeds = pineCrossFeeds,
                             onPineCrossRequests = { requests ->

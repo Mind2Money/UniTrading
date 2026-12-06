@@ -9,7 +9,7 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     put("line.new", pineSignature(4, "x1", "y1", "x2", "y2", "xloc", "extend", "color", "style", "width", "force_overlay"))
     put("label.new", PineSignature(2,
         "x y text xloc yloc color style textcolor size textalign tooltip text_font_family force_overlay text_formatting".split(' '),
-        setOf("textalign", "tooltip", "text_font_family", "text_formatting")))
+        setOf("textalign", "text_font_family", "text_formatting")))
     put("box.new", PineSignature(4,
         "left top right bottom border_color border_width border_style extend xloc bgcolor text text_size text_color text_halign text_valign text_wrap text_font_family force_overlay text_formatting".split(' '),
         setOf("text_wrap", "text_font_family", "text_formatting")))
@@ -37,6 +37,7 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     }
     member("label", "set_xy", "x", "y")
     member("label", "set_xloc", "x", "xloc")
+    member("label", "set_tooltip", "tooltip")
 
     for (coordinate in listOf("left", "top", "right", "bottom")) {
         member("box", "get_$coordinate")
@@ -56,6 +57,8 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     member("box", "set_text_valign", "text_valign")
 }
 
+internal val pineDrawingEnumerations = setOf("box.all", "label.all", "line.all")
+
 internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
     private enum class Kind(val namespace: String) { LINE("line"), LABEL("label"), BOX("box") }
 
@@ -73,6 +76,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
     }
 
     fun isReference(namespace: String, value: Any?): Boolean = value is Ref && value.kind.namespace == namespace
+    fun ids(namespace: String): List<Any?> = objects[Kind.entries.first { it.namespace == namespace }.ordinal].keys.toList()
 
     fun call(name: String, args: PineArgs, overlay: Boolean): Any? {
         if (name !in pineObjectSignatures) args.error("不支持的绘图对象函数 $name")
@@ -133,6 +137,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
             Kind.LABEL -> PineDrawing.Label(
                 number("x"), number("y"), byTime(), labelLocation(), enum("style", PineShape.LABEL_DOWN),
                 color("color", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("textcolor", PINE_WHITE), labelSize(), onPrice,
+                text("tooltip").take(MAX_PINE_STRING),
             )
             Kind.BOX -> PineDrawing.Box(
                 number("left"), number("top"), number("right"), number("bottom"), byTime(),
@@ -181,6 +186,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
             "set_style" -> d.copy(shape = enum("style", PineShape.LABEL_DOWN))
             "set_textcolor" -> d.copy(textColor = color("textcolor"))
             "set_size" -> d.copy(size = labelSize())
+            "set_tooltip" -> d.copy(tooltip = text("tooltip").take(MAX_PINE_STRING))
             else -> error("不支持的绘图对象函数 label.$op")
         }
     }

@@ -36,6 +36,26 @@ class ChartPineTest {
         assertEquals(emptyList(), pineOverlayScaleValues(listOf(far), range, range, candles, 60_000, 100.0))
     }
 
+    @Test fun warmupPrefixAppliesOnlyToItsIndicatorAndDoesNotShiftTheChart() {
+        val current = candles.drop(5)
+        val warmup = pineChartWarmupSample(current, candles, 8)
+        assertEquals(candles, warmup)
+        fun result(size: Int): PineResult {
+            val plot = PinePlot(1, "Line", DoubleArray(size) { it.toDouble() }, Array(size) { -1 },
+                PinePlotStyle.LINE, 1f, 0, 0.0, true)
+            return PineResult("Overlay", true, listOf(plot), emptyList(), emptyList(), emptyList(), emptyList(),
+                emptyArray(), emptyArray())
+        }
+        val configs = listOf("warm", "normal").map { IndicatorConfig(it, IndicatorKind.PINE) }
+        val frame = ChartPineFrame(current, mapOf(
+            "warm" to ChartPineRun(result(warmup.size), historyPrefix = warmup.size - current.size),
+            "normal" to ChartPineRun(result(current.size)),
+        ))
+        val panels = mergeChartIndicators(configs, emptyList(), frame, pineSampleOffset(current, current))
+        assertEquals(listOf(-5, 0), panels.map { it.pine?.offset })
+        assertEquals(listOf(5..7, 0..2), panels.map { it.pine?.local(current.indices) })
+    }
+
     @Test fun indicatorFormatControlsReadoutAndSupportsHighPrecision() {
         val instrument = Instrument("MES", "Micro ES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1)
         val result = PineResult("RSI", false, emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyArray(), emptyArray(),

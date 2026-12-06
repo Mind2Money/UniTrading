@@ -1,6 +1,7 @@
 package com.unitrading.chart
 
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -22,15 +23,45 @@ class PineVisualBitmapTest {
     private val instrument = Instrument("MES", "Micro ES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1)
     private val measurer = TextMeasurer(createFontFamilyResolver(), Density(1f), LayoutDirection.Ltr)
 
-    private fun paint(source: String, candles: List<Candle>, x: (Double) -> Float, y: (Double) -> Float): IntArray {
+    private fun paint(source: String, candles: List<Candle>, x: (Double) -> Float, y: (Double) -> Float,
+        pointer: Offset? = null): IntArray {
         val result = runPine(compilePine(source), candles, instrument, Timeframe.M1)
         val bitmap = ImageBitmap(120, 120)
         CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bitmap), Size(120f, 120f)) {
             drawRect(Color.White)
+            val hover = pointer?.let(::PineTooltipHover)
             drawPineVisuals(result, candles.indices, candles.indices, candles, 60_000L,
-                0f, 120f, 0f, 120f, 24f, measurer, x = x, y = y)
+                0f, 120f, 0f, 120f, 24f, measurer, x = x, y = y, tooltip = hover)
+            hover?.draw(this, measurer, Color.Yellow, Color.Black)
         }
         return IntArray(120 * 120).also { bitmap.readPixels(it) }
+    }
+
+    @Test fun dashedAndDottedPlotsKeepGapsAcrossAdjacentSegments() {
+        val candles = List(26) { Candle(it * 60_000L, 100, 100, 100, 100) }
+        val pixels = paint("""
+            //@version=6
+            indicator("Line patterns")
+            plot(1, color=#000000, linewidth=2, linestyle=plot.linestyle_solid)
+            plot(2, color=#000000, linewidth=2, linestyle=plot.linestyle_dashed)
+            plot(3, color=#000000, linewidth=2, linestyle=plot.linestyle_dotted)
+        """.trimIndent(), candles, { 8f + it.toFloat() * 4f }, { it.toFloat() * 30f })
+        fun ink(row: Int) = (12 until 106).count { pixels[row * 120 + it] != 0xFFFFFFFF.toInt() }
+        assertEquals(94, ink(30))
+        assertTrue(ink(60) in 20..80)
+        assertTrue(ink(90) in 10 until ink(60))
+    }
+
+    @Test fun tooltipAppearsOnlyWhenThePointerHitsTheRenderedLabel() {
+        val source = """
+            //@version=6
+            indicator("Tooltip")
+            label.new(0, 2, "", style=label.style_circle, color=#000000, size=size.large, tooltip="Footprint level")
+        """.trimIndent()
+        val candles = listOf(Candle(0, 100, 100, 100, 100))
+        fun paintAt(point: Offset) = paint(source, candles, { 60f }, { 60f }, point)
+        assertTrue(0xFFFFFF00.toInt() in paintAt(Offset(60f, 60f)))
+        assertTrue(0xFFFFFF00.toInt() !in paintAt(Offset(10f, 10f)))
     }
 
     @Test fun bollingerBarsDrawTheBodyAboveTheEarlierWickLayer() {

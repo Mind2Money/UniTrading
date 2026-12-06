@@ -1053,6 +1053,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             if (useSource) product.revealed(replayEnd) else emptyList()
                         }
                         var pineFrames by remember(recordId, id, instrument.symbol) { mutableStateOf<Set<Timeframe>>(emptySet()) }
+                        var pineWarmupLimit by remember(recordId, id, instrument.symbol) { mutableStateOf(0) }
                         var pineCrossRequests by remember(recordId, id, instrument.symbol) {
                             mutableStateOf<Set<Pair<String, Timeframe>>>(emptySet())
                         }
@@ -1146,6 +1147,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             }
                         }
                         val currentHistoryRange by rememberUpdatedState(replayHistoryRange)
+                        val pineWarmup = rememberPineWarmup(recordId.takeIf { replayHistoryRange != null || historyBroker != null },
+                            instrument.symbol, frame, cellRegular, pineWarmupLimit, visible) { target, from, until ->
+                            currentHistoryRange?.invoke(instrument.symbol, target, from, until)
+                                ?: historyBroker?.historicalRange(instrument.symbol, target, from, until) ?: HistoricalRangeResult(emptyList())
+                        }
                         val olderHistory = remember(historyBroker, instrument.symbol, frame, cellRegular, window, useSource, recordId) {
                             historyBroker?.takeIf { window == null || !useSource && brokerFrame == Timeframe.D1 && replayHistoryRange != null }?.let { broker ->
                                 DesktopOlderHistory(broker, instrument.symbol, frame, cellRegular, scope, useCache = false,
@@ -1200,6 +1206,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     replayAxisSession = "$recordId:$cellRegular",
                                     pineReplayTime = replayEnd,
                                     pineSecurityFeeds = pineFeeds, pineReplayPartialFrames = pinePartial, pineUnavailableFrames = pineUnavailable,
+                                    pineWarmup = pineWarmup,
+                                    onPineWarmupRequest = { pineWarmupLimit = it },
                                     pineElectronicSession = !cellRegular && historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(instrument.symbol),
                                     onPineSecurityRequests = { pineFrames = it },
                                     pineCrossInstruments = products.map { it.instrument },

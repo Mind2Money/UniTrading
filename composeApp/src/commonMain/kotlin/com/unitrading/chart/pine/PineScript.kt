@@ -14,8 +14,9 @@ internal const val MAX_PINE_HISTORY = 5_000
 internal const val PINE_BLUE = 0xFF2962FF.toInt()
 internal const val PINE_WHITE = 0xFFFFFFFF.toInt()
 private const val MAX_PINE_VARIABLES = 512
-private const val MAX_PINE_VISUAL_CALLS = 24
+private const val MAX_PINE_VISUAL_CALLS = 32
 internal const val MAX_PINE_TEXT = 512
+internal const val MAX_PINE_STRING = 4_096
 
 internal class PineSignature(val required: Int, val parameters: List<String>, val unsupported: Set<String> = emptySet())
 internal fun pineSignature(required: Int, vararg parameters: String) = PineSignature(required, parameters.toList())
@@ -41,6 +42,7 @@ internal val pineConstants: Map<String, Any> = buildMap {
     PineStroke.entries.forEach {
         val style = "style_${it.name.lowercase()}"
         put("line.$style", it); put("hline.$style", it)
+        put("plot.linestyle_${it.name.lowercase()}", it)
     }
     PineExtend.entries.forEach { put("extend.${it.name.lowercase()}", it) }
     PineXloc.entries.forEach { put("xloc.${it.name.lowercase()}", it) }
@@ -76,7 +78,7 @@ internal val pineConstants: Map<String, Any> = buildMap {
         "labelup" to PineShape.LABEL_UP, "labeldown" to PineShape.LABEL_DOWN, "flag" to PineShape.FLAG,
     ).forEach { (name, shape) -> put("shape.$name", shape) }
     PineShape.entries.filterNot { it == PineShape.TEXT }.forEach {
-        val style = if (it in setOf(PineShape.LABEL_UP, PineShape.LABEL_DOWN, PineShape.LABEL_LEFT, PineShape.LABEL_RIGHT)) it.name.lowercase() else it.name.lowercase().replace("_", "")
+        val style = if (it.name.startsWith("LABEL_")) it.name.lowercase() else it.name.lowercase().replace("_", "")
         put("label.style_$style", it)
     }
     put("label.style_none", PineShape.TEXT)
@@ -91,7 +93,7 @@ internal val pineConstants: Map<String, Any> = buildMap {
 }
 
 internal val pineMarketNames = setOf(
-    "open", "high", "low", "close", "volume", "time", "time_close", "hl2", "hlc3", "ohlc4", "hlcc4", "bar_index", "last_bar_index",
+    "open", "high", "low", "close", "volume", "time", "time_close", "time_tradingday", "timenow", "hl2", "hlc3", "ohlc4", "hlcc4", "bar_index", "last_bar_index",
     "last_bar_time", "syminfo.ticker", "syminfo.tickerid", "syminfo.mintick", "syminfo.currency", "syminfo.timezone",
     "chart.fg_color", "chart.bg_color",
     "timeframe.period", "timeframe.multiplier", "timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday", "timeframe.isdaily",
@@ -110,8 +112,8 @@ internal val pineRequestSignatures = mapOf(
 )
 
 private val visualSignatures = mapOf(
-    "plot" to visual(1, "series title color linewidth style trackprice histbase offset join editable show_last display format precision force_overlay",
-        "trackprice join format precision"),
+    "plot" to visual(1, "series title color linewidth style trackprice histbase offset join editable show_last display format precision force_overlay linestyle",
+        "trackprice join"),
     "hline" to visual(1, "price title color linestyle linewidth editable display"),
     "fill" to visual(3, "plot1 plot2 color title editable show_last fillgaps display"),
     "plotcandle" to visual(4, "open high low close title color wickcolor editable show_last bordercolor display format precision force_overlay", "format precision"),
@@ -132,7 +134,8 @@ internal val pineInputSignatures = mapOf(
     "input.string" to pineSignature(1, "defval", "title", "options", "tooltip", "inline", "group", "confirm", "display", "active"),
     "input.symbol" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "confirm", "display", "active"),
     "input.session" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "confirm", "display", "active"),
-    "input.timeframe" to visual(1, "defval title options tooltip inline group confirm display active", "options"),
+    "input.timeframe" to visual(1, "defval title options tooltip inline group confirm display active"),
+    "input.text_area" to pineSignature(1, "defval", "title", "tooltip", "group", "confirm", "display", "active"),
     "input.color" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "confirm", "display", "active"),
     "input.source" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "display", "active"),
     "input.enum" to pineSignature(1, "defval", "title", "options", "tooltip", "inline", "group", "confirm", "display", "active"),
@@ -161,6 +164,8 @@ internal data class PineScript(
     val precision: Int?,
     val explicitPlotZorder: Boolean,
     val behindChart: Boolean?,
+    val usesMatrixRows: Boolean,
+    val usesFootprint: Boolean,
 )
 
 internal fun pineScriptError(source: String, overrides: Map<String, String> = emptyMap()): String? = try {
@@ -220,7 +225,7 @@ private class PineCompiler(private val program: PineProgram) {
             args.integer("max_boxes_count", 50, 1, 500), arguments.toMap(), booleanIfLines.toSet(), inputs.toList(),
             userFunctions.toMap(), typeAnalysis.methodCalls, booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
             typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls, typeAnalysis.securityTypes,
-            valueFormat, precision, explicitPlotZorder, behindChart)
+            valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint)
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -409,7 +414,7 @@ private class PineCompiler(private val program: PineProgram) {
         is PineExpr.Binary -> {
             val left = staticInput(expr.left)
             val right = staticInput(expr.right)
-            if (left is String && right is String && expr.operator == "+") left + right
+            if (left is String && right is String && expr.operator == "+") (left + right).take(MAX_PINE_STRING)
             else if (left !is Double || right !is Double) DynamicInput else when (expr.operator) {
                 "+" -> left + right
                 "-" -> left - right
@@ -445,6 +450,7 @@ private class PineCompiler(private val program: PineProgram) {
             "input.color" -> PineInputKind.COLOR
             "input.enum" -> PineInputKind.ENUM
             "input.timeframe" -> PineInputKind.TIMEFRAME
+            "input.text_area" -> PineInputKind.TEXT_AREA
             "input.string", "input.symbol" -> PineInputKind.STRING
             "input.session" -> PineInputKind.SESSION
             "input.source" -> if (source in pineSourceOptions) PineInputKind.SOURCE else return
@@ -466,7 +472,7 @@ private class PineCompiler(private val program: PineProgram) {
             PineInputKind.COLOR -> (default as? PineColor)?.let(::pineInputColorText)
             PineInputKind.ENUM -> (default as? PineEnumValue)?.let { "${it.typeName}.${it.member}" }
             PineInputKind.TIMEFRAME -> default as? String
-            PineInputKind.STRING, PineInputKind.SESSION, PineInputKind.SOURCE -> default as? String
+            PineInputKind.STRING, PineInputKind.TEXT_AREA, PineInputKind.SESSION, PineInputKind.SOURCE -> default as? String
         } ?: return
         val enumOptions = if (default is PineEnumValue) {
             val declared = expressions["options"]?.let(::staticInput)
@@ -478,18 +484,20 @@ private class PineCompiler(private val program: PineProgram) {
                 throw PineException("input.enum 的默认值必须在同一枚举类型的选项内", call.line)
             options
         } else emptyList()
-        val stringOptions = if (kind == PineInputKind.STRING && "options" in expressions) {
+        val stringOptions = if (kind in setOf(PineInputKind.STRING, PineInputKind.TIMEFRAME) && "options" in expressions) {
             val values = expressions["options"]?.let(::staticInput) as? List<*>
-                ?: throw PineException("input.string 的 options 必须是常量列表", call.line)
-            val options = values.map { it as? String ?: throw PineException("input.string 的选项必须是文本", call.line) }
-            if (options.isEmpty() || display !in options || options.any { it.length > 64 })
-                throw PineException("input.string 默认值必须在有效选项中", call.line)
+                ?: throw PineException("${call.name} 的 options 必须是常量列表", call.line)
+            val options = values.map { it as? String ?: throw PineException("${call.name} 的选项必须是文本", call.line) }
+            if (options.isEmpty() || display !in options || options.any {
+                    it.length > 64 || kind == PineInputKind.TIMEFRAME && it.isNotEmpty() && pineParseResolution(it) == null
+                }) throw PineException("${call.name} 默认值必须在有效选项中", call.line)
             options
         } else emptyList()
         fun numeric(name: String): Double? = (expressions[name]?.let(::staticInput) as? Double)?.takeIf(Double::isFinite)
         val title = (expressions["title"]?.let(::staticInput) as? String)?.trim().orEmpty().ifEmpty { variable }.take(96)
+        val tooltip = (expressions["tooltip"]?.let(::staticInput) as? String)?.take(MAX_PINE_STRING).orEmpty()
         val spec = PineInputSpec("${call.line}:$variable", call.id, title, kind, display,
-            numeric("minval"), numeric("maxval"), numeric("step"), call.line, enumOptions, stringOptions)
+            numeric("minval"), numeric("maxval"), numeric("step"), call.line, enumOptions, stringOptions, tooltip)
         if (spec.parse(display) == null) {
             if (kind == PineInputKind.SESSION) throw PineException("input.session 的默认交易时段无效", call.line)
             return
@@ -554,12 +562,13 @@ private class PineCompiler(private val program: PineProgram) {
 
     private fun expression(expr: PineExpr, scope: Scope) {
         when (expr) {
-            is PineExpr.Literal -> if (expr.value is String && expr.value.length > MAX_PINE_TEXT) {
-                throw PineException("文本最多 $MAX_PINE_TEXT 个字符", expr.line)
+            is PineExpr.Literal -> if (expr.value is String && expr.value.length > MAX_PINE_STRING) {
+                throw PineException("文本最多 $MAX_PINE_STRING 个字符", expr.line)
             }
             is PineExpr.ColorLiteral -> Unit
             is PineExpr.Name -> if (expr.path != "na" && expr.path !in pineConstants && expr.path !in pineMarketNames && expr.path !in enumValues &&
-                !scope.contains(expr.path) && !(expr.path.contains('.') && scope.contains(expr.path.substringBefore('.')))) {
+                expr.path !in pineDrawingEnumerations && !scope.contains(expr.path) &&
+                !(expr.path.contains('.') && scope.contains(expr.path.substringBefore('.')))) {
                 throw PineException("不支持或未声明的名称 ${expr.path}", expr.line)
             }
             is PineExpr.Field -> expression(expr.receiver, scope)
@@ -597,7 +606,7 @@ private class PineCompiler(private val program: PineProgram) {
                         if (++visuals > MAX_PINE_VISUAL_CALLS) throw PineException("绘图调用最多 $MAX_PINE_VISUAL_CALLS 个", expr.line)
                     } ?: pineRequestSignatures[expr.name]
                     ?: pineInputSignatures[expr.name] ?: pineFunctionSignatures[expr.name] ?: pineObjectSignatures[expr.name] ?: pineTableSignatures[expr.name]
-                    ?: pineCollectionSignatures[expr.name]
+                    ?: pineCollectionSignatures[expr.name] ?: pineFootprintSignatures[expr.name]
                     ?: (if (expr.name == "array.get" && expr.arguments.size == 3) pineSignature(3, "id", "index", "column")
                         else if (expr.name == "array.set" && expr.arguments.size == 4) pineSignature(4, "id", "index", "column", "value") else null)
                     ?: pineArraySignatures[expr.name]
