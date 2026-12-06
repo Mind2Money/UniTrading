@@ -9,6 +9,7 @@ private const val MAX_CACHED_LOCAL_SPLITS = 32
 private const val MAX_CACHED_SPLIT_LENGTH = 256
 private val arrayTypes = listOf("int", "float", "bool", "string", "color", "line", "label", "box", "footprint", "volume_row",
     "chart.point", "polyline", "linefill")
+internal val pineIntrabarScalarTypes = setOf("int", "float", "bool", "string", "color")
 
 internal val pineArraySignatures: Map<String, PineSignature> = buildMap {
     for (type in arrayTypes) put("array.new<$type>", pineSignature(0, "size", "initial_value"))
@@ -43,7 +44,8 @@ internal val pineArrayReaders = setOf(
     "array.join", "array.copy", "array.sort_indices", "array.binary_search_leftmost",
 )
 
-internal class PineArray(val type: String, internal val values: MutableList<Any?>, val readOnly: Boolean = false) {
+internal class PineArray(val type: String, internal val values: MutableList<Any?>, val readOnly: Boolean = false,
+    val identity: Any = Any()) {
     private class Window(val parent: PineArray, val start: Int, var length: Int, val line: Int) : AbstractMutableList<Any?>() {
         override val size: Int get() = (parent.values.size - start).coerceIn(0, length)
         override fun get(index: Int): Any? = parent.values[start + checkedIndex(index)]
@@ -75,9 +77,9 @@ internal class PineArray(val type: String, internal val values: MutableList<Any?
     }
 
     fun checkpoint(references: Map<PineArray, PineArray>): PineArray {
-        val slice = window ?: return PineArray(type, ArrayDeque(values), readOnly)
+        val slice = window ?: return PineArray(type, ArrayDeque(values), readOnly, identity)
         val parent = references[slice.parent] ?: slice.parent
-        return parent.slice(slice.start, slice.start + slice.length, slice.line)
+        return PineArray(type, Window(parent, slice.start, slice.length, slice.line), readOnly, identity)
     }
 }
 
@@ -105,13 +107,13 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         return copy to references
     }
 
-    fun restoreIntrabar(existing: PineArray?, type: String, values: List<Any?>, line: Int): PineArray {
-        if (type !in setOf("int", "float", "bool", "string", "color")) {
+    fun restoreIntrabar(identity: Any, type: String, values: List<Any?>, line: Int): PineArray {
+        if (type !in pineIntrabarScalarTypes) {
             throw PineException("varip 数组暂只支持数值、布尔、文字或颜色", line)
         }
-        val target = existing?.takeIf { it.type == type } ?: run {
+        val target = allocated.firstOrNull { it.identity === identity } ?: run {
             if (++allocations > MAX_ARRAY_ALLOCATIONS) throw PineException("数组总量超过限制", line)
-            PineArray(type, ArrayDeque()).also(allocated::add)
+            PineArray(type, ArrayDeque(), identity = identity).also(allocated::add)
         }
         if (target.readOnly) throw PineException("绘图对象列表为只读数组", line)
         val nextCount = elements - target.values.size + values.size

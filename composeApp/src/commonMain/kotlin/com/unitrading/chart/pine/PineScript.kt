@@ -151,8 +151,7 @@ internal data class PineScript(
     val arguments: Map<Int, List<String>>,
     val booleanIfLines: Set<Int>,
     val inputs: List<PineInputSpec>,
-    val userFunctions: Map<String, PineStmt.Function>,
-    val methodCalls: Map<String, PineMethodCall>,
+    val callBindings: Map<String, PineResolvedCall>,
     val booleanFunctions: Set<String>,
     val arrayConstructTypes: Map<String, String>,
     val enumValues: Map<String, PineEnumValue>,
@@ -178,6 +177,9 @@ internal data class PineScript(
     val integerPlotOffsets: Set<String> = emptySet(),
     val tupleTypes: Map<String, PineSecurityType.Tuple> = emptyMap(),
     val numericVariables: Map<String, Set<String>> = emptyMap(),
+    val localHistoryVariables: Map<String, Set<String>> = emptyMap(),
+    val dynamicRequests: Boolean = true,
+    val staticRequestCaptures: Map<String, PineSecurityCapturePlan> = emptyMap(),
 ) {
     val hasManyDeclarations get() = declarationCount > 512
 }
@@ -196,7 +198,8 @@ private class PineCompiler(private val program: PineProgram) {
     private var visuals = 0
     private val booleanIfLines = mutableSetOf<Int>()
     private val inputs = mutableListOf<PineInputSpec>()
-    private val userFunctions = linkedMapOf<String, PineStmt.Function>()
+    private val userFunctions = linkedMapOf<String, MutableList<PineStmt.Function>>()
+    private val functionCandidates = mutableMapOf<Int, List<PineStmt.Function>>()
     private val userMethods = mutableMapOf<String, MutableList<PineStmt.Function>>()
     private val booleanFunctions = mutableSetOf<String>()
     private val enumValues = linkedMapOf<String, PineEnumValue>()
@@ -205,7 +208,6 @@ private class PineCompiler(private val program: PineProgram) {
     private val temporaryArrayCalls = mutableSetOf<Int>()
     private val customMethodNames = program.statements.filterIsInstance<PineStmt.Function>()
         .filter { it.isMethod }.map { it.name }.toSet()
-    private var compilingFunction: String? = null
     private var declaringType: String? = null
     private var firstDrawingLine: Int? = null
     private var usesRequestBarLimit = false
@@ -224,9 +226,11 @@ private class PineCompiler(private val program: PineProgram) {
         }
         indicator = first
         block(program.statements, Scope(null))
-        val typeAnalysis = PineTypeChecker(program, arguments, userFunctions, userMethods, enumValues, userTypes).check()
         val values = arguments.getValue(first.id).zip(first.arguments.map { constant(it.value) }).toMap()
         val args = PineArgs(first.line, values)
+        val dynamicRequests = args.bool("dynamic_requests", true)
+        val typeAnalysis = PineTypeChecker(program, arguments, functionCandidates, userMethods, enumValues, userTypes,
+            dynamicRequests).check()
         val title = args.text("title").trim()
         if (title.isEmpty()) args.error("指标名称不能为空")
         args.integer("max_bars_back", MAX_PINE_HISTORY, 0, MAX_PINE_HISTORY)
@@ -243,7 +247,6 @@ private class PineCompiler(private val program: PineProgram) {
         val precision = if (args.has("precision")) args.integer("precision", 0, 0, 16) else null
         val explicitPlotZorder = args.bool("explicit_plot_zorder")
         val behindChart = args.bool("behind_chart", true)
-        if (!args.bool("dynamic_requests", true)) args.error("暂不支持 dynamic_requests=false")
         val calculatedBars = args.integer("calc_bars_count", 0, 0, Int.MAX_VALUE)
         if (calculatedBars > 0) {
             inputs.add(PineInputSpec(PINE_CALCULATED_BARS_INPUT, first.id, "计算根数", PineInputKind.INT,
@@ -254,14 +257,15 @@ private class PineCompiler(private val program: PineProgram) {
             args.integer("max_lines_count", 50, 1, 500), args.integer("max_labels_count", 50, 1, 500),
             args.integer("max_boxes_count", 50, 1, 500), args.integer("max_polylines_count", 50, 1, 100),
             arguments.toMap(), booleanIfLines.toSet(), inputs.toList(),
-            userFunctions.toMap(), typeAnalysis.methodCalls, booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
+            typeAnalysis.callBindings, booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
             typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls, typeAnalysis.securityTypes,
             valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint, program.usesWallClock,
             temporaryArrayCalls.toSet(), declaredTimeframe, timeframeGaps, usesRequestBarLimit,
             maxOf(variables, typeAnalysis.runtimeVariables), calculatedBars,
             securityCaptures = typeAnalysis.securityCaptures, integerHistoryOffsets = typeAnalysis.integerHistoryOffsets,
             integerPlotOffsets = typeAnalysis.integerPlotOffsets, tupleTypes = typeAnalysis.tupleTypes,
-            numericVariables = typeAnalysis.numericVariables)
+            numericVariables = typeAnalysis.numericVariables, localHistoryVariables = typeAnalysis.localHistoryVariables,
+            dynamicRequests = dynamicRequests, staticRequestCaptures = typeAnalysis.staticRequestCaptures)
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -388,7 +392,7 @@ private class PineCompiler(private val program: PineProgram) {
     }
 
     private fun function(statement: PineStmt.Function, scope: Scope) {
-        if (scope.parent != null || !statement.isMethod && (statement.name in userFunctions || statement.name in pineFunctionSignatures ||
+        if (scope.parent != null || !statement.isMethod && (statement.name in pineFunctionSignatures ||
                 statement.name in pineInputSignatures || statement.name in visualSignatures || statement.name == "indicator")) {
             throw PineException("函数 ${statement.name} 重复或不在顶层", statement.line)
         }
@@ -408,19 +412,15 @@ private class PineCompiler(private val program: PineProgram) {
             if (parameter.type == "bool") local.booleans.add(parameter.name)
             if (parameter.qualifier != "simple") local.series.add(parameter.name)
         }
-        if (statement.isMethod) {
-            val overloads = userMethods.getOrPut(statement.name) { mutableListOf() }
-            if (overloads.any { existing ->
-                    existing.parameters.size == statement.parameters.size &&
-                        existing.parameters.zip(statement.parameters).all { (a, b) -> a.type == b.type && a.qualifier == b.qualifier }
-                }) throw PineException("method ${statement.name} 的参数类型重复", statement.line)
-            overloads.add(statement)
-        } else {
-            userFunctions[statement.name] = statement
-        }
-        val previous = compilingFunction
-        compilingFunction = statement.name.takeUnless { statement.isMethod }
-        try { block(statement.body, local) } finally { compilingFunction = previous }
+        val definitions = if (statement.isMethod) userMethods else userFunctions
+        val overloads = definitions.getOrPut(statement.name) { mutableListOf() }
+        fun requiredTypes(fn: PineStmt.Function) = fn.parameters.takeWhile { it.default == null }
+            .map { it.type to (it.qualifier ?: "series".takeIf { _ -> it.type != null }) }
+        val required = requiredTypes(statement)
+        if (overloads.any { requiredTypes(it) == required })
+            throw PineException("函数 ${statement.name} 的必填参数类型重复", statement.line)
+        overloads.add(statement)
+        block(statement.body, local)
         if (!statement.isMethod && returnsBoolean(statement.body, local)) booleanFunctions.add(statement.name)
     }
 
@@ -652,14 +652,16 @@ private class PineCompiler(private val program: PineProgram) {
                     expr.arguments.forEachIndexed { index, arg -> expression(arg.value, scope, readsArray = readsReceiver && index == 0) }
                     return
                 }
+                userFunctions[expr.name]?.let { visible ->
+                    expr.arguments.forEach { expression(it.value, scope) }
+                    functionCandidates[expr.id] = visible.toList()
+                    return
+                }
                 if (expr.name == "${declaringType}.new") throw PineException("类型字段默认值不能递归创建自身", expr.line)
                 if (firstDrawingLine == null && expr.name in pineDrawingConstructors) firstDrawingLine = expr.line
                 val signature = when (expr.name) {
                     "indicator" -> if (expr.id == indicator.id) indicatorSignature else throw PineException("只能声明一个 indicator", expr.line)
-                    else -> userFunctions[expr.name]?.let { fn ->
-                        if (compilingFunction == expr.name) throw PineException("Pine v6 不允许递归函数", expr.line)
-                        PineSignature(fn.parameters.count { it.default == null }, fn.parameters.map { it.name })
-                    } ?: (if (expr.name == "fill" && isGradientFill(expr))
+                    else -> (if (expr.name == "fill" && isGradientFill(expr))
                         visual(6, "plot1 plot2 top_value bottom_value top_color bottom_color title editable show_last fillgaps display") else visualSignatures[expr.name])?.also {
                         if (scope.parent != null) throw PineException("${expr.name} 必须在脚本顶层调用", expr.line)
                         if (++visuals > MAX_PINE_VISUAL_CALLS) throw PineException("绘图调用最多 $MAX_PINE_VISUAL_CALLS 个", expr.line)

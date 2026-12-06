@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- Pine 支持普通函数重载、对象基本类型和基本类型数组的 `varip` 字段及 `dynamic_requests=false`。局部历史在跳过柱时读取截至目标偏移最近提交的值，布尔表达式历史缺值返回 `false`。
+- 实时批量追加新柱时复用上一份已提交状态，同周期顺序回放复用历史前缀并重算原先的最后一根。
 - Pine 使用双精度原生数组保存编译时确定的数值历史，算术、比较与历史偏移可直接读写数值。技术函数复用当前 K 线的开高低收、成交量和真实波幅。自定义对象按需复制与副本或快照共享的字段。
 - Pine 指标的列表、图例和设置标题使用源码名称。补充已验证指标的中文设置项、分组、选项和说明。
 - Pine 新增指定版本的 `TradingView/ZigZag/7`，并补齐 `TradingView/ta/11` 的 KAMA、PMO、Special K 和 Ulcer Index。支持 Auto Fib 与 Auto Pitchfork 用到的函数参数和坐标对象。
@@ -42,6 +44,8 @@
 
 ## English
 
+- Support Pine function overloads, intrabar fields for fundamental values and arrays, and static data requests. Local history reads the last value committed by the requested offset, and missing boolean history returns false.
+- Reuse the committed state for consecutive live bar batches. Reuse the historical prefix and reevaluate the former last bar during same-context forward replay.
 - Store statically typed Pine numeric history in primitive double arrays and read it directly for arithmetic, comparisons, and history offsets. Reuse the current bar's market values across technical calls. Copy shared user-defined object fields only when a write requires it.
 - Show Pine source names in the picker, chart legend, and settings header. Expand Chinese settings, options, groups, and help for the verified indicators.
 - Bundle `TradingView/ZigZag/7` and add KAMA, PMO, Special K, and Ulcer Index exports from `TradingView/ta/11`. Support the function parameters and chart points used by Auto Fib and Auto Pitchfork.

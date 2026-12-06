@@ -19,6 +19,96 @@ class PineRealtimeTest {
     )
     private fun PineResult.last(plot: Int) = plots[plot].values.last()
 
+    @Test fun intrabarFieldsPersistOnlyOnTheSameObjectAcrossTicks() {
+        val worker = session("""
+            type Counter
+                int bars = 0
+                varip int ticks = 0
+            var Counter counter = Counter.new()
+            var Counter copied = counter.copy()
+            Counter alias = counter
+            Counter fresh = Counter.new()
+            counter.bars += 1
+            alias.ticks += 1
+            fresh.ticks += 1
+            plot(counter.bars)
+            plot(counter.ticks)
+            plot(copied.ticks)
+            plot(fresh.ticks)
+        """)
+        val bars = List(3) { candle(it, (it + 10) * 100L) }
+        assertEquals(listOf(3.0, 3.0, 0.0, 1.0), assertNotNull(worker.update(bars, true, false)).plots.map { it.values.last() })
+        val tick = bars.dropLast(1) + bars.last().copy(volume = 2)
+        assertEquals(listOf(3.0, 4.0, 0.0, 1.0), assertNotNull(worker.update(tick, true, false)).plots.map { it.values.last() })
+        assertEquals(listOf(3.0, 5.0, 0.0, 1.0), assertNotNull(worker.update(tick, true, true)).plots.map { it.values.last() })
+        assertEquals(listOf(4.0, 6.0, 0.0, 1.0),
+            assertNotNull(worker.update(tick + candle(3, 1300), true, false)).plots.map { it.values.last() })
+    }
+
+    @Test fun replacingAnIntrabarArrayFieldPreservesTheOldAlias() {
+        val worker = session("""
+            type Container
+                varip array<float> items = na
+            var Container holder = Container.new(array.from(1.0))
+            var array<float> original = holder.items
+            if barstate.isrealtime and barstate.isnew
+                holder.items := array.from(9.0)
+            if barstate.isrealtime
+                holder.items.push(close)
+            plot(holder.items.size())
+            plot(original.size())
+        """)
+        val bars = List(3) { candle(it, (it + 10) * 100L) }
+        assertEquals(listOf(2.0, 1.0), assertNotNull(worker.update(bars, true, false)).plots.map { it.values.last() })
+        val tick = bars.dropLast(1) + bars.last().copy(volume = 2)
+        assertEquals(listOf(3.0, 1.0), assertNotNull(worker.update(tick, true, false)).plots.map { it.values.last() })
+    }
+
+    @Test fun liveBatchAppendPreservesOpenBarStateAndEvaluatesEachNewBarInOrder() {
+        val worker = session("""
+            varip int visits = 0
+            visits += 1
+            plot(visits)
+            plot(barstate.isrealtime ? 1 : 0)
+        """)
+        val bars = List(8) { candle(it, (it + 10) * 100L) }
+        val start = bars.take(5)
+        assertEquals(5.0, assertNotNull(worker.update(start, true, false)).last(0))
+        val tick = start.dropLast(1) + start.last().copy(volume = 2)
+        assertEquals(6.0, assertNotNull(worker.update(tick, true, false)).last(0))
+        val appended = assertNotNull(worker.update(tick + bars.drop(5), true, false))
+        assertEquals(listOf(7.0, 8.0, 9.0, 10.0), appended.plots[0].values.takeLast(4))
+        assertEquals(listOf(1.0, 0.0, 0.0, 1.0), appended.plots[1].values.takeLast(4))
+    }
+
+    @Test fun sameContextForwardReplayReusesThePrefixAndReevaluatesTheFormerLastBar() {
+        val code = compilePine("""
+            //@version=6
+            indicator("Replay")
+            var float total = 0.0
+            total += request.security("", timeframe.period, close)
+            if barstate.islastconfirmedhistory
+                total += 1000
+            plot(total)
+            plot(barstate.islast ? 1 : 0)
+        """.trimIndent())
+        var checks = 0
+        val session = PineRealtimeSession(code, instrument, Timeframe.M1, 0, 0, emptyMap(), checkCancelled = { checks++ })
+        val bars = List(123) { candle(it, (it + 10) * 100L) }
+        fun context(through: Int) = PineSecurityContext(emptyMap(), replay = true, asOf = through * 60_000L)
+        assertNotNull(session.update(bars.take(120), true, true, context(120)))
+        checks = 0
+        val next = assertNotNull(session.update(bars, true, true, context(123)))
+        assertTrue(checks < 25, "Only the former last bar and newly appended bars should run")
+        val full = runPine(code, bars, instrument, Timeframe.M1, security = context(123))
+        assertEquals(full.plots.map { it.values.toList() }, next.plots.map { it.values.toList() })
+        val corrected = bars.toMutableList().apply { this[20] = candle(20, 2_000) }
+        checks = 0
+        val rebuilt = assertNotNull(session.update(corrected, true, true, context(123)))
+        assertTrue(checks >= 120)
+        assertEquals(runPine(code, corrected, instrument, Timeframe.M1, security = context(123)).last(0), rebuilt.last(0))
+    }
+
     @Test fun volumeIndicesAndExtremaForkFromTheLastClosedBar() {
         val worker = session("""
             plot(ta.accdist)

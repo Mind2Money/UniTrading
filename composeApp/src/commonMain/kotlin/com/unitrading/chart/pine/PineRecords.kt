@@ -18,26 +18,29 @@ internal val pineChartPointSignatures = mapOf(
 )
 
 internal class PineRecords {
-    private class Record(val type: String, val fields: MutableMap<String, Any?>) {
+    private class Fields(val values: MutableMap<String, Any?>) {
         var shared = false
         fun share() = apply { shared = true }
     }
+    private data class Record(val reference: PineRecordRef, val fields: Fields, val intrabar: List<PineTypeField>)
     private data class Point(val time: Double, val index: Double, val price: Double)
     private val records = mutableListOf<Record>()
     private val points = mutableListOf<Point>()
+    private val intrabarReferences = mutableListOf<PineRecordRef>()
 
-    fun create(typeName: String, fields: MutableMap<String, Any?>, line: Int): PineRecordRef =
-        add(Record(typeName, fields), line)
+    fun create(type: PineStmt.TypeDef, fields: MutableMap<String, Any?>, line: Int): PineRecordRef =
+        add(type.name, Fields(fields), type.intrabarFields, line)
 
-    private fun add(record: Record, line: Int): PineRecordRef {
+    private fun add(type: String, fields: Fields, intrabar: List<PineTypeField>, line: Int): PineRecordRef {
         if (records.size >= MAX_PINE_RECORDS) throw PineException("自定义对象数量超过限制", line)
-        val ref = PineRecordRef(record.type, records.size)
-        records.add(record)
+        val ref = PineRecordRef(type, records.size)
+        records.add(Record(ref, fields, intrabar))
+        if (intrabar.isNotEmpty()) intrabarReferences.add(ref)
         return ref
     }
 
     private fun record(ref: PineRecordRef, line: Int): Record =
-        records.getOrNull(ref.id)?.takeIf { it.type == ref.typeName } ?: throw PineException("自定义对象不存在", line)
+        records.getOrNull(ref.id)?.takeIf { it.reference === ref } ?: throw PineException("自定义对象不存在", line)
 
     private fun point(ref: PineRecordRef, line: Int): Point = points.getOrNull(ref.id)
         ?: throw PineException("坐标对象不存在", line)
@@ -60,7 +63,7 @@ internal class PineRecords {
                 else -> throw PineException("chart.point 没有字段 $field", line)
             }
         }
-        val fields = record(ref, line).fields
+        val fields = record(ref, line).fields.values
         val value = fields[field]
         if (value == null && field !in fields) throw PineException("类型 ${ref.typeName} 没有字段 $field", line)
         return value
@@ -80,17 +83,18 @@ internal class PineRecords {
             return
         }
         val record = record(ref, line)
-        if (field !in record.fields) throw PineException("类型 ${ref.typeName} 没有字段 $field", line)
-        val writable = if (record.shared) {
-            Record(record.type, record.fields.toMutableMap()).also { records[ref.id] = it }
+        if (field !in record.fields.values) throw PineException("类型 ${ref.typeName} 没有字段 $field", line)
+        val writable = if (record.fields.shared) {
+            record.copy(fields = Fields(record.fields.values.toMutableMap())).also { records[ref.id] = it }
         } else record
-        writable.fields[field] = value
+        writable.fields.values[field] = value
     }
 
     fun copy(reference: Any?, line: Int): PineRecordRef {
         val ref = reference as? PineRecordRef ?: throw PineException("需要有效的自定义对象", line)
         if (ref.typeName == "chart.point") return createPoint(point(ref, line), line)
-        return add(record(ref, line).share(), line)
+        val record = record(ref, line)
+        return add(ref.typeName, record.fields.share(), record.intrabar, line)
     }
 
     fun point(name: String, args: PineArgs, time: Double, index: Int): PineRecordRef? {
@@ -116,14 +120,36 @@ internal class PineRecords {
 
     fun checkpoint(arrays: Map<PineArray, PineArray>): PineRecords = PineRecords().also { copy ->
         copy.points.addAll(points)
+        copy.intrabarReferences.addAll(intrabarReferences)
         for (record in records) {
-            val fields = record.fields
+            val fields = record.fields.values
             // Preserve independent field writes in both snapshots while sharing their unchanged fields.
-            val snapshot = if (arrays.isNotEmpty() && fields.values.any { it is PineArray }) Record(
-                record.type,
-                fields.mapValuesTo(linkedMapOf()) { (_, value) -> if (value is PineArray) arrays[value] ?: value else value },
-            ) else record.share()
+            val snapshot = if (arrays.isNotEmpty() && fields.values.any { it is PineArray }) {
+                record.copy(fields = Fields(fields.mapValuesTo(linkedMapOf()) { (_, value) ->
+                    if (value is PineArray) arrays[value] ?: value else value
+                }))
+            } else record.also { it.fields.share() }
             copy.records.add(snapshot)
+        }
+    }
+
+    fun intrabarValues(capture: (Any?, Int) -> PineIntrabarValue): Map<PineRecordRef, Map<String, PineIntrabarValue>> {
+        if (intrabarReferences.isEmpty()) return emptyMap()
+        return intrabarReferences.associateWith { ref ->
+            val record = records[ref.id]
+            record.intrabar.associate { field -> field.name to capture(record.fields.values[field.name], field.line) }
+        }
+    }
+
+    fun restoreIntrabar(values: Map<PineRecordRef, Map<String, PineIntrabarValue>>, restore: (PineIntrabarValue, Int) -> Any?) {
+        for ((ref, fields) in values) {
+            val record = records.getOrNull(ref.id) ?: continue
+            // The previous unconfirmed execution may have allocated a different object in this slot.
+            if (record.reference !== ref) continue
+            for (field in record.intrabar) {
+                val value = fields[field.name] ?: continue
+                set(ref, field.name, restore(value, field.line), field.line)
+            }
         }
     }
 }

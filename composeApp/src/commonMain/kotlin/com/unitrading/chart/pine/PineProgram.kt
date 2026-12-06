@@ -13,18 +13,20 @@ internal fun parsePine(source: String): PineProgram {
     val lexer = PineLexer(source)
     val linked = linkPineLibraries(lexer.lex())
     return PineParser(linked.tokens).parse().copy(version = lexer.version ?: 6,
-        usesWallClock = linked.tokens.any { it.isSyntax("timenow") }, additionalTaSites = linked.additionalTaSites)
+        usesWallClock = linked.tokens.any { it.isSyntax("timenow") }, additionalTaSites = linked.additionalTaSites,
+        usesRightEdge = linked.tokens.any { it.isSyntax("last_bar_index") || it.isSyntax("last_bar_time") })
 }
 
 internal data class PineProgram(
     val statements: List<PineStmt>, val version: Int = 6, val usesWallClock: Boolean = false, val additionalTaSites: Int = 0,
+    val usesRightEdge: Boolean = false,
 )
 
 internal data class PineArg(val name: String?, val value: PineExpr)
 internal data class PineParameter(val name: String, val type: String?, val qualifier: String?, val default: PineExpr?, val line: Int)
 internal data class PineEnumMember(val name: String, val title: String, val line: Int)
 internal data class PineEnumValue(val typeName: String, val member: String, val title: String)
-internal data class PineTypeField(val name: String, val type: String, val default: PineExpr?, val line: Int)
+internal data class PineTypeField(val name: String, val type: String, val default: PineExpr?, val line: Int, val intrabar: Boolean = false)
 
 internal sealed interface PineStmt {
     val line: Int
@@ -55,7 +57,9 @@ internal sealed interface PineStmt {
         override val line: Int, val isMethod: Boolean = false,
     ) : PineStmt
     data class Enum(val name: String, val members: List<PineEnumMember>, override val line: Int) : PineStmt
-    data class TypeDef(val name: String, val fields: List<PineTypeField>, override val line: Int) : PineStmt
+    data class TypeDef(val name: String, val fields: List<PineTypeField>, override val line: Int) : PineStmt {
+        val intrabarFields = fields.filter { it.intrabar }
+    }
     data class While(val condition: PineExpr, val body: List<PineStmt>, override val line: Int) : PineStmt {
         val scopeKey = "while:$line"
     }
@@ -632,13 +636,13 @@ private class PineParser(private val tokens: List<Token>) {
         val fields = mutableListOf<PineTypeField>()
         while (current.kind != Kind.DEDENT && current.kind != Kind.EOF) {
             val token = current
-            if (match("varip")) token.fail("暂不支持自定义类型的 varip 字段")
+            val intrabar = match("varip")
             val fieldType = typeName()
             val fieldName = identifier("字段名")
             val default = if (match("=")) expression().node else null
             expect(Kind.NEWLINE, "字段定义后应结束语句")
             if (fields.any { it.name == fieldName }) token.fail("字段名称重复：$fieldName")
-            fields += PineTypeField(fieldName, fieldType, default, token.line)
+            fields += PineTypeField(fieldName, fieldType, default, token.line, intrabar)
         }
         if (fields.isEmpty()) start.fail("自定义类型必须至少有一个字段")
         expect(Kind.DEDENT, "类型定义未结束")

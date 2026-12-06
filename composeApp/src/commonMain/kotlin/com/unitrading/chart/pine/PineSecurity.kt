@@ -92,6 +92,8 @@ internal class PineSecurityContext(
 
     private val results = mutableMapOf<PineTargetSite, TargetResult>()
     private val plans = mutableMapOf<Pair<String, Int>, PineTargetPlan>()
+    private val staticResults = mutableMapOf<Pair<String, Int>, PineTargetSeries>()
+    private val staticRequestStack = mutableSetOf<Pair<String, Int>>()
     private val preparedFeeds = mutableListOf<PreparedFeed>()
     private val historyUsesDeveloping = mutableSetOf<Timeframe>()
     private var resultScript: PineScript? = null
@@ -100,12 +102,15 @@ internal class PineSecurityContext(
         private set
     var nestedRequestsUseChartSource = false
         private set
+    var usesMappedRequests = false
+        private set
 
     fun value(script: PineScript, call: PineExpr.Call, scopeKey: String, instrument: Instrument, chartFrame: Timeframe,
         chartBars: List<Candle>, chartBar: Int, state: PineBarState, target: PineResolution, expression: PineExpr,
         gaps: PineBarMerge, lookahead: PineBarMerge, foreground: Int, background: Int, inputs: Map<String, String>,
         checkCancelled: () -> Unit, origin: PineRequestOrigin, depth: Int, chartInstrument: Instrument = instrument,
         barsCount: Int = 0, chartSource: List<Candle>? = null, chartIntervals: List<PineSecurityWindow>? = null): Any? {
+        usesMappedRequests = true
         val cross = origin.instrument.symbol != instrument.symbol
         if (!cross && (lookahead == PineBarMerge.LOOKAHEAD_ON || target.aggregated || depth > 0))
             historyUsesDeveloping.add(target.sourceFrame)
@@ -168,6 +173,7 @@ internal class PineSecurityContext(
 
     fun retainHistoricalRequests(previous: PineSecurityContext) {
         historyUsesDeveloping.addAll(previous.historyUsesDeveloping)
+        usesMappedRequests = usesMappedRequests || previous.usesMappedRequests
         usesNestedRequests = usesNestedRequests || previous.usesNestedRequests
         nestedRequestsUseChartSource = nestedRequestsUseChartSource || previous.nestedRequestsUseChartSource
     }
@@ -179,6 +185,7 @@ internal class PineSecurityContext(
         origin: PineRequestOrigin, depth: Int, chartInstrument: Instrument = instrument, sameContext: Boolean = false, barsCount: Int = 0,
         chartIntervals: List<PineSecurityWindow>? = null,
     ): List<Any?> {
+        usesMappedRequests = true
         val (windows, values) = targetData(script, call, scopeKey, instrument, target, expression, foreground, background,
             inputs, checkCancelled, origin, depth, completeOnly = true, chartSource = chartBars.takeIf { sameContext },
             cross = origin.instrument.symbol != instrument.symbol, barsCount = barsCount,
@@ -202,6 +209,55 @@ internal class PineSecurityContext(
             i
         }
         return values.subList(first, end)
+    }
+
+    /**
+     * A static request referenced by another expression keeps its original chart context.
+     * Evaluate it on the chart timeline once and align its results to the outer interval.
+     */
+    fun staticRequestValue(
+        origin: PineRequestOrigin, call: PineExpr.Call, scopeKey: String, interval: PineSecurityWindow,
+        foreground: Int, background: Int, inputs: Map<String, String>, checkCancelled: () -> Unit,
+    ): Any? {
+        val site = scopeKey to call.id
+        val (windows, values) = staticResults.getOrPut(site) {
+            if (staticResults.size >= 32 || staticRequestStack.size >= MAX_PINE_REQUEST_DEPTH || !staticRequestStack.add(site))
+                throw PineException("静态跨周期请求的依赖超过限制", call.line)
+            try {
+                val capture = origin.script.staticRequestCaptures["$scopeKey:${call.id}"]
+                if (capture?.unsupported == true) throw PineException("静态请求依赖可变的局部变量", call.line)
+                val plan = pineSecurityScript(origin.script, call, scopeKey, call, capture)
+                val frame = origin.resolution.nominalFrame
+                val chart = origin.candles
+                val chartIntervals = origin.intervals ?: chart.indices.map { chartWindow(chart, it, frame, origin.instrument) }
+                val count = if (asOf == null) chart.size else chartIntervals.indexOfFirst {
+                    if (replay) it.start >= asOf else it.start > asOf
+                }.let { if (it < 0) chart.size else it }
+                val actual = chartIntervals.subList(0, count)
+                val runtime = PineRuntime(plan.script, chart.subList(0, count), origin.instrument, frame, foreground, background,
+                    true, inputs, checkCancelled, this, frameResolution = origin.resolution, frameWindows = actual,
+                    sessionRegular = regular, requestOrigin = origin)
+                val results = actual.indices.map { index ->
+                    checkCancelled()
+                    val last = index == actual.lastIndex
+                    val confirmed = !last || asOf == null || actual[index].end <= asOf
+                    runtime.step(index, PineBarState(last = last, confirmed = confirmed, realtime = !replay && !confirmed))
+                    exportSecurityValue(runtime.evaluateSecurityExpression(call, scopeKey, capture), true, call.line)
+                }
+                actual to results
+            } finally {
+                staticRequestStack.remove(site)
+            }
+        }
+        val cutoff = asOf ?: Long.MAX_VALUE
+        val end = minOf(interval.end, cutoff)
+        var low = 0
+        var high = windows.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (minOf(windows[mid].end, cutoff) <= end) low = mid + 1 else high = mid
+        }
+        return values.getOrNull(low - 1) ?: origin.script.securityTypes["$scopeKey:${call.id}"].pineMissingValue()
     }
 
     private fun requireFeed(source: Timeframe, symbol: String, cross: Boolean, line: Int): List<Candle> {
@@ -242,6 +298,7 @@ internal class PineSecurityContext(
         if (resultScript !== origin.script) {
             results.clear()
             plans.clear()
+            staticResults.clear()
             resultScript = origin.script
         }
         val useOrigin = depth > 0 && !cross && target == origin.resolution
@@ -452,9 +509,11 @@ private fun exportSecurityValue(value: Any?, canCopyArray: Boolean, line: Int): 
 }
 
 /** Copy the declarations required by a requested expression into its target context. */
-private fun pineSecurityScript(script: PineScript, expression: PineExpr, scopeKey: String, call: PineExpr.Call): PineTargetPlan {
+private fun pineSecurityScript(
+    script: PineScript, expression: PineExpr, scopeKey: String, call: PineExpr.Call,
+    capture: PineSecurityCapturePlan? = script.securityCaptures["$scopeKey:${call.id}"],
+): PineTargetPlan {
     val dependencies = PineSecurityDependencies(script)
-    val capture = script.securityCaptures["$scopeKey:${call.id}"]
     capture?.values?.forEach { dependencies.visit(it.expression, it.scope, it.locals) }
     dependencies.visit(expression, scopeKey, capture?.locals.orEmpty())
     return dependencies.plan(call.line)
@@ -484,20 +543,20 @@ private class PineSecurityDependencies(private val script: PineScript) {
         when (expr) {
             is PineExpr.Name -> reference(expr.path, locals)
             is PineExpr.Call -> {
-                val method = script.methodCalls["$scopeKey:${expr.id}"]
-                val name = method?.name ?: expr.name
+                val binding = script.callBindings["$scopeKey:${expr.id}"]
+                val name = binding?.name ?: expr.name
                 if (!expr.isMethod && name == "request.footprint")
                     throw PineException("跨周期表达式暂不支持足迹请求", expr.line)
                 if (!expr.isMethod && name in pineRequestSignatures) {
                     if (script.program.version < 6) throw PineException("嵌套行情请求需要 Pine v6", expr.line)
                     nested = true
                 }
-                if (method?.function == null && (name in pineObjectSignatures || name in pineTableSignatures))
+                if (binding?.function == null && (name in pineObjectSignatures || name in pineTableSignatures))
                     throw PineException("跨周期表达式暂不支持绘图对象", expr.line)
                 script.userTypes[name.substringBeforeLast('.', "")]
                     ?.takeIf { name.endsWith(".new") && visitedTypes.add(it) }
                     ?.fields?.forEach { it.default?.let { value -> visit(value, "root", emptySet()) } }
-                val function = if (expr.isMethod) method?.function else script.userFunctions[expr.name]
+                val function = binding?.function
                 if (function != null) visitFunction(function, scopeKey, expr.id)
                 expr.arguments.forEach { visit(it.value, scopeKey, locals) }
             }

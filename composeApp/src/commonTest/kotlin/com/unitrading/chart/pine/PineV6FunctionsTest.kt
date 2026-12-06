@@ -21,6 +21,48 @@ class PineV6FunctionsTest {
     private fun compile(body: String) = compilePine("//@version=6\nindicator(\"Test\", overlay=true)\n${body.trimIndent()}")
     private fun run(body: String) = runPine(compile(body), candles, instrument, Timeframe.M1)
 
+    @Test fun ordinaryOverloadsUseTypedArgumentsAndSeparateCallSites() {
+        val plots = run("""
+            adjust(int value) => value + 100
+            adjust(float value) => value * 2.0
+            adjust(bool value) => not value
+            adjust(float value, int units, float offset = 1.0) => value * units + offset
+            through(value) => adjust(value)
+            plot(through(bar_index))
+            plot(through(close))
+            plot(through(close > 11) ? 1 : 0)
+            plot(adjust(units=3, value=close))
+        """).plots
+        assertContentEquals(doubleArrayOf(100.0, 101.0, 102.0, 103.0), plots[0].values)
+        assertContentEquals(doubleArrayOf(20.0, 22.0, 26.0, 24.0), plots[1].values)
+        assertContentEquals(doubleArrayOf(1.0, 1.0, 0.0, 0.0), plots[2].values)
+        assertContentEquals(doubleArrayOf(31.0, 34.0, 40.0, 37.0), plots[3].values)
+        assertFailsWith<PineException> { compile("f(float x) => x\nf(float x, int scale=2) => x*scale\nplot(f(close))") }
+        assertFailsWith<PineException> { compile("f(int x) => x\nf(float x) => x\nplot(f(true))") }
+    }
+
+    @Test fun skippedLocalCallsReadTheLastCommittedValueAtEachOffset() {
+        val plots = run("""
+            previous(float x) =>
+                float local = x
+                local[1]
+            priorEven = bar_index % 2 == 0 ? previous(close) : na
+            priorOdd = bar_index % 2 != 0 ? previous(close * 10) : na
+            plot(priorEven)
+            plot(priorOdd)
+        """).plots
+        assertContentEquals(doubleArrayOf(Double.NaN, Double.NaN, 10.0, Double.NaN), plots[0].values)
+        assertContentEquals(doubleArrayOf(Double.NaN, Double.NaN, Double.NaN, 110.0), plots[1].values)
+    }
+
+    @Test fun booleanExpressionHistoryIsFalseBeforeItsFirstCommittedValue() {
+        val plot = run("""
+            flag() => bar_index % 2 == 0
+            plot(flag()[1] ? 1 : 0)
+        """).plots.single()
+        assertContentEquals(doubleArrayOf(0.0, 1.0, 0.0, 1.0), plot.values)
+    }
+
     @Test fun numericHistoriesAndPolymorphicFunctionCallsKeepTheirTypes() {
         val script = compile("""
             combine(a, b) => a + b

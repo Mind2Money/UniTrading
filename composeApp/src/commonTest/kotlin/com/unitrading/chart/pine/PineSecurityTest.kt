@@ -63,6 +63,68 @@ class PineSecurityTest {
         assertEquals(10.0, result.plots[1].values.last())
     }
 
+    @Test fun staticRequestsAcceptInputsAndGlobalWrappersButRejectSeriesArgumentsAndLocalCalls() {
+        val code = compilePine("""
+            //@version=6
+            indicator("Static", dynamic_requests=false)
+            tf = input.timeframe("5")
+            transform(int x) => x + 1
+            transform(float x) => x * 2.0
+            prices(simple string period) => request.security("", period, transform(close))
+            plot(prices(tf))
+        """.trimIndent())
+        val result = runPine(code, minutes, instrument, Timeframe.M1, security = PineSecurityContext(mapOf(Timeframe.M5 to five)))
+        assertEquals(20.0, result.plots.single().values.last())
+        fun staticSource(body: String) = "//@version=6\nindicator(\"Static\", dynamic_requests=false)\n${body.trimIndent()}"
+        assertFailsWith<PineException> {
+            compilePine(staticSource("plot(request.security(\"\", bar_index > 2 ? \"5\" : \"1\", close))"))
+        }
+        assertFailsWith<PineException> {
+            compilePine(staticSource("""
+                prices() => request.security("", "5", close)
+                if bar_index > 2
+                    last = prices()
+                plot(close)
+            """))
+        }
+    }
+
+    @Test fun staticNestedDependencyKeepsTheOriginalChartSymbolAndPeriod() {
+        val code = compilePine("""
+            //@version=6
+            indicator("Static nested", dynamic_requests=false)
+            child() => request.security("", "", syminfo.tickerid + "_" + timeframe.period)
+            origin = child()
+            outer = request.security("CME:NQ1!", "5", origin)
+            plot(outer == "TEST_1" ? 1 : 0)
+        """.trimIndent())
+        val nq = Instrument("NQ", "NQ", "期货", 2, tickValueMicrosPerLot = 1, isContinuous = true)
+        val context = PineSecurityContext(emptyMap(), instruments = listOf(nq), crossFeeds = mapOf((nq.symbol to Timeframe.M5) to five))
+        val result = runPine(code, minutes, instrument, Timeframe.M1, security = context)
+        assertEquals(1.0, result.plots.single().values.last())
+        assertEquals(setOf(nq.symbol to Timeframe.M5), context.crossRequested)
+        assertTrue(context.requested.isEmpty())
+    }
+
+    @Test fun appendingAnUnseenHigherBarPreservesTheLiveChartCheckpoint() {
+        val code = script("""
+            varip int ticks = 0
+            ticks += 1
+            plot(ticks)
+            plot(request.security("", "5", close))
+        """)
+        val chart = minutes.take(6)
+        val session = PineRealtimeSession(code, instrument, Timeframe.M1, 0, 0, emptyMap())
+        fun feed(input: List<Candle>) = PineSecurityContext(mapOf(Timeframe.M5 to input), asOf = 310_000L)
+        val first = assertNotNull(session.update(chart, true, false, feed(five.take(1))))
+        assertEquals(6.0, first.plots[0].values.last())
+        assertEquals(5.0, first.plots[1].values.last())
+        val tick = assertNotNull(session.update(chart, true, false, feed(five)))
+        assertEquals(7.0, tick.plots[0].values.last())
+        assertEquals(10.0, tick.plots[1].values.last())
+        assertEquals(first.plots[1].values.dropLast(1), tick.plots[1].values.dropLast(1))
+    }
+
     @Test fun sameFrameIntrabarsUseTheAppendedChartSourceAfterImplicitClose() {
         val code = script("""
             a = request.security_lower_tf(syminfo.tickerid, timeframe.period, close)

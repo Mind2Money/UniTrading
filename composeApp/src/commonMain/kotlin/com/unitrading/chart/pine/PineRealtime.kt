@@ -39,7 +39,8 @@ internal class PineRealtimeSession(
     private var live = false
     private var open = false
     private var committed: PineRuntime? = null
-    private var seeds: Map<String, PineIntrabarValue> = emptyMap()
+    private var replayPrefix: PineRuntime? = null
+    private var seeds = PineIntrabarState.Empty
     private var lastResult: PineResult? = null
     private var lastSecurity: PineSecurityContext? = null
     private var lastRequested: Set<Timeframe> = emptySet()
@@ -61,7 +62,8 @@ internal class PineRealtimeSession(
         else pineReplaySample(candles, historyLimit)
         val windows = executionWindows?.let { it.subList(it.size - sample.size, it.size) }
         if (sample.isEmpty()) {
-            bars = emptyList(); committed = null; seeds = emptyMap(); lastResult = null
+            bars = emptyList(); committed = null; seeds = PineIntrabarState.Empty; lastResult = null
+            replayPrefix = null
             priorWindows = null
             recordRequests(null, rebuilt = true)
             return null
@@ -92,7 +94,7 @@ internal class PineRealtimeSession(
         val previous = bars
         val windowChanges = windows != null && (priorWindows == null ||
             (0 until minOf(previous.lastIndex, sample.size)).any { priorWindows?.get(it) != windows[it] })
-        if (previous.isEmpty() || realtime != live || sample.size < previous.size || sample.size > previous.size + 1 ||
+        if (previous.isEmpty() || realtime != live || sample.size < previous.size ||
             script.usesRequestBarLimit && sample.size != previous.size ||
             windowChanges || (sample !== previous && (0 until previous.lastIndex).any { sample[it] != previous[it] })) {
             return rebuild(sample, realtime, lastConfirmed, security, windows)
@@ -102,8 +104,11 @@ internal class PineRealtimeSession(
             if (sample.last().timeMs != previous.last().timeMs) return rebuild(sample, realtime, lastConfirmed, security, windows)
             if (!open) {
                 if (sample != previous || realtime && !lastConfirmed || footprintChanged || wallClockChanged ||
-                    windows != null && (windows.lastOrNull() != priorWindows?.lastOrNull() || confirmed != lastConfirmed))
-                    return rebuild(sample, realtime, lastConfirmed, security, windows)
+                    windows != null && (windows.lastOrNull() != priorWindows?.lastOrNull() || confirmed != lastConfirmed)) {
+                    return if (lastConfirmed && replayPrefix != null && reusableReplay(security))
+                        advanceReplay(sample, lastConfirmed, security, windows)
+                    else rebuild(sample, realtime, lastConfirmed, security, windows)
+                }
                 security?.requested?.addAll(lastRequested)
                 security?.crossRequested?.addAll(lastCrossRequested)
                 return lastResult
@@ -130,15 +135,15 @@ internal class PineRealtimeSession(
             return result
         }
 
-        // Replay snapshots consist of history, so islast and islastconfirmedhistory must be
-        // reevaluated when their right edge advances. Live sessions preserve their real-time state.
-        if (!realtime) return rebuild(sample, realtime, lastConfirmed, security, windows)
-        // A new candle is evidence the previous one closed, even if no separate closing update arrived.
         if (sample[previous.lastIndex].timeMs != previous.last().timeMs) return rebuild(sample, realtime, lastConfirmed, security, windows)
+        if (replayPrefix != null && lastConfirmed && reusableReplay(security))
+            return advanceReplay(sample, lastConfirmed, security, windows)
+        if (!realtime || replayPrefix != null) return rebuild(sample, realtime, lastConfirmed, security, windows)
+        // A new candle is evidence the previous one closed, even if no separate closing update arrived.
         var base = requireNotNull(committed)
         var carriedSeeds = seeds
         if (open) {
-            val finalBars = sample.subList(0, sample.lastIndex)
+            val finalBars = sample.subList(0, previous.size)
             val closing = base.checkpoint(finalBars, security, windows?.subList(0, finalBars.size))
             closing.step(finalBars.lastIndex, PineBarState(realtime = true, new = false, confirmed = true, last = true), seeds)
             carriedSeeds = closing.intrabarValues(seeds)
@@ -148,6 +153,11 @@ internal class PineRealtimeSession(
             return rebuild(sample, realtime, lastConfirmed, security, windows)
         }
         val runtime = base.checkpoint(sample, security, windows)
+        for (index in previous.size until sample.lastIndex) {
+            checkCancelled()
+            runtime.step(index, PineBarState(), carriedSeeds)
+            carriedSeeds = runtime.intrabarValues(carriedSeeds)
+        }
         val isOpen = realtime && !lastConfirmed
         runtime.step(sample.lastIndex, PineBarState(realtime = realtime, new = true, confirmed = !isOpen, last = true,
             lastConfirmedHistory = !isOpen && !realtime), carriedSeeds)
@@ -169,7 +179,8 @@ internal class PineRealtimeSession(
     private fun liveSample(candles: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, canCarryPrefix: Boolean): List<Candle> {
         val openBar = realtime && !lastConfirmed && initialHistoryLimit < availableHistoryLimit
         val recent = pineReplaySample(candles, initialHistoryLimit + if (openBar) 1 else 0)
-        if (!live || !realtime || bars.isEmpty() || recent.isEmpty() || recent.first().timeMs < bars.first().timeMs) return recent
+        val continuing = live && realtime || replayPrefix != null
+        if (!continuing || bars.isEmpty() || recent.isEmpty() || recent.first().timeMs < bars.first().timeMs) return recent
         val retainedLimit = availableHistoryLimit + LIVE_HISTORY_HEADROOM
         val origin = candles.binarySearchBy(bars.first().timeMs) { it.timeMs }
         if (origin == 0 && candles.size <= retainedLimit) return candles
@@ -180,7 +191,7 @@ internal class PineRealtimeSession(
         if (!canCarryPrefix) return pineReplaySample(candles, minOf(bars.size, availableHistoryLimit))
         val carried = bars.binarySearchBy(candles.first().timeMs) { it.timeMs }
         val maxCarry = if (initialHistoryLimit == availableHistoryLimit) LIVE_HISTORY_HEADROOM else retainedLimit - candles.size
-        if (carried in 1..maxCarry && candles.size + carried in bars.size..minOf(bars.size + 1, retainedLimit))
+        if (carried in 1..maxCarry && candles.size + carried in bars.size..retainedLimit)
             return bars.subList(0, carried) + candles
         return if (carried > 0) pineReplaySample(candles, availableHistoryLimit) else recent
     }
@@ -193,7 +204,8 @@ internal class PineRealtimeSession(
         val clockChanged = previous.asOf?.div(1_000L) != next.asOf?.div(1_000L)
         if (previous.regular != next.regular || previous.electronic != next.electronic || previous.replay != next.replay ||
             previous.replayPartialFrames != next.replayPartialFrames || previous.instruments != next.instruments ||
-            (next.replay && previous.asOf != next.asOf) || (usesLower || previous.usesNestedRequests) && clockChanged ||
+            (next.replay && previous.usesMappedRequests && previous.asOf != next.asOf) ||
+            (usesLower || previous.usesNestedRequests) && clockChanged ||
             previous.nestedRequestsUseChartSource && sample != bars ||
             lastCrossRequested.any { previous.crossFeeds[it] != next.crossFeeds[it] || previous.crossUnavailable[it] != next.crossUnavailable[it] }) {
             return SecurityUpdate.HISTORY
@@ -204,6 +216,18 @@ internal class PineRealtimeSession(
             val before = previous.feeds[frame]
             val after = next.feeds[frame]
             if (before == after) continue
+            if (live && realtime && !next.replay && executionFrame == null &&
+                frame.seconds > timeframe.seconds && !previous.previousBarsCanSeeDeveloping(frame) &&
+                before != null && after != null && after.size > before.size && before.indices.all { before[it] == after[it] }) {
+                val committedIndex = minOf(if (open) bars.lastIndex - 1 else bars.lastIndex, sample.lastIndex)
+                val committedEnd = if (committedIndex < 0) Long.MIN_VALUE
+                    else next.chartWindow(sample, committedIndex, timeframe, instrument).end
+                val firstNew = pineSecurityWindow(after[before.size], frame, instrument.symbol, next.regular, next.electronic)
+                if (firstNew.start >= committedEnd) {
+                    update = SecurityUpdate.OPEN_BAR
+                    continue
+                }
+            }
             if (!live || !open || !realtime || next.replay || usesFootprint || script.usesWallClock ||
                 executionFrame != null || sample.size != bars.size || sample.last().timeMs != bars.last().timeMs ||
                 frame.seconds <= timeframe.seconds || previous.previousBarsCanSeeDeveloping(frame) ||
@@ -218,6 +242,39 @@ internal class PineRealtimeSession(
             update = SecurityUpdate.OPEN_BAR
         }
         return update
+    }
+
+    private fun reusableReplay(security: PineSecurityContext?): Boolean =
+        security?.replay == true && !security.usesMappedRequests && executionFrame == null &&
+            !usesFootprint && !script.usesWallClock && !script.program.usesRightEdge
+
+    private fun replayLast(base: PineRuntime, sample: List<Candle>, security: PineSecurityContext?,
+        windows: List<PineSecurityWindow>?): PineRuntime =
+        base.checkpoint(sample, security, windows).also {
+            it.step(sample.lastIndex, PineBarState(last = true, lastConfirmedHistory = true))
+        }
+
+    private fun advanceReplay(sample: List<Candle>, lastConfirmed: Boolean, security: PineSecurityContext?,
+        windows: List<PineSecurityWindow>?): PineResult {
+        val prefix = requireNotNull(replayPrefix)
+        val start = bars.lastIndex
+        // The old right edge becomes an interior historical bar during forward replay.
+        val base = if (start == sample.lastIndex) prefix else prefix.checkpoint(sample, security, windows).also { runtime ->
+            for (index in start until sample.lastIndex) {
+                checkCancelled()
+                runtime.step(index, PineBarState())
+            }
+        }
+        val runtime = replayLast(base, sample, security, windows)
+        val result = runtime.result()
+        bars = sample
+        priorWindows = windows
+        confirmed = lastConfirmed
+        committed = null
+        replayPrefix = base.takeIf { reusableReplay(security) }
+        lastResult = result
+        recordRequests(security)
+        return result
     }
 
     private fun recordRequests(security: PineSecurityContext?, rebuilt: Boolean = false) {
@@ -242,9 +299,13 @@ internal class PineRealtimeSession(
         val isOpen = realtime && !lastConfirmed
         val continuing = realtime && live && open && bars.lastOrNull()?.timeMs == sample.lastOrNull()?.timeMs
         val realtimeStep = isOpen || continuing
-        val historicalEnd = sample.lastIndex - if (realtimeStep) 1 else 0
-        val lastConfirmedHistory = if (executionFrame != null && !lastConfirmed) minOf(historicalEnd, sample.lastIndex - 1)
-            else historicalEnd
+        val retainReplay = !realtimeStep && reusableReplay(security)
+        val historicalEnd = sample.lastIndex - if (realtimeStep || retainReplay) 1 else 0
+        val lastConfirmedHistory = when {
+            retainReplay -> sample.lastIndex
+            executionFrame != null && !lastConfirmed -> minOf(historicalEnd, sample.lastIndex - 1)
+            else -> historicalEnd
+        }
         for (index in 0..historicalEnd) {
             checkCancelled()
             runtime.step(index, PineBarState(last = index == sample.lastIndex,
@@ -252,18 +313,19 @@ internal class PineRealtimeSession(
                 lastConfirmedHistory = index == lastConfirmedHistory))
         }
         val base = runtime
-        val priorSeeds = if (continuing) seeds else emptyMap()
+        val priorSeeds = if (continuing) seeds else PineIntrabarState.Empty
         val resultRuntime = if (realtimeStep) base.checkpoint(sample, security, windows).also {
             it.step(sample.lastIndex, PineBarState(realtime = true, new = !continuing, confirmed = lastConfirmed, last = true), priorSeeds)
-        } else base
-        val nextSeeds = if (isOpen) resultRuntime.intrabarValues(priorSeeds) else emptyMap()
+        } else if (retainReplay) replayLast(base, sample, security, windows) else base
+        val nextSeeds = if (isOpen) resultRuntime.intrabarValues(priorSeeds) else PineIntrabarState.Empty
         val result = resultRuntime.result()
         bars = sample
         priorWindows = windows
         confirmed = lastConfirmed
         live = realtime
         open = isOpen
-        committed = if (isOpen) base else resultRuntime
+        replayPrefix = base.takeIf { retainReplay && reusableReplay(security) }
+        committed = if (replayPrefix != null) null else if (isOpen) base else resultRuntime
         seeds = nextSeeds
         lastResult = result
         recordRequests(security, rebuilt = true)
