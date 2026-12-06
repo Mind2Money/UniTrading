@@ -3,8 +3,11 @@ package com.unitrading.app
 import com.unitrading.chart.IndicatorConfig
 import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
+import com.unitrading.chart.pine.MAX_LOCAL_LIBRARY_SOURCE
 import com.unitrading.chart.pine.PineException
+import com.unitrading.chart.pine.pineBundledLibraries
 import com.unitrading.chart.pine.pineCompileCache
+import com.unitrading.chart.pine.pineLibraryPath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -25,6 +28,7 @@ internal data class IndicatorLibrarySettings(
     val favorites: Set<IndicatorKind> = setOf(IndicatorKind.MA, IndicatorKind.EXPMA, IndicatorKind.BOLL,
         IndicatorKind.RSI, IndicatorKind.VOLUME, IndicatorKind.VWAP),
     val scripts: List<SavedPineIndicator> = emptyList(),
+    val pineLibraries: Map<String, String> = emptyMap(),
 )
 
 internal fun newIndicatorId(): String = Random.nextLong().toULong().toString(16)
@@ -47,11 +51,34 @@ internal class IndicatorLibrary(private val store: SnapshotStore) {
         settings.copy(scripts = settings.scripts.map { if (it.id == scriptId) it.copy(favorite = !it.favorite) else it })
     }
 
+    suspend fun installPineLibrary(importPath: String, source: String): String? {
+        val path = pineLibraryPath(importPath) ?: return "请输入作者/库名/版本，例如 MyName/Signals/1。"
+        if (source.isBlank()) return "请输入 Pine 库源码。"
+        if (source.length > MAX_PINE_SOURCE_LENGTH) return "Pine 源码最多 $MAX_PINE_SOURCE_LENGTH 个字符。"
+        if (path in pineBundledLibraries) return "库 $path 已随应用提供。"
+        return mutex.withLock {
+            val settings = current.value
+            val previous = settings.pineLibraries[path]
+            if (previous == source) return@withLock null
+            if (previous != null) return@withLock "库 $path 已保存。请为修改后的源码使用新的版本号。"
+            val libraries = settings.pineLibraries + (path to source)
+            if (libraries.values.sumOf { it.length } > MAX_LOCAL_LIBRARY_SOURCE) return@withLock "本地 Pine 库源码总量超过限制。"
+            try {
+                withContext(Dispatchers.Default) {
+                    pineCompileCache.compile("//@version=6\nindicator(\"Pine library\")\nimport $path as localLibrary\n", libraries)
+                }
+            } catch (error: PineException) {
+                return@withLock error.message
+            }
+            if (save(settings.copy(pineLibraries = libraries))) null else "Pine 库保存失败，请重试。"
+        }
+    }
+
     suspend fun addPine(chart: IndicatorController, source: String): String? {
         if (source.isBlank()) return "请输入 Pine 源码。"
         if (source.length > MAX_PINE_SOURCE_LENGTH) return "Pine 源码最多 $MAX_PINE_SOURCE_LENGTH 个字符。"
         val script = try {
-            withContext(Dispatchers.Default) { pineCompileCache.compile(source) }
+            withContext(Dispatchers.Default) { pineCompileCache.compile(source, current.value.pineLibraries) }
         } catch (error: PineException) {
             return error.message ?: "Pine 编译失败。"
         }
@@ -65,10 +92,12 @@ internal class IndicatorLibrary(private val store: SnapshotStore) {
             else chart.error.value ?: "添加指标失败。"
     }
 
-    private suspend fun change(edit: (IndicatorLibrarySettings) -> IndicatorLibrarySettings): Boolean = mutex.withLock {
-        val next = edit(current.value)
-        if (next == current.value) return@withLock true
-        withContext(NonCancellable) {
+    private suspend fun change(edit: (IndicatorLibrarySettings) -> IndicatorLibrarySettings): Boolean =
+        mutex.withLock { save(edit(current.value)) }
+
+    private suspend fun save(next: IndicatorLibrarySettings): Boolean {
+        if (next == current.value) return true
+        return withContext(NonCancellable) {
             try {
                 withContext(Dispatchers.Default) { store.write("indicator-library-v1", Json.encodeToString(next)) }
                 current.value = next

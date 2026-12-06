@@ -313,7 +313,8 @@ fun TradingChart(
         chrome.pineSecurityFeeds, chrome.regularSession, chrome.pineElectronicSession,
         pineClock, chrome.pineReplayPartialFrames, chrome.pineUnavailableFrames, chrome.onPineSecurityRequests,
         chrome.pineCrossInstruments, chrome.pineCrossFeeds, chrome.pineCrossUnavailable, chrome.onPineCrossRequests,
-        chrome.pineWarmup, chrome.onPineWarmupRequest, chrome.pineFootprintTape, chrome.onPineFootprintRequest) else emptyMap()
+        chrome.pineWarmup, chrome.onPineWarmupRequest, chrome.pineFootprintTape, chrome.onPineFootprintRequest,
+        chrome.pineLibraries, chrome.pineReplayCrossPartialFrames) else emptyMap()
     val computedIndicators = remember(activeIndicators, builtin, pineFrame, candles) {
         mergeChartIndicators(activeIndicators, builtin, pineFrame, candles)
     }
@@ -1652,6 +1653,8 @@ class ChartChrome(
     val onNeedEarlierHistory: ((Long) -> Unit)? = null,
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
     val synchronization: ChartPaneSynchronization? = null,
+    val pineLibraries: Map<String, String> = emptyMap(),
+    val pineReplayCrossPartialFrames: Set<Pair<String, Timeframe>> = emptySet(),
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */

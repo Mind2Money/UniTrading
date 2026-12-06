@@ -139,6 +139,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     val theme by runtime.theme.settings.collectAsState()
     val aliases by runtime.accountAliases.aliases.collectAsState()
     val candleResetRevision by runtime.candleResetRevision.collectAsState()
+    val indicatorLibrarySettings by runtime.indicatorLibrary.settings.collectAsState()
+    val pineLibraries = indicatorLibrarySettings.pineLibraries
     /** The notice of [failure]. One shows at a time, so they share an id, below zero where no other notice has one. */
     fun failureNotice(failure: FlattenFailure) = TradingNotice(-1, aliases.account(failure.login, failure.account) +
         (if (failure.interrupted) " 自动平仓被中断，结果待核对" else " 自动平仓未完成") + "，请检查券商持仓和挂单。", NoticeTone.ATTENTION, persistent = true)
@@ -1657,6 +1659,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
                             regularSession = regularSession,
                             pineSecurityFeeds = pineSecurityFeeds,
+                            pineLibraries = pineLibraries,
                             pineWarmup = pineWarmup,
                             onPineWarmupRequest = { limit ->
                                 if (limit > 0) pineWarmupLimits[chartId] = limit else pineWarmupLimits.remove(chartId)
@@ -1913,7 +1916,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val controller = runtime.indicatorsForChart(indicatorChartId)
                     val edit = editingIndicator
                     if (edit == null) IndicatorPickerDialog(controller, runtime.indicatorLibrary) { showIndicators = false }
-                    else IndicatorSettingsDialog(controller, edit.first, edit.second) { showIndicators = false; editingIndicator = null }
+                    else IndicatorSettingsDialog(controller, edit.first, edit.second, pineLibraries) { showIndicators = false; editingIndicator = null }
                 }
                 if (showOrder || popupVisible) {
                     // The phone's popup closes the way the dock minimizes: by its close button, by back or by a tap beside

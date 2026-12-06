@@ -39,17 +39,18 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String, String>, error: String?, saving: Boolean, styleOnly: Boolean,
-    onSource: (String) -> Unit, onInputs: (Map<String, String>) -> Unit, onPickColor: (PineInputSpec) -> Unit) {
-    var specs by remember(source) { mutableStateOf<List<PineInputSpec>?>(null) }
+    onSource: (String) -> Unit, onInputs: (Map<String, String>) -> Unit, onPickColor: (PineInputSpec) -> Unit,
+    libraries: Map<String, String> = emptyMap()) {
+    var specs by remember(source, libraries) { mutableStateOf<List<PineInputSpec>?>(null) }
     var overLimit by remember { mutableStateOf(false) }
     var showSource by remember { mutableStateOf<Boolean?>(null) }
     var help by remember { mutableStateOf<PineInputSpec?>(null) }
     val scheme = MaterialTheme.colorScheme
     val openingSource = remember { source }
-    LaunchedEffect(source) {
+    LaunchedEffect(source, libraries) {
         if (source != openingSource) delay(100)
         specs = withContext(Dispatchers.Default) {
-            try { pineCompileCache.compile(source).settingsInputs } catch (_: PineException) { emptyList() }
+            try { pineCompileCache.compile(source, libraries).settingsInputs } catch (_: PineException) { emptyList() }
         }
     }
     val shown = specs.orEmpty().filter { (it.kind == PineInputKind.COLOR) == styleOnly }

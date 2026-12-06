@@ -7,27 +7,25 @@
 //          https://www.tradingview.com/script/jDWyb5PG-TechnicalRating/ (version 3)
 //          https://www.tradingview.com/script/bzIRuGXC-ZigZag/ (versions 7 and 9)
 // Only the APIs needed by the bundled indicators and their dependencies are included.
-// Names are qualified internally. Examples and unrelated exports are omitted.
+// These Pine source excerpts are compiled by the same loader as local libraries.
 
 package com.unitrading.chart.pine
 
-internal data class PineBundledLibrary(
-    val source: String, val symbols: Map<String, String> = emptyMap(), val dependencies: List<String> = emptyList(),
-    val additionalTaSites: Int = 0,
-)
-
 private val relativeValue2 = """
-type __tvRelative2_collectedData
+//@version=6
+library("RelativeValue")
+
+type collectedData
     array<float> data
     array<int>   times
     int          startTime
 
-method maintainArray(array<__tvRelative2_collectedData> id, simple int maxSize, series __tvRelative2_collectedData value) =>
+method maintainArray(array<collectedData> id, simple int maxSize, series collectedData value) =>
     id.push(value)
     if id.size() > maxSize
         id.shift()
 
-method calcAverageByTime(array<__tvRelative2_collectedData> id, series int timeOffset) =>
+method calcAverageByTime(array<collectedData> id, series int timeOffset) =>
     float sum = 0.0
     for eachItem in id
         int   startTime = eachItem.startTime
@@ -36,7 +34,7 @@ method calcAverageByTime(array<__tvRelative2_collectedData> id, series int timeO
         sum += adjData
     float result = sum / id.size()
 
-__tvRelative2_calcCumulativeSeries(series float source, series bool anchor, simple bool adjustRealtime = false) =>
+export calcCumulativeSeries(series float source, series bool anchor, simple bool adjustRealtime = false) =>
     var float sum = 0.0
     var int lastAnchor = na
     if anchor
@@ -50,35 +48,42 @@ __tvRelative2_calcCumulativeSeries(series float source, series bool anchor, simp
         sum := currentRatio * timeTotal
     float result = sum
 
-__tvRelative2_averageAtTime(
+export averageAtTime(
      series float source, simple int length, simple string timeframe, simple bool isCumulative = true
  ) =>
-    var array<__tvRelative2_collectedData> historicalData = array.new<__tvRelative2_collectedData>()
-    var __tvRelative2_collectedData newData = __tvRelative2_collectedData.new(array.new<float>(), array.new<int>(), time(timeframe))
+    var array<collectedData> historicalData = array.new<collectedData>()
+    var collectedData newData = collectedData.new(array.new<float>(), array.new<int>(), time(timeframe))
     bool anchor = timeframe.change(timeframe)
-    float src = isCumulative ? __tvRelative2_calcCumulativeSeries(source, anchor) : source
+    float src = isCumulative ? calcCumulativeSeries(source, anchor) : source
     if anchor and newData.data.size() > 0
         historicalData.maintainArray(length, newData)
-        newData := __tvRelative2_collectedData.new(array.new<float>(), array.new<int>(), time(timeframe))
+        newData := collectedData.new(array.new<float>(), array.new<int>(), time(timeframe))
     newData.times.push(time)
     newData.data.push(src)
     float result = historicalData.calcAverageByTime(time - newData.startTime)
 """.trimIndent()
 
 private val ta7 = """
-__tvTa7_relativeVolume(
+//@version=6
+library("ta")
+import TradingView/RelativeValue/2 as rv
+
+export relativeVolume(
      simple int  length,              simple string anchorTimeframe = "D",
      simple bool isCumulative = true, simple bool   adjustRealtime  = true
  ) =>
     bool  anchor   = timeframe.change(anchorTimeframe)
-    float currVol  = isCumulative ? __tvRelative2_calcCumulativeSeries(volume, anchor, adjustRealtime) : volume
-    float pastVol  = __tvRelative2_averageAtTime(volume, length, anchorTimeframe, isCumulative)
+    float currVol  = isCumulative ? rv.calcCumulativeSeries(volume, anchor, adjustRealtime) : volume
+    float pastVol  = rv.averageAtTime(volume, length, anchorTimeframe, isCumulative)
     float volRatio = currVol / pastVol
     [currVol, pastVol, volRatio]
 """.trimIndent()
 
 private val ta8 = """
-__tvTa8_upAndDownVolumeCalc() =>
+//@version=6
+library("ta")
+
+upAndDownVolumeCalc() =>
     float posVol = 0.0
     float negVol = 0.0
     var bool isBuyVolume = true
@@ -93,34 +98,37 @@ __tvTa8_upAndDownVolumeCalc() =>
         negVol -= volume
     [posVol, negVol, posVol + negVol]
 
-__tvTa8_requestUpAndDownVolume(string lowerTimeframe) =>
-    [posVolArray, negVolArray, _] = request.security_lower_tf(syminfo.tickerid, lowerTimeframe, __tvTa8_upAndDownVolumeCalc())
+export requestUpAndDownVolume(string lowerTimeframe) =>
+    [posVolArray, negVolArray, _] = request.security_lower_tf(syminfo.tickerid, lowerTimeframe, upAndDownVolumeCalc())
     float posVol = posVolArray.sum()
     float negVol = negVolArray.sum()
     [posVol, negVol, posVol + negVol]
 """.trimIndent()
 
 private val ta9 = """
-__tvTa9_ao(series float source = hl2, simple int shortLength = 5, simple int longLength = 34) =>
+//@version=6
+library("ta")
+
+export ao(series float source = hl2, simple int shortLength = 5, simple int longLength = 34) =>
     float result = ta.sma(source, shortLength) - ta.sma(source, longLength)
 
-__tvTa9_midpoint(series int length) =>
+midpoint(series int length) =>
     float result = math.avg(ta.highest(length), ta.lowest(length))
 
-__tvTa9_ichimoku(series int conLength = 9, series int baseLength = 26, series int senkouLength = 52) =>
-    float tenkan      = __tvTa9_midpoint(conLength)
-    float kijun       = __tvTa9_midpoint(baseLength)
+export ichimoku(series int conLength = 9, series int baseLength = 26, series int senkouLength = 52) =>
+    float tenkan      = midpoint(conLength)
+    float kijun       = midpoint(baseLength)
     float senkouSpan1 = math.avg(tenkan, kijun)
-    float senkouSpan2 = __tvTa9_midpoint(senkouLength)
+    float senkouSpan2 = midpoint(senkouLength)
     float chikou      = close
     [tenkan, kijun, senkouSpan1, senkouSpan2, chikou]
 
-__tvTa9_stochFull(simple int periodK, simple int smoothK, simple int periodD) =>
+export stochFull(simple int periodK, simple int smoothK, simple int periodD) =>
     float k = ta.sma(ta.stoch(close, high, low, periodK), smoothK)
     float d = ta.sma(k, periodD)
     [k, d]
 
-__tvTa9_stochRsi(
+export stochRsi(
      simple int lengthRsi, simple int periodK, simple int smoothK, simple int periodD, series float source = close
  ) =>
     float rsi = ta.rsi(source, lengthRsi)
@@ -128,66 +136,69 @@ __tvTa9_stochRsi(
     float d   = ta.sma(k, periodD)
     [k, d]
 
-__tvTa9_uoAverage(series float bp, series float trange, simple int length) =>
+uoAverage(series float bp, series float trange, simple int length) =>
     float result = math.sum(bp, length) / math.sum(trange, length)
 
-__tvTa9_uo(simple int fastLen, simple int midLen, simple int slowLen) =>
+export uo(simple int fastLen, simple int midLen, simple int slowLen) =>
     float tMax   = math.max(high, close[1])
     float tMin   = math.min(low,  close[1])
     float tr     = tMax  - tMin
     float bp     = close - tMin
-    float avg1   = __tvTa9_uoAverage(bp, tr, fastLen)
-    float avg2   = __tvTa9_uoAverage(bp, tr, midLen)
-    float avg3   = __tvTa9_uoAverage(bp, tr, slowLen)
+    float avg1   = uoAverage(bp, tr, fastLen)
+    float avg2   = uoAverage(bp, tr, midLen)
+    float avg3   = uoAverage(bp, tr, slowLen)
     float result = 100 * (4 * avg1 + 2 * avg2 + avg3) / 7
 """.trimIndent()
 
 private val ta11 = """
-__tvTa11_aroon(simple int length) =>
+//@version=6
+library("ta")
+
+export aroon(simple int length) =>
     float aroonDown = 100 * (ta.lowestbars(low,   length + 1) + length) / length
     float aroonUp   = 100 * (ta.highestbars(high, length + 1) + length) / length
     [aroonUp, aroonDown]
 
-__tvTa11_chandelier(series int length, simple int atrLength, series float mult) =>
+export chandelier(series int length, simple int atrLength, series float mult) =>
     float atr = ta.atr(atrLength) * mult
     [ta.highest(length) - atr, ta.lowest(length) + atr]
 
-__tvTa11_ewma(series float source, series float alpha) =>
+ewma(series float source, series float alpha) =>
     if alpha < 0
         runtime.error("Invalid smoothing factor. The value must not be negative.")
     float result = na
     result := alpha * source + (1.0 - alpha) * nz(result[1], source)
 
-__tvTa11_changePercent(series float newValue, series float oldValue) =>
+export changePercent(series float newValue, series float oldValue) =>
     float result = 100 * (newValue - oldValue) / oldValue
 
-__tvTa11_ema2(series float source, series float length) =>
+export ema2(series float source, series float length) =>
     if length < 1
         runtime.error(str.format("Invalid length ({0}). The value must be greater than or equal to 1.", length))
     float alpha  = 2.0 / (math.max(1.0, length) + 1.0)
-    float result = __tvTa11_ewma(source, alpha)
+    float result = ewma(source, alpha)
 
-__tvTa11_er(series float source, series int length) =>
+export er(series float source, series int length) =>
     float absChange  = math.abs(ta.change(source, length))
     float sumChanges = math.sum(math.abs(ta.change(source)), length)
     float result = sumChanges == 0.0 ? 0.0 : absChange / sumChanges
 
-__tvTa11_kama(series float source, series int erLen, series float fastLen, series float slowLen) =>
+export kama(series float source, series int erLen, series float fastLen, series float slowLen) =>
     float alphaFast = 2.0 / (fastLen + 1.0)
     float alphaSlow = 2.0 / (slowLen + 1.0)
-    float alpha     = math.pow(__tvTa11_er(source, erLen) * (alphaFast - alphaSlow) + alphaSlow, 2)
-    float result    = __tvTa11_ewma(source, alpha)
+    float alpha     = math.pow(er(source, erLen) * (alphaFast - alphaSlow) + alphaSlow, 2)
+    float result    = ewma(source, alpha)
 
-__tvTa11_pmo(series float source, series float length1, series float length2, series float sigLen) =>
+export pmo(series float source, series float length1, series float length2, series float sigLen) =>
     float roc    = ta.roc(source, 1)
-    float __tvTa11_pmo    = __tvTa11_ewma(10.0 * __tvTa11_ewma(roc, 2.0 / length1), 2.0 / length2)
-    float signal = __tvTa11_ema2(__tvTa11_pmo, sigLen)
-    [__tvTa11_pmo, signal]
+    float pmo    = ewma(10.0 * ewma(roc, 2.0 / length1), 2.0 / length2)
+    float signal = ema2(pmo, sigLen)
+    [pmo, signal]
 
-__tvTa11_rms(series float source, series int length) =>
+export rms(series float source, series int length) =>
     float result = math.sqrt(math.sum(math.pow(source, 2), length) / length)
 
-__tvTa11_specialK(series float source, series int sigLen1, series int sigLen2) =>
+export specialK(series float source, series int sigLen1, series int sigLen2) =>
     float sk = (
                   ta.sma(ta.roc(source, 10), 10) + ta.sma(ta.roc(source,  40),  50) + ta.sma(ta.roc(source, 195), 130)
          + 2.0 * (ta.sma(ta.roc(source, 15), 10) + ta.sma(ta.roc(source,  65),  65) + ta.sma(ta.roc(source, 265), 130))
@@ -197,23 +208,27 @@ __tvTa11_specialK(series float source, series int sigLen1, series int sigLen2) =
     float signal = ta.sma(ta.sma(sk, sigLen1), sigLen2)
     [sk, signal]
 
-__tvTa11_ulcerIndex(series float source, series int length) =>
+export ulcerIndex(series float source, series int length) =>
     float highest  = ta.highest(source, length)
-    float drawdown = __tvTa11_changePercent(source, highest)
-    float result   = __tvTa11_rms(drawdown, length)
+    float drawdown = changePercent(source, highest)
+    float result   = rms(drawdown, length)
 """.trimIndent()
 
 private val technicalRating3 = """
-__tvRating3_calcRatingMA(series float ma, series float src) =>
+//@version=6
+library("TechnicalRating")
+import TradingView/ta/9 as tvTa
+
+calcRatingMA(series float ma, series float src) =>
     float result = math.sign(src - ma)
 
-__tvRating3_calcRating(src, series bool bullCond, series bool bearCond) =>
+calcRating(src, series bool bullCond, series bool bearCond) =>
     int result = na(src) ? na : bullCond ? 1 : bearCond ? -1 : 0
 
-__tvRating3_calcRatingAll() =>
-    [con, base, lead1, lead2, _] = __tvTa9_ichimoku()
-    [kStoch, dStoch]             = __tvTa9_stochFull(14, 3, 3)
-    [kStochRsi, dStochRsi]       = __tvTa9_stochRsi(14, 14, 3, 3)
+export calcRatingAll() =>
+    [con, base, lead1, lead2, _] = tvTa.ichimoku()
+    [kStoch, dStoch]             = tvTa.stochFull(14, 3, 3)
+    [kStochRsi, dStochRsi]       = tvTa.stochRsi(14, 14, 3, 3)
     [diP, diN, adx]              = ta.dmi(14, 14)
     [macd, signal, _]            = ta.macd(close, 12, 26, 9)
     float bullPower              = high - ta.ema(close, 13)
@@ -224,59 +239,59 @@ __tvRating3_calcRatingAll() =>
     float priceAvg               = ta.ema(close, 50)
     bool  downTrend              = close < priceAvg
     bool  upTrend                = close > priceAvg
-    float uo                     = __tvTa9_uo(7, 14, 28)
+    float uo                     = tvTa.uo(7, 14, 28)
     float wr                     = ta.wpr(14)
-    float ao                     = __tvTa9_ao()
+    float ao                     = tvTa.ao()
     var array<float> indRatings = array.new<float>()
     array.clear(indRatings)
-    array.push(indRatings, __tvRating3_calcRatingMA(ta.sma(close ,  10), close))
-    array.push(indRatings, __tvRating3_calcRatingMA(ta.sma(close ,  20), close))
-    array.push(indRatings, __tvRating3_calcRatingMA(ta.sma(close ,  30), close))
-    array.push(indRatings, __tvRating3_calcRatingMA(ta.sma(close ,  50), close))
-    array.push(indRatings, __tvRating3_calcRatingMA(ta.sma(close , 100), close))
-    array.push(indRatings, __tvRating3_calcRatingMA(ta.sma(close , 200), close))
-    array.push(indRatings, __tvRating3_calcRatingMA(ta.ema(close ,  10), close))
-    array.push(indRatings, __tvRating3_calcRatingMA(ta.ema(close ,  20), close))
-    array.push(indRatings, __tvRating3_calcRatingMA(ta.ema(close ,  30), close))
-    array.push(indRatings, __tvRating3_calcRatingMA(ta.ema(close ,  50), close))
-    array.push(indRatings, __tvRating3_calcRatingMA(ta.ema(close , 100), close))
-    array.push(indRatings, __tvRating3_calcRatingMA(ta.ema(close , 200), close))
-    array.push(indRatings, __tvRating3_calcRatingMA(ta.hma(close ,   9), close))
-    array.push(indRatings, __tvRating3_calcRatingMA(ta.vwma(close,  20), close))
-    array.push(indRatings, __tvRating3_calcRating(lead2,
+    array.push(indRatings, calcRatingMA(ta.sma(close ,  10), close))
+    array.push(indRatings, calcRatingMA(ta.sma(close ,  20), close))
+    array.push(indRatings, calcRatingMA(ta.sma(close ,  30), close))
+    array.push(indRatings, calcRatingMA(ta.sma(close ,  50), close))
+    array.push(indRatings, calcRatingMA(ta.sma(close , 100), close))
+    array.push(indRatings, calcRatingMA(ta.sma(close , 200), close))
+    array.push(indRatings, calcRatingMA(ta.ema(close ,  10), close))
+    array.push(indRatings, calcRatingMA(ta.ema(close ,  20), close))
+    array.push(indRatings, calcRatingMA(ta.ema(close ,  30), close))
+    array.push(indRatings, calcRatingMA(ta.ema(close ,  50), close))
+    array.push(indRatings, calcRatingMA(ta.ema(close , 100), close))
+    array.push(indRatings, calcRatingMA(ta.ema(close , 200), close))
+    array.push(indRatings, calcRatingMA(ta.hma(close ,   9), close))
+    array.push(indRatings, calcRatingMA(ta.vwma(close,  20), close))
+    array.push(indRatings, calcRating(lead2,
          lead1[26] > lead2[26] and base > lead1[26] and con > base and close > con,
          lead1[26] < lead2[26] and base < lead1[26] and con < base and close < con))
     float ratingMA = array.avg(indRatings)
     array.clear(indRatings)
-    array.push(indRatings, __tvRating3_calcRating(rsi[1],
+    array.push(indRatings, calcRating(rsi[1],
          rsi < 30 and rsi[1] < rsi,
          rsi > 70 and rsi[1] > rsi))
-    array.push(indRatings, __tvRating3_calcRating(dStoch[1],
+    array.push(indRatings, calcRating(dStoch[1],
          kStoch < 20 and dStoch < 20 and kStoch > dStoch,
          kStoch > 80 and dStoch > 80 and kStoch < dStoch))
-    array.push(indRatings, __tvRating3_calcRating(cci[1],
+    array.push(indRatings, calcRating(cci[1],
          cci < -100 and cci > cci[1],
          cci >  100 and cci < cci[1]))
-    array.push(indRatings, __tvRating3_calcRating(adx,
+    array.push(indRatings, calcRating(adx,
          adx > 20 and adx > adx[1] and diP > diN,
          adx > 20 and adx > adx[1] and diP < diN))
-    array.push(indRatings, __tvRating3_calcRating(ao[1],
+    array.push(indRatings, calcRating(ao[1],
          ta.crossover(ao, 0) or (ao > 0 and ao[1] > 0 and ao > ao[1] and ao[2] > ao[1]),
          ta.crossunder(ao,0) or (ao < 0 and ao[1] < 0 and ao < ao[1] and ao[2] < ao[1])))
-    array.push(indRatings, __tvRating3_calcRating(mom[1], mom > mom[1], mom < mom[1]))
-    array.push(indRatings, __tvRating3_calcRating(signal,
+    array.push(indRatings, calcRating(mom[1], mom > mom[1], mom < mom[1]))
+    array.push(indRatings, calcRating(signal,
          macd > signal,
          macd < signal))
-    array.push(indRatings, __tvRating3_calcRating(priceAvg,
+    array.push(indRatings, calcRating(priceAvg,
          downTrend and kStochRsi < 20 and dStochRsi < 20 and kStochRsi > dStochRsi,
          upTrend   and kStochRsi > 80 and dStochRsi > 80 and kStochRsi < dStochRsi))
-    array.push(indRatings, __tvRating3_calcRating(wr[1],
+    array.push(indRatings, calcRating(wr[1],
          wr < -80 and wr > wr[1],
          wr > -20 and wr < wr[1]))
-    array.push(indRatings, __tvRating3_calcRating(priceAvg,
+    array.push(indRatings, calcRating(priceAvg,
          upTrend   and bearPower < 0 and bearPower > bearPower[1],
          downTrend and bullPower > 0 and bullPower < bullPower[1]))
-    array.push(indRatings, __tvRating3_calcRating(uo, uo > 70, uo < 30))
+    array.push(indRatings, calcRating(uo, uo > 70, uo < 30))
     float ratingOther = array.avg(indRatings)
     float total = nz(ratingMA, 0) + nz(ratingOther, 0)
     float ratingTotal = switch
@@ -285,7 +300,7 @@ __tvRating3_calcRatingAll() =>
         => na
     [ratingTotal, ratingOther, ratingMA]
 
-__tvRating3_countRising(series float plot) =>
+export countRising(series float plot) =>
     float vPlot = math.abs(plot)
     var int result = 0
     result := switch
@@ -294,7 +309,7 @@ __tvRating3_countRising(series float plot) =>
         vPlot <  vPlot[1] => math.max(1, result - 1)
     result
 
-__tvRating3_ratingStatus(series float ratingValue, series float strongBound = 0.5, series float weakBound = 0.1) =>
+export ratingStatus(series float ratingValue, series float strongBound = 0.5, series float weakBound = 0.1) =>
     string result = switch
         na(ratingValue)            => "-"
         ratingValue < -strongBound => "Strong\nSell"
@@ -305,7 +320,10 @@ __tvRating3_ratingStatus(series float ratingValue, series float strongBound = 0.
 """.trimIndent()
 
 private val zigZag7 = """
-type __tvZigZag7_Settings
+//@version=6
+library("ZigZag", overlay = true)
+
+export type Settings
     float  devThreshold = 5.0
     int    depth = 10
     color  lineColor = #2962FF
@@ -318,7 +336,7 @@ type __tvZigZag7_Settings
     bool   allowZigZagOnOneBar = true
 
 
-type __tvZigZag7_Pivot
+export type Pivot
     line        ln
     label       lb
     bool        isHigh
@@ -327,15 +345,15 @@ type __tvZigZag7_Pivot
     chart.point end
 
 
-type __tvZigZag7_ZigZag
-    __tvZigZag7_Settings     settings
-    array<__tvZigZag7_Pivot> pivots
+export type ZigZag
+    Settings     settings
+    array<Pivot> pivots
     float        sumVol = 0
-    __tvZigZag7_Pivot        extend = na
+    Pivot        extend = na
 
 
 
-__tvZigZag7_findPivotPoint(series float src, series int length, simple bool isHigh) =>
+findPivotPoint(series float src, series int length, simple bool isHigh) =>
     float pivotPrice = nz(src[length])
     if length == 0
         chart.point.new(time, bar_index, pivotPrice)
@@ -353,11 +371,11 @@ __tvZigZag7_findPivotPoint(series float src, series int length, simple bool isHi
             chart.point.new(time[length], bar_index[length], pivotPrice)
 
 
-__tvZigZag7_calcDev(series float basePrice, series float price) =>
+calcDev(series float basePrice, series float price) =>
     float result = 100 * (price - basePrice) / math.abs(basePrice)
 
 
-__tvZigZag7_priceRotationDiff(series float start, series float end, __tvZigZag7_Settings settings) =>
+priceRotationDiff(series float start, series float end, Settings settings) =>
     float  diff    = end - start
     string sign    = math.sign(diff) > 0 ? "+" : ""
     string diffStr = switch settings.differencePriceMode
@@ -366,18 +384,18 @@ __tvZigZag7_priceRotationDiff(series float start, series float end, __tvZigZag7_
     string result  = str.format("({0}{1})", sign, diffStr)
 
 
-__tvZigZag7_priceRotationAggregate(series float start, series float end, series float vol, __tvZigZag7_Settings settings) =>
+priceRotationAggregate(series float start, series float end, series float vol, Settings settings) =>
     string str = ""
     if settings.displayReversalPrice
         str += str.tostring(end, format.mintick) + " "
     if settings.displayReversalPriceChange
-        str += __tvZigZag7_priceRotationDiff(start, end, settings) + " "
+        str += priceRotationDiff(start, end, settings) + " "
     if settings.displayCumulativeVolume
         str += "\n" + str.tostring(vol, format.volume)
     str
 
 
-__tvZigZag7_makePivotLabel(series bool isHigh, chart.point point, __tvZigZag7_Settings settings) =>
+makePivotLabel(series bool isHigh, chart.point point, Settings settings) =>
     if settings.displayReversalPrice or settings.displayReversalPriceChange or settings.displayCumulativeVolume
         [yloc, txtColor] = switch
             isHigh => [yloc.abovebar, color.green]
@@ -385,45 +403,45 @@ __tvZigZag7_makePivotLabel(series bool isHigh, chart.point point, __tvZigZag7_Se
         label.new(point, style = label.style_none, xloc = xloc.bar_time, yloc = yloc, textcolor = txtColor)
 
 
-method updatePivot(__tvZigZag7_Pivot this, chart.point end, float vol, __tvZigZag7_Settings settings) =>
+method updatePivot(Pivot this, chart.point end, float vol, Settings settings) =>
     this.end := end
     this.vol := vol
     if not na(this.lb)
         this.lb.set_point(this.end)
-        this.lb.set_text(__tvZigZag7_priceRotationAggregate(this.start.price, this.end.price, this.vol, settings))
+        this.lb.set_text(priceRotationAggregate(this.start.price, this.end.price, this.vol, settings))
     this.ln.set_second_point(this.end)
 
 
-__tvZigZag7_newPivot(
-     series chart.point start, series chart.point end, series float vol, series bool isHigh, series __tvZigZag7_Settings settings
+newPivot(
+     series chart.point start, series chart.point end, series float vol, series bool isHigh, series Settings settings
  ) =>
-    __tvZigZag7_Pivot p = __tvZigZag7_Pivot.new(na, na, isHigh, vol, start, end)
+    Pivot p = Pivot.new(na, na, isHigh, vol, start, end)
     if settings.draw
         p.ln := line.new(start, end, xloc = xloc.bar_time, color = settings.lineColor, width = 2)
-        p.lb := __tvZigZag7_makePivotLabel(isHigh, end, settings)
+        p.lb := makePivotLabel(isHigh, end, settings)
     p.updatePivot(end, vol, settings)
     p
 
 
-method delete(series __tvZigZag7_Pivot this) =>
+method delete(series Pivot this) =>
     if not na(this.ln)
         this.ln.delete()
     if not na(this.lb)
         this.lb.delete()
 
 
-method isMorePrice(series __tvZigZag7_Pivot this, series chart.point point) =>
+method isMorePrice(series Pivot this, series chart.point point) =>
     int m = this.isHigh ? 1 : -1
     bool result = point.price * m > this.end.price * m
 
 
-method lastPivot(series __tvZigZag7_ZigZag this) =>
+export method lastPivot(series ZigZag this) =>
     int numberOfPivots = this.pivots.size()
-    __tvZigZag7_Pivot result = numberOfPivots > 0 ? this.pivots.get(numberOfPivots - 1) : na
+    Pivot result = numberOfPivots > 0 ? this.pivots.get(numberOfPivots - 1) : na
 
 
-method updateLastPivot(series __tvZigZag7_ZigZag this, series chart.point point) =>
-    __tvZigZag7_Pivot lastPivot = this.lastPivot()
+method updateLastPivot(series ZigZag this, series chart.point point) =>
+    Pivot lastPivot = this.lastPivot()
     if this.pivots.size() == 1
         lastPivot.start := point
         if this.settings.draw
@@ -432,46 +450,46 @@ method updateLastPivot(series __tvZigZag7_ZigZag this, series chart.point point)
     this.sumVol := 0
 
 
-method newPivotFound(series __tvZigZag7_ZigZag this, series __tvZigZag7_Pivot new) =>
+method newPivotFound(series ZigZag this, series Pivot new) =>
     this.pivots.push(new)
     this.sumVol := 0
 
 
-method newPivotPointFound(series __tvZigZag7_ZigZag this, simple bool isHigh, series chart.point point) =>
+method newPivotPointFound(series ZigZag this, simple bool isHigh, series chart.point point) =>
     bool result = false
-    __tvZigZag7_Pivot lastPivot = this.lastPivot()
+    Pivot lastPivot = this.lastPivot()
     if not na(lastPivot)
         if lastPivot.isHigh == isHigh
             if lastPivot.isMorePrice(point)
                 this.updateLastPivot(point)
                 result := true
         else
-            float dev = __tvZigZag7_calcDev(lastPivot.end.price, point.price)
+            float dev = calcDev(lastPivot.end.price, point.price)
             if (not lastPivot.isHigh and dev >= this.settings.devThreshold) or
                  (lastPivot.isHigh and dev <= -1 * this.settings.devThreshold)
-                this.newPivotFound(__tvZigZag7_newPivot(lastPivot.end, point, this.sumVol, isHigh, this.settings))
+                this.newPivotFound(newPivot(lastPivot.end, point, this.sumVol, isHigh, this.settings))
                 result := true
     else
-        this.newPivotFound(__tvZigZag7_newPivot(point, point, this.sumVol, isHigh, this.settings))
+        this.newPivotFound(newPivot(point, point, this.sumVol, isHigh, this.settings))
         result := true
     result
 
 
 method tryFindPivot(
-     series __tvZigZag7_ZigZag this, series float src, simple bool isHigh, series int depth, series bool registerPivot = true
+     series ZigZag this, series float src, simple bool isHigh, series int depth, series bool registerPivot = true
  ) =>
-    chart.point point = __tvZigZag7_findPivotPoint(src, depth, isHigh)
+    chart.point point = findPivotPoint(src, depth, isHigh)
     bool result = not na(point) and registerPivot ? this.newPivotPointFound(isHigh, point) : false
 
 
-method update(series __tvZigZag7_ZigZag this) =>
+export method update(series ZigZag this) =>
     int depth = math.max(2, math.floor(this.settings.depth / 2))
     this.sumVol += nz(volume[depth])
     bool somethingChanged = this.tryFindPivot(high, true, depth)
     somethingChanged := this.tryFindPivot(
          low, false, depth, this.settings.allowZigZagOnOneBar or not somethingChanged
      ) or somethingChanged
-    __tvZigZag7_Pivot lastPivot = this.lastPivot()
+    Pivot lastPivot = this.lastPivot()
     float remVol = math.sum(volume, math.max(depth, 1))
     if this.settings.extendLast and barstate.islast and not na(lastPivot)
         bool isHigh = not lastPivot.isHigh
@@ -480,17 +498,20 @@ method update(series __tvZigZag7_ZigZag this) =>
         if na(this.extend) or somethingChanged
             if not na(this.extend)
                 this.extend.delete()
-            this.extend := __tvZigZag7_newPivot(lastPivot.end, end, this.sumVol, isHigh, this.settings)
+            this.extend := newPivot(lastPivot.end, end, this.sumVol, isHigh, this.settings)
         this.extend.updatePivot(end, this.sumVol + remVol, this.settings)
     somethingChanged
 
 
-__tvZigZag7_newInstance(series __tvZigZag7_Settings settings = na) =>
-    __tvZigZag7_ZigZag result = __tvZigZag7_ZigZag.new(na(settings) ? __tvZigZag7_Settings.new() : settings, array.new<__tvZigZag7_Pivot>())
+export newInstance(series Settings settings = na) =>
+    ZigZag result = ZigZag.new(na(settings) ? Settings.new() : settings, array.new<Pivot>())
 """.trimIndent()
 
 private val zigZag9 = """
-type __tvZigZag9_Settings
+//@version=6
+library("ZigZag", overlay = true)
+
+export type Settings
     float  devThreshold               = 5.0
     int    depth                      = 10
     color  lineColor                  = #2962FF
@@ -503,7 +524,7 @@ type __tvZigZag9_Settings
     bool   allowZigZagOnOneBar        = true
 
 
-type __tvZigZag9_Pivot
+export type Pivot
     line        ln
     label       lb
     bool        isHigh
@@ -512,14 +533,14 @@ type __tvZigZag9_Pivot
     chart.point end
 
 
-type __tvZigZag9_ZigZag
-    __tvZigZag9_Settings     settings
-    array<__tvZigZag9_Pivot> pivots
+export type ZigZag
+    Settings     settings
+    array<Pivot> pivots
     float        sumVol     = 0
-    __tvZigZag9_Pivot        projection = na
+    Pivot        projection = na
 
 
-__tvZigZag9_findPivotPoint(series float source, series int depth, simple bool isHigh) =>
+findPivotPoint(series float source, series int depth, simple bool isHigh) =>
     float pivotPrice = nz(source[depth])
     if depth == 0
         chart.point.new(time, bar_index, pivotPrice)
@@ -538,11 +559,11 @@ __tvZigZag9_findPivotPoint(series float source, series int depth, simple bool is
             chart.point.new(time[depth], bar_index[depth], pivotPrice)
 
 
-__tvZigZag9_calcDev(series float start, series float end) =>
+calcDev(series float start, series float end) =>
     float result = 100 * (end - start) / math.abs(start)
 
 
-__tvZigZag9_priceRotationDiff(series float start, series float end, __tvZigZag9_Settings settings) =>
+priceRotationDiff(series float start, series float end, Settings settings) =>
     float  diff    = end - start
     string sign    = math.sign(diff) > 0 ? "+" : ""
     string diffStr = switch settings.differencePriceMode
@@ -551,18 +572,18 @@ __tvZigZag9_priceRotationDiff(series float start, series float end, __tvZigZag9_
     string result  = str.format("({0}{1})", sign, diffStr)
 
 
-__tvZigZag9_priceRotationAggregate(series float start, series float end, series float vol, __tvZigZag9_Settings settings) =>
+priceRotationAggregate(series float start, series float end, series float vol, Settings settings) =>
     string result = ""
     if settings.displayReversalPrice
         result += str.tostring(end, format.mintick) + " "
     if settings.displayReversalPriceChange
-        result += __tvZigZag9_priceRotationDiff(start, end, settings) + " "
+        result += priceRotationDiff(start, end, settings) + " "
     if settings.displayCumulativeVolume
         result += "\n" + str.tostring(vol, format.volume)
     result
 
 
-__tvZigZag9_makePivotLabel(series bool isHigh, chart.point point, __tvZigZag9_Settings settings) =>
+makePivotLabel(series bool isHigh, chart.point point, Settings settings) =>
     if settings.displayReversalPrice or settings.displayReversalPriceChange or settings.displayCumulativeVolume
         [yloc, txtColor] = switch
             isHigh => [yloc.abovebar, color.green]
@@ -570,44 +591,44 @@ __tvZigZag9_makePivotLabel(series bool isHigh, chart.point point, __tvZigZag9_Se
         label.new(point, style = label.style_none, xloc = xloc.bar_time, yloc = yloc, textcolor = txtColor)
 
 
-method updatePivot(__tvZigZag9_Pivot this, chart.point end, series float vol, __tvZigZag9_Settings settings) =>
+method updatePivot(Pivot this, chart.point end, series float vol, Settings settings) =>
     this.end := end
     this.vol := vol
     if not na(this.lb)
         this.lb.set_point(this.end)
-        this.lb.set_text(__tvZigZag9_priceRotationAggregate(this.start.price, this.end.price, this.vol, settings))
+        this.lb.set_text(priceRotationAggregate(this.start.price, this.end.price, this.vol, settings))
     this.ln.set_second_point(this.end)
 
 
-__tvZigZag9_newPivot(
-    chart.point start, chart.point end, series float vol, series bool isHigh, __tvZigZag9_Settings settings
+newPivot(
+    chart.point start, chart.point end, series float vol, series bool isHigh, Settings settings
 ) =>
-    __tvZigZag9_Pivot p = __tvZigZag9_Pivot.new(na, na, isHigh, vol, start, end)
+    Pivot p = Pivot.new(na, na, isHigh, vol, start, end)
     if settings.draw
         p.ln := line.new(start, end, xloc = xloc.bar_time, color = settings.lineColor, width = 2)
-        p.lb := __tvZigZag9_makePivotLabel(isHigh, end, settings)
+        p.lb := makePivotLabel(isHigh, end, settings)
     p.updatePivot(end, vol, settings)
     p
 
 
-method delete(__tvZigZag9_Pivot this) =>
+method delete(Pivot this) =>
     if not na(this.ln)
         this.ln.delete()
     if not na(this.lb)
         this.lb.delete()
 
 
-method isMorePrice(__tvZigZag9_Pivot this, chart.point point) =>
+method isMorePrice(Pivot this, chart.point point) =>
     int m = this.isHigh ? 1 : -1
     bool result = point.price * m > this.end.price * m
 
 
-method lastPivot(__tvZigZag9_ZigZag this) =>
-    __tvZigZag9_Pivot result = this.pivots.size() > 0 ? this.pivots.last() : na
+export method lastPivot(ZigZag this) =>
+    Pivot result = this.pivots.size() > 0 ? this.pivots.last() : na
 
 
-method updateLastPivot(__tvZigZag9_ZigZag this, chart.point point) =>
-    __tvZigZag9_Pivot lastPivot = this.lastPivot()
+method updateLastPivot(ZigZag this, chart.point point) =>
+    Pivot lastPivot = this.lastPivot()
     if this.pivots.size() == 1
         lastPivot.start := point
         if this.settings.draw
@@ -616,45 +637,45 @@ method updateLastPivot(__tvZigZag9_ZigZag this, chart.point point) =>
     this.sumVol := 0
 
 
-method newPivotFound(__tvZigZag9_ZigZag this, __tvZigZag9_Pivot new) =>
+method newPivotFound(ZigZag this, Pivot new) =>
     this.pivots.push(new)
     this.sumVol := 0
 
 
-method newPivotPointFound(__tvZigZag9_ZigZag this, simple bool isHigh, chart.point point) =>
+method newPivotPointFound(ZigZag this, simple bool isHigh, chart.point point) =>
     bool result = false
-    __tvZigZag9_Pivot lastPivot = this.lastPivot()
+    Pivot lastPivot = this.lastPivot()
     if not na(lastPivot)
         if lastPivot.isHigh == isHigh
             if lastPivot.isMorePrice(point)
                 this.updateLastPivot(point)
                 result := true
         else
-            float dev = __tvZigZag9_calcDev(lastPivot.end.price, point.price)
+            float dev = calcDev(lastPivot.end.price, point.price)
             if not lastPivot.isHigh and dev >= this.settings.devThreshold or
                  lastPivot.isHigh and dev <= -1 * this.settings.devThreshold
-                this.newPivotFound(__tvZigZag9_newPivot(lastPivot.end, point, this.sumVol, isHigh, this.settings))
+                this.newPivotFound(newPivot(lastPivot.end, point, this.sumVol, isHigh, this.settings))
                 result := true
     else
-        this.newPivotFound(__tvZigZag9_newPivot(point, point, this.sumVol, isHigh, this.settings))
+        this.newPivotFound(newPivot(point, point, this.sumVol, isHigh, this.settings))
         result := true
     result
 
 
 method tryFindPivot(
-    __tvZigZag9_ZigZag this, series float source, simple bool isHigh, series int depth, series bool registerPivot = true
+    ZigZag this, series float source, simple bool isHigh, series int depth, series bool registerPivot = true
 ) =>
-    chart.point point = __tvZigZag9_findPivotPoint(source, depth, isHigh)
+    chart.point point = findPivotPoint(source, depth, isHigh)
     bool result = not na(point) and registerPivot ? this.newPivotPointFound(isHigh, point) : false
 
 
-method popLastPivot(__tvZigZag9_ZigZag this) =>
+method popLastPivot(ZigZag this) =>
     if this.pivots.size() > 0
-        __tvZigZag9_Pivot p = this.pivots.pop()
+        Pivot p = this.pivots.pop()
         p.delete()
 
 
-__tvZigZag9_findProjectionPivot(
+findProjectionPivot(
     series bool isHigh, series int depth, chart.point lastPivotEnd, series float devThreshold, array<float> prices,
     array<int> times
 ) =>
@@ -665,7 +686,7 @@ __tvZigZag9_findProjectionPivot(
         float extreme = isHigh ? slice.max() : slice.min()
         int ind = slice.indexof(extreme)
         int dir = isHigh ? 1 : -1
-        float extremeDev = dir * __tvZigZag9_calcDev(lastPivotEnd.price, extreme)
+        float extremeDev = dir * calcDev(lastPivotEnd.price, extreme)
         bool valid = ind + depth < n and extremeDev >= devThreshold
         if valid
             for i = 1 to depth
@@ -685,7 +706,7 @@ __tvZigZag9_findProjectionPivot(
                 if pIndex < 0 or pIndex >= n or pIndex + depth >= n
                     continue
                 float candidate = prices.get(pIndex)
-                if dir * __tvZigZag9_calcDev(lastPivotEnd.price, candidate) < devThreshold
+                if dir * calcDev(lastPivotEnd.price, candidate) < devThreshold
                     continue
                 bool okRight = true
                 if pIndex > 0
@@ -713,15 +734,15 @@ __tvZigZag9_findProjectionPivot(
     result
 
 
-method updateProjectionPivot(__tvZigZag9_ZigZag this, chart.point projectionPoint, series bool isHigh, series float projVol) =>
+method updateProjectionPivot(ZigZag this, chart.point projectionPoint, series bool isHigh, series float projVol) =>
     if this.settings.projectionPivots
-        __tvZigZag9_Pivot last = this.lastPivot()
-        this.projection := __tvZigZag9_newPivot(last.end, projectionPoint, projVol, isHigh, this.settings)
+        Pivot last = this.lastPivot()
+        this.projection := newPivot(last.end, projectionPoint, projVol, isHigh, this.settings)
         this.projection.ln.set_style(line.style_dashed)
         this.pivots.push(this.projection)
 
 
-method update(__tvZigZag9_ZigZag this) =>
+export method update(ZigZag this) =>
     var array<float> highs = array.new<float>(), highs.unshift(high)
     var array<float> lows  = array.new<float>(), lows.unshift(low)
     var array<int>   times = array.new<int>(),   times.unshift(time)
@@ -738,11 +759,11 @@ method update(__tvZigZag9_ZigZag this) =>
     bool newLow  = this.tryFindPivot(low, false, depth, this.settings.allowZigZagOnOneBar or not newHigh)
     bool invalidated = false
     float threshold = this.settings.devThreshold
-    var __tvZigZag9_Pivot removed = na
+    var Pivot removed = na
     var chart.point prevProjection = na
     if this.settings.projectionPivots and barstate.islast
         if not (newHigh or newLow)
-            __tvZigZag9_Pivot last = this.lastPivot()
+            Pivot last = this.lastPivot()
             if not na(last) and na(prevProjection)
                 float extreme = switch
                     last.isHigh => barstate.ishistory[1] ? highs.slice(0, bar_index - last.end.index).max() : high
@@ -755,7 +776,7 @@ method update(__tvZigZag9_ZigZag this) =>
                     last := this.lastPivot()
             if not na(last)
                 bool nextIsHigh = not last.isHigh
-                chart.point projectionPoint = __tvZigZag9_findProjectionPivot(
+                chart.point projectionPoint = findProjectionPivot(
                     nextIsHigh, depth, last.end, threshold, nextIsHigh ? highs : lows, times
                 )
                 if not na(projectionPoint)
@@ -765,7 +786,7 @@ method update(__tvZigZag9_ZigZag this) =>
                     this.updateProjectionPivot(projectionPoint, nextIsHigh, projVol)
                 if not na(removed)
                     bool checkHigh = not removed.isHigh
-                    chart.point revProjection = __tvZigZag9_findProjectionPivot(
+                    chart.point revProjection = findProjectionPivot(
                         checkHigh, depth, removed.end, threshold, checkHigh ? highs : lows, times
                     )
                     if not na(revProjection) and not na(projectionPoint) and projectionPoint.index < revProjection.index
@@ -774,7 +795,7 @@ method update(__tvZigZag9_ZigZag this) =>
                         if not na(this.projection)
                             this.popLastPivot()
                             this.projection := na
-                        __tvZigZag9_Pivot rev = __tvZigZag9_newPivot(removed.start, removed.end, removed.vol, removed.isHigh, this.settings)
+                        Pivot rev = newPivot(removed.start, removed.end, removed.vol, removed.isHigh, this.settings)
                         this.sumVol -= rev.vol
                         switch
                             rev.isHigh => newHigh := true
@@ -792,35 +813,17 @@ method update(__tvZigZag9_ZigZag this) =>
     bool result = invalidated or newHigh or newLow
 
 
-__tvZigZag9_newInstance(__tvZigZag9_Settings settings = na) =>
-    __tvZigZag9_ZigZag result = __tvZigZag9_ZigZag.new(na(settings) ? __tvZigZag9_Settings.new() : settings, array.new<__tvZigZag9_Pivot>())
+export newInstance(Settings settings = na) =>
+    ZigZag result = ZigZag.new(na(settings) ? Settings.new() : settings, array.new<Pivot>())
 """.trimIndent()
 
 internal val pineBundledLibraries = mapOf(
-    "TradingView/RelativeValue/2" to PineBundledLibrary(relativeValue2, mapOf(
-        "calcCumulativeSeries" to "__tvRelative2_calcCumulativeSeries", "averageAtTime" to "__tvRelative2_averageAtTime",
-    )),
-    "TradingView/ta/7" to PineBundledLibrary(ta7, mapOf("relativeVolume" to "__tvTa7_relativeVolume"),
-        dependencies = listOf("TradingView/RelativeValue/2")),
-    "TradingView/ta/8" to PineBundledLibrary(ta8, mapOf("requestUpAndDownVolume" to "__tvTa8_requestUpAndDownVolume")),
-    "TradingView/ta/9" to PineBundledLibrary(ta9, mapOf(
-        "ao" to "__tvTa9_ao", "ichimoku" to "__tvTa9_ichimoku", "stochFull" to "__tvTa9_stochFull",
-        "stochRsi" to "__tvTa9_stochRsi", "uo" to "__tvTa9_uo",
-    )),
-    "TradingView/ta/11" to PineBundledLibrary(ta11, mapOf(
-        "aroon" to "__tvTa11_aroon", "chandelier" to "__tvTa11_chandelier",
-        "changePercent" to "__tvTa11_changePercent", "ema2" to "__tvTa11_ema2", "er" to "__tvTa11_er", "rms" to "__tvTa11_rms",
-        "kama" to "__tvTa11_kama", "pmo" to "__tvTa11_pmo", "specialK" to "__tvTa11_specialK", "ulcerIndex" to "__tvTa11_ulcerIndex",
-    )),
-    "TradingView/TechnicalRating/3" to PineBundledLibrary(technicalRating3, mapOf(
-        "calcRatingAll" to "__tvRating3_calcRatingAll", "countRising" to "__tvRating3_countRising", "ratingStatus" to "__tvRating3_ratingStatus",
-    ), dependencies = listOf("TradingView/ta/9"), additionalTaSites = 32),
-    "TradingView/ZigZag/7" to PineBundledLibrary(zigZag7, mapOf(
-        "Settings" to "__tvZigZag7_Settings", "Pivot" to "__tvZigZag7_Pivot", "ZigZag" to "__tvZigZag7_ZigZag",
-        "newInstance" to "__tvZigZag7_newInstance",
-    )),
-    "TradingView/ZigZag/9" to PineBundledLibrary(zigZag9, mapOf(
-        "Settings" to "__tvZigZag9_Settings", "Pivot" to "__tvZigZag9_Pivot", "ZigZag" to "__tvZigZag9_ZigZag",
-        "newInstance" to "__tvZigZag9_newInstance",
-    )),
+    "TradingView/RelativeValue/2" to relativeValue2,
+    "TradingView/ta/7" to ta7,
+    "TradingView/ta/8" to ta8,
+    "TradingView/ta/9" to ta9,
+    "TradingView/ta/11" to ta11,
+    "TradingView/TechnicalRating/3" to technicalRating3,
+    "TradingView/ZigZag/7" to zigZag7,
+    "TradingView/ZigZag/9" to zigZag9,
 )

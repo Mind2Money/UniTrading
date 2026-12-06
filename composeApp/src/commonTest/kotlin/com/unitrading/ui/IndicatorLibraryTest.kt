@@ -51,4 +51,25 @@ class IndicatorLibraryTest {
         assertFailsWith<IllegalArgumentException> { decodePineFile("Study.pine", ByteArray(MAX_PINE_FILE_BYTES + 1)) }
         assertFailsWith<IllegalArgumentException> { decodePineFile("Study.txt", byteArrayOf(0xC0.toByte(), 0xAF.toByte())) }
     }
+
+    @Test fun installedLibrariesValidateAndPersistByExactVersion() = runTest {
+        val store = MemorySnapshotStore()
+        val library = IndicatorLibrary(store)
+        val chart = IndicatorController(store)
+        val dependency = "//@version=6\nlibrary(\"Dependency\")\nexport value(float x) => x + 1"
+        val module = "//@version=6\nlibrary(\"Levels\")\nimport Test/Dependency/1 as dep\nexport level(float x) => dep.value(x)"
+        val indicator = source.replace("plot(close)", "import Test/Levels/2\nplot(Levels.level(close))")
+
+        assertTrue(library.addPine(chart, indicator)?.contains("Test/Levels/2") == true)
+        assertTrue(library.installPineLibrary("Test/Levels/2", module)?.contains("Test/Dependency/1") == true)
+        assertTrue(library.settings.value.pineLibraries.isEmpty())
+        assertNull(library.installPineLibrary("Test/Dependency/1", dependency))
+        assertNull(library.installPineLibrary("Test/Levels/2", module))
+        assertNull(library.installPineLibrary("Test/Levels/2", module))
+        assertTrue(library.installPineLibrary("Test/Levels/2", "$module\n// edit")?.contains("新的版本号") == true)
+        val restored = IndicatorLibrary(store)
+        assertEquals(mapOf("Test/Dependency/1" to dependency, "Test/Levels/2" to module), restored.settings.value.pineLibraries)
+        assertNull(restored.addPine(chart, indicator))
+        assertEquals(indicator, chart.settings.value.indicators.single().pineSource)
+    }
 }

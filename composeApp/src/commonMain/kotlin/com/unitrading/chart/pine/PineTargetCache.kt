@@ -46,21 +46,13 @@ internal class PineTargetCache {
             used -= hit.cost
         }
         val result = compute()
-        val cost = candles.size.toLong() + result.second.sumOf(::valueCost)
+        val cost = candles.size.toLong() + result.second.sumOf(::pineSecurityValueCost)
         if (cost <= CELL_LIMIT) {
             entries[site] = Entry(signature, candles, result, cost)
             used += cost
             while (used > CELL_LIMIT || entries.size > 8) used -= entries.remove(entries.keys.first())!!.cost
         }
         return result
-    }
-
-    private fun valueCost(value: Any?): Long = when (value) {
-        null, is Double, is Boolean, is PineColor -> 1L
-        is String -> 1L + value.length / 8
-        is PineTuple -> 1L + value.values.sumOf(::valueCost)
-        is PineSecurityArray -> 1L + value.values.sumOf(::valueCost)
-        else -> CELL_LIMIT + 1L
     }
 
     private companion object { const val CELL_LIMIT = 24_000L }

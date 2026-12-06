@@ -18,7 +18,7 @@ internal data class PineTypeAnalysis(val arrayTypes: Map<String, String>, val bo
     val integerHistoryOffsets: Set<String>, val integerPlotOffsets: Set<String>, val tupleTypes: Map<String, PineSecurityType.Tuple>,
     val runtimeVariables: Int, val numericVariables: Map<String, Set<String>>,
     val localHistoryVariables: Map<String, Set<String>>, val staticRequestCaptures: Map<String, PineSecurityCapturePlan>,
-    val taCalls: Map<String, PineTaCallOptions>)
+    val taCalls: Map<String, PineTaCallOptions>, val drawingLine: Int?, val usesRequestBarLimit: Boolean)
 
 internal data class PineResolvedCall(
     val name: String, val arguments: List<String>, val function: PineStmt.Function? = null,
@@ -52,14 +52,17 @@ internal class PineTypeChecker(
     private val taCalls = mutableMapOf<String, PineTaCallOptions>()
     private var usesMatrixRows = false
     private var usesFootprint = false
+    private var usesRequestBarLimit = false
+    private var drawingLine: Int? = null
     private val activeFunctions = mutableSetOf<Int>()
+    private var activeLibraryExports = 0
     private var changed = false
     private var checking = false
     private var calls = 0
 
     private data class ValueSource(val expression: PineExpr, val scope: Scope)
     private data class TypeVariable(val name: String, val key: String, val type: ValueType, val limit: Qualifier?,
-        val immutable: Boolean, val persistent: Boolean = false, val source: ValueSource? = null)
+        val immutable: Boolean, val persistent: Boolean = false, val source: ValueSource? = null, val exportedParameter: Boolean = false)
 
     private class Scope(val parent: Scope?, val root: Scope?, val path: String, val insideStructure: Boolean = false) {
         val variables = mutableMapOf<String, TypeVariable>()
@@ -88,7 +91,7 @@ internal class PineTypeChecker(
             securityTypes.toMap(), callBindings.toMap(), usesMatrixRows, usesFootprint, securityCaptures.toMap(),
             integerHistoryOffsets.toSet(), integerPlotOffsets.toSet(), tupleTypes.toMap(), variablesByRuntimeScope.values.sum(),
             numericVariables.toMap(), localHistoryVariables.mapValues { it.value.toSet() }, staticRequestCaptures.toMap(),
-            taCalls.toMap())
+            taCalls.toMap(), drawingLine, usesRequestBarLimit)
     }
 
     private fun report(message: String, line: Int) { if (checking) throw PineException(message, line) }
@@ -211,9 +214,10 @@ internal class PineTypeChecker(
             is PineStmt.Function -> {
                 val local = Scope(scope.global(), scope.global(), "${scope.path}/definition:${statement.line}")
                 for (parameter in statement.parameters) {
+                    if (statement.exported) parameter.type?.let { requirePublicLibraryType(it, parameter.line) }
                     val q = when (parameter.qualifier) { "series" -> Qualifier.SERIES; "simple" -> Qualifier.SIMPLE; else -> Qualifier.CONST }
                     local.variables[parameter.name] = TypeVariable(parameter.name, "${local.path}:${parameter.name}",
-                        type(parameter.type ?: "unknown", q), null, true)
+                        type(parameter.type ?: "unknown", q), null, true, exportedParameter = statement.exported)
                 }
                 analyzeFunction(statement, local, Qualifier.CONST, resultUsed = false, statement.line)
                 ValueType("void")
@@ -221,6 +225,8 @@ internal class PineTypeChecker(
             is PineStmt.Enum -> ValueType("void")
             is PineStmt.TypeDef -> {
                 for (field in statement.fields) {
+                    if (statement.name.startsWith('@') && statement.name !in program.libraryPrivateTypes)
+                        requirePublicLibraryType(field.type, field.line)
                     if (field.intrabar) requireIntrabarType(field.type, field.line)
                     field.default?.let {
                         requireType(expression(it, scope, flow), field.type, field.line, "字段 ${field.name}")
@@ -423,7 +429,38 @@ internal class PineTypeChecker(
             return type("unknown", flow)
         }
         activeFunctions.add(fn.line)
-        return try { analyze(fn.body, scope, flow, resultUsed) } finally { activeFunctions.remove(fn.line) }
+        if (fn.exported) activeLibraryExports++
+        return try {
+            val result = analyze(fn.body, scope, flow, resultUsed)
+            if (fn.exported) {
+                fun requirePublic(value: ValueType) {
+                    requirePublicLibraryType(value.kind, fn.line)
+                    value.items.forEach(::requirePublic)
+                }
+                requirePublic(result)
+                result.with(maxOf(result.qualifier, Qualifier.SIMPLE))
+            } else result
+        } finally {
+            if (fn.exported) activeLibraryExports--
+            activeFunctions.remove(fn.line)
+        }
+    }
+
+    private fun requirePublicLibraryType(kind: String, line: Int) {
+        if (!checking || program.libraryPrivateTypes.isEmpty()) return
+        val types = if ('<' in kind) kind.substringAfter('<').substringBeforeLast('>').split(',') else listOf(kind)
+        val hidden = types.firstOrNull { it in program.libraryPrivateTypes } ?: return
+        report("库须先导出类型 ${hidden.substringAfter(':')}，才能将其公开", line)
+    }
+
+    private fun dependsOnExportedParameter(expression: PineExpr, scope: Scope): Boolean {
+        val seen = mutableSetOf<String>()
+        fun visit(value: PineExpr, context: Scope): Boolean = pineSecurityReferencesLocal(value) { name ->
+            val variable = context.find(name)
+            variable != null && (variable.exportedParameter || seen.add(variable.key) &&
+                variable.source?.let { visit(it.expression, it.scope) } == true)
+        }
+        return visit(expression, scope)
     }
 
     /** Bind immutable locals and parameters to the expressions that created them. */
@@ -495,7 +532,9 @@ internal class PineTypeChecker(
         val receiver = values.first()
         if (receiver.kind == "unknown") return null // Bound when an enclosing generic function is instantiated.
         val method = call.name.substringAfterLast('.')
-        selectOverload(call, methods[method].orEmpty(), values)?.let { return it }
+        val imported = program.libraryImports[call.library].orEmpty()
+        val visible = methods[method].orEmpty().filter { it.library == call.library || it.exported && it.library in imported }
+        selectOverload(call, visible, values)?.let { return it }
         val namespace = receiver.kind.substringBefore('<')
         val name = "$namespace.$method"
         val signature = when (namespace) {
@@ -556,9 +595,13 @@ internal class PineTypeChecker(
         val q = args.values.maxOfOrNull { it.qualifier } ?: Qualifier.CONST
         if (!dynamicRequests && scope.insideStructure && call.name.startsWith("request."))
             report("dynamic_requests=false 时，条件和循环作用域不能调用行情请求", call.line)
-        if (call.name == "matrix.row" && checking) usesMatrixRows = true
+        val reachable = checking && "/definition:" !in scope.path
+        if (reachable) {
+            if (call.name == "matrix.row") usesMatrixRows = true
+            if (drawingLine == null && call.name in pineDrawingConstructors) drawingLine = call.line
+        }
         if (call.name == "request.footprint") {
-            if (checking) usesFootprint = true
+            if (reachable) usesFootprint = true
             integer("ticks_per_row", Qualifier.SIMPLE)
             for (name in listOf("va_percent", "imbalance_percent")) {
                 numeric(name)
@@ -586,6 +629,7 @@ internal class PineTypeChecker(
             return type("void")
         }
         if (call.name in pineRequestSignatures) {
+            if (reachable && "calc_bars_count" in args) usesRequestBarLimit = true
             requireType(arg("symbol"), "string", call.line, "request.security 的 symbol")
             requireType(arg("timeframe"), "string", call.line, "request.security 的 timeframe")
             for (name in listOf("gaps", "lookahead")) args[name]?.let { requireType(it, "enum", call.line, "request.security 的 $name") }
@@ -596,19 +640,24 @@ internal class PineTypeChecker(
             }
             integer("calc_bars_count", Qualifier.SIMPLE)
             val value = arg("expression")
-            fun portable(t: ValueType): Boolean = when {
-                t.kind == "tuple" -> t.items.all(::portable)
-                t.kind in pineSecurityArrayKinds || t.kind == "unknown" -> true
-                call.name == "request.security" && t.kind.startsWith("array<") ->
-                    t.kind.removePrefix("array<").removeSuffix(">") in pineSecurityArrayKinds
-                else -> false
+            val checkedTypes = mutableSetOf<String>()
+            fun portable(kind: String, allowArray: Boolean): Boolean = when {
+                kind in pineIntrabarScalarTypes || kind == "unknown" || kind == "na" || kind == "chart.point" -> true
+                kind in userTypes -> !checkedTypes.add(kind) || userTypes.getValue(kind).fields.all { portable(it.type, true) }
+                allowArray && kind.startsWith("array<") -> portable(kind.removePrefix("array<").removeSuffix(">"), false)
+                else -> enumValues.values.any { it.typeName == kind }
             }
-            if (!portable(value)) report("跨周期表达式包含当前无法传输的对象或集合", call.line)
+            fun portableResult(t: ValueType): Boolean = if (t.kind == "tuple") t.items.all(::portableResult)
+                else portable(t.kind, call.name == "request.security")
+            if (!portableResult(value)) report("跨周期表达式包含当前无法传输的对象或集合", call.line)
             if (checking) {
                 val site = "${scope.path}:${call.id}"
+                val expression = call.arguments[names.indexOf("expression")].value
+                if (activeLibraryExports > 0 && dependsOnExportedParameter(expression, scope))
+                    report("库导出函数的跨周期表达式不能依赖它的参数", call.line)
                 securityTypes[site] = resultType(value)
                 if (scope.parent != null && "/definition:" !in scope.path) {
-                    securityCaptures[site] = captureSecurity(call.arguments[names.indexOf("expression")].value, scope)
+                    securityCaptures[site] = captureSecurity(expression, scope)
                     if (!dynamicRequests) staticRequestCaptures[site] = captureSecurity(call, scope)
                 }
             }
@@ -636,7 +685,7 @@ internal class PineTypeChecker(
                 val expression = call.arguments.getOrNull(names.indexOf(parameter.name))?.value ?: parameter.default
                 local.variables[parameter.name] = TypeVariable(parameter.name, "${local.path}:${parameter.name}",
                     type(parameter.type ?: actual.kind, parameterQualifier), limit, true,
-                    source = expression?.let { ValueSource(it, scope) })
+                    source = expression?.let { ValueSource(it, scope) }, exportedParameter = fn.exported)
             }
             val result = analyzeFunction(fn, local, flow, resultUsed, call.line)
             if (checking && result.kind == "bool") booleanCalls.add("${scope.path}:${call.id}")

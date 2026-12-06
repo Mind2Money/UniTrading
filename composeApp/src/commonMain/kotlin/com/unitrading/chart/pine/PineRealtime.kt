@@ -204,6 +204,7 @@ internal class PineRealtimeSession(
         val clockChanged = previous.asOf?.div(1_000L) != next.asOf?.div(1_000L)
         if (previous.regular != next.regular || previous.electronic != next.electronic || previous.replay != next.replay ||
             previous.replayPartialFrames != next.replayPartialFrames || previous.instruments != next.instruments ||
+            previous.replayCrossPartialFrames != next.replayCrossPartialFrames ||
             (next.replay && previous.usesMappedRequests && previous.asOf != next.asOf) ||
             (usesLower || previous.usesNestedRequests) && clockChanged ||
             previous.nestedRequestsUseChartSource && sample != bars ||

@@ -92,7 +92,8 @@ private enum class IndicatorSavePhase { CHECKING_PINE, SAVING }
 private enum class IndicatorSettingsTab(val label: String) { INPUTS("输入"), STYLE("样式"), VISIBILITY("可见范围") }
 
 @Composable
-internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String, title: String, onDismiss: () -> Unit) {
+internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String, title: String,
+    pineLibraries: Map<String, String> = emptyMap(), onDismiss: () -> Unit) {
     val current by controller.settings.collectAsState()
     val config = current.indicators.firstOrNull { it.id == id }
     if (config == null) {
@@ -129,7 +130,7 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
             try {
                 if (pine) {
                     val failure = withContext(Dispatchers.Default) {
-                        pineScriptError(next.pineSource ?: DEFAULT_PINE_SOURCE, next.pineInputs)
+                        pineScriptError(next.pineSource ?: DEFAULT_PINE_SOURCE, next.pineInputs, pineLibraries)
                     }
                     if (draft != snapshot) return@launch
                     if (failure != null) {
@@ -180,6 +181,7 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
                             IndicatorVisibilityEditor(draft.visibility, !saving) { update(draft.copy(visibility = it)) }
                         } else if (draft.kind == IndicatorKind.PINE) {
                             PineIndicatorEditor(index, draft.pineSource ?: DEFAULT_PINE_SOURCE, draft.pineInputs, pineFailure, saving,
+                                libraries = pineLibraries,
                                 styleOnly = tab == IndicatorSettingsTab.STYLE,
                                 onSource = { update(draft.copy(pineSource = it, pineInputs = emptyMap())) },
                                 onInputs = { update(draft.copy(pineInputs = it)) },

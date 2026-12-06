@@ -29,10 +29,6 @@ internal data class PineSecurityCapturePlan(
     val values: List<PineSecurityCapture>, val parents: Map<String, String>, val locals: Set<String>, val unsupported: Boolean,
 )
 
-/** Snapshots cross contexts by value and are copied once into each receiving runtime. */
-internal class PineSecurityArray(val kind: String, val values: List<Any?>)
-internal val pineSecurityArrayKinds = setOf("int", "float", "bool", "string", "color")
-
 internal data class PineRequestOrigin(
     val script: PineScript,
     val instrument: Instrument,
@@ -55,9 +51,12 @@ private fun pineFuturesProduct(symbol: String): String? {
 }
 
 internal fun pineResolveSymbol(symbol: String, current: Instrument, available: List<Instrument>): Instrument? {
-    if (symbol.isBlank() || symbol.equals(current.symbol, ignoreCase = true)) return current
-    val product = pineFuturesProduct(symbol) ?: return null
-    return (listOf(current) + available).firstOrNull { candidate ->
+    val id = symbol.trim()
+    if (id.isEmpty() || id.equals(current.symbol, ignoreCase = true)) return current
+    available.firstOrNull { it.symbol.equals(id, ignoreCase = true) }?.let { return it }
+    val product = pineFuturesProduct(id) ?: return null
+    if (current.isContinuous && pineFuturesProduct(current.symbol) == product) return current
+    return available.firstOrNull { candidate ->
         candidate.isContinuous && pineFuturesProduct(candidate.symbol) == product
     }
 }
@@ -79,6 +78,8 @@ internal class PineSecurityContext(
     val crossRequested: MutableSet<Pair<String, Timeframe>> = mutableSetOf(),
     val footprintTape: OrderFlowSnapshot? = null,
     private val targetCache: PineTargetCache? = null,
+    /** Developing candles reconstructed from revealed replay bars, keyed by broker symbol and source frame. */
+    val replayCrossPartialFrames: Set<Pair<String, Timeframe>> = emptySet(),
 ) {
     private class TargetResult(val chartSource: List<Candle>?, val series: PineTargetSeries)
 
@@ -237,12 +238,13 @@ internal class PineSecurityContext(
                 val runtime = PineRuntime(plan.script, chart.subList(0, count), origin.instrument, frame, foreground, background,
                     true, inputs, checkCancelled, this, frameResolution = origin.resolution, frameWindows = actual,
                     sessionRegular = regular, requestOrigin = origin)
+                val exporter = PineSecurityExporter(runtime, call.line)
                 val results = actual.indices.map { index ->
                     checkCancelled()
                     val last = index == actual.lastIndex
                     val confirmed = !last || asOf == null || actual[index].end <= asOf
                     runtime.step(index, PineBarState(last = last, confirmed = confirmed, realtime = !replay && !confirmed))
-                    exportSecurityValue(runtime.evaluateSecurityExpression(call, scopeKey, capture), true, call.line)
+                    exporter.snapshot(runtime.evaluateSecurityExpression(call, scopeKey, capture))
                 }
                 actual to results
             } finally {
@@ -311,11 +313,12 @@ internal class PineSecurityContext(
         val source = target.sourceFrame
         val input = localSource ?: requireFeed(source, instrument.symbol, cross, call.line)
         if (cached == null && results.size >= 32) throw PineException("跨周期表达式上下文超过限制", call.line)
-        val acceptPartial = replay && !completeOnly && (localSource != null || !cross && source in replayPartialFrames)
+        val reconstructed = if (cross) (instrument.symbol to source) in replayCrossPartialFrames else source in replayPartialFrames
+        val acceptPartial = replay && !completeOnly && (localSource != null || reconstructed)
         val limit = maxOf(MAX_PINE_BARS, minOf(barsCount, MAX_PINE_EXTENDED_BARS))
         val supplied = localIntervals?.let { intervals ->
             val first = if (replay && asOf != null) intervals.indexOfFirst {
-                if (completeOnly) it.end > asOf else it.start >= asOf
+                if (acceptPartial) it.start >= asOf else it.end > asOf
             } else -1
             val end = if (first < 0) input.size else first
             val start = maxOf(0, end - limit)
@@ -374,13 +377,14 @@ internal class PineSecurityContext(
         val runtime = PineRuntime(script, sample, instrument, target.nominalFrame, foreground, background, false, inputs,
             checkCancelled, this, frameResolution = target, frameWindows = windows, sessionRegular = regular,
             requestOrigin = origin, requestDepth = depth + 1)
+        val exporter = PineSecurityExporter(runtime, call.line)
         val data = sample.indices.map { index ->
             checkCancelled()
             val last = index == sample.lastIndex
             val confirmed = !last || asOf == null || windows[index].end <= asOf
             runtime.step(index, PineBarState(last = last, confirmed = confirmed, realtime = !replay && !confirmed))
             val value = runtime.evaluateSecurityExpression(expression, scopeKey, script.securityCaptures["$scopeKey:${call.id}"])
-            exportSecurityValue(value, call.name == "request.security", call.line)
+            exporter.snapshot(value, allowArray = call.name == "request.security")
         }
         return windows to data
     }
@@ -496,17 +500,6 @@ internal fun PineSecurityType?.pineMissingValue(): Any? = when (this) {
     PineSecurityType.BooleanValue -> false
     is PineSecurityType.Tuple -> PineTuple(items.map { it.pineMissingValue() })
     else -> null
-}
-
-private fun pineTargetScalar(value: Any?) = value == null || value is Double || value is Boolean || value is String || value is PineColor
-
-private fun exportSecurityValue(value: Any?, canCopyArray: Boolean, line: Int): Any? = when {
-    pineTargetScalar(value) -> value
-    value is PineTuple -> if (value.values.all(::pineTargetScalar)) value else
-        PineTuple(value.values.map { exportSecurityValue(it, canCopyArray, line) })
-    canCopyArray && value is PineArray && value.type in pineSecurityArrayKinds && value.values.all(::pineTargetScalar) ->
-        PineSecurityArray(value.type, value.values.toList())
-    else -> throw PineException("跨周期表达式包含当前无法传输的对象或集合", line)
 }
 
 /** Copy the declarations required by a requested expression into its target context. */

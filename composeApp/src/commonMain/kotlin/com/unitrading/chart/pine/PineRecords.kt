@@ -52,6 +52,16 @@ internal class PineRecords {
         return reference
     }
 
+    fun fieldsForRequest(ref: PineRecordRef, line: Int): Map<String, Any?> {
+        if (ref.typeName != "chart.point") return record(ref, line).fields.values
+        val point = point(ref, line)
+        return mapOf("time" to point.time, "index" to point.index, "price" to point.price)
+    }
+
+    fun receivePoint(fields: Map<String, Any?>, line: Int): PineRecordRef = createPoint(Point(
+        pineNumber(fields["time"], line), pineNumber(fields["index"], line), pineNumber(fields["price"], line),
+    ), line)
+
     fun get(reference: Any?, field: String, line: Int): Any? {
         val ref = reference as? PineRecordRef ?: throw PineException("需要有效的自定义对象", line)
         if (ref.typeName == "chart.point") {

@@ -189,13 +189,17 @@ internal data class PineScript(
     val hasManyDeclarations get() = declarationCount > 512
 }
 
-internal suspend fun pineScriptError(source: String, overrides: Map<String, String> = emptyMap()): String? = try {
-    pineInputError(pineCompileCache.compile(source), overrides)
+internal suspend fun pineScriptError(source: String, overrides: Map<String, String> = emptyMap(),
+    libraries: Map<String, String> = emptyMap()): String? = try {
+    pineInputError(pineCompileCache.compile(source, libraries), overrides)
 } catch (error: PineException) {
     error.message
 }
 
-internal fun compilePine(source: String): PineScript = PineCompiler(parsePine(source)).compile()
+internal fun compilePine(source: String, libraries: Map<String, String> = emptyMap()): PineScript {
+    val program = parsePine(source, libraries)
+    return try { PineCompiler(program).compile() } catch (error: PineException) { throw program.locate(error) }
+}
 
 private class PineCompiler(private val program: PineProgram) {
     private val arguments = mutableMapOf<Int, List<String>>()
@@ -212,10 +216,8 @@ private class PineCompiler(private val program: PineProgram) {
     private val globalConstants = mutableMapOf<String, Any?>()
     private val temporaryArrayCalls = mutableSetOf<Int>()
     private val customMethodNames = program.statements.filterIsInstance<PineStmt.Function>()
-        .filter { it.isMethod }.map { it.name }.toSet()
+        .filter { it.isMethod }.map { it.methodName }.toSet()
     private var declaringType: String? = null
-    private var firstDrawingLine: Int? = null
-    private var usesRequestBarLimit = false
     private var loopDepth = 0
     private lateinit var indicator: PineExpr.Call
 
@@ -244,7 +246,7 @@ private class PineCompiler(private val program: PineProgram) {
             pineParseResolution(timeframeText) ?: args.error("indicator 的 timeframe 无效：$timeframeText")
         if (args.has("timeframe_gaps") && !args.has("timeframe")) args.error("timeframe_gaps 需要同时声明 timeframe")
         val timeframeGaps = args.bool("timeframe_gaps", true)
-        if (declaredTimeframe != null) firstDrawingLine?.let {
+        if (declaredTimeframe != null) typeAnalysis.drawingLine?.let {
             throw PineException("使用绘图对象的指标不能声明非空 timeframe，请在图表周期绘图并用 request.security 读取数据", it)
         }
         val valueFormat = args.text("format", "inherit")
@@ -265,7 +267,7 @@ private class PineCompiler(private val program: PineProgram) {
             typeAnalysis.callBindings, booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
             typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls, typeAnalysis.securityTypes,
             valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint, program.usesWallClock,
-            temporaryArrayCalls.toSet(), declaredTimeframe, timeframeGaps, usesRequestBarLimit,
+            temporaryArrayCalls.toSet(), declaredTimeframe, timeframeGaps, typeAnalysis.usesRequestBarLimit,
             maxOf(variables, typeAnalysis.runtimeVariables), calculatedBars,
             securityCaptures = typeAnalysis.securityCaptures, integerHistoryOffsets = typeAnalysis.integerHistoryOffsets,
             integerPlotOffsets = typeAnalysis.integerPlotOffsets, tupleTypes = typeAnalysis.tupleTypes,
@@ -418,14 +420,16 @@ private class PineCompiler(private val program: PineProgram) {
             if (parameter.type == "bool") local.booleans.add(parameter.name)
             if (parameter.qualifier != "simple") local.series.add(parameter.name)
         }
-        val definitions = if (statement.isMethod) userMethods else userFunctions
-        val overloads = definitions.getOrPut(statement.name) { mutableListOf() }
+        val overloads = if (statement.isMethod) userMethods.getOrPut(statement.methodName) { mutableListOf() }
+            else userFunctions.getOrPut(statement.name) { mutableListOf() }
         fun requiredTypes(fn: PineStmt.Function) = fn.parameters.takeWhile { it.default == null }
             .map { it.type to (it.qualifier ?: "series".takeIf { _ -> it.type != null }) }
         val required = requiredTypes(statement)
-        if (overloads.any { requiredTypes(it) == required })
+        if (overloads.any { it.library == statement.library && requiredTypes(it) == required })
             throw PineException("函数 ${statement.name} 的必填参数类型重复", statement.line)
         overloads.add(statement)
+        if (statement.isMethod && statement.library != null)
+            userFunctions.getOrPut(statement.name) { mutableListOf() }.add(statement)
         block(statement.body, local)
         if (!statement.isMethod && returnsBoolean(statement.body, local)) booleanFunctions.add(statement.name)
     }
@@ -660,11 +664,10 @@ private class PineCompiler(private val program: PineProgram) {
                 }
                 userFunctions[expr.name]?.let { visible ->
                     expr.arguments.forEach { expression(it.value, scope) }
-                    functionCandidates[expr.id] = visible.toList()
+                    functionCandidates[expr.id] = visible.filter { it.library == expr.library || it.exported }
                     return
                 }
                 if (expr.name == "${declaringType}.new") throw PineException("类型字段默认值不能递归创建自身", expr.line)
-                if (firstDrawingLine == null && expr.name in pineDrawingConstructors) firstDrawingLine = expr.line
                 val signature = when (expr.name) {
                     "indicator" -> if (expr.id == indicator.id) indicatorSignature else throw PineException("只能声明一个 indicator", expr.line)
                     else -> (if (expr.name == "fill" && isGradientFill(expr))
@@ -695,7 +698,6 @@ private class PineCompiler(private val program: PineProgram) {
                         try { bindPineArguments(expr, alternate) } catch (_: PineException) { throw numeric }
                     }
                 } ?: bindPineArguments(expr, signature)
-                if (expr.name in pineRequestSignatures && "calc_bars_count" in names) usesRequestBarLimit = true
                 arguments[expr.id] = names
                 val arrayReader = expr.name in pineArrayReaders && expr.name !in userFunctions
                 expr.arguments.forEachIndexed { index, argument ->

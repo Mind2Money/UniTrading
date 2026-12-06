@@ -34,13 +34,37 @@ lower = hline(30, "Lower", linestyle=hline.style_dashed)
 fill(upper, lower, color.new(color.blue, 90))
 ```
 
+## 导入 Pine 库
+
+在 **指标 → Pine 库** 填写 `作者/库名/版本`，粘贴库源码或导入 `.pine`、`.txt` 文件，再点 **编译并保存**。版本号使用正整数，`library()` 声明的库名应与路径一致。有依赖时，先安装 `import` 指定的版本。内置库的已适配版本随应用提供。
+
+例如，把这份源码保存为 `Local/RangeTools/1`。
+
+```pine
+//@version=6
+library("RangeTools")
+export width(series float top, series float bottom) => top - bottom
+```
+
+再在 **Pine 指标** 中添加引用该库的指标。
+
+```pine
+//@version=6
+indicator("Bar Range")
+import Local/RangeTools/1 as ranges
+plot(ranges.width(high, low))
+```
+
+库的函数、方法、类型、枚举和基本类型 `const` 常量可用 `export` 公开。每个版本有独立命名空间，函数调用位置各自保存历史。库的顶层演示绘图不会出现在调用它的指标里。源码保存在本机，重启后可继续使用。修改过的库使用新版本号，既有指标仍引用原来的版本。编译或运行出错时会显示库路径和源码行号。库内仍适用下文列出的 Pine 兼容范围。
+
 ## 跨周期与期货时间
 
 - `indicator(timeframe="60", timeframe_gaps=true)` 在小时线执行整个指标，在对应的图表柱发布收线结果。设为 `false` 可沿用已确认值，并在实时更新或回放的安全部分数据上显示正在形成的值。使用独立绘图对象的脚本可以在图表周期绘图，再用 `request.security()` 读取指定周期。
 - `request.security()` 和 `request.security_lower_tf()` 的 `calc_bars_count` 限制参与表达式计算的最近 K 线数，实际根数受可用行情限制。`ignore_invalid_symbol=true` 为无法匹配的品种返回 `na`。
 - 可用 `year`、`month`、`weekofyear`、`dayofmonth`、`dayofweek`、`hour`、`minute`、`second` 读取 K 线开盘日历值，也可传入时间戳及 IANA 或 UTC 偏移时区。`timestamp()` 支持数字日期参数和 ISO 日期字符串。支持 `timeframe.in_seconds()`、`timeframe.from_seconds()`。
 - `request.security_lower_tf()` 返回当前 K 线内对应的小周期数组。元组表达式返回平行数组，按时间从早到晚排列。缺失的分钟不会补值，回放只提供时钟之前已经收线的小周期数据。单次请求默认使用最近至多 5,000 根可用源 K 线，`calc_bars_count` 可设至 20,000 根。等周期调用可直接读取当前品种的图表数据。
-- `input.symbol()` 可在指标设置中编辑。跨品种请求支持券商目录中的 ES、MES、NQ、MNQ、GC、MGC、CL、MCL 连续合约及对应 TradingView 连续合约别名。回放需先选入所请求的品种，跨品种只支持可从回放原始数据聚合的日内周期。
+- `input.symbol()` 可在指标设置中编辑。跨品种请求可用券商目录中的品种代码，也支持 ES、MES、NQ、MNQ、GC、MGC、CL、MCL 对应的 TradingView 连续合约别名。回放需先选入所请求的品种，跨品种只支持可从回放原始数据聚合的日内周期。形成中的目标 K 线只使用截至回放时钟已公开的源 K 线重建。
+- `request.security()` 可返回由基本值、坐标、自定义数据对象及其数组组成的结果。`request.security_lower_tf()` 可逐根返回自定义对象，包括含数组字段的对象。跨周期对象按请求的数据快照复制，绘图对象、映射和矩阵暂不可传输。
 - `time_tradingday` 返回交易日期当天 UTC 零点的 Unix 毫秒值。`time("D")` 与 `time_close("D")` 返回交易时段的日线开盘和收盘时间。CME 电子盘中，晚间开盘归入下一交易日。回放中的 `timenow` 使用当前回放时钟。
 
 ## 会话基线与成交足迹
@@ -65,10 +89,10 @@ fill(upper, lower, color.new(color.blue, 90))
 - `dynamic_requests=false` 支持全局静态行情请求及从全局调用的函数或方法封装。行情品种、周期等上下文参数须为 `simple` 或更弱的限定符。循环和条件体中的请求需要动态模式。静态请求引用另一个请求的结果时，内层请求仍使用原图表上下文。
 - 可读当前品种的 OHLCV、时间与部分品种和周期信息。直接赋给变量、且默认值可静态识别的 `input.int/float/bool/color/enum` 可在指标设置中修改并保存。修改源码会重置输入值。
 - 支持 `plot`（普通线、断点线、阶梯线、柱、直方图、圆点、十字）、`hline`、`fill`、`plotshape`、`plotchar`、`bgcolor`、`barcolor`，以及数值坐标版本的 `line.new`、`label.new`、`box.new` 和常用 `set_*`、`get_*`、`copy`、`delete`。支持 `xloc.bar_index` 和 `xloc.bar_time`；`box` 的延伸只延长两条横边，不延长填充。无值的填充会断开。
-- 支持常用的 `ta.sma/ema/rma/rsi/wma/stdev/highest/lowest/highestbars/lowestbars/atr/tr/change/crossover/crossunder`、`ta.bb/bbw/macd/vwma/supertrend/pivothigh/pivotlow/valuewhen` 等、基础 `math.*`、`color.from_gradient`、文本格式化和部分 `str.*` 查找、替换、截取、大小写函数。数组支持 `array.from`、`array.new<类型>`、`array.new_float` 等构造方式，及 `push`、`unshift`、`insert`、`size`、`get`、`set`、`indexof`、`lastindexof`、`includes`、`remove`、`shift`、`pop`、`clear`、`copy`、`concat`、`first`、`last`、`reverse`、`sum`、`avg`、`min`、`max`、`sort`、`sort_indices`、`fill`、`join`、`variance`、`stdev`、`median`、`range` 的函数和方法写法；支持矩形对象的 `get_top/get_bottom` 方法、文字大小及水平对齐。数组和运算量有安全上限。支持 `//` 注释、三引号文本与部分跨行写法；不支持块注释。库导入限于应用内置的指定版本。运行范围为指标。
-- 同一源码在添加、编辑、图表及回放之间共用内存中的编译结果。一个指标可以复用相同行情和收线状态上的跨周期结果。回放先按播放时刻截取数据，再检查缓存。使用当前时钟或日历聚合的跨周期计算会重新执行。
+- 支持常用的 `ta.sma/ema/rma/rsi/wma/stdev/highest/lowest/highestbars/lowestbars/atr/tr/change/crossover/crossunder`、`ta.bb/bbw/macd/vwma/supertrend/pivothigh/pivotlow/valuewhen` 等、基础 `math.*`、`color.from_gradient`、文本格式化和部分 `str.*` 查找、替换、截取、大小写函数。数组支持 `array.from`、`array.new<类型>`、`array.new_float` 等构造方式，及 `push`、`unshift`、`insert`、`size`、`get`、`set`、`indexof`、`lastindexof`、`includes`、`remove`、`shift`、`pop`、`clear`、`copy`、`concat`、`first`、`last`、`reverse`、`sum`、`avg`、`min`、`max`、`sort`、`sort_indices`、`fill`、`join`、`variance`、`stdev`、`median`、`range` 的函数和方法写法；支持矩形对象的 `get_top/get_bottom` 方法、文字大小及水平对齐。数组和运算量有安全上限。支持 `//` 注释、三引号文本与部分跨行写法；不支持块注释。可在图表运行指标，以及指标导入的库函数。
+- 指标源码及其库版本一致时，添加、编辑、图表和回放可共用内存中的编译结果。一个指标可以复用相同行情和收线状态上的跨周期结果。回放先按播放时刻截取数据，再检查缓存。使用当前时钟或日历聚合的跨周期计算会重新执行。
 - 常规脚本初次计算使用最近至多 **5,000 根已加载 K 线**。需要会话基线的矩阵脚本可预热更早历史。`bar_index` 从计算样本的第一根算起。实时 K 线更新从前一根收线状态重新执行，保留 `varip`，并回滚尚未确认的普通变量、数组、基础映射、矩阵、自定义对象和绘图；不同脚本在受限的后台线程中独立计算。`barstate.isnew/isrealtime/ishistory/isconfirmed/islastconfirmedhistory` 区分接收到的历史和实时更新。当前券商接口提供的是图表 K 线快照，可能合并或丢失中间更新；`varip` 只统计软件实际处理的更新，不能保证逐笔一致。最新 K 线是否收线仍结合行情时间或新 K 线推断；数据断流时确认可能延迟。隐藏已运行的指标时保留其增量计算状态。行情按原顺序追加时会复用已提交状态并计算新柱。同周期回放可复用历史前缀，推进时同时重算原先的最后一根。需要按新截止时刻重新对齐的跨周期行情、旧柱修正、重新加载或切换品种周期会重建。为保持状态，顺序追加可暂保留最多 256 根超出历史窗口的旧柱。数据源没有成交量时 `volume` 为 `na`。
-- 每份源码最多 131,072 个字符和 32,768 个词法记号。每类线、矩形和标签可配置至 500 个对象。常用 `ta.*` 周期为 1–5,000，基础状态调用实例最多 256 个，内置库可使用额外额度。普通指标可在「输入 → 计算根数」中指定最多 20,000 根已加载历史，`0` 使用默认历史。历史预热按单根 K 线检查计算量，单柱超限会报告出错行。各图表周期各自预热，实时更新可复用上一根已收线状态。绘图非常密集时会省略部分几何或文字，极端价格也不会拉伸主图交易价格轴。可用 `show_last` 或减少对象数量。保存时会显示语法或不支持调用的行号，依赖行情才出现的运行错误显示在图表上，其他指标照常工作。
+- 每份源码最多 131,072 个字符和 32,768 个词法记号。每类线、矩形和标签可配置至 500 个对象。常用 `ta.*` 周期为 1–5,000，基础状态调用实例最多 256 个。普通指标可在「输入 → 计算根数」中指定最多 20,000 根已加载历史，`0` 使用默认历史。历史预热按单根 K 线检查计算量，单柱超限会报告出错行。各图表周期各自预热，实时更新可复用上一根已收线状态。绘图非常密集时会省略部分几何或文字，极端价格也不会拉伸主图交易价格轴。可用 `show_last` 或减少对象数量。保存时会显示语法或不支持调用的行号，依赖行情才出现的运行错误显示在图表上，其他指标照常工作。
 
 `map` 和 `matrix` 目前仅支持构造及部分读取、写入、复制方法。部分复杂类型与限定符组合仍待支持。
 

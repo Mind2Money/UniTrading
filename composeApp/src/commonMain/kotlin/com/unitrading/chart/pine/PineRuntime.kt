@@ -348,8 +348,7 @@ internal class PineRuntime(
     private var callSiteCount = 0
     private var intrabarCount = 0
     private var functions = PineFunctions(instrument.tickSize / factor,
-        (instrument.priceDecimals - instrument.tickSize.toString().takeLastWhile { it == '0' }.length).coerceIn(0, 10),
-        additionalSites = script.program.additionalTaSites)
+        (instrument.priceDecimals - instrument.tickSize.toString().takeLastWhile { it == '0' }.length).coerceIn(0, 10))
     private var objects = PineObjects(script.lineLimit, script.labelLimit, script.boxLimit, script.polylineLimit)
     private var arrays = PineArrays(objects, script.program.version)
     private var records = PineRecords()
@@ -364,7 +363,7 @@ internal class PineRuntime(
         }
     }
     private var tables = PineTables(script.overlay)
-    private val securityArrays = mutableMapOf<PineSecurityArray, PineArray>()
+    private val securityObjects = mutableMapOf<PineSecurityObject, Any>()
     private var visuals = PineVisuals(script.overlay, candles, factor)
     private val states = PineBarState().let { initial -> Array(candles.size) { initial } }
     private var intrabarSeeds: Map<String, PineIntrabarValue> = emptyMap()
@@ -437,7 +436,11 @@ internal class PineRuntime(
         appliedSeeds.clear()
         restoredArrays.clear()
         if (seeds.fields.isNotEmpty()) records.restoreIntrabar(seeds.fields, ::restoreIntrabarValue)
-        block(script.program.statements, scope)
+        try {
+            block(script.program.statements, scope)
+        } catch (error: PineException) {
+            throw script.program.locate(error)
+        }
     }
 
     fun result(): PineResult {
@@ -481,7 +484,10 @@ internal class PineRuntime(
         copy.objects = objects.checkpoint()
         val (newArrays, references) = arrays.checkpoint(copy.objects)
         copy.arrays = newArrays
-        securityArrays.forEach { (source, result) -> references[result]?.let { copy.securityArrays[source] = it } }
+        securityObjects.forEach { (source, result) ->
+            if (result is PineArray) references[result]?.let { copy.securityObjects[source] = it }
+            else copy.securityObjects[source] = result
+        }
         copy.records = records.checkpoint(references)
         copy.collections = collections.checkpoint(copy.objects, references)
         fun cloneScope(original: Scope, target: Scope) {
@@ -1377,7 +1383,7 @@ internal class PineRuntime(
         }
         if (requestedInstrument == null) {
             val ignore = argument("ignore_invalid_symbol")?.let { pineTruth(eval(it, scope), call.line) } ?: false
-            if (!ignore) throw PineException("无法匹配期货连续品种：$symbol", call.line)
+            if (!ignore) throw PineException("当前券商品种目录中找不到 $symbol", call.line)
             return if (lower) intrabarArrays(call, scope, emptyList(), invalid = true)
                 else script.securityTypes["${scope.key}:${call.id}"].pineMissingValue()
         }
@@ -1416,9 +1422,20 @@ internal class PineRuntime(
         return receiveSecurityValue(result, call.line)
     }
 
+    internal fun securityRecordFields(ref: PineRecordRef, line: Int): Map<String, Any?> = records.fieldsForRequest(ref, line)
+
     private fun receiveSecurityValue(value: Any?, line: Int): Any? = when (value) {
-        is PineSecurityArray -> securityArrays.getOrPut(value) { arrays.create(value.kind, value.values, line, charge, requested = true) }
-        is PineTuple -> if (value.values.any { it is PineSecurityArray || it is PineTuple }) {
+        is PineSecurityArray -> securityObjects.getOrPut(value) {
+            val values = if (value.kind in pineIntrabarScalarTypes) value.values else value.values.map { receiveSecurityValue(it, line) }
+            arrays.create(value.kind, values, line, charge, requested = true)
+        }
+        is PineSecurityRecord -> securityObjects.getOrPut(value) {
+            charge(value.fields.size)
+            val fields = value.fields.mapValuesTo(linkedMapOf()) { (_, field) -> receiveSecurityValue(field, line) }
+            if (value.kind == "chart.point") records.receivePoint(fields, line)
+            else records.create(script.userTypes.getValue(value.kind), fields, line)
+        }
+        is PineTuple -> if (value.values.any { it is PineSecurityObject || it is PineTuple }) {
             PineTuple(value.values.map { receiveSecurityValue(it, line) })
         } else value
         else -> value
@@ -1433,11 +1450,15 @@ internal class PineRuntime(
             is PineSecurityType.Tuple -> PineTuple(type.items.mapIndexed { index, member ->
                 columns(member, data.map { (it as? PineTuple)?.values?.getOrNull(index) })
             })
-            else -> if (invalid) null else arrays.create(when (type) {
-                PineSecurityType.BooleanValue -> "bool"
-                is PineSecurityType.Value -> type.kind
-                else -> "float"
-            }, data, call.line, charge, requested = true)
+            else -> if (invalid) null else {
+                val kind = when (type) {
+                    PineSecurityType.BooleanValue -> "bool"
+                    is PineSecurityType.Value -> type.kind
+                    else -> "float"
+                }
+                val values = if (kind in pineIntrabarScalarTypes) data else data.map { receiveSecurityValue(it, call.line) }
+                arrays.create(kind, values, call.line, charge, requested = true)
+            }
         }
         return columns(script.securityTypes["${scope.key}:${call.id}"], rows)
     }

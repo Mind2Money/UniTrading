@@ -9,19 +9,23 @@ import kotlinx.coroutines.withContext
 
 /** Parsed programs are immutable. Each chart still owns its runtime, inputs, and market data. */
 internal class PineCompileCache(private val maxEntries: Int = 32, private val maxCharacters: Int = 4 * MAX_PINE_SOURCE_LENGTH) {
+    private data class Source(val text: String, val libraries: Map<String, String>)
+    private data class Compiled(val code: PineScript, val cost: Int)
+
     private val mutex = Mutex()
-    private val programs = linkedMapOf<String, PineScript>()
-    private val compiling = mutableMapOf<String, CompletableDeferred<PineScript>>()
+    private val programs = linkedMapOf<Source, Compiled>()
+    private val compiling = mutableMapOf<Source, CompletableDeferred<PineScript>>()
     private var characters = 0
 
-    suspend fun compile(source: String): PineScript {
+    suspend fun compile(source: String, libraries: Map<String, String> = emptyMap()): PineScript {
+        val key = Source(source, if ("import" in source) libraries.toMap() else emptyMap())
         var owner = false
         val pending = mutex.withLock {
-            programs.remove(source)?.let { hit ->
-                programs[source] = hit
-                return hit
+            programs.remove(key)?.let { hit ->
+                programs[key] = hit
+                return hit.code
             }
-            compiling.getOrPut(source) {
+            compiling.getOrPut(key) {
                 owner = true
                 CompletableDeferred()
             }
@@ -29,21 +33,23 @@ internal class PineCompileCache(private val maxEntries: Int = 32, private val ma
         if (!owner) return pending.await()
 
         // Compile outside the lock. Publish even if the first chart closed while other charts waited.
-        val result = runCatching { compilePine(source) }
+        val result = runCatching { compilePine(source, key.libraries) }
         withContext(NonCancellable) {
             mutex.withLock {
                 result.getOrNull()?.let { program ->
-                    if (source.length <= maxCharacters && maxEntries > 0) {
-                        programs[source] = program
-                        characters += source.length
+                    val cost = source.length + program.program.libraryLocations.sumOf {
+                        (pineBundledLibraries[it.path] ?: key.libraries[it.path]).orEmpty().length
+                    }
+                    if (cost <= maxCharacters && maxEntries > 0) {
+                        programs[key] = Compiled(program, cost)
+                        characters += cost
                         while (programs.size > maxEntries || characters > maxCharacters) {
                             val oldest = programs.keys.first()
-                            programs.remove(oldest)
-                            characters -= oldest.length
+                            characters -= programs.remove(oldest)!!.cost
                         }
                     }
                 }
-                compiling.remove(source)
+                compiling.remove(key)
                 pending.completeWith(result)
             }
         }

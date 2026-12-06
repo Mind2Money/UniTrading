@@ -44,7 +44,8 @@ private data class ChartPineWorker(val historyLimit: Int = 0, val footprint: Boo
 private data class ChartPineInput(val bars: List<Candle>, val confirmed: Boolean, val live: Boolean,
     val feeds: Map<Timeframe, List<Candle>>, val clock: Long?, val replayPartialFrames: Set<Timeframe>, val unavailable: Map<Timeframe, String>,
     val crossInstruments: List<Instrument>, val crossFeeds: Map<Pair<String, Timeframe>, List<Candle>>,
-    val crossUnavailable: Map<Pair<String, Timeframe>, String>, val warmup: List<Candle>, val tape: OrderFlowSnapshot?)
+    val crossUnavailable: Map<Pair<String, Timeframe>, String>, val warmup: List<Candle>, val tape: OrderFlowSnapshot?,
+    val replayCrossPartialFrames: Set<Pair<String, Timeframe>>)
 
 @Composable
 internal fun rememberChartPine(
@@ -58,11 +59,13 @@ internal fun rememberChartPine(
     crossUnavailable: Map<Pair<String, Timeframe>, String> = emptyMap(), onCrossRequests: ((Set<Pair<String, Timeframe>>) -> Unit)? = null,
     warmup: List<Candle> = emptyList(), onWarmupRequest: ((Int) -> Unit)? = null,
     footprintTape: OrderFlowSnapshot? = null, onFootprintRequest: ((Boolean) -> Unit)? = null,
+    libraries: Map<String, String> = emptyMap(),
+    replayCrossPartialFrames: Set<Pair<String, Timeframe>> = emptySet(),
 ): Map<String, ChartPineRun> {
     val configs = remember(settings) { settings.filter { it.kind == IndicatorKind.PINE } }
     val active by rememberUpdatedState(activeIds)
     val input = ChartPineInput(candles, lastBarConfirmed, realtime, securityFeeds, asOf, replayPartialFrames, unavailable,
-        crossInstruments, crossFeeds, crossUnavailable, warmup, footprintTape)
+        crossInstruments, crossFeeds, crossUnavailable, warmup, footprintTape, replayCrossPartialFrames)
     // Collect the newest chart state once. Each indicator can advance independently or skip superseded inputs.
     val inputs = remember(accountKey, instrument, timeframe, sessionKey, regular, electronic) { MutableStateFlow(input) }
     SideEffect { inputs.value = input }
@@ -72,7 +75,8 @@ internal fun rememberChartPine(
     val reportFootprint by rememberUpdatedState(onFootprintRequest)
     val workers = mutableMapOf<String, ChartPineWorker>()
     key(accountKey, instrument, timeframe, chartForeground, chartBackground, sessionKey, regular, electronic) {
-        for (config in configs) key(config.id, config.pineSource, config.pineInputs) {
+        for (config in configs) key(config.id, config.pineSource, config.pineInputs,
+            libraries.takeIf { config.pineSource?.contains("import") == true }) {
             var worker by remember { mutableStateOf(ChartPineWorker()) }
             workers[config.id] = worker
             LaunchedEffect(Unit) {
@@ -81,7 +85,7 @@ internal fun rememberChartPine(
                 val job = coroutineContext[Job]!!
                 val session = try {
                     pineWorkers.execute {
-                        val script = pineCompileCache.compile(config.pineSource ?: DEFAULT_PINE_SOURCE)
+                        val script = pineCompileCache.compile(config.pineSource ?: DEFAULT_PINE_SOURCE, libraries)
                         PineRealtimeSession(script, instrument, timeframe, chartForeground, chartBackground, config.pineInputs,
                             checkCancelled = { job.ensureActive() })
                     }
@@ -99,7 +103,7 @@ internal fun rememberChartPine(
                             val context = PineSecurityContext(input.feeds, regular, electronic, sessionKey != null, input.clock,
                                 input.replayPartialFrames, input.unavailable, instruments = input.crossInstruments,
                                 crossFeeds = input.crossFeeds, crossUnavailable = input.crossUnavailable, footprintTape = input.tape,
-                                targetCache = targetCache)
+                                targetCache = targetCache, replayCrossPartialFrames = input.replayCrossPartialFrames)
                             fun outcome(result: PineResult? = null, message: String? = null) =
                                 ChartPineRun(result, message, session.evaluatedBars, context.requested.toSet(), context.crossRequested.toSet())
                             try {

@@ -138,13 +138,11 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
  * first valid input; RMA/ATR/RSI use Wilder seeds. Changing a normally simple Wilder length reseeds
  * from recent inputs. An explicit `na` length masks the result without discarding the source history.
  */
-internal class PineFunctions(private val minimumTick: Double = Double.NaN, private val tickDecimals: Int = 0,
-    private val additionalSites: Int = 0) {
+internal class PineFunctions(private val minimumTick: Double = Double.NaN, private val tickDecimals: Int = 0) {
     private val sites = mutableMapOf<Int, Site>()
-    private val siteLimit = MAX_TA_SITES + additionalSites
 
     /** A realtime execution must start from the last closed bar's function state. */
-    fun checkpoint(): PineFunctions = PineFunctions(minimumTick, tickDecimals, additionalSites).also { copy ->
+    fun checkpoint(): PineFunctions = PineFunctions(minimumTick, tickDecimals).also { copy ->
         sites.forEach { (id, site) -> copy.sites[id] = site.checkpoint() }
     }
 
@@ -462,7 +460,7 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
     private inline fun <reified S : Site> site(id: Int, args: PineArgs, create: () -> S): S {
         val existing = sites[id]
         if (existing != null) return existing as? S ?: args.error("Pine 函数位置重复")
-        if (sites.size >= siteLimit) args.error("有状态 Pine 函数位置不能超过 $siteLimit 个")
+        if (sites.size >= MAX_TA_SITES) args.error("有状态 Pine 函数位置不能超过 $MAX_TA_SITES 个")
         return create().also { sites[id] = it }
     }
 }

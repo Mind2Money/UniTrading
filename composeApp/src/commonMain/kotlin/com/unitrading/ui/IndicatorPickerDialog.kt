@@ -39,7 +39,7 @@ import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
 import kotlinx.coroutines.launch
 
 private enum class IndicatorSection(val label: String, val tag: String) {
-    FAVORITES("收藏指标", "favorites"), BUILT_IN("内置指标", "built-in"), PINE("Pine 指标", "pine")
+    FAVORITES("收藏指标", "favorites"), BUILT_IN("内置指标", "built-in"), PINE("Pine 指标", "pine"), PINE_LIBRARY("Pine 库", "pine-library")
 }
 
 private data class IndicatorFeedback(val text: String, val isError: Boolean)
@@ -55,16 +55,21 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
     var section by remember { mutableStateOf(IndicatorSection.FAVORITES) }
     var query by remember { mutableStateOf("") }
     var source by remember { mutableStateOf("") }
+    var librarySource by remember { mutableStateOf("") }
+    var libraryPath by remember { mutableStateOf("") }
     var working by remember { mutableStateOf(false) }
     var sorting by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<IndicatorFeedback?>(null) }
     val chartFull = chart.indicators.size >= IndicatorSettings.MAX_INDICATORS
+    val editingLibrary = section == IndicatorSection.PINE_LIBRARY
+    val editingSource = editingLibrary || section == IndicatorSection.PINE
 
     fun changeSource(value: String) {
         if (value.length > MAX_PINE_SOURCE_LENGTH) {
             feedback = IndicatorFeedback("Pine 源码最多 $MAX_PINE_SOURCE_LENGTH 个字符。", true)
         } else {
-            source = value.removePrefix("\uFEFF")
+            if (editingLibrary) librarySource = value.removePrefix("\uFEFF")
+            else source = value.removePrefix("\uFEFF")
             feedback = null
         }
     }
@@ -117,12 +122,12 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                         }
                         VerticalDivider()
                         Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = if (narrow) 10.dp else 20.dp)) {
-                            if (section != IndicatorSection.PINE) {
+                            if (!editingSource) {
                                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp)
                                     .testTag("indicator-search"), label = { Text("搜索指标") }, singleLine = true,
                                     leadingIcon = { Icon(AppIcons.Search, contentDescription = null) })
                             }
-                            val currentFeedback = feedback ?: if (chartFull) IndicatorFeedback(
+                            val currentFeedback = feedback ?: if (chartFull && !editingLibrary) IndicatorFeedback(
                                 "当前图表已添加 ${IndicatorSettings.MAX_INDICATORS} 个指标。", false) else null
                             currentFeedback?.let {
                                 Text(it.text, Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)
@@ -133,7 +138,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                             }
                             key(section) {
                                 val search = query.trim()
-                                val builtIns = if (section == IndicatorSection.PINE) emptyList() else IndicatorKind.entries.filter {
+                                val builtIns = if (editingSource) emptyList() else IndicatorKind.entries.filter {
                                     it != IndicatorKind.PINE && (section == IndicatorSection.BUILT_IN || it in shelf.favorites) &&
                                         (it.label.contains(search, ignoreCase = true) || it.title.contains(search, ignoreCase = true))
                                 }
@@ -143,10 +148,19 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                 }
                                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (section == IndicatorSection.PINE) item {
+                                    if (editingSource) item {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            OutlinedTextField(source, ::changeSource, Modifier.fillMaxWidth().testTag("indicator-pine-add-source"),
-                                                label = { Text("Pine 源码") }, placeholder = { Text("粘贴 Pine Script 源码") },
+                                            if (editingLibrary) {
+                                                OutlinedTextField(libraryPath, { libraryPath = it; feedback = null },
+                                                    Modifier.fillMaxWidth().testTag("pine-library-path"), enabled = !working,
+                                                    label = { Text("作者/库名/版本") }, placeholder = { Text("MyName/Signals/1") },
+                                                    singleLine = true, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
+                                            }
+                                            val scriptText = if (editingLibrary) librarySource else source
+                                            OutlinedTextField(scriptText, ::changeSource,
+                                                Modifier.fillMaxWidth().testTag(if (editingLibrary) "pine-library-source" else "indicator-pine-add-source"),
+                                                label = { Text(if (editingLibrary) "Pine 库源码" else "Pine 源码") },
+                                                placeholder = { Text(if (editingLibrary) "粘贴带 library() 的源码" else "粘贴 Pine Script 源码") },
                                                 enabled = !working, minLines = 4, maxLines = if (narrow) 7 else 11,
                                                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
                                                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
@@ -158,13 +172,26 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                 OutlinedButton(importFile, Modifier.testTag("indicator-pine-import"), enabled = !working) {
                                                     Text("导入 .pine / .txt")
                                                 }
-                                                Button({
-                                                    val input = source
-                                                    perform("已添加到图表并保存源码。") {
-                                                        library.addPine(controller, input).also { if (it == null) source = "" }
+                                                if (editingLibrary) {
+                                                    Button({
+                                                        val path = libraryPath
+                                                        val input = librarySource
+                                                        perform("Pine 库已编译并保存。") {
+                                                            library.installPineLibrary(path, input).also { if (it == null) librarySource = "" }
+                                                        }
+                                                    }, Modifier.testTag("install-pine-library"),
+                                                        enabled = !working && libraryPath.isNotBlank() && librarySource.isNotBlank()) {
+                                                        Text(if (working) "编译中…" else "编译并保存")
                                                     }
-                                                }, Modifier.testTag("indicator-pine-add"), enabled = !working && !chartFull && source.isNotBlank()) {
-                                                    Text(if (working) "处理中…" else "添加到图表")
+                                                } else {
+                                                    Button({
+                                                        val input = source
+                                                        perform("已添加到图表并保存源码。") {
+                                                            library.addPine(controller, input).also { if (it == null) source = "" }
+                                                        }
+                                                    }, Modifier.testTag("indicator-pine-add"), enabled = !working && !chartFull && source.isNotBlank()) {
+                                                        Text(if (working) "处理中…" else "添加到图表")
+                                                    }
                                                 }
                                             }
                                             if (scripts.isNotEmpty()) {
@@ -173,7 +200,13 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                             }
                                         }
                                     }
-                                    if (section != IndicatorSection.PINE && builtIns.isEmpty() && scripts.isEmpty()) item {
+                                    if (editingLibrary) {
+                                        items(shelf.pineLibraries.keys.sorted(), key = { it }) { path ->
+                                            Text(path, Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("saved-pine-library"),
+                                                style = MaterialTheme.typography.bodyMedium)
+                                        }
+                                    }
+                                    if (!editingSource && builtIns.isEmpty() && scripts.isEmpty()) item {
                                         Text(if (search.isEmpty()) "尚未收藏指标" else "没有匹配的指标", Modifier.padding(top = 12.dp),
                                             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                                     }
@@ -212,7 +245,7 @@ private fun IndicatorSectionButton(item: IndicatorSection, selected: Boolean, co
     val icon: ImageVector = when (item) {
         IndicatorSection.FAVORITES -> AppIcons.StarBorder
         IndicatorSection.BUILT_IN -> AppIcons.TrendingUp
-        IndicatorSection.PINE -> AppIcons.Tune
+        IndicatorSection.PINE, IndicatorSection.PINE_LIBRARY -> AppIcons.Tune
     }
     Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().testTag("indicator-section-${item.tag}").semantics { this.selected = selected },
         enabled = enabled, shape = MaterialTheme.shapes.medium,

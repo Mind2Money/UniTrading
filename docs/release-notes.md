@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- Pine v6 指标可编译执行本机保存的库源码。支持按版本导入、解析依赖、隔离命名空间及导出函数、方法、类型、枚举和常量。内置库使用同一编译流程。
+- 跨周期请求可按券商品种代码读取行情，传输自定义数据对象，并限制回放中的数据读取时点。
 - 补齐 Pine v6 的 59 个原生 `ta` 函数和 10 个序列变量。按 TradingView 逐柱结果修正均线预热、缺值、极值、百分位、布林带宽度和整数中位数，并新增历史、跨周期及实时更新的数值对照测试。
 - 常规 `ta` 周期上限为 5,000，基础状态调用实例上限为 256。普通指标默认计算最近 5,000 根已加载 K 线，可在「输入 → 计算根数」中按指标设至 20,000 根。滚动窗口按需增长。
 - Pine 支持普通函数重载、对象基本类型和基本类型数组的 `varip` 字段及 `dynamic_requests=false`。局部历史在跳过柱时读取截至目标偏移最近提交的值，布尔表达式历史缺值返回 `false`。
@@ -46,6 +48,8 @@
 
 ## English
 
+- Compile and run local Pine v6 library sources with version-pinned imports, transitive dependencies, isolated namespaces, and exported functions, methods, types, enums, and constants. Bundled libraries use the same compiler.
+- Resolve cross-timeframe requests against the broker symbol catalog, transfer user-defined data objects, and bound replay requests to revealed market data.
 - Implement all 59 native Pine v6 `ta` functions and 10 series variables. Align warm-up, missing values, extrema, percentile ranks, Bollinger Band Width, and integer-input medians with observed TradingView results. Add historical, higher-timeframe, and intrabar comparisons.
 - Raise the ordinary `ta` period limit to 5,000 and the base stateful call limit to 256. Standard indicators initially use up to 5,000 loaded bars and can opt into up to 20,000 in Inputs. Rolling windows grow as needed.
 - Support Pine function overloads, intrabar fields for fundamental values and arrays, and static data requests. Local history reads the last value committed by the requested offset, and missing boolean history returns false.

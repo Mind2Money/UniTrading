@@ -51,4 +51,22 @@ class IndicatorPickerUiTest {
         waitUntil(timeoutMillis = 5_000) { chart.settings.value.indicators.size == 1 }
         assertEquals("MACD", chart.settings.value.indicators.single().kind.name)
     }
+
+    @Test fun phoneInstallsAPineLibraryAndAddsAnIndicatorThatImportsIt() = runDesktopComposeUiTest(width = 360, height = 640) {
+        openPicker()
+        onNodeWithTag("indicator-section-pine-library").performClick().assertIsSelected()
+        val path = "Test/Levels/1"
+        val module = "//@version=6\nlibrary(\"Levels\")\nexport level(float price) => price + 1"
+        onNodeWithTag("pine-library-path").performTextInput(path)
+        onNodeWithTag("pine-library-source").performTextInput(module)
+        onNodeWithTag("install-pine-library").performClick()
+        waitUntil(timeoutMillis = 5_000) { library.settings.value.pineLibraries[path] == module }
+        onNodeWithTag("indicator-section-pine").performClick().assertIsSelected()
+        val indicator = source.replace("plot(close)", "import $path\nplot(Levels.level(close))")
+        onNodeWithTag("indicator-pine-add-source").performTextInput(indicator)
+        onNodeWithTag("indicator-pine-add").performClick()
+        waitUntil(timeoutMillis = 5_000) { chart.settings.value.indicators.size == 1 }
+        assertEquals(indicator, IndicatorController(store).settings.value.indicators.single().pineSource)
+        assertEquals(module, IndicatorLibrary(store).settings.value.pineLibraries[path])
+    }
 }

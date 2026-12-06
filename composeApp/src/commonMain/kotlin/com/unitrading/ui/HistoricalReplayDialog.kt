@@ -280,6 +280,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     var showHistory by remember { mutableStateOf(true) }
     val indicatorController = remember { IndicatorController(MemorySnapshotStore()) }
     val localIndicatorLibrary = indicatorLibrary ?: remember { IndicatorLibrary(MemorySnapshotStore()) }
+    val indicatorLibrarySettings by localIndicatorLibrary.settings.collectAsState()
+    val pineLibraries = indicatorLibrarySettings.pineLibraries
     val objectLayers = remember { ChartObjectLayers(MemorySnapshotStore()) }
     val indicatorSettings by indicatorController.settings.collectAsState()
     val scope = rememberCoroutineScope()
@@ -1068,12 +1070,13 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         }
                         val pineCrossFeeds = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
                         val pineCrossUnavailable = mutableMapOf<Pair<String, Timeframe>, String>()
+                        val pineCrossPartial = mutableSetOf<Pair<String, Timeframe>>()
                         for ((symbol, target) in pineCrossRequests) {
                             val pair = symbol to target
                             val other = products.firstOrNull { it.instrument.symbol == symbol }
                             if (other == null || target.seconds < sourceFrame.seconds || target.seconds >= Timeframe.DAY ||
                                 target.seconds % sourceFrame.seconds != 0) {
-                                pineCrossUnavailable[pair] = "跨品种回放需要已选期货及可由回放原始周期合成的日内周期"
+                                pineCrossUnavailable[pair] = "跨品种回放需要已选品种及可由回放原始周期合成的日内周期"
                                 continue
                             }
                             val raw = other.revealed(replayEnd)
@@ -1083,7 +1086,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 replayChartBars(raw, raw.lastIndex, sourceFrame, target, symbol, cellRegular, electronicTarget)
                             }.getOrNull()
                             if (bars.isNullOrEmpty()) pineCrossUnavailable[pair] = "所请求品种在当前回放时间没有可用 K 线"
-                            else pineCrossFeeds[pair] = bars
+                            else {
+                                pineCrossFeeds[pair] = bars
+                                pineCrossPartial.add(pair)
+                            }
                         }
                         val pineRevealed = remember(product, product.bars, product.earlier, replayEnd) { product.revealed(replayEnd) }
                         val pineDailyEnd = (replayEnd / dayMs + 2) * dayMs
@@ -1228,12 +1234,14 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     replayAxisSession = "$recordId:$cellRegular",
                                     pineReplayTime = replayEnd,
                                     pineSecurityFeeds = pineFeeds, pineReplayPartialFrames = pinePartial, pineUnavailableFrames = pineUnavailable,
+                                    pineLibraries = pineLibraries,
                                     pineWarmup = pineWarmup,
                                     onPineWarmupRequest = { pineWarmupLimit = it },
                                     pineElectronicSession = !cellRegular && historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(instrument.symbol),
                                     onPineSecurityRequests = { pineFrames = it },
                                     pineCrossInstruments = products.map { it.instrument },
                                     pineCrossFeeds = pineCrossFeeds, pineCrossUnavailable = pineCrossUnavailable,
+                                    pineReplayCrossPartialFrames = pineCrossPartial,
                                     onPineCrossRequests = { pineCrossRequests = it },
                                     showNavigation = false, showWatermark = true, chartTimeZone = input.zone,
                                     tradingDayDivider = tradingDayDivider, regularSession = cellRegular))
@@ -1474,7 +1482,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     if (showIndicators) {
         val edit = editingIndicator
         if (edit == null) IndicatorPickerDialog(indicatorController, localIndicatorLibrary) { showIndicators = false }
-        else IndicatorSettingsDialog(indicatorController, edit.first, edit.second) { showIndicators = false; editingIndicator = null }
+        else IndicatorSettingsDialog(indicatorController, edit.first, edit.second, pineLibraries) { showIndicators = false; editingIndicator = null }
     }
     lineToConfirm?.let { intent ->
         val action = intent.action

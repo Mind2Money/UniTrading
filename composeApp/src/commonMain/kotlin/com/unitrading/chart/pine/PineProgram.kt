@@ -4,23 +4,25 @@ internal const val MAX_PINE_SOURCE_LENGTH = 131_072
 
 internal fun pineSignature(required: Int, vararg parameters: String) = PineSignature(required, parameters.toList())
 
-internal class PineException(message: String, val line: Int) : IllegalArgumentException("第 $line 行：$message")
+internal class PineException(val detail: String, val line: Int, val library: String? = null) :
+    IllegalArgumentException("${library?.let { "$it · " }.orEmpty()}第 $line 行：$detail")
 
-internal fun parsePine(source: String): PineProgram {
-    if (source.length > MAX_PINE_SOURCE_LENGTH) {
-        throw PineException("脚本长度不能超过 $MAX_PINE_SOURCE_LENGTH 个字符", 1)
-    }
-    val lexer = PineLexer(source)
-    val linked = linkPineLibraries(lexer.lex())
-    return PineParser(linked.tokens).parse().copy(version = lexer.version ?: 6,
-        usesWallClock = linked.tokens.any { it.isSyntax("timenow") }, additionalTaSites = linked.additionalTaSites,
-        usesRightEdge = linked.tokens.any { it.isSyntax("last_bar_index") || it.isSyntax("last_bar_time") })
-}
+internal fun parsePine(source: String, libraries: Map<String, String> = emptyMap()): PineProgram =
+    linkPineProgram(source, libraries)
 
 internal data class PineProgram(
-    val statements: List<PineStmt>, val version: Int = 6, val usesWallClock: Boolean = false, val additionalTaSites: Int = 0,
-    val usesRightEdge: Boolean = false,
-)
+    val statements: List<PineStmt>, val version: Int = 6, val usesWallClock: Boolean = false,
+    val usesRightEdge: Boolean = false, val libraryImports: Map<String?, Set<String>> = emptyMap(),
+    val libraryLocations: List<PineLibraryLocation> = emptyList(), val libraryPrivateTypes: Set<String> = emptySet(),
+) {
+    fun locate(error: PineException): PineException {
+        if (error.library != null) return error
+        val location = libraryLocations.firstOrNull { error.line in it.lines } ?: return error
+        return PineException(error.detail, error.line - location.lines.first + 1, location.path)
+    }
+}
+
+internal data class PineLibraryLocation(val path: String, val lines: IntRange)
 
 internal data class PineArg(val name: String?, val value: PineExpr)
 internal data class PineParameter(val name: String, val type: String?, val qualifier: String?, val default: PineExpr?, val line: Int)
@@ -54,8 +56,10 @@ internal sealed interface PineStmt {
     data class TupleDeclare(val names: List<String>, val initializer: PineExpr, override val line: Int) : PineStmt
     data class Function(
         val name: String, val parameters: List<PineParameter>, val body: List<PineStmt>,
-        override val line: Int, val isMethod: Boolean = false,
-    ) : PineStmt
+        override val line: Int, val isMethod: Boolean = false, val library: String? = null, val exported: Boolean = false,
+    ) : PineStmt {
+        val methodName = if (library != null) name.substringAfter(':') else name
+    }
     data class Enum(val name: String, val members: List<PineEnumMember>, override val line: Int) : PineStmt
     data class TypeDef(val name: String, val fields: List<PineTypeField>, override val line: Int) : PineStmt {
         val intrabarFields = fields.filter { it.intrabar }
@@ -131,7 +135,7 @@ internal sealed interface PineExpr {
     /** Method calls include their receiver as the first positional argument. */
     data class Call(
         val name: String, val arguments: List<PineArg>, val id: Int, override val line: Int,
-        val isMethod: Boolean = false,
+        val isMethod: Boolean = false, val library: String? = null,
     ) : PineExpr
 }
 
@@ -145,73 +149,11 @@ private const val MAX_EXPRESSION_RECURSION = 64
 private const val MAX_EXPRESSION_DEPTH = 64
 private const val INDENT_WIDTH = 4
 
-private enum class Kind { WORD, NUMBER, STRING, COLOR, SYMBOL, NEWLINE, INDENT, DEDENT, EOF }
+internal enum class Kind { WORD, NUMBER, STRING, COLOR, SYMBOL, NEWLINE, INDENT, DEDENT, EOF }
 
-private data class Token(val kind: Kind, val text: String, val line: Int) {
+internal data class Token(val kind: Kind, val text: String, val line: Int) {
     fun isSyntax(value: String): Boolean = (kind == Kind.WORD || kind == Kind.SYMBOL) && text == value
     fun fail(message: String): Nothing = throw PineException(message, line)
-}
-
-private data class PineLinkedSource(val tokens: List<Token>, val additionalTaSites: Int = 0)
-
-/** Link the bundled, versioned API without rewriting user text or moving its line numbers. */
-private fun linkPineLibraries(tokens: List<Token>): PineLinkedSource {
-    if (tokens.none { it.isSyntax("import") }) return PineLinkedSource(tokens)
-    val aliases = mutableMapOf<String, PineBundledLibrary>()
-    val user = mutableListOf<Token>()
-    var depth = 0
-    var index = 0
-    while (index < tokens.lastIndex) {
-        val token = tokens[index++]
-        when (token.kind) {
-            Kind.INDENT -> depth++
-            Kind.DEDENT -> depth--
-            else -> Unit
-        }
-        if (!token.isSyntax("import")) {
-            user.add(token)
-            continue
-        }
-        if (depth != 0 || user.lastOrNull()?.kind?.let { it !in setOf(Kind.NEWLINE, Kind.DEDENT) } == true)
-            token.fail("import 只能单独写在脚本顶层")
-        val start = index
-        while (index < tokens.lastIndex && tokens[index].kind != Kind.NEWLINE) index++
-        val parts = tokens.subList(start, index)
-        if (parts.size !in listOf(5, 7) || !parts[0].isIdentifier() || !parts[1].isSyntax("/") ||
-            !parts[2].isIdentifier() || !parts[3].isSyntax("/") || parts[4].kind != Kind.NUMBER ||
-            parts.size == 7 && (!parts[5].isSyntax("as") || !parts[6].isIdentifier()))
-            token.fail("库导入格式应为 import 作者/库名/版本 [as 别名]")
-        val version = parts[4].text.toIntOrNull()?.takeIf { it > 0 } ?: token.fail("库版本必须是正整数")
-        val path = "${parts[0].text}/${parts[2].text}/$version"
-        val library = pineBundledLibraries[path] ?: token.fail("暂不支持导入库 $path")
-        val alias = parts.getOrNull(6)?.text ?: parts[2].text
-        if (alias in aliases) token.fail("库别名 $alias 重复")
-        aliases[alias] = library
-        if (index < tokens.lastIndex) index++
-    }
-    val linked = mutableListOf<Token>()
-    val seen = mutableSetOf<PineBundledLibrary>()
-    var line = tokens.last().line
-    fun addLibrary(library: PineBundledLibrary) {
-        if (!seen.add(library)) return
-        library.dependencies.forEach { addLibrary(pineBundledLibraries.getValue(it)) }
-        val code = PineLexer(library.source).lex()
-        linked.addAll(code.dropLast(1).map { it.copy(line = it.line + line) })
-        line += code.last().line
-    }
-    aliases.values.forEach(::addLibrary)
-    index = 0
-    while (index < user.size) {
-        val token = user[index]
-        val member = user.getOrNull(index + 2)
-        val exported = if (token.kind == Kind.WORD && user.getOrNull(index - 1)?.isSyntax(".") != true &&
-            user.getOrNull(index + 1)?.isSyntax(".") == true && member?.kind == Kind.WORD)
-            aliases[token.text]?.symbols?.get(member.text) else null
-        linked.add(if (exported == null) token else token.copy(text = exported))
-        index += if (exported == null) 1 else 3
-    }
-    linked.add(tokens.last())
-    return PineLinkedSource(linked, seen.sumOf { it.additionalTaSites })
 }
 
 private fun Char.isDigitAscii(): Boolean = this in '0'..'9'
@@ -219,7 +161,7 @@ private fun Char.isWordStart(): Boolean = this in 'a'..'z' || this in 'A'..'Z' |
 private fun Char.isWordPart(): Boolean = isWordStart() || isDigitAscii()
 private fun Char.isLineBreak(): Boolean = this == '\r' || this == '\n'
 
-private class PineLexer(private val source: String) {
+internal class PineLexer(private val source: String) {
     private val tokens = mutableListOf<Token>()
     private val delimiters = mutableListOf<Token>()
     private var position = if (source.startsWith('\uFEFF')) 1 else 0
@@ -448,19 +390,26 @@ private val declarationTypes = setOf("int", "float", "bool", "string", "color", 
     "footprint", "volume_row", "chart.point", "polyline", "linefill")
 private val reassignmentOperators = setOf(":=", "+=", "-=", "*=", "/=", "%=")
 private val arithmeticOperators = setOf("+", "-", "*", "/", "%")
-private val callNamespaces = setOf(
+internal val pineCallNamespaces = setOf(
     "array", "box", "chart", "color", "input", "label", "line", "linefill", "map", "math", "matrix",
     "polyline", "request", "runtime", "str", "ta", "table", "ticker", "timeframe", "footprint", "volume_row",
 )
 private val unsupportedWords = setOf("import", "export")
 private val syntaxWords = setOf("if", "else", "switch", "for", "while", "break", "continue", "to", "by", "in", "var", "varip", "const", "simple", "series", "enum", "method", "not", "and", "or", "true", "false")
-private fun Token.isIdentifier(): Boolean = kind == Kind.WORD && text !in syntaxWords && text !in unsupportedWords
+internal fun Token.isIdentifier(): Boolean = kind == Kind.WORD && text !in syntaxWords && text !in unsupportedWords
 
-private class PineParser(private val tokens: List<Token>) {
+internal class PineParseIds(var call: Int = 0, var history: Int = 0)
+
+internal class PineParser(
+    private val tokens: List<Token>,
+    private val ids: PineParseIds = PineParseIds(),
+    private val library: String? = null,
+    private val importedTypes: Set<String> = emptySet(),
+    private val importAliases: Set<String> = emptySet(),
+) {
     private var position = 0
-    private var nextCallId = 0
-    private var nextHistoryId = 0
     private val userTypes = mutableSetOf<String>()
+    val exports = mutableSetOf<PineStmt>()
     private val current: Token get() = tokens[position]
     private val next: Token get() = tokens.getOrElse(position + 1) { tokens.last() }
 
@@ -471,7 +420,26 @@ private class PineParser(private val tokens: List<Token>) {
     }
 
     private fun statements(depth: Int): List<PineStmt> = buildList {
-        while (current.kind != Kind.EOF && current.kind != Kind.DEDENT) add(statement(depth))
+        while (current.kind != Kind.EOF && current.kind != Kind.DEDENT) {
+            val export = current.takeIf { it.isSyntax("export") }
+            if (export != null) {
+                if (library == null || depth != 0) export.fail("export 只能写在 Pine 库顶层")
+                advance()
+            }
+            val parsed = statement(depth)
+            if (export != null) {
+                when (parsed) {
+                    is PineStmt.Function -> if (parsed.parameters.any { it.type == null || it.qualifier == "const" })
+                        export.fail("导出函数与方法须声明参数类型，可使用 simple 或 series 限定符")
+                    is PineStmt.TypeDef, is PineStmt.Enum -> Unit
+                    is PineStmt.Declare -> if (parsed.qualifier != "const" || parsed.declaredType !in setOf("int", "float", "bool", "string", "color"))
+                        export.fail("只允许导出基本类型的 const 常量")
+                    else -> export.fail("此声明不能导出")
+                }
+                exports += parsed
+            }
+            add(parsed)
+        }
     }
 
     private fun statement(depth: Int): PineStmt {
@@ -566,15 +534,15 @@ private class PineParser(private val tokens: List<Token>) {
         val name = typeIdentifier("类型")
         if (name in setOf("array", "matrix", "map") && match("<")) {
             val element = typeIdentifier("数组元素类型")
-            if (element !in declarationTypes && element !in userTypes) type.fail("不支持的数组元素类型 $element")
+            if (!knownType(element)) type.fail("不支持的数组元素类型 $element")
             val value = if (name == "map") {
                 expect(",", "map 类型需要键和值类型")
-                typeIdentifier("映射值类型").also { if (it !in declarationTypes && it !in userTypes) type.fail("不支持的映射值类型 $it") }
+                typeIdentifier("映射值类型").also { if (!knownType(it)) type.fail("不支持的映射值类型 $it") }
             } else null
             expect(">", "集合类型缺少 '>'")
             return "$name<$element${value?.let { ",$it" }.orEmpty()}>"
         }
-        if (name !in declarationTypes && name !in userTypes) type.fail("不支持类型标注 '$name'")
+        if (!knownType(name)) type.fail("不支持类型标注 '$name'")
         if (match("[")) {
             expect("]", "数组类型缺少 ']'")
             return "array<$name>"
@@ -584,20 +552,23 @@ private class PineParser(private val tokens: List<Token>) {
 
     private fun typeIdentifier(message: String): String {
         val name = identifier(message)
-        if (name != "chart" || !current.isSyntax(".") || next.text != "point") return name
+        if (!current.isSyntax(".") || next.kind != Kind.WORD ||
+            name !in importAliases && (name != "chart" || next.text != "point")) return name
         advance()
-        advance()
-        return "chart.point"
+        return "$name.${identifier(message)}"
     }
+
+    private fun knownType(name: String): Boolean = name in declarationTypes || name in userTypes || name in importedTypes
 
     private fun startsType(): Boolean {
         if (!current.isIdentifier()) return false
-        if (current.text == "chart" && next.isSyntax(".") && tokens.getOrNull(position + 2)?.text == "point") {
+        if (next.isSyntax(".") && (current.text in importAliases ||
+            current.text == "chart" && tokens.getOrNull(position + 2)?.text == "point")) {
             val suffix = tokens.getOrNull(position + 3) ?: return false
             return suffix.isIdentifier() || suffix.isSyntax("[") && tokens.getOrNull(position + 4)?.isSyntax("]") == true
         }
         return next.isIdentifier() || current.text in setOf("array", "matrix", "map") && next.isSyntax("<") ||
-            current.text in declarationTypes + userTypes && next.isSyntax("[") && tokens.getOrNull(position + 2)?.isSyntax("]") == true
+            knownType(current.text) && next.isSyntax("[") && tokens.getOrNull(position + 2)?.isSyntax("]") == true
     }
 
     private fun typeQualifier(): String? = when {
@@ -851,7 +822,7 @@ private class PineParser(private val tokens: List<Token>) {
             value = when {
                 match("[") -> {
                     if (value.node is PineExpr.History) token.fail("同一值不能连续使用两次历史引用 '[]'")
-                    val id = nextHistoryId++
+                    val id = ids.history++
                     val offset = expression(depth = depth + 1)
                     expect("]", "历史引用缺少 ']'")
                     branch(token, maxOf(value.depth, offset.depth)) {
@@ -926,10 +897,10 @@ private class PineParser(private val tokens: List<Token>) {
         }
         if (path in setOf("array.new", "matrix.new", "map.new") && match("<")) {
             val type = typeIdentifier("数组元素类型")
-            if (type !in declarationTypes && type !in userTypes) origin.fail("不支持的数组元素类型 $type")
+            if (!knownType(type)) origin.fail("不支持的数组元素类型 $type")
             val value = if (path == "map.new") {
                 expect(",", "map.new 需要键和值类型")
-                typeIdentifier("映射值类型").also { if (it !in declarationTypes && it !in userTypes) origin.fail("不支持的映射值类型 $it") }
+                typeIdentifier("映射值类型").also { if (!knownType(it)) origin.fail("不支持的映射值类型 $it") }
             } else null
             expect(">", "集合类型缺少 '>'")
             path += "<$type${value?.let { ",$it" }.orEmpty()}>"
@@ -940,14 +911,15 @@ private class PineParser(private val tokens: List<Token>) {
         }
         if (!match("(")) return Expr(PineExpr.Name(path, origin.line))
         val prefix = path.substringBeforeLast('.', "")
-        val receiver = if (prefix in pineDrawingEnumerations || prefix.isNotEmpty() && path.substringBefore('.') !in callNamespaces &&
-            !(prefix in userTypes && path.substringAfterLast('.') in setOf("new", "copy")))
+        val receiver = if (prefix in pineDrawingEnumerations || prefix.isNotEmpty() && prefix !in importAliases &&
+            path.substringBefore('.') !in pineCallNamespaces &&
+            !(knownType(prefix) && path.substringAfterLast('.') in setOf("new", "copy")))
             Expr(PineExpr.Name(prefix, origin.line)) else null
         return call(origin, path, depth, receiver)
     }
 
     private fun call(origin: Token, name: String, depth: Int, receiver: Expr? = null): Expr {
-        val id = nextCallId++
+        val id = ids.call++
         val arguments = mutableListOf<PineArg>()
         receiver?.let { arguments.add(PineArg(null, it.node)) }
         var childDepth = receiver?.depth ?: 0
