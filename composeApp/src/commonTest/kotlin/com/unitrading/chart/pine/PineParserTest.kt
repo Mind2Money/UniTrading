@@ -160,9 +160,10 @@ class PineParserTest {
         val assignment = assertIs<PineStmt.Assign>(statements.last())
         assertEquals(4, assignment.line)
         assertEquals("custom.function", assertIs<PineExpr.Call>(assignment.value).name)
-        for (type in listOf("int", "float", "bool", "string", "color", "line", "label", "box")) {
+        for (type in listOf("int", "float", "bool", "string", "color", "line", "label", "box", "linefill")) {
             val declaration = assertIs<PineStmt.Declare>(parsePine("$type x = na").statements.single())
             assertEquals("x", declaration.name)
+            assertEquals(type, declaration.declaredType)
             assertFalse(declaration.persistent)
         }
     }
@@ -173,7 +174,7 @@ class PineParserTest {
         assertRejected("//@version=5\nplot(close)", "仅支持 Pine v6", line = 1)
         assertRejected("//@version ???", "版本指令应写", line = 1)
         assertTrue(assertIs<PineStmt.Declare>(parsePine("varip int a = 1").statements.single()).intrabar)
-        assertRejected("linefill p = na", "类型标注 'linefill'", line = 1)
+        assertRejected("widget p = na", "类型标注 'widget'", line = 1)
         assertFailsWith<PineException> { parsePine("if true\n  x = 1") }
         assertRejected("if true\n    // a comment is not a body", "缺少缩进代码块", line = 1)
         assertRejected("plot(1)\nelse\n    plot(2)", "else 没有匹配", line = 2)

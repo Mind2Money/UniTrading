@@ -73,6 +73,10 @@ internal sealed interface PineDrawing {
         val extend: PineExtend, val color: Int?, val pattern: PineStroke, val width: Float, override val onPrice: Boolean,
     ) : PineDrawing
 
+    data class LineFill(val first: Line, val second: Line, val color: Int) : PineDrawing {
+        override val onPrice: Boolean get() = first.onPrice
+    }
+
     data class Box(
         val left: Double, val top: Double, val right: Double, val bottom: Double, val byTime: Boolean,
         val extend: PineExtend, val border: Int?, val borderPattern: PineStroke, val borderWidth: Float,

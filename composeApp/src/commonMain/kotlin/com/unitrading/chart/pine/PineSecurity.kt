@@ -16,8 +16,17 @@ import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Instant
 
 private const val MAX_SECURITY_FRAMES = 8
+internal const val MAX_PINE_REQUEST_DEPTH = 8
 
 internal class PineSecurityPending(val frame: Timeframe, val symbol: String? = null) : RuntimeException()
+
+internal data class PineRequestOrigin(
+    val script: PineScript,
+    val instrument: Instrument,
+    val resolution: PineResolution,
+    val candles: List<Candle>,
+    val intervals: List<PineSecurityWindow>?,
+)
 
 private val pineFuturesExchanges = mapOf(
     "ES" to "CME", "MES" to "CME", "NQ" to "CME", "MNQ" to "CME",
@@ -69,29 +78,35 @@ internal class PineSecurityContext(
         val acceptPartial: Boolean, val bars: PreparedBars)
 
     private val results = mutableMapOf<PineTargetSite, TargetResult>()
+    private val plans = mutableMapOf<Pair<String, Int>, PineTargetPlan>()
     private val preparedFeeds = mutableListOf<PreparedFeed>()
     private val historyUsesDeveloping = mutableSetOf<Timeframe>()
     private var resultScript: PineScript? = null
     private var chartWindows: PineChartWindows? = null
+    var usesNestedRequests = false
+        private set
+    var nestedRequestsUseChartSource = false
+        private set
 
     fun value(script: PineScript, call: PineExpr.Call, scopeKey: String, instrument: Instrument, chartFrame: Timeframe,
         chartBars: List<Candle>, chartBar: Int, state: PineBarState, target: PineResolution, expression: PineExpr,
         gaps: PineBarMerge, lookahead: PineBarMerge, foreground: Int, background: Int, inputs: Map<String, String>,
-        checkCancelled: () -> Unit, chartInstrument: Instrument = instrument, barsCount: Int = 0,
-        chartSource: List<Candle>? = null, chartIntervals: List<PineSecurityWindow>? = null): Any? {
-        val cross = chartInstrument.symbol != instrument.symbol
-        if (!cross && (lookahead == PineBarMerge.LOOKAHEAD_ON || target.aggregated))
+        checkCancelled: () -> Unit, origin: PineRequestOrigin, depth: Int, chartInstrument: Instrument = instrument,
+        barsCount: Int = 0, chartSource: List<Candle>? = null, chartIntervals: List<PineSecurityWindow>? = null): Any? {
+        val cross = origin.instrument.symbol != instrument.symbol
+        if (!cross && (lookahead == PineBarMerge.LOOKAHEAD_ON || target.aggregated || depth > 0))
             historyUsesDeveloping.add(target.sourceFrame)
         val (windows, values) = targetData(script, call, scopeKey, instrument, target, expression,
-            foreground, background, inputs, checkCancelled, cross = cross,
+            foreground, background, inputs, checkCancelled, origin, depth, cross = cross,
             barsCount = barsCount, chartSource = chartSource, sourceIntervals = chartIntervals.takeIf { chartSource != null })
         fun missing() = script.securityTypes["$scopeKey:${call.id}"].pineMissingValue()
-        if (windows.isEmpty()) throw PineSecurityPending(target.sourceFrame, instrument.symbol.takeIf { it != chartInstrument.symbol })
+        if (windows.isEmpty()) throw PineSecurityPending(target.sourceFrame, instrument.symbol.takeIf { cross })
         val baseWindow = chartIntervals?.get(chartBar) ?: chartWindow(chartBars, chartBar, chartFrame, chartInstrument)
         val previous = if (chartBar > 0)
             chartIntervals?.get(chartBar - 1) ?: chartWindow(chartBars, chartBar - 1, chartFrame, chartInstrument) else null
         val previousEnd = previous?.end ?: Long.MIN_VALUE
-        val realtimeBar = state.realtime || replay && chartBar == chartBars.lastIndex ||
+        val realtimeBar = state.realtime || replay && chartBar == chartBars.lastIndex &&
+            (depth == 0 || (asOf ?: baseWindow.start) < baseWindow.end) ||
             baseWindow.end == Long.MAX_VALUE && chartBar == chartBars.lastIndex && asOf != null
         if (baseWindow.end == Long.MAX_VALUE && !realtimeBar) return missing()
         val now = if (realtimeBar) (asOf ?: if (state.confirmed) baseWindow.end else baseWindow.start)
@@ -140,18 +155,20 @@ internal class PineSecurityContext(
 
     fun retainHistoricalRequests(previous: PineSecurityContext) {
         historyUsesDeveloping.addAll(previous.historyUsesDeveloping)
+        usesNestedRequests = usesNestedRequests || previous.usesNestedRequests
+        nestedRequestsUseChartSource = nestedRequestsUseChartSource || previous.nestedRequestsUseChartSource
     }
 
     fun intrabars(
         script: PineScript, call: PineExpr.Call, scopeKey: String, instrument: Instrument, chartFrame: Timeframe,
         chartBars: List<Candle>, chartBar: Int, state: PineBarState, target: PineResolution, expression: PineExpr,
         foreground: Int, background: Int, inputs: Map<String, String>, checkCancelled: () -> Unit,
-        chartInstrument: Instrument = instrument, sameContext: Boolean = false, barsCount: Int = 0,
+        origin: PineRequestOrigin, depth: Int, chartInstrument: Instrument = instrument, sameContext: Boolean = false, barsCount: Int = 0,
         chartIntervals: List<PineSecurityWindow>? = null,
     ): List<Any?> {
         val (windows, values) = targetData(script, call, scopeKey, instrument, target, expression, foreground, background,
-            inputs, checkCancelled, completeOnly = true, chartSource = chartBars.takeIf { sameContext },
-            cross = chartInstrument.symbol != instrument.symbol, barsCount = barsCount,
+            inputs, checkCancelled, origin, depth, completeOnly = true, chartSource = chartBars.takeIf { sameContext },
+            cross = origin.instrument.symbol != instrument.symbol, barsCount = barsCount,
             sourceIntervals = chartIntervals.takeIf { sameContext })
         val base = chartIntervals?.get(chartBar) ?: chartWindow(chartBars, chartBar, chartFrame, chartInstrument)
         // Replay uses only completed intrabars, even when a feed contains the finished future candle.
@@ -204,22 +221,28 @@ internal class PineSecurityContext(
     private fun targetData(
         script: PineScript, call: PineExpr.Call, scopeKey: String, instrument: Instrument, target: PineResolution,
         expression: PineExpr, foreground: Int, background: Int, inputs: Map<String, String>,
-        checkCancelled: () -> Unit, completeOnly: Boolean = false, chartSource: List<Candle>? = null, cross: Boolean = false,
+        checkCancelled: () -> Unit, origin: PineRequestOrigin, depth: Int,
+        completeOnly: Boolean = false, chartSource: List<Candle>? = null, cross: Boolean = false,
         barsCount: Int = 0, sourceIntervals: List<PineSecurityWindow>? = null,
     ): PineTargetSeries {
         if (replay && asOf == null) throw PineException("回放时间尚不可用，无法安全读取跨周期数据", call.line)
-        if (resultScript !== script) {
+        if (resultScript !== origin.script) {
             results.clear()
-            resultScript = script
+            plans.clear()
+            resultScript = origin.script
         }
+        val useOrigin = depth > 0 && !cross && target == origin.resolution
+        if (useOrigin) nestedRequestsUseChartSource = true
+        val localSource = chartSource ?: origin.candles.takeIf { useOrigin }
+        val localIntervals = sourceIntervals ?: origin.intervals.takeIf { chartSource == null && useOrigin }
         val site = PineTargetSite(scopeKey, call.id, target, completeOnly, instrument.symbol, barsCount)
         val cached = results[site]
-        if (cached != null && cached.chartSource === chartSource) return cached.series
+        if (cached != null && cached.chartSource === localSource) return cached.series
         val source = target.sourceFrame
-        val input = chartSource ?: requireFeed(source, instrument.symbol, cross, call.line)
+        val input = localSource ?: requireFeed(source, instrument.symbol, cross, call.line)
         if (cached == null && results.size >= 32) throw PineException("跨周期表达式上下文超过限制", call.line)
-        val acceptPartial = replay && !completeOnly && !cross && (chartSource != null || source in replayPartialFrames)
-        val supplied = sourceIntervals?.let { intervals ->
+        val acceptPartial = replay && !completeOnly && (localSource != null || !cross && source in replayPartialFrames)
+        val supplied = localIntervals?.let { intervals ->
             val first = if (replay && asOf != null) intervals.indexOfFirst {
                 if (completeOnly) it.end > asOf else it.start >= asOf
             } else -1
@@ -232,27 +255,34 @@ internal class PineSecurityContext(
         }?.bars ?: prepareBars(input, source, instrument.symbol, acceptPartial, checkCancelled).also {
             if (preparedFeeds.size < 32) preparedFeeds.add(PreparedFeed(input, source, instrument.symbol, acceptPartial, it))
         }
+        val expressionSite = scopeKey to call.id
+        fun createPlan() = pineSecurityScript(origin.script, expression, scopeKey, call.line)
+        val plan = plans.getOrPut(expressionSite) {
+            targetCache?.plan(origin.script, expressionSite, ::createPlan) ?: createPlan()
+        }
+        if (plan.nested) usesNestedRequests = true
+        fun evaluate() = evaluateTarget(plan.script, call, scopeKey, instrument, target, expression, foreground,
+            background, inputs, checkCancelled, data, barsCount, supplied != null, origin, depth)
         val series = when {
             data.candles.isEmpty() -> {
                 if (!completeOnly) throw PineSecurityPending(source, instrument.symbol.takeIf { cross })
                 emptyList<PineSecurityWindow>() to emptyList()
             }
-            targetCache != null && !target.aggregated && !script.usesWallClock -> {
+            targetCache != null && !target.aggregated && !script.usesWallClock && !plan.nested && supplied == null -> {
                 val confirmed = asOf == null || data.lastInterval.end <= asOf
-                val signature = PineTargetSignature(script, instrument, regular, electronic, confirmed, foreground, background, inputs)
-                targetCache.series(site, signature, data.candles) {
-                    evaluateTarget(script, call, instrument, target, expression, foreground, background, inputs, checkCancelled, data, barsCount, supplied != null)
-                }
+                val signature = PineTargetSignature(origin.script, instrument, regular, electronic, confirmed,
+                    foreground, background, inputs, replay)
+                targetCache.series(site, signature, data.candles, ::evaluate)
             }
-            else -> evaluateTarget(script, call, instrument, target, expression, foreground, background, inputs, checkCancelled, data, barsCount, supplied != null)
+            else -> evaluate()
         }
-        results[site] = TargetResult(chartSource, series)
+        results[site] = TargetResult(localSource, series)
         return series
     }
 
-    private fun evaluateTarget(script: PineScript, call: PineExpr.Call, instrument: Instrument, target: PineResolution,
+    private fun evaluateTarget(script: PineScript, call: PineExpr.Call, scopeKey: String, instrument: Instrument, target: PineResolution,
         expression: PineExpr, foreground: Int, background: Int, inputs: Map<String, String>, checkCancelled: () -> Unit,
-        source: PreparedBars, barsCount: Int, alreadyAggregated: Boolean,
+        source: PreparedBars, barsCount: Int, alreadyAggregated: Boolean, origin: PineRequestOrigin, depth: Int,
     ): PineTargetSeries {
         val bars: List<Candle>
         val intervals: List<PineSecurityWindow>
@@ -270,14 +300,18 @@ internal class PineSecurityContext(
         val first = if (barsCount == 0) 0 else maxOf(0, bars.size - barsCount)
         val sample = bars.subList(first, bars.size)
         val windows = intervals.subList(first, intervals.size)
-        val childScript = pineSecurityScript(script, expression, call.line)
-        val runtime = PineRuntime(childScript, sample, instrument, target.nominalFrame, foreground, background, false, inputs,
-            checkCancelled, frameResolution = target, frameWindows = windows, sessionRegular = regular)
+        val runtime = PineRuntime(script, sample, instrument, target.nominalFrame, foreground, background, false, inputs,
+            checkCancelled, this, frameResolution = target, frameWindows = windows, sessionRegular = regular,
+            requestOrigin = origin, requestDepth = depth + 1)
         val data = sample.indices.map { index ->
             checkCancelled()
-            runtime.step(index, PineBarState(last = index == sample.lastIndex,
-                confirmed = index != sample.lastIndex || asOf == null || windows[index].end <= asOf))
-            runtime.evaluateSecurityExpression(expression)
+            val last = index == sample.lastIndex
+            val confirmed = !last || asOf == null || windows[index].end <= asOf
+            runtime.step(index, PineBarState(last = last, confirmed = confirmed, realtime = !replay && !confirmed))
+            val value = runtime.evaluateSecurityExpression(expression, scopeKey)
+            if (!pineTargetValueIsPortable(value))
+                throw PineException("跨周期表达式暂只支持返回基本类型及其元组", call.line)
+            value
         }
         return windows to data
     }
@@ -395,79 +429,154 @@ internal fun PineSecurityType?.pineMissingValue(): Any? = when (this) {
     else -> null
 }
 
-/** Build a target context from the expression's immutable global dependencies, not from chart outputs. */
-private fun pineSecurityScript(script: PineScript, expression: PineExpr, line: Int): PineScript {
-    val declarations = linkedMapOf<String, PineStmt>()
-    script.program.statements.forEach { statement -> when (statement) {
-        is PineStmt.Declare -> declarations[statement.name] = statement
-        is PineStmt.TupleDeclare -> statement.names.filter { it != "_" }.forEach { declarations[it] = statement }
-        else -> Unit
-    } }
-    val names = mutableSetOf<String>()
-    val functions = mutableSetOf<String>()
-    fun visitExpression(expr: PineExpr) {
-        when (expr) {
-            is PineExpr.Name -> names.add(expr.path.substringBefore('.'))
-            is PineExpr.Call -> {
-                if (expr.name in setOf("request.security", "request.security_lower_tf", "request.footprint"))
-                    throw PineException("跨周期表达式暂不支持嵌套行情请求", expr.line)
-                if (expr.isMethod) throw PineException("跨周期表达式暂不支持方法调用", expr.line)
-                if (expr.name.startsWith("array.") || expr.name.startsWith("map.") || expr.name.startsWith("matrix.") ||
-                    expr.name.startsWith("line.") || expr.name.startsWith("box.") || expr.name.startsWith("label.") || expr.name.startsWith("table."))
-                    throw PineException("跨周期表达式暂不支持集合或绘图对象", expr.line)
-                functions.add(expr.name)
-                expr.arguments.forEach { visitExpression(it.value) }
-            }
-            is PineExpr.Field -> throw PineException("跨周期表达式暂不支持读取对象字段", expr.line)
-            is PineExpr.Unary -> visitExpression(expr.value)
-            is PineExpr.Binary -> { visitExpression(expr.left); visitExpression(expr.right) }
-            is PineExpr.Choose -> { visitExpression(expr.condition); visitExpression(expr.yes); visitExpression(expr.no) }
-            is PineExpr.History -> { visitExpression(expr.value); visitExpression(expr.offset) }
-            is PineExpr.Tuple -> expr.values.forEach(::visitExpression)
-            is PineExpr.IfValue, is PineExpr.SwitchValue, is PineExpr.LoopValue -> throw PineException("跨周期表达式暂不支持内嵌代码块", expr.line)
-            is PineExpr.Literal, is PineExpr.ColorLiteral -> Unit
-        }
-    }
-    fun visitStatement(stmt: PineStmt) {
-        when (stmt) {
-            is PineStmt.Declare -> visitExpression(stmt.initializer)
-            is PineStmt.Assign -> visitExpression(stmt.value)
-            is PineStmt.FieldAssign -> { names.add(stmt.path.substringBefore('.')); visitExpression(stmt.value) }
-            is PineStmt.Evaluate -> visitExpression(stmt.expression)
-            is PineStmt.TupleDeclare -> visitExpression(stmt.initializer)
-            is PineStmt.If -> { visitExpression(stmt.condition); stmt.thenBranch.forEach(::visitStatement); stmt.elseBranch.forEach(::visitStatement) }
-            is PineStmt.Switch -> { stmt.subject?.let(::visitExpression); stmt.cases.forEach { it.condition?.let(::visitExpression); it.body.forEach(::visitStatement) } }
-            is PineStmt.For -> { visitExpression(stmt.from); visitExpression(stmt.to); stmt.step?.let(::visitExpression); stmt.body.forEach(::visitStatement) }
-            is PineStmt.ForEach -> { visitExpression(stmt.collection); stmt.body.forEach(::visitStatement) }
-            is PineStmt.While -> { visitExpression(stmt.condition); stmt.body.forEach(::visitStatement) }
+/** Collection and drawing references belong to the runtime that created them. */
+private fun pineTargetValueIsPortable(value: Any?): Boolean = when (value) {
+    null, is Double, is Boolean, is String, is PineColor -> true
+    is PineTuple -> value.values.all(::pineTargetValueIsPortable)
+    else -> false
+}
+
+/** Copy the declarations required by a requested expression into its target context. */
+private fun pineSecurityScript(script: PineScript, expression: PineExpr, scopeKey: String, line: Int): PineTargetPlan {
+    val dependencies = PineSecurityDependencies(script)
+    dependencies.visit(expression, scopeKey, emptySet())
+    return dependencies.plan(line)
+}
+
+private class PineSecurityDependencies(private val script: PineScript) {
+    private val declarations = buildMap {
+        for (statement in script.program.statements) when (statement) {
+            is PineStmt.Declare -> put(statement.name, statement)
+            is PineStmt.TupleDeclare -> statement.names.filter { it != "_" }.forEach { put(it, statement) }
             else -> Unit
         }
     }
-    visitExpression(expression)
-    val selected = mutableSetOf<PineStmt>()
-    val visitedFunctions = mutableSetOf<String>()
-    var previous = -1
-    while (previous != names.size + functions.size + selected.size + visitedFunctions.size) {
-        previous = names.size + functions.size + selected.size + visitedFunctions.size
-        functions.toList().filter { it !in visitedFunctions }.forEach { name ->
-            visitedFunctions.add(name)
-            script.userFunctions[name]?.body?.forEach(::visitStatement)
-        }
-        names.toList().mapNotNull(declarations::get).filter { selected.add(it) }.forEach(::visitStatement)
+    private val selected = mutableSetOf<PineStmt>()
+    private val visitedFunctions = mutableSetOf<String>()
+    private val visitedTypes = mutableSetOf<PineStmt.TypeDef>()
+    private val globalNames = mutableSetOf<String>()
+    private val pendingNames = mutableListOf<String>()
+    private var nested = false
+
+    private fun reference(path: String, locals: Set<String>) {
+        val name = path.substringBefore('.')
+        if (name !in locals && name in declarations && globalNames.add(name)) pendingNames.add(name)
     }
-    val reassigned = mutableSetOf<String>()
-    fun mutations(stmt: PineStmt) { when (stmt) {
-        is PineStmt.Assign -> reassigned.add(stmt.name)
-        is PineStmt.FieldAssign -> reassigned.add(stmt.path.substringBefore('.'))
-        is PineStmt.If -> { stmt.thenBranch.forEach(::mutations); stmt.elseBranch.forEach(::mutations) }
-        is PineStmt.Switch -> stmt.cases.forEach { it.body.forEach(::mutations) }
-        is PineStmt.For -> stmt.body.forEach(::mutations)
-        is PineStmt.ForEach -> stmt.body.forEach(::mutations)
-        is PineStmt.While -> stmt.body.forEach(::mutations)
-        else -> Unit
-    } }
-    script.program.statements.forEach(::mutations)
-    val changed = names.intersect(reassigned)
-    if (changed.isNotEmpty()) throw PineException("跨周期表达式暂不支持引用重新赋值的全局变量：${changed.first()}", line)
-    return script.copy(program = script.program.copy(statements = script.program.statements.filter { it in selected }))
+
+    fun visit(expr: PineExpr, scopeKey: String, locals: Set<String>) {
+        when (expr) {
+            is PineExpr.Name -> reference(expr.path, locals)
+            is PineExpr.Call -> {
+                val method = script.methodCalls["$scopeKey:${expr.id}"]
+                val name = method?.name ?: expr.name
+                if (!expr.isMethod && name == "request.footprint")
+                    throw PineException("跨周期表达式暂不支持足迹请求", expr.line)
+                if (!expr.isMethod && name in pineRequestSignatures) {
+                    if (script.program.version < 6) throw PineException("嵌套行情请求需要 Pine v6", expr.line)
+                    nested = true
+                }
+                if (method?.function == null && (name in pineObjectSignatures || name in pineTableSignatures))
+                    throw PineException("跨周期表达式暂不支持绘图对象", expr.line)
+                script.userTypes[name.substringBeforeLast('.', "")]
+                    ?.takeIf { name.endsWith(".new") && visitedTypes.add(it) }
+                    ?.fields?.forEach { it.default?.let { value -> visit(value, "root", emptySet()) } }
+                val function = if (expr.isMethod) method?.function else script.userFunctions[expr.name]
+                if (function != null) visitFunction(function, scopeKey, expr.id)
+                expr.arguments.forEach { visit(it.value, scopeKey, locals) }
+            }
+            is PineExpr.Field -> visit(expr.receiver, scopeKey, locals)
+            is PineExpr.Unary -> visit(expr.value, scopeKey, locals)
+            is PineExpr.Binary -> { visit(expr.left, scopeKey, locals); visit(expr.right, scopeKey, locals) }
+            is PineExpr.Choose -> {
+                visit(expr.condition, scopeKey, locals)
+                visit(expr.yes, scopeKey, locals)
+                visit(expr.no, scopeKey, locals)
+            }
+            is PineExpr.History -> { visit(expr.value, scopeKey, locals); visit(expr.offset, scopeKey, locals) }
+            is PineExpr.Tuple -> expr.values.forEach { visit(it, scopeKey, locals) }
+            is PineExpr.IfValue -> visitStatement(expr.conditional, scopeKey, locals)
+            is PineExpr.SwitchValue -> visitStatement(expr.conditional, scopeKey, locals)
+            is PineExpr.LoopValue -> visitStatement(expr.loop, scopeKey, locals)
+            is PineExpr.Literal, is PineExpr.ColorLiteral -> Unit
+        }
+    }
+
+    private fun visitFunction(function: PineStmt.Function, scopeKey: String, call: Int) {
+        val key = "$scopeKey/call:$call"
+        if (!visitedFunctions.add(key)) return
+        function.parameters.forEach { it.default?.let { value -> visit(value, scopeKey, emptySet()) } }
+        visitBlock(function.body, key, function.parameters.map { it.name }.toSet())
+    }
+
+    private fun visitBlock(statements: List<PineStmt>, scopeKey: String, inherited: Set<String>) {
+        val locals = inherited.toMutableSet()
+        for (stmt in statements) {
+            visitStatement(stmt, scopeKey, locals)
+            when (stmt) {
+                is PineStmt.Declare -> locals.add(stmt.name)
+                is PineStmt.TupleDeclare -> locals.addAll(stmt.names)
+                else -> Unit
+            }
+        }
+    }
+
+    private fun visitStatement(stmt: PineStmt, scopeKey: String, locals: Set<String>) {
+        when (stmt) {
+            is PineStmt.Declare -> visit(stmt.initializer, scopeKey, locals)
+            is PineStmt.Assign -> { reference(stmt.name, locals); visit(stmt.value, scopeKey, locals) }
+            is PineStmt.FieldAssign -> { reference(stmt.path, locals); visit(stmt.value, scopeKey, locals) }
+            is PineStmt.Evaluate -> visit(stmt.expression, scopeKey, locals)
+            is PineStmt.TupleDeclare -> visit(stmt.initializer, scopeKey, locals)
+            is PineStmt.If -> {
+                visit(stmt.condition, scopeKey, locals)
+                visitBlock(stmt.thenBranch, "$scopeKey/${stmt.thenKey}", locals)
+                visitBlock(stmt.elseBranch, "$scopeKey/${stmt.elseKey}", locals)
+            }
+            is PineStmt.Switch -> {
+                stmt.subject?.let { visit(it, scopeKey, locals) }
+                for ((index, case) in stmt.cases.withIndex()) {
+                    case.condition?.let { visit(it, scopeKey, locals) }
+                    visitBlock(case.body, "$scopeKey/${stmt.scopeKeys[index]}", locals)
+                }
+            }
+            is PineStmt.For -> {
+                visit(stmt.from, scopeKey, locals)
+                visit(stmt.to, scopeKey, locals)
+                stmt.step?.let { visit(it, scopeKey, locals) }
+                visitBlock(stmt.body, "$scopeKey/${stmt.scopeKey}", locals + stmt.variable)
+            }
+            is PineStmt.ForEach -> {
+                visit(stmt.collection, scopeKey, locals)
+                visitBlock(stmt.body, "$scopeKey/${stmt.scopeKey}", locals + listOfNotNull(stmt.indexVariable, stmt.variable))
+            }
+            is PineStmt.While -> {
+                visit(stmt.condition, scopeKey, locals)
+                visitBlock(stmt.body, "$scopeKey/${stmt.scopeKey}", locals)
+            }
+            else -> Unit
+        }
+    }
+
+    fun plan(line: Int): PineTargetPlan {
+        while (pendingNames.isNotEmpty()) {
+            val statement = declarations.getValue(pendingNames.removeAt(pendingNames.lastIndex))
+            if (selected.add(statement)) visitStatement(statement, "root", emptySet())
+        }
+        val reassigned = mutableSetOf<String>()
+        fun mutations(stmt: PineStmt) { when (stmt) {
+            is PineStmt.Assign -> reassigned.add(stmt.name)
+            is PineStmt.FieldAssign -> reassigned.add(stmt.path.substringBefore('.'))
+            is PineStmt.If -> { stmt.thenBranch.forEach(::mutations); stmt.elseBranch.forEach(::mutations) }
+            is PineStmt.Switch -> stmt.cases.forEach { it.body.forEach(::mutations) }
+            is PineStmt.For -> stmt.body.forEach(::mutations)
+            is PineStmt.ForEach -> stmt.body.forEach(::mutations)
+            is PineStmt.While -> stmt.body.forEach(::mutations)
+            else -> Unit
+        } }
+        script.program.statements.forEach(::mutations)
+        val changed = globalNames.intersect(reassigned)
+        if (changed.isNotEmpty()) throw PineException("跨周期表达式暂不支持引用重新赋值的全局变量：${changed.first()}", line)
+        return PineTargetPlan(script.copy(program = script.program.copy(
+            statements = script.program.statements.filter { it in selected })), nested)
+    }
 }

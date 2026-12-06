@@ -99,7 +99,7 @@ internal val pineMarketNames = setOf(
 
 private val indicatorSignature = visual(1,
     "title shorttitle overlay format precision scale max_bars_back timeframe timeframe_gaps explicit_plot_zorder max_lines_count max_labels_count max_boxes_count calc_bars_count max_polylines_count dynamic_requests behind_chart",
-    "scale calc_bars_count dynamic_requests")
+    "scale")
 
 internal val pineRequestSignatures = mapOf(
     "request.security" to visual(3, "symbol timeframe expression gaps lookahead ignore_invalid_symbol currency calc_bars_count", "currency"),
@@ -168,6 +168,7 @@ internal data class PineScript(
     val timeframeGaps: Boolean = true,
     val usesRequestBarLimit: Boolean = false,
     val declarationCount: Int = 0,
+    val calculatedBars: Int = 0,
 ) {
     val hasManyDeclarations get() = declarationCount > 512
 }
@@ -231,6 +232,13 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
         val precision = if (args.has("precision")) args.integer("precision", 0, 0, 16) else null
         val explicitPlotZorder = args.bool("explicit_plot_zorder")
         val behindChart = args.bool("behind_chart", true)
+        if (!args.bool("dynamic_requests", true)) args.error("暂不支持 dynamic_requests=false")
+        val calculatedBars = args.integer("calc_bars_count", 0, 0, Int.MAX_VALUE)
+        if (calculatedBars > 0) {
+            inputs.add(PineInputSpec(PINE_CALCULATED_BARS_INPUT, first.id, "计算根数", PineInputKind.INT,
+                calculatedBars.toString(), min = 0.0, max = Int.MAX_VALUE.toDouble(), step = 1.0, line = first.line,
+                tooltip = "加载指标时计算的历史 K 线根数。0 表示计算全部可用历史。", group = "计算"))
+        }
         return PineScript(program, args.text("shorttitle").trim().ifEmpty { title }.take(96), args.bool("overlay"),
             args.integer("max_lines_count", 50, 1, 500), args.integer("max_labels_count", 50, 1, 500),
             args.integer("max_boxes_count", 50, 1, 500), args.integer("max_polylines_count", 50, 1, 100),
@@ -238,7 +246,7 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
             userFunctions.toMap(), typeAnalysis.methodCalls, booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
             typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls, typeAnalysis.securityTypes,
             valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint, usesWallClock,
-            localSplitCalls.toSet(), declaredTimeframe, timeframeGaps, usesRequestBarLimit, variables)
+            localSplitCalls.toSet(), declaredTimeframe, timeframeGaps, usesRequestBarLimit, variables, calculatedBars)
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -290,7 +298,7 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
                         localSplitCalls.add(split.id)
                     }
                     val reference = statement.declaredType?.let { it.startsWith("array<") || it.startsWith("matrix<") || it.startsWith("map<") } == true ||
-                        statement.declaredType in setOf("line", "label", "box", "polyline", "chart.point") ||
+                        statement.declaredType in setOf("line", "label", "box", "polyline", "linefill", "chart.point") ||
                         statement.declaredType in userTypes
                     val constantValue = if (reference) DynamicInput else staticInput(statement.initializer)
                     if (statement.qualifier == "const") {

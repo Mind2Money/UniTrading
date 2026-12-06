@@ -14,6 +14,8 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
         setOf("text_wrap", "text_font_family", "text_formatting")))
     put("polyline.new", pineSignature(1, "points", "curved", "closed", "xloc", "line_color", "fill_color",
         "line_style", "line_width", "force_overlay"))
+    put("linefill", pineSignature(1, "x"))
+    put("linefill.new", pineSignature(3, "line1", "line2", "color"))
 
     fun member(namespace: String, name: String, vararg parameters: String) {
         put("$namespace.$name", pineSignature(1 + parameters.size, "id", *parameters))
@@ -23,6 +25,10 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
         member(namespace, "delete")
     }
     member("polyline", "delete")
+    member("linefill", "delete")
+    member("linefill", "set_color", "color")
+    member("linefill", "get_line1")
+    member("linefill", "get_line2")
     for (coordinate in listOf("x1", "y1", "x2", "y2")) {
         member("line", "get_$coordinate")
         member("line", "set_$coordinate", coordinate.take(1))
@@ -74,25 +80,31 @@ internal val pinePointDrawingSignatures = mapOf(
 }
 
 internal val pineDrawingEnumerations = setOf("box.all", "label.all", "line.all", "polyline.all")
-internal val pineDrawingConstructors = setOf("line.new", "label.new", "box.new", "polyline.new", "table.new")
+internal val pineDrawingConstructors = setOf("line.new", "label.new", "box.new", "polyline.new", "linefill.new", "table.new")
 
 internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polylineLimit: Int) {
     private enum class Kind(val namespace: String) { LINE("line"), LABEL("label"), BOX("box"), POLYLINE("polyline") }
 
     // History carries only the handle, not the drawing. Identity also isolates replay instances.
     private class Ref(val id: Long, val kind: Kind)
+    private class FillRef(val pair: Pair<Ref, Ref>)
+    private data class Fill(val ref: FillRef, val first: Ref, val second: Ref, val color: Int?)
 
     private val limits = listOf(lineLimit, labelLimit, boxLimit, polylineLimit).map { it.coerceIn(0, MAX_OBJECTS_PER_KIND) }
     private val objects = List(Kind.entries.size) { linkedMapOf<Ref, PineDrawing>() }
+    private val fills = linkedMapOf<Pair<Ref, Ref>, Fill>()
+    private val lines get() = objects[Kind.LINE.ordinal]
     private var nextId = 0L
 
     /** Drawing values are immutable; retain reference identity when cloning a committed bar. */
     fun checkpoint(): PineObjects = PineObjects(limits[0], limits[1], limits[2], limits[3]).also { copy ->
         copy.nextId = nextId
         objects.forEachIndexed { index, values -> copy.objects[index].putAll(values) }
+        copy.fills.putAll(fills)
     }
 
-    fun isReference(namespace: String, value: Any?): Boolean = value is Ref && value.kind.namespace == namespace
+    fun isReference(namespace: String, value: Any?): Boolean =
+        if (namespace == "linefill") value is FillRef else value is Ref && value.kind.namespace == namespace
     fun ids(namespace: String): List<Any?> = objects[Kind.entries.first { it.namespace == namespace }.ordinal].keys.toList()
 
     fun call(name: String, args: PineArgs, overlay: Boolean, records: PineRecords, charge: (Int) -> Unit): Any? {
@@ -104,8 +116,9 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
             return value
         }
         val namespace = name.substringBefore('.')
-        val kind = Kind.entries.first { it.namespace == namespace }
         val operation = name.substringAfter('.')
+        if (namespace == "linefill") return fill(operation, args)
+        val kind = Kind.entries.first { it.namespace == namespace }
         if (operation == "new") return add(kind, create(kind, args, args.bool("force_overlay") || overlay, records, charge))
 
         val id = args["id"]
@@ -114,7 +127,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
         val current = objects[kind.ordinal]
         val drawing = current[id] ?: return null
         return when (operation) {
-            "delete" -> { current.remove(id); null }
+            "delete" -> { remove(current, id); null }
             "copy" -> add(kind, drawing) // Drawings are immutable; setters replace the value for one ID only.
             else -> {
                 val result = when (drawing) {
@@ -122,6 +135,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
                     is PineDrawing.Label -> label(operation, args, drawing, records)
                     is PineDrawing.Box -> box(operation, args, drawing, records)
                     is PineDrawing.Polyline -> args.error("不支持的绘图对象函数 $name")
+                    is PineDrawing.LineFill -> error("linefill 应由独立的对象集合处理")
                 }
                 if (result is PineDrawing) {
                     current[id] = result
@@ -131,15 +145,61 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
         }
     }
 
-    fun snapshot(): List<PineDrawing> = objects.asSequence().flatMap { it.asSequence() }
-        .filter { it.value.visible() }.sortedBy { it.key.id }.map { it.value }.toList()
+    fun snapshot(): List<PineDrawing> = buildList {
+        for (fill in fills.values) {
+            val first = lines[fill.first] as? PineDrawing.Line ?: continue
+            val second = lines[fill.second] as? PineDrawing.Line ?: continue
+            if (fill.color != null && first.onPrice == second.onPrice && first.visible() && second.visible()) {
+                add(PineDrawing.LineFill(first, second, fill.color))
+            }
+        }
+        addAll(objects.asSequence().flatMap { it.asSequence() }
+            .filter { it.value.visible() }.sortedBy { it.key.id }.map { it.value }.asIterable())
+    }
+
+    private fun fill(operation: String, args: PineArgs): Any? {
+        if (operation == "new") {
+            fun lineRef(name: String): Ref? {
+                val value = args[name]
+                if (pineNa(value)) return null
+                if (value !is Ref || value.kind != Kind.LINE) args.error("参数 $name 需要 line 对象")
+                return value.takeIf { it in lines }
+            }
+            val first = lineRef("line1") ?: return null
+            val second = lineRef("line2") ?: return null
+            if (first === second) return null
+            val pair = if (first.id < second.id) first to second else second to first
+            val ref = FillRef(pair)
+            val color = args.color("color")
+            fills.remove(pair)
+            if (fills.size == MAX_OBJECTS_PER_KIND) fills.remove(fills.keys.first())
+            fills[pair] = Fill(ref, first, second, color)
+            return ref
+        }
+        val value = args["id"]
+        if (pineNa(value)) return null
+        if (value !is FillRef) args.error("参数 id 需要 linefill 对象")
+        val fill = fills[value.pair]?.takeIf { it.ref === value } ?: return null
+        return when (operation) {
+            "get_line1" -> fill.first
+            "get_line2" -> fill.second
+            "set_color" -> { fills[value.pair] = fill.copy(color = args.color("color")); null }
+            "delete" -> { fills.remove(value.pair); null }
+            else -> args.error("不支持的绘图对象函数 linefill.$operation")
+        }
+    }
+
+    private fun remove(current: MutableMap<Ref, PineDrawing>, id: Ref) {
+        current.remove(id)
+        if (id.kind == Kind.LINE) fills.keys.removeAll { (first, second) -> first === id || second === id }
+    }
 
     private fun add(kind: Kind, drawing: PineDrawing): Ref {
         val id = Ref(++nextId, kind)
         val limit = limits[kind.ordinal]
         if (limit > 0) {
             val current = objects[kind.ordinal]
-            if (current.size == limit) current.remove(current.keys.first())
+            if (current.size == limit) remove(current, current.keys.first())
             current[id] = drawing
         }
         return id
@@ -320,6 +380,7 @@ private fun Double.validX(byTime: Boolean) = if (byTime) {
 
 private fun PineDrawing.visible(): Boolean = when (this) {
     is PineDrawing.Line -> x1.validX(byTime) && x2.validX(byTime) && y1.isFinite() && y2.isFinite() && (x1 != x2 || y1 != y2)
+    is PineDrawing.LineFill -> first.visible() && second.visible()
     is PineDrawing.Box -> left.validX(byTime) && right.validX(byTime) && top.isFinite() && bottom.isFinite()
     // For bar-relative labels the renderer resolves the candle and does not need an explicit price.
     is PineDrawing.Label -> x.validX(byTime) && (location != PineLocation.ABSOLUTE || y.isFinite())

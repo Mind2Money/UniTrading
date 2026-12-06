@@ -19,6 +19,9 @@ import kotlin.math.tan
 
 private const val MAX_PERIOD = 1_000
 private const val MAX_TA_SITES = 48
+internal val pineTimeFunctions = setOf("time", "time_close")
+internal val pineTimeOffsetSignature = pineSignature(1, "timeframe", "bars_back", "timeframe_bars_back")
+internal val pineTimeSessionOffsetSignature = pineSignature(1, "timeframe", "session", "bars_back", "timeframe_bars_back")
 private val aggregateParameters = List(16) { "number$it" }
 private val unaryMath: Map<String, (Double) -> Double> = mapOf(
     "math.abs" to ::abs, "math.ceil" to ::ceil, "math.floor" to ::floor,
@@ -42,6 +45,7 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
         put(name, pineSignature(2, "source", "length"))
     }
     put("ta.stdev", pineSignature(2, "source", "length", "biased"))
+    put("ta.linreg", pineSignature(3, "source", "length", "offset"))
     for (name in pineExtremeFunctions) put(name, pineSignature(1, "source", "length"))
     put("ta.change", pineSignature(1, "source", "length"))
     for (name in listOf("ta.crossover", "ta.crossunder", "ta.cross")) {
@@ -58,7 +62,8 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("ta.stoch", pineSignature(4, "source", "peak", "valley", "period"))
     put("ta.dmi", pineSignature(2, "diLength", "adxSmoothing"))
     put("ta.vwap", pineSignature(1, "source", "anchor", "stdev_mult"))
-    for (name in listOf("time", "time_close")) put(name, pineSignature(1, "timeframe", "session", "timezone"))
+    for (name in pineTimeFunctions)
+        put(name, pineSignature(1, "timeframe", "session", "timezone", "bars_back", "timeframe_bars_back"))
     for (name in pineDateFields) put(name, pineSignature(1, "time", "timezone"))
     put("timestamp", PineSignature(0, List(7) { "component$it" } + pineTimestampFields + listOf("timezone", "dateString")))
     put("timeframe.in_seconds", pineSignature(0, "timeframe"))
@@ -123,6 +128,9 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
             advance(bar, charge)
             evaluate(name, args.number("source"), args.period(), name != "ta.stdev" || args.bool("biased", true), charge)
         }
+        "ta.linreg" -> site(id, args, ::RegressionSite).evaluate(
+            bar, args.number("source"), args.period(maximum = MAX_PINE_HISTORY), args.number("offset"), charge,
+        )
         "ta.ema" -> site(id, args, ::EmaSite).run {
             advance(bar, charge)
             evaluate(args.number("source"), args.period())
@@ -386,10 +394,10 @@ private fun gradient(args: PineArgs): PineColor? = with(args) {
 
 private fun isMissing(value: Any?) = value == null || (value is Double && value.isNaN())
 
-private fun PineArgs.period(name: String = "length", default: Double = Double.NaN): Int? {
+private fun PineArgs.period(name: String = "length", default: Double = Double.NaN, maximum: Int = MAX_PERIOD): Int? {
     val value = number(name, default)
     if (value.isNaN()) return null
-    if (value < 1.0 || value > MAX_PERIOD || value != floor(value)) error("周期必须是 1–$MAX_PERIOD 的整数")
+    if (value < 1.0 || value > maximum || value != floor(value)) error("周期必须是 1–$maximum 的整数")
     return value.toInt()
 }
 
@@ -923,11 +931,13 @@ private class ExtremeSite(private val highest: Boolean) : Site() {
 
 private fun Double.finiteOrNa(): Double = if (isFinite()) this else Double.NaN
 
-private class LagSite : Site() {
-    private val history = arrayOfNulls<Any>(MAX_PERIOD + 1)
+private class LagSite(private val maximum: Int) : Site() {
+    constructor() : this(MAX_PERIOD)
+
+    private val history = arrayOfNulls<Any>(maximum + 1)
     private val stamps = IntArray(history.size)
 
-    override fun checkpoint(): Site = copied(LagSite()).also {
+    override fun checkpoint(): LagSite = copied(LagSite(maximum)).also {
         history.copyInto(it.history); stamps.copyInto(it.stamps)
     }
 
@@ -941,6 +951,70 @@ private class LagSite : Site() {
         if (bar < 0) return null
         val index = bar % history.size
         return if (stamps[index] == bar) history[index] else null
+    }
+}
+
+private class RegressionSite(private val history: LagSite) : Site() {
+    constructor() : this(LagSite(MAX_PINE_HISTORY))
+
+    private var windowBar = -2
+    private var windowLength = 0
+    private var rebaseBar = 0
+    private var anchor = 0.0
+    private var sum = 0.0
+    private var weighted = 0.0
+    private var missing = 0
+
+    override fun checkpoint(): Site = copied(RegressionSite(history.checkpoint())).also {
+        it.windowBar = windowBar
+        it.windowLength = windowLength
+        it.rebaseBar = rebaseBar
+        it.anchor = anchor
+        it.sum = sum
+        it.weighted = weighted
+        it.missing = missing
+    }
+
+    fun evaluate(bar: Int, source: Double, length: Int?, offset: Double, charge: (Int) -> Unit): Double {
+        val previous = history[if (bar == windowBar) bar else bar - (length ?: 1)] as? Double ?: Double.NaN
+        history.put(bar, source)
+        if (length == null || length < 2 || bar < length - 1) {
+            windowLength = 0
+            return Double.NaN
+        }
+        if (length != windowLength || bar !in windowBar..windowBar + 1 || bar - rebaseBar >= MAX_PERIOD ||
+            !sum.isFinite() || !weighted.isFinite()) {
+            // A fresh origin also bounds floating-point drift for long-running feeds.
+            anchor = if (source.isFinite()) source else 0.0
+            sum = 0.0
+            weighted = 0.0
+            missing = 0
+            charge(length)
+            for (index in 0 until length) {
+                val value = history[bar - length + 1 + index] as? Double ?: Double.NaN
+                if (!value.isFinite()) missing++ else {
+                    val delta = value - anchor
+                    sum += delta
+                    weighted += index * delta
+                }
+            }
+            rebaseBar = bar
+        } else {
+            val outgoing = if (previous.isFinite()) previous - anchor else 0.0
+            val incoming = if (source.isFinite()) source - anchor else 0.0
+            if (!previous.isFinite()) missing--
+            if (!source.isFinite()) missing++
+            if (bar == windowBar) weighted -= (length - 1) * outgoing else weighted -= sum - outgoing
+            weighted += (length - 1) * incoming
+            sum += incoming - outgoing
+        }
+        windowBar = bar
+        windowLength = length
+        if (missing != 0 || !offset.isFinite()) return Double.NaN
+        val meanX = (length - 1) / 2.0
+        val varianceX = length * (length.toDouble() * length - 1.0) / 12.0
+        val slope = (weighted - meanX * sum) / varianceX
+        return (anchor + sum / length + slope * (meanX - offset)).finiteOrNa()
     }
 }
 

@@ -27,14 +27,14 @@ private fun firstMonday(year: Int): LocalDate {
     return first.plus((7 - first.dayOfWeek.ordinal) % 7, DateTimeUnit.DAY)
 }
 
-private data class CalendarBucket(val start: LocalDate, val end: LocalDate, val year: Int)
+internal data class PineCalendarBucket(val start: LocalDate, val end: LocalDate, val year: Int)
 
-private fun bucket(date: LocalDate, period: PineResolution): CalendarBucket = when (period.unit) {
+internal fun pineCalendarBucket(date: LocalDate, period: PineResolution): PineCalendarBucket = when (period.unit) {
     PineResolutionUnit.MONTH -> {
         val month = (date.month.ordinal / period.count) * period.count + 1
         val start = LocalDate(date.year, month, 1)
         val nextYear = LocalDate(date.year + 1, 1, 1)
-        CalendarBucket(start, minOf(start.plus(period.count, DateTimeUnit.MONTH), nextYear), date.year)
+        PineCalendarBucket(start, minOf(start.plus(period.count, DateTimeUnit.MONTH), nextYear), date.year)
     }
     PineResolutionUnit.WEEK -> {
         val year = if (date < firstMonday(date.year)) date.year - 1 else date.year
@@ -42,7 +42,7 @@ private fun bucket(date: LocalDate, period: PineResolution): CalendarBucket = wh
         val nextYear = firstMonday(year + 1)
         val week = (date.toEpochDays() - anchor.toEpochDays()) / 7
         val start = anchor.plus((week / period.count) * period.count * 7, DateTimeUnit.DAY)
-        CalendarBucket(start, minOf(start.plus(period.count * 7, DateTimeUnit.DAY), nextYear), year)
+        PineCalendarBucket(start, minOf(start.plus(period.count * 7, DateTimeUnit.DAY), nextYear), year)
     }
     else -> error("Not a calendar bucket")
 }
@@ -67,7 +67,7 @@ internal fun pineAggregateCalendar(
     val groups = mutableListOf<Group>()
     val firstDate = dailyDate(daily.first(), regular)
     val firstYearIncomplete = period.unit == PineResolutionUnit.DAY && firstDate > LocalDate(firstDate.year, 1, 7)
-    val initialBucket = if (period.unit == PineResolutionUnit.DAY) null else bucket(firstDate, period)
+    val initialBucket = if (period.unit == PineResolutionUnit.DAY) null else pineCalendarBucket(firstDate, period)
     var firstExpected = initialBucket?.start
     if (firstExpected != null && (usesCmeElectronicSession(symbol) || regular)) {
         while (firstExpected!!.dayOfWeek.ordinal >= 5) firstExpected = firstExpected!!.plus(1, DateTimeUnit.DAY)
@@ -76,7 +76,7 @@ internal fun pineAggregateCalendar(
     var previousYear = Int.MIN_VALUE
     var dayIndex = 0
     var previousDate: LocalDate? = null
-    var previousBucket: CalendarBucket? = null
+    var previousBucket: PineCalendarBucket? = null
     for (bar in daily) {
         val date = dailyDate(bar, regular)
         if (period.unit == PineResolutionUnit.DAY) {
@@ -90,7 +90,7 @@ internal fun pineAggregateCalendar(
             groups.last().bars.add(bar)
             dayIndex++
         } else {
-            val current = bucket(date, period)
+            val current = pineCalendarBucket(date, period)
             if (firstBucketIncomplete && current == initialBucket) continue
             if (current != previousBucket) { groups.add(Group(mutableListOf(), current.end, current.year)); previousBucket = current }
             groups.last().bars.add(bar)

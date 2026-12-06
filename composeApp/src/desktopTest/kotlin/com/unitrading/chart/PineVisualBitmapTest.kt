@@ -118,6 +118,26 @@ class PineVisualBitmapTest {
         assertTrue(!hasInk(32..60))
     }
 
+    @Test fun linefillsPaintBetweenInvisibleLinesAndFollowOnlySharedExtensions() {
+        val candles = List(3) { Candle(it * 60_000L, 100, 100, 100, 100) }
+        fun channel(secondExtend: String) = paint("""
+            //@version=6
+            indicator("Channel")
+            if barstate.islast
+                upper = line.new(0, 20, 1, 30, color=na, extend=extend.right)
+                lower = line.new(0, 40, 1, 50, color=na, extend=extend.$secondExtend)
+                linefill.new(upper, lower, #0080FF)
+        """.trimIndent(), candles, { 20f + it.toFloat() * 40f }, { it.toFloat() })
+        val sharedExtension = channel("right")
+        val oneExtension = channel("none")
+        val blue = 0xFF0080FF.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        assertEquals(blue, sharedExtension[45 * 120 + 100])
+        assertEquals(white, oneExtension[45 * 120 + 100])
+        assertEquals(blue, oneExtension[35 * 120 + 40])
+        assertEquals(white, sharedExtension[30 * 120 + 100])
+    }
+
     @Test fun polylinesRenderTheClosedFillAndTheCurvedStrokeOnTheChart() {
         val candles = List(3) { Candle(it * 60_000L, 100, 100, 100, 100) }
         val coordinates = { value: Double -> 20f + value.toFloat() * 40f }
@@ -150,17 +170,24 @@ class PineVisualBitmapTest {
             //@version=6
             indicator("Table")
             var table panel = table.new(position.bottom_right, 2, 1, bgcolor=#FFA000)
-            table.cell(panel, 0, 0, "", width=25, height=25, bgcolor=#349E66)
+            table.cell(panel, 0, 0, "", width=25, height=25, bgcolor=#349E66, tooltip="Merged cell")
             table.merge_cells(panel, 0, 0, 1, 0)
         """.trimIndent()), listOf(Candle(0, 100, 100, 100, 100)), instrument, Timeframe.M1)
-        val bitmap = ImageBitmap(120, 120)
-        CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bitmap), Size(120f, 120f)) {
-            drawRect(Color.White)
-            drawPineTables(result.paneTables, 10f, 110f, 10f, 110f, measurer)
+        fun paint(pointer: Offset): IntArray {
+            val bitmap = ImageBitmap(120, 120)
+            CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bitmap), Size(120f, 120f)) {
+                drawRect(Color.White)
+                val hover = PineTooltipHover(pointer)
+                drawPineTables(result.paneTables, 10f, 110f, 10f, 110f, measurer, hover)
+                hover.draw(this, measurer, Color.Magenta, Color.Black)
+            }
+            return IntArray(120 * 120).also { bitmap.readPixels(it) }
         }
-        val pixels = IntArray(120 * 120).also { bitmap.readPixels(it) }
+        val pixels = paint(Offset(111f, 105f))
         assertEquals(0xFF349E66.toInt(), pixels[98 * 120 + 98])
         assertEquals(0xFFFFFFFF.toInt(), pixels[15 * 120 + 15])
         assertEquals(0xFFFFFFFF.toInt(), pixels[112 * 120 + 112])
+        assertTrue(pixels.none { it == 0xFFFF00FF.toInt() })
+        assertTrue(paint(Offset(108f, 105f)).any { it == 0xFFFF00FF.toInt() })
     }
 }

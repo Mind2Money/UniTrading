@@ -364,7 +364,7 @@ private class PineLexer(private val source: String) {
 }
 
 private val declarationTypes = setOf("int", "float", "bool", "string", "color", "line", "label", "box", "table",
-    "footprint", "volume_row", "chart.point", "polyline")
+    "footprint", "volume_row", "chart.point", "polyline", "linefill")
 private val reassignmentOperators = setOf(":=", "+=", "-=", "*=", "/=", "%=")
 private val callNamespaces = setOf(
     "array", "box", "chart", "color", "input", "label", "line", "linefill", "map", "math", "matrix",

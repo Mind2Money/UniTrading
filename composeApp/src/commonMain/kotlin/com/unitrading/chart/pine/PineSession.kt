@@ -1,6 +1,7 @@
 package com.unitrading.chart.pine
 
 import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
@@ -10,7 +11,7 @@ import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Instant
 
 internal data class PineSession(val ranges: List<Pair<Int, Int>>, val days: String) {
-    fun barTime(timeMs: Long, periodMs: Long, zone: TimeZone, close: Boolean): Double {
+    fun barWindow(timeMs: Long, periodMs: Long, zone: TimeZone, shift: Int, charge: (Int) -> Unit): PineSecurityWindow? {
         val local = Instant.fromEpochMilliseconds(timeMs).toLocalDateTime(zone)
         val minute = local.hour * 60 + local.minute
         for ((start, end) in ranges) {
@@ -20,18 +21,41 @@ internal data class PineSession(val ranges: List<Pair<Int, Int>>, val days: Stri
             if (!fromPreviousDay && !startsToday) continue
 
             val startDate = local.date.plus(if (fromPreviousDay) -1 else 0, DateTimeUnit.DAY)
-            val endDate = startDate.plus(if (overnight) 1 else 0, DateTimeUnit.DAY)
-            // Pine labels an overnight session by the day on which it ends.
-            val tradingDate = if (end == 0) startDate else endDate
-            val sessionDay = '1' + (tradingDate.dayOfWeek.ordinal + 1) % 7
-            if (sessionDay !in days) continue
-            val startMs = LocalDateTime(startDate, LocalTime(start / 60, start % 60)).toInstant(zone).toEpochMilliseconds()
-            val endMs = LocalDateTime(endDate, LocalTime(end / 60, end % 60)).toInstant(zone).toEpochMilliseconds()
-            if (timeMs !in startMs until endMs) continue
-            val barStart = startMs + (timeMs - startMs) / periodMs * periodMs
-            return (if (close) minOf(barStart + periodMs, endMs) else barStart).toDouble()
+            val interval = window(startDate, start, end, zone) ?: continue
+            if (timeMs !in interval.start until interval.end) continue
+            return pineShiftSessionBar(interval, timeMs, periodMs, shift) { previous, direction ->
+                adjacentSession(previous, direction, zone, charge)
+            }
         }
-        return Double.NaN
+        return null
+    }
+
+    private fun window(date: LocalDate, start: Int, end: Int, zone: TimeZone): PineSecurityWindow? {
+        val endDate = if (start >= end) date.plus(1, DateTimeUnit.DAY) else date
+        // Pine labels an overnight session by the day on which it ends.
+        val tradingDate = if (end == 0) date else endDate
+        val sessionDay = '1' + (tradingDate.dayOfWeek.ordinal + 1) % 7
+        if (sessionDay !in days) return null
+        val startMs = LocalDateTime(date, LocalTime(start / 60, start % 60)).toInstant(zone).toEpochMilliseconds()
+        val endMs = LocalDateTime(endDate, LocalTime(end / 60, end % 60)).toInstant(zone).toEpochMilliseconds()
+        return if (endMs > startMs) PineSecurityWindow(startMs, endMs) else null
+    }
+
+    private fun adjacentSession(interval: PineSecurityWindow, direction: Int, zone: TimeZone, charge: (Int) -> Unit): PineSecurityWindow? {
+        val date = Instant.fromEpochMilliseconds(interval.start).toLocalDateTime(zone).date
+        for (day in 0..7) {
+            val openingDate = date.plus(day * direction, DateTimeUnit.DAY)
+            var nearest: PineSecurityWindow? = null
+            for ((start, end) in ranges) {
+                charge(1)
+                val candidate = window(openingDate, start, end, zone) ?: continue
+                if (direction > 0) {
+                    if (candidate.start >= interval.end && (nearest == null || candidate.start < nearest.start)) nearest = candidate
+                } else if (candidate.end <= interval.start && (nearest == null || candidate.end > nearest.end)) nearest = candidate
+            }
+            if (nearest != null) return nearest
+        }
+        return null
     }
 }
 

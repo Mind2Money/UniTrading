@@ -24,7 +24,8 @@ internal class PineRealtimeSession(
 ) {
     private enum class SecurityUpdate { UNCHANGED, OPEN_BAR, HISTORY }
 
-    val historyLimit = script.historyLimit(timeframe)
+    private val availableHistoryLimit = script.historyLimit(timeframe)
+    private val initialHistoryLimit = script.initialHistoryLimit(timeframe, inputs)
     val usesFootprint = script.usesFootprint
     val hasManyDeclarations = script.hasManyDeclarations
     private var bars: List<Candle> = emptyList()
@@ -34,6 +35,7 @@ internal class PineRealtimeSession(
     private val indicatorTimeframe = script.declaredTimeframe?.takeUnless { it == PineResolution.fromChart(timeframe) }?.let {
         PineIndicatorTimeframe(script, instrument, timeframe, it, foreground, background, inputs, checkCancelled)
     }
+    val historyLimit: Int = if (indicatorTimeframe == null) initialHistoryLimit else availableHistoryLimit
     private var live = false
     private var open = false
     private var committed: PineRuntime? = null
@@ -54,7 +56,9 @@ internal class PineRealtimeSession(
             bars = sample
             return result
         }
-        val sample = if (executionWindows == null) liveSample(candles, realtime) else pineReplaySample(candles, historyLimit)
+        val sample = if (executionWindows == null || initialHistoryLimit < availableHistoryLimit)
+            liveSample(candles, realtime, lastConfirmed, canCarryPrefix = executionWindows == null)
+        else pineReplaySample(candles, historyLimit)
         val windows = executionWindows?.let { it.subList(it.size - sample.size, it.size) }
         if (sample.isEmpty()) {
             bars = emptyList(); committed = null; seeds = emptyMap(); lastResult = null
@@ -162,18 +166,23 @@ internal class PineRealtimeSession(
     }
 
     /** Keep the live origin for a bounded batch of new bars. Moving it every bar would replay the whole window. */
-    private fun liveSample(candles: List<Candle>, realtime: Boolean): List<Candle> {
-        val recent = pineReplaySample(candles, historyLimit)
+    private fun liveSample(candles: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, canCarryPrefix: Boolean): List<Candle> {
+        val openBar = realtime && !lastConfirmed && initialHistoryLimit < availableHistoryLimit
+        val recent = pineReplaySample(candles, initialHistoryLimit + if (openBar) 1 else 0)
         if (!live || !realtime || bars.isEmpty() || recent.isEmpty() || recent.first().timeMs < bars.first().timeMs) return recent
+        val retainedLimit = availableHistoryLimit + LIVE_HISTORY_HEADROOM
         val origin = candles.binarySearchBy(bars.first().timeMs) { it.timeMs }
-        if (origin == 0 && candles.size <= historyLimit + LIVE_HISTORY_HEADROOM) return candles
-        if (origin >= 0) return if (candles.size - origin <= historyLimit + LIVE_HISTORY_HEADROOM) candles.subList(origin, candles.size) else recent
+        if (origin == 0 && candles.size <= retainedLimit) return candles
+        if (origin >= 0) return if (candles.size - origin <= retainedLimit) candles.subList(origin, candles.size)
+            else pineReplaySample(candles, availableHistoryLimit)
 
         // Some feeds trim their own oldest bar on every append. Retain only the still-overlapping prefix.
+        if (!canCarryPrefix) return pineReplaySample(candles, minOf(bars.size, availableHistoryLimit))
         val carried = bars.binarySearchBy(candles.first().timeMs) { it.timeMs }
-        if (carried in 1..LIVE_HISTORY_HEADROOM && candles.size + carried in bars.size..minOf(bars.size + 1, historyLimit + LIVE_HISTORY_HEADROOM))
+        val maxCarry = if (initialHistoryLimit == availableHistoryLimit) LIVE_HISTORY_HEADROOM else retainedLimit - candles.size
+        if (carried in 1..maxCarry && candles.size + carried in bars.size..minOf(bars.size + 1, retainedLimit))
             return bars.subList(0, carried) + candles
-        return recent
+        return if (carried > 0) pineReplaySample(candles, availableHistoryLimit) else recent
     }
 
     private fun securityUpdate(next: PineSecurityContext?, sample: List<Candle>, realtime: Boolean): SecurityUpdate {
@@ -181,9 +190,11 @@ internal class PineRealtimeSession(
         if (previous == null || next == null)
             return if (previous === next) SecurityUpdate.UNCHANGED else SecurityUpdate.HISTORY
         val usesLower = lastRequested.any { it.seconds < timeframe.seconds } || lastCrossRequested.any { it.second.seconds < timeframe.seconds }
+        val clockChanged = previous.asOf?.div(1_000L) != next.asOf?.div(1_000L)
         if (previous.regular != next.regular || previous.electronic != next.electronic || previous.replay != next.replay ||
             previous.replayPartialFrames != next.replayPartialFrames || previous.instruments != next.instruments ||
-            (next.replay && previous.asOf != next.asOf) || (usesLower && previous.asOf?.div(1_000L) != next.asOf?.div(1_000L)) ||
+            (next.replay && previous.asOf != next.asOf) || (usesLower || previous.usesNestedRequests) && clockChanged ||
+            previous.nestedRequestsUseChartSource && sample != bars ||
             lastCrossRequested.any { previous.crossFeeds[it] != next.crossFeeds[it] || previous.crossUnavailable[it] != next.crossUnavailable[it] }) {
             return SecurityUpdate.HISTORY
         }

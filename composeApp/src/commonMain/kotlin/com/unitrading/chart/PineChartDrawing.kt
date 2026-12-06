@@ -217,6 +217,44 @@ private fun visibleLineValues(
     return mix(startValue, endValue, (lo - start) / distance) to mix(startValue, endValue, (hi - start) / distance)
 }
 
+private fun lineFillPolygon(
+    drawing: PineDrawing.LineFill, window: IndexWindow,
+    x: (Double, Boolean) -> Double?, y: (Double) -> Double,
+): List<PinePolylineVertex> {
+    fun endpoints(line: PineDrawing.Line): Pair<PinePolylineVertex, PinePolylineVertex>? {
+        val first = PinePolylineVertex(x(line.x1, line.byTime) ?: return null, y(line.y1))
+        val second = PinePolylineVertex(x(line.x2, line.byTime) ?: return null, y(line.y2))
+        if (!first.x.isFinite() || !first.y.isFinite() || !second.x.isFinite() || !second.y.isFinite()) return null
+        return if (first.x <= second.x) first to second else second to first
+    }
+    val (a, b) = endpoints(drawing.first) ?: return emptyList()
+    val (c, d) = endpoints(drawing.second) ?: return emptyList()
+    fun at(first: PinePolylineVertex, second: PinePolylineVertex, x: Double) =
+        PinePolylineVertex(x, mix(first.y, second.y, (x - first.x) / (second.x - first.x)))
+
+    val canExtend = a.x < b.x && c.x < d.x
+    val extendLeft = canExtend && drawing.first.extend.leftward() && drawing.second.extend.leftward()
+    val extendRight = canExtend && drawing.first.extend.rightward() && drawing.second.extend.rightward()
+    val left = minOf(window.left, a.x, c.x)
+    val right = maxOf(window.right, b.x, d.x)
+    val vertices = listOf(
+        if (extendLeft) at(a, b, left) else a,
+        if (extendRight) at(a, b, right) else b,
+        if (extendRight) at(c, d, right) else d,
+        if (extendLeft) at(c, d, left) else c,
+    )
+    fun List<PinePolylineVertex>.clip(edge: Double, minimum: Boolean): List<PinePolylineVertex> = buildList {
+        fun inside(point: PinePolylineVertex) = if (minimum) point.x >= edge else point.x <= edge
+        for (index in this@clip.indices) {
+            val first = this@clip[(index + this@clip.size - 1) % this@clip.size]
+            val second = this@clip[index]
+            if (inside(first) != inside(second)) add(at(first, second, edge))
+            if (inside(second)) add(second)
+        }
+    }
+    return vertices.clip(window.left, true).clip(window.right, false)
+}
+
 private fun hasMarker(shape: PineShape, color: Int?) = shape != PineShape.TEXT && color.visibleColor() != null
 private fun hasText(text: String, color: Int?) = text.isNotEmpty() && color.visibleColor() != null
 
@@ -304,6 +342,10 @@ internal fun pineValueBounds(
     for (drawing in result.drawings) {
         fun index(x: Double, byTime: Boolean) = pineLocalIndex(x, byTime, candles, periodMs, barOrigin)
         when (drawing) {
+            is PineDrawing.LineFill -> {
+                if (drawing.color.visibleColor() == null) continue
+                lineFillPolygon(drawing, window, ::index) { it }.forEach { include(it.y) }
+            }
             is PineDrawing.Line -> {
                 if (drawing.color.visibleColor() == null || !drawing.width.validSize()) continue
                 val a = index(drawing.x1, drawing.byTime) ?: continue
@@ -498,6 +540,7 @@ internal fun DrawScope.drawPineVisuals(
         while (firstDrawing > 0) {
             val cost = when (val drawing = drawings[firstDrawing - 1]) {
                 is PineDrawing.Line -> 1
+                is PineDrawing.LineFill -> 1
                 is PineDrawing.Box -> 6 // four edges, fill, text
                 is PineDrawing.Label -> drawing.shape.geometryCost()
                 is PineDrawing.Polyline -> drawing.vertices.size + 1
@@ -668,6 +711,21 @@ internal fun DrawScope.drawPineVisuals(
         }
         for (i in firstDrawing..drawings.lastIndex) {
             when (val drawing = drawings[i]) {
+                is PineDrawing.LineFill -> {
+                    val color = drawing.color.visibleColor() ?: continue
+                    val vertices = lineFillPolygon(drawing, IndexWindow(left.toDouble(), right.toDouble()),
+                        { value, byTime -> index(value, byTime)?.let(x)?.toDouble() }, { value -> y(value).toDouble() })
+                    if (vertices.size < 3 || vertices.any { !it.y.isFinite() }) continue
+                    val limit = 8.0 * (bottom - top)
+                    val path = Path().apply {
+                        for ((vertex, point) in vertices.withIndex()) {
+                            val row = point.y.coerceIn(top - limit, bottom + limit).toFloat()
+                            if (vertex == 0) moveTo(point.x.toFloat(), row) else lineTo(point.x.toFloat(), row)
+                        }
+                        close()
+                    }
+                    drawPath(path, Color(color))
+                }
                 is PineDrawing.Line -> {
                     val color = drawing.color.visibleColor() ?: continue
                     val width = pineStrokeWidth(drawing.width)
@@ -687,7 +745,7 @@ internal fun DrawScope.drawPineVisuals(
                     val anchor = index(drawing.x, drawing.byTime) ?: continue
                     val value = pineLabelValue(drawing, anchor, candles, priceFactor, barOrigin)
                     val hover: ((Rect) -> Unit)? = if (tooltip != null && drawing.tooltip.isNotBlank()) {
-                        { bounds -> tooltip.hit(bounds, Rect(left, top, right, bottom), pineChineseHelp(drawing.tooltip)) }
+                        { bounds -> tooltip.hit(bounds, Rect(left, top, right, bottom), drawing.tooltip) }
                     } else null
                     drawMarkerIn(this@drawPineVisuals, x(anchor), value, drawing.location, drawing.shape, drawing.color,
                         drawing.size, drawing.onPrice, layouts[i], y, hover)
@@ -748,7 +806,7 @@ internal class PineTooltipHover(private val pointer: Offset) {
     private var content: String? = null
 
     fun hit(bounds: Rect, clip: Rect, text: String) {
-        if (bounds.contains(pointer) && clip.contains(pointer)) content = text
+        if (bounds.contains(pointer) && clip.contains(pointer)) content = pineChineseHelp(text)
     }
 
     fun draw(scope: DrawScope, measurer: TextMeasurer, fill: Color, ink: Color) = with(scope) {

@@ -90,6 +90,68 @@ class PineSecurityTest {
         assertEquals(6.0, result.plots[2].values.last())
     }
 
+    @Test fun requestedMethodsUseTargetLocalStateAndTheCallersTypeBindings() {
+        val result = run("""
+            adjustment = input.float(1.0, "Adjustment")
+            method smooth(float source) =>
+                array<float> values = array.from(source, source[1])
+                values.avg() + adjustment
+            f() => request.security("", "5", close.smooth())
+            plot(f())
+        """)
+        assertEquals(8.5, result.plots.single().values.last())
+    }
+
+    @Test fun nestedRequestsInheritSymbolAndPeriodFromTheirParent() {
+        val code = compilePine("""
+            //@version=6
+            indicator("nested", dynamic_requests=true)
+            child = request.security("", "", syminfo.tickerid + "_" + timeframe.period)
+            result = request.security("CME:NQ1!", "5", child)
+            plot(str.contains(result, "NQ") and str.endswith(result, "_5") ? 1 : 0)
+        """.trimIndent())
+        val nq = Instrument("NQ", "NQ", "期货", 2, tickValueMicrosPerLot = 1, isContinuous = true)
+        val key = nq.symbol to Timeframe.M5
+        val context = PineSecurityContext(emptyMap(), instruments = listOf(nq), crossFeeds = mapOf(key to five))
+        val result = runPine(code, minutes, instrument, Timeframe.M1, security = context)
+        assertEquals(1.0, result.plots.single().values.last())
+        assertEquals(setOf(key), context.crossRequested)
+        assertTrue(context.requested.isEmpty())
+    }
+
+    @Test fun nestedIntrabarsCanReadTheOriginalChartWithoutAnotherFeed() {
+        val result = run("""
+            f() => request.security_lower_tf("", "1", close).sum()
+            plot(request.security("", "5", f()))
+        """)
+        assertEquals(15.0, result.plots.single().values[4])
+        assertEquals(40.0, result.plots.single().values.last())
+    }
+
+    @Test fun nestedFeedCorrectionsInvalidateTheOuterTargetAndReplayExcludesFutureCandles() {
+        val twoMinute = Timeframe.ofSeconds(120)
+        val two = List(5) { index ->
+            val price = (index + 1) * 200L
+            Candle(index * 120_000L, price, price, price, price, 2)
+        }
+        val code = script("""plot(request.security("", "5", request.security("", "2", close)))""")
+        val cache = PineTargetCache()
+        val session = PineRealtimeSession(code, instrument, Timeframe.M1, 0, 0, emptyMap())
+        fun context(feed: List<Candle>) = PineSecurityContext(mapOf(Timeframe.M5 to five, twoMinute to feed),
+            targetCache = cache)
+        val before = context(two)
+        assertEquals(10.0, assertNotNull(session.update(minutes, false, true, before)).plots.single().values.last())
+        assertEquals(setOf(Timeframe.M5, twoMinute), before.requested)
+        val corrected = context(two.dropLast(1) + two.last().copy(close = 1_200, high = 1_200))
+        assertEquals(12.0, assertNotNull(session.update(minutes, false, true, corrected)).plots.single().values.last())
+        assertEquals(setOf(Timeframe.M5, twoMinute), corrected.requested)
+
+        val replay = PineSecurityContext(mapOf(Timeframe.M5 to five, twoMinute to two), replay = true, asOf = 420_000L,
+            replayPartialFrames = setOf(Timeframe.M5), targetCache = cache)
+        val replayed = runPine(code, minutes.take(7), instrument, Timeframe.M1, security = replay)
+        assertEquals(6.0, replayed.plots.single().values.last())
+    }
+
     @Test fun missingFeedIsRequestedAndUnsupportedTargetsAreRejected() {
         val context = PineSecurityContext(emptyMap())
         assertFailsWith<PineSecurityPending> { run("plot(request.security(syminfo.tickerid, \"5\", close))", context = context) }

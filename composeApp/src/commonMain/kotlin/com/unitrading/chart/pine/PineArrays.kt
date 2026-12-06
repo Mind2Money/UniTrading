@@ -8,7 +8,7 @@ private const val MAX_ARRAY_ALLOCATIONS = 10_000
 private const val MAX_CACHED_LOCAL_SPLITS = 32
 private const val MAX_CACHED_SPLIT_LENGTH = 256
 private val arrayTypes = listOf("int", "float", "bool", "string", "color", "line", "label", "box", "footprint", "volume_row",
-    "chart.point", "polyline")
+    "chart.point", "polyline", "linefill")
 
 internal val pineArraySignatures: Map<String, PineSignature> = buildMap {
     for (type in arrayTypes) put("array.new<$type>", pineSignature(0, "size", "initial_value"))
@@ -349,7 +349,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             "bool" -> value is Boolean
             "string" -> value is String
             "color" -> value is PineColor
-            "box", "line", "label", "polyline" -> objects.isReference(type, value)
+            "box", "line", "label", "polyline", "linefill" -> objects.isReference(type, value)
             "footprint" -> value is PineFootprint
             "volume_row" -> value is PineVolumeRow
             else -> value is PineEnumValue && value.typeName == type || value is PineRecordRef && value.typeName == type

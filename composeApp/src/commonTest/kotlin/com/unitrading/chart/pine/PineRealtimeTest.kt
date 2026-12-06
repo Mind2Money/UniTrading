@@ -19,6 +19,34 @@ class PineRealtimeTest {
     )
     private fun PineResult.last(plot: Int) = plots[plot].values.last()
 
+    @Test fun calculatedBarsLimitsStartupHistoryWhileNewLiveBarsAccumulate() {
+        val code = compilePine("""
+            //@version=6
+            indicator("Limited history", calc_bars_count=2)
+            plot(bar_index)
+            plot(close[1])
+        """.trimIndent())
+        val bars = List(4) { candle(it, it * 100L) }
+        val history = runPine(code, bars, instrument, Timeframe.M1)
+        assertEquals(listOf(0.0, 1.0), history.plots[0].values.toList())
+        assertTrue(history.plots[1].values.first().isNaN())
+        val withOpenBar = runPine(code, bars, instrument, Timeframe.M1, lastBarConfirmed = false)
+        assertEquals(listOf(0.0, 1.0, 2.0), withOpenBar.plots[0].values.toList())
+        val setting = code.inputs.single()
+        assertEquals("2", setting.defaultValue)
+        val overrides = mapOf(setting.key to "0")
+        assertEquals(4, runPine(code, bars, instrument, Timeframe.M1, inputOverrides = overrides).plots[0].values.size)
+        assertFailsWith<PineException> { compilePine("//@version=6\nindicator(\"Bad\", calc_bars_count=-1)\nplot(close)") }
+        assertFailsWith<PineException> { compilePine("//@version=6\nindicator(\"Bad\", calc_bars_count=2.0)\nplot(close)") }
+
+        val live = PineRealtimeSession(code, instrument, Timeframe.M1, 0, 0, emptyMap())
+        assertEquals(2.0, assertNotNull(live.update(bars, true, false)).last(0))
+        assertEquals(1L, live.evaluatedBars.first().timeMs / 60_000L)
+        val advanced = assertNotNull(live.update(bars + candle(4, 400), true, false))
+        assertEquals(listOf(0.0, 1.0, 2.0, 3.0), advanced.plots[0].values.toList())
+        assertEquals(3.0, advanced.last(1))
+    }
+
     @Test fun realtimeUpdatesRollBackVarButKeepVaripAndCommittedHistory() {
         val session = session("""
             var int committedCount = 0

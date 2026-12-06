@@ -7,8 +7,12 @@ internal enum class PineTablePosition {
 internal data class PineTableCell(
     val text: String, val color: Int?, val background: Int?, val size: Int,
     val horizontal: PineTextAlign, val vertical: PineTextVertical, val width: Int, val height: Int,
+    val tooltip: String = "",
 )
 
+private val defaultPineTableCell = PineTableCell(
+    "", 0xFF131722.toInt(), null, 12, PineTextAlign.CENTER, PineTextVertical.CENTER, 0, 0,
+)
 
 internal data class PineTableRegion(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     fun contains(column: Int, row: Int) = column in left..right && row in top..bottom
@@ -25,7 +29,10 @@ internal data class PineTableRef(val id: Int)
 
 internal val pineTableSignatures = mapOf(
     "table.new" to pineSignature(3, "position", "columns", "rows", "bgcolor", "frame_color", "frame_width", "border_color", "border_width", "force_overlay"),
-    "table.cell" to pineSignature(4, "table_id", "column", "row", "text", "width", "height", "text_color", "text_halign", "text_valign", "text_size", "bgcolor"),
+    "table.cell" to pineSignature(3, "table_id", "column", "row", "text", "width", "height", "text_color", "text_halign", "text_valign", "text_size", "bgcolor", "tooltip"),
+    "table.cell_set_tooltip" to pineSignature(4, "table_id", "column", "row", "tooltip"),
+    "table.cell_set_text" to pineSignature(4, "table_id", "column", "row", "text"),
+    "table.cell_set_bgcolor" to pineSignature(4, "table_id", "column", "row", "bgcolor"),
     "table.clear" to pineSignature(3, "table_id", "start_column", "start_row", "end_column", "end_row"),
     "table.merge_cells" to pineSignature(5, "table_id", "start_column", "start_row", "end_column", "end_row"),
     "table.delete" to pineSignature(1, "table_id"),
@@ -74,14 +81,23 @@ internal class PineTables(private val overlay: Boolean) {
         val table = entry.table
         when (name) {
             "table.set_position" -> entry.table = table.copy(position = args.enum("position", table.position))
-            "table.cell" -> {
+            "table.cell", "table.cell_set_tooltip", "table.cell_set_text", "table.cell_set_bgcolor" -> {
                 val column = args.integer("column", 0, 0, table.columns - 1)
                 val row = args.integer("row", 0, 0, table.rows - 1)
-                entry.cells[row * table.columns + column] = PineTableCell(
-                    args.text("text").take(MAX_PINE_TEXT), args.color("text_color", 0xFF131722.toInt()),
-                    args.color("bgcolor"), args.namedSize("text_size") ?: args.integer("text_size", 12, 1, 96),
-                    args.enum("text_halign", PineTextAlign.CENTER), args.textVertical(),
-                    args.integer("width", 0, 0, 100), args.integer("height", 0, 0, 100))
+                val index = row * table.columns + column
+                val cell = entry.cells[index] ?: defaultPineTableCell
+                entry.cells[index] = when (name) {
+                    "table.cell_set_tooltip" -> cell.copy(tooltip = args.text("tooltip").take(MAX_PINE_STRING))
+                    "table.cell_set_text" -> cell.copy(text = args.text("text").take(MAX_PINE_TEXT))
+                    "table.cell_set_bgcolor" -> cell.copy(background = args.color("bgcolor"))
+                    else -> PineTableCell(
+                        args.text("text").take(MAX_PINE_TEXT), args.color("text_color", defaultPineTableCell.color),
+                        args.color("bgcolor"), args.namedSize("text_size") ?: args.integer("text_size", defaultPineTableCell.size, 1, 96),
+                        args.enum("text_halign", defaultPineTableCell.horizontal), args.textVertical(),
+                        args.integer("width", 0, 0, 100), args.integer("height", 0, 0, 100),
+                        args.text("tooltip").take(MAX_PINE_STRING),
+                    )
+                }
             }
             "table.clear", "table.merge_cells" -> {
                 val left = args.integer("start_column", 0, 0, table.columns - 1)

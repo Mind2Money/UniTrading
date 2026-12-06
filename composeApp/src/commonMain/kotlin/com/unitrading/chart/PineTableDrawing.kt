@@ -1,6 +1,7 @@
 package com.unitrading.chart
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -22,12 +23,14 @@ import kotlin.math.ceil
 
 internal fun DrawScope.drawPineTables(
     tables: List<PineTable>, left: Float, right: Float, top: Float, bottom: Float, measurer: TextMeasurer,
+    tooltip: PineTooltipHover? = null,
 ) {
     if (tables.isEmpty() || right <= left || bottom <= top) return
     val availableWidth = right - left
     val availableHeight = bottom - top
     val pad = 3.dp.toPx()
     val rowPadding = 2.dp.toPx()
+    val tooltipClip = tooltip?.let { Rect(left, top, right, bottom) }
     clipRect(left, top, right, bottom) {
         for (table in tables) {
             val widths = FloatArray(table.columns) { 1f }
@@ -81,6 +84,9 @@ internal fun DrawScope.drawPineTables(
                 val point = Offset(x1, y1)
                 val cellSize = Size(x2 - x1, y2 - y1)
                 val cell = visible[idx]
+                if (tooltip != null && tooltipClip != null && cell != null && cell.tooltip.isNotEmpty()) {
+                    tooltip.hit(Rect(point, cellSize), tooltipClip, cell.tooltip)
+                }
                 cell?.background?.let { drawRect(Color(it), point, cellSize) }
                 if (table.borderWidth > 0) table.borderColor?.let {
                     drawRect(Color(it), point, cellSize, style = Stroke(table.borderWidth.dp.toPx()))

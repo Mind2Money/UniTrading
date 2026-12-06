@@ -1,6 +1,7 @@
 package com.unitrading.chart.pine
 
 internal const val MAX_PINE_INPUTS = 160
+internal const val PINE_CALCULATED_BARS_INPUT = "indicator.calc_bars_count"
 internal enum class PineInputKind { INT, FLOAT, BOOL, COLOR, ENUM, TIMEFRAME, SESSION, STRING, TEXT_AREA, SOURCE }
 internal val pineSourceOptions = listOf("open", "high", "low", "close", "hl2", "hlc3", "ohlc4", "hlcc4")
 

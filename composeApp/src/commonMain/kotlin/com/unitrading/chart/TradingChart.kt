@@ -174,6 +174,8 @@ fun TradingChart(
     var legendArea by remember { mutableStateOf<Rect?>(null) }
     /** Where the mouse rests; the tag button under it lights up and names itself. */
     var hoverPoint by remember { mutableStateOf<Offset?>(null) }
+    var pineTableTap by remember(accountKey, viewKey) { mutableStateOf<Offset?>(null) }
+    var lastChartPressWasTouch by remember { mutableStateOf(false) }
     var lineMenu by remember(accountKey, instrument.symbol) { mutableStateOf<LineMenu?>(null) }
     var plotMenu by remember(accountKey, instrument.symbol) { mutableStateOf<PlotMenu?>(null) }
     /** Whether key presses reach the chart: the trading keys only trade while they do. */
@@ -839,9 +841,15 @@ fun TradingChart(
                             awaitPointerEventScope {
                                 while (true) {
                                     val event = awaitPointerEvent()
-                                    if (event.type == PointerEventType.Exit) { pointAt(null, null); hoverPoint = null }
+                                    if (event.type == PointerEventType.Press) {
+                                        lastChartPressWasTouch = event.changes.firstOrNull()?.type == PointerType.Touch
+                                        pineTableTap = null
+                                        if (lastChartPressWasTouch) hoverPoint = null
+                                    }
+                                    else if (event.type == PointerEventType.Exit) { pointAt(null, null); hoverPoint = null }
                                     else if (event.type == PointerEventType.Scroll) {
                                         val change = event.changes.firstOrNull() ?: continue
+                                        pineTableTap = null
                                         val point = change.position
                                         val ticks = change.scrollDelta
                                         change.consume()
@@ -861,9 +869,10 @@ fun TradingChart(
                                         }
                                     }
                                     else if ((event.type == PointerEventType.Move || event.type == PointerEventType.Enter) && event.changes.none { it.pressed }) {
-                                        val pointer = event.changes.firstOrNull()?.position
+                                        val pointer = event.changes.firstOrNull()?.takeIf { it.type != PointerType.Touch }?.position ?: continue
+                                        pineTableTap = null
                                         hoverPoint = pointer
-                                        if (pointer != null && drag == null) pointAt(visibleIndex(pointer.x), pointer.y)
+                                        if (drag == null) pointAt(visibleIndex(pointer.x), pointer.y)
                                     }
                                 }
                             }
@@ -878,6 +887,7 @@ fun TradingChart(
                                 }
                                 val bars = currentVisible
                                 if (bars.isNotEmpty() && point.x in left..right && point.y < bottom) {
+                                    if (lastChartPressWasTouch) pineTableTap = point
                                     val index = visibleIndex(point.x)
                                     pointAt(index, point.y)
                                     // A tap in the empty space beside the bars has no bar to pick trades from and clears the selection.
@@ -1002,6 +1012,7 @@ fun TradingChart(
                     val overlayTextBudget = PineTextBudget()
                     val paneTextBudget = PineTextBudget()
                     val pineTooltip = hoverPoint?.takeIf { drag == null && hoveredButton == null }?.let(::PineTooltipHover)
+                    val pineTableTooltip = pineTooltip ?: pineTableTap?.takeIf { drag == null }?.let(::PineTooltipHover)
                     fun barX(index: Double): Float = left + (index - barStart + .5).toFloat() * step
                     fun x(time: Long): Float? {
                         if (visible.isEmpty() || time < visible.first().timeMs) return null
@@ -1185,7 +1196,7 @@ fun TradingChart(
                     }
                     paintPriceObjects(false)
                     computedIndicators.mapNotNull { it.pine }.forEach { pane ->
-                        drawPineTables(pane.result.priceTables, left, right, top, plotBottom, textMeasurer)
+                        drawPineTables(pane.result.priceTables, left, right, top, plotBottom, textMeasurer, pineTableTooltip)
                     }
                     drawingFrame?.let { drawDrawingControls(it, plotRect, textMeasurer, colors.Chart) }
                     chartPrice?.let {
@@ -1261,7 +1272,8 @@ fun TradingChart(
                         val paneRank = objectRanks[indicatorLayerKey(pane.config.id)] ?: 0L
                         drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) < paneRank }, plotRect, bounds.top, bounds.bottom) }
                         drawIndicatorPanes(listOf(pane), candles, range, range.first + readoutIndex, instrument, left, right, listOf(bounds), step,
-                            textMeasurer, labelStyle, colors, axis.left, slots, periodMs, paneTextBudget, pineGeometryLimit, pineTooltip, ::barX)
+                            textMeasurer, labelStyle, colors, axis.left, slots, periodMs, paneTextBudget, pineGeometryLimit,
+                            pineTooltip, pineTableTooltip, ::barX)
                         drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) >= paneRank } + listOfNotNull(frame.draft), plotRect, bounds.top, bounds.bottom) }
                     }
                     drawLine(colors.Border, Offset(if (axis.left) left else right, top), Offset(if (axis.left) left else right, bottom))
@@ -1323,7 +1335,7 @@ fun TradingChart(
                         drawRect(colors.Ink, Offset(tagLeft, y - lineHeight / 2), Size(tagWidth, lineHeight))
                         text(value, tagLeft + labelPadding, y - labelHeight / 2, colors.Surface)
                     }
-                    pineTooltip?.draw(this, textMeasurer, colors.Ink, colors.Surface)
+                    pineTableTooltip?.draw(this, textMeasurer, colors.Ink, colors.Surface)
                     hoveredButton?.let { button ->
                         val tip = textMeasurer.measure(button.cell.hint, labelStyle.copy(color = colors.Surface))
                         val box = Size(tip.size.width + labelPadding * 2, tip.size.height + labelPadding * 2)

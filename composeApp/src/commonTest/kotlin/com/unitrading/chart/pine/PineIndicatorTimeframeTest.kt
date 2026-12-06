@@ -72,6 +72,19 @@ class PineIndicatorTimeframeTest {
         assertEquals(setOf(Timeframe.M5), noData.requested)
     }
 
+    @Test fun calculatedBarsCountsTheDeclaredTimeframeAndLeavesEarlierChartBarsEmpty() {
+        val code = compilePine("""
+            //@version=6
+            indicator("Limited target history", timeframe="5", calc_bars_count=2)
+            plot(bar_index)
+            plot(close[1])
+        """.trimIndent())
+        val result = runPine(code, minutes, instrument, Timeframe.M1, security = data)
+        assertEquals(listOf(9, 14), result.plots[0].values.indices.filter { result.plots[0].values[it].isFinite() })
+        assertEquals(listOf(0.0, 1.0), result.plots[0].values.filter { it.isFinite() })
+        assertEquals(listOf(10.0), result.plots[1].values.filter { it.isFinite() })
+    }
+
     @Test fun sessionTimesFollowTheCmeDailyBoundaryAcrossDaylightSaving() {
         fun time(text: String) = Instant.parse(text).toEpochMilliseconds()
         val cme = instrument.copy(symbol = "@MES")

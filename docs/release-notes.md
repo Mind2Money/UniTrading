@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- Pine 表格支持单元格提示，以及单独更新提示、文本和背景色。桌面悬停和触摸设备点按均可查看表格提示。
+- `time()` 和 `time_close()` 支持周月边界、图表柱偏移与目标周期偏移。`indicator(calc_bars_count=...)` 可按指标运行周期设定初始历史根数，并在输入设置中调整。
+- 支持 `linefill` 和 `ta.linreg()`，用于线性回归通道和双线填充。扩展跨周期表达式中的方法调用和嵌套请求。
 - Pine 历史预热按单根 K 线限制执行量，修复 LiqSweep+iFVG 等指标在 1 小时图长历史上的累计计算量错误。减少数组循环和自定义对象字段访问的开销。
 - 同品种高周期请求仅更新未收线柱且已收线历史可复用时，只重算当前图表柱。
 - Pine 指标可在 `indicator(timeframe=...)` 指定的周期上计算，并按 `timeframe_gaps` 对齐到图表。跨周期行情请求支持 `calc_bars_count` 和 `ignore_invalid_symbol`。`time("D")` 和 `time_close("D")` 按交易时段读取日线边界。
@@ -24,13 +27,16 @@
 - Pine v6 支持 `fillgaps` 与可编辑的 `input.session()`。日内交易时段筛选支持跨午夜、星期限制和时区。
 - 增加 Pine v6 的 `ta.stoch`、`ta.dmi`、`fixnan` 和锚定 `ta.vwap`，以及常用交易日、周、月的周期切换。修复仅用于执行的条件分支被错误要求返回同类型的问题，提升指标变量上限，并支持订单块常用标签样式。财报、分红和拆股锚点仍需要相应数据源；Pine 提醒不会发送。
 - 改进 Pine v6 常用指标兼容性：支持 `indicator()` 的空周期声明、数值格式和绘图层级，支持 `plotcandle`、渐变填充、文本选项和常用价格来源。指标声明的非空 `timeframe` 尚未实现；Pine 提醒条件可计算，但不会发送提醒。增加 SMA、RSI、Bollinger Bars 与 FVG 回归测试。
-- Pine v6 的 `request.security()` 支持同一品种的低周期、同周期以及多日、周线和月线。表达式在请求的周期计算；回放只向指标暴露已播放的数据，缺少更低周期历史时按需向券商读取。多日按可用日线交易日期分组，周月按日历分组；交易所节假日或缺失数据可能影响边界，需与券商核对。部分局部变量、集合和嵌套请求尚未支持。
+- Pine v6 的 `request.security()` 支持同一品种的低周期、同周期以及多日、周线和月线。表达式在请求的周期计算；回放只向指标暴露已播放的数据，缺少更低周期历史时按需向券商读取。多日按可用日线交易日期分组，周月按日历分组；交易所节假日或缺失数据可能影响边界，需与券商核对。部分局部变量和集合尚未支持。
 - 加强 Pine v6 类型和限定符检查，增加基础枚举、自定义对象、映射和矩阵类型；扩展常用数组和技术指标函数，支持三引号与部分换行写法。仍仅支持 Pine v6 子集，复杂类型、`varip` 对象及部分集合操作尚未实现。
 - 扩展 Pine v6 自定义函数、局部变量与元组返回，增加 `while`、循环控制、索引遍历以及部分数组和字符串方法。不同函数调用位置分别保存自身状态；不支持的语言功能仍会提示，尚未实现完整 Pine v6。
 - 扩展 Pine v6 指标子集，支持 `if` 和 `switch` 的条件赋值、部分数组操作及 `for … in` 遍历；支持矩形文字对齐、图表前景色和渐变颜色，可运行更多 FVG 指标。脚本中的常量数字、开关和颜色输入可在指标设置中修改。实时 K 线采用收线状态回滚和 `varip` 保存，独立脚本在后台计算；旧版 Pine 脚本须先转换为 v6。尚不支持完整 Pine 语言。
 
 ## English
 
+- Add Pine table-cell tooltips and separate tooltip, text, and background updates. View tooltips by hovering on desktop or tapping on touch devices.
+- Add weekly and monthly boundaries, chart-bar offsets, and target-timeframe offsets to `time()` and `time_close()`. `indicator(calc_bars_count=...)` sets the initial history count in the indicator’s execution timeframe and exposes it in Inputs.
+- Add `linefill` and `ta.linreg()` for regression channels and fills between drawing lines. Extend method calls and nested requests in cross-timeframe expressions.
 - Apply Pine execution limits per bar during warm-up. Fix cumulative work errors in long hourly histories, including LiqSweep+iFVG. Reduce array-loop and record-field overhead.
 - Recompute only the open chart bar when a developing higher-timeframe candle for the same symbol changes and the confirmed chart state can be reused.
 - Evaluate Pine indicators in their declared timeframe and align the output using `timeframe_gaps`. Security requests accept `calc_bars_count` and `ignore_invalid_symbol`. `time("D")` and `time_close("D")` read daily session boundaries.
@@ -53,7 +59,7 @@
 - Support Pine v6 `fillgaps` and editable `input.session()`. Intraday session filtering supports overnight ranges, weekdays and time zones.
 - Add Pine v6 `ta.stoch`, `ta.dmi`, `fixnan`, anchored `ta.vwap`, and common session, weekly, and monthly period transitions. Fix incorrect return-type checks for unused conditional branches, raise the script-variable limit, and add order-block label styles. Earnings, dividend, and split anchors still require a data provider; Pine alerts are not sent.
 - Improve Pine v6 compatibility with common indicators: support empty `indicator()` timeframe declarations, value formatting, plot order, `plotcandle`, gradient fills, string options and common price sources. Nonempty declaration timeframes remain unsupported. Pine alert conditions are calculated without sending notifications. Add SMA, RSI, Bollinger Bars and FVG regression tests.
-- Extend Pine v6 `request.security()` for the current symbol to lower intervals and multi-day, weekly and monthly intervals. Expressions execute in the requested interval; replay exposes only revealed data and requests missing finer history from the broker. Multi-day grouping uses available daily trading dates, while weekly and monthly grouping uses calendar boundaries; holidays and missing data can affect the result. Nested requests, collections and some local references remain unsupported.
+- Extend Pine v6 `request.security()` for the current symbol to lower intervals and multi-day, weekly and monthly intervals. Expressions execute in the requested interval; replay exposes only revealed data and requests missing finer history from the broker. Multi-day grouping uses available daily trading dates, while weekly and monthly grouping uses calendar boundaries; holidays and missing data can affect the result. Some collections and local references remain unsupported.
 - Add partial Pine v6 type and qualifier checks, basic enums, user-defined objects, maps and matrices, more array and technical analysis functions, triple-quoted strings, and selected line wrapping. This remains a Pine v6 subset; complex types, `varip` objects and some collection operations are not implemented.
 - Extend the Pine v6 subset with user functions, local state and tuple returns, `while`, loop control, indexed iteration, and selected array and string methods. Each written function call keeps its own state. Unsupported language features still report an error; this is not full Pine v6 compatibility.
 - Extend the Pine v6 indicator subset with conditional `if` and `switch` values, selected array operations and `for … in` loops, box text alignment, chart colors, and gradients. Configure supported inputs in indicator settings. Realtime candles roll back to the last committed state while preserving `varip`; independent scripts run in the background. Convert older Pine scripts to v6 before use. Full Pine compatibility is not claimed.

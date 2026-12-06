@@ -3,11 +3,13 @@ package com.unitrading.chart.pine
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.aggregateCmeElectronicBars
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 class PineTableFixtureTest {
     private val instrument = Instrument("@MES", "Micro E-mini", "Futures", 2, tickSize = 25, tickValueMicrosPerLot = 1)
@@ -87,5 +89,62 @@ class PineTableFixtureTest {
         assertEquals(listOf(PineTableRegion(0, 0, 1, 0)), table.merges)
         assertEquals("Header", table.cells.getValue(0).text)
         assertNull(table.cells[2])
+    }
+
+    @Test fun cellSettersPreserveOtherPropertiesAndCanPopulateEmptyCells() {
+        val script = compilePine("""
+            //@version=6
+            indicator("Cell updates")
+            var table panel = table.new(position.top_right, 2, 2)
+            panel.cell(0, 0, "Before", width=25, height=12, text_color=#334455,
+                text_halign=text.align_left, text_valign=text.align_top, text_size=17, tooltip="Old hint")
+            table.cell_set_text(panel, 0, 0, text="After")
+            panel.cell_set_bgcolor(0, 0, bgcolor=#123456)
+            table.cell_set_tooltip(panel, 0, 0, tooltip="Updated hint")
+            panel.cell(1, 0, "Reset", bgcolor=#FFFFFF, tooltip="Discarded hint")
+            table.cell(panel, 1, 0)
+            panel.cell_set_tooltip(0, 1, "Populated by setter")
+            table.cell_set_bgcolor(panel, 1, 1, #FFFFFF)
+            panel.cell_set_text(1, 1, "Kept text")
+            panel.cell_set_tooltip(1, 1, "Cleared hint")
+            panel.cell_set_tooltip(1, 1, na)
+            panel.cell_set_bgcolor(1, 1, na)
+        """.trimIndent())
+        val cells = runPine(script, candles(Timeframe.M1, 1), instrument, Timeframe.M1).paneTables.single().cells
+        assertEquals(PineTableCell("After", 0xFF334455.toInt(), 0xFF123456.toInt(), 17,
+            PineTextAlign.LEFT, PineTextVertical.TOP, 25, 12, "Updated hint"), cells[0])
+        val empty = cells.getValue(1)
+        assertEquals("", empty.text)
+        assertEquals("", empty.tooltip)
+        assertNull(empty.background)
+        assertEquals(empty.copy(tooltip = "Populated by setter"), cells[2])
+        assertEquals(empty.copy(text = "Kept text"), cells[3])
+    }
+
+    @Test fun originalVolumeDeltaTableDisplaysItsTooltipAndFootprint() {
+        val script = fixture("volume-delta-table")
+        val start = Instant.parse("2026-11-02T07:40:00Z").toEpochMilliseconds()
+        val opens = listOf(10_000L, 10_000L, 10_025L, 10_000L, 10_000L)
+        val closes = listOf(10_000L, 10_025L, 10_000L, 10_000L, 10_050L)
+        val volumes = listOf(5L, 4L, 3L, 2L, 10L)
+        val minutes = opens.indices.map { i ->
+            Candle(start + i * Timeframe.M1.millis, opens[i], maxOf(opens[i], closes[i]), minOf(opens[i], closes[i]), closes[i], volumes[i])
+        }
+        val frame = Timeframe.M5
+        val bars = aggregateCmeElectronicBars(minutes, frame, start)
+        val context = PineSecurityContext(mapOf(Timeframe.M1 to minutes), replay = true, asOf = start + frame.millis)
+        val result = runPine(script, bars, instrument, frame, security = context)
+        val cells = result.priceTables.single().cells
+        val title = cells.getValue(3)
+        val timeframe = cells.getValue(4)
+        assertEquals("Last candle", title.text)
+        assertEquals("5m", timeframe.text)
+        assertTrue(title.tooltip.contains("CVD accumulates over the session"))
+        assertEquals(title.tooltip, timeframe.tooltip)
+        assertEquals(listOf("24", "19", "5", "+14"), listOf(7, 10, 13, 16).map { cells.getValue(it).text })
+
+        val withoutFootprint = runPine(script, bars, instrument, frame).priceTables.single().cells
+        assertEquals(title.tooltip, withoutFootprint.getValue(3).tooltip)
+        assertEquals("-", withoutFootprint.getValue(16).text)
     }
 }

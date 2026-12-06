@@ -132,6 +132,15 @@ class PineChartDrawingTest {
         assertEquals(-3.0..9.0, bounds(result(drawings = listOf(offscreen.copy(border = blue, borderWidth = 1f))), viewport, viewport))
     }
 
+    @Test fun linefillBoundsIncludeOnlyTheVisibleRegionOfInvisibleBoundaryLines() {
+        val first = line(0.0, 0.0, 1.0, 10.0, PineExtend.RIGHT).copy(color = null)
+        val second = line(0.0, 4.0, 1.0, 14.0, PineExtend.RIGHT).copy(color = null)
+        val fill = PineDrawing.LineFill(first, second, blue)
+        assertBounds(15.0, 29.0, bounds(result(drawings = listOf(fill)), 0..2, 2..2))
+        assertNull(bounds(result(drawings = listOf(fill.copy(second = second.copy(extend = PineExtend.NONE)))), 0..2, 2..2))
+        assertNull(bounds(result(drawings = listOf(fill.copy(color = transparent))), 0..2, 2..2))
+    }
+
     @Test fun labelsAndMarksContributeOnlyIfAbsoluteAndHorizontallyVisible() {
         val mark = PineMark(1, -1_000.0, PineLocation.TOP, PineShape.CIRCLE, blue, "", null, 10f, false)
         val label = PineDrawing.Label(start + 1.5 * period, 103.24, true, PineLocation.ABSOLUTE, PineShape.LABEL_UP, blue, "P", null, 10f, true)
