@@ -100,20 +100,23 @@ internal class PineRuntime(
 
     private data class CallBinding(val plan: CallPlan, var runtimeSite: Int = -1)
 
-    private class Series(size: Int, val carry: Boolean, val intrabar: Boolean = false, var isBoolean: Boolean = false) {
+    private class Series(size: Int, val carry: Boolean, val intrabar: Boolean = false, var isBoolean: Boolean = false,
+        private val localOnly: Boolean = false) {
         private class Page(val values: Array<Any?>, val stamps: IntArray?, var holdsArrays: Boolean = false) {
             var shared = false
             fun fork() = Page(values.copyOf(), stamps?.copyOf(), holdsArrays)
         }
 
-        private val capacity = minOf(size, MAX_PINE_HISTORY + 1)
+        private val capacity = if (localOnly) 0 else minOf(size, MAX_PINE_HISTORY + 1)
         private val ring = size > capacity
         private val pages = arrayOfNulls<Page>((capacity + PAGE_SIZE - 1) / PAGE_SIZE)
+        private var localValue: Any? = null
         var scopeEntry = -1
         var last = -1
             private set
 
         fun get(index: Int): Any? {
+            if (localOnly) return if (index == last) localValue else null
             val position = if (carry && last >= 0) minOf(index, last) else index
             if (position < 0 || position > last) return null
             val slot = if (ring) position % capacity else position
@@ -156,6 +159,11 @@ internal class PineRuntime(
         }
 
         fun set(bar: Int, value: Any?, charge: (Int) -> Unit) {
+            if (localOnly) {
+                localValue = value
+                last = bar
+                return
+            }
             if (value is Boolean) isBoolean = true
             if (carry && last >= 0 && bar > last + 1) {
                 val from = maxOf(last + 1, bar - MAX_PINE_HISTORY)
@@ -170,7 +178,9 @@ internal class PineRuntime(
             last = bar
         }
 
-        fun checkpoint(size: Int, arrays: Map<PineArray, PineArray>): Series = Series(size, carry, intrabar, isBoolean).also { copy ->
+        fun checkpoint(size: Int, arrays: Map<PineArray, PineArray>): Series = Series(size, carry, intrabar, isBoolean, localOnly).also { copy ->
+            // Read-only local split arrays are initialized anew each time their block executes.
+            if (localOnly) return@also
             for (index in pages.indices) {
                 val page = pages[index] ?: continue
                 val needsStamps = copy.ring && !ring
@@ -213,6 +223,7 @@ internal class PineRuntime(
     private var objects = PineObjects(script.lineLimit, script.labelLimit, script.boxLimit)
     private var arrays = PineArrays(objects, script.program.version)
     private var records = PineRecords()
+    private val textFormats by lazy { PineTextFormats() }
     private var collections = PineCollections(objects)
     private val footprints by lazy { PineFootprints(security, instrument, timeframe) }
     private val parsedInputs = buildMap<Int, Any> {
@@ -236,10 +247,11 @@ internal class PineRuntime(
     private var seriesCount = 0
     private val workLimit = if (script.usesMatrixRows)
         MAX_HISTORICAL_WORK * maxOf(1, (candles.size + MAX_PINE_BARS - 1) / MAX_PINE_BARS) else MAX_HISTORICAL_WORK
-    private fun newSeries(carry: Boolean = false, intrabar: Boolean = false, isBoolean: Boolean = false): Series {
+    private fun newSeries(carry: Boolean = false, intrabar: Boolean = false, isBoolean: Boolean = false,
+        localOnly: Boolean = false): Series {
         if (++seriesCount > MAX_RUNTIME_SERIES) throw PineException("运行时序列数量超过限制", activeLine)
         if (intrabar) intrabarCount++
-        return Series(candles.size, carry, intrabar, isBoolean)
+        return Series(candles.size, carry, intrabar, isBoolean, localOnly)
     }
     private fun childScope(owner: Scope, key: String, lexicalParent: Scope = owner): Scope = owner.children.getOrPut(key) {
         if (scopeCount >= MAX_RUNTIME_SCOPES) throw PineException("函数和代码块实例数量超过限制", activeLine)
@@ -363,8 +375,10 @@ internal class PineRuntime(
             chargeWork(1)
             result = when (statement) {
                 is PineStmt.Declare -> {
+                    val initializer = statement.initializer
+                    val localSplit = initializer is PineExpr.Call && initializer.id in script.localSplitCalls
                     val series = scope.variables.getOrPut(statement.name) {
-                        newSeries(statement.persistent, statement.intrabar, statement.declaredType == "bool")
+                        newSeries(statement.persistent, statement.intrabar, statement.declaredType == "bool", localOnly = localSplit)
                     }
                     if (statement.intrabar && intrabarSeeds.isNotEmpty()) {
                         val seedKey = "${scope.key}:${statement.name}"
@@ -382,9 +396,8 @@ internal class PineRuntime(
                     }
                     // Locals become visible only after their declaration in this execution of the block.
                     if (!statement.persistent || series.last == -1) {
-                        val initializer = statement.initializer
                         val value = if (statement.persistent && initializer is PineExpr.LoopValue)
-                            evaluateLoop(initializer.loop, scope, oneIteration = true) else eval(initializer, scope)
+                            evaluateLoop(initializer.loop, scope, oneIteration = true) else eval(initializer, scope, temporaryArray = localSplit)
                         series.set(bar, if (value === NoBranch) null else value, charge)
                     }
                     scope.define(series)
@@ -839,6 +852,8 @@ internal class PineRuntime(
                 else Double.NaN
             }
             "timestamp" -> return pineTimestamp(args, exchangeTimeZone)
+            "str.format" -> return textFormats.format(args, charge)
+            "str.format_time" -> return textFormats.formatTime(args, timeZone(args.text("timezone"), args), charge)
             "timeframe.in_seconds" -> {
                 val period = args.text("timeframe")
                 val selected = if (period.isBlank()) currentResolution

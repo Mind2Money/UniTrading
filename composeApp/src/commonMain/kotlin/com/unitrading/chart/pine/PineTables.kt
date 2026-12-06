@@ -79,7 +79,7 @@ internal class PineTables(private val overlay: Boolean) {
                 val row = args.integer("row", 0, 0, table.rows - 1)
                 entry.cells[row * table.columns + column] = PineTableCell(
                     args.text("text").take(MAX_PINE_TEXT), args.color("text_color", 0xFF131722.toInt()),
-                    args.color("bgcolor"), args.integer("text_size", 12, 1, 96),
+                    args.color("bgcolor"), args.namedSize("text_size") ?: args.integer("text_size", 12, 1, 96),
                     args.enum("text_halign", PineTextAlign.CENTER), args.textVertical(),
                     args.integer("width", 0, 0, 100), args.integer("height", 0, 0, 100))
             }

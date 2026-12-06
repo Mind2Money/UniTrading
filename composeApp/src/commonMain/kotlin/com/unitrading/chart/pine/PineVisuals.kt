@@ -187,7 +187,7 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
         if (color == null && (textColor == null || text.isEmpty())) return
         if (marks.size >= MAX_PINE_MARKS) args.error("图形标记超过 $MAX_PINE_MARKS 个，请使用 show_last 或减少标记")
         marks += PineMark(target, value, location, shape, color, text.take(MAX_PINE_TEXT), textColor,
-            args.integer("size", 12, 1, 100).toFloat(), onPrice, id)
+            (args.namedSize("size") ?: args.integer("size", 12, 1, 100)).toFloat(), onPrice, id)
         markOrigins += id to bar
     }
 

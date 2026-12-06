@@ -69,19 +69,14 @@ internal val pineConstants: Map<String, Any> = buildMap {
     put("barmerge.gaps_off", PineBarMerge.GAPS_OFF)
     put("barmerge.lookahead_on", PineBarMerge.LOOKAHEAD_ON)
     put("barmerge.lookahead_off", PineBarMerge.LOOKAHEAD_OFF)
-    mapOf("tiny" to 8.0, "small" to 10.0, "normal" to 12.0, "large" to 16.0, "huge" to 20.0, "auto" to 12.0)
-        .forEach { (name, value) -> put("size.$name", value) }
+    for (name in pineSizeOptions.keys) put("size.$name", name)
     mapOf(
         "circle" to PineShape.CIRCLE, "triangleup" to PineShape.TRIANGLE_UP, "triangledown" to PineShape.TRIANGLE_DOWN,
         "arrowup" to PineShape.ARROW_UP, "arrowdown" to PineShape.ARROW_DOWN, "cross" to PineShape.CROSS,
         "xcross" to PineShape.X_CROSS, "diamond" to PineShape.DIAMOND, "square" to PineShape.SQUARE,
         "labelup" to PineShape.LABEL_UP, "labeldown" to PineShape.LABEL_DOWN, "flag" to PineShape.FLAG,
     ).forEach { (name, shape) -> put("shape.$name", shape) }
-    PineShape.entries.filterNot { it == PineShape.TEXT }.forEach {
-        val style = if (it.name.startsWith("LABEL_")) it.name.lowercase() else it.name.lowercase().replace("_", "")
-        put("label.style_$style", it)
-    }
-    put("label.style_none", PineShape.TEXT)
+    for (style in pineLabelStyles.keys) put("label.style_$style", style)
     PineTextAlign.entries.forEach { put("text.align_${it.name.lowercase()}", it) }
     put("format.mintick", "mintick")
     put("format.percent", "percent")
@@ -167,6 +162,7 @@ internal data class PineScript(
     val usesMatrixRows: Boolean,
     val usesFootprint: Boolean,
     val usesWallClock: Boolean = false,
+    val localSplitCalls: Set<Int> = emptySet(),
 )
 
 internal suspend fun pineScriptError(source: String, overrides: Map<String, String> = emptyMap()): String? = try {
@@ -189,6 +185,7 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
     private val enumValues = linkedMapOf<String, PineEnumValue>()
     private val userTypes = linkedMapOf<String, PineStmt.TypeDef>()
     private val globalConstants = mutableMapOf<String, Any?>()
+    private val localSplitCalls = mutableSetOf<Int>()
     private var compilingFunction: String? = null
     private var declaringType: String? = null
     private var loopDepth = 0
@@ -226,7 +223,8 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
             args.integer("max_boxes_count", 50, 1, 500), arguments.toMap(), booleanIfLines.toSet(), inputs.toList(),
             userFunctions.toMap(), typeAnalysis.methodCalls, booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
             typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls, typeAnalysis.securityTypes,
-            valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint, usesWallClock)
+            valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint, usesWallClock,
+            localSplitCalls.toSet())
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -234,7 +232,9 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
         val booleans = mutableSetOf<String>()
         val readOnly = mutableSetOf<String>()
         val series = mutableSetOf<String>()
+        val splitCalls = mutableMapOf<String, Int>()
         fun contains(name: String): Boolean = name in locals || parent?.contains(name) == true
+        fun splitCall(name: String): Int? = if (name in locals) splitCalls[name] else parent?.splitCall(name)
         fun isBoolean(name: String): Boolean = if (name in locals) name in booleans else parent?.isBoolean(name) == true
         fun isSeries(name: String): Boolean = if (name in locals) name in series else parent?.isSeries(name) == true
         fun canAssign(name: String): Boolean {
@@ -259,7 +259,7 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
     }
 
     private fun block(statements: List<PineStmt>, scope: Scope) {
-        statements.forEach { statement ->
+        statements.forEachIndexed { index, statement ->
             when (statement) {
                 is PineStmt.Declare -> {
                     if (statement.declaredType == "bool" && statement.initializer.isConditionalValue())
@@ -268,6 +268,13 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
                     (statement.initializer as? PineExpr.Call)?.takeUnless { it.isMethod }?.let { registerInput(statement.name, it) }
                     val boolean = statement.declaredType == "bool" || isBoolean(statement.initializer, scope)
                     declare(statement.name, statement.line, scope)
+                    val split = statement.initializer as? PineExpr.Call
+                    // The result of a block is its last statement, which can return the array to its caller.
+                    if (scope.inFunction && !statement.persistent && index < statements.lastIndex &&
+                        split != null && !split.isMethod && split.name == "str.split") {
+                        scope.splitCalls[statement.name] = split.id
+                        localSplitCalls.add(split.id)
+                    }
                     val reference = statement.declaredType?.let { it.startsWith("array<") || it.startsWith("matrix<") || it.startsWith("map<") } == true ||
                         statement.declaredType in setOf("line", "label", "box") ||
                         statement.declaredType in userTypes
@@ -281,6 +288,7 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
                     if (statement.qualifier == "series" || isSeries(statement.initializer, scope)) scope.series.add(statement.name)
                 }
                 is PineStmt.Assign -> {
+                    scope.splitCall(statement.name)?.let(localSplitCalls::remove)
                     if (!scope.contains(statement.name)) throw PineException("未声明变量 ${statement.name}", statement.line)
                     if (!scope.canAssign(statement.name)) throw PineException("不能重新赋值常量、函数参数或函数中的全局变量 ${statement.name}", statement.line)
                     if (scope.isBoolean(statement.name) && statement.value.isConditionalValue())
@@ -288,6 +296,7 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
                     expression(statement.value, scope)
                 }
                 is PineStmt.FieldAssign -> {
+                    scope.splitCall(statement.path.substringBefore('.'))?.let(localSplitCalls::remove)
                     if (!scope.contains(statement.path.substringBefore('.'))) throw PineException("未声明对象 ${statement.path.substringBefore('.')}", statement.line)
                     expression(statement.value, scope)
                 }
@@ -564,16 +573,20 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
         return result
     }
 
-    private fun expression(expr: PineExpr, scope: Scope) {
+    private fun expression(expr: PineExpr, scope: Scope, readsArray: Boolean = false) {
         when (expr) {
             is PineExpr.Literal -> if (expr.value is String && expr.value.length > MAX_PINE_STRING) {
                 throw PineException("文本最多 $MAX_PINE_STRING 个字符", expr.line)
             }
             is PineExpr.ColorLiteral -> Unit
-            is PineExpr.Name -> if (expr.path != "na" && expr.path !in pineConstants && expr.path !in pineMarketNames && expr.path !in enumValues &&
-                expr.path !in pineDrawingEnumerations && !scope.contains(expr.path) &&
-                !(expr.path.contains('.') && scope.contains(expr.path.substringBefore('.')))) {
-                throw PineException("不支持或未声明的名称 ${expr.path}", expr.line)
+            is PineExpr.Name -> {
+                val path = expr.path
+                if (!readsArray || expr.parts != null) scope.splitCall(path.substringBefore('.'))?.let(localSplitCalls::remove)
+                if (path != "na" && path !in pineConstants && path !in pineMarketNames && path !in enumValues &&
+                    path !in pineDrawingEnumerations && !scope.contains(path) &&
+                    !(expr.parts != null && scope.contains(expr.parts.first()))) {
+                    throw PineException("不支持或未声明的名称 $path", expr.line)
+                }
             }
             is PineExpr.Field -> expression(expr.receiver, scope)
             is PineExpr.Unary -> expression(expr.value, scope)
@@ -626,8 +639,12 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
                     } }
                     ?: throw PineException("不支持的函数 ${expr.name}", expr.line)
                 }
-                arguments[expr.id] = bindPineArguments(expr, signature)
-                expr.arguments.forEach { expression(it.value, scope) }
+                val names = bindPineArguments(expr, signature)
+                arguments[expr.id] = names
+                val arrayReader = expr.name in pineArrayReaders && expr.name !in userFunctions
+                expr.arguments.forEachIndexed { index, argument ->
+                    expression(argument.value, scope, readsArray = arrayReader && names[index] == "id")
+                }
             }
         }
     }

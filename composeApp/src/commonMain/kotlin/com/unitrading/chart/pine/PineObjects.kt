@@ -135,7 +135,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
                 integer("width", 1, 1, 100).toFloat(), onPrice,
             )
             Kind.LABEL -> PineDrawing.Label(
-                number("x"), number("y"), byTime(), labelLocation(), enum("style", PineShape.LABEL_DOWN),
+                number("x"), number("y"), byTime(), labelLocation(), labelStyle(),
                 color("color", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("textcolor", PINE_WHITE), labelSize(), onPrice,
                 text("tooltip").take(MAX_PINE_STRING),
             )
@@ -183,7 +183,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
             "set_yloc" -> d.copy(location = labelLocation())
             "set_text" -> d.copy(text = text("text").take(MAX_PINE_TEXT))
             "set_color" -> d.copy(color = color("color"))
-            "set_style" -> d.copy(shape = enum("style", PineShape.LABEL_DOWN))
+            "set_style" -> d.copy(shape = labelStyle())
             "set_textcolor" -> d.copy(textColor = color("textcolor"))
             "set_size" -> d.copy(size = labelSize())
             "set_tooltip" -> d.copy(tooltip = text("tooltip").take(MAX_PINE_STRING))
@@ -218,6 +218,25 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
     }
 }
 
+internal val pineSizeOptions = mapOf("tiny" to 8, "small" to 10, "normal" to 12, "large" to 16, "huge" to 20, "auto" to 12)
+
+internal fun PineArgs.namedSize(name: String): Int? {
+    val size = this[name] as? String ?: return null
+    return pineSizeOptions[size] ?: error("参数 $name 的字号无效")
+}
+
+internal val pineLabelStyles = PineShape.entries.associateBy {
+    when {
+        it == PineShape.TEXT -> "none"
+        it.name.startsWith("LABEL_") -> it.name.lowercase()
+        else -> it.name.lowercase().replace("_", "")
+    }
+}
+
+private fun PineArgs.labelStyle(): PineShape =
+    (this["style"] as? String)?.let { pineLabelStyles[it] ?: error("参数 style 的标签样式无效") }
+        ?: enum("style", PineShape.LABEL_DOWN)
+
 internal fun PineArgs.textVertical(): PineTextVertical =
     if (this["text_valign"] == PineTextAlign.CENTER) PineTextVertical.CENTER else enum("text_valign", PineTextVertical.CENTER)
 
@@ -233,7 +252,7 @@ private fun PineArgs.labelSize(): Float {
 }
 
 private fun PineArgs.textSize(name: String): Float {
-    val size = number(name, 12.0)
+    val size = namedSize(name)?.toDouble() ?: number(name, 12.0)
     if (size !in 0.0..100.0) error("参数 $name 必须在 0–100 之间")
     return if (size == 0.0) 12f else size.toFloat()
 }

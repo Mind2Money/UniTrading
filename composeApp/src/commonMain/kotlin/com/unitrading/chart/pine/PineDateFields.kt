@@ -11,10 +11,14 @@ import kotlin.time.Instant
 
 internal val pineDateFields = setOf("year", "month", "weekofyear", "dayofmonth", "dayofweek", "hour", "minute", "second")
 internal val pineWeekdays = listOf("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
+private val pineUtcOffset = Regex("^(UTC|GMT)([+-]?)(\\d)(?=:|$)")
 
 internal fun pineTimeZone(name: String, default: TimeZone, args: PineArgs): TimeZone {
     if (name.isBlank()) return default
-    val normalized = name.replace(Regex("^(UTC|GMT)([+-])(\\d)(?=:|$)"), "$1$2" + "0" + "$3")
+    val normalized = name.replace(pineUtcOffset) { match ->
+        val (prefix, sign, hour) = match.destructured
+        "$prefix${sign.ifEmpty { "+" }}0$hour"
+    }
     return runCatching { TimeZone.of(normalized) }.getOrElse { args.error("无效的交易时区：$name") }
 }
 
@@ -23,7 +27,7 @@ internal fun pineDateField(name: String, time: Long, zone: TimeZone): Double {
     return when (name) {
         "year" -> date.year
         "month" -> date.month.ordinal + 1
-        "weekofyear" -> isoWeek(date)
+        "weekofyear" -> pineIsoWeek(date)
         "dayofmonth" -> date.day
         "dayofweek" -> date.dayOfWeek.ordinal.let { (it + 1) % 7 + 1 }
         "hour" -> date.hour
@@ -33,7 +37,7 @@ internal fun pineDateField(name: String, time: Long, zone: TimeZone): Double {
     }.toDouble()
 }
 
-private fun isoWeek(date: LocalDateTime): Int {
+internal fun pineIsoWeek(date: LocalDateTime): Int {
     val thursday = date.date.plus(3 - date.dayOfWeek.ordinal, DateTimeUnit.DAY)
     return (thursday.toEpochDays() - LocalDate(thursday.year, 1, 1).toEpochDays()).toInt() / 7 + 1
 }

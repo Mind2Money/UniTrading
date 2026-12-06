@@ -28,6 +28,20 @@ class PineRuntimeTest {
     private fun run(body: String, overlay: Boolean = true, bars: List<Candle> = candles) =
         runPine(compilePine("//@version=6\nindicator(\"Test\", overlay=$overlay)\n${body.trimIndent()}"), bars, instrument, Timeframe.M1)
 
+    @Test fun longIndicatorsExposeAndApplyInputsBeyondTheOldLimit() {
+        fun source(count: Int) = buildString {
+            appendLine("//@version=6")
+            appendLine("indicator(\"Inputs\")")
+            for (n in 1..count) appendLine("p$n = input.int($n, \"Parameter $n\", minval=1)")
+            append("plot(p$count)")
+        }
+        val script = compilePine(source(MAX_PINE_INPUTS))
+        assertEquals(160, script.inputs.size)
+        val result = runPine(script, candles, instrument, Timeframe.M1,
+            inputOverrides = mapOf(script.inputs.last().key to "42"))
+        assertContentEquals(DoubleArray(candles.size) { 42.0 }, result.plots.single().values)
+        assertFailsWith<PineException> { compilePine(source(MAX_PINE_INPUTS + 1)) }
+    }
 
     @Test fun compiledProgramsAreReusedAndEvictedByExactSource() = runTest {
         val cache = PineCompileCache(maxEntries = 2)

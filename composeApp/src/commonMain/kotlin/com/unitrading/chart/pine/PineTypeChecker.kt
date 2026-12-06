@@ -325,11 +325,11 @@ internal class PineTypeChecker(
         if (path.startsWith("chart.") || path.startsWith("color.")) return type("color", if (path.startsWith("chart.")) Qualifier.SIMPLE else Qualifier.CONST)
         if (path.startsWith("display.")) return type("display")
         if (path.startsWith("position.")) return type("enum")
+        if (path.startsWith("size.") || path.startsWith("label.style_")) return type("string")
         if (path.startsWith("barmerge.") || path.startsWith("earnings.") || path.startsWith("dividends.") || path.startsWith("splits.") || path.startsWith("order.") || path.startsWith("format.") || path.startsWith("display.") || path.startsWith("extend.") ||
             path.startsWith("xloc.") || path.startsWith("yloc.") || path.startsWith("location.") || path.startsWith("shape.") ||
             path.startsWith("text.") || path.startsWith("plot.style_") || path.startsWith("plot.linestyle_") ||
-            path.startsWith("line.style_") || path.startsWith("label.style_") || path.startsWith("hline.style_")) return type("enum")
-        if (path.startsWith("size.")) return type("int")
+            path.startsWith("line.style_") || path.startsWith("hline.style_")) return type("enum")
         if (path.startsWith("math.")) return type("float")
         if (path == "syminfo.mintick") return type("float", Qualifier.SIMPLE)
         return type("float", Qualifier.SERIES)
@@ -691,6 +691,15 @@ internal class PineTypeChecker(
                 else -> "float"
             }
             return type(kind, q)
+        }
+        if (call.name == "str.format_time") {
+            integer("time")
+            for (name in listOf("format", "timezone")) args[name]?.let { requireType(it, "string", call.line, name) }
+            return type("string", q)
+        }
+        if (call.name == "str.format") {
+            requireType(arg("formatString"), "string", call.line, "str.format 的 formatString")
+            return type("string", q)
         }
         if (call.name.startsWith("str.")) {
             for (name in listOf("source", "str", "string", "target", "replacement", "separator")) args[name]?.let { requireType(it, "string", call.line, "${call.name} 的 $name") }

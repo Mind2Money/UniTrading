@@ -19,6 +19,51 @@ class PineV6FunctionsTest {
     private fun compile(body: String) = compilePine("//@version=6\nindicator(\"Test\", overlay=true)\n${body.trimIndent()}")
     private fun run(body: String) = runPine(compile(body), candles, instrument, Timeframe.M1)
 
+    @Test fun localSplitArraysDoNotAccumulateAcrossHistoryAndRealtimeRollback() {
+        val script = compile("""
+            minutes(string source) =>
+                parts = str.split(source, ":")
+                str.tonumber(array.get(parts, 0)) * 60 + str.tonumber(array.get(parts, 1))
+            plot(minutes(str.tostring(int(close)) + ":30") + minutes("12:00") + minutes("06:30"))
+        """)
+        assertEquals(1, script.localSplitCalls.size)
+        val bars = List(MAX_PINE_BARS) { index -> Candle(index * 60_000L, 1_000, 1_000, 1_000, 1_000, 1) }
+        val worker = PineRealtimeSession(script, instrument, Timeframe.M1, 0, 0, emptyMap())
+        val before = assertNotNull(worker.update(bars, true, false))
+        assertContentEquals(DoubleArray(bars.size) { 1740.0 }, before.plots.single().values)
+        val revised = bars.dropLast(1) + bars.last().copy(close = 1_100, high = 1_100)
+        val after = assertNotNull(worker.update(revised, true, false))
+        assertEquals(1800.0, after.plots.single().values.last())
+        assertEquals(1740.0, before.plots.single().values.last())
+    }
+
+    @Test fun returnedAliasedAndHistoryReferencedSplitArraysAreRetained() {
+        val script = compile("""
+            returned(string source) =>
+                parts = str.split(source, ":")
+                n = array.size(parts)
+                parts
+            history(string source) =>
+                parts = str.split(source, ":")
+                bar_index > 0 ? str.tonumber(array.get(parts[1], 0)) : -1
+            aliasValue(string source) =>
+                parts = str.split(source, ":")
+                alias = parts
+                array.set(alias, 0, "7")
+                str.tonumber(array.get(parts, 0))
+            value = str.tostring(bar_index) + ":30"
+            a = returned(value)
+            plot(bar_index > 0 ? str.tonumber(array.get(a[1], 0)) : -1)
+            plot(history(value))
+            plot(aliasValue(value))
+        """)
+        assertTrue(script.localSplitCalls.isEmpty())
+        val result = runPine(script, candles, instrument, Timeframe.M1)
+        assertContentEquals(doubleArrayOf(-1.0, 0.0, 1.0, 2.0), result.plots[0].values)
+        assertContentEquals(result.plots[0].values, result.plots[1].values)
+        assertContentEquals(DoubleArray(candles.size) { 7.0 }, result.plots[2].values)
+    }
+
     @Test fun functionArgumentsLocalsDefaultsAndInlineStatements() {
         val result = run("""
             scale(float x, float multiplier = 1 + 1) => base = x * multiplier, base + 1

@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- Pine v6 支持 `str.format()` 与 `str.format_time()`，包括常用数字格式、交易所时区和夏令时。字号和标签样式常量可传给字符串类型的参数。
+- 可配置的 Pine 输入上限提高到 160 个。函数内只读且不会被返回、转存或访问历史的 `str.split()` 数组按临时值执行，减少长历史的数组分配。
 - Pine 根据可用逻辑核心和待处理任务分配并发，桌面最多 6 个，手机和平板最多 4 个。超长历史任务限制同时运行的数量，给常规更新留出名额。每张图最多添加 25 个指标。
 - 不同源码可以并行编译，相同源码共用编译结果。每张图统一发布行情更新，同一份行情的跨周期请求复用交易时段和 K 线边界。解释器复用函数参数和作用域，实时更新按需复制被写入的历史页。
 - 内置指标显示中文名称，Pine 设置与图表使用已收录的中文译名。桌面指标行在悬停时显示操作，手机和平板点按指标行显示操作。回放水印显示回放、商品代码和周期。
@@ -24,6 +26,8 @@
 
 ## English
 
+- Add Pine v6 `str.format()` and `str.format_time()` with common number formats, exchange time zones, and daylight-saving offsets. Size and label-style constants can be passed to string parameters.
+- Accept up to 160 configurable Pine inputs. Treat read-only function-local `str.split()` arrays as temporary values when they cannot escape or be history-referenced, reducing allocations over long histories.
 - Size Pine concurrency by available logical cores and queued work, up to six workers on desktop and four on phones and tablets. Limit concurrent long-history jobs to leave room for ordinary updates. Add up to 25 indicators per chart.
 - Compile different Pine sources concurrently and reuse the result for identical sources. Publish chart updates once per chart and reuse bar and session boundaries for requests on the same data. Reuse call arguments and scopes, and copy series history pages on write during live updates.
 - Show Chinese names for built-in indicators and available translations for Pine settings and chart labels. Hover over a desktop indicator row or tap a phone or tablet row to reveal its actions. Replay watermarks show the replay mode, symbol, and interval.

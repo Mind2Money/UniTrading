@@ -84,6 +84,8 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     for (name in listOf("color.r", "color.g", "color.b", "color.t")) put(name, pineSignature(1, "color"))
     put("str.repeat", pineSignature(2, "source", "repeat", "separator"))
     put("str.tostring", pineSignature(1, "value", "format"))
+    put("str.format", PineSignature(1, listOf("formatString") + List(MAX_PINE_FORMAT_ARGUMENTS) { "arg$it" }))
+    put("str.format_time", pineSignature(1, "time", "format", "timezone"))
     put("str.trim", pineSignature(1, "source"))
     put("max_bars_back", pineSignature(2, "var", "num"))
     put("str.tonumber", pineSignature(1, "string"))
@@ -1102,7 +1104,7 @@ private fun stringify(args: PineArgs, charge: (Int) -> Unit, minimumTick: Double
     }
 }
 
-private fun formatDecimal(value: Double, minimum: Int, maximum: Int, wholeDigits: Int): String {
+internal fun formatDecimal(value: Double, minimum: Int, maximum: Int, wholeDigits: Int): String {
     val scale = 10.0.pow(maximum).toLong()
     val scaled = roundUp(abs(value) * scale)
     // Preserve large values rather than overflowing the integer used for the decimal mask.

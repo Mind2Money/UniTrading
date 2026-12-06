@@ -152,7 +152,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
                 for (index in 0 until 128) if (args.has("value$index")) add(args["value$index"])
             }
             val type = if (name == "str.split") "string" else elementType ?: args.error("无法推断 array.from 的元素类型")
-            return create(type, data, args.line, charge)
+            return create(type, data, args.line, charge, temporary = name == "str.split" && temporary)
         }
         if (name.startsWith("array.new<")) {
             val type = name.substringAfter('<').substringBefore('>')
