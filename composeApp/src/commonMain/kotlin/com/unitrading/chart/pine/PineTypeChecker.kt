@@ -310,7 +310,7 @@ internal class PineTypeChecker(
         if (path == "na") return type("na")
         if (path.startsWith("barstate.")) return type("bool", Qualifier.SERIES)
         if (path.startsWith("timeframe.is")) return type("bool", Qualifier.SIMPLE)
-        if (path in setOf("timeframe.period", "syminfo.ticker", "syminfo.tickerid", "syminfo.currency")) return type("string", Qualifier.SIMPLE)
+        if (path in setOf("timeframe.period", "syminfo.ticker", "syminfo.tickerid", "syminfo.currency", "syminfo.timezone")) return type("string", Qualifier.SIMPLE)
         if (path in setOf("timeframe.multiplier", "bar_index", "last_bar_index", "last_bar_time", "time", "time_close", "year")) return type("int", if (path == "timeframe.multiplier") Qualifier.SIMPLE else Qualifier.SERIES)
         if (path.startsWith("chart.") || path.startsWith("color.")) return type("color", if (path.startsWith("chart.")) Qualifier.SIMPLE else Qualifier.CONST)
         if (path.startsWith("barmerge.") || path.startsWith("earnings.") || path.startsWith("dividends.") || path.startsWith("splits.") || path.startsWith("order.") || path.startsWith("format.") || path.startsWith("display.") || path.startsWith("extend.") ||
@@ -471,7 +471,7 @@ internal class PineTypeChecker(
             }
         }
         if (call.name.startsWith("input")) {
-            val kind = when (call.name) { "input.int" -> "int"; "input.float", "input.source" -> "float"; "input.bool" -> "bool"; "input.color" -> "color"; "input.string", "input.timeframe" -> "string"; else -> arg("defval").kind }
+            val kind = when (call.name) { "input.int" -> "int"; "input.float", "input.source" -> "float"; "input.bool" -> "bool"; "input.color" -> "color"; "input.string", "input.timeframe", "input.session" -> "string"; else -> arg("defval").kind }
             if (call.name == "input.enum" && kind != "unknown" && enumValues.values.none { it.typeName == kind })
                 report("input.enum 需要枚举类型的默认值", call.line)
             val sourceInput = call.name == "input.source" || call.name == "input" && arg("defval").qualifier == Qualifier.SERIES
@@ -510,6 +510,12 @@ internal class PineTypeChecker(
         if (call.name == "fixnan") {
             if (arg("source").kind !in setOf("int", "float", "color", "na", "unknown")) report("fixnan 需要数值或颜色", call.line)
             return arg("source").with(Qualifier.SERIES)
+        }
+        if (call.name in setOf("time", "time_close")) {
+            for (name in listOf("timeframe", "session", "timezone")) {
+                args[name]?.let { requireType(it, "string", call.line, name) }
+            }
+            return type("int", Qualifier.SERIES)
         }
         if (call.name == "timeframe.change") { requireType(arg("timeframe"), "string", call.line, "timeframe.change 的 timeframe"); return type("bool", Qualifier.SERIES) }
         if (call.name.startsWith("request.")) return type("float", Qualifier.SERIES)
@@ -550,6 +556,13 @@ internal class PineTypeChecker(
             "str.tonumber" -> type("float", q)
             else -> type("string", q)
             }
+        }
+        if (call.name == "fill") {
+            args["fillgaps"]?.let {
+                requireType(it, "bool", call.line, "fillgaps")
+                requireQualifier(it, Qualifier.INPUT, call.line, "fillgaps")
+            }
+            return type("void")
         }
         if (call.name == "plot") {
             numeric("series"); integer("offset", Qualifier.SIMPLE)

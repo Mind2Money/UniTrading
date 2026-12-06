@@ -57,6 +57,7 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("ta.stoch", pineSignature(4, "source", "peak", "valley", "period"))
     put("ta.dmi", pineSignature(2, "diLength", "adxSmoothing"))
     put("ta.vwap", pineSignature(1, "source", "anchor", "stdev_mult"))
+    for (name in listOf("time", "time_close")) put(name, pineSignature(1, "timeframe", "session", "timezone"))
     put("timeframe.change", pineSignature(1, "timeframe"))
     put("runtime.error", pineSignature(1, "message"))
     for (name in listOf("request.earnings", "request.dividends"))

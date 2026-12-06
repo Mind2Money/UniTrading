@@ -31,7 +31,7 @@ internal data class PineLevel(
     val displayed: Boolean = true,
 )
 internal data class PineFill(val first: Int, val second: Int, val colors: Array<Int?>, val onPrice: Boolean,
-    val id: Int = -1, val gradient: PineGradient? = null)
+    val id: Int = -1, val gradient: PineGradient? = null, val fillGaps: Boolean = false)
 internal data class PineGradient(val top: DoubleArray, val bottom: DoubleArray, val topColors: Array<Int?>, val bottomColors: Array<Int?>)
 internal data class PineCandlePlot(
     val id: Int, val title: String, val opens: DoubleArray, val highs: DoubleArray, val lows: DoubleArray, val closes: DoubleArray,

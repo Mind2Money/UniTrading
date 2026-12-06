@@ -106,6 +106,7 @@ class PineChartDrawingTest {
         assertEquals(-5.0..20.0, bounds(result, 0..2, 1..2))
         assertEquals(-2.5..20.0, bounds(result, 2..2, 2..2))
         assertNull(bounds(result, IntRange.EMPTY, 3..3))
+        assertEquals(4.5..20.0, bounds(result.copy(fills = listOf(fill.copy(fillGaps = true))), 3..3, 3..3))
         assertNull(bounds(result.copy(fills = listOf(fill.copy(colors = arrayOf(blue, null, transparent, blue)))), 0..2, 1..2))
         val levelBand = result(plots = emptyList(), levels = listOf(level(3, -9.0, null), level(4, 7.5, null)),
             fills = listOf(PineFill(3, 4, arrayOf(blue, blue, blue), false)))

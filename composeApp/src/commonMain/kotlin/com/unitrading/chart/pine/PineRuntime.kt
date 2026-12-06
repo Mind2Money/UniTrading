@@ -506,6 +506,7 @@ internal class PineRuntime(
             "syminfo.ticker", "syminfo.tickerid" -> instrument.symbol.take(MAX_PINE_TEXT)
             "syminfo.mintick" -> instrument.tickSize / factor
             "syminfo.currency" -> instrument.currency.take(MAX_PINE_TEXT)
+            "syminfo.timezone" -> exchangeTimeZone.id
             "chart.fg_color" -> PineColor(chartForeground)
             "chart.bg_color" -> PineColor(chartBackground)
             "timeframe.period" -> (frameResolution ?: PineResolution.fromChart(timeframe)).period
@@ -549,6 +550,32 @@ internal class PineRuntime(
         return Instant.fromEpochMilliseconds(moment).toLocalDateTime(zone).date
     }
 
+    private val exchangeTimeZone = if (usesCmeElectronicSession(instrument.symbol))
+        TimeZone.of("America/Chicago") else TimeZone.UTC
+    private val sessions = mutableMapOf<String, PineSession>()
+
+    private fun sessionTime(close: Boolean, args: PineArgs): Double {
+        val current = frameResolution ?: PineResolution.fromChart(timeframe)
+        val text = args.text("timeframe")
+        val resolution = if (text.isBlank()) current else pineParseResolution(text)
+            ?: args.error("无效的交易时段周期：$text")
+        val sessionText = args.text("session").trim()
+        val candle = candles[bar]
+        if (sessionText.isEmpty()) {
+            if (resolution == current) return market(if (close) "time_close" else "time", bar) as Double
+            args.error("time 的跨周期调用目前需要自定义日内交易时段")
+        }
+        if (!resolution.isIntraday) args.error("time 的自定义交易时段目前仅支持日内周期")
+        val session = sessions[sessionText] ?: (parsePineSession(sessionText)
+            ?: args.error("无效的交易时段：$sessionText")).also {
+            if (sessions.size < 128) sessions[sessionText] = it
+        }
+        val zoneText = args.text("timezone")
+        val zone = if (zoneText.isBlank()) exchangeTimeZone else runCatching { TimeZone.of(zoneText) }
+            .getOrElse { args.error("无效的交易时区：$zoneText") }
+        return session.barTime(candle.timeMs, resolution.nominalFrame.millis, zone, close)
+    }
+
     private fun timeframeChanged(periodText: String, line: Int): Boolean {
         val period = pineParseResolution(periodText) ?: throw PineException("timeframe.change 的周期无效：$periodText", line)
         if (period.unit == PineResolutionUnit.DAY && period.count != 1 || period.unit == PineResolutionUnit.WEEK && period.count != 1 ||
@@ -585,6 +612,7 @@ internal class PineRuntime(
         val args = PineArgs(call.line, values)
         val candle = candles[bar]
         when (call.name) {
+            "time", "time_close" -> return sessionTime(call.name == "time_close", args)
             "timeframe.change" -> return timeframeChanged(args.text("timeframe"), call.line)
             "runtime.error" -> throw PineException(args.text("message"), call.line)
             "request.earnings", "request.dividends", "request.splits" ->
@@ -702,6 +730,9 @@ internal class PineRuntime(
         return when (kind) {
             "bool" -> args.bool("defval")
             "string", "timeframe" -> args.text("defval")
+            "session" -> args.text("defval").trim().also {
+                if (parsePineSession(it) == null) args.error("input.session 的默认交易时段无效")
+            }
             "color" -> args.color("defval")?.let(::PineColor)
             "enum" -> args["defval"] as? PineEnumValue ?: args.error("input.enum 需要枚举默认值")
             "int", "float", "source" -> {

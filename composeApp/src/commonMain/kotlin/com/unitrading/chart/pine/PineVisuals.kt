@@ -125,7 +125,7 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
         val isGradient = args.has("top_value")
         val item = fills.getOrPut(id) { PineFill(first.id, second.id, arrayOfNulls(candles.size), first.onPrice, id,
             if (isGradient) PineGradient(DoubleArray(candles.size) { Double.NaN }, DoubleArray(candles.size) { Double.NaN },
-                arrayOfNulls(candles.size), arrayOfNulls(candles.size)) else null) }
+                arrayOfNulls(candles.size), arrayOfNulls(candles.size)) else null, args.bool("fillgaps")) }
         if (args.displayed() && args.showsBar(bar)) {
             if (isGradient) {
                 val gradient = item.gradient!!

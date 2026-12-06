@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- Pine v6 支持 `fillgaps` 与可编辑的 `input.session()`。日内交易时段筛选支持跨午夜、星期限制和时区。
 - 增加 Pine v6 的 `ta.stoch`、`ta.dmi`、`fixnan` 和锚定 `ta.vwap`，以及常用交易日、周、月的周期切换。修复仅用于执行的条件分支被错误要求返回同类型的问题，提升指标变量上限，并支持订单块常用标签样式。财报、分红和拆股锚点仍需要相应数据源；Pine 提醒不会发送。
 - 改进 Pine v6 常用指标兼容性：支持 `indicator()` 的空周期声明、数值格式和绘图层级，支持 `plotcandle`、渐变填充、文本选项和常用价格来源。指标声明的非空 `timeframe` 尚未实现；Pine 提醒条件可计算，但不会发送提醒。增加 SMA、RSI、Bollinger Bars 与 FVG 回归测试。
 - Pine v6 的 `request.security()` 支持同一品种的低周期、同周期以及多日、周线和月线。表达式在请求的周期计算；回放只向指标暴露已播放的数据，缺少更低周期历史时按需向券商读取。多日按可用日线交易日期分组，周月按日历分组；交易所节假日或缺失数据可能影响边界，需与券商核对。跨品种、`request.security_lower_tf()`、部分局部变量、集合和嵌套请求尚未支持。
@@ -11,6 +12,7 @@
 
 ## English
 
+- Support Pine v6 `fillgaps` and editable `input.session()`. Intraday session filtering supports overnight ranges, weekdays and time zones.
 - Add Pine v6 `ta.stoch`, `ta.dmi`, `fixnan`, anchored `ta.vwap`, and common session, weekly, and monthly period transitions. Fix incorrect return-type checks for unused conditional branches, raise the script-variable limit, and add order-block label styles. Earnings, dividend, and split anchors still require a data provider; Pine alerts are not sent.
 - Improve Pine v6 compatibility with common indicators: support empty `indicator()` timeframe declarations, value formatting, plot order, `plotcandle`, gradient fills, string options and common price sources. Nonempty declaration timeframes remain unsupported. Pine alert conditions are calculated without sending notifications. Add SMA, RSI, Bollinger Bars and FVG regression tests.
 - Extend Pine v6 `request.security()` for the current symbol to lower intervals and multi-day, weekly and monthly intervals. Expressions execute in the requested interval; replay exposes only revealed data and requests missing finer history from the broker. Multi-day grouping uses available daily trading dates, while weekly and monthly grouping uses calendar boundaries; holidays and missing data can affect the result. Cross-symbol requests, `request.security_lower_tf()`, nested requests, collections and some local references remain unsupported.

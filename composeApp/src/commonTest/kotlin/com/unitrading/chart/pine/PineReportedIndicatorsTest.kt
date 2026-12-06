@@ -36,6 +36,52 @@ class PineReportedIndicatorsTest {
         assertNotNull(pineInputError(script, mapOf(type.key to "invalid")))
     }
 
+    @Test fun originalSupertrendAcceptsFillGapsAndComputesAlertConditions() {
+        val script = compilePine("""
+            //@version=6
+            indicator("Supertrend", overlay = true, timeframe = "", timeframe_gaps = true)
+            atrPeriod = input.int(10, "ATR Length", minval = 1)
+            factor = input.float(3.0, "Factor", minval = 0.01, step = 0.01)
+            [supertrend, direction] = ta.supertrend(factor, atrPeriod)
+            supertrend := barstate.isfirst ? na : supertrend
+            upTrend = plot(direction < 0 ? supertrend : na, "Up Trend", color = color.green, style = plot.style_linebr)
+            downTrend = plot(direction < 0 ? na : supertrend, "Down Trend", color = color.red, style = plot.style_linebr)
+            bodyMiddle = plot(barstate.isfirst ? na : (open + close) / 2, "Body Middle", display = display.none)
+            fill(bodyMiddle, upTrend, title = "Uptrend background", color = color.new(color.green, 90), fillgaps = false)
+            fill(bodyMiddle, downTrend, title = "Downtrend background", color = color.new(color.red, 90), fillgaps = false)
+            alertcondition(direction[1] > direction, title = "Downtrend to Uptrend")
+            alertcondition(direction[1] < direction, title = "Uptrend to Downtrend")
+            alertcondition(direction[1] != direction, title = "Trend Change")
+        """.trimIndent())
+        val result = runPine(script, candles, instrument, Timeframe.M1)
+        assertEquals(3, result.plots.size)
+        assertFalse(result.plots.last().displayed)
+        assertEquals(listOf(false, false), result.fills.map { it.fillGaps })
+        assertTrue(result.alerts.last().values.any { it })
+    }
+
+    @Test fun sessionInputFiltersOvernightBarsInExchangeTimeAndAcceptsOverrides() {
+        val script = compilePine("""
+            //@version=6
+            indicator("Session")
+            hours = input.session("1700-1600", "Hours")
+            plot(not na(time(timeframe.period, hours + ":2", syminfo.timezone)) ? 1 : 0)
+            plot(time_close("60", hours + ":2"))
+        """.trimIndent())
+        val timestamps = listOf("2026-07-19T21:59:00Z", "2026-07-19T22:00:00Z",
+            "2026-07-20T20:59:00Z", "2026-07-20T21:00:00Z", "2026-07-20T22:00:00Z")
+            .map { kotlin.time.Instant.parse(it).toEpochMilliseconds() }
+        val bars = timestamps.mapIndexed { index, time -> candles[index].copy(timeMs = time) }
+        val result = runPine(script, bars, instrument, Timeframe.M1)
+        assertEquals(listOf(0.0, 1.0, 1.0, 0.0, 0.0), result.plots[0].values.toList())
+        assertEquals(timestamps[3].toDouble(), result.plots[1].values[2])
+        val hours = script.inputs.single()
+        assertNotNull(pineInputError(script, mapOf(hours.key to "2700-1600")))
+        val configured = runPine(script, bars, instrument, Timeframe.M1,
+            inputOverrides = mapOf(hours.key to "1530-1600"))
+        assertEquals(listOf(0.0, 0.0, 1.0, 0.0, 0.0), configured.plots[0].values.toList())
+    }
+
     @Test fun emaVariantRunsWithTheSameIndicatorDeclaration() {
         val emaSource = smaSource.replace("Simple moving average", "Exponential moving average")
             .replace("out = ta.sma(src, len)", "out = ta.ema(src, len)")

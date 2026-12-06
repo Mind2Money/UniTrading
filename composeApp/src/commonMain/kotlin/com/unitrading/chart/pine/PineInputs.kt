@@ -1,7 +1,7 @@
 package com.unitrading.chart.pine
 
 internal const val MAX_PINE_INPUTS = 64
-internal enum class PineInputKind { INT, FLOAT, BOOL, COLOR, ENUM, TIMEFRAME, STRING, SOURCE }
+internal enum class PineInputKind { INT, FLOAT, BOOL, COLOR, ENUM, TIMEFRAME, SESSION, STRING, SOURCE }
 internal val pineSourceOptions = listOf("open", "high", "low", "close", "hl2", "hlc3", "ohlc4", "hlcc4")
 
 /** Only statically identifiable scalar inputs are exposed; the source remains authoritative. */
@@ -20,6 +20,7 @@ internal data class PineInputSpec(
         PineInputKind.COLOR -> parsePineInputColor(text)
         PineInputKind.ENUM -> enumOptions.firstOrNull { "${it.typeName}.${it.member}" == text }
         PineInputKind.TIMEFRAME -> text.trim().takeIf { it.isEmpty() || pineParseResolution(it) != null }
+        PineInputKind.SESSION -> text.trim().takeIf { parsePineSession(it) != null }
         PineInputKind.STRING -> text.takeIf { it.length <= 64 && (stringOptions.isEmpty() || it in stringOptions) }
         PineInputKind.SOURCE -> text.takeIf { it in pineSourceOptions }
     }

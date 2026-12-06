@@ -110,8 +110,7 @@ private fun mix(a: Double, b: Double, t: Double): Double = when {
     else -> a + (b - a) * t
 }
 
-/** Fill colors belong to destination bars; plot values are independently unshifted. Two neighboring
- * samples are needed so a fill never bridges an NA, even if its boundary is an ordinary LINE plot. */
+/** Fill colors belong to destination bars; plot values are independently unshifted. */
 private inline fun PineResult.forEachBand(
     slots: IntRange, work: PineGeometryBudget? = null,
     emit: (Int, Double, Double, Double, Double, Double, Double, Int, Int) -> Unit,
@@ -121,8 +120,8 @@ private inline fun PineResult.forEachBand(
     val levelsById = levels.associateBy { it.id }
     for ((fillIndex, fill) in fills.withIndex()) {
         if (work?.exhausted == true) break
-        val first = fillEndpoint(plotsById[fill.first], levelsById[fill.first]) ?: continue
-        val second = fillEndpoint(plotsById[fill.second], levelsById[fill.second]) ?: continue
+        val first = fillEndpoint(plotsById[fill.first], levelsById[fill.first], fill.fillGaps) ?: continue
+        val second = fillEndpoint(plotsById[fill.second], levelsById[fill.second], fill.fillGaps) ?: continue
         val from = maxOf(-1L, slots.first.toLong() - 1).toInt()
         val until = minOf(fill.colors.lastIndex, slots.last)
         for (index in from..until) {
@@ -156,10 +155,21 @@ private inline fun PineResult.forEachBand(
     }
 }
 
-private fun fillEndpoint(plot: PinePlot?, level: PineLevel?): ((Int) -> Double)? = when {
-    plot != null -> { target ->
-        val source = target.toLong() - plot.offset
-        if (source >= 0 && source < plot.values.size) plot.values[source.toInt()] else Double.NaN
+private fun fillEndpoint(plot: PinePlot?, level: PineLevel?, fillGaps: Boolean): ((Int) -> Double)? = when {
+    plot != null -> {
+        val values = if (fillGaps) {
+            var last = Double.NaN
+            DoubleArray(plot.values.size) { index ->
+                val value = plot.values[index]
+                if (value.isFinite()) last = value
+                last
+            }
+        } else plot.values
+        val endpoint: (Int) -> Double = { target ->
+            val source = target.toLong() - plot.offset
+            if (source >= 0 && source < values.size) values[source.toInt()] else Double.NaN
+        }
+        endpoint
     }
     level != null -> { _ -> level.value }
     else -> null
