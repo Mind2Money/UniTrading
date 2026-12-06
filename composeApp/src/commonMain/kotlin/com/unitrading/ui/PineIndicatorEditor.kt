@@ -26,7 +26,7 @@ import com.unitrading.chart.pine.PineInputSpec
 import com.unitrading.chart.pine.chineseTitle
 import com.unitrading.chart.pine.optionLabel
 import com.unitrading.chart.pine.pineChineseHelp
-import com.unitrading.chart.pine.pineChineseText
+import com.unitrading.chart.pine.pineChineseSetting
 import com.unitrading.chart.pine.pineCompileCache
 import com.unitrading.chart.pine.parsePineSession
 import com.unitrading.chart.pine.pineSourceOptions
@@ -53,7 +53,7 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
     val shown = specs.orEmpty().filter { (it.kind == PineInputKind.COLOR) == styleOnly }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((group, members) in shown.groupBy { it.group }) {
-            if (group.isNotBlank()) Text(pineChineseText(group), Modifier.padding(top = 7.dp, bottom = 2.dp),
+            if (group.isNotBlank()) Text(pineChineseSetting(group), Modifier.padding(top = 7.dp, bottom = 2.dp),
                 style = MaterialTheme.typography.labelMedium, color = scheme.primary)
             for ((_, row) in members.groupBy { it.inline.ifEmpty { it.key } }) {
                 val tip = row.firstOrNull { it.tooltip.isNotBlank() }

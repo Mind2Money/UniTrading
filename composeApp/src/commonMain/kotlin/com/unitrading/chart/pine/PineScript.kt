@@ -87,15 +87,19 @@ internal val pineConstants: Map<String, Any> = buildMap {
         put(field, field)
 }
 
-internal val pineMarketNames = setOf(
+internal val pineNumericMarketNames = setOf(
     "open", "high", "low", "close", "volume", "time", "time_close", "time_tradingday", "timenow", "hl2", "hlc3", "ohlc4", "hlcc4", "bar_index", "last_bar_index",
-    "last_bar_time", "syminfo.ticker", "syminfo.tickerid", "syminfo.mintick", "syminfo.currency", "syminfo.timezone",
-    "chart.fg_color", "chart.bg_color",
-    "timeframe.period", "timeframe.multiplier", "timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday", "timeframe.isdaily",
-    "timeframe.isweekly", "timeframe.ismonthly", "timeframe.isdwm", "year",
-    "barstate.isfirst", "barstate.islast", "barstate.isnew", "barstate.ishistory", "barstate.isrealtime", "barstate.isconfirmed",
-    "barstate.islastconfirmedhistory", "ta.tr", "ta.accdist", "ta.nvi", "ta.pvi",
+    "last_bar_time", "syminfo.mintick", "timeframe.multiplier", "ta.tr", "ta.accdist", "ta.nvi", "ta.pvi",
 ) + pineDateFields
+
+internal val pineMarketNames = pineNumericMarketNames + setOf(
+    "syminfo.ticker", "syminfo.tickerid", "syminfo.currency", "syminfo.timezone",
+    "chart.fg_color", "chart.bg_color",
+    "timeframe.period", "timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday", "timeframe.isdaily",
+    "timeframe.isweekly", "timeframe.ismonthly", "timeframe.isdwm",
+    "barstate.isfirst", "barstate.islast", "barstate.isnew", "barstate.ishistory", "barstate.isrealtime", "barstate.isconfirmed",
+    "barstate.islastconfirmedhistory",
+)
 
 private val indicatorSignature = visual(1,
     "title shorttitle overlay format precision scale max_bars_back timeframe timeframe_gaps explicit_plot_zorder max_lines_count max_labels_count max_boxes_count calc_bars_count max_polylines_count dynamic_requests behind_chart",
@@ -173,6 +177,7 @@ internal data class PineScript(
     val integerHistoryOffsets: Set<String> = emptySet(),
     val integerPlotOffsets: Set<String> = emptySet(),
     val tupleTypes: Map<String, PineSecurityType.Tuple> = emptyMap(),
+    val numericVariables: Map<String, Set<String>> = emptyMap(),
 ) {
     val hasManyDeclarations get() = declarationCount > 512
 }
@@ -255,7 +260,8 @@ private class PineCompiler(private val program: PineProgram) {
             temporaryArrayCalls.toSet(), declaredTimeframe, timeframeGaps, usesRequestBarLimit,
             maxOf(variables, typeAnalysis.runtimeVariables), calculatedBars,
             securityCaptures = typeAnalysis.securityCaptures, integerHistoryOffsets = typeAnalysis.integerHistoryOffsets,
-            integerPlotOffsets = typeAnalysis.integerPlotOffsets, tupleTypes = typeAnalysis.tupleTypes)
+            integerPlotOffsets = typeAnalysis.integerPlotOffsets, tupleTypes = typeAnalysis.tupleTypes,
+            numericVariables = typeAnalysis.numericVariables)
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {

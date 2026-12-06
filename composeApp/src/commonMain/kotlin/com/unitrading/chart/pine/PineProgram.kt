@@ -37,9 +37,14 @@ internal sealed interface PineStmt {
         val declaredType: String? = null,
         val intrabar: Boolean = false,
         val qualifier: String? = null,
-    ) : PineStmt
+    ) : PineStmt {
+        var numericInitializer: Boolean? = null
+    }
 
-    data class Assign(val name: String, val operator: String, val value: PineExpr, override val line: Int) : PineStmt
+    data class Assign(val name: String, val operator: String, val value: PineExpr, override val line: Int) : PineStmt {
+        var numericOperand: Boolean? = null
+        val operation = operator.removeSuffix("=")
+    }
     data class FieldAssign(val path: String, val operator: String, val value: PineExpr, override val line: Int) : PineStmt {
         val parts = path.split('.')
     }
@@ -100,11 +105,16 @@ internal sealed interface PineExpr {
     data class Name(val path: String, override val line: Int) : PineExpr {
         val parts = if ('.' in path) path.split('.') else null
         val isMarket = path in pineMarketNames
+        val isNumericMarket = path in pineNumericMarketNames
         val drawingEnumeration = if (path in pineDrawingEnumerations) path.substringBefore('.') else null
     }
     data class Field(val receiver: PineExpr, val name: String, override val line: Int) : PineExpr
     data class Unary(val operator: String, val value: PineExpr, override val line: Int) : PineExpr
-    data class Binary(val left: PineExpr, val operator: String, val right: PineExpr, override val line: Int) : PineExpr
+    data class Binary(val left: PineExpr, val operator: String, val right: PineExpr, override val line: Int) : PineExpr {
+        val arithmetic = operator in arithmeticOperators
+        /** Set by the type checker only if the operands are numeric at every analyzed call site. */
+        var numericOperands: Boolean? = null
+    }
     data class Choose(val condition: PineExpr, val yes: PineExpr, val no: PineExpr, override val line: Int) : PineExpr
     data class Tuple(val values: List<PineExpr>, override val line: Int) : PineExpr
     data class LoopValue(val loop: PineStmt, override val line: Int) : PineExpr
@@ -433,6 +443,7 @@ private class PineLexer(private val source: String) {
 private val declarationTypes = setOf("int", "float", "bool", "string", "color", "line", "label", "box", "table",
     "footprint", "volume_row", "chart.point", "polyline", "linefill")
 private val reassignmentOperators = setOf(":=", "+=", "-=", "*=", "/=", "%=")
+private val arithmeticOperators = setOf("+", "-", "*", "/", "%")
 private val callNamespaces = setOf(
     "array", "box", "chart", "color", "input", "label", "line", "linefill", "map", "math", "matrix",
     "polyline", "request", "runtime", "str", "ta", "table", "ticker", "timeframe", "footprint", "volume_row",

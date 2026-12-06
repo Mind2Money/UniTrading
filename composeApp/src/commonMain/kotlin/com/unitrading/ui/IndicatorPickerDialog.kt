@@ -36,7 +36,6 @@ import com.unitrading.chart.IndicatorConfig
 import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
-import com.unitrading.chart.pine.pineChineseText
 import kotlinx.coroutines.launch
 
 private enum class IndicatorSection(val label: String, val tag: String) {
@@ -140,7 +139,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                 }
                                 val scripts = shelf.scripts.filter {
                                     (section == IndicatorSection.PINE || section == IndicatorSection.FAVORITES && it.favorite) &&
-                                        (it.title.contains(search, ignoreCase = true) || pineChineseText(it.title).contains(search, ignoreCase = true))
+                                        it.title.contains(search, ignoreCase = true)
                                 }
                                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -190,7 +189,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                             })
                                     }
                                     items(scripts, key = { it.id }) { script ->
-                                        val title = pineChineseText(script.title)
+                                        val title = script.title
                                         IndicatorPickerRow(title, script.favorite, "favorite-pine-${script.id}", "add-saved-pine-${script.id}",
                                             canAdd = !working && !chartFull, canFavorite = !working,
                                             onFavorite = { perform { if (library.toggleFavorite(script.id)) null else "收藏保存失败，请重试。" } },

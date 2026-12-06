@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- Pine 使用双精度原生数组保存编译时确定的数值历史，算术、比较与历史偏移可直接读写数值。技术函数复用当前 K 线的开高低收、成交量和真实波幅。自定义对象按需复制与副本或快照共享的字段。
+- Pine 指标的列表、图例和设置标题使用源码名称。补充已验证指标的中文设置项、分组、选项和说明。
 - Pine 新增指定版本的 `TradingView/ZigZag/7`，并补齐 `TradingView/ta/11` 的 KAMA、PMO、Special K 和 Ulcer Index。支持 Auto Fib 与 Auto Pitchfork 用到的函数参数和坐标对象。
 - Pine 新增 ALMA、相关系数、RCI、平均绝对偏差、百分位排名、最近秩百分位、SWMA、TSI、A/D、NVI 和 PVI。最高与最低值及其柱偏移使用滚动计算，支持可变周期和并列极值时取最近柱。
 - Pine 预先识别行情名称，数组求和、均值和极值直接遍历原数据。Zigzag 提前结束已无法确认的枢轴检查，候选价格达不到反转阈值时跳过投影查找。
@@ -40,6 +42,8 @@
 
 ## English
 
+- Store statically typed Pine numeric history in primitive double arrays and read it directly for arithmetic, comparisons, and history offsets. Reuse the current bar's market values across technical calls. Copy shared user-defined object fields only when a write requires it.
+- Show Pine source names in the picker, chart legend, and settings header. Expand Chinese settings, options, groups, and help for the verified indicators.
 - Bundle `TradingView/ZigZag/7` and add KAMA, PMO, Special K, and Ulcer Index exports from `TradingView/ta/11`. Support the function parameters and chart points used by Auto Fib and Auto Pitchfork.
 - Add ALMA, correlation, RCI, mean absolute deviation, percent rank, nearest-rank percentile, SWMA, TSI, A/D, NVI, and PVI. Roll highs, lows, and their bar offsets forward with variable lookbacks and resolve offset ties to the newest bar.
 - Resolve market names before execution and scan arrays directly for sums, averages, and extrema. Zigzag exits failed pivot checks early and skips its projection search when the strongest candidate falls below the reversal threshold.

@@ -21,6 +21,23 @@ class PineV6FunctionsTest {
     private fun compile(body: String) = compilePine("//@version=6\nindicator(\"Test\", overlay=true)\n${body.trimIndent()}")
     private fun run(body: String) = runPine(compile(body), candles, instrument, Timeframe.M1)
 
+    @Test fun numericHistoriesAndPolymorphicFunctionCallsKeepTheirTypes() {
+        val script = compile("""
+            combine(a, b) => a + b
+            price = close * 2 + bar_index
+            var float total = 0.0
+            total += close
+            plot(combine(price[1], total))
+            plot(combine("Pine", " Script") == "Pine Script" ? 1 : 0)
+            plot(price[9] != close ? 1 : 0)
+        """)
+        assertTrue(script.numericVariables.getValue("root").containsAll(listOf("price", "total")))
+        val plots = runPine(script, candles, instrument, Timeframe.M1).plots
+        assertContentEquals(doubleArrayOf(Double.NaN, 41.0, 57.0, 74.0), plots[0].values)
+        assertContentEquals(DoubleArray(candles.size) { 1.0 }, plots[1].values)
+        assertContentEquals(DoubleArray(candles.size), plots[2].values)
+    }
+
     @Test fun rollingOffsetsMatchAWindowScanAcrossTiesGapsAndChangingLengths() {
         val bars = List(2_200) { candles.first().copy(timeMs = it * 60_000L) }
         val script = compile("""

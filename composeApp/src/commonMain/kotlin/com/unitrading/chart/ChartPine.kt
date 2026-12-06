@@ -26,7 +26,6 @@ import com.unitrading.chart.pine.PineSecurityContext
 import com.unitrading.chart.pine.PineSecurityPending
 import com.unitrading.chart.pine.PineTargetCache
 import com.unitrading.chart.pine.pineCompileCache
-import com.unitrading.chart.pine.pineChineseText
 import com.unitrading.chart.pine.pinePriceFactor
 import com.unitrading.chart.pine.pineReplaySample
 import com.unitrading.chart.pine.pineWorkers
@@ -166,7 +165,7 @@ internal fun pineSampleOffset(sample: List<Candle>, current: List<Candle>): Int?
 }
 
 internal class ChartPinePanel(val result: PineResult, val offset: Int) {
-    val title: String get() = pineChineseText(result.title)
+    val title: String get() = result.title
     fun local(range: IntRange): IntRange = if (range.isEmpty()) IntRange.EMPTY else (range.first - offset)..(range.last - offset)
     fun readout(index: Int, instrument: Instrument): IndicatorReadout = IndicatorReadout(title, result.plots.asSequence()
         .filter { it.displayed || it.dataWindow }.take(6).map { plot ->

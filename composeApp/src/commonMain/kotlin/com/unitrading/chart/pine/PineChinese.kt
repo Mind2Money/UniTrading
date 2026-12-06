@@ -2,8 +2,8 @@ package com.unitrading.chart.pine
 
 /** Translate display text only. Settings and script comparisons continue to use the original strings. */
 internal fun pineChineseText(text: String): String = pineLabels[text.trim().lowercase()] ?: text
-internal fun pineChineseHelp(text: String): String = pineHelp[text] ?: pineChineseText(text)
-internal val PineInputSpec.chineseTitle: String get() = pineChineseText(title)
+internal fun pineChineseHelp(text: String): String = pineHelp[text] ?: pineSettingHelp[text] ?: pineChineseText(text)
+internal val PineInputSpec.chineseTitle: String get() = pineChineseSetting(title)
 
 internal fun PineInputSpec.optionLabel(raw: String, label: String = raw): String {
     if (raw.isEmpty()) return "当前周期"
@@ -15,7 +15,7 @@ internal fun PineInputSpec.optionLabel(raw: String, label: String = raw): String
         PineResolutionUnit.WEEK -> "${frame.count} 周"
         PineResolutionUnit.MONTH -> "${frame.count} 月"
     }
-    return pineChineseText(label)
+    return pineChineseSetting(label)
 }
 
 /** Script-generated chart labels can include values assembled at runtime. */
@@ -56,7 +56,6 @@ internal fun pineChineseDrawingText(text: String): String {
 }
 
 private val pineLabels = mapOf(
-    "liqsweep+ifvg" to "流动性扫单与反转缺口",
     "01. sessions (america/new_york)" to "01. 交易时段（纽约时间）",
     "ny levels" to "纽约时段高低点",
     "london levels" to "伦敦时段高低点",

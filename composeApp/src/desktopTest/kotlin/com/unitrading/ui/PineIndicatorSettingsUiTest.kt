@@ -14,6 +14,7 @@ import com.unitrading.chart.IndicatorConfig
 import com.unitrading.chart.IndicatorInterval
 import com.unitrading.chart.IndicatorIntervalRange
 import com.unitrading.chart.IndicatorKind
+import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
 import com.unitrading.chart.pine.chineseTitle
@@ -43,7 +44,7 @@ plot(close, "Close")"""
             TradingTheme {
                 var open by remember { mutableStateOf(false) }
                 TextButton({ open = true }, Modifier.testTag("open-indicators")) { Text("Pine 设置") }
-                if (open) IndicatorSettingsDialog(controller, "pine", "Pine") { open = false }
+                if (open) IndicatorSettingsDialog(controller, "pine", first.indicatorTitle()) { open = false }
             }
         }
         openIndicators()
@@ -173,6 +174,7 @@ plot(close, "Close")"""
         }
         render(source)
         waitUntil(timeoutMillis = 5_000) { onAllNodesWithText("纽约时段高低点").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("LiqSweep+iFVG 设置").assertIsDisplayed()
         onNodeWithText("01. 交易时段（纽约时间）").assertIsDisplayed()
         onNodeWithText("NY levels").assertDoesNotExist()
         val ny = program.inputs.single { it.title == "NY levels" }

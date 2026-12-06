@@ -33,7 +33,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
-import com.unitrading.chart.pine.pineChineseText
 import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
 import com.unitrading.ui.ChartPlatform
@@ -44,8 +43,7 @@ private val pineTitleDeclaration = Regex("""^\s*indicator\s*\(\s*(?:title\s*=\s*
 /** Use a literal declaration as a fallback while a Pine indicator is hidden or still calculating. */
 internal fun IndicatorConfig.indicatorTitle(): String =
     if (kind == IndicatorKind.PINE)
-        pineSource?.let { pineTitleDeclaration.find(it)?.groupValues?.get(2)?.take(96) }?.takeIf { it.isNotBlank() }
-            ?.let(::pineChineseText) ?: kind.title
+        pineSource?.let { pineTitleDeclaration.find(it)?.groupValues?.get(2)?.take(96) }?.takeIf { it.isNotBlank() } ?: kind.title
     else kind.title + label.removePrefix(kind.label)
 
 @Composable

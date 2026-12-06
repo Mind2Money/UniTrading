@@ -27,7 +27,7 @@ import com.unitrading.chart.*
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.PineInputSpec
 import com.unitrading.chart.pine.chineseTitle
-import com.unitrading.chart.pine.pineChineseText
+import com.unitrading.chart.pine.pineChineseSetting
 import com.unitrading.chart.pine.pineScriptError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelChildren
@@ -159,7 +159,7 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
                 shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.fillMaxSize().testTag("indicator-settings")) {
                     Row(Modifier.fillMaxWidth().height(58.dp).padding(start = side, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${pineChineseText(title)} 设置", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
+                        Text("$title 设置", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         ActionIcon(AppIcons.Close, "关闭设置", "indicator-settings-close", enabled = !saving, onClick = dismiss)
                     }
@@ -201,7 +201,7 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
             }
         }
         editingColor?.let { line ->
-            ColorPicker("${pineChineseText(line)}颜色", parseHexColor(draft.colors[line]) ?: TradingColors.Accent, { editingColor = null }) { value ->
+            ColorPicker("${pineChineseSetting(line)}颜色", parseHexColor(draft.colors[line]) ?: TradingColors.Accent, { editingColor = null }) { value ->
                 update(draft.copy(colors = draft.colors + (line to colorHex(value))))
                 editingColor = null
             }
@@ -256,7 +256,7 @@ private fun IndicatorEditor(
             draft.kind.lines.filterNot { it.histogram }.forEach { line ->
                 val lineStyle = draft.lineStyles[line.name] ?: IndicatorLineStyle()
                 Column(Modifier.fillMaxWidth().padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val lineTitle = pineChineseText(line.name)
+                    val lineTitle = pineChineseSetting(line.name)
                     ColorField("${lineTitle}颜色", draft.colors[line.name] ?: "", draft.colorValid(line.name), "选择${lineTitle}颜色",
                         "indicator-color-$index-${line.name}", Modifier.fillMaxWidth(), { onPickColor(line.name) },
                         { onChange(draft.copy(colors = draft.colors + (line.name to it.uppercase()))) })

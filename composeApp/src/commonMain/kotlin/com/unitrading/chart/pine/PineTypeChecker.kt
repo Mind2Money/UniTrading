@@ -4,6 +4,8 @@ package com.unitrading.chart.pine
 private enum class Qualifier { CONST, INPUT, SIMPLE, SERIES }
 private data class ValueType(val kind: String, val qualifier: Qualifier = Qualifier.CONST, val items: List<ValueType> = emptyList()) {
     fun with(q: Qualifier) = copy(qualifier = maxOf(qualifier, q))
+    val numeric get() = kind == "int" || kind == "float"
+    val numericOrNa get() = numeric || kind == "na"
 }
 internal sealed interface PineSecurityType {
     data class Value(val kind: String) : PineSecurityType
@@ -14,7 +16,7 @@ internal data class PineTypeAnalysis(val arrayTypes: Map<String, String>, val bo
     val securityTypes: Map<String, PineSecurityType>, val methodCalls: Map<String, PineMethodCall>,
     val usesMatrixRows: Boolean, val usesFootprint: Boolean, val securityCaptures: Map<String, PineSecurityCapturePlan>,
     val integerHistoryOffsets: Set<String>, val integerPlotOffsets: Set<String>, val tupleTypes: Map<String, PineSecurityType.Tuple>,
-    val runtimeVariables: Int)
+    val runtimeVariables: Int, val numericVariables: Map<String, Set<String>>)
 
 internal data class PineMethodCall(
     val name: String, val arguments: List<String>, val function: PineStmt.Function? = null,
@@ -41,6 +43,7 @@ internal class PineTypeChecker(
     private val tupleTypes = mutableMapOf<String, PineSecurityType.Tuple>()
     private val methodCalls = mutableMapOf<String, PineMethodCall>()
     private val variablesByRuntimeScope = mutableMapOf<String, Int>()
+    private val numericVariables = mutableMapOf<String, Set<String>>()
     private var usesMatrixRows = false
     private var usesFootprint = false
     private val activeFunctions = mutableSetOf<Int>()
@@ -77,7 +80,8 @@ internal class PineTypeChecker(
         analyze(program.statements, Scope(null, null, "root"), Qualifier.CONST, resultUsed = false)
         return PineTypeAnalysis(arrayTypes.toMap(), booleanConditionals.toSet(), booleanCalls.toSet(),
             securityTypes.toMap(), methodCalls.toMap(), usesMatrixRows, usesFootprint, securityCaptures.toMap(),
-            integerHistoryOffsets.toSet(), integerPlotOffsets.toSet(), tupleTypes.toMap(), variablesByRuntimeScope.values.sum())
+            integerHistoryOffsets.toSet(), integerPlotOffsets.toSet(), tupleTypes.toMap(), variablesByRuntimeScope.values.sum(),
+            numericVariables.toMap())
     }
 
     private fun report(message: String, line: Int) { if (checking) throw PineException(message, line) }
@@ -124,6 +128,9 @@ internal class PineTypeChecker(
         result = when (statement) {
             is PineStmt.Declare -> {
                 val initial = expression(statement.initializer, scope, flow)
+                if (checking && "/definition:" !in scope.path) {
+                    statement.numericInitializer = statement.numericInitializer != false && initial.numericOrNa
+                }
                 val specified = statement.declaredType
                 val limit = when (statement.qualifier) {
                     "const" -> Qualifier.CONST
@@ -153,6 +160,9 @@ internal class PineTypeChecker(
             }
             is PineStmt.Assign -> {
                 val value = expression(statement.value, scope, flow)
+                if (checking && "/definition:" !in scope.path) {
+                    statement.numericOperand = statement.numericOperand != false && value.numericOrNa
+                }
                 val variable = scope.find(statement.name)
                 if (variable != null) {
                     if (assigned.add(variable.key)) changed = true
@@ -241,6 +251,9 @@ internal class PineTypeChecker(
         // A function's variables occupy separate history slots at each invocation site.
         if (checking && "/definition:" !in scope.path && scope.variables.isNotEmpty()) {
             variablesByRuntimeScope[scope.path] = scope.variables.size
+            val numbers = scope.variables.values.filter { it.type.numeric && it.type.qualifier == Qualifier.SERIES }
+                .mapTo(mutableSetOf()) { it.name }
+            if (numbers.isNotEmpty()) numericVariables[scope.path] = numbers
         }
         return result
     }
@@ -287,6 +300,9 @@ internal class PineTypeChecker(
         }
         is PineExpr.Binary -> {
             val left = expression(expr.left, scope, flow); val right = expression(expr.right, scope, flow)
+            if (checking && "/definition:" !in scope.path && expr.operator != "and" && expr.operator != "or") {
+                expr.numericOperands = expr.numericOperands != false && left.numericOrNa && right.numericOrNa
+            }
             val q = stronger(left, right)
             if (left.kind == "display" && right.kind == "display" && expr.operator in setOf("+", "-")) type("display", q)
             else when (expr.operator) {
