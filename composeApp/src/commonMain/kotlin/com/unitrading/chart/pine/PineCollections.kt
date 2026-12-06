@@ -154,7 +154,7 @@ internal class PineCollections(private val objects: PineObjects) {
             "bool" -> value is Boolean
             "string" -> value is String
             "color" -> value is PineColor
-            "box", "line", "label" -> objects.isReference(type, value)
+            "box", "line", "label", "polyline" -> objects.isReference(type, value)
             "footprint" -> value is PineFootprint
             "volume_row" -> value is PineVolumeRow
             else -> value is PineEnumValue && value.typeName == type || value is PineRecordRef && value.typeName == type

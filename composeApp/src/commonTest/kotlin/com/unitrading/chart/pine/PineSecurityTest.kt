@@ -217,4 +217,41 @@ class PineSecurityTest {
         assertEquals(5000, result.plots.single().values.size)
         assertEquals(4997.5, result.plots.single().values.last())
     }
+
+    @Test fun requestedBarLimitAppliesBeforeIndicatorsWarmUpAndKeepsSeparateContexts() {
+        val result = run("""
+            n = input.int(1, "Requested bars")
+            plot(request.security("", "5", ta.sma(close, 2), calc_bars_count=n))
+            plot(request.security("", "5", ta.sma(close, 2), calc_bars_count=2))
+            plot(request.security("", timeframe.period, bar_index, calc_bars_count=2))
+        """)
+        assertTrue(result.plots[0].values.all { it.isNaN() })
+        assertEquals(7.5, result.plots[1].values.last())
+        assertTrue(result.plots[2].values.take(8).all { it.isNaN() })
+        assertEquals(listOf(0.0, 1.0), result.plots[2].values.takeLast(2))
+        val lower = runPine(script("""plot(array.size(request.security_lower_tf("", "1", close, calc_bars_count=3)))"""),
+            five, instrument, Timeframe.M5, security = PineSecurityContext(mapOf(Timeframe.M1 to minutes)))
+        assertEquals(listOf(0.0, 3.0), lower.plots.single().values.toList())
+    }
+
+    @Test fun aLimitedSameFrameRequestSlidesItsCalculationWindowOnLiveAppend() {
+        val code = script("""plot(request.security("", timeframe.period, bar_index, calc_bars_count=2))""")
+        val session = PineRealtimeSession(code, instrument, Timeframe.M1, 0, 0, emptyMap())
+        session.update(minutes.take(4), true, false)
+        val updated = assertNotNull(session.update(minutes.take(5), true, false))
+        assertContentEquals(doubleArrayOf(Double.NaN, Double.NaN, Double.NaN, 0.0, 1.0), updated.plots.single().values)
+    }
+
+    @Test fun invalidSymbolsReturnTypedMissingResultsOnlyWhenRequested() {
+        val context = PineSecurityContext(emptyMap())
+        val result = run("""
+            [price, exists] = request.security("UNKNOWN", "5", [close, close > open], ignore_invalid_symbol=true)
+            array<float> prices = request.security_lower_tf("UNKNOWN", "1", close, ignore_invalid_symbol=true)
+            plot(na(price) and not exists and na(prices) ? 1 : 0)
+        """, context = context)
+        assertEquals(List(minutes.size) { 1.0 }, result.plots.single().values.toList())
+        assertTrue(context.requested.isEmpty() && context.crossRequested.isEmpty())
+        assertFailsWith<PineException> { run("""plot(request.security("UNKNOWN", "5", close, ignore_invalid_symbol=false))""") }
+        assertFailsWith<PineException> { run("""plot(request.security("", "5", close, calc_bars_count=-1))""") }
+    }
 }

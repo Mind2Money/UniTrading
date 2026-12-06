@@ -81,7 +81,8 @@ internal class PineTypeChecker(
     }
     private fun type(name: String, q: Qualifier = Qualifier.CONST): ValueType =
         ValueType(name, if (listOf("array<", "map<", "matrix<").any { name.startsWith(it) } ||
-            name in setOf("line", "box", "label", "table", "footprint", "volume_row") || name in userTypes) Qualifier.SERIES else q)
+            name in setOf("line", "box", "label", "polyline", "chart.point", "table", "footprint", "volume_row") ||
+            name in userTypes) Qualifier.SERIES else q)
     private fun stronger(vararg values: ValueType): Qualifier = values.maxOfOrNull { it.qualifier } ?: Qualifier.CONST
     private fun merged(a: ValueType, b: ValueType, line: Int): ValueType {
         val q = stronger(a, b)
@@ -117,7 +118,8 @@ internal class PineTypeChecker(
                 if (limit != null && specified?.let { name -> listOf("array<", "map<", "matrix<").any { name.startsWith(it) } } != true && specified !in setOf("line", "box", "label", "table") && specified !in userTypes)
                     requireQualifier(initial, limit, statement.line, "变量 ${statement.name}")
                 val kind = specified ?: initial.kind
-                if (statement.intrabar && (kind == "table" || kind in userTypes || kind.startsWith("map<") || kind.startsWith("matrix<")))
+                if (statement.intrabar && (kind == "table" || kind == "chart.point" || kind == "polyline" ||
+                    kind in userTypes || kind.startsWith("map<") || kind.startsWith("matrix<")))
                     report("暂不支持 varip 自定义对象、映射或矩阵；请使用基本类型", statement.line)
                 val key = "${scope.path}:${statement.name}"
                 val declared = when (statement.qualifier) {
@@ -325,7 +327,7 @@ internal class PineTypeChecker(
         if (path.startsWith("chart.") || path.startsWith("color.")) return type("color", if (path.startsWith("chart.")) Qualifier.SIMPLE else Qualifier.CONST)
         if (path.startsWith("display.")) return type("display")
         if (path.startsWith("position.")) return type("enum")
-        if (path.startsWith("size.") || path.startsWith("label.style_")) return type("string")
+        if (path.startsWith("size.") || path.startsWith("label.style_") || path.startsWith("alert.freq_")) return type("string")
         if (path.startsWith("barmerge.") || path.startsWith("earnings.") || path.startsWith("dividends.") || path.startsWith("splits.") || path.startsWith("order.") || path.startsWith("format.") || path.startsWith("display.") || path.startsWith("extend.") ||
             path.startsWith("xloc.") || path.startsWith("yloc.") || path.startsWith("location.") || path.startsWith("shape.") ||
             path.startsWith("text.") || path.startsWith("plot.style_") || path.startsWith("plot.linestyle_") ||
@@ -336,7 +338,8 @@ internal class PineTypeChecker(
     }
 
     private fun field(receiver: ValueType, name: String, line: Int): ValueType {
-        val member = userTypes[receiver.kind]?.fields?.firstOrNull { it.name == name }
+        val fields = userTypes[receiver.kind]?.fields ?: pineChartPointFields.takeIf { receiver.kind == "chart.point" }
+        val member = fields?.firstOrNull { it.name == name }
         if (member == null && receiver.kind != "unknown") report("类型 ${receiver.kind} 没有字段 $name", line)
         return type(member?.type ?: "unknown", Qualifier.SERIES)
     }
@@ -396,7 +399,8 @@ internal class PineTypeChecker(
         val signature = when (namespace) {
             "array" -> pineArraySignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
             "map", "matrix" -> pineCollectionSignatures[name]
-            "line", "box", "label" -> pineObjectSignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
+            "line", "box", "label", "polyline" -> pineObjectSignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
+            "chart.point" -> pineChartPointSignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
             "table" -> pineTableSignatures[name]?.takeIf { it.parameters.firstOrNull() == "table_id" }
             "footprint", "volume_row" -> pineFootprintSignatures[name]
             in userTypes -> if (method == "copy") pineSignature(1, "id") else null
@@ -415,7 +419,12 @@ internal class PineTypeChecker(
         val resolved = if (source.isMethod) resolveMethod(source, values) ?: return type("unknown", Qualifier.SERIES) else null
         if (checking && resolved != null) methodCalls["${scope.path}:${source.id}"] = resolved
         val call = if (resolved == null) source else source.copy(name = resolved.name)
-        val names = resolved?.arguments ?: boundArguments[call.id].orEmpty()
+        var names = resolved?.arguments ?: boundArguments[call.id].orEmpty()
+        val points = pinePointDrawingSignatures[call.name]
+        if (points != null && !call.isMethod && call.arguments.firstOrNull()?.name == null && values.firstOrNull()?.kind == "chart.point") {
+            names = bindPineArguments(call, points)
+            if (checking) methodCalls["${scope.path}:${source.id}"] = PineMethodCall(call.name, names)
+        }
         val args = names.zip(values).toMap()
         fun arg(name: String) = args[name] ?: type("unknown")
         fun numeric(name: String) { args[name]?.let { requireNumeric(it, call.line, "${call.name} 的 $name") } }
@@ -447,6 +456,7 @@ internal class PineTypeChecker(
             for (name in listOf("overlay", "timeframe_gaps", "explicit_plot_zorder", "behind_chart"))
                 args[name]?.let { requireType(it, "bool", call.line, "indicator 的 $name") }
             integer("precision"); integer("max_bars_back"); integer("max_lines_count"); integer("max_labels_count"); integer("max_boxes_count")
+            integer("max_polylines_count")
             return type("void")
         }
         if (call.name in pineRequestSignatures) {
@@ -454,6 +464,8 @@ internal class PineTypeChecker(
             requireType(arg("timeframe"), "string", call.line, "request.security 的 timeframe")
             for (name in listOf("gaps", "lookahead")) args[name]?.let { requireType(it, "enum", call.line, "request.security 的 $name") }
             args["ignore_invalid_timeframe"]?.let { requireType(it, "bool", call.line, "ignore_invalid_timeframe") }
+            args["ignore_invalid_symbol"]?.let { requireType(it, "bool", call.line, "ignore_invalid_symbol") }
+            integer("calc_bars_count", Qualifier.SIMPLE)
             val value = arg("expression")
             fun resultType(t: ValueType): PineSecurityType = when (t.kind) {
                 "bool" -> PineSecurityType.BooleanValue
@@ -670,7 +682,7 @@ internal class PineTypeChecker(
             if (arg("x").kind !in setOf("int", "float", "bool", "na", "unknown")) report("bool() 需要数值或布尔值", call.line)
             return type("bool", q)
         }
-        if (call.name in setOf("color", "line", "label", "box")) {
+        if (call.name in setOf("color", "line", "label", "box", "polyline")) {
             args["x"]?.let { requireType(it, call.name, call.line, "类型转换") }
             return type(call.name, q)
         }
@@ -735,7 +747,32 @@ internal class PineTypeChecker(
             requireType(arg("condition"), "bool", call.line, "alertcondition 的 condition")
             return type("void")
         }
+        if (call.name == "alert") {
+            requireType(arg("message"), "string", call.line, "alert 的 message")
+            args["freq"]?.let { requireType(it, "string", call.line, "alert 的 freq") }
+            return type("void")
+        }
         if (call.name == "hline") { numeric("price"); return type("hline") }
+        if (call.name in pineChartPointSignatures) {
+            integer("time")
+            integer("index")
+            numeric("price")
+            args["id"]?.let { requireType(it, "chart.point", call.line, "复制的坐标") }
+            return type("chart.point", Qualifier.SERIES)
+        }
+        if (call.name == "polyline.new") {
+            requireType(arg("points"), "array<chart.point>", call.line, "多点线的 points")
+            for (name in listOf("curved", "closed", "force_overlay")) args[name]?.let { requireType(it, "bool", call.line, name) }
+            for (name in listOf("line_color", "fill_color")) args[name]?.let { requireType(it, "color", call.line, name) }
+            for (name in listOf("xloc", "line_style")) args[name]?.let { requireType(it, "enum", call.line, name) }
+            integer("line_width")
+            return type("polyline", Qualifier.SERIES)
+        }
+        if (call.name in pineObjectSignatures) {
+            for (name in listOf("point", "first_point", "second_point", "top_left", "bottom_right"))
+                args[name]?.let { requireType(it, "chart.point", call.line, name) }
+            if (call.name == "polyline.delete") requireType(arg("id"), "polyline", call.line, "要删除的多点线")
+        }
         if (call.name in setOf("line.new", "box.new", "label.new", "line.copy", "box.copy", "label.copy"))
             return type(call.name.substringBefore('.'))
         if (call.name == "label.get_text") return type("string", Qualifier.SERIES)

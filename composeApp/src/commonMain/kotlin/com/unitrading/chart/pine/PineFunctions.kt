@@ -65,6 +65,7 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("timeframe.from_seconds", pineSignature(1, "seconds"))
     put("timeframe.change", pineSignature(1, "timeframe"))
     put("runtime.error", pineSignature(1, "message"))
+    put("alert", pineSignature(1, "message", "freq"))
     for (name in listOf("request.earnings", "request.dividends"))
         put(name, pineSignature(2, "ticker", "field", "gaps", "lookahead", "ignore_invalid_symbol", "currency"))
     put("request.splits", pineSignature(2, "ticker", "field", "gaps", "lookahead", "ignore_invalid_symbol"))

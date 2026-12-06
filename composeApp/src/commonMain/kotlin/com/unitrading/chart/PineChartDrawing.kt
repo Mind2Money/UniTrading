@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -28,6 +29,7 @@ import com.unitrading.chart.pine.PineLocation
 import com.unitrading.chart.pine.PineMark
 import com.unitrading.chart.pine.PinePlot
 import com.unitrading.chart.pine.PinePlotStyle
+import com.unitrading.chart.pine.PinePolylineVertex
 import com.unitrading.chart.pine.PineResult
 import com.unitrading.chart.pine.PineShape
 import com.unitrading.chart.pine.PineStroke
@@ -331,6 +333,22 @@ internal fun pineValueBounds(
                 val anchor = index(drawing.x, drawing.byTime) ?: continue
                 if (window.contains(anchor)) include(drawing.y)
             }
+            is PineDrawing.Polyline -> {
+                if (drawing.color.visibleColor() == null && drawing.fill.visibleColor() == null) continue
+                val points = drawing.vertices.mapNotNull { point ->
+                    index(point.x, drawing.byTime)?.let { PinePolylineVertex(it, point.y) }
+                }
+                points.polylineEdges(drawing.closed) { previous, a, b, next ->
+                    if (drawing.curved) {
+                        val c1 = polylineControl(a, b, previous)
+                        val c2 = polylineControl(b, a, next)
+                        if (window.overlaps(minOf(a.x, b.x, c1.x, c2.x), maxOf(a.x, b.x, c1.x, c2.x))) {
+                            include(minOf(a.y, b.y, c1.y, c2.y))
+                            include(maxOf(a.y, b.y, c1.y, c2.y))
+                        }
+                    } else includeLine(a.x, a.y, b.x, b.y)
+                }
+            }
         }
     }
     return if (low <= high) low..high else null
@@ -482,6 +500,7 @@ internal fun DrawScope.drawPineVisuals(
                 is PineDrawing.Line -> 1
                 is PineDrawing.Box -> 6 // four edges, fill, text
                 is PineDrawing.Label -> drawing.shape.geometryCost()
+                is PineDrawing.Polyline -> drawing.vertices.size + 1
             }
             if (!geometryBudget.take(cost)) break
             firstDrawing--
@@ -673,8 +692,55 @@ internal fun DrawScope.drawPineVisuals(
                     drawMarkerIn(this@drawPineVisuals, x(anchor), value, drawing.location, drawing.shape, drawing.color,
                         drawing.size, drawing.onPrice, layouts[i], y, hover)
                 }
+                is PineDrawing.Polyline -> drawPinePolyline(drawing, { index(it, drawing.byTime)?.let(x) }, y)
             }
         }
+    }
+}
+
+private inline fun List<PinePolylineVertex>.polylineEdges(
+    closed: Boolean, edge: (PinePolylineVertex, PinePolylineVertex, PinePolylineVertex, PinePolylineVertex) -> Unit,
+) {
+    if (size < 2) return
+    val wrap = closed && size > 2
+    for (i in 0 until if (wrap) size else lastIndex) {
+        val next = (i + 1) % size
+        val previous = if (i > 0) i - 1 else if (wrap) lastIndex else 0
+        val following = if (next < lastIndex) next + 1 else if (wrap) 0 else lastIndex
+        edge(this[previous], this[i], this[next], this[following])
+    }
+}
+
+/** Tangents at each vertex are shared by its incoming and outgoing cubic segments. */
+private fun polylineControl(point: PinePolylineVertex, toward: PinePolylineVertex, away: PinePolylineVertex) =
+    PinePolylineVertex(point.x + toward.x / 6 - away.x / 6, point.y + toward.y / 6 - away.y / 6)
+
+private fun DrawScope.drawPinePolyline(drawing: PineDrawing.Polyline, x: (Double) -> Float?, y: (Double) -> Float) {
+    val outline = drawing.color.visibleColor()
+    val fill = drawing.fill.visibleColor()
+    if (outline == null && fill == null) return
+    val points = drawing.vertices.mapNotNull { vertex ->
+        val px = x(vertex.x) ?: return@mapNotNull null
+        val py = y(vertex.y)
+        if (px.isFinite() && py.isFinite()) PinePolylineVertex(px.toDouble(), py.toDouble()) else null
+    }
+    if (points.size < 2) return
+    val path = Path().apply {
+        val start = points.first()
+        moveTo(start.x.toFloat(), start.y.toFloat())
+        points.polylineEdges(drawing.closed) { previous, a, b, next ->
+            if (drawing.curved) {
+                val c1 = polylineControl(a, b, previous)
+                val c2 = polylineControl(b, a, next)
+                cubicTo(c1.x.toFloat(), c1.y.toFloat(), c2.x.toFloat(), c2.y.toFloat(), b.x.toFloat(), b.y.toFloat())
+            } else lineTo(b.x.toFloat(), b.y.toFloat())
+        }
+        if (drawing.closed) close()
+    }
+    if (fill != null && points.size >= 3) drawPath(path, Color(fill))
+    val width = pineStrokeWidth(drawing.width)
+    if (outline != null && width.validSize()) {
+        drawPath(path, Color(outline), style = Stroke(width, pathEffect = pineEffect(drawing.pattern, width)))
     }
 }
 

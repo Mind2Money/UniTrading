@@ -2,6 +2,8 @@ package com.unitrading.chart.pine
 
 internal const val MAX_PINE_SOURCE_LENGTH = 131_072
 
+internal fun pineSignature(required: Int, vararg parameters: String) = PineSignature(required, parameters.toList())
+
 internal class PineException(message: String, val line: Int) : IllegalArgumentException("第 $line 行：$message")
 
 internal fun parsePine(source: String): PineProgram {
@@ -361,7 +363,8 @@ private class PineLexer(private val source: String) {
     private fun fail(message: String): Nothing = throw PineException(message, line)
 }
 
-private val declarationTypes = setOf("int", "float", "bool", "string", "color", "line", "label", "box", "table", "footprint", "volume_row")
+private val declarationTypes = setOf("int", "float", "bool", "string", "color", "line", "label", "box", "table",
+    "footprint", "volume_row", "chart.point", "polyline")
 private val reassignmentOperators = setOf(":=", "+=", "-=", "*=", "/=", "%=")
 private val callNamespaces = setOf(
     "array", "box", "chart", "color", "input", "label", "line", "linefill", "map", "math", "matrix",
@@ -476,28 +479,43 @@ private class PineParser(private val tokens: List<Token>) {
     }
 
     private fun typeName(): String {
-        val type = advance()
-        if (type.text in setOf("array", "matrix", "map") && match("<")) {
-            val element = identifier("数组元素类型")
+        val type = current
+        val name = typeIdentifier("类型")
+        if (name in setOf("array", "matrix", "map") && match("<")) {
+            val element = typeIdentifier("数组元素类型")
             if (element !in declarationTypes && element !in userTypes) type.fail("不支持的数组元素类型 $element")
-            val value = if (type.text == "map") {
+            val value = if (name == "map") {
                 expect(",", "map 类型需要键和值类型")
-                identifier("映射值类型").also { if (it !in declarationTypes && it !in userTypes) type.fail("不支持的映射值类型 $it") }
+                typeIdentifier("映射值类型").also { if (it !in declarationTypes && it !in userTypes) type.fail("不支持的映射值类型 $it") }
             } else null
             expect(">", "集合类型缺少 '>'")
-            return "${type.text}<$element${value?.let { ",$it" }.orEmpty()}>"
+            return "$name<$element${value?.let { ",$it" }.orEmpty()}>"
         }
-        if (type.text !in declarationTypes && type.text !in userTypes) type.fail("不支持类型标注 '${type.text}'")
+        if (name !in declarationTypes && name !in userTypes) type.fail("不支持类型标注 '$name'")
         if (match("[")) {
             expect("]", "数组类型缺少 ']'")
-            return "array<${type.text}>"
+            return "array<$name>"
         }
-        return type.text
+        return name
     }
 
-    private fun startsType(): Boolean = current.isIdentifier() &&
-        (next.isIdentifier() || current.text in setOf("array", "matrix", "map") && next.isSyntax("<") ||
-            current.text in declarationTypes + userTypes && next.isSyntax("[") && tokens.getOrNull(position + 2)?.isSyntax("]") == true)
+    private fun typeIdentifier(message: String): String {
+        val name = identifier(message)
+        if (name != "chart" || !current.isSyntax(".") || next.text != "point") return name
+        advance()
+        advance()
+        return "chart.point"
+    }
+
+    private fun startsType(): Boolean {
+        if (!current.isIdentifier()) return false
+        if (current.text == "chart" && next.isSyntax(".") && tokens.getOrNull(position + 2)?.text == "point") {
+            val suffix = tokens.getOrNull(position + 3) ?: return false
+            return suffix.isIdentifier() || suffix.isSyntax("[") && tokens.getOrNull(position + 4)?.isSyntax("]") == true
+        }
+        return next.isIdentifier() || current.text in setOf("array", "matrix", "map") && next.isSyntax("<") ||
+            current.text in declarationTypes + userTypes && next.isSyntax("[") && tokens.getOrNull(position + 2)?.isSyntax("]") == true
+    }
 
     private fun typeQualifier(): String? = when {
         match("const") -> "const"
@@ -824,11 +842,11 @@ private class PineParser(private val tokens: List<Token>) {
             }
         }
         if (path in setOf("array.new", "matrix.new", "map.new") && match("<")) {
-            val type = identifier("数组元素类型")
+            val type = typeIdentifier("数组元素类型")
             if (type !in declarationTypes && type !in userTypes) origin.fail("不支持的数组元素类型 $type")
             val value = if (path == "map.new") {
                 expect(",", "map.new 需要键和值类型")
-                identifier("映射值类型").also { if (it !in declarationTypes && it !in userTypes) origin.fail("不支持的映射值类型 $it") }
+                typeIdentifier("映射值类型").also { if (it !in declarationTypes && it !in userTypes) origin.fail("不支持的映射值类型 $it") }
             } else null
             expect(">", "集合类型缺少 '>'")
             path += "<$type${value?.let { ",$it" }.orEmpty()}>"

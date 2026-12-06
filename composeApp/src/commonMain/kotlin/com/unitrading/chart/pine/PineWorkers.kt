@@ -19,8 +19,9 @@ internal class PineWorkers(processors: Int, platform: ChartPlatform) {
 
     suspend fun <T> execute(work: suspend () -> T): T = withContext(dispatcher) { work() }
 
-    suspend fun <T> withHistoryBudget(barCount: Int, work: suspend () -> T): T =
-        if (barCount > MAX_PINE_BARS) longHistorySlots.withPermit { work() } else work()
+    suspend fun <T> withHistoryBudget(barCount: Int, hasManyDeclarations: Boolean = false, work: suspend () -> T): T =
+        if (barCount > MAX_PINE_BARS || hasManyDeclarations && barCount >= MAX_PINE_BARS / 2)
+            longHistorySlots.withPermit { work() } else work()
 }
 
 internal val pineWorkers = PineWorkers(nativeProcessorCount, nativeChartPlatform)

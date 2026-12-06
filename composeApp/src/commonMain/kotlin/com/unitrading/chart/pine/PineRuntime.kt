@@ -1,10 +1,12 @@
 package com.unitrading.chart.pine
 
 import com.unitrading.broker.Candle
+import com.unitrading.broker.CmeElectronicSession
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
 import com.unitrading.broker.cmeElectronicSessionAt
 import com.unitrading.broker.regularChartBucket
+import com.unitrading.broker.regularBucketEnd
 import com.unitrading.broker.usesCmeElectronicSession
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
@@ -39,9 +41,13 @@ private object PineBreak : RuntimeException()
 private object PineContinue : RuntimeException()
 private const val MAX_RUNTIME_SERIES = 512
 private const val MAX_RUNTIME_SCOPES = 256
+private const val MAX_LONG_SCRIPT_SERIES = 1_536
+private const val MAX_LONG_SCRIPT_SCOPES = 768
 private const val MAX_RUNTIME_CALL_SITES = 2048
 private const val MAX_HISTORICAL_WORK = 40_000_000
+private const val MAX_LONG_SCRIPT_WORK = 72_000_000
 private const val MAX_HISTORICAL_BAR_WORK = 25_000
+private const val MAX_LONG_SCRIPT_BAR_WORK = 125_000
 private const val MAX_LAST_BAR_WORK = 500_000
 
 /** Snapshot replay makes the changing last bar deterministic: no speculative object or variable survives a replay. */
@@ -51,8 +57,14 @@ internal fun runPine(
     inputOverrides: Map<String, String> = emptyMap(),
     security: PineSecurityContext? = null,
     checkCancelled: () -> Unit = {},
-): PineResult = PineRuntime(script, pineReplaySample(candles, script.historyLimit(timeframe)), instrument, timeframe,
-    chartForeground, chartBackground, lastBarConfirmed, inputOverrides, checkCancelled, security).run()
+): PineResult {
+    if (script.declaredTimeframe != null && script.declaredTimeframe != PineResolution.fromChart(timeframe) && candles.isNotEmpty()) {
+        val session = PineRealtimeSession(script, instrument, timeframe, chartForeground, chartBackground, inputOverrides, checkCancelled)
+        return checkNotNull(session.update(candles, realtime = !lastBarConfirmed && security?.replay != true, lastBarConfirmed, security))
+    }
+    return PineRuntime(script, pineReplaySample(candles, script.historyLimit(timeframe)), instrument, timeframe,
+        chartForeground, chartBackground, lastBarConfirmed, inputOverrides, checkCancelled, security).run()
+}
 
 internal class PineRuntime(
     private val script: PineScript,
@@ -220,12 +232,13 @@ internal class PineRuntime(
     private var intrabarCount = 0
     private var functions = PineFunctions(instrument.tickSize / factor,
         (instrument.priceDecimals - instrument.tickSize.toString().takeLastWhile { it == '0' }.length).coerceIn(0, 10))
-    private var objects = PineObjects(script.lineLimit, script.labelLimit, script.boxLimit)
+    private var objects = PineObjects(script.lineLimit, script.labelLimit, script.boxLimit, script.polylineLimit)
     private var arrays = PineArrays(objects, script.program.version)
     private var records = PineRecords()
-    private val textFormats by lazy { PineTextFormats() }
+    private var textFormats: PineTextFormats? = null
     private var collections = PineCollections(objects)
     private val footprints by lazy { PineFootprints(security, instrument, timeframe) }
+    private val localSecurity by lazy { PineSecurityContext(emptyMap()) }
     private val parsedInputs = buildMap<Int, Any> {
         for (spec in script.inputs) {
             val raw = inputOverrides[spec.key] ?: continue
@@ -245,16 +258,19 @@ internal class PineRuntime(
     private var untilCancellationCheck = 512
     private var activeLine = 1
     private var seriesCount = 0
-    private val workLimit = if (script.usesMatrixRows)
-        MAX_HISTORICAL_WORK * maxOf(1, (candles.size + MAX_PINE_BARS - 1) / MAX_PINE_BARS) else MAX_HISTORICAL_WORK
+    private val seriesLimit = if (script.hasManyDeclarations) MAX_LONG_SCRIPT_SERIES else MAX_RUNTIME_SERIES
+    private val scopeLimit = if (script.hasManyDeclarations) MAX_LONG_SCRIPT_SCOPES else MAX_RUNTIME_SCOPES
+    private val normalWorkLimit = MAX_HISTORICAL_WORK * if (script.usesMatrixRows)
+        maxOf(1, (candles.size + MAX_PINE_BARS - 1) / MAX_PINE_BARS) else 1
+    private val workLimit = if (script.hasManyDeclarations) maxOf(normalWorkLimit, MAX_LONG_SCRIPT_WORK) else normalWorkLimit
     private fun newSeries(carry: Boolean = false, intrabar: Boolean = false, isBoolean: Boolean = false,
         localOnly: Boolean = false): Series {
-        if (++seriesCount > MAX_RUNTIME_SERIES) throw PineException("运行时序列数量超过限制", activeLine)
+        if (++seriesCount > seriesLimit) throw PineException("运行时序列数量超过限制", activeLine)
         if (intrabar) intrabarCount++
         return Series(candles.size, carry, intrabar, isBoolean, localOnly)
     }
     private fun childScope(owner: Scope, key: String, lexicalParent: Scope = owner): Scope = owner.children.getOrPut(key) {
-        if (scopeCount >= MAX_RUNTIME_SCOPES) throw PineException("函数和代码块实例数量超过限制", activeLine)
+        if (scopeCount >= scopeLimit) throw PineException("函数和代码块实例数量超过限制", activeLine)
         scopeCount++
         Scope(lexicalParent, "${owner.key}/$key")
     }
@@ -288,7 +304,11 @@ internal class PineRuntime(
         states[index] = state
         barWork = 0
         // Indicators such as Volume Profile build their geometry on the last bar.
-        barLimit = if (state.last) MAX_LAST_BAR_WORK else MAX_HISTORICAL_BAR_WORK
+        barLimit = when {
+            state.last -> MAX_LAST_BAR_WORK
+            script.hasManyDeclarations -> MAX_LONG_SCRIPT_BAR_WORK
+            else -> MAX_HISTORICAL_BAR_WORK
+        }
         intrabarSeeds = seeds
         appliedSeeds.clear()
         restoredArrays.clear()
@@ -304,12 +324,14 @@ internal class PineRuntime(
     internal fun evaluateSecurityExpression(expression: PineExpr): Any? = eval(expression, scope)
 
     /** Fork the last committed execution. Series share pages until a write; mutable Pine arrays are remapped. */
-    fun checkpoint(nextCandles: List<Candle>, nextSecurity: PineSecurityContext? = security): PineRuntime {
+    fun checkpoint(nextCandles: List<Candle>, nextSecurity: PineSecurityContext? = security,
+        nextFrameWindows: List<PineSecurityWindow>? = frameWindows): PineRuntime {
         require(nextCandles.size >= candles.size)
         val copy = PineRuntime(script, nextCandles, instrument, timeframe, chartForeground, chartBackground,
-            lastBarConfirmed, inputOverrides, checkCancelled, nextSecurity, frameResolution, frameWindows,
+            lastBarConfirmed, inputOverrides, checkCancelled, nextSecurity, frameResolution, nextFrameWindows,
             nextSecurity?.regular ?: sessionRegular)
         copy.functions = functions.checkpoint()
+        copy.textFormats = textFormats
         copy.objects = objects.checkpoint()
         val (newArrays, references) = arrays.checkpoint(copy.objects)
         copy.arrays = newArrays
@@ -420,7 +442,8 @@ internal class PineRuntime(
                             ?: throw PineException("对象字段 $field 为 na", statement.line)
                     }
                     val ref = reference as? PineRecordRef ?: throw PineException("需要自定义对象", statement.line)
-                    val field = script.userTypes[ref.typeName]?.fields?.firstOrNull { it.name == parts.last() }
+                    val field = (script.userTypes[ref.typeName]?.fields ?: pineChartPointFields.takeIf { ref.typeName == "chart.point" })
+                        ?.firstOrNull { it.name == parts.last() }
                         ?: throw PineException("类型 ${ref.typeName} 没有字段 ${parts.last()}", statement.line)
                     val value = eval(statement.value, scope)
                     val next = if (statement.operator == ":=") value else binary(records.get(ref, field.name, statement.line),
@@ -661,7 +684,7 @@ internal class PineRuntime(
             "hlcc4" -> (candle.high.toDouble() + candle.low + candle.close * 2.0) / (factor * 4)
             "bar_index" -> index.toDouble()
             "last_bar_index" -> candles.lastIndex.toDouble()
-            "last_bar_time" -> candles.last().timeMs.toDouble()
+            "last_bar_time" -> (frameWindows?.lastOrNull()?.start ?: candles.last().timeMs).toDouble()
             "syminfo.ticker", "syminfo.tickerid" -> instrument.symbol.take(MAX_PINE_TEXT)
             "syminfo.mintick" -> instrument.tickSize / factor
             "syminfo.currency" -> instrument.currency.take(MAX_PINE_TEXT)
@@ -699,13 +722,11 @@ internal class PineRuntime(
 
     private fun tradingDate(index: Int): LocalDate {
         val candle = candles[index]
-        val cme = usesCmeElectronicSession(instrument.symbol)
-        if (cme && timeframe == Timeframe.D1 && !sessionRegular)
+        if (cmeSession && timeframe == Timeframe.D1 && !sessionRegular)
             return Instant.fromEpochMilliseconds(candle.timeMs).toLocalDateTime(TimeZone.UTC).date
-        val zone = if (cme) TimeZone.of("America/Chicago") else TimeZone.UTC
-        val moment = if (cme && !sessionRegular && timeframe.seconds < Timeframe.DAY)
-            cmeElectronicSessionAt(candle.timeMs)?.closeMs ?: candle.timeMs else candle.timeMs
-        return Instant.fromEpochMilliseconds(moment).toLocalDateTime(zone).date
+        val moment = if (cmeSession && !sessionRegular && timeframe.seconds < Timeframe.DAY)
+            electronicSession(candle.timeMs)?.closeMs ?: candle.timeMs else candle.timeMs
+        return Instant.fromEpochMilliseconds(moment).toLocalDateTime(exchangeTimeZone).date
     }
 
     private fun tradingDayTimestamp(index: Int): Double {
@@ -717,8 +738,13 @@ internal class PineRuntime(
         return date.toEpochDays().toDouble() * 86_400_000.0
     }
 
-    private val exchangeTimeZone = if (usesCmeElectronicSession(instrument.symbol))
+    private val cmeSession = usesCmeElectronicSession(instrument.symbol)
+    private val exchangeTimeZone = if (cmeSession)
         TimeZone.of("America/Chicago") else TimeZone.UTC
+    private var knownElectronicSession: CmeElectronicSession? = null
+    private fun electronicSession(timeMs: Long) = if (!cmeSession) null else
+        knownElectronicSession?.takeIf { it.contains(timeMs) }
+            ?: cmeElectronicSessionAt(timeMs).also { knownElectronicSession = it }
     private val sessions = mutableMapOf<String, PineSession>()
     private val currentResolution = frameResolution ?: PineResolution.fromChart(timeframe)
     private val currentPeriod = currentResolution.period
@@ -746,7 +772,22 @@ internal class PineRuntime(
         val candle = candles[bar]
         if (sessionText.isEmpty()) {
             if (resolution == currentResolution) return market(if (close) "time_close" else "time", bar) as Double
-            args.error("time 的跨周期调用目前需要自定义日内交易时段")
+            if (resolution.aggregated) args.error("time 的多日、周线和月线跨周期调用暂不支持")
+            val frame = resolution.nominalFrame
+            val time = frameWindows?.getOrNull(bar)?.start ?: candle.timeMs
+            if (sessionRegular) {
+                val start = regularChartBucket(instrument.symbol, frame, time) ?: return Double.NaN
+                return (if (close) regularBucketEnd(start, frame) else start).toDouble()
+            }
+            val session = electronicSession(time)
+            if (session != null) {
+                val start = session.bucketStart(time, frame)
+                return (if (close) session.bucketEnd(start, frame) else start).toDouble()
+            }
+            if (cmeSession) return Double.NaN
+            val span = frame.millis
+            val start = time - ((time % span + span) % span)
+            return (if (close) start + span else start).toDouble()
         }
         if (!resolution.isIntraday) args.error("time 的自定义交易时段目前仅支持日内周期")
         val session = session(sessionText) ?: args.error("无效的交易时段：$sessionText")
@@ -766,7 +807,7 @@ internal class PineRuntime(
                 val span = if (period.unit == PineResolutionUnit.SECOND) period.count * 1_000L else period.count * 60_000L
                 if (sessionRegular) return regularChartBucket(instrument.symbol, period.nominalFrame, time)
                     ?: throw PineException("K 线时间不在常规交易时段内，无法计算周期边界", line)
-                val session = if (usesCmeElectronicSession(instrument.symbol)) cmeElectronicSessionAt(time) else null
+                val session = electronicSession(time)
                 val quotient = time / span - if (time < 0 && time % span != 0L) 1 else 0
                 return if (session != null) session.openMs + (time - session.openMs) / span * span else quotient * span
             }
@@ -783,8 +824,8 @@ internal class PineRuntime(
 
     private fun bindCall(call: PineExpr.Call, scope: Scope): CallBinding {
         val site = "${scope.key}:${call.id}"
-        val method = if (call.isMethod) script.methodCalls[site]
-            ?: throw PineException("无法确定方法 ${call.name} 的接收类型", call.line) else null
+        val method = script.methodCalls[site] ?: if (call.isMethod)
+            throw PineException("无法确定方法 ${call.name} 的接收类型", call.line) else null
         val name = method?.name ?: call.name
         val names = method?.arguments ?: script.arguments.getValue(call.id)
         val function = if (method == null) script.userFunctions[name] else method.function
@@ -838,6 +879,8 @@ internal class PineRuntime(
         val name = plan.name
         val candle = candles[bar]
         when (name) {
+            "alert" -> return null // Indicator imports have no alert dispatcher.
+            in pineChartPointSignatures -> return records.point(name, args, market("time", bar) as Double, bar)
             "request.footprint" -> return footprints.request(bar, candle, states[bar], args, charge)
             "max_bars_back" -> {
                 // This interpreter already retains up to 5,000 prior values for every series.
@@ -852,8 +895,8 @@ internal class PineRuntime(
                 else Double.NaN
             }
             "timestamp" -> return pineTimestamp(args, exchangeTimeZone)
-            "str.format" -> return textFormats.format(args, charge)
-            "str.format_time" -> return textFormats.formatTime(args, timeZone(args.text("timezone"), args), charge)
+            "str.format" -> return formatting().format(args, charge)
+            "str.format_time" -> return formatting().formatTime(args, timeZone(args.text("timezone"), args), charge)
             "timeframe.in_seconds" -> {
                 val period = args.text("timeframe")
                 val selected = if (period.isBlank()) currentResolution
@@ -890,7 +933,7 @@ internal class PineRuntime(
                 candle.volume?.toDouble() ?: Double.NaN, candle.close / factor,
                 sessionChanged = if (name == "ta.vwap" && !args.has("anchor")) timeframeChanged("1D", call.line) else false, charge = charge)
             Builtin.TABLE -> tables.call(name, args, charge)
-            Builtin.DRAWING -> objects.call(name, args, script.overlay)
+            Builtin.DRAWING -> objects.call(name, args, script.overlay, records, charge)
             Builtin.FOOTPRINT -> pineFootprintValue(name, args, arrays, charge)
             Builtin.COLLECTION -> collections.call(name, args, arrays, charge, temporaryArray)
             Builtin.NEW_COLLECTION -> collections.call(name, args, arrays, charge)
@@ -909,6 +952,8 @@ internal class PineRuntime(
             else -> value
         }
     }
+
+    private fun formatting(): PineTextFormats = textFormats ?: PineTextFormats().also { textFormats = it }
 
     private fun userFunction(fn: PineStmt.Function, line: Int, args: PineArgs, scope: Scope, plan: CallPlan): Any? {
         val local = childScope(scope, plan.functionScopeKey, this.scope)
@@ -931,15 +976,26 @@ internal class PineRuntime(
         fun argument(name: String) = call.arguments.getOrNull(names.indexOf(name))?.value
         val symbol = eval(requireNotNull(argument("symbol")), scope) as? String
             ?: throw PineException("request.security 的品种必须是字符串", call.line)
-        val requestedInstrument = symbols[symbol] ?: pineResolveSymbol(symbol, instrument, security?.instruments.orEmpty())?.also {
-            if (symbols.size < 128) symbols[symbol] = it
-        }
-            ?: throw PineException("无法匹配期货连续品种：$symbol", call.line)
         val text = eval(requireNotNull(argument("timeframe")), scope) as? String
             ?: throw PineException("request.security 的周期必须是字符串", call.line)
         val target = if (text.isBlank()) currentResolution else parseResolution(text)
             ?: throw PineException("不支持的跨周期格式：$text", call.line)
         val expression = requireNotNull(argument("expression"))
+        val barsCount = argument("calc_bars_count")?.let { value ->
+            val count = pineNumber(eval(value, scope), call.line)
+            if (!count.isFinite() || count < 0 || count > Int.MAX_VALUE || count % 1 != 0.0)
+                throw PineException("calc_bars_count 需要非负整数", call.line)
+            count.toInt()
+        } ?: 0
+        val requestedInstrument = symbols[symbol] ?: pineResolveSymbol(symbol, instrument, security?.instruments.orEmpty())?.also {
+            if (symbols.size < 128) symbols[symbol] = it
+        }
+        if (requestedInstrument == null) {
+            val ignore = argument("ignore_invalid_symbol")?.let { pineTruth(eval(it, scope), call.line) } ?: false
+            if (!ignore) throw PineException("无法匹配期货连续品种：$symbol", call.line)
+            return if (lower) intrabarArrays(call, scope, emptyList(), invalid = true)
+                else script.securityTypes["${scope.key}:${call.id}"].pineMissingValue()
+        }
         val gaps = argument("gaps")?.let { eval(it, scope) } ?: PineBarMerge.GAPS_OFF
         val lookahead = argument("lookahead")?.let { eval(it, scope) } ?: PineBarMerge.LOOKAHEAD_OFF
         if ((gaps != PineBarMerge.GAPS_ON && gaps != PineBarMerge.GAPS_OFF) ||
@@ -947,7 +1003,7 @@ internal class PineRuntime(
             throw PineException("request.security 的 gaps 或 lookahead 参数无效", call.line)
         val same = requestedInstrument.symbol == instrument.symbol &&
             (target == currentResolution || frameResolution == null && !target.aggregated && target.nominalFrame == timeframe)
-        if (!lower && same) return eval(expression, scope)
+        if (!lower && same && barsCount == 0) return eval(expression, scope)
         if (lower && target.nominalFrame.seconds > timeframe.seconds) {
             val ignore = argument("ignore_invalid_timeframe")?.let { pineTruth(eval(it, scope), call.line) } ?: false
             if (!ignore) throw PineException("request.security_lower_tf 的周期必须不高于图表周期", call.line)
@@ -956,14 +1012,16 @@ internal class PineRuntime(
         if (scope !== this.scope && pineSecurityReferencesLocal(expression) { name ->
                 scope.variable(name)?.let { it !== this.scope.variable(name) } == true
             }) throw PineException("跨周期表达式暂不支持引用局部变量", call.line)
-        val data = security ?: if (same) PineSecurityContext(emptyMap()) else throw PineSecurityPending(target.sourceFrame)
+        val data = security ?: if (same) localSecurity else throw PineSecurityPending(target.sourceFrame)
         if (lower) {
             val rows = data.intrabars(script, call, scope.key, requestedInstrument, timeframe, candles, bar, states[bar],
-                target, expression, chartForeground, chartBackground, inputOverrides, checkCancelled, chartInstrument = instrument, sameContext = same)
+                target, expression, chartForeground, chartBackground, inputOverrides, checkCancelled, chartInstrument = instrument,
+                sameContext = same, barsCount = barsCount, chartIntervals = frameWindows)
             return intrabarArrays(call, scope, rows)
         }
         return data.value(script, call, scope.key, requestedInstrument, timeframe, candles, bar, states[bar], target, expression,
-            gaps as PineBarMerge, lookahead as PineBarMerge, chartForeground, chartBackground, inputOverrides, checkCancelled, chartInstrument = instrument)
+            gaps as PineBarMerge, lookahead as PineBarMerge, chartForeground, chartBackground, inputOverrides, checkCancelled,
+            chartInstrument = instrument, barsCount = barsCount, chartSource = candles.takeIf { same }, chartIntervals = frameWindows)
     }
 
     private fun intrabarArrays(call: PineExpr.Call, scope: Scope, rows: List<Any?>, invalid: Boolean = false): Any? {
@@ -994,7 +1052,7 @@ internal class PineRuntime(
             type == "table" -> value is PineTableRef
             type == "footprint" -> value is PineFootprint
             type == "volume_row" -> value is PineVolumeRow
-            type == "line" || type == "label" || type == "box" -> objects.isReference(type, value)
+            type in setOf("line", "label", "box", "polyline") -> objects.isReference(type, value)
             value is PineEnumValue -> value.typeName == type
             value is PineRecordRef -> value.typeName == type
             else -> false

@@ -7,6 +7,7 @@ internal typealias PineTargetSeries = Pair<List<PineSecurityWindow>, List<Any?>>
 
 internal data class PineTargetSite(
     val scope: String, val call: Int, val resolution: PineResolution, val intrabars: Boolean, val symbol: String,
+    val barsCount: Int = 0,
 )
 
 internal data class PineTargetSignature(

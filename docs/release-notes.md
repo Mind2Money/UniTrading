@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- Pine 指标可在 `indicator(timeframe=...)` 指定的周期上计算，并按 `timeframe_gaps` 对齐到图表。跨周期行情请求支持 `calc_bars_count` 和 `ignore_invalid_symbol`。`time("D")` 和 `time_close("D")` 按交易时段读取日线边界。
+- 支持 `chart.point` 和 `polyline`。脚本可按柱号或时间连接坐标，绘制直线段、曲线和闭合填充，枚举或删除多点线。
+- 复用常用的数字格式和只读字符串拆分结果，扩充长脚本的变量及作用域容量。导入指标中的 `alert()` 是空操作，适用于只查看绘图结果的场景。
 - Pine v6 支持 `str.format()` 与 `str.format_time()`，包括常用数字格式、交易所时区和夏令时。字号和标签样式常量可传给字符串类型的参数。
 - 可配置的 Pine 输入上限提高到 160 个。函数内只读且不会被返回、转存或访问历史的 `str.split()` 数组按临时值执行，减少长历史的数组分配。
 - Pine 根据可用逻辑核心和待处理任务分配并发，桌面最多 6 个，手机和平板最多 4 个。超长历史任务限制同时运行的数量，给常规更新留出名额。每张图最多添加 25 个指标。
@@ -26,6 +29,9 @@
 
 ## English
 
+- Evaluate Pine indicators in their declared timeframe and align the output using `timeframe_gaps`. Security requests accept `calc_bars_count` and `ignore_invalid_symbol`. `time("D")` and `time_close("D")` read daily session boundaries.
+- Add `chart.point` and `polyline` with bar-index and time coordinates, straight and curved segments, closed fills, enumeration, and deletion.
+- Cache common number formats and read-only string splits. Increase variable and scope capacity for long indicators. Treat `alert()` as a no-op in imported indicators.
 - Add Pine v6 `str.format()` and `str.format_time()` with common number formats, exchange time zones, and daylight-saving offsets. Size and label-style constants can be passed to string parameters.
 - Accept up to 160 configurable Pine inputs. Treat read-only function-local `str.split()` arrays as temporary values when they cannot escape or be history-referenced, reducing allocations over long histories.
 - Size Pine concurrency by available logical cores and queued work, up to six workers on desktop and four on phones and tablets. Limit concurrent long-history jobs to leave room for ordinary updates. Add up to 25 indicators per chart.

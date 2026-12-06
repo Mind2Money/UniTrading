@@ -13,13 +13,12 @@ internal const val MAX_PINE_BARS = 5_000
 internal const val MAX_PINE_HISTORY = 5_000
 internal const val PINE_BLUE = 0xFF2962FF.toInt()
 internal const val PINE_WHITE = 0xFFFFFFFF.toInt()
-private const val MAX_PINE_VARIABLES = 512
+private const val MAX_PINE_VARIABLES = 1_024
 private const val MAX_PINE_VISUAL_CALLS = 32
 internal const val MAX_PINE_TEXT = 512
 internal const val MAX_PINE_STRING = 4_096
 
 internal class PineSignature(val required: Int, val parameters: List<String>, val unsupported: Set<String> = emptySet())
-internal fun pineSignature(required: Int, vararg parameters: String) = PineSignature(required, parameters.toList())
 private fun visual(required: Int, parameters: String, unsupported: String = "") =
     PineSignature(required, parameters.split(' '), unsupported.split(' ').filter(String::isNotEmpty).toSet())
 
@@ -83,6 +82,7 @@ internal val pineConstants: Map<String, Any> = buildMap {
     put("format.volume", "volume")
     put("format.price", "price")
     put("format.inherit", "inherit")
+    for (name in listOf("freq_once_per_bar", "freq_once_per_bar_close", "freq_all")) put("alert.$name", name)
     for (field in listOf("earnings.actual", "earnings.standardized", "dividends.gross", "splits.denominator", "splits.numerator"))
         put(field, field)
 }
@@ -99,11 +99,11 @@ internal val pineMarketNames = setOf(
 
 private val indicatorSignature = visual(1,
     "title shorttitle overlay format precision scale max_bars_back timeframe timeframe_gaps explicit_plot_zorder max_lines_count max_labels_count max_boxes_count calc_bars_count max_polylines_count dynamic_requests behind_chart",
-    "scale calc_bars_count max_polylines_count dynamic_requests")
+    "scale calc_bars_count dynamic_requests")
 
 internal val pineRequestSignatures = mapOf(
-    "request.security" to visual(3, "symbol timeframe expression gaps lookahead ignore_invalid_symbol currency calc_bars_count", "ignore_invalid_symbol currency calc_bars_count"),
-    "request.security_lower_tf" to visual(3, "symbol timeframe expression ignore_invalid_symbol currency ignore_invalid_timeframe calc_bars_count", "ignore_invalid_symbol currency calc_bars_count"),
+    "request.security" to visual(3, "symbol timeframe expression gaps lookahead ignore_invalid_symbol currency calc_bars_count", "currency"),
+    "request.security_lower_tf" to visual(3, "symbol timeframe expression ignore_invalid_symbol currency ignore_invalid_timeframe calc_bars_count", "currency"),
 )
 
 private val visualSignatures = mapOf(
@@ -143,6 +143,7 @@ internal data class PineScript(
     val lineLimit: Int,
     val labelLimit: Int,
     val boxLimit: Int,
+    val polylineLimit: Int,
     val arguments: Map<Int, List<String>>,
     val booleanIfLines: Set<Int>,
     val inputs: List<PineInputSpec>,
@@ -163,7 +164,13 @@ internal data class PineScript(
     val usesFootprint: Boolean,
     val usesWallClock: Boolean = false,
     val localSplitCalls: Set<Int> = emptySet(),
-)
+    val declaredTimeframe: PineResolution? = null,
+    val timeframeGaps: Boolean = true,
+    val usesRequestBarLimit: Boolean = false,
+    val declarationCount: Int = 0,
+) {
+    val hasManyDeclarations get() = declarationCount > 512
+}
 
 internal suspend fun pineScriptError(source: String, overrides: Map<String, String> = emptyMap()): String? = try {
     pineInputError(pineCompileCache.compile(source), overrides)
@@ -188,6 +195,8 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
     private val localSplitCalls = mutableSetOf<Int>()
     private var compilingFunction: String? = null
     private var declaringType: String? = null
+    private var firstDrawingLine: Int? = null
+    private var usesRequestBarLimit = false
     private var loopDepth = 0
     private lateinit var indicator: PineExpr.Call
 
@@ -209,10 +218,14 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
         val title = args.text("title").trim()
         if (title.isEmpty()) args.error("指标名称不能为空")
         args.integer("max_bars_back", MAX_PINE_HISTORY, 0, MAX_PINE_HISTORY)
-        val declaredTimeframe = args.text("timeframe", "")
-        if (declaredTimeframe.isNotEmpty()) args.error("indicator 的非空 timeframe 暂不支持，请使用 request.security；空字符串表示当前图表周期")
+        val timeframeText = args.text("timeframe")
+        val declaredTimeframe = if (timeframeText.isEmpty()) null else
+            pineParseResolution(timeframeText) ?: args.error("indicator 的 timeframe 无效：$timeframeText")
         if (args.has("timeframe_gaps") && !args.has("timeframe")) args.error("timeframe_gaps 需要同时声明 timeframe")
-        if (args.has("timeframe_gaps")) args.bool("timeframe_gaps")
+        val timeframeGaps = args.bool("timeframe_gaps", true)
+        if (declaredTimeframe != null) firstDrawingLine?.let {
+            throw PineException("使用绘图对象的指标不能声明非空 timeframe，请在图表周期绘图并用 request.security 读取数据", it)
+        }
         val valueFormat = args.text("format", "inherit")
         if (valueFormat !in setOf("inherit", "price", "percent", "volume")) args.error("indicator 的 format 无效")
         val precision = if (args.has("precision")) args.integer("precision", 0, 0, 16) else null
@@ -220,11 +233,12 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
         val behindChart = args.bool("behind_chart", true)
         return PineScript(program, args.text("shorttitle").trim().ifEmpty { title }.take(96), args.bool("overlay"),
             args.integer("max_lines_count", 50, 1, 500), args.integer("max_labels_count", 50, 1, 500),
-            args.integer("max_boxes_count", 50, 1, 500), arguments.toMap(), booleanIfLines.toSet(), inputs.toList(),
+            args.integer("max_boxes_count", 50, 1, 500), args.integer("max_polylines_count", 50, 1, 100),
+            arguments.toMap(), booleanIfLines.toSet(), inputs.toList(),
             userFunctions.toMap(), typeAnalysis.methodCalls, booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
             typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls, typeAnalysis.securityTypes,
             valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint, usesWallClock,
-            localSplitCalls.toSet())
+            localSplitCalls.toSet(), declaredTimeframe, timeframeGaps, usesRequestBarLimit, variables)
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -276,7 +290,7 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
                         localSplitCalls.add(split.id)
                     }
                     val reference = statement.declaredType?.let { it.startsWith("array<") || it.startsWith("matrix<") || it.startsWith("map<") } == true ||
-                        statement.declaredType in setOf("line", "label", "box") ||
+                        statement.declaredType in setOf("line", "label", "box", "polyline", "chart.point") ||
                         statement.declaredType in userTypes
                     val constantValue = if (reference) DynamicInput else staticInput(statement.initializer)
                     if (statement.qualifier == "const") {
@@ -612,6 +626,7 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
                     return
                 }
                 if (expr.name == "${declaringType}.new") throw PineException("类型字段默认值不能递归创建自身", expr.line)
+                if (firstDrawingLine == null && expr.name in pineDrawingConstructors) firstDrawingLine = expr.line
                 val signature = when (expr.name) {
                     "indicator" -> if (expr.id == indicator.id) indicatorSignature else throw PineException("只能声明一个 indicator", expr.line)
                     else -> userFunctions[expr.name]?.let { fn ->
@@ -623,6 +638,7 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
                         if (++visuals > MAX_PINE_VISUAL_CALLS) throw PineException("绘图调用最多 $MAX_PINE_VISUAL_CALLS 个", expr.line)
                     } ?: pineRequestSignatures[expr.name]
                     ?: pineInputSignatures[expr.name] ?: pineFunctionSignatures[expr.name] ?: pineObjectSignatures[expr.name] ?: pineTableSignatures[expr.name]
+                    ?: pineChartPointSignatures[expr.name]
                     ?: pineCollectionSignatures[expr.name] ?: pineFootprintSignatures[expr.name]
                     ?: (if (expr.name == "array.get" && expr.arguments.size == 3) pineSignature(3, "id", "index", "column")
                         else if (expr.name == "array.set" && expr.arguments.size == 4) pineSignature(4, "id", "index", "column", "value") else null)
@@ -639,7 +655,10 @@ private class PineCompiler(private val program: PineProgram, private val usesWal
                     } }
                     ?: throw PineException("不支持的函数 ${expr.name}", expr.line)
                 }
-                val names = bindPineArguments(expr, signature)
+                val names = pinePointDrawingSignatures[expr.name]?.let { alternate ->
+                    try { bindPineArguments(expr, signature) } catch (_: PineException) { bindPineArguments(expr, alternate) }
+                } ?: bindPineArguments(expr, signature)
+                if (expr.name in pineRequestSignatures && "calc_bars_count" in names) usesRequestBarLimit = true
                 arguments[expr.id] = names
                 val arrayReader = expr.name in pineArrayReaders && expr.name !in userFunctions
                 expr.arguments.forEachIndexed { index, argument ->

@@ -173,7 +173,7 @@ class PineParserTest {
         assertRejected("//@version=5\nplot(close)", "仅支持 Pine v6", line = 1)
         assertRejected("//@version ???", "版本指令应写", line = 1)
         assertTrue(assertIs<PineStmt.Declare>(parsePine("varip int a = 1").statements.single()).intrabar)
-        assertRejected("polyline p = na", "类型标注 'polyline'", line = 1)
+        assertRejected("linefill p = na", "类型标注 'linefill'", line = 1)
         assertFailsWith<PineException> { parsePine("if true\n  x = 1") }
         assertRejected("if true\n    // a comment is not a body", "缺少缩进代码块", line = 1)
         assertRejected("plot(1)\nelse\n    plot(2)", "else 没有匹配", line = 2)

@@ -4,8 +4,7 @@ private const val MAX_OBJECTS_PER_KIND = 500
 private const val MAX_TIME_MS = 9_007_199_254_740_991.0 // Largest exactly representable safe integer.
 
 internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
-    for (kind in listOf("line", "label", "box")) put(kind, pineSignature(1, "x"))
-    // Keep the numeric overloads' positional slots; unsupported ones are rejected by the binder.
+    for (kind in listOf("line", "label", "box", "polyline")) put(kind, pineSignature(1, "x"))
     put("line.new", pineSignature(4, "x1", "y1", "x2", "y2", "xloc", "extend", "color", "style", "width", "force_overlay"))
     put("label.new", PineSignature(2,
         "x y text xloc yloc color style textcolor size textalign tooltip text_font_family force_overlay text_formatting".split(' '),
@@ -13,6 +12,8 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     put("box.new", PineSignature(4,
         "left top right bottom border_color border_width border_style extend xloc bgcolor text text_size text_color text_halign text_valign text_wrap text_font_family force_overlay text_formatting".split(' '),
         setOf("text_wrap", "text_font_family", "text_formatting")))
+    put("polyline.new", pineSignature(1, "points", "curved", "closed", "xloc", "line_color", "fill_color",
+        "line_style", "line_width", "force_overlay"))
 
     fun member(namespace: String, name: String, vararg parameters: String) {
         put("$namespace.$name", pineSignature(1 + parameters.size, "id", *parameters))
@@ -21,6 +22,7 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
         member(namespace, "copy")
         member(namespace, "delete")
     }
+    member("polyline", "delete")
     for (coordinate in listOf("x1", "y1", "x2", "y2")) {
         member("line", "get_$coordinate")
         member("line", "set_$coordinate", coordinate.take(1))
@@ -28,6 +30,8 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     for (property in listOf("extend", "color", "style", "width")) member("line", "set_$property", property)
     member("line", "set_xy1", "x", "y")
     member("line", "set_xy2", "x", "y")
+    member("line", "set_first_point", "point")
+    member("line", "set_second_point", "point")
     member("line", "set_xloc", "x1", "x2", "xloc")
     member("line", "get_price", "x")
 
@@ -38,6 +42,7 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     member("label", "set_xy", "x", "y")
     member("label", "set_xloc", "x", "xloc")
     member("label", "set_tooltip", "tooltip")
+    member("label", "set_point", "point")
 
     for (coordinate in listOf("left", "top", "right", "bottom")) {
         member("box", "get_$coordinate")
@@ -45,6 +50,8 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     }
     member("box", "set_lefttop", "left", "top")
     member("box", "set_rightbottom", "right", "bottom")
+    member("box", "set_top_left_point", "point")
+    member("box", "set_bottom_right_point", "point")
     member("box", "set_xloc", "left", "right", "xloc")
     member("box", "set_extend", "extend")
     member("box", "set_border_color", "color")
@@ -57,20 +64,30 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     member("box", "set_text_valign", "text_valign")
 }
 
-internal val pineDrawingEnumerations = setOf("box.all", "label.all", "line.all")
+internal val pinePointDrawingSignatures = mapOf(
+    "line.new" to listOf("first_point", "second_point"),
+    "label.new" to listOf("point"),
+    "box.new" to listOf("top_left", "bottom_right"),
+).mapValues { (name, points) ->
+    val numeric = pineObjectSignatures.getValue(name)
+    PineSignature(points.size, points + numeric.parameters.drop(numeric.required), numeric.unsupported)
+}
 
-internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
-    private enum class Kind(val namespace: String) { LINE("line"), LABEL("label"), BOX("box") }
+internal val pineDrawingEnumerations = setOf("box.all", "label.all", "line.all", "polyline.all")
+internal val pineDrawingConstructors = setOf("line.new", "label.new", "box.new", "polyline.new", "table.new")
+
+internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polylineLimit: Int) {
+    private enum class Kind(val namespace: String) { LINE("line"), LABEL("label"), BOX("box"), POLYLINE("polyline") }
 
     // History carries only the handle, not the drawing. Identity also isolates replay instances.
     private class Ref(val id: Long, val kind: Kind)
 
-    private val limits = listOf(lineLimit, labelLimit, boxLimit).map { it.coerceIn(0, MAX_OBJECTS_PER_KIND) }
+    private val limits = listOf(lineLimit, labelLimit, boxLimit, polylineLimit).map { it.coerceIn(0, MAX_OBJECTS_PER_KIND) }
     private val objects = List(Kind.entries.size) { linkedMapOf<Ref, PineDrawing>() }
     private var nextId = 0L
 
     /** Drawing values are immutable; retain reference identity when cloning a committed bar. */
-    fun checkpoint(): PineObjects = PineObjects(limits[0], limits[1], limits[2]).also { copy ->
+    fun checkpoint(): PineObjects = PineObjects(limits[0], limits[1], limits[2], limits[3]).also { copy ->
         copy.nextId = nextId
         objects.forEachIndexed { index, values -> copy.objects[index].putAll(values) }
     }
@@ -78,9 +95,9 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
     fun isReference(namespace: String, value: Any?): Boolean = value is Ref && value.kind.namespace == namespace
     fun ids(namespace: String): List<Any?> = objects[Kind.entries.first { it.namespace == namespace }.ordinal].keys.toList()
 
-    fun call(name: String, args: PineArgs, overlay: Boolean): Any? {
+    fun call(name: String, args: PineArgs, overlay: Boolean, records: PineRecords, charge: (Int) -> Unit): Any? {
         if (name !in pineObjectSignatures) args.error("不支持的绘图对象函数 $name")
-        if (name in setOf("line", "label", "box")) {
+        if ('.' !in name) {
             val value = args["x"]
             if (pineNa(value)) return null
             if (!isReference(name, value)) args.error("需要 $name 对象或 na")
@@ -89,7 +106,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
         val namespace = name.substringBefore('.')
         val kind = Kind.entries.first { it.namespace == namespace }
         val operation = name.substringAfter('.')
-        if (operation == "new") return add(kind, create(kind, args, args.bool("force_overlay") || overlay))
+        if (operation == "new") return add(kind, create(kind, args, args.bool("force_overlay") || overlay, records, charge))
 
         val id = args["id"]
         if (pineNa(id)) return null
@@ -101,9 +118,10 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
             "copy" -> add(kind, drawing) // Drawings are immutable; setters replace the value for one ID only.
             else -> {
                 val result = when (drawing) {
-                    is PineDrawing.Line -> line(operation, args, drawing)
-                    is PineDrawing.Label -> label(operation, args, drawing)
-                    is PineDrawing.Box -> box(operation, args, drawing)
+                    is PineDrawing.Line -> line(operation, args, drawing, records)
+                    is PineDrawing.Label -> label(operation, args, drawing, records)
+                    is PineDrawing.Box -> box(operation, args, drawing, records)
+                    is PineDrawing.Polyline -> args.error("不支持的绘图对象函数 $name")
                 }
                 if (result is PineDrawing) {
                     current[id] = result
@@ -127,29 +145,47 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
         return id
     }
 
-    private fun create(kind: Kind, args: PineArgs, onPrice: Boolean): PineDrawing = with(args) {
+    private fun create(kind: Kind, args: PineArgs, onPrice: Boolean, records: PineRecords, charge: (Int) -> Unit): PineDrawing = with(args) {
+        val byTime = byTime()
+        fun coordinate(point: String, x: String, y: String) =
+            if (has(point)) records.pointCoordinates(this[point], byTime, line) else PinePolylineVertex(number(x), number(y))
         when (kind) {
-            Kind.LINE -> PineDrawing.Line(
-                number("x1"), number("y1"), number("x2"), number("y2"), byTime(),
-                enum("extend", PineExtend.NONE), color("color", PINE_BLUE), enum("style", PineStroke.SOLID),
-                integer("width", 1, 1, 100).toFloat(), onPrice,
-            )
-            Kind.LABEL -> PineDrawing.Label(
-                number("x"), number("y"), byTime(), labelLocation(), labelStyle(),
-                color("color", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("textcolor", PINE_WHITE), labelSize(), onPrice,
-                text("tooltip").take(MAX_PINE_STRING),
-            )
-            Kind.BOX -> PineDrawing.Box(
-                number("left"), number("top"), number("right"), number("bottom"), byTime(),
-                enum("extend", PineExtend.NONE), color("border_color", PINE_BLUE), enum("border_style", PineStroke.SOLID),
-                integer("border_width", 1, 0, 100).toFloat(), color("bgcolor", PINE_BLUE), text("text").take(MAX_PINE_TEXT),
-                color("text_color", 0xFF363A45.toInt()), onPrice, textSize("text_size"), enum("text_halign", PineTextAlign.CENTER),
-                textVertical(),
-            )
+            Kind.LINE -> {
+                val first = coordinate("first_point", "x1", "y1")
+                val second = coordinate("second_point", "x2", "y2")
+                PineDrawing.Line(first.x, first.y, second.x, second.y, byTime,
+                    enum("extend", PineExtend.NONE), color("color", PINE_BLUE), enum("style", PineStroke.SOLID),
+                    integer("width", 1, 1, 100).toFloat(), onPrice)
+            }
+            Kind.LABEL -> {
+                val point = coordinate("point", "x", "y")
+                PineDrawing.Label(point.x, point.y, byTime, labelLocation(), labelStyle(),
+                    color("color", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("textcolor", PINE_WHITE), labelSize(), onPrice,
+                    text("tooltip").take(MAX_PINE_STRING))
+            }
+            Kind.BOX -> {
+                val first = coordinate("top_left", "left", "top")
+                val second = coordinate("bottom_right", "right", "bottom")
+                PineDrawing.Box(first.x, first.y, second.x, second.y, byTime, enum("extend", PineExtend.NONE),
+                    color("border_color", PINE_BLUE), enum("border_style", PineStroke.SOLID), integer("border_width", 1, 0, 100).toFloat(),
+                    color("bgcolor", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("text_color", 0xFF363A45.toInt()),
+                    onPrice, textSize("text_size"), enum("text_halign", PineTextAlign.CENTER), textVertical())
+            }
+            Kind.POLYLINE -> {
+                val points = this["points"] as? PineArray ?: error("polyline.new 需要 array<chart.point>")
+                if (points.type != "chart.point") error("polyline.new 需要 array<chart.point>")
+                charge(points.values.size)
+                val vertices = points.values.mapNotNull {
+                    val point = records.pointCoordinates(it, byTime, line)
+                    point.takeIf { it.x.validX(byTime) && it.y.isFinite() }
+                }
+                PineDrawing.Polyline(vertices, byTime, bool("curved"), bool("closed"), color("line_color", PINE_BLUE),
+                    color("fill_color"), enum("line_style", PineStroke.SOLID), integer("line_width", 1, 1, 100).toFloat(), onPrice)
+            }
         }
     }
 
-    private fun line(op: String, args: PineArgs, d: PineDrawing.Line): Any = with(args) {
+    private fun line(op: String, args: PineArgs, d: PineDrawing.Line, records: PineRecords): Any = with(args) {
         when (op) {
             "get_x1" -> d.x1
             "get_y1" -> d.y1
@@ -162,6 +198,8 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
             "set_y2" -> d.copy(y2 = number("y"))
             "set_xy1" -> d.copy(x1 = number("x"), y1 = number("y"))
             "set_xy2" -> d.copy(x2 = number("x"), y2 = number("y"))
+            "set_first_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.copy(x1 = it.x, y1 = it.y) }
+            "set_second_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.copy(x2 = it.x, y2 = it.y) }
             "set_xloc" -> d.copy(x1 = number("x1"), x2 = number("x2"), byTime = byTime())
             "set_extend" -> d.copy(extend = enum("extend", PineExtend.NONE))
             "set_color" -> d.copy(color = color("color"))
@@ -171,7 +209,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
         }
     }
 
-    private fun label(op: String, args: PineArgs, d: PineDrawing.Label): Any = with(args) {
+    private fun label(op: String, args: PineArgs, d: PineDrawing.Label, records: PineRecords): Any = with(args) {
         when (op) {
             "get_x" -> d.x
             "get_y" -> d.y
@@ -179,6 +217,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
             "set_x" -> d.copy(x = number("x"))
             "set_y" -> d.copy(y = number("y"))
             "set_xy" -> d.copy(x = number("x"), y = number("y"))
+            "set_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.copy(x = it.x, y = it.y) }
             "set_xloc" -> d.copy(x = number("x"), byTime = byTime())
             "set_yloc" -> d.copy(location = labelLocation())
             "set_text" -> d.copy(text = text("text").take(MAX_PINE_TEXT))
@@ -191,7 +230,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
         }
     }
 
-    private fun box(op: String, args: PineArgs, d: PineDrawing.Box): Any = with(args) {
+    private fun box(op: String, args: PineArgs, d: PineDrawing.Box, records: PineRecords): Any = with(args) {
         when (op) {
             "get_left" -> d.left
             "get_top" -> d.top
@@ -203,6 +242,8 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int) {
             "set_bottom" -> d.copy(bottom = number("bottom"))
             "set_lefttop" -> d.copy(left = number("left"), top = number("top"))
             "set_rightbottom" -> d.copy(right = number("right"), bottom = number("bottom"))
+            "set_top_left_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.copy(left = it.x, top = it.y) }
+            "set_bottom_right_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.copy(right = it.x, bottom = it.y) }
             "set_xloc" -> d.copy(left = number("left"), right = number("right"), byTime = byTime())
             "set_extend" -> d.copy(extend = enum("extend", PineExtend.NONE))
             "set_border_color" -> d.copy(border = color("color"))
@@ -282,4 +323,5 @@ private fun PineDrawing.visible(): Boolean = when (this) {
     is PineDrawing.Box -> left.validX(byTime) && right.validX(byTime) && top.isFinite() && bottom.isFinite()
     // For bar-relative labels the renderer resolves the candle and does not need an explicit price.
     is PineDrawing.Label -> x.validX(byTime) && (location != PineLocation.ABSOLUTE || y.isFinite())
+    is PineDrawing.Polyline -> vertices.size >= 2
 }

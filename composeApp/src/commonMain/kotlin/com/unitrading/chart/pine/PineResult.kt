@@ -63,6 +63,7 @@ internal enum class PineXloc { BAR_INDEX, BAR_TIME }
 internal enum class PineTextAlign { LEFT, CENTER, RIGHT }
 internal enum class PineTextVertical { TOP, CENTER, BOTTOM }
 internal data class PineColor(val argb: Int)
+internal data class PinePolylineVertex(val x: Double, val y: Double)
 
 internal sealed interface PineDrawing {
     val onPrice: Boolean
@@ -84,5 +85,10 @@ internal sealed interface PineDrawing {
         val x: Double, val y: Double, val byTime: Boolean, val location: PineLocation, val shape: PineShape,
         val color: Int?, val text: String, val textColor: Int?, val size: Float, override val onPrice: Boolean,
         val tooltip: String = "",
+    ) : PineDrawing
+
+    data class Polyline(
+        val vertices: List<PinePolylineVertex>, val byTime: Boolean, val curved: Boolean, val closed: Boolean,
+        val color: Int?, val fill: Int?, val pattern: PineStroke, val width: Float, override val onPrice: Boolean,
     ) : PineDrawing
 }

@@ -167,10 +167,11 @@ class PineReportedIndicatorsTest {
         assertTrue(bands.plots.any { it.title == "Upper Bollinger Band" && it.displayed && it.values.last().isFinite() })
     }
 
-    @Test fun unsupportedDeclarationTimeframeIsRejectedRatherThanUsingWrongBars() {
-        val error = assertFailsWith<PineException> { compilePine("//@version=6\nindicator(\"X\", timeframe=\"1D\")\nplot(close)") }
+    @Test fun invalidDeclarationTimeframesAreRejected() {
+        val error = assertFailsWith<PineException> { compilePine("//@version=6\nindicator(\"X\", timeframe=\"1H\")\nplot(close)") }
         assertTrue(error.message.orEmpty().contains("timeframe"))
         assertFailsWith<PineException> { compilePine("//@version=6\nindicator(\"X\", timeframe_gaps=true)\nplot(close)") }
+        assertFailsWith<PineException> { compilePine("//@version=6\nindicator(\"X\", timeframe=\"1D\")\nlabel.new(bar_index, close)") }
     }
 
     @Test fun providedFvgV6ExecutesAcrossFiveThousandBars() {

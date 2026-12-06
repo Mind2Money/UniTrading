@@ -37,9 +37,11 @@ class ChartPineTest {
         val workers = PineWorkers(8, ChartPlatform.ANDROID)
         val finish = CompletableDeferred<Unit>()
         var started = 0
-        val pending = List(4) {
+        val pending = List(4) { index ->
             launch {
-                workers.withHistoryBudget(MAX_PINE_BARS + 1) {
+                val largeScript = index % 2 == 1
+                val bars = if (largeScript) MAX_PINE_BARS else MAX_PINE_BARS + 1
+                workers.withHistoryBudget(bars, hasManyDeclarations = largeScript) {
                     started++
                     finish.await()
                 }
@@ -48,6 +50,7 @@ class ChartPineTest {
         runCurrent()
         assertEquals(2, started)
         assertEquals("tick", workers.withHistoryBudget(MAX_PINE_BARS) { "tick" })
+        assertEquals("small", workers.withHistoryBudget(MAX_PINE_BARS / 2 - 1, hasManyDeclarations = true) { "small" })
         pending.first().cancel()
         runCurrent()
         assertEquals(3, started)

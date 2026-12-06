@@ -5,7 +5,10 @@ import kotlin.math.sqrt
 private const val MAX_ARRAY_SIZE = 5_000
 private const val MAX_ARRAY_ELEMENTS = 100_000
 private const val MAX_ARRAY_ALLOCATIONS = 10_000
-private val arrayTypes = listOf("int", "float", "bool", "string", "color", "line", "label", "box", "footprint", "volume_row")
+private const val MAX_CACHED_LOCAL_SPLITS = 32
+private const val MAX_CACHED_SPLIT_LENGTH = 256
+private val arrayTypes = listOf("int", "float", "bool", "string", "color", "line", "label", "box", "footprint", "volume_row",
+    "chart.point", "polyline")
 
 internal val pineArraySignatures: Map<String, PineSignature> = buildMap {
     for (type in arrayTypes) put("array.new<$type>", pineSignature(0, "size", "initial_value"))
@@ -83,6 +86,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
     private var elements = 0
     private var requestedAllocations = 0
     private val allocated = mutableListOf<PineArray>()
+    private val localSplits = mutableMapOf<Pair<String, String>, PineArray>()
 
     /** Preserve aliases while separating mutable array contents across realtime forks. */
     fun checkpoint(newObjects: PineObjects): Pair<PineArrays, Map<PineArray, PineArray>> {
@@ -90,6 +94,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         copy.allocations = allocations
         copy.elements = elements
         copy.requestedAllocations = requestedAllocations
+        copy.localSplits.putAll(localSplits)
         val references = mutableMapOf<PineArray, PineArray>()
         allocated.forEach { original ->
             val cloned = original.checkpoint(references)
@@ -143,16 +148,26 @@ internal class PineArrays(private val objects: PineObjects, private val version:
 
     fun call(name: String, args: PineArgs, charge: (Int) -> Unit, elementType: String? = null,
         temporary: Boolean = false): Any? {
-        if (name == "array.from" || name == "str.split") {
-            val data: List<Any?> = if (name == "str.split") {
-                val source = args.text("source"); val separator = args.text("separator")
-                charge(source.length)
-                if (separator.isEmpty()) source.map(Char::toString) else source.split(separator)
-            } else buildList<Any?> {
+        if (name == "str.split") {
+            val source = args.text("source")
+            val separator = args.text("separator")
+            charge(source.length)
+            val key = if (temporary && source.length + separator.length <= MAX_CACHED_SPLIT_LENGTH) source to separator else null
+            if (key != null) localSplits[key]?.let { cached ->
+                charge(cached.values.size)
+                return cached
+            }
+            val parts = if (separator.isEmpty()) source.map(Char::toString) else source.split(separator)
+            if (key != null && localSplits.size < MAX_CACHED_LOCAL_SPLITS) {
+                return readOnly("string", parts, charge).also { localSplits[key] = it }
+            }
+            return create("string", parts, args.line, charge, temporary = temporary)
+        }
+        if (name == "array.from") {
+            val data = buildList<Any?> {
                 for (index in 0 until 128) if (args.has("value$index")) add(args["value$index"])
             }
-            val type = if (name == "str.split") "string" else elementType ?: args.error("无法推断 array.from 的元素类型")
-            return create(type, data, args.line, charge, temporary = name == "str.split" && temporary)
+            return create(elementType ?: args.error("无法推断 array.from 的元素类型"), data, args.line, charge)
         }
         if (name.startsWith("array.new<")) {
             val type = name.substringAfter('<').substringBefore('>')
@@ -334,7 +349,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             "bool" -> value is Boolean
             "string" -> value is String
             "color" -> value is PineColor
-            "box", "line", "label" -> objects.isReference(type, value)
+            "box", "line", "label", "polyline" -> objects.isReference(type, value)
             "footprint" -> value is PineFootprint
             "volume_row" -> value is PineVolumeRow
             else -> value is PineEnumValue && value.typeName == type || value is PineRecordRef && value.typeName == type

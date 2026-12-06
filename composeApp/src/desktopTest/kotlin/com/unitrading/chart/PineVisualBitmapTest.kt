@@ -118,6 +118,33 @@ class PineVisualBitmapTest {
         assertTrue(!hasInk(32..60))
     }
 
+    @Test fun polylinesRenderTheClosedFillAndTheCurvedStrokeOnTheChart() {
+        val candles = List(3) { Candle(it * 60_000L, 100, 100, 100, 100) }
+        val coordinates = { value: Double -> 20f + value.toFloat() * 40f }
+        val price = { value: Double -> value.toFloat() }
+        val closed = paint("""
+            //@version=6
+            indicator("Polygon")
+            if barstate.islast
+                points = array.from(chart.point.from_index(0, 95), chart.point.from_index(1, 25), chart.point.from_index(2, 95))
+                doomed = polyline.new(points, closed=true, fill_color=#FF0000, line_color=na)
+                polyline.delete(doomed)
+                polyline.new(points, closed=true, fill_color=#0080FF, line_color=#000000, line_width=2)
+        """.trimIndent(), candles, coordinates, price)
+        assertEquals(0xFF0080FF.toInt(), closed[65 * 120 + 60])
+        assertEquals(0xFF000000.toInt(), closed[95 * 120 + 60])
+        assertEquals(0xFFFFFFFF.toInt(), closed[65 * 120 + 20])
+        val curved = paint("""
+            //@version=6
+            indicator("Curve")
+            if barstate.islast
+                points = array.from(chart.point.from_index(0, 80), chart.point.from_index(1, 80), chart.point.from_index(2, 20))
+                polyline.new(points, curved=true, line_color=#000000, line_width=2)
+        """.trimIndent(), candles, coordinates, price)
+        assertTrue((82..87).any { curved[it * 120 + 40] != 0xFFFFFFFF.toInt() })
+        assertEquals(0xFFFFFFFF.toInt(), curved[79 * 120 + 40])
+    }
+
     @Test fun mergedTableCellStaysAnchoredInItsPane() {
         val result = runPine(compilePine("""
             //@version=6

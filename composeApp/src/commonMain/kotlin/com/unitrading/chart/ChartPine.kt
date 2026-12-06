@@ -96,7 +96,7 @@ internal fun rememberChartPine(
                 inputs.collect { input ->
                     val next = pineWorkers.execute {
                         val history = if (limit <= MAX_PINE_BARS) input.bars else pineChartWarmupSample(input.bars, input.warmup, limit)
-                        pineWorkers.withHistoryBudget(minOf(history.size, limit)) {
+                        pineWorkers.withHistoryBudget(minOf(history.size, limit), session.hasManyDeclarations) {
                             val context = PineSecurityContext(input.feeds, regular, electronic, sessionKey != null, input.clock,
                                 input.replayPartialFrames, input.unavailable, instruments = input.crossInstruments,
                                 crossFeeds = input.crossFeeds, crossUnavailable = input.crossUnavailable, footprintTape = input.tape,

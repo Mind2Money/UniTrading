@@ -25,8 +25,14 @@ internal class PineTextFormats {
         data class TimeField(val token: Char, val width: Int) : Part
     }
 
+    private data class NumberFormat(
+        val patternLength: Int, val prefix: String, val suffix: String, val percent: String,
+        val wholeDigits: Int, val minDecimals: Int, val maxDecimals: Int, val groupSize: Int,
+    )
+
     private val messages = mutableMapOf<String, List<Part>>()
     private val times = mutableMapOf<String, List<Part>>()
+    private val numbers = mutableMapOf<String, NumberFormat>()
 
     fun format(args: PineArgs, charge: (Int) -> Unit): String {
         val format = args.text("formatString")
@@ -86,6 +92,24 @@ internal class PineTextFormats {
 
     private fun number(value: Double, pattern: String, args: PineArgs, charge: (Int) -> Unit): String {
         if (!value.isFinite()) return value.toString()
+        val format = numbers[pattern] ?: parseNumber(pattern, args).also {
+            if (numbers.size < MAX_CACHED_PATTERNS) numbers[pattern] = it
+        }
+        charge(format.patternLength)
+        val source = if (format.percent.isNotEmpty()) value * 100.0 else value
+        val text = formatDecimal(source, format.minDecimals, format.maxDecimals, format.wholeDigits)
+        val grouped = if (format.groupSize > 0 && 'E' !in text) groupThousands(text, format.groupSize) else text
+        if (format.prefix.isEmpty() && format.suffix.isEmpty()) return grouped + format.percent
+        return buildString {
+            if (grouped.startsWith('-')) append('-')
+            append(format.prefix)
+            append(grouped.removePrefix("-"))
+            append(format.percent)
+            append(format.suffix)
+        }
+    }
+
+    private fun parseNumber(pattern: String, args: PineArgs): NumberFormat {
         val mask = when (pattern) {
             "" -> "#,###.###"
             "integer" -> "#,###"
@@ -93,30 +117,20 @@ internal class PineTextFormats {
             "percent" -> "#,###%"
             else -> pattern
         }
-        charge(mask.length)
         val parsed = mask.takeIf { it.length <= 64 }?.let(numericMask::matchEntire)
             ?: args.error("str.format 的数字格式无效：$pattern")
         val (prefix, whole, fraction, percentSign, suffix) = parsed.destructured
-        val percent = percentSign.isNotEmpty()
-        val source = if (percent) value * 100.0 else value
-        val text = formatDecimal(source, fraction.lastIndexOf('0') + 1, fraction.length, whole.count { it == '0' })
-        val grouped = if (',' in whole && 'E' !in text) groupThousands(text) else text
-        if (prefix.isEmpty() && suffix.isEmpty()) return grouped + percentSign
-        return buildString {
-            if (grouped.startsWith('-')) append('-')
-            append(prefix.removeSurrounding("'").replace("''", "'"))
-            append(grouped.removePrefix("-"))
-            append(percentSign)
-            append(suffix.removeSurrounding("'").replace("''", "'"))
-        }
+        fun unquote(text: String) = text.removeSurrounding("'").replace("''", "'")
+        return NumberFormat(mask.length, unquote(prefix), unquote(suffix), percentSign, whole.count { it == '0' },
+            fraction.lastIndexOf('0') + 1, fraction.length, whole.substringAfterLast(',', "").length)
     }
 
-    private fun groupThousands(text: String): String = buildString {
+    private fun groupThousands(text: String, groupSize: Int): String = buildString {
         val wholeEnd = text.indexOf('.').takeIf { it >= 0 } ?: text.length
         val start = if (text.startsWith('-')) 1 else 0
         append(text, 0, start)
         for (i in start until wholeEnd) {
-            if (i > start && (wholeEnd - i) % 3 == 0) append(',')
+            if (i > start && (wholeEnd - i) % groupSize == 0) append(',')
             append(text[i])
         }
         append(text, wholeEnd, text.length)

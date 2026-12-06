@@ -36,10 +36,12 @@ fill(upper, lower, color.new(color.blue, 90))
 
 ## 跨周期与期货时间
 
+- `indicator(timeframe="60", timeframe_gaps=true)` 在小时线执行整个指标，在对应的图表柱发布收线结果。设为 `false` 可沿用已确认值，并在实时更新或回放的安全部分数据上显示正在形成的值。使用独立绘图对象的脚本可以在图表周期绘图，再用 `request.security()` 读取指定周期。
+- `request.security()` 和 `request.security_lower_tf()` 的 `calc_bars_count` 限制参与表达式计算的最近 K 线数，实际根数受可用行情限制。`ignore_invalid_symbol=true` 为无法匹配的品种返回 `na`。
 - 可用 `year`、`month`、`weekofyear`、`dayofmonth`、`dayofweek`、`hour`、`minute`、`second` 读取 K 线开盘日历值，也可传入时间戳及 IANA 或 UTC 偏移时区。`timestamp()` 支持数字日期参数和 ISO 日期字符串。支持 `timeframe.in_seconds()`、`timeframe.from_seconds()`。
 - `request.security_lower_tf()` 返回当前 K 线内对应的小周期数组。元组表达式返回平行数组，按时间从早到晚排列。缺失的分钟不会补值，回放只提供时钟之前已经收线的小周期数据。小周期表达式使用最近至多 5,000 根可用源 K 线。等周期调用可直接读取当前品种的图表数据。
 - `input.symbol()` 可在指标设置中编辑。跨品种请求支持券商目录中的 ES、MES、NQ、MNQ、GC、MGC、CL、MCL 连续合约及对应 TradingView 连续合约别名。回放需先选入所请求的品种，跨品种只支持可从回放原始数据聚合的日内周期。
-- `time_tradingday` 返回交易日期当天 UTC 零点的 Unix 毫秒值。CME 电子盘中，晚间开盘归入下一交易日。回放中的 `timenow` 使用当前回放时钟。
+- `time_tradingday` 返回交易日期当天 UTC 零点的 Unix 毫秒值。`time("D")` 与 `time_close("D")` 返回交易时段的日线开盘和收盘时间。CME 电子盘中，晚间开盘归入下一交易日。回放中的 `timenow` 使用当前回放时钟。
 
 ## 会话基线与成交足迹
 
@@ -49,6 +51,7 @@ fill(upper, lower, color.new(color.blue, 90))
 
 ## 兼容范围
 
+- `chart.point` 可从柱号、时间或当前 K 线创建。`polyline.new()` 从坐标数组复制各顶点并绘制直线段或曲线，支持闭合填充。`polyline.all` 和 `polyline.delete()` 可用于管理已有多点线，每个脚本可配置至 100 条。
 - `plot(..., linestyle=plot.linestyle_dashed)` 和 `plot.linestyle_dotted` 为折线绘制虚线与点线。悬停在带有 `tooltip` 的标签上可读到说明。 `box.all`、`label.all` 和 `line.all` 提供从最早创建到最近的只读对象列表。
 - `input.timeframe(..., options=["5", "15", "60"])` 在设置中显示周期下拉选项。`input.text_area()` 保存换行。多行文字与参数提示均支持最多 4,096 个字符。可用 `str.trim()` 去除首尾空白。
 - `max_bars_back(series, n)` 可声明最多 5,000 根的向后引用。 `matrix.row()` 返回一份行数组，其中的对象元素保留原来的引用。 `array.slice()` 覆盖起点至终点之前的元素，对切片中的修改会写回父数组。
