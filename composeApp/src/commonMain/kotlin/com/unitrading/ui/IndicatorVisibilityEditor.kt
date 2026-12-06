@@ -1,0 +1,121 @@
+package com.unitrading.ui
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import com.unitrading.chart.IndicatorInterval
+import com.unitrading.chart.IndicatorIntervalRange
+import com.unitrading.chart.IndicatorVisibility
+import kotlin.math.roundToInt
+
+internal data class IndicatorRangeDraft(val enabled: Boolean = true, val from: String = "1", val through: String = "") {
+    fun value(unit: IndicatorInterval): IndicatorIntervalRange? {
+        val start = from.toIntOrNull()?.takeIf { it in 1..unit.maximum } ?: return null
+        val end = if (through.isEmpty()) null else through.toIntOrNull()?.takeIf { it in start..unit.maximum } ?: return null
+        return IndicatorIntervalRange(enabled, start, end)
+    }
+}
+
+internal data class IndicatorVisibilityDraft(val intervals: Map<IndicatorInterval, IndicatorRangeDraft> = emptyMap(), val rangeBars: Boolean = true) {
+    fun value(): IndicatorVisibility? {
+        val ranges = intervals.mapValues { (unit, entry) -> entry.value(unit) ?: return null }
+        return IndicatorVisibility(ranges.filterValues { it != IndicatorIntervalRange() }, rangeBars)
+    }
+
+    companion object {
+        fun from(value: IndicatorVisibility) = IndicatorVisibilityDraft(value.intervals.mapValues { (_, item) ->
+            IndicatorRangeDraft(item.enabled, item.from.toString(), item.through?.toString().orEmpty())
+        }, value.rangeBars)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun IndicatorVisibilityEditor(draft: IndicatorVisibilityDraft, enabled: Boolean, onChange: (IndicatorVisibilityDraft) -> Unit) {
+    val type = MaterialTheme.typography
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        for (unit in IndicatorInterval.entries) {
+            val range = draft.intervals[unit] ?: IndicatorRangeDraft()
+            val key = unit.name.lowercase()
+            val valid = range.value(unit)
+            val defaultMaximum = if (unit == IndicatorInterval.DAYS) unit.maximum else minOf(59, unit.maximum)
+            val sliderTop = maxOf(defaultMaximum, range.from.toIntOrNull() ?: 1, range.through.toIntOrNull() ?: 1)
+                .coerceAtMost(unit.maximum)
+            fun change(next: IndicatorRangeDraft) = onChange(draft.copy(intervals = draft.intervals + (unit to next)))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                IndicatorCheckbox(unit.label, range.enabled, enabled, "indicator-visibility-$key", Modifier.width(78.dp)) {
+                    change(range.copy(enabled = it))
+                }
+                val numbersEnabled = enabled && range.enabled
+                IndicatorValueField(range.from, { change(range.copy(from = it.filter(Char::isDigit).take(8))) },
+                    "${unit.label} 最小值", Modifier.widthIn(max = 65.dp).weight(1f).testTag("indicator-visibility-$key-from"),
+                    numbersEnabled, invalid = valid == null, keyboardType = KeyboardType.Number)
+                val minimum = range.from.toIntOrNull()?.coerceIn(1, sliderTop) ?: 1
+                val maximum = range.through.toIntOrNull()?.coerceIn(minimum, sliderTop) ?: sliderTop
+                RangeSlider(minimum.toFloat()..maximum.toFloat(), onValueChange = {
+                    val start = it.start.roundToInt()
+                    val end = it.endInclusive.roundToInt()
+                    change(range.copy(from = start.toString(), through = if (end == sliderTop && range.through.isBlank()) "" else end.toString()))
+                }, modifier = Modifier.weight(2f).testTag("indicator-visibility-$key-slider"),
+                    enabled = numbersEnabled, valueRange = 1f..sliderTop.toFloat())
+                IndicatorValueField(range.through, { change(range.copy(through = it.filter(Char::isDigit).take(8))) },
+                    "${unit.label} 最大值", Modifier.widthIn(max = 65.dp).weight(1f).testTag("indicator-visibility-$key-through"),
+                    numbersEnabled, invalid = valid == null, keyboardType = KeyboardType.Number, placeholder = "不限")
+            }
+        }
+        IndicatorCheckbox("Range 范围图", draft.rangeBars, enabled, "indicator-visibility-range") { onChange(draft.copy(rangeBars = it)) }
+        if (draft.value() != IndicatorVisibility() && enabled) {
+            TextButton({ onChange(IndicatorVisibilityDraft()) }, Modifier.testTag("indicator-visibility-reset")) { Text("恢复全部周期") }
+        }
+        if (draft.value() == null) Text("请输入有效的起止范围。", color = MaterialTheme.colorScheme.error, style = type.bodySmall)
+    }
+}
+
+@Composable
+internal fun IndicatorCheckbox(label: String, checked: Boolean, enabled: Boolean, tag: String, modifier: Modifier = Modifier, onChange: (Boolean) -> Unit) {
+    Row(modifier.heightIn(min = 42.dp).testTag(tag).toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Checkbox(checked, onCheckedChange = null, modifier = Modifier.size(22.dp), enabled = enabled)
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+internal fun IndicatorValueField(value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier,
+    enabled: Boolean = true, invalid: Boolean = false, keyboardType: KeyboardType = KeyboardType.Text,
+    placeholder: String? = null, transformation: VisualTransformation = VisualTransformation.None) {
+    val scheme = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.small
+    var focused by remember { mutableStateOf(false) }
+    val border = when {
+        invalid -> scheme.error
+        focused -> scheme.primary
+        else -> scheme.outlineVariant
+    }
+    BasicTextField(value, onChange, modifier.onFocusChanged { focused = it.isFocused }.semantics { contentDescription = label },
+        enabled = enabled, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        visualTransformation = transformation, cursorBrush = SolidColor(scheme.primary),
+        textStyle = MaterialTheme.typography.bodyMedium.copy(color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant),
+        decorationBox = { inner ->
+            Box(Modifier.fillMaxWidth().heightIn(min = 40.dp).border(1.dp, border, shape).padding(horizontal = 8.dp),
+                contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty() && placeholder != null) Text(placeholder, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                inner()
+            }
+        })
+}

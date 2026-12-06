@@ -58,6 +58,8 @@ class IndicatorUiTest {
         compose.onNodeWithTag("indicator-settings").assertExists()
     }
 
+    private fun openStyle() = compose.onNodeWithTag("indicator-settings-tab-style").performClick()
+
     private fun saveSettings() {
         compose.onNodeWithTag("indicators-save").assertIsEnabled().performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
@@ -69,6 +71,7 @@ class IndicatorUiTest {
         addIndicator("BOLL")
         closePicker()
         openSettings(0)
+        openStyle()
         compose.onNodeWithTag("indicator-width-0-上轨").performScrollTo().performClick()
         compose.onNodeWithTag("indicator-width-0-上轨-3").performClick()
         compose.onNodeWithTag("indicator-pattern-0-上轨").performScrollTo().performClick()
@@ -81,6 +84,7 @@ class IndicatorUiTest {
         assertEquals(com.unitrading.chart.IndicatorLineStyle(1.4f, com.unitrading.chart.IndicatorLinePattern.DOTTED), result.lineStyle("下轨"))
         assertEquals(com.unitrading.chart.IndicatorLineStyle(), result.lineStyle("中轨"))
         openSettings(0)
+        openStyle()
         compose.onNodeWithTag("indicator-width-0-上轨").performScrollTo().assertTextContains("线宽 3")
         compose.onNodeWithTag("indicator-pattern-0-上轨").performScrollTo().assertTextContains("虚线")
         compose.onNodeWithTag("indicator-pattern-0-下轨").performScrollTo().assertTextContains("点线")
@@ -164,12 +168,14 @@ class IndicatorUiTest {
         closePicker()
         openSettings(0)
         compose.onNodeWithTag("indicator-param-0-period").performScrollTo().performTextReplacement("30")
+        openStyle()
         compose.onNodeWithTag("indicator-color-0-EXPMA").performScrollTo().performTextReplacement("#ff0000")
         saveSettings()
         openSettings(2)
         compose.onNodeWithTag("indicator-param-2-period").performScrollTo().performTextReplacement("0")
         compose.onNodeWithTag("indicators-save").assertIsNotEnabled()
         compose.onNodeWithTag("indicator-param-2-period").performTextReplacement("7")
+        openStyle()
         compose.onNodeWithTag("indicator-reference-value-2-0").performScrollTo().assertTextContains("30").performTextReplacement("101")
         compose.onNodeWithTag("indicators-save").assertIsNotEnabled()
         compose.onNodeWithTag("indicator-reference-value-2-0").performTextReplacement("70.00")
@@ -233,6 +239,7 @@ class IndicatorUiTest {
 
         // Cancel discards edits; hiding an indicator removes its pane but keeps the configuration.
         openSettings(2)
+        openStyle()
         compose.onNodeWithTag("indicator-reference-value-2-0").performScrollTo().assertTextContains("25.5").performTextReplacement("10")
         compose.onNodeWithTag("indicator-reference-color-2-0").performScrollTo().assertTextContains("#00FFFF")
         compose.onNodeWithTag("indicator-reference-color-2-1").performScrollTo().assertTextContains("#00FF00")
@@ -255,6 +262,7 @@ class IndicatorUiTest {
         addIndicator("RSI")
         closePicker()
         openSettings(0)
+        openStyle()
         compose.onNodeWithTag("indicator-reference-color-0-1").performScrollTo().performTextReplacement("#112233")
         compose.onNodeWithTag("remove-indicator-reference-0-0").performScrollTo().performClick()
         compose.onNodeWithTag("indicator-reference-value-0-0").performScrollTo().assertTextContains("70")
@@ -266,6 +274,7 @@ class IndicatorUiTest {
         assertEquals(emptyList(), IndicatorController(store).settings.value.indicators.single().guides)
         assertEquals(emptyMap(), IndicatorController(store).settings.value.indicators.single().referenceColors)
         openSettings(0)
+        openStyle()
         compose.onNodeWithTag("indicator-reference-value-0-0").assertDoesNotExist()
         compose.onNodeWithTag("add-indicator-reference-0").performScrollTo().performClick()
         compose.onNodeWithTag("indicators-save").assertIsNotEnabled()

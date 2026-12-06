@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 指标图例使用透明背景，左下角箭头负责收起和展开。指标设置增加输入、样式和可见范围三个标签页，Pine 会话显示为 24 小时制的起止时间。
+- 已运行的 Pine 指标在隐藏时保留状态。实时追加新柱优先使用增量计算，与脚本无关的跨周期数据变化跳过历史重算。
 - 桌面、手机和平板使用统一的指标弹窗，可收藏内置与 Pine 指标，粘贴源码或导入 `.pine`、`.txt`。编译成功的 Pine 源码自动保存，可在其他图表重新添加。图表可独立折叠指标列表，每项提供显示、设置和删除按钮。
 - Pine v6 支持 `plot` 虚线和点线、`max_bars_back`、交易日时间戳、带选项的周期输入、多行文字输入和较长的提示。标签支持鼠标悬停提示，脚本可枚举已有矩形和标签。增加 MACD、Session Pulse v2 和 Volume Delta Histogram 原版回归。
 - 增加 `matrix.row()` 与共享底层数据的 `array.slice()`，按周期为会话基线加载更早历史。足迹数据优先读取覆盖该柱的实时逐笔成交，也可用已收线的低周期成交量重建分价量。柱内数据缺失时返回 `na`。
@@ -18,6 +20,8 @@
 
 ## English
 
+- Use a transparent indicator legend with a collapse and expand arrow beneath the list. Indicator settings provide Inputs, Style, and Visibility tabs, with 24-hour start and end fields for Pine sessions.
+- Preserve the state of running Pine indicators when hidden. Update new live bars incrementally within the retained window and skip historical replays for unrelated feed changes.
 - Use the same indicator picker on desktop, phones, and tablets. Favorite built-in or Pine indicators, paste Pine source, or import a `.pine` or `.txt` file. Compiled scripts are saved locally for reuse across charts. Collapse the chart's indicator list independently and show, edit, or remove each indicator from its row.
 - Add Pine v6 dashed and dotted plots, `max_bars_back`, trading-day timestamps, timeframe choices, multiline inputs, and longer tooltips. Labels display tooltips on hover, and scripts can enumerate existing boxes and labels. Add upstream MACD, Session Pulse v2, and Volume Delta Histogram regressions.
 - Add `matrix.row()`, shared `array.slice()` views, and longer history for clock-slot session baselines. Footprint requests use live trades when they cover the bar, with a fallback to volume classified from closed lower-timeframe bars. Return `na` when intrabar data is unavailable.

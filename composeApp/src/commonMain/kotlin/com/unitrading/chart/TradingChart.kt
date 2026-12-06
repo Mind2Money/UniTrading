@@ -171,7 +171,6 @@ fun TradingChart(
     var chartMeasured by remember { mutableStateOf(false) }
     /** Where the floating toolbar and legend sit over the plot; line labels keep clear of it. */
     var legendArea by remember { mutableStateOf<Rect?>(null) }
-    var indicatorToggleArea by remember { mutableStateOf<Rect?>(null) }
     /** Where the mouse rests; the tag button under it lights up and names itself. */
     var hoverPoint by remember { mutableStateOf<Offset?>(null) }
     var lineMenu by remember(accountKey, instrument.symbol) { mutableStateOf<LineMenu?>(null) }
@@ -291,21 +290,30 @@ fun TradingChart(
     }
     val priceFactor = pinePriceFactor(instrument)
     // Pine sessions run independently in the background; align their output to the chart's time axis.
+    val configuredIndicators = chrome.allIndicators ?: indicators
+    val activeIndicators = remember(indicators, timeframe, rangeBars != null) {
+        indicators.filter { it.visible && it.visibility.includes(timeframe, rangeBars != null) }
+    }
+    val builtinConfigs = remember(activeIndicators) { activeIndicators.filter { it.kind != IndicatorKind.PINE } }
     val indicatorTimeframe = if (rangeBars == null) timeframe else Timeframe.M1
-    val builtin = remember(candles, indicators, indicatorTimeframe) { computeIndicators(indicators, candles, indicatorTimeframe) }
+    val builtin = remember(candles, builtinConfigs, indicatorTimeframe) { computeIndicators(builtinConfigs, candles, indicatorTimeframe) }
+    val activePineIds = remember(activeIndicators) {
+        activeIndicators.filter { it.kind == IndicatorKind.PINE }.map { it.id }.toSet()
+    }
     // Replay may reveal a partial higher-timeframe bar; its clock must not mark that bar confirmed.
     val pineRealtime = chrome.replayAxisSession != null || environment != BrokerEnvironment.LOCAL_DEMO || quote != null
     // Another pane's status quote cannot confirm this symbol's candle.
     val pineClock = chrome.pineReplayTime ?: quote?.timeMs
     val pineConfirmed = pineLastBarConfirmed(candles.lastOrNull(), timeframe, pineClock, pineRealtime)
-    val pineFrame = if (rangeBars == null) rememberChartPine(accountKey, instrument, timeframe, indicators, candles,
+    val pineFrame = if (rangeBars == null) rememberChartPine(accountKey, instrument, timeframe, configuredIndicators, activePineIds, candles,
         colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed, pineRealtime, chrome.replayAxisSession,
         chrome.pineSecurityFeeds, chrome.regularSession, chrome.pineElectronicSession,
         pineClock, chrome.pineReplayPartialFrames, chrome.pineUnavailableFrames, chrome.onPineSecurityRequests,
         chrome.pineCrossInstruments, chrome.pineCrossFeeds, chrome.pineCrossUnavailable, chrome.onPineCrossRequests,
-        chrome.pineWarmup, chrome.onPineWarmupRequest, chrome.pineFootprintTape, chrome.onPineFootprintRequest) else null
-    val pineOffset = remember(pineFrame, candles) { pineFrame?.let { pineSampleOffset(it.candles, candles) } }
-    val computedIndicators = remember(indicators, builtin, pineFrame, pineOffset) { mergeChartIndicators(indicators, builtin, pineFrame, pineOffset) }
+        chrome.pineWarmup, chrome.onPineWarmupRequest, chrome.pineFootprintTape, chrome.onPineFootprintRequest) else emptyMap()
+    val computedIndicators = remember(activeIndicators, builtin, pineFrame, candles) {
+        mergeChartIndicators(activeIndicators, builtin, pineFrame, candles)
+    }
     val localObjectLayers = remember { ChartObjectLayers(MemorySnapshotStore()) }
     val objectLayers = chrome.objectLayers ?: localObjectLayers
     val objectRanks = objectLayers.forSymbol(instrument.symbol)
@@ -325,8 +333,8 @@ fun TradingChart(
     val pineOverlays = remember(computedIndicators) { overlays.mapNotNull { it.pine } }
     val pineCandleTints = remember(pineOverlays) { pineOverlays.asReversed().filter { pane -> pane.result.barColors.any { it != null } } }
     val pineGeometryLimit = 16_000 / (pineOverlays.size + panes.count { it.pine != null }).coerceAtLeast(1)
-    val pineErrors = remember(pineFrame, indicators) {
-        indicators.mapIndexedNotNull { index, config -> pineFrame?.runs?.get(config.id)?.error?.let { "Pine ${index + 1} · $it" } }
+    val pineErrors = remember(pineFrame, activeIndicators) {
+        activeIndicators.mapIndexedNotNull { index, config -> pineFrame[config.id]?.error?.let { "Pine ${index + 1} · $it" } }
     }
     val pineScaleValues = remember(pineOverlays, range, slots, candles, periodMs, priceFactor, axis.chartOnly) {
         if (axis.chartOnly) emptyList() else pineOverlayScaleValues(pineOverlays, range, slots, candles, periodMs, priceFactor)
@@ -528,7 +536,7 @@ fun TradingChart(
         OrderTagMetrics(maxOf((if (compact) 24.dp else 20.dp).toPx(), tagText("0").size.height + 4.dp.toPx()), 6.dp.toPx(), (if (compact) 28.dp else 22.dp).toPx(), 4.dp.toPx(), 3.dp.toPx())
     }
     val orderTags = layoutOrderTags(lines, scale, Rect(left + with(density) { 3.dp.toPx() }, top, right - with(density) { 8.dp.toPx() }, plotBottom),
-        listOfNotNull(legendArea?.takeIf { legendShown }, indicatorToggleArea?.takeIf { legendShown && indicators.isNotEmpty() }),
+        listOfNotNull(legendArea?.takeIf { legendShown || configuredIndicators.isNotEmpty() }),
         tagMetrics) { tagText(it).size.width.toFloat() }
     val currentTags by rememberUpdatedState(orderTags)
     val hoveredButton = hoverPoint?.let { orderTags.buttonAt(it) }
@@ -624,6 +632,11 @@ fun TradingChart(
     var indicatorListCollapsed by remember(chrome.indicatorListCollapsed, smallPane) {
         mutableStateOf(chrome.indicatorListCollapsed ?: smallPane)
     }
+    val toggleIndicatorList = {
+        indicatorListCollapsed = !indicatorListCollapsed
+        chrome.onIndicatorListCollapsed?.invoke(indicatorListCollapsed)
+        Unit
+    }
     val layers = listOf(
         ChartToggle("仓位", showPositions) { showPositions = !showPositions },
         ChartToggle("挂单", showOrders) { showOrders = !showOrders },
@@ -660,7 +673,7 @@ fun TradingChart(
             Text("平均 K 线为合成价格 · 指标和交易使用原始行情", Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                 .testTag("chart-heikin-notice"), style = MaterialTheme.typography.labelSmall, color = colors.Muted)
         }
-        if (rangeBars != null && indicators.any { it.visible && it.kind == IndicatorKind.PINE }) {
+        if (rangeBars != null && activePineIds.isNotEmpty()) {
             Text("此图表的 Pine 指标需要时间周期", Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 style = MaterialTheme.typography.labelSmall, color = colors.Muted)
         }
@@ -691,6 +704,8 @@ fun TradingChart(
             val message = if (axis.showCountdown && countdown != null) "$waiting 距离收线 $countdown" else waiting
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 EmptyState("暂无行情", message, icon = com.unitrading.ui.AppIcons.Candlestick)
+                ChartIndicatorControls(configuredIndicators, emptyList(), 0, instrument, chrome, compact || chrome.tabletCompactAxis,
+                    timeframe, indicatorListCollapsed, 80.dp, Modifier.align(Alignment.TopStart).padding(8.dp), toggleIndicatorList)
             }
         } else {
             // The toolbar, legend and navigation float over the plot instead of taking their own banner above it.
@@ -1429,38 +1444,29 @@ fun TradingChart(
                         Text(message, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
                     }
                 }
-                if (legendShown && smallPane) {
-                    Column(Modifier.align(Alignment.TopStart).padding(horizontal = 4.dp)
-                        .onPlaced { legendArea = Rect(it.positionInParent(), it.size.toSize()) }) {
-                        Text("${instrument.symbol} · ${rangeTicks?.let { "${it}R" } ?: timeframe.label}",
-                            Modifier.padding(end = if (indicators.isEmpty()) 0.dp else 58.dp),
-                            style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (!indicatorListCollapsed && indicators.isNotEmpty()) ChartIndicatorLegend(indicators, computedIndicators,
-                            range.first + readoutIndex, instrument, chrome, compact || chrome.tabletCompactAxis,
-                            Modifier.widthIn(max = 420.dp).fillMaxWidth().heightIn(max = 80.dp))
-                    }
-                } else if (legendShown) Column(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 96.dp)
-                    .onPlaced { legendArea = Rect(it.positionInParent(), it.size.toSize()) }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!compact && !chrome.sharedToolbar) toolbar(Modifier)
-                    // Display an unconfirmed contract's last quote without passing it to orders or chart actions.
-                    val legendQuote = quote ?: chrome.statusQuote
-                    ChartLegend(instrument, timeframe, bar, previous, legendQuote, connected, collapsed, { collapsed = !collapsed; chrome.onLegendCollapsed(collapsed) }, onSide, readout, compact = compact, marketState = marketState,
-                        keysHint = actions.tradingKeys?.let {
-                            tradingKeysHint(it, chartFocused, instrument, actions.entryLots, actions.instantOrders, actions.stopRequiredForSizing, actions.attachedProtection)
-                        }, keysLive = chartFocused, zoneId = chrome.chartTimeZone.zoneId, zoneLabel = chrome.chartTimeZoneLabel ?: chrome.chartTimeZone.label,
-                        rangeTicks = rangeTicks)
-                    if (!indicatorListCollapsed && indicators.isNotEmpty()) {
-                        val height = with(density) { (size.height * .36f).toDp() }.coerceIn(42.dp, 220.dp)
-                        ChartIndicatorLegend(indicators, computedIndicators, range.first + readoutIndex, instrument, chrome,
-                            compact || chrome.tabletCompactAxis, Modifier.widthIn(max = 420.dp).fillMaxWidth().heightIn(max = height))
-                    }
-                }
-                if (legendShown && indicators.isNotEmpty()) {
-                    ChartIndicatorListToggle(indicators.size, indicatorListCollapsed,
-                        Modifier.align(Alignment.TopEnd).padding(top = if (chrome.historyNotice == null) 7.dp else 42.dp, end = 7.dp)
-                            .onPlaced { indicatorToggleArea = Rect(it.positionInParent(), it.size.toSize()) }) {
-                        indicatorListCollapsed = !indicatorListCollapsed
-                        chrome.onIndicatorListCollapsed?.invoke(indicatorListCollapsed)
+                if (legendShown || configuredIndicators.isNotEmpty()) {
+                    Column(Modifier.align(Alignment.TopStart)
+                        .padding(start = if (smallPane) 4.dp else 8.dp, top = 6.dp, end = if (smallPane) 4.dp else 92.dp)
+                        .onPlaced { legendArea = Rect(it.positionInParent(), it.size.toSize()) },
+                        verticalArrangement = Arrangement.spacedBy(if (smallPane) 2.dp else 6.dp)) {
+                        if (legendShown && smallPane) {
+                            Text("${instrument.symbol} · ${rangeTicks?.let { "${it}R" } ?: timeframe.label}",
+                                style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        } else if (legendShown) {
+                            if (!compact && !chrome.sharedToolbar) toolbar(Modifier)
+                            val legendQuote = quote ?: chrome.statusQuote
+                            ChartLegend(instrument, timeframe, bar, previous, legendQuote, connected, collapsed,
+                                { collapsed = !collapsed; chrome.onLegendCollapsed(collapsed) }, onSide, readout, compact = compact, marketState = marketState,
+                                keysHint = actions.tradingKeys?.let {
+                                    tradingKeysHint(it, chartFocused, instrument, actions.entryLots, actions.instantOrders, actions.stopRequiredForSizing, actions.attachedProtection)
+                                }, keysLive = chartFocused, zoneId = chrome.chartTimeZone.zoneId,
+                                zoneLabel = chrome.chartTimeZoneLabel ?: chrome.chartTimeZone.label, rangeTicks = rangeTicks)
+                        }
+                        val listHeight = with(density) { (size.height * .36f).toDp() }
+                            .coerceIn(42.dp, if (smallPane) 80.dp else 220.dp)
+                        ChartIndicatorControls(configuredIndicators, computedIndicators, range.first + readoutIndex,
+                            instrument, chrome, compact || chrome.tabletCompactAxis, timeframe, indicatorListCollapsed, listHeight,
+                            onToggle = toggleIndicatorList)
                     }
                 }
                 val navigationBottom = 38.dp + with(density) { (bottom - plotBottom).toDp() }

@@ -494,10 +494,13 @@ private class PineCompiler(private val program: PineProgram) {
             options
         } else emptyList()
         fun numeric(name: String): Double? = (expressions[name]?.let(::staticInput) as? Double)?.takeIf(Double::isFinite)
-        val title = (expressions["title"]?.let(::staticInput) as? String)?.trim().orEmpty().ifEmpty { variable }.take(96)
+        fun text(name: String): String? = expressions[name]?.let(::staticInput) as? String
+        val title = text("title")?.trim()
+        val inline = text("inline")?.take(96).orEmpty()
         val tooltip = (expressions["tooltip"]?.let(::staticInput) as? String)?.take(MAX_PINE_STRING).orEmpty()
-        val spec = PineInputSpec("${call.line}:$variable", call.id, title, kind, display,
-            numeric("minval"), numeric("maxval"), numeric("step"), call.line, enumOptions, stringOptions, tooltip)
+        val spec = PineInputSpec("${call.line}:$variable", call.id, title.orEmpty().ifEmpty { variable }.take(96), kind, display,
+            numeric("minval"), numeric("maxval"), numeric("step"), call.line, enumOptions, stringOptions, tooltip,
+            group = text("group")?.take(120).orEmpty(), inline = inline, showTitle = title != "" || inline.isEmpty())
         if (spec.parse(display) == null) {
             if (kind == PineInputKind.SESSION) throw PineException("input.session 的默认交易时段无效", call.line)
             return

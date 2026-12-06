@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class PineRealtimeTest {
@@ -81,6 +82,42 @@ class PineRealtimeTest {
         val newBar = assertNotNull(session.update(changedBars + candle(2, 1400), true, false))
         assertEquals(2.0, newBar.last(0)); assertEquals(4.0, newBar.last(1))
         assertEquals(2, newBar.drawings.filterIsInstance<PineDrawing.Label>().size)
+    }
+
+
+    @Test fun aFiveThousandBarFeedCanRollWithoutRebuildingLiveHistory() {
+        val session = session("""
+            plot(bar_index)
+            plot(ta.sma(close, 2))
+        """)
+        val original = List(MAX_PINE_BARS) { candle(it, 10_000L + it * 25) }
+        val first = assertNotNull(session.update(original, true, false))
+        assertEquals(4_999.0, first.last(0))
+        val nextBar = candle(original.size, 10_000L + original.size * 25)
+        val trimmedFeed = original.drop(1) + nextBar
+        val result = assertNotNull(session.update(trimmedFeed, true, false))
+        assertEquals(5_000.0, result.last(0))
+        assertEquals((original.last().close + nextBar.close) / 200.0, result.last(1))
+        assertEquals(original.first(), session.evaluatedBars.first())
+        assertEquals(5_001, session.evaluatedBars.size)
+
+        val jumped = List(MAX_PINE_BARS) { candle(it + 20_000, 2_000) }
+        assertEquals(4_999.0, assertNotNull(session.update(jumped, true, false)).last(0))
+        assertEquals(jumped.first(), session.evaluatedBars.first())
+    }
+
+    @Test fun unrelatedSecurityFeedsDoNotReplayAnUnchangedOpenBar() {
+        val session = session("""
+            varip int calls = 0
+            if barstate.isrealtime
+                calls += 1
+            plot(calls)
+            plot(request.security(syminfo.tickerid, timeframe.period, close))
+        """)
+        val bars = listOf(candle(0, 1000), candle(1, 1200))
+        val first = session.update(bars, true, false, PineSecurityContext(emptyMap()))
+        val unrelated = PineSecurityContext(mapOf(Timeframe.M5 to listOf(candle(0, 500))))
+        assertSame(first, session.update(bars, true, false, unrelated))
     }
 
     @Test fun correctionToClosedHistoryRebuildsInsteadOfKeepingStaleValues() {

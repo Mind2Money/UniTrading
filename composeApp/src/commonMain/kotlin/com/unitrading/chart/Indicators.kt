@@ -96,6 +96,7 @@ data class IndicatorConfig(
     val pineSource: String? = null,
     /** User input overrides keyed by the parsed call site; old settings keep their source defaults. */
     val pineInputs: Map<String, String> = emptyMap(),
+    val visibility: IndicatorVisibility = IndicatorVisibility(),
 ) {
     fun param(key: String): Double = params[key] ?: kind.param(key).default
     fun color(line: Int): String = colors[kind.lines[line].name] ?: indicatorPalette[line % indicatorPalette.size]
@@ -107,6 +108,7 @@ data class IndicatorConfig(
 
     fun validate() {
         require(id.isNotBlank()) { "指标缺少 ID" }
+        visibility.validate()
         pineSource?.let {
             require(kind == IndicatorKind.PINE && it.length <= MAX_PINE_SOURCE_LENGTH && it.isNotBlank()) { "Pine 源码须为 1–$MAX_PINE_SOURCE_LENGTH 个字符" }
         }

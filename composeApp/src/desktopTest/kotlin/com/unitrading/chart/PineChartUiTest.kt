@@ -39,14 +39,16 @@ class PineChartUiTest {
         { _, _ -> }, false, { _, _, _ -> OrderPreview(null) }, { _, _, _ -> }, { _, _, _ -> })
     private val configs = mutableStateOf<List<IndicatorConfig>>(emptyList())
     private val candles = mutableStateOf(bars)
+    private val currentFrame = mutableStateOf(Timeframe.M1)
+    private val quote = mutableStateOf<Quote?>(null)
 
-    private fun display(axis: PriceAxisSettings = PriceAxisSettings(fitAllBars = true, showPlus = false)) {
+    private fun display(axis: PriceAxisSettings = PriceAxisSettings(fitAllBars = true, showPlus = false), ordering: Boolean = false) {
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f)) {
                 TradingTheme {
-                    TradingChart("test", instrument, null, candles.value, Timeframe.M1, {}, emptyList(), emptyList(), null, null, null, null,
+                    TradingChart("test", instrument, quote.value, candles.value, currentFrame.value, {}, emptyList(), emptyList(), null, null, null, null,
                         emptyList(), actions, modifier = Modifier.size(720.dp, 460.dp), indicators = configs.value,
-                        chrome = ChartChrome(sharedToolbar = true, showNavigation = false, desktopAxisStyle = true, priceAxis = axis))
+                        chrome = ChartChrome(sharedToolbar = true, showNavigation = false, desktopAxisStyle = true, priceAxis = axis, ordering = ordering))
                 }
             }
         }
@@ -138,6 +140,56 @@ class PineChartUiTest {
         compose.waitUntil(5_000) { chartValue("overlays") == "0" }
         compose.onNodeWithText("Live Pine").assertExists()
         compose.onNodeWithText("119.00").assertDoesNotExist()
+    }
+
+
+    @Test fun foldingBeneathTheIndicatorsWorksWithTheOrderPanelOpen() {
+        configs.value = listOf(IndicatorConfig("m", IndicatorKind.MA), IndicatorConfig("r", IndicatorKind.RSI))
+        display(ordering = true)
+        val toggle = compose.onNodeWithTag("indicator-list-toggle")
+        val rows = compose.onNodeWithTag("indicator-legend-list")
+        val toggleBounds = toggle.fetchSemanticsNode().boundsInRoot
+        val listBounds = rows.fetchSemanticsNode().boundsInRoot
+        assertTrue(toggleBounds.top >= listBounds.bottom && toggleBounds.left < listBounds.center.x)
+        toggle.performClick().assertTextContains("2")
+        rows.assertDoesNotExist()
+        assertTrue(chartValue("overlays") == "1" && chartValue("panes") == "1")
+        toggle.performClick()
+        rows.assertIsDisplayed()
+    }
+
+    @Test fun eyeTogglePreservesTheLivePineInterpreter() {
+        val indicator = IndicatorConfig("tick-counter", IndicatorKind.PINE, pineSource = """
+            //@version=6
+            indicator("Live tick counter", overlay=true, precision=0)
+            varip int ticks = 0
+            if barstate.isrealtime
+                ticks += 1
+            plot(ticks)
+        """.trimIndent())
+        quote.value = Quote(10_000, 10_000, bars.last().timeMs)
+        configs.value = listOf(indicator)
+        display()
+        fun hasReadout(text: String) = compose.onAllNodes(hasText(text) and hasAnyAncestor(hasTestTag("indicator-row-tick-counter")))
+            .fetchSemanticsNodes().isNotEmpty()
+        compose.waitUntil(15_000) { hasReadout("1") }
+        compose.runOnIdle { configs.value = listOf(indicator.copy(visible = false)) }
+        compose.waitUntil(5_000) { chartValue("overlays") == "0" }
+        compose.runOnIdle { candles.value = bars.dropLast(1) + bars.last().copy(close = 10_200) }
+        compose.runOnIdle { configs.value = listOf(indicator) }
+        compose.waitUntil(5_000) { hasReadout("2") }
+    }
+
+    @Test fun outOfRangeIndicatorKeepsItsControlsAndDrawsOnAnAllowedInterval() {
+        configs.value = listOf(IndicatorConfig("ma", IndicatorKind.MA, visibility =
+            IndicatorVisibility(mapOf(IndicatorInterval.MINUTES to IndicatorIntervalRange(from = 5, through = 15)))))
+        display()
+        compose.onNodeWithText("周期限制").assertExists()
+        compose.onNodeWithTag("indicator-row-ma").assertExists()
+        assertTrue(chartValue("overlays") == "0")
+        compose.runOnIdle { currentFrame.value = Timeframe.M5 }
+        compose.waitUntil(5_000) { chartValue("overlays") == "1" }
+        compose.onNodeWithText("周期限制").assertDoesNotExist()
     }
 
     @Test fun replayChartDoesNotConfirmAnUnfinishedHigherTimeframeBar() {

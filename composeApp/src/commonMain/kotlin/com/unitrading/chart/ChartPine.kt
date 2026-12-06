@@ -3,6 +3,7 @@ package com.unitrading.chart
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -27,19 +28,18 @@ import com.unitrading.chart.pine.pinePriceFactor
 import com.unitrading.chart.pine.pineReplaySample
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToLong
 
-internal class ChartPineRun(val result: PineResult? = null, val error: String? = null,
-    val requests: Set<Timeframe> = emptySet(), val crossRequests: Set<Pair<String, Timeframe>> = emptySet(), val historyPrefix: Int = 0)
-internal class ChartPineFrame(val candles: List<Candle>, val runs: Map<String, ChartPineRun>)
+internal data class ChartPineRun(val result: PineResult? = null, val error: String? = null,
+    val candles: List<Candle> = emptyList(), val requests: Set<Timeframe> = emptySet(),
+    val crossRequests: Set<Pair<String, Timeframe>> = emptySet())
+private data class ChartPineWorker(val historyLimit: Int = 0, val footprint: Boolean = false, val run: ChartPineRun? = null)
 private data class ChartPineInput(val bars: List<Candle>, val confirmed: Boolean, val live: Boolean,
     val feeds: Map<Timeframe, List<Candle>>, val clock: Long?, val replayPartialFrames: Set<Timeframe>, val unavailable: Map<Timeframe, String>,
     val crossInstruments: List<Instrument>, val crossFeeds: Map<Pair<String, Timeframe>, List<Candle>>,
@@ -50,7 +50,8 @@ private val pineDispatcher = Dispatchers.Default.limitedParallelism(2)
 
 @Composable
 internal fun rememberChartPine(
-    accountKey: String, instrument: Instrument, timeframe: Timeframe, settings: List<IndicatorConfig>, candles: List<Candle>,
+    accountKey: String, instrument: Instrument, timeframe: Timeframe, settings: List<IndicatorConfig>, activeIds: Set<String>,
+    candles: List<Candle>,
     chartForeground: Int, chartBackground: Int, lastBarConfirmed: Boolean, realtime: Boolean, sessionKey: String?,
     securityFeeds: Map<Timeframe, List<Candle>> = emptyMap(), regular: Boolean = false, electronic: Boolean = false,
     asOf: Long? = null, replayPartialFrames: Set<Timeframe> = emptySet(), unavailable: Map<Timeframe, String> = emptyMap(),
@@ -59,8 +60,9 @@ internal fun rememberChartPine(
     crossUnavailable: Map<Pair<String, Timeframe>, String> = emptyMap(), onCrossRequests: ((Set<Pair<String, Timeframe>>) -> Unit)? = null,
     warmup: List<Candle> = emptyList(), onWarmupRequest: ((Int) -> Unit)? = null,
     footprintTape: OrderFlowSnapshot? = null, onFootprintRequest: ((Boolean) -> Unit)? = null,
-): ChartPineFrame? {
-    val configs = remember(settings) { settings.filter { it.visible && it.kind == IndicatorKind.PINE } }
+): Map<String, ChartPineRun> {
+    val configs = remember(settings) { settings.filter { it.kind == IndicatorKind.PINE } }
+    val active by rememberUpdatedState(activeIds)
     val latest by rememberUpdatedState(candles)
     val confirmed by rememberUpdatedState(lastBarConfirmed)
     val live by rememberUpdatedState(realtime)
@@ -77,65 +79,62 @@ internal fun rememberChartPine(
     val liveTape by rememberUpdatedState(footprintTape)
     val reportWarmup by rememberUpdatedState(onWarmupRequest)
     val reportFootprint by rememberUpdatedState(onFootprintRequest)
-    var frame by remember(accountKey, instrument, timeframe, configs, sessionKey) { mutableStateOf<ChartPineFrame?>(null) }
-    LaunchedEffect(accountKey, instrument, timeframe, configs, chartForeground, chartBackground, sessionKey, regular, electronic) {
-        if (configs.isEmpty()) {
-            reportRequests?.invoke(emptySet())
-            reportCrossRequests?.invoke(emptySet())
-            reportWarmup?.invoke(0)
-            reportFootprint?.invoke(false)
-            return@LaunchedEffect
-        }
-        val job = coroutineContext[Job]!!
-        val scripts = withContext(pineDispatcher) {
-            configs.associate { config ->
-                ensureActive()
-                config.id to try {
-                    val script = compilePine(config.pineSource ?: DEFAULT_PINE_SOURCE)
-                    PineRealtimeSession(script, instrument, timeframe, chartForeground, chartBackground, config.pineInputs,
-                        checkCancelled = { job.ensureActive() }) to null
-                } catch (error: PineException) { null to error.message }
-            }
-        }
-        val historyLimit = scripts.values.maxOfOrNull { it.first?.historyLimit ?: 0 } ?: 0
-        reportWarmup?.invoke(historyLimit.takeIf { it > MAX_PINE_BARS } ?: 0)
-        reportFootprint?.invoke(scripts.values.any { it.first?.usesFootprint == true })
-        snapshotFlow { ChartPineInput(latest, confirmed, live, feeds, clock, partialFrames, unavailableFrames,
-            latestCrossInstruments, latestCrossFeeds, latestCrossUnavailable, warmupBars, liveTape) }.conflate().collect { input ->
-            val next = withContext(pineDispatcher) {
-                val sample = pineReplaySample(input.bars).toList()
-                val results = coroutineScope {
-                    scripts.map { (id, compiled) -> async {
-                        val (session, error) = compiled
-                        id to if (session == null) ChartPineRun(error = error)
-                        else if (sample.isEmpty()) ChartPineRun()
-                        else {
-                            val history = if (session.historyLimit <= MAX_PINE_BARS) sample
-                                else pineChartWarmupSample(input.bars, input.warmup, session.historyLimit)
-                            val context = PineSecurityContext(input.feeds, regular, electronic, sessionKey != null, input.clock,
-                                input.replayPartialFrames, input.unavailable, instruments = input.crossInstruments,
-                                crossFeeds = input.crossFeeds, crossUnavailable = input.crossUnavailable, footprintTape = input.tape)
-                            fun outcome(result: PineResult? = null, message: String? = null) =
-                                ChartPineRun(result, message, context.requested.toSet(), context.crossRequested.toSet(), history.size - sample.size)
-                            try {
-                                outcome(session.update(history, input.live, input.confirmed, context))
-                            } catch (pending: PineSecurityPending) {
-                                val symbol = pending.symbol?.let { "$it " }.orEmpty()
-                                outcome(message = "正在读取 $symbol${pending.frame.label} 跨周期数据")
-                            } catch (failure: PineException) {
-                                outcome(message = failure.message)
-                            }
-                        }
-                    } }.awaitAll().toMap()
+    val workers = mutableMapOf<String, ChartPineWorker>()
+    key(accountKey, instrument, timeframe, chartForeground, chartBackground, sessionKey, regular, electronic) {
+        for (config in configs) key(config.id, config.pineSource, config.pineInputs) {
+            var worker by remember { mutableStateOf(ChartPineWorker()) }
+            workers[config.id] = worker
+            LaunchedEffect(Unit) {
+                // Start only when needed. An eye toggle after that only affects rendering, including on live bars.
+                snapshotFlow { config.id in active }.first { it }
+                val job = coroutineContext[Job]!!
+                val session = try {
+                    withContext(pineDispatcher) {
+                        val script = compilePine(config.pineSource ?: DEFAULT_PINE_SOURCE)
+                        PineRealtimeSession(script, instrument, timeframe, chartForeground, chartBackground, config.pineInputs,
+                            checkCancelled = { job.ensureActive() })
+                    }
+                } catch (error: PineException) {
+                    worker = ChartPineWorker(run = ChartPineRun(error = error.message))
+                    return@LaunchedEffect
                 }
-                ChartPineFrame(sample, results)
+                val limit = session.historyLimit
+                worker = ChartPineWorker(limit, session.usesFootprint)
+                snapshotFlow { ChartPineInput(latest, confirmed, live, feeds, clock, partialFrames, unavailableFrames,
+                    latestCrossInstruments, latestCrossFeeds, latestCrossUnavailable, warmupBars, liveTape) }.conflate().collect { input ->
+                    val next = withContext(pineDispatcher) {
+                        val history = if (limit <= MAX_PINE_BARS) input.bars else pineChartWarmupSample(input.bars, input.warmup, limit)
+                        val context = PineSecurityContext(input.feeds, regular, electronic, sessionKey != null, input.clock,
+                            input.replayPartialFrames, input.unavailable, instruments = input.crossInstruments,
+                            crossFeeds = input.crossFeeds, crossUnavailable = input.crossUnavailable, footprintTape = input.tape)
+                        fun outcome(result: PineResult? = null, message: String? = null) =
+                            ChartPineRun(result, message, session.evaluatedBars, context.requested.toSet(), context.crossRequested.toSet())
+                        try {
+                            outcome(session.update(history, input.live, input.confirmed, context))
+                        } catch (pending: PineSecurityPending) {
+                            val symbol = pending.symbol?.let { "$it " }.orEmpty()
+                            outcome(message = "正在读取 $symbol${pending.frame.label} 跨周期数据")
+                        } catch (failure: PineException) {
+                            outcome(message = failure.message)
+                        }
+                    }
+                    worker = worker.copy(run = next)
+                }
             }
-            frame = next
-            reportRequests?.invoke(next.runs.values.flatMap { it.requests }.toSet())
-            reportCrossRequests?.invoke(next.runs.values.flatMap { it.crossRequests }.toSet())
         }
     }
-    return frame
+    val runs = workers.mapNotNull { (id, worker) -> worker.run?.let { id to it } }.toMap()
+    val requests = runs.values.flatMap { it.requests }.toSet()
+    val crossRequests = runs.values.flatMap { it.crossRequests }.toSet()
+    val historyLimit = workers.values.maxOfOrNull { it.historyLimit } ?: 0
+    val needsFootprint = workers.values.any { it.footprint }
+    LaunchedEffect(requests, crossRequests, historyLimit, needsFootprint) {
+        reportRequests?.invoke(requests)
+        reportCrossRequests?.invoke(crossRequests)
+        reportWarmup?.invoke(historyLimit.takeIf { it > MAX_PINE_BARS } ?: 0)
+        reportFootprint?.invoke(needsFootprint)
+    }
+    return runs
 }
 
 /** The displayed feed is authoritative where it overlaps a warm-up fetch. */
@@ -209,9 +208,9 @@ internal fun pineOverlayScaleValues(
 
 /** Preserve the configured indicator order while routing force_overlay drawings out of their owner's pane. */
 internal fun mergeChartIndicators(
-    configs: List<IndicatorConfig>, builtins: List<ComputedIndicator>, frame: ChartPineFrame?, offset: Int?,
+    configs: List<IndicatorConfig>, builtins: List<ComputedIndicator>, runs: Map<String, ChartPineRun>, candles: List<Candle>,
 ): List<ComputedIndicator> {
-    if (frame == null || offset == null) return builtins
+    if (runs.isEmpty()) return builtins
     val native = builtins.associateBy { it.config.id }
     fun PineResult.forPane(onPrice: Boolean) = copy(
         overlay = onPrice,
@@ -229,9 +228,9 @@ internal fun mergeChartIndicators(
                 add(builtin)
                 continue
             }
-            val run = frame.runs[config.id] ?: continue
+            val run = runs[config.id] ?: continue
             val result = run.result ?: continue
-            val runOffset = offset - run.historyPrefix
+            val runOffset = pineSampleOffset(run.candles, candles) ?: continue
             if (!result.overlay) add(ComputedIndicator(config, emptyList(), ChartPinePanel(result.forPane(false), runOffset)))
             val price = result.forPane(true)
             if (result.overlay || price.plots.isNotEmpty() || price.levels.isNotEmpty() || price.fills.isNotEmpty() || price.candlePlots.isNotEmpty() || price.marks.isNotEmpty() ||

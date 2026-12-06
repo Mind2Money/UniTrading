@@ -8,9 +8,8 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 
-// Keep the persisted object compatible with older UniTrading versions. Unknown JSON keys
-// cause their strict decoder to reject the entire indicator stack. The trailing comment is
-// ignored by Pine and only carries settings; it is removed before showing/editing the source.
+// Older versions read the Pine source directly. The trailing comment carries input overrides
+// and is removed before the source is shown or edited.
 private const val PINE_SETTINGS_MARKER = "\n// unitrading:pinesettings:v1:"
 private val pineInputKey = Regex("[0-9]{1,5}:[A-Za-z_][A-Za-z0-9_]{0,127}")
 
@@ -59,6 +58,7 @@ private data class StoredIndicatorConfig(
     val referenceColors: Map<String, String> = emptyMap(),
     val lineStyles: Map<String, IndicatorLineStyle> = emptyMap(),
     val pineSource: String? = null,
+    val visibility: IndicatorVisibility = IndicatorVisibility(),
 )
 
 internal object IndicatorConfigSerializer : KSerializer<IndicatorConfig> {
@@ -67,7 +67,7 @@ internal object IndicatorConfigSerializer : KSerializer<IndicatorConfig> {
     override fun serialize(encoder: Encoder, value: IndicatorConfig) {
         val source = value.pineSource?.let { sourceWithPineInputs(it, value.pineInputs) }
         val stored = StoredIndicatorConfig(value.id, value.kind, value.params, value.colors, value.visible,
-            value.referenceLevels, value.referenceColors, value.lineStyles, source)
+            value.referenceLevels, value.referenceColors, value.lineStyles, source, value.visibility)
         encoder.encodeSerializableValue(StoredIndicatorConfig.serializer(), stored)
     }
 
@@ -76,6 +76,6 @@ internal object IndicatorConfigSerializer : KSerializer<IndicatorConfig> {
         val (source, inputs) = if (stored.kind == IndicatorKind.PINE) sourceAndPineInputs(stored.pineSource)
             else stored.pineSource to emptyMap()
         return IndicatorConfig(stored.id, stored.kind, stored.params, stored.colors, stored.visible,
-            stored.referenceLevels, stored.referenceColors, stored.lineStyles, source, inputs)
+            stored.referenceLevels, stored.referenceColors, stored.lineStyles, source, inputs, stored.visibility)
     }
 }

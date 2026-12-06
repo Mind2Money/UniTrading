@@ -613,25 +613,30 @@ internal class PineRuntime(
     private val exchangeTimeZone = if (usesCmeElectronicSession(instrument.symbol))
         TimeZone.of("America/Chicago") else TimeZone.UTC
     private val sessions = mutableMapOf<String, PineSession>()
+    private val currentResolution = frameResolution ?: PineResolution.fromChart(timeframe)
+    private val currentPeriod = currentResolution.period
+    private val sessionZones = mutableMapOf<String, TimeZone>()
+
+    private fun session(text: String): PineSession? = sessions[text] ?: parsePineSession(text)?.also {
+        if (sessions.size < 128) sessions[text] = it
+    }
 
     private fun sessionTime(close: Boolean, args: PineArgs): Double {
-        val current = frameResolution ?: PineResolution.fromChart(timeframe)
         val text = args.text("timeframe")
-        val resolution = if (text.isBlank()) current else pineParseResolution(text)
+        val resolution = if (text.isBlank() || text == currentPeriod) currentResolution else pineParseResolution(text)
             ?: args.error("无效的交易时段周期：$text")
         val sessionText = args.text("session").trim()
         val candle = candles[bar]
         if (sessionText.isEmpty()) {
-            if (resolution == current) return market(if (close) "time_close" else "time", bar) as Double
+            if (resolution == currentResolution) return market(if (close) "time_close" else "time", bar) as Double
             args.error("time 的跨周期调用目前需要自定义日内交易时段")
         }
         if (!resolution.isIntraday) args.error("time 的自定义交易时段目前仅支持日内周期")
-        val session = sessions[sessionText] ?: (parsePineSession(sessionText)
-            ?: args.error("无效的交易时段：$sessionText")).also {
-            if (sessions.size < 128) sessions[sessionText] = it
-        }
+        val session = session(sessionText) ?: args.error("无效的交易时段：$sessionText")
         val zoneText = args.text("timezone")
-        val zone = pineTimeZone(zoneText, exchangeTimeZone, args)
+        val zone = sessionZones[zoneText] ?: pineTimeZone(zoneText, exchangeTimeZone, args).also {
+            if (sessionZones.size < 32) sessionZones[zoneText] = it
+        }
         return session.barTime(candle.timeMs, resolution.nominalFrame.millis, zone, close)
     }
 
@@ -852,7 +857,7 @@ internal class PineRuntime(
             "bool" -> args.bool("defval")
             "string", "text_area", "timeframe", "symbol" -> args.text("defval")
             "session" -> args.text("defval").trim().also {
-                if (parsePineSession(it) == null) args.error("input.session 的默认交易时段无效")
+                if (session(it) == null) args.error("input.session 的默认交易时段无效")
             }
             "color" -> args.color("defval")?.let(::PineColor)
             "enum" -> args["defval"] as? PineEnumValue ?: args.error("input.enum 需要枚举默认值")

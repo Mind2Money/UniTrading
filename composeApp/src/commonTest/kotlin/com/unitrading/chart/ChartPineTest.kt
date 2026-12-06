@@ -47,11 +47,11 @@ class ChartPineTest {
                 emptyArray(), emptyArray())
         }
         val configs = listOf("warm", "normal").map { IndicatorConfig(it, IndicatorKind.PINE) }
-        val frame = ChartPineFrame(current, mapOf(
-            "warm" to ChartPineRun(result(warmup.size), historyPrefix = warmup.size - current.size),
-            "normal" to ChartPineRun(result(current.size)),
-        ))
-        val panels = mergeChartIndicators(configs, emptyList(), frame, pineSampleOffset(current, current))
+        val runs = mapOf(
+            "warm" to ChartPineRun(result(warmup.size), candles = warmup),
+            "normal" to ChartPineRun(result(current.size), candles = current),
+        )
+        val panels = mergeChartIndicators(configs, emptyList(), runs, current)
         assertEquals(listOf(-5, 0), panels.map { it.pine?.offset })
         assertEquals(listOf(5..7, 0..2), panels.map { it.pine?.local(current.indices) })
     }

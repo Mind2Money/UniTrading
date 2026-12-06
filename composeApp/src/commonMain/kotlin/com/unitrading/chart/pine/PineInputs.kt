@@ -11,6 +11,9 @@ internal data class PineInputSpec(
     val enumOptions: List<PineEnumValue> = emptyList(),
     val stringOptions: List<String> = emptyList(),
     val tooltip: String = "",
+    val group: String = "",
+    val inline: String = "",
+    val showTitle: Boolean = true,
 ) {
     fun parse(text: String): Any? = when (kind) {
         PineInputKind.BOOL -> when (text.trim()) { "true" -> true; "false" -> false; else -> null }

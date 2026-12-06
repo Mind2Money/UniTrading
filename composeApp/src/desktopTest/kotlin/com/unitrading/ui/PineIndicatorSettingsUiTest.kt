@@ -9,7 +9,10 @@ import androidx.compose.ui.test.*
 import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorSettings
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.broker.Timeframe
 import com.unitrading.chart.IndicatorConfig
+import com.unitrading.chart.IndicatorInterval
+import com.unitrading.chart.IndicatorIntervalRange
 import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
@@ -17,6 +20,8 @@ import com.unitrading.chart.pine.compilePine
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class PineIndicatorSettingsUiTest {
@@ -111,6 +116,7 @@ plot(close, "Close")"""
         onNodeWithTag(countTag).performScrollTo().performTextReplacement("8")
         waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-pine-error").fetchSemanticsNodes().isEmpty() }
         onNodeWithTag(showTag).performScrollTo().performClick().assertIsOn()
+        onNodeWithTag("indicator-settings-tab-style").performClick()
         onNodeWithTag(tintTag).performScrollTo().performTextReplacement("#112233")
         onNodeWithTag("indicators-save").performClick()
         waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
@@ -121,7 +127,9 @@ plot(close, "Close")"""
         waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(countTag).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag(countTag).performScrollTo().assertTextContains("8")
         onNodeWithTag(showTag).performScrollTo().assertIsOn()
+        onNodeWithTag("indicator-settings-tab-style").performClick()
         onNodeWithTag(tintTag).performScrollTo().assertTextContains("#112233")
+        onNodeWithTag("indicator-settings-tab-inputs").performClick()
         onNodeWithTag("pine-input-reset-0").performScrollTo().performClick()
         onNodeWithTag(countTag).performScrollTo().assertTextContains("6")
     }
@@ -149,4 +157,49 @@ plot(close, "Close")"""
         waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag(tag).performScrollTo().assertTextContains("下跌")
     }
+    @Test fun groupedSessionTimeEditorsKeepOvernightAndStoredDays() = runDesktopComposeUiTest(width = 400, height = 720) {
+        val script = """
+            //@version=6
+            indicator("Sessions")
+            grp = "America/New_York"
+            on = input.bool(true, "Asia levels", inline="asia", group=grp)
+            session = input.session("2000-0100:23456", "", inline="asia", group=grp)
+            plot(on and not na(time(timeframe.period, session)) ? close : na)
+        """.trimIndent()
+        val specs = compilePine(script).inputs
+        assertEquals(listOf("America/New_York", "America/New_York"), specs.map { it.group })
+        assertEquals(listOf("asia", "asia"), specs.map { it.inline })
+        assertFalse(specs[1].showTitle)
+        render(script)
+        val tag = "pine-input-0-${specs[1].key}"
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("$tag-start").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("America/New_York").assertIsDisplayed()
+        val row = onNodeWithTag("pine-input-0-${specs[0].key}").fetchSemanticsNode().boundsInRoot
+        val field = onNodeWithTag("$tag-start").assertTextContains("20:00").fetchSemanticsNode().boundsInRoot
+        assertTrue(row.left < field.left && row.top < field.bottom && field.top < row.bottom)
+        onNodeWithTag("$tag-end").assertTextContains("01:00").performTextReplacement("01:30")
+        onNodeWithTag("indicators-save").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
+        val restored = IndicatorController(store).settings.value.indicators.single()
+        assertEquals("2000-0130:23456", restored.pineInputs[specs[1].key])
+    }
+
+    @Test fun visibilityRangesPersistAndUseTheDisplayedIntervalUnits() = runDesktopComposeUiTest(width = 840, height = 680) {
+        render()
+        onNodeWithTag("indicator-settings-tab-visibility").performClick()
+        onNodeWithTag("indicator-visibility-minutes-from").performTextReplacement("5")
+        onNodeWithTag("indicator-visibility-minutes-through").performTextReplacement("2")
+        onNodeWithTag("indicators-save").assertIsNotEnabled()
+        onNodeWithTag("indicator-visibility-minutes-through").performTextReplacement("15")
+        onNodeWithTag("indicator-visibility-range").performClick().assertIsOff()
+        onNodeWithTag("indicators-save").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
+        val range = IndicatorController(store).settings.value.indicators.single().visibility
+        assertEquals(IndicatorIntervalRange(true, 5, 15), range.range(IndicatorInterval.MINUTES))
+        assertFalse(range.includes(Timeframe.M1, false))
+        assertTrue(range.includes(Timeframe.M5, false))
+        assertTrue(range.includes(Timeframe.H1, false))
+        assertFalse(range.includes(Timeframe.M5, true))
+    }
+
 }
