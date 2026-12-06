@@ -34,10 +34,13 @@ import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToLong
 
-internal class ChartPineRun(val result: PineResult? = null, val error: String? = null, val requests: Set<Timeframe> = emptySet())
+internal class ChartPineRun(val result: PineResult? = null, val error: String? = null,
+    val requests: Set<Timeframe> = emptySet(), val crossRequests: Set<Pair<String, Timeframe>> = emptySet())
 internal class ChartPineFrame(val candles: List<Candle>, val runs: Map<String, ChartPineRun>)
 private data class ChartPineInput(val bars: List<Candle>, val confirmed: Boolean, val live: Boolean,
-    val feeds: Map<Timeframe, List<Candle>>, val clock: Long?, val replayPartialFrames: Set<Timeframe>, val unavailable: Map<Timeframe, String>)
+    val feeds: Map<Timeframe, List<Candle>>, val clock: Long?, val replayPartialFrames: Set<Timeframe>, val unavailable: Map<Timeframe, String>,
+    val crossInstruments: List<Instrument>, val crossFeeds: Map<Pair<String, Timeframe>, List<Candle>>,
+    val crossUnavailable: Map<Pair<String, Timeframe>, String>)
 
 // Large/slow scripts never run in Compose's draw or input dispatch and cannot take over the worker pool.
 private val pineDispatcher = Dispatchers.Default.limitedParallelism(2)
@@ -49,6 +52,8 @@ internal fun rememberChartPine(
     securityFeeds: Map<Timeframe, List<Candle>> = emptyMap(), regular: Boolean = false, electronic: Boolean = false,
     asOf: Long? = null, replayPartialFrames: Set<Timeframe> = emptySet(), unavailable: Map<Timeframe, String> = emptyMap(),
     onRequests: ((Set<Timeframe>) -> Unit)? = null,
+    crossInstruments: List<Instrument> = emptyList(), crossFeeds: Map<Pair<String, Timeframe>, List<Candle>> = emptyMap(),
+    crossUnavailable: Map<Pair<String, Timeframe>, String> = emptyMap(), onCrossRequests: ((Set<Pair<String, Timeframe>>) -> Unit)? = null,
 ): ChartPineFrame? {
     val configs = remember(settings) { settings.filter { it.visible && it.kind == IndicatorKind.PINE } }
     val latest by rememberUpdatedState(candles)
@@ -59,9 +64,17 @@ internal fun rememberChartPine(
     val partialFrames by rememberUpdatedState(replayPartialFrames)
     val unavailableFrames by rememberUpdatedState(unavailable)
     val reportRequests by rememberUpdatedState(onRequests)
+    val reportCrossRequests by rememberUpdatedState(onCrossRequests)
+    val latestCrossInstruments by rememberUpdatedState(crossInstruments)
+    val latestCrossFeeds by rememberUpdatedState(crossFeeds)
+    val latestCrossUnavailable by rememberUpdatedState(crossUnavailable)
     var frame by remember(accountKey, instrument, timeframe, configs, sessionKey) { mutableStateOf<ChartPineFrame?>(null) }
     LaunchedEffect(accountKey, instrument, timeframe, configs, chartForeground, chartBackground, sessionKey, regular, electronic) {
-        if (configs.isEmpty()) { reportRequests?.invoke(emptySet()); return@LaunchedEffect }
+        if (configs.isEmpty()) {
+            reportRequests?.invoke(emptySet())
+            reportCrossRequests?.invoke(emptySet())
+            return@LaunchedEffect
+        }
         val job = coroutineContext[Job]!!
         val scripts = withContext(pineDispatcher) {
             configs.associate { config ->
@@ -73,7 +86,8 @@ internal fun rememberChartPine(
                 } catch (error: PineException) { null to error.message }
             }
         }
-        snapshotFlow { ChartPineInput(latest, confirmed, live, feeds, clock, partialFrames, unavailableFrames) }.conflate().collect { input ->
+        snapshotFlow { ChartPineInput(latest, confirmed, live, feeds, clock, partialFrames, unavailableFrames,
+            latestCrossInstruments, latestCrossFeeds, latestCrossUnavailable) }.conflate().collect { input ->
             val next = withContext(pineDispatcher) {
                 val sample = pineReplaySample(input.bars).toList()
                 val results = coroutineScope {
@@ -82,10 +96,19 @@ internal fun rememberChartPine(
                         id to if (session == null) ChartPineRun(error = error)
                         else if (sample.isEmpty()) ChartPineRun()
                         else {
-                            val context = PineSecurityContext(input.feeds, regular, electronic, sessionKey != null, input.clock, input.replayPartialFrames, input.unavailable)
-                            try { ChartPineRun(session.update(sample, input.live, input.confirmed, context), requests = context.requested.toSet()) }
-                            catch (pending: PineSecurityPending) { ChartPineRun(error = "正在读取 ${pending.frame.label} 跨周期数据", requests = context.requested.toSet()) }
-                            catch (failure: PineException) { ChartPineRun(error = failure.message, requests = context.requested.toSet()) }
+                            val context = PineSecurityContext(input.feeds, regular, electronic, sessionKey != null, input.clock,
+                                input.replayPartialFrames, input.unavailable, instruments = input.crossInstruments,
+                                crossFeeds = input.crossFeeds, crossUnavailable = input.crossUnavailable)
+                            fun outcome(result: PineResult? = null, message: String? = null) =
+                                ChartPineRun(result, message, context.requested.toSet(), context.crossRequested.toSet())
+                            try {
+                                outcome(session.update(sample, input.live, input.confirmed, context))
+                            } catch (pending: PineSecurityPending) {
+                                val symbol = pending.symbol?.let { "$it " }.orEmpty()
+                                outcome(message = "正在读取 $symbol${pending.frame.label} 跨周期数据")
+                            } catch (failure: PineException) {
+                                outcome(message = failure.message)
+                            }
                         }
                     } }.awaitAll().toMap()
                 }
@@ -93,6 +116,7 @@ internal fun rememberChartPine(
             }
             frame = next
             reportRequests?.invoke(next.runs.values.flatMap { it.requests }.toSet())
+            reportCrossRequests?.invoke(next.runs.values.flatMap { it.crossRequests }.toSet())
         }
     }
     return frame

@@ -15,7 +15,28 @@ import kotlin.time.Instant
 
 private const val MAX_SECURITY_FRAMES = 8
 
-internal class PineSecurityPending(val frame: Timeframe) : RuntimeException()
+internal class PineSecurityPending(val frame: Timeframe, val symbol: String? = null) : RuntimeException()
+
+private val pineFuturesExchanges = mapOf(
+    "ES" to "CME", "MES" to "CME", "NQ" to "CME", "MNQ" to "CME",
+    "GC" to "COMEX", "MGC" to "COMEX", "CL" to "NYMEX", "MCL" to "NYMEX",
+)
+
+private fun pineFuturesProduct(symbol: String): String? {
+    val text = symbol.trim().uppercase()
+    val exchange = text.substringBefore(':', "").removeSuffix("_MINI")
+    val product = text.substringAfter(':').removePrefix("@").removeSuffix("1!")
+    val expected = pineFuturesExchanges[product] ?: return null
+    return product.takeIf { exchange.isEmpty() || exchange == expected }
+}
+
+internal fun pineResolveSymbol(symbol: String, current: Instrument, available: List<Instrument>): Instrument? {
+    if (symbol.isBlank() || symbol.equals(current.symbol, ignoreCase = true)) return current
+    val product = pineFuturesProduct(symbol) ?: return null
+    return (listOf(current) + available).firstOrNull { candidate ->
+        candidate.isContinuous && pineFuturesProduct(candidate.symbol) == product
+    }
+}
 
 /** A single chart update owns the snapshots and all computed target expressions. No data is written to disk. */
 internal class PineSecurityContext(
@@ -28,63 +49,23 @@ internal class PineSecurityContext(
     val replayPartialFrames: Set<Timeframe> = emptySet(),
     val unavailable: Map<Timeframe, String> = emptyMap(),
     val requested: MutableSet<Timeframe> = mutableSetOf(),
+    val instruments: List<Instrument> = emptyList(),
+    val crossFeeds: Map<Pair<String, Timeframe>, List<Candle>> = emptyMap(),
+    val crossUnavailable: Map<Pair<String, Timeframe>, String> = emptyMap(),
+    val crossRequested: MutableSet<Pair<String, Timeframe>> = mutableSetOf(),
 ) {
     private val results = mutableMapOf<String, Pair<List<PineSecurityWindow>, List<Any?>>>()
 
     fun value(script: PineScript, call: PineExpr.Call, scopeKey: String, instrument: Instrument, chartFrame: Timeframe,
         chartBars: List<Candle>, chartBar: Int, state: PineBarState, target: PineResolution, expression: PineExpr,
         gaps: PineBarMerge, lookahead: PineBarMerge, foreground: Int, background: Int, inputs: Map<String, String>,
-        checkCancelled: () -> Unit): Any? {
-        val source = target.sourceFrame
-        requested.add(source)
-        if (requested.size > MAX_SECURITY_FRAMES) throw PineException("跨周期数据最多同时请求 $MAX_SECURITY_FRAMES 个周期", call.line)
-        if (replay && asOf == null) throw PineException("回放时间尚不可用，无法安全读取跨周期数据", call.line)
-        unavailable[source]?.let { throw PineException(it, call.line) }
-        val input = feeds[source] ?: throw PineSecurityPending(source)
-        if (input.isEmpty()) throw PineSecurityPending(source)
-        val key = "$scopeKey:${call.id}:${target.period}"
-        val (windows, values) = results.getOrPut(key) {
-            val sourceBars = input.sortedBy { it.timeMs }.distinctBy { it.timeMs }.filter { bar ->
-                if (!replay || asOf == null) true else {
-                    val window = pineSecurityWindow(bar, source, instrument.symbol, regular, electronic)
-                    window.end <= asOf || source in replayPartialFrames && window.start < asOf
-                }
-            }.takeLast(MAX_PINE_BARS)
-            if (sourceBars.isEmpty()) throw PineSecurityPending(source)
-            val entries = if (target.aggregated) pineAggregateCalendar(sourceBars, target, instrument.symbol, regular, asOf, call.line)
-                else sourceBars.map { PineCalendarBar(it, pineSecurityWindow(it, source, instrument.symbol, regular, electronic)) }
-            val bars = entries.map { it.candle }
-            val intervals = entries.map { it.window }
-            if (bars.isEmpty()) throw PineException("跨周期历史数据不足", call.line)
-            if (intervals.zipWithNext().any { (a, b) -> a.start > b.start || a.end > b.end })
-                throw PineException("跨周期 K 线时间顺序无效", call.line)
-            val childScript = pineSecurityScript(script, expression, call.line)
-            val runtime = PineRuntime(childScript, bars, instrument, target.nominalFrame, foreground, background, false, inputs,
-                checkCancelled, frameResolution = target, frameWindows = intervals, sessionRegular = regular)
-            val data = bars.indices.map { index ->
-                checkCancelled()
-                runtime.step(index, PineBarState(last = index == bars.lastIndex,
-                    confirmed = index != bars.lastIndex || asOf == null || intervals[index].end <= asOf))
-                runtime.evaluateSecurityExpression(expression)
-            }
-            intervals to data
-        }
+        checkCancelled: () -> Unit, chartInstrument: Instrument = instrument): Any? {
+        val (windows, values) = targetData(script, call, scopeKey, instrument, target, expression,
+            foreground, background, inputs, checkCancelled, cross = chartInstrument.symbol != instrument.symbol)
         val missing = script.securityTypes["$scopeKey:${call.id}"].pineMissingValue()
-        if (windows.isEmpty()) return missing
-        fun chartWindow(index: Int): PineSecurityWindow {
-            val bar = chartBars[index]
-            if (!chartFrame.isDaily || chartFrame == Timeframe.D1)
-                return pineSecurityWindow(bar, chartFrame, instrument.symbol, regular, electronic)
-            // Multi-day chart bars span trading days, including weekends and holidays. The next bar's
-            // actual session opening is the reliable exclusive boundary; never assume N calendar days.
-            val start = pineSecurityWindow(bar, Timeframe.D1, instrument.symbol, regular, electronic).start
-            val end = chartBars.getOrNull(index + 1)?.let {
-                pineSecurityWindow(it, Timeframe.D1, instrument.symbol, regular, electronic).start
-            } ?: Long.MAX_VALUE
-            return PineSecurityWindow(start, end)
-        }
-        val baseWindow = chartWindow(chartBar)
-        val previousEnd = chartBars.getOrNull(chartBar - 1)?.let { chartWindow(chartBar - 1).end } ?: Long.MIN_VALUE
+        if (windows.isEmpty()) throw PineSecurityPending(target.sourceFrame, instrument.symbol.takeIf { it != chartInstrument.symbol })
+        val baseWindow = chartWindow(chartBars, chartBar, chartFrame, chartInstrument)
+        val previousEnd = chartBars.getOrNull(chartBar - 1)?.let { chartWindow(chartBars, chartBar - 1, chartFrame, chartInstrument).end } ?: Long.MIN_VALUE
         val realtimeBar = state.realtime || replay && chartBar == chartBars.lastIndex ||
             baseWindow.end == Long.MAX_VALUE && chartBar == chartBars.lastIndex && asOf != null
         if (baseWindow.end == Long.MAX_VALUE && !realtimeBar) return missing
@@ -123,13 +104,111 @@ internal class PineSecurityContext(
         } else if (lookahead == PineBarMerge.LOOKAHEAD_ON) {
             index = lastMatching(baseWindow.start) { it.start }
             if (gaps == PineBarMerge.GAPS_ON && index >= 0 && chartBars.getOrNull(chartBar - 1)?.let {
-                    chartWindow(chartBar - 1).start >= windows[index].start
+                    chartWindow(chartBars, chartBar - 1, chartFrame, chartInstrument).start >= windows[index].start
                 } == true) index = -1
         } else {
             index = lastMatching(now) { it.end }
             if (gaps == PineBarMerge.GAPS_ON && index >= 0 && previousEnd >= windows[index].end) index = -1
         }
         return values.getOrNull(index) ?: missing
+    }
+
+    fun intrabars(
+        script: PineScript, call: PineExpr.Call, scopeKey: String, instrument: Instrument, chartFrame: Timeframe,
+        chartBars: List<Candle>, chartBar: Int, state: PineBarState, target: PineResolution, expression: PineExpr,
+        foreground: Int, background: Int, inputs: Map<String, String>, checkCancelled: () -> Unit,
+        chartInstrument: Instrument = instrument, sameContext: Boolean = false,
+    ): List<Any?> {
+        val (windows, values) = targetData(script, call, scopeKey, instrument, target, expression, foreground, background,
+            inputs, checkCancelled, completeOnly = true, chartSource = chartBars.takeIf { sameContext },
+            cross = chartInstrument.symbol != instrument.symbol)
+        val base = chartWindow(chartBars, chartBar, chartFrame, chartInstrument)
+        // Replay uses only completed intrabars, even when a feed contains the finished future candle.
+        val now = when {
+            replay -> minOf(base.end, asOf ?: base.start)
+            state.realtime && !state.confirmed -> minOf(base.end, asOf ?: base.start)
+            else -> base.end
+        }
+        var first = windows.binarySearchBy(base.start) { it.start }
+        if (first < 0) first = -first - 1
+        val end = if (!replay && state.realtime && !state.confirmed) {
+            var i = first
+            while (i < windows.size && windows[i].start <= now && windows[i].start < base.end && windows[i].end <= base.end) i++
+            i
+        } else {
+            var i = first
+            while (i < windows.size && windows[i].start < base.end && windows[i].end <= now) i++
+            i
+        }
+        return values.subList(first, end)
+    }
+
+    private fun targetData(
+        script: PineScript, call: PineExpr.Call, scopeKey: String, instrument: Instrument, target: PineResolution,
+        expression: PineExpr, foreground: Int, background: Int, inputs: Map<String, String>,
+        checkCancelled: () -> Unit, completeOnly: Boolean = false, chartSource: List<Candle>? = null, cross: Boolean = false,
+    ): Pair<List<PineSecurityWindow>, List<Any?>> {
+        if (replay && asOf == null) throw PineException("回放时间尚不可用，无法安全读取跨周期数据", call.line)
+        val source = target.sourceFrame
+        val input = chartSource ?: run {
+            val key = instrument.symbol to source
+            val added = if (cross) crossRequested.add(key) else requested.add(source)
+            if (added && requested.size + crossRequested.size > MAX_SECURITY_FRAMES) {
+                if (cross) crossRequested.remove(key) else requested.remove(source)
+                throw PineException("每个指标最多同时读取 $MAX_SECURITY_FRAMES 组品种周期数据", call.line)
+            }
+            val unavailableMessage = if (cross) crossUnavailable[key] else unavailable[source]
+            unavailableMessage?.let { throw PineException(it, call.line) }
+            val feed = if (cross) crossFeeds[key] else feeds[source]
+            feed?.takeIf { it.isNotEmpty() } ?: throw PineSecurityPending(source, instrument.symbol.takeIf { cross })
+        }
+        val key = "$scopeKey:${call.id}:${target.period}:$completeOnly:${instrument.symbol}"
+        return results.getOrPut(key) {
+            if (results.size >= 32) throw PineException("跨周期表达式上下文超过限制", call.line)
+            val sourceBars = sourceBars(input, source, instrument.symbol, completeOnly || cross)
+            if (sourceBars.isEmpty()) {
+                if (completeOnly) return@getOrPut emptyList<PineSecurityWindow>() to emptyList()
+                throw PineSecurityPending(source, instrument.symbol.takeIf { cross })
+            }
+            val entries = if (target.aggregated) pineAggregateCalendar(sourceBars, target, instrument.symbol, regular, asOf, call.line)
+                else sourceBars.map { PineCalendarBar(it, pineSecurityWindow(it, source, instrument.symbol, regular, electronic)) }
+            val bars = entries.map { it.candle }
+            val intervals = entries.map { it.window }
+            if (bars.isEmpty()) throw PineException("跨周期历史数据不足", call.line)
+            if (intervals.zipWithNext().any { (a, b) -> a.start > b.start || a.end > b.end })
+                throw PineException("跨周期 K 线时间顺序无效", call.line)
+            val childScript = pineSecurityScript(script, expression, call.line)
+            val runtime = PineRuntime(childScript, bars, instrument, target.nominalFrame, foreground, background, false, inputs,
+                checkCancelled, frameResolution = target, frameWindows = intervals, sessionRegular = regular)
+            val data = bars.indices.map { index ->
+                checkCancelled()
+                runtime.step(index, PineBarState(last = index == bars.lastIndex,
+                    confirmed = index != bars.lastIndex || asOf == null || intervals[index].end <= asOf))
+                runtime.evaluateSecurityExpression(expression)
+            }
+            intervals to data
+        }
+    }
+
+    private fun sourceBars(input: List<Candle>, source: Timeframe, symbol: String, completeOnly: Boolean): List<Candle> =
+        input.sortedBy { it.timeMs }.distinctBy { it.timeMs }.filter { bar ->
+            if (!replay || asOf == null) true else {
+                val window = pineSecurityWindow(bar, source, symbol, regular, electronic)
+                window.end <= asOf || !completeOnly && source in replayPartialFrames && window.start < asOf
+            }
+        }.takeLast(MAX_PINE_BARS)
+
+    private fun chartWindow(chartBars: List<Candle>, index: Int, chartFrame: Timeframe, instrument: Instrument): PineSecurityWindow {
+        val bar = chartBars[index]
+        if (!chartFrame.isDaily || chartFrame == Timeframe.D1)
+            return pineSecurityWindow(bar, chartFrame, instrument.symbol, regular, electronic)
+        // Multi-day chart bars span trading days, including weekends and holidays. The next bar's
+        // actual session opening is the reliable exclusive boundary; never assume N calendar days.
+        val start = pineSecurityWindow(bar, Timeframe.D1, instrument.symbol, regular, electronic).start
+        val end = chartBars.getOrNull(index + 1)?.let {
+            pineSecurityWindow(it, Timeframe.D1, instrument.symbol, regular, electronic).start
+        } ?: Long.MAX_VALUE
+        return PineSecurityWindow(start, end)
     }
 }
 
@@ -184,7 +263,7 @@ private fun pineSecurityScript(script: PineScript, expression: PineExpr, line: I
         when (expr) {
             is PineExpr.Name -> names.add(expr.path.substringBefore('.'))
             is PineExpr.Call -> {
-                if (expr.name == "request.security") throw PineException("暂不支持嵌套 request.security", expr.line)
+                if (expr.name in setOf("request.security", "request.security_lower_tf")) throw PineException("暂不支持嵌套 request.security", expr.line)
                 if (expr.name.startsWith("array.") || expr.name.startsWith("map.") || expr.name.startsWith("matrix.") ||
                     expr.name.startsWith("line.") || expr.name.startsWith("box.") || expr.name.startsWith("label.") || expr.name.startsWith("table."))
                     throw PineException("跨周期表达式暂不支持集合或绘图对象", expr.line)

@@ -300,7 +300,8 @@ fun TradingChart(
     val pineFrame = if (rangeBars == null) rememberChartPine(accountKey, instrument, timeframe, indicators, candles,
         colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed, pineRealtime, chrome.replayAxisSession,
         chrome.pineSecurityFeeds, chrome.regularSession, chrome.pineElectronicSession,
-        pineClock, chrome.pineReplayPartialFrames, chrome.pineUnavailableFrames, chrome.onPineSecurityRequests) else null
+        pineClock, chrome.pineReplayPartialFrames, chrome.pineUnavailableFrames, chrome.onPineSecurityRequests,
+        chrome.pineCrossInstruments, chrome.pineCrossFeeds, chrome.pineCrossUnavailable, chrome.onPineCrossRequests) else null
     val pineOffset = remember(pineFrame, candles) { pineFrame?.let { pineSampleOffset(it.candles, candles) } }
     val computedIndicators = remember(indicators, builtin, pineFrame, pineOffset) { mergeChartIndicators(indicators, builtin, pineFrame, pineOffset) }
     val localObjectLayers = remember { ChartObjectLayers(MemorySnapshotStore()) }
@@ -1586,6 +1587,10 @@ class ChartChrome(
     val pineElectronicSession: Boolean = false,
     val pineReplayPartialFrames: Set<Timeframe> = emptySet(),
     val pineUnavailableFrames: Map<Timeframe, String> = emptyMap(),
+    val pineCrossInstruments: List<Instrument> = emptyList(),
+    val pineCrossFeeds: Map<Pair<String, Timeframe>, List<Candle>> = emptyMap(),
+    val pineCrossUnavailable: Map<Pair<String, Timeframe>, String> = emptyMap(),
+    val onPineCrossRequests: ((Set<Pair<String, Timeframe>>) -> Unit)? = null,
     /** The live chart requests the next page when the user pans near the oldest loaded candle. */
     val onNeedEarlierHistory: ((Long) -> Unit)? = null,
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),

@@ -44,6 +44,7 @@ internal val pineConstants: Map<String, Any> = buildMap {
     }
     PineExtend.entries.forEach { put("extend.${it.name.lowercase()}", it) }
     PineXloc.entries.forEach { put("xloc.${it.name.lowercase()}", it) }
+    pineWeekdays.forEachIndexed { index, name -> put("dayofweek.$name", (index + 1).toDouble()) }
     PineDisplayFlag.entries.forEach { put("display.${it.name.lowercase()}", PineDisplay(it.bits)) }
     PineTablePosition.entries.forEach { put("position.${it.name.lowercase()}", it) }
     PineTableVertical.entries.forEach { put("text.align_${it.name.lowercase()}", it) }
@@ -97,11 +98,16 @@ internal val pineMarketNames = setOf(
     "timeframe.isweekly", "timeframe.ismonthly", "timeframe.isdwm", "year",
     "barstate.isfirst", "barstate.islast", "barstate.isnew", "barstate.ishistory", "barstate.isrealtime", "barstate.isconfirmed",
     "barstate.islastconfirmedhistory", "ta.tr",
-)
+) + pineDateFields
 
 private val indicatorSignature = visual(1,
     "title shorttitle overlay format precision scale max_bars_back timeframe timeframe_gaps explicit_plot_zorder max_lines_count max_labels_count max_boxes_count calc_bars_count max_polylines_count dynamic_requests behind_chart",
     "scale calc_bars_count max_polylines_count dynamic_requests")
+
+internal val pineRequestSignatures = mapOf(
+    "request.security" to visual(3, "symbol timeframe expression gaps lookahead ignore_invalid_symbol currency calc_bars_count", "ignore_invalid_symbol currency calc_bars_count"),
+    "request.security_lower_tf" to visual(3, "symbol timeframe expression ignore_invalid_symbol currency ignore_invalid_timeframe calc_bars_count", "ignore_invalid_symbol currency calc_bars_count"),
+)
 
 private val visualSignatures = mapOf(
     "plot" to visual(1, "series title color linewidth style trackprice histbase offset join editable show_last display format precision force_overlay",
@@ -124,6 +130,7 @@ internal val pineInputSignatures = mapOf(
     "input.float" to pineSignature(1, "defval", "title", "minval", "maxval", "step", "tooltip", "inline", "group", "confirm", "display", "active"),
     "input.bool" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "confirm", "display", "active"),
     "input.string" to pineSignature(1, "defval", "title", "options", "tooltip", "inline", "group", "confirm", "display", "active"),
+    "input.symbol" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "confirm", "display", "active"),
     "input.session" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "confirm", "display", "active"),
     "input.timeframe" to visual(1, "defval title options tooltip inline group confirm display active", "options"),
     "input.color" to pineSignature(1, "defval", "title", "tooltip", "inline", "group", "confirm", "display", "active"),
@@ -424,7 +431,7 @@ private class PineCompiler(private val program: PineProgram) {
             "input.color" -> PineInputKind.COLOR
             "input.enum" -> PineInputKind.ENUM
             "input.timeframe" -> PineInputKind.TIMEFRAME
-            "input.string" -> PineInputKind.STRING
+            "input.string", "input.symbol" -> PineInputKind.STRING
             "input.session" -> PineInputKind.SESSION
             "input.source" -> if (source in pineSourceOptions) PineInputKind.SOURCE else return
             "input" -> when {
@@ -569,7 +576,7 @@ private class PineCompiler(private val program: PineProgram) {
                         visual(6, "plot1 plot2 top_value bottom_value top_color bottom_color title editable show_last fillgaps display") else visualSignatures[expr.name])?.also {
                         if (scope.parent != null) throw PineException("${expr.name} 必须在脚本顶层调用", expr.line)
                         if (++visuals > MAX_PINE_VISUAL_CALLS) throw PineException("绘图调用最多 $MAX_PINE_VISUAL_CALLS 个", expr.line)
-                    } ?: (if (expr.name == "request.security") visual(3, "symbol timeframe expression gaps lookahead ignore_invalid_symbol currency calc_bars_count", "ignore_invalid_symbol currency calc_bars_count") else null)
+                    } ?: pineRequestSignatures[expr.name]
                     ?: pineInputSignatures[expr.name] ?: pineFunctionSignatures[expr.name] ?: pineObjectSignatures[expr.name] ?: pineTableSignatures[expr.name]
                     ?: pineCollectionSignatures[expr.name]
                     ?: (if (expr.name == "array.get" && expr.arguments.size == 3) pineSignature(3, "id", "index", "column")

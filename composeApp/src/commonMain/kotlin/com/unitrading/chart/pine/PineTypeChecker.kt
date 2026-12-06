@@ -8,7 +8,7 @@ private data class ValueType(val kind: String, val qualifier: Qualifier = Qualif
 private data class TypeVariable(val name: String, val key: String, val type: ValueType, val limit: Qualifier?, val immutable: Boolean,
     val persistent: Boolean = false)
 internal sealed interface PineSecurityType {
-    data object Value : PineSecurityType
+    data class Value(val kind: String) : PineSecurityType
     data object BooleanValue : PineSecurityType
     data class Tuple(val items: List<PineSecurityType>) : PineSecurityType
 }
@@ -312,6 +312,8 @@ internal class PineTypeChecker(
         if (path.startsWith("barstate.")) return type("bool", Qualifier.SERIES)
         if (path.startsWith("timeframe.is")) return type("bool", Qualifier.SIMPLE)
         if (path in setOf("timeframe.period", "syminfo.ticker", "syminfo.tickerid", "syminfo.currency", "syminfo.timezone")) return type("string", Qualifier.SIMPLE)
+        if (path.startsWith("dayofweek.")) return type("int")
+        if (path in pineDateFields) return type("int", Qualifier.SERIES)
         if (path in setOf("timeframe.multiplier", "bar_index", "last_bar_index", "last_bar_time", "time", "time_close", "year")) return type("int", if (path == "timeframe.multiplier") Qualifier.SIMPLE else Qualifier.SERIES)
         if (path.startsWith("chart.") || path.startsWith("color.")) return type("color", if (path.startsWith("chart.")) Qualifier.SIMPLE else Qualifier.CONST)
         if (path.startsWith("display.")) return type("display")
@@ -340,19 +342,26 @@ internal class PineTypeChecker(
             integer("precision"); integer("max_bars_back"); integer("max_lines_count"); integer("max_labels_count"); integer("max_boxes_count")
             return type("void")
         }
-        if (call.name == "request.security") {
+        if (call.name in pineRequestSignatures) {
             requireType(arg("symbol"), "string", call.line, "request.security 的 symbol")
             requireType(arg("timeframe"), "string", call.line, "request.security 的 timeframe")
             for (name in listOf("gaps", "lookahead")) args[name]?.let { requireType(it, "enum", call.line, "request.security 的 $name") }
+            args["ignore_invalid_timeframe"]?.let { requireType(it, "bool", call.line, "ignore_invalid_timeframe") }
             val value = arg("expression")
             fun resultType(t: ValueType): PineSecurityType = when (t.kind) {
                 "bool" -> PineSecurityType.BooleanValue
                 "tuple" -> PineSecurityType.Tuple(t.items.map(::resultType))
-                else -> PineSecurityType.Value
+                else -> PineSecurityType.Value(t.kind.takeUnless { it == "unknown" || it == "na" } ?: "float")
             }
             if (value.kind !in setOf("int", "float", "bool", "string", "color", "tuple", "unknown"))
                 report("request.security 暂只支持基本类型和元组", call.line)
             if (checking) securityTypes["${scope.path}:${call.id}"] = resultType(value)
+            if (call.name == "request.security_lower_tf") {
+                fun lowerType(t: ValueType): ValueType = if (t.kind == "tuple")
+                    ValueType("tuple", Qualifier.SERIES, t.items.map(::lowerType))
+                else type("array<${t.kind.takeUnless { it == "unknown" || it == "na" } ?: "float"}>", Qualifier.SERIES)
+                return lowerType(value)
+            }
             return value.with(Qualifier.SERIES)
         }
         functions[call.name]?.let { fn ->
@@ -474,7 +483,7 @@ internal class PineTypeChecker(
             }
         }
         if (call.name.startsWith("input")) {
-            val kind = when (call.name) { "input.int" -> "int"; "input.float", "input.source" -> "float"; "input.bool" -> "bool"; "input.color" -> "color"; "input.string", "input.timeframe", "input.session" -> "string"; else -> arg("defval").kind }
+            val kind = when (call.name) { "input.int" -> "int"; "input.float", "input.source" -> "float"; "input.bool" -> "bool"; "input.color" -> "color"; "input.string", "input.timeframe", "input.session", "input.symbol", "input.symbol" -> "string"; else -> arg("defval").kind }
             if (call.name == "input.enum" && kind != "unknown" && enumValues.values.none { it.typeName == kind })
                 report("input.enum 需要枚举类型的默认值", call.line)
             val sourceInput = call.name == "input.source" || call.name == "input" && arg("defval").qualifier == Qualifier.SERIES
@@ -519,6 +528,24 @@ internal class PineTypeChecker(
                 args[name]?.let { requireType(it, "string", call.line, name) }
             }
             return type("int", Qualifier.SERIES)
+        }
+        if (call.name in pineDateFields) {
+            integer("time")
+            args["timezone"]?.let { requireType(it, "string", call.line, "timezone") }
+            return type("int", q)
+        }
+        if (call.name == "timestamp") {
+            pineTimestampFields.forEach { integer(it) }
+            for (name in listOf("timezone", "dateString")) args[name]?.let { requireType(it, "string", call.line, name) }
+            return type("int", if (args.containsKey("dateString") || args.size == 1) q else maxOf(q, Qualifier.SIMPLE))
+        }
+        if (call.name == "timeframe.in_seconds") {
+            args["timeframe"]?.let { requireType(it, "string", call.line, "timeframe") }
+            return type("int", maxOf(q, Qualifier.SIMPLE))
+        }
+        if (call.name == "timeframe.from_seconds") {
+            integer("seconds")
+            return type("string", q)
         }
         if (call.name == "timeframe.change") { requireType(arg("timeframe"), "string", call.line, "timeframe.change 的 timeframe"); return type("bool", Qualifier.SERIES) }
         if (call.name.startsWith("request.")) return type("float", Qualifier.SERIES)

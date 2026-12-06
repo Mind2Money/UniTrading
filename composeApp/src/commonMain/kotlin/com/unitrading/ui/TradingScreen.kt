@@ -584,9 +584,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             RangeDiagnosticDialog(rangeFeed, plugin.descriptor.environment, rangeCharts) { showRangeDiagnostics = false }
         }
         val pineSecurityRequests = remember(plugin) { mutableStateMapOf<String, Set<Timeframe>>() }
+        val pineCrossRequests = remember(plugin) { mutableStateMapOf<String, Set<Pair<String, Timeframe>>>() }
         val timeCharts = watchedCharts.filter { rangeTicksFor(it.id) == null }
         val securityCharts = timeCharts.flatMap { slot ->
-            pineSecurityRequests[slot.id].orEmpty().map { frame -> slot.copy(timeframe = frame) }
+            pineSecurityRequests[slot.id].orEmpty().map { frame -> slot.copy(timeframe = frame) } +
+                pineCrossRequests[slot.id].orEmpty().map { (symbol, frame) -> slot.copy(symbol = symbol, timeframe = frame) }
         }
         // Keep the visible charts first: requested Pine periods use the same broker subscription and session paths.
         val dataCharts = (timeCharts + securityCharts).distinct()
@@ -1500,7 +1502,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val pineSecurityFeeds = pineSecurityRequests[chartId].orEmpty().sortedBy { it.seconds }.associateWith { frame ->
                         key(frame) { displayedChartHistory(plugin, shownInstrument.symbol, frame, regularSession, market.revision).candles }
                     }
-                    DisposableEffect(plugin, chartId) { onDispose { pineSecurityRequests.remove(chartId) } }
+                    val pineCrossFeeds = pineCrossRequests[chartId].orEmpty().associateWith { (symbol, frame) ->
+                        key(symbol, frame) { displayedChartHistory(plugin, symbol, frame, regularSession, market.revision).candles }
+                    }
+                    DisposableEffect(plugin, chartId) {
+                        onDispose { pineSecurityRequests.remove(chartId); pineCrossRequests.remove(chartId) }
+                    }
                     val olderHistory = if (rangeBars != null) null else remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession, resetRevision) {
                         DesktopOlderHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, scope,
                             useCache = cacheProvider == CandleCacheProvider.TRADOVATE, writeCache = { span, bars, regular ->
@@ -1634,6 +1641,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
                             regularSession = regularSession,
                             pineSecurityFeeds = pineSecurityFeeds,
+                            pineCrossInstruments = catalog.instruments,
+                            pineCrossFeeds = pineCrossFeeds,
+                            onPineCrossRequests = { requests ->
+                                if (pineCrossRequests[chartId].orEmpty() != requests) {
+                                    if (requests.isEmpty()) pineCrossRequests.remove(chartId) else pineCrossRequests[chartId] = requests
+                                }
+                            },
                             pineElectronicSession = !regularSession && plugin.descriptor.environment.isRithmicChartSource && usesCmeElectronicSession(shownInstrument.symbol),
                             onPineSecurityRequests = { frames ->
                                 if (pineSecurityRequests[chartId].orEmpty() != frames) {

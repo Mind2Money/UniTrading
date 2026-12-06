@@ -25,6 +25,7 @@ internal data class PineResolution(val unit: PineResolutionUnit, val count: Int)
     }
     /** Daily bars are the common source for calendar aggregation on both brokers and in replay. */
     val sourceFrame: Timeframe get() = if (aggregated) Timeframe.D1 else nominalFrame
+    val secondsForPine: Int get() = if (unit == PineResolutionUnit.MONTH) count * 2_629_800 else nominalFrame.seconds
     val isIntraday get() = unit == PineResolutionUnit.SECOND || unit == PineResolutionUnit.MINUTE
 
     companion object {
@@ -34,6 +35,27 @@ internal data class PineResolution(val unit: PineResolutionUnit, val count: Int)
             else -> PineResolution(PineResolutionUnit.MINUTE, frame.seconds / Timeframe.MINUTE)
         }
     }
+}
+
+private val secondsFrames = sequence {
+    for (seconds in listOf(1, 5, 10, 15, 30, 45)) yield(PineResolution(PineResolutionUnit.SECOND, seconds))
+    for (minutes in 1 until 1440) yield(PineResolution(PineResolutionUnit.MINUTE, minutes))
+    for (days in 1..365) yield(PineResolution(PineResolutionUnit.DAY, days))
+    for (weeks in 1..52) yield(PineResolution(PineResolutionUnit.WEEK, weeks))
+    for (months in 1..12) yield(PineResolution(PineResolutionUnit.MONTH, months))
+}.sortedWith(compareBy<PineResolution> { it.secondsForPine }.thenBy { it.unit.ordinal }).toList()
+
+internal fun pineFrameFromSeconds(seconds: Int): String {
+    var low = 0
+    var high = secondsFrames.size
+    while (low < high) {
+        val mid = (low + high) ushr 1
+        if (secondsFrames[mid].secondsForPine < seconds) low = mid + 1 else high = mid
+    }
+    if (secondsFrames.getOrNull(low)?.secondsForPine == seconds) {
+        while (secondsFrames.getOrNull(low + 1)?.secondsForPine == seconds) low++
+    }
+    return secondsFrames.getOrElse(low) { PineResolution(PineResolutionUnit.MONTH, 12) }.period
 }
 
 internal fun pineParseResolution(value: String): PineResolution? {

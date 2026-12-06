@@ -32,12 +32,13 @@ internal val pineArraySignatures: Map<String, PineSignature> = buildMap {
     put("str.split", pineSignature(2, "source", "separator"))
 }
 
-internal class PineArray(val type: String, internal val values: MutableList<Any?>)
+internal class PineArray(val type: String, internal val values: ArrayDeque<Any?>)
 
 /** Array references and their contents are isolated to one indicator replay. */
 internal class PineArrays(private val objects: PineObjects, private val version: Int) {
     private var allocations = 0
     private var elements = 0
+    private var requestedAllocations = 0
     private val allocated = mutableListOf<PineArray>()
 
     /** Preserve aliases while separating mutable array contents across realtime forks. */
@@ -45,9 +46,10 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         val copy = PineArrays(newObjects, version)
         copy.allocations = allocations
         copy.elements = elements
+        copy.requestedAllocations = requestedAllocations
         val references = mutableMapOf<PineArray, PineArray>()
         allocated.forEach { original ->
-            val cloned = PineArray(original.type, original.values.toMutableList())
+            val cloned = PineArray(original.type, ArrayDeque(original.values))
             copy.allocated.add(cloned)
             references[original] = cloned
         }
@@ -60,7 +62,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         }
         val target = existing?.takeIf { it.type == type } ?: run {
             if (++allocations > MAX_ARRAY_ALLOCATIONS) throw PineException("数组总量超过限制", line)
-            PineArray(type, mutableListOf()).also(allocated::add)
+            PineArray(type, ArrayDeque()).also(allocated::add)
         }
         val nextCount = elements - target.values.size + values.size
         if (values.size > MAX_ARRAY_SIZE || nextCount > MAX_ARRAY_ELEMENTS) throw PineException("数组容量超过限制", line)
@@ -73,13 +75,14 @@ internal class PineArrays(private val objects: PineObjects, private val version:
     fun requireArray(value: Any?, line: Int): PineArray = value as? PineArray
         ?: throw PineException("需要有效的数组对象", line)
 
-    fun create(type: String, data: List<Any?>, line: Int, charge: (Int) -> Unit): PineArray {
+    fun create(type: String, data: List<Any?>, line: Int, charge: (Int) -> Unit, requested: Boolean = false): PineArray {
         val args = PineArgs(line, emptyMap())
         data.forEach { validate(type, it, args) }
-        if (++allocations > MAX_ARRAY_ALLOCATIONS || data.size > MAX_ARRAY_SIZE || elements + data.size > MAX_ARRAY_ELEMENTS)
+        val overLimit = if (requested) ++requestedAllocations > 8 * MAX_PINE_BARS else ++allocations > MAX_ARRAY_ALLOCATIONS
+        if (overLimit || data.size > MAX_ARRAY_SIZE || elements + data.size > MAX_ARRAY_ELEMENTS)
             args.error("数组容量超过限制")
         elements += data.size; charge(data.size)
-        return PineArray(type, data.toMutableList()).also(allocated::add)
+        return PineArray(type, ArrayDeque(data)).also(allocated::add)
     }
 
     fun call(name: String, args: PineArgs, charge: (Int) -> Unit, elementType: String? = null): Any? {
@@ -102,7 +105,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             if (++allocations > MAX_ARRAY_ALLOCATIONS || elements + size > MAX_ARRAY_ELEMENTS) args.error("数组总量超过限制")
             elements += size
             charge(size)
-            return PineArray(type, MutableList(size) { initial }).also(allocated::add)
+            return PineArray(type, ArrayDeque(List(size) { initial })).also(allocated::add)
         }
         val array = requireArray(args["id"], args.line)
         val values = array.values
@@ -134,25 +137,25 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             }
             "array.get" -> values[index()]
             "array.set" -> { validate(array.type, args["value"], args); values[index()] = args["value"]; null }
-            "array.remove" -> { val i = index(); charge(values.size - i); elements--; values.removeAt(i) }
+            "array.remove" -> { val i = index(); charge(1 + minOf(i, values.lastIndex - i)); elements--; values.removeAt(i) }
             "array.shift" -> {
                 if (values.isEmpty()) args.error("不能从空数组取出元素")
-                charge(values.size); elements--; values.removeAt(0)
+                elements--; values.removeFirst()
             }
             "array.pop" -> {
                 if (values.isEmpty()) args.error("不能从空数组取出元素")
-                elements--; values.removeAt(values.lastIndex)
+                elements--; values.removeLast()
             }
             "array.clear" -> { charge(values.size); elements -= values.size; values.clear(); null }
             "array.unshift", "array.insert" -> {
                 validate(array.type, args["value"], args)
                 val position = if (name == "array.unshift") 0 else index(allowEnd = true)
-                reserve(1); charge(values.size - position); values.add(position, args["value"]); null
+                reserve(1); charge(1 + minOf(position, values.size - position)); values.add(position, args["value"]); null
             }
             "array.copy" -> {
                 if (++allocations > MAX_ARRAY_ALLOCATIONS || elements + values.size > MAX_ARRAY_ELEMENTS) args.error("数组总量超过限制")
                 elements += values.size; charge(values.size)
-                PineArray(array.type, values.toMutableList()).also(allocated::add)
+                PineArray(array.type, ArrayDeque(values)).also(allocated::add)
             }
             "array.concat" -> {
                 val other = requireArray(args["array_id"], args.line)
@@ -190,7 +193,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
                 } else {
                     if (++allocations > MAX_ARRAY_ALLOCATIONS || elements + positions.size > MAX_ARRAY_ELEMENTS) args.error("数组容量超过限制")
                     elements += positions.size
-                    PineArray("int", positions.map { it.toDouble() as Any? }.toMutableList()).also(allocated::add)
+                    PineArray("int", ArrayDeque(positions.map { it.toDouble() })).also(allocated::add)
                 }
             }
             "array.fill" -> {

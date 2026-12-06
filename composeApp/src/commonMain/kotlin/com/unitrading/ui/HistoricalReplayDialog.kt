@@ -1053,6 +1053,28 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             if (useSource) product.revealed(replayEnd) else emptyList()
                         }
                         var pineFrames by remember(recordId, id, instrument.symbol) { mutableStateOf<Set<Timeframe>>(emptySet()) }
+                        var pineCrossRequests by remember(recordId, id, instrument.symbol) {
+                            mutableStateOf<Set<Pair<String, Timeframe>>>(emptySet())
+                        }
+                        val pineCrossFeeds = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
+                        val pineCrossUnavailable = mutableMapOf<Pair<String, Timeframe>, String>()
+                        for ((symbol, target) in pineCrossRequests) {
+                            val pair = symbol to target
+                            val other = products.firstOrNull { it.instrument.symbol == symbol }
+                            if (other == null || target.seconds < sourceFrame.seconds || target.seconds >= Timeframe.DAY ||
+                                target.seconds % sourceFrame.seconds != 0) {
+                                pineCrossUnavailable[pair] = "跨品种回放需要已选期货及可由回放原始周期合成的日内周期"
+                                continue
+                            }
+                            val raw = other.revealed(replayEnd)
+                            val electronicTarget = !cellRegular && target.seconds >= Timeframe.HOUR &&
+                                historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(symbol)
+                            val bars = runCatching {
+                                replayChartBars(raw, raw.lastIndex, sourceFrame, target, symbol, cellRegular, electronicTarget)
+                            }.getOrNull()
+                            if (bars.isNullOrEmpty()) pineCrossUnavailable[pair] = "所请求品种在当前回放时间没有可用 K 线"
+                            else pineCrossFeeds[pair] = bars
+                        }
                         val pineRevealed = remember(product, product.bars, product.earlier, replayEnd) { product.revealed(replayEnd) }
                         val pineDailyEnd = (replayEnd / dayMs + 2) * dayMs
                         val pineDailyStart = firstDaily ?: product.bars.firstOrNull()?.let { it.timeMs / dayMs * dayMs }
@@ -1180,6 +1202,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     pineSecurityFeeds = pineFeeds, pineReplayPartialFrames = pinePartial, pineUnavailableFrames = pineUnavailable,
                                     pineElectronicSession = !cellRegular && historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(instrument.symbol),
                                     onPineSecurityRequests = { pineFrames = it },
+                                    pineCrossInstruments = products.map { it.instrument },
+                                    pineCrossFeeds = pineCrossFeeds, pineCrossUnavailable = pineCrossUnavailable,
+                                    onPineCrossRequests = { pineCrossRequests = it },
                                     showNavigation = false, showWatermark = true, chartTimeZone = input.zone,
                                     tradingDayDivider = tradingDayDivider, regularSession = cellRegular))
                             if (!useSource && visible.isEmpty()) Surface(Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.small,

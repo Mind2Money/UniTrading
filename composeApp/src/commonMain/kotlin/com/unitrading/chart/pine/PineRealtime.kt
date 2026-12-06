@@ -26,6 +26,7 @@ internal class PineRealtimeSession(
     private var lastResult: PineResult? = null
     private var lastFeeds: Map<Timeframe, List<Candle>>? = null
     private var lastRequested: Set<Timeframe> = emptySet()
+    private var lastCrossRequested: Set<Pair<String, Timeframe>> = emptySet()
     private var lastSecurityOptions: List<Any>? = null
 
     fun update(candles: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext? = null): PineResult? {
@@ -36,12 +37,13 @@ internal class PineRealtimeSession(
         }
         checkCancelled()
         val options = security?.let {
-            val clock = if (it.replay) it.asOf else if (lastRequested.any { frame -> frame.seconds < timeframe.seconds }) it.asOf?.div(1000L) else null
-            listOf(it.regular, it.electronic, it.replay, it.replayPartialFrames, it.unavailable, clock ?: -1L)
+            val clock = if (it.replay) it.asOf else if ((lastRequested.any { it.seconds < timeframe.seconds } || lastCrossRequested.any { it.second.seconds < timeframe.seconds })) it.asOf?.div(1000L) else null
+            listOf(it.regular, it.electronic, it.replay, it.replayPartialFrames, it.unavailable, it.crossFeeds, it.crossUnavailable, it.instruments, clock ?: -1L)
         }
         if (script.securityTypes.isNotEmpty() && (lastFeeds != security?.feeds || lastSecurityOptions != options)) {
             val result = rebuild(sample, realtime, lastConfirmed, security)
             lastFeeds = security?.feeds; lastSecurityOptions = options; lastRequested = security?.requested?.toSet().orEmpty()
+            lastCrossRequested = security?.crossRequested?.toSet().orEmpty()
             return result
         }
         val previous = bars
@@ -55,10 +57,12 @@ internal class PineRealtimeSession(
             if (!open) {
                 if (sample != previous || realtime && !lastConfirmed) return rebuild(sample, realtime, lastConfirmed, security)
                 security?.requested?.addAll(lastRequested)
+                security?.crossRequested?.addAll(lastCrossRequested)
                 return lastResult
             }
             if (sample.last() == previous.last() && !lastConfirmed) {
                 security?.requested?.addAll(lastRequested)
+                security?.crossRequested?.addAll(lastCrossRequested)
                 return lastResult
             }
             val runtime = requireNotNull(committed).checkpoint(sample, security)
@@ -71,6 +75,7 @@ internal class PineRealtimeSession(
             if (lastConfirmed) committed = runtime
             lastResult = result
             lastRequested = security?.requested?.toSet().orEmpty()
+            lastCrossRequested = security?.crossRequested?.toSet().orEmpty()
             return result
         }
 
@@ -104,6 +109,7 @@ internal class PineRealtimeSession(
         seeds = nextSeeds
         lastResult = result
         lastRequested = security?.requested?.toSet().orEmpty()
+        lastCrossRequested = security?.crossRequested?.toSet().orEmpty()
         return result
     }
 
@@ -132,6 +138,7 @@ internal class PineRealtimeSession(
         seeds = nextSeeds
         lastResult = result
         lastRequested = security?.requested?.toSet().orEmpty()
+        lastCrossRequested = security?.crossRequested?.toSet().orEmpty()
         return result
     }
 }
