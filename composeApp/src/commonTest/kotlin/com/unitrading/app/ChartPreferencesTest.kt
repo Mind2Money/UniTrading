@@ -171,10 +171,13 @@ class ChartPreferencesTest {
         val settings = ChartPreferencesController(store)
         assertTrue(settings.setChartLegendCollapsed("main", true))
         assertTrue(settings.setChartLegendCollapsed("split1", false))
+        assertTrue(settings.setChartIndicatorListCollapsed("main", false))
+        assertTrue(settings.setChartIndicatorListCollapsed("split1", true))
         val restored = ChartPreferencesController(store).preferences.value
         assertEquals(true, restored.chartLegendCollapsed["main"])
         assertEquals(false, restored.chartLegendCollapsed["split1"])
         assertNull(restored.chartLegendCollapsed["c1"])
+        assertEquals(mapOf("main" to false, "split1" to true), restored.chartIndicatorListCollapsed)
     }
 
     @Test fun axisSettingsAreImmediateAndPersistWithOlderChartPreferences() = runTest {

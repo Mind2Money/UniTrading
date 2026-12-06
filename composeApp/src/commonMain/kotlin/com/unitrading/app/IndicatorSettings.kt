@@ -2,6 +2,7 @@ package com.unitrading.app
 
 import com.unitrading.chart.IndicatorConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -35,23 +36,37 @@ class IndicatorController(private val store: SnapshotStore) {
         IndicatorSettings()
     })
 
-    suspend fun apply(value: IndicatorSettings): Boolean = mutex.withLock {
+    suspend fun apply(value: IndicatorSettings): Boolean = mutex.withLock { save(value) }
+
+    /** Change the latest stack so actions from different chart surfaces cannot overwrite each other. */
+    internal suspend fun update(edit: (List<IndicatorConfig>) -> List<IndicatorConfig>): Boolean = mutex.withLock {
+        val next = edit(settings.value.indicators)
+        if (next.size > IndicatorSettings.MAX_INDICATORS) {
+            error.value = "当前图表最多可添加 ${IndicatorSettings.MAX_INDICATORS} 个指标。"
+            return@withLock false
+        }
+        save(IndicatorSettings(next))
+    }
+
+    private suspend fun save(value: IndicatorSettings): Boolean {
         value.validate()
-        if (value == settings.value) return@withLock true
+        if (value == settings.value) return true
         val before = settings.value
-        try {
-            withContext(Dispatchers.Default) { store.write("indicators-v1", Json.encodeToString(value)) }
-            settings.value = value
-            history.addLast(before)
-            if (history.size > 100) history.removeFirst()
-            redoHistory.clear()
-            canUndo.value = true
-            canRedo.value = false
-            onRecorded?.invoke()
-            error.value = null
-            true
-        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-        catch (_: Exception) { error.value = "指标保存失败，请检查存储后重试。"; false }
+        return withContext(NonCancellable) {
+            try {
+                withContext(Dispatchers.Default) { store.write("indicators-v1", Json.encodeToString(value)) }
+                settings.value = value
+                history.addLast(before)
+                if (history.size > 100) history.removeFirst()
+                redoHistory.clear()
+                canUndo.value = true
+                canRedo.value = false
+                onRecorded?.invoke()
+                error.value = null
+                true
+            } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (_: Exception) { error.value = "指标保存失败，请检查存储后重试。"; false }
+        }
     }
 
     suspend fun undo(): Boolean = mutex.withLock {

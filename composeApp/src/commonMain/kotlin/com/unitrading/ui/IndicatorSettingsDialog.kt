@@ -1,6 +1,8 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -16,10 +18,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.IndicatorController
-import com.unitrading.app.IndicatorSettings
 import com.unitrading.broker.parseFixed
 import com.unitrading.chart.*
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
@@ -31,11 +31,9 @@ import com.unitrading.chart.pine.compilePine
 import com.unitrading.chart.pine.pineScriptError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.random.Random
 
 internal data class ReferenceLevelDraft(val value: String = "", val color: String = DEFAULT_INDICATOR_GUIDE_COLOR) {
     fun parse(): Double? = parseFixed(value.trim(), 2)?.let { it / 100.0 }?.takeIf { it in 0.0..100.0 }
@@ -86,125 +84,92 @@ internal data class IndicatorDraft(
             pineSource = config.pineSource,
             pineInputs = config.pineInputs,
         )
-        fun new(kind: IndicatorKind) = from(IndicatorConfig(Random.nextLong().toULong().toString(16), kind,
-            pineSource = DEFAULT_PINE_SOURCE.takeIf { kind == IndicatorKind.PINE }))
     }
-}
-
-internal fun List<IndicatorDraft>.toSettings(): IndicatorSettings? {
-    val configs = map { it.toConfig() ?: return null }
-    return IndicatorSettings(configs).takeIf { runCatching { it.validate() }.isSuccess }
 }
 
 private enum class IndicatorSavePhase { CHECKING_PINE, SAVING }
 
-private data class PineSaveFailure(val id: String, val source: String?, val inputs: Map<String, String>, val message: String)
-
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun IndicatorSettingsDialog(controller: IndicatorController, onDismiss: () -> Unit) {
-    val saved by controller.settings.collectAsState()
-    var drafts by remember { mutableStateOf(saved.indicators.map(IndicatorDraft::from)) }
+internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String, title: String, onDismiss: () -> Unit) {
+    val current by controller.settings.collectAsState()
+    val config = current.indicators.firstOrNull { it.id == id }
+    if (config == null) {
+        LaunchedEffect(id) { onDismiss() }
+        return
+    }
+    val index = remember(id) { current.indicators.indexOf(config) }
+    var draft by remember(id) { mutableStateOf(IndicatorDraft.from(config)) }
     val error by controller.error.collectAsState()
     val scope = rememberCoroutineScope()
-    var savePhase by remember { mutableStateOf<IndicatorSavePhase?>(null) }
-    var pineFailure by remember { mutableStateOf<PineSaveFailure?>(null) }
-    var editingColor by remember { mutableStateOf<Pair<Int, String>?>(null) }
-    var editingReferenceColor by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var editingPineColor by remember { mutableStateOf<Pair<Int, PineInputSpec>?>(null) }
-    val viewport = rememberReorderViewport()
-    val settings = remember(drafts) { drafts.toSettings() }
-    val colors = TradingColors
+    var savePhase by remember(id) { mutableStateOf<IndicatorSavePhase?>(null) }
+    var pineFailure by remember(id) { mutableStateOf<String?>(null) }
+    var editingColor by remember(id) { mutableStateOf<String?>(null) }
+    var editingReferenceColor by remember(id) { mutableStateOf<Int?>(null) }
+    var editingPineColor by remember(id) { mutableStateOf<PineInputSpec?>(null) }
+    val candidate = remember(draft) { draft.toConfig() }
     val saving = savePhase == IndicatorSavePhase.SAVING
 
-    fun changeDrafts(value: List<IndicatorDraft>) {
-        if (savePhase == IndicatorSavePhase.SAVING) return
-        pineFailure?.let { failure ->
-            if (value.none { it.id == failure.id && it.pineSource == failure.source && it.pineInputs == failure.inputs }) pineFailure = null
+    fun update(next: IndicatorDraft) {
+        if (!saving && next != draft) {
+            draft = next
+            pineFailure = null
         }
-        drafts = value
     }
-    fun update(value: IndicatorDraft) = changeDrafts(drafts.map { if (it.id == value.id) value else it })
     fun save() {
         if (savePhase != null || pineFailure != null) return
-        val snapshot = drafts
-        val candidate = snapshot.toSettings() ?: return
-        val hasPine = candidate.indicators.any { it.kind == IndicatorKind.PINE }
-        savePhase = if (hasPine) IndicatorSavePhase.CHECKING_PINE else IndicatorSavePhase.SAVING
+        val next = candidate ?: return
+        val snapshot = draft
+        val pine = next.kind == IndicatorKind.PINE
+        savePhase = if (pine) IndicatorSavePhase.CHECKING_PINE else IndicatorSavePhase.SAVING
         scope.launch {
             try {
-                if (hasPine) {
+                if (pine) {
                     val failure = withContext(Dispatchers.Default) {
-                        candidate.indicators.firstNotNullOfOrNull { config ->
-                            ensureActive()
-                            if (config.kind != IndicatorKind.PINE) return@firstNotNullOfOrNull null
-                            val source = config.pineSource ?: DEFAULT_PINE_SOURCE
-                            pineScriptError(source, config.pineInputs)?.let { PineSaveFailure(config.id, config.pineSource, config.pineInputs, it) }
-                        }
+                        pineScriptError(next.pineSource ?: DEFAULT_PINE_SOURCE, next.pineInputs)
                     }
-                    // The form remains editable during compilation. Never commit an older draft.
-                    if (drafts != snapshot) return@launch
+                    if (draft != snapshot) return@launch
                     if (failure != null) {
                         pineFailure = failure
                         return@launch
                     }
                     savePhase = IndicatorSavePhase.SAVING
                 }
-                if (controller.apply(candidate)) onDismiss()
+                if (controller.update { indicators ->
+                    indicators.map { if (it.id == id) next.copy(visible = it.visible) else it }
+                }) onDismiss()
             } finally {
                 savePhase = null
             }
         }
     }
-
-    FormDialog("图表指标", if (savePhase == IndicatorSavePhase.CHECKING_PINE) "校验中" else "保存",
-        settings != null && savePhase == null && pineFailure == null, ::save, {
-            if (savePhase != IndicatorSavePhase.SAVING) {
-                scope.coroutineContext.cancelChildren()
-                onDismiss()
-            }
-        }, "indicator-settings", "indicators-cancel", "indicators-save", dismissEnabled = !saving) {
-        val failure = pineFailure
-        val failedIndex = if (failure != null) drafts.indexOfFirst { it.id == failure.id } else -1
-        // Keep the failed script and line visible even when the editor is off-screen or the IME is open.
-        if (failure != null && failedIndex >= 0) {
-            Text("Pine ${failedIndex + 1} · ${failure.message}", Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                .testTag("indicator-pine-error").semantics { liveRegion = LiveRegionMode.Polite },
-                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    val dismiss = {
+        if (!saving) {
+            scope.coroutineContext.cancelChildren()
+            onDismiss()
         }
-        Column(Modifier.weight(1f).then(viewport.scrolling).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("设置仅应用于当前图表，切换该图表的品种或周期后继续保留。", style = MaterialTheme.typography.bodyMedium, color = colors.Muted)
-            Text("添加指标", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                IndicatorKind.entries.forEach { kind ->
-                    AssistChip({ changeDrafts(drafts + IndicatorDraft.new(kind)) }, { Text(kind.label) }, Modifier.testTag("add-indicator-${kind.name}"),
-                        enabled = !saving && drafts.size < IndicatorSettings.MAX_INDICATORS,
-                        leadingIcon = { Icon(AppIcons.Add, contentDescription = kind.title, Modifier.size(AssistChipDefaults.IconSize)) })
-                }
-            }
-            if (drafts.isEmpty()) EmptyState("尚未添加指标", "点击上方指标，可添加多个并分别设置参数、线条颜色、线宽和线型。", icon = AppIcons.Tune)
-            else ReorderableColumn(viewport, drafts, { it.id }, { it.kind.label }, ::changeDrafts, spacing = 12.dp, heldShape = MaterialTheme.shapes.medium) { card ->
-                val index = card.index
-                IndicatorEditor(index, card.value, card.grip,
-                    pineError = failure?.takeIf { it.id == card.value.id }?.message,
-                    saving = saving,
-                    onChange = ::update,
-                    onRemove = { if (!card.dragging) changeDrafts(drafts.filterNot { it.id == card.value.id }) },
-                    onPickColor = { line -> if (savePhase != IndicatorSavePhase.SAVING) editingColor = index to line },
-                    onPickReferenceColor = { row -> if (savePhase != IndicatorSavePhase.SAVING) editingReferenceColor = index to row },
-                    onPickPineColor = { spec -> if (savePhase != IndicatorSavePhase.SAVING) editingPineColor = index to spec })
-            }
+    }
+    FormDialog("$title 设置", if (savePhase == IndicatorSavePhase.CHECKING_PINE) "校验中" else "保存",
+        candidate != null && savePhase == null && pineFailure == null, ::save, dismiss,
+        "indicator-settings", "indicators-cancel", "indicators-save", dismissEnabled = !saving) {
+        pineFailure?.let {
+            Text(it, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                .testTag("indicator-pine-error").semantics { liveRegion = LiveRegionMode.Polite },
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp)) {
+            IndicatorEditor(index, draft, pineFailure, saving, ::update,
+                onPickColor = { if (!saving) editingColor = it },
+                onPickReferenceColor = { if (!saving) editingReferenceColor = it },
+                onPickPineColor = { if (!saving) editingPineColor = it })
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         }
-        editingColor?.let { (index, line) ->
-            val draft = drafts.getOrNull(index) ?: return@let
-            ColorPicker("${draft.kind.label} ${line}颜色", parseHexColor(draft.colors[line]) ?: colors.Accent, { editingColor = null }) { value ->
+        editingColor?.let { line ->
+            ColorPicker("${draft.kind.label} ${line}颜色", parseHexColor(draft.colors[line]) ?: TradingColors.Accent, { editingColor = null }) { value ->
                 update(draft.copy(colors = draft.colors + (line to colorHex(value))))
                 editingColor = null
             }
         }
-        editingReferenceColor?.let { (index, rowIndex) ->
-            val draft = drafts.getOrNull(index) ?: return@let
+        editingReferenceColor?.let { rowIndex ->
             val row = draft.referenceLevels.getOrNull(rowIndex) ?: return@let
             ColorPicker("RSI 参考线 ${rowIndex + 1} 颜色", parseHexColor(row.color) ?: parseHexColor(DEFAULT_INDICATOR_GUIDE_COLOR)!!,
                 { editingReferenceColor = null }) { value ->
@@ -214,10 +179,9 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, onDismiss:
                 editingReferenceColor = null
             }
         }
-        editingPineColor?.let { (index, spec) ->
-            val draft = drafts.getOrNull(index) ?: return@let
+        editingPineColor?.let { spec ->
             val old = draft.pineInputs[spec.key] ?: spec.defaultValue
-            ColorPicker(spec.title, parseHexColor(old.take(7)) ?: colors.Accent, { editingPineColor = null }) { value ->
+            ColorPicker(spec.title, parseHexColor(old.take(7)) ?: TradingColors.Accent, { editingPineColor = null }) { value ->
                 val alpha = if (old.matches(Regex("#[0-9a-fA-F]{8}"))) old.takeLast(2) else ""
                 update(draft.copy(pineInputs = draft.pineInputs + (spec.key to (colorHex(value) + alpha))))
                 editingPineColor = null
@@ -231,11 +195,9 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, onDismiss:
 private fun IndicatorEditor(
     index: Int,
     draft: IndicatorDraft,
-    grip: Modifier,
     pineError: String?,
     saving: Boolean,
     onChange: (IndicatorDraft) -> Unit,
-    onRemove: () -> Unit,
     onPickColor: (String) -> Unit,
     onPickReferenceColor: (Int) -> Unit,
     onPickPineColor: (PineInputSpec) -> Unit,
@@ -246,23 +208,7 @@ private fun IndicatorEditor(
     val isPine = draft.kind == IndicatorKind.PINE
     val config = if (isPine) null else remember(draft) { draft.toConfig() }
     Surface(Modifier.fillMaxWidth().testTag("indicator-$index"), shape = MaterialTheme.shapes.medium, color = scheme.surfaceContainerHighest) {
-        Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // The icon lines up with the fields below; its touch target overhangs the card padding.
-                Row(Modifier.weight(1f).offset(x = (-12).dp).then(grip), verticalAlignment = Alignment.CenterVertically) {
-                    ReorderGrip("indicator-drag-$index")
-                    Column(Modifier.weight(1f)) {
-                        Text(if (isPine) "Pine ${index + 1}" else config?.label ?: draft.kind.label, style = type.titleSmall)
-                        if (!isPine) Text(draft.kind.title + if (draft.kind.pane == IndicatorPane.OVERLAY) " · 叠加在 K 线上" else " · 独立副图", style = type.bodySmall, color = colors.Muted)
-                    }
-                }
-                ActionIcon(AppIcons.Delete, "移除 ${draft.kind.label}", "remove-indicator-$index", enabled = !saving, onClick = onRemove)
-            }
-            Row(Modifier.padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("显示", Modifier.weight(1f), style = type.bodyMedium)
-                Switch(draft.visible, { onChange(draft.copy(visible = it)) },
-                    Modifier.testTag("indicator-visible-$index").semantics { contentDescription = "显示${draft.kind.label}" }, enabled = !saving)
-            }
+        Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (isPine) {
                 PineSourceEditor(index, draft.pineSource ?: DEFAULT_PINE_SOURCE, draft.pineInputs, pineError, saving,
                     onSource = { onChange(draft.copy(pineSource = it, pineInputs = emptyMap())) },

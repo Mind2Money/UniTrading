@@ -303,8 +303,8 @@ class ChartWindowsUiTest {
         assertTrue(broker.watched.last().contains("OTHRZ6" to m15))
         compose.onNodeWithTag("chart-indicators").performClick()
         compose.onNodeWithTag("add-indicator-MA").performClick()
-        compose.onNodeWithTag("indicators-save").performClick()
         compose.waitUntil(5_000) { runtime.indicatorsForChart("split1").settings.value.indicators.size == 1 }
+        compose.onNodeWithTag("close-indicator-picker").performClick()
         assertTrue(runtime.indicatorsForChart(MAIN_CHART).settings.value.indicators.isEmpty())
         compose.onNodeWithTag("review-order").performClick()
         confirmOrder(1)
@@ -334,8 +334,8 @@ class ChartWindowsUiTest {
         render()
         compose.onNodeWithTag("chart-indicators").performClick()
         compose.onNodeWithTag("add-indicator-MA").performClick()
-        compose.onNodeWithTag("indicators-save").performClick()
         compose.waitUntil(5_000) { runtime.indicatorsForChart(MAIN_CHART).settings.value.indicators.size == 1 }
+        compose.onNodeWithTag("close-indicator-picker").performClick()
         newChart()
         compose.waitUntil(5_000) { "chart-c1" in windows.open }
         assertEquals(runtime.indicatorsForChart(MAIN_CHART).settings.value, runtime.indicatorsForChart("c1").settings.value)

@@ -1,0 +1,293 @@
+package com.unitrading.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.unitrading.app.IndicatorController
+import com.unitrading.app.IndicatorLibrary
+import com.unitrading.app.IndicatorSettings
+import com.unitrading.app.newIndicatorId
+import com.unitrading.chart.IndicatorConfig
+import com.unitrading.chart.IndicatorKind
+import com.unitrading.chart.indicatorTitle
+import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
+import kotlinx.coroutines.launch
+
+private enum class IndicatorSection(val label: String, val tag: String) {
+    FAVORITES("收藏指标", "favorites"), BUILT_IN("内置指标", "built-in"), PINE("Pine 指标", "pine")
+}
+
+private data class IndicatorFeedback(val text: String, val isError: Boolean)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun IndicatorPickerDialog(controller: IndicatorController, library: IndicatorLibrary, onDismiss: () -> Unit) {
+    val shelf by library.settings.collectAsState()
+    val chart by controller.settings.collectAsState()
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val colors = MaterialTheme.colorScheme
+    var section by remember { mutableStateOf(IndicatorSection.FAVORITES) }
+    var query by remember { mutableStateOf("") }
+    var source by remember { mutableStateOf("") }
+    var working by remember { mutableStateOf(false) }
+    var sorting by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf<IndicatorFeedback?>(null) }
+    val chartFull = chart.indicators.size >= IndicatorSettings.MAX_INDICATORS
+
+    fun changeSource(value: String) {
+        if (value.length > MAX_PINE_SOURCE_LENGTH) {
+            feedback = IndicatorFeedback("Pine 源码最多 $MAX_PINE_SOURCE_LENGTH 个字符。", true)
+        } else {
+            source = value.removePrefix("\uFEFF")
+            feedback = null
+        }
+    }
+    val importFile = rememberPineFilePicker { result ->
+        if (!working) result.fold(::changeSource) {
+            feedback = IndicatorFeedback((it as? IllegalArgumentException)?.message ?: "无法读取该文件。", true)
+        }
+    }
+    fun perform(success: String? = null, action: suspend () -> String?) {
+        if (working) return
+        working = true
+        feedback = null
+        scope.launch {
+            try {
+                val error = action()
+                feedback = if (error != null) IndicatorFeedback(error, true) else success?.let { IndicatorFeedback(it, false) }
+            } finally {
+                working = false
+            }
+        }
+    }
+
+    Dialog({ if (!working) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false)) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp).imePadding(), contentAlignment = Alignment.Center) {
+            val narrow = maxWidth < 540.dp
+            val height = minOf(maxHeight * if (narrow) .98f else .88f, 660.dp)
+            Surface(Modifier.widthIn(max = 820.dp).fillMaxWidth().height(height).testTag("indicator-picker"),
+                shape = MaterialTheme.shapes.large, color = colors.surface, tonalElevation = 4.dp) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxWidth().height(58.dp).padding(start = 20.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("指标", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                        if (chart.indicators.size > 1) ActionIcon(AppIcons.DragIndicator, "调整指标顺序", "indicator-sort",
+                            enabled = !working, onClick = { sorting = true })
+                        ActionIcon(AppIcons.Close, "关闭指标", "close-indicator-picker", enabled = !working, onClick = onDismiss)
+                    }
+                    HorizontalDivider()
+                    Row(Modifier.weight(1f).fillMaxWidth()) {
+                        Column(Modifier.width(if (narrow) 78.dp else 166.dp).fillMaxHeight()
+                            .background(colors.surfaceContainerLow).verticalScroll(rememberScrollState())
+                            .padding(horizontal = if (narrow) 5.dp else 10.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (item in IndicatorSection.entries) {
+                                IndicatorSectionButton(item, selected = section == item, compact = narrow, enabled = !working) {
+                                    section = item
+                                    query = ""
+                                    feedback = null
+                                }
+                            }
+                        }
+                        VerticalDivider()
+                        Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = if (narrow) 10.dp else 20.dp)) {
+                            if (section != IndicatorSection.PINE) {
+                                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp)
+                                    .testTag("indicator-search"), label = { Text("搜索指标") }, singleLine = true,
+                                    leadingIcon = { Icon(AppIcons.Search, contentDescription = null) })
+                            }
+                            val currentFeedback = feedback ?: if (chartFull) IndicatorFeedback(
+                                "当前图表已添加 ${IndicatorSettings.MAX_INDICATORS} 个指标。", false) else null
+                            currentFeedback?.let {
+                                Text(it.text, Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)
+                                    .testTag(if (it.isError) "indicator-picker-error" else "indicator-picker-status")
+                                    .semantics { liveRegion = LiveRegionMode.Polite },
+                                    color = if (it.isError) colors.error else colors.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            key(section) {
+                                val search = query.trim()
+                                val builtIns = if (section == IndicatorSection.PINE) emptyList() else IndicatorKind.entries.filter {
+                                    it != IndicatorKind.PINE && (section == IndicatorSection.BUILT_IN || it in shelf.favorites) &&
+                                        (it.label.contains(search, ignoreCase = true) || it.title.contains(search, ignoreCase = true))
+                                }
+                                val scripts = shelf.scripts.filter {
+                                    (section == IndicatorSection.PINE || section == IndicatorSection.FAVORITES && it.favorite) &&
+                                        it.title.contains(search, ignoreCase = true)
+                                }
+                                LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (section == IndicatorSection.PINE) item {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedTextField(source, ::changeSource, Modifier.fillMaxWidth().testTag("indicator-pine-add-source"),
+                                                label = { Text("Pine 源码") }, placeholder = { Text("粘贴 Pine Script 源码") },
+                                                enabled = !working, minLines = 4, maxLines = if (narrow) 7 else 11,
+                                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+                                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedButton({
+                                                    clipboard.getText()?.text?.let(::changeSource)
+                                                        ?: run { feedback = IndicatorFeedback("剪贴板中没有文本。", true) }
+                                                }, Modifier.testTag("indicator-pine-paste"), enabled = !working) { Text("粘贴") }
+                                                OutlinedButton(importFile, Modifier.testTag("indicator-pine-import"), enabled = !working) {
+                                                    Text("导入 .pine / .txt")
+                                                }
+                                                Button({
+                                                    val input = source
+                                                    perform("已添加到图表并保存源码。") {
+                                                        library.addPine(controller, input).also { if (it == null) source = "" }
+                                                    }
+                                                }, Modifier.testTag("indicator-pine-add"), enabled = !working && !chartFull && source.isNotBlank()) {
+                                                    Text(if (working) "处理中…" else "添加到图表")
+                                                }
+                                            }
+                                            if (scripts.isNotEmpty()) {
+                                                HorizontalDivider(Modifier.padding(top = 6.dp))
+                                                Text("已保存的 Pine 指标", Modifier.padding(top = 2.dp), style = MaterialTheme.typography.titleSmall)
+                                            }
+                                        }
+                                    }
+                                    if (section != IndicatorSection.PINE && builtIns.isEmpty() && scripts.isEmpty()) item {
+                                        Text(if (search.isEmpty()) "尚未收藏指标" else "没有匹配的指标", Modifier.padding(top = 12.dp),
+                                            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                                    }
+                                    items(builtIns, key = { it.name }) { kind ->
+                                        IndicatorPickerRow(kind.label, kind.title, kind in shelf.favorites, "favorite-indicator-${kind.name}",
+                                            "add-indicator-${kind.name}", canAdd = !working && !chartFull, canFavorite = !working,
+                                            onFavorite = { perform { if (library.toggleFavorite(kind)) null else "收藏保存失败，请重试。" } },
+                                            onAdd = {
+                                                perform("已添加 ${kind.label}。") {
+                                                    if (controller.update { it + IndicatorConfig(newIndicatorId(), kind) }) null
+                                                    else controller.error.value ?: "添加指标失败。"
+                                                }
+                                            })
+                                    }
+                                    items(scripts, key = { it.id }) { script ->
+                                        IndicatorPickerRow(script.title, null, script.favorite, "favorite-pine-${script.id}", "add-saved-pine-${script.id}",
+                                            canAdd = !working && !chartFull, canFavorite = !working,
+                                            onFavorite = { perform { if (library.toggleFavorite(script.id)) null else "收藏保存失败，请重试。" } },
+                                            onAdd = { perform("已添加 ${script.title}。") { library.addPine(controller, script.source) } })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (sorting) IndicatorOrderDialog(controller) { sorting = false }
+}
+
+@Composable
+private fun IndicatorSectionButton(item: IndicatorSection, selected: Boolean, compact: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val icon: ImageVector = when (item) {
+        IndicatorSection.FAVORITES -> AppIcons.StarBorder
+        IndicatorSection.BUILT_IN -> AppIcons.TrendingUp
+        IndicatorSection.PINE -> AppIcons.Tune
+    }
+    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().testTag("indicator-section-${item.tag}").semantics { this.selected = selected },
+        enabled = enabled, shape = MaterialTheme.shapes.medium,
+        color = if (selected) scheme.secondaryContainer else scheme.surfaceContainerLow,
+        contentColor = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant) {
+        if (compact) {
+            Column(Modifier.padding(vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(icon, contentDescription = null, Modifier.size(19.dp))
+                Text(item.label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+        } else {
+            Row(Modifier.heightIn(min = 46.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(icon, contentDescription = null, Modifier.size(19.dp))
+                Text(item.label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun IndicatorPickerRow(title: String, subtitle: String?, favorite: Boolean, favoriteTag: String, addTag: String,
+    canAdd: Boolean, canFavorite: Boolean, onFavorite: () -> Unit, onAdd: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        ActionIcon(if (favorite) AppIcons.Star else AppIcons.StarBorder, if (favorite) "取消收藏 $title" else "收藏 $title",
+            favoriteTag, Modifier.size(42.dp), canFavorite, if (favorite) scheme.primary else scheme.onSurfaceVariant, 19.dp, onFavorite)
+        Row(Modifier.weight(1f).clip(MaterialTheme.shapes.medium).testTag(addTag)
+            .clickable(enabled = canAdd, onClickLabel = "添加 $title", role = Role.Button, onClick = onAdd)
+            .heightIn(min = 46.dp).padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                if (!subtitle.isNullOrBlank()) Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+            }
+            Icon(AppIcons.Add, contentDescription = null, Modifier.size(18.dp), tint = if (canAdd) scheme.primary else scheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun IndicatorOrderDialog(controller: IndicatorController, onDismiss: () -> Unit) {
+    val initial = remember { controller.settings.value.indicators }
+    var items by remember { mutableStateOf(initial) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val viewport = rememberReorderViewport()
+    val error by controller.error.collectAsState()
+    FormDialog("指标顺序", "保存", !saving && items != initial, {
+        saving = true
+        val ids = items.map { it.id }
+        scope.launch {
+            try {
+                if (controller.update { current ->
+                    val byId = current.associateBy { it.id }
+                    ids.mapNotNull(byId::get) + current.filterNot { it.id in ids }
+                }) onDismiss()
+            } finally {
+                saving = false
+            }
+        }
+    }, onDismiss, "indicator-order", "indicator-order-cancel", "indicator-order-save", dismissEnabled = !saving) {
+        Column(Modifier.weight(1f).then(viewport.scrolling).padding(12.dp)) {
+            ReorderableColumn(viewport, items, { it.id }, { it.indicatorTitle() }, { if (!saving) items = it },
+                spacing = 4.dp, heldShape = MaterialTheme.shapes.medium) { row ->
+                Surface(Modifier.fillMaxWidth().testTag("indicator-order-row-${row.index}"), shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                    Row(Modifier.fillMaxWidth().then(row.grip), verticalAlignment = Alignment.CenterVertically) {
+                        ReorderGrip("indicator-drag-${row.index}")
+                        Text(row.value.indicatorTitle(), Modifier.padding(end = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}

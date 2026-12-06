@@ -69,6 +69,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     val orderCapacity: OrderCapacityCache by lazy { OrderCapacityCache(store) }
     /** Chart indicator stack; also read lazily, when the first chart asks for it. */
     val indicators: IndicatorController by lazy { IndicatorController(store) }
+    internal val indicatorLibrary by lazy { IndicatorLibrary(store) }
     /** Chart drawings of every symbol, read when the first chart opens. */
     val drawingLibrary: com.unitrading.chart.drawing.DrawingLibrary by lazy { com.unitrading.chart.drawing.DrawingLibrary(store) }
     /** How each series was last shown: bars across the plot, where the view stood, a price axis set by hand. */

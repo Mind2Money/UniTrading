@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 桌面、手机和平板使用统一的指标弹窗，可收藏内置与 Pine 指标，粘贴源码或导入 `.pine`、`.txt`。编译成功的 Pine 源码自动保存，可在其他图表重新添加。图表可独立折叠指标列表，每项提供显示、设置和删除按钮。
 - Pine v6 支持 `plot` 虚线和点线、`max_bars_back`、交易日时间戳、带选项的周期输入、多行文字输入和较长的提示。标签支持鼠标悬停提示，脚本可枚举已有矩形和标签。增加 MACD、Session Pulse v2 和 Volume Delta Histogram 原版回归。
 - 增加 `matrix.row()` 与共享底层数据的 `array.slice()`，按周期为会话基线加载更早历史。足迹数据优先读取覆盖该柱的实时逐笔成交，也可用已收线的低周期成交量重建分价量。柱内数据缺失时返回 `na`。
 - Pine v6 支持自定义方法、方法重载和链式调用，支持阶梯线、矩形文字垂直对齐和极值柱偏移。源码最多 131,072 个字符，另设词法记号、执行和绘图上限。增加 Functions and methods 与 LiqSweep+iFVG 原版回归。
@@ -17,6 +18,7 @@
 
 ## English
 
+- Use the same indicator picker on desktop, phones, and tablets. Favorite built-in or Pine indicators, paste Pine source, or import a `.pine` or `.txt` file. Compiled scripts are saved locally for reuse across charts. Collapse the chart's indicator list independently and show, edit, or remove each indicator from its row.
 - Add Pine v6 dashed and dotted plots, `max_bars_back`, trading-day timestamps, timeframe choices, multiline inputs, and longer tooltips. Labels display tooltips on hover, and scripts can enumerate existing boxes and labels. Add upstream MACD, Session Pulse v2, and Volume Delta Histogram regressions.
 - Add `matrix.row()`, shared `array.slice()` views, and longer history for clock-slot session baselines. Footprint requests use live trades when they cover the bar, with a fallback to volume classified from closed lower-timeframe bars. Return `na` when intrabar data is unavailable.
 - Support Pine v6 user-defined methods, method overloads, and chained calls. Add step plots, vertical box-text alignment, and offsets to recent extrema. Accept up to 131,072 source characters, with separate limits for tokens, execution, and drawings. Add upstream Functions and methods and LiqSweep+iFVG regressions.

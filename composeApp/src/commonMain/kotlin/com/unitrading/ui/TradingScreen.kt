@@ -320,6 +320,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
          * [parkedCharts] with its own symbol and interval until a press makes it the active one, when the two trade places.
          */
         var indicatorChartId by remember(plugin) { mutableStateOf(MAIN_CHART) }
+        var editingIndicator by remember(plugin) { mutableStateOf<Pair<String, String>?>(null) }
         var parkedCharts by remember(plugin) {
             mutableStateOf((savedChart.extraCharts + savedChart.workspaceCells).associate {
                 it.id to ChartSlot(it.id, it.symbols[plugin.descriptor.id] ?: chosenSymbol, Timeframe.ofSeconds(it.timeframeSeconds))
@@ -1620,7 +1621,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         displayedAccount.trades.filter { it.symbol == shownExecution },
                         selectedPositionId.takeIf { active }, focusedTrade.takeIf { active }, chartDraft.takeIf { draftShown }, preview.takeIf { draftShown },
                         displayedAccount.orders.filter { it.request.symbol == shownExecution }, actions,
-                        Modifier.weight(1f).fillMaxHeight(), environment = plugin.descriptor.environment, executions = displayedAccount.executions.filter { it.symbol == shownExecution }, indicators = if (drawings.hideIndicators) emptyList() else chartIndicatorSettings.indicators, onIndicators = { activateChart(chartId); indicatorChartId = chartId; showIndicators = true }, focusedExecution = focusedExecution.takeIf { active },
+                        Modifier.weight(1f).fillMaxHeight(), environment = plugin.descriptor.environment, executions = displayedAccount.executions.filter { it.symbol == shownExecution }, indicators = if (drawings.hideIndicators) emptyList() else chartIndicatorSettings.indicators,
+                        onIndicators = { activateChart(chartId); indicatorChartId = chartId; editingIndicator = null; showIndicators = true },
+                        focusedExecution = focusedExecution.takeIf { active },
                         instruments = watchInstruments, onSymbol = { value -> activateChart(chartId); chooseSymbol(value) }, intervals = intervalsFor(chartId),
                         connected = market.connected && (rangeTicks == null || rangeSnapshot?.subscribed == true),
                         indicatorPaneFractions = chartPreferences.indicatorPaneFractions,
@@ -1692,6 +1695,18 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             } },
                             onIndicatorChanges = { configs -> scope.launch { indicatorController.apply(IndicatorSettings(configs)) } },
                             allIndicators = chartIndicatorSettings.indicators,
+                            indicatorListCollapsed = chartPreferences.chartIndicatorListCollapsed[chartId],
+                            onIndicatorListCollapsed = { folded -> scope.launch { runtime.chartPreferences.setChartIndicatorListCollapsed(chartId, folded) } },
+                            onIndicatorVisibility = { id -> scope.launch {
+                                indicatorController.update { items -> items.map { if (it.id == id) it.copy(visible = !it.visible) else it } }
+                            } },
+                            onEditIndicator = { id, title ->
+                                activateChart(chartId)
+                                indicatorChartId = chartId
+                                editingIndicator = id to title
+                                showIndicators = true
+                            },
+                            onDeleteIndicator = { id -> scope.launch { indicatorController.update { items -> items.filterNot { it.id == id } } } },
                             objectLayers = runtime.objectLayersForChart(chartId),
                             onDrawingPositionOrder = { drawing -> onActive { orderFromPositionDrawing(drawing) } },
                             keyboardTrading = tradingPreferences.keyboardTrading,
@@ -1763,7 +1778,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             ChartToggle("数据表", currentLayers.showData) { currentLayers.showData = !currentLayers.showData },
                         ) + listOfNotNull(if (!desktop && domSupported) ChartToggle("DOM 盘口", showDom) { showDom = !showDom } else null),
                         ChartToggle(if (indicatorSettings.indicators.isEmpty()) "指标" else "指标 ${indicatorSettings.indicators.size}",
-                            indicatorSettings.indicators.any { it.visible }) { work { indicatorChartId = target; showIndicators = true } },
+                            indicatorSettings.indicators.any { it.visible }) { work { indicatorChartId = target; editingIndicator = null; showIndicators = true } },
                         modifier, compact = compact && !singleLine, trailing = { phoneAccountRestore() },
                         chartStyleControl = {
                             ChartStyleMenu(chartPreferences.styleForChart(target)) { style ->
@@ -1819,6 +1834,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val input = replayInput
                     if (ready != null && input != null) {
                         HistoricalReplayDialog(input, records = runtime.replayRecords, intervals = intervals, tablet = tablet, phone = phoneScreen,
+                            indicatorLibrary = runtime.indicatorLibrary,
                             tradingDayDivider = chartPreferences.tradingDayDivider, drawingDefaults = runtime.drawingLibrary,
                             globalDrawings = runtime.globalDrawings, historyError = ready.warnings.takeIf { it.isNotEmpty() }?.joinToString("；"),
                             onGuideFinished = if (desktopStyle && (forceReplayGuide || InterfaceGuide.REPLAY_CONTROLS !in tradingPreferences.viewedGuides))
@@ -1893,7 +1909,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 // Everything a trade or a chart can ask for in a dialog; it opens in the window the user is working in.
                 val tradeDialogs: @Composable () -> Unit = {
-                if (showIndicators) key(indicatorChartId) { IndicatorSettingsDialog(runtime.indicatorsForChart(indicatorChartId)) { showIndicators = false } }
+                if (showIndicators) key(indicatorChartId) {
+                    val controller = runtime.indicatorsForChart(indicatorChartId)
+                    val edit = editingIndicator
+                    if (edit == null) IndicatorPickerDialog(controller, runtime.indicatorLibrary) { showIndicators = false }
+                    else IndicatorSettingsDialog(controller, edit.first, edit.second) { showIndicators = false; editingIndicator = null }
+                }
                 if (showOrder || popupVisible) {
                     // The phone's popup closes the way the dock minimizes: by its close button, by back or by a tap beside
                     // it, the draft stays on the chart and "下单" opens it again. Only "取消订单" drops it.

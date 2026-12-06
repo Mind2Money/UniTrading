@@ -171,6 +171,7 @@ fun TradingChart(
     var chartMeasured by remember { mutableStateOf(false) }
     /** Where the floating toolbar and legend sit over the plot; line labels keep clear of it. */
     var legendArea by remember { mutableStateOf<Rect?>(null) }
+    var indicatorToggleArea by remember { mutableStateOf<Rect?>(null) }
     /** Where the mouse rests; the tag button under it lights up and names itself. */
     var hoverPoint by remember { mutableStateOf<Offset?>(null) }
     var lineMenu by remember(accountKey, instrument.symbol) { mutableStateOf<LineMenu?>(null) }
@@ -527,7 +528,8 @@ fun TradingChart(
         OrderTagMetrics(maxOf((if (compact) 24.dp else 20.dp).toPx(), tagText("0").size.height + 4.dp.toPx()), 6.dp.toPx(), (if (compact) 28.dp else 22.dp).toPx(), 4.dp.toPx(), 3.dp.toPx())
     }
     val orderTags = layoutOrderTags(lines, scale, Rect(left + with(density) { 3.dp.toPx() }, top, right - with(density) { 8.dp.toPx() }, plotBottom),
-        listOfNotNull(legendArea?.takeIf { legendShown }), tagMetrics) { tagText(it).size.width.toFloat() }
+        listOfNotNull(legendArea?.takeIf { legendShown }, indicatorToggleArea?.takeIf { legendShown && indicators.isNotEmpty() }),
+        tagMetrics) { tagText(it).size.width.toFloat() }
     val currentTags by rememberUpdatedState(orderTags)
     val hoveredButton = hoverPoint?.let { orderTags.buttonAt(it) }
     val chartCursor = when {
@@ -617,8 +619,11 @@ fun TradingChart(
     }
     SideEffect { shownCount[0] = viewport.count }
 
-    // Folds at once on a toggle; the screen saves the choice and hands it back through [chrome] when the chart is rebuilt.
+    // The symbol legend and the indicator list each fold without affecting the other.
     var collapsed by remember(chrome.legendCollapsed) { mutableStateOf(chrome.legendCollapsed) }
+    var indicatorListCollapsed by remember(chrome.indicatorListCollapsed, smallPane) {
+        mutableStateOf(chrome.indicatorListCollapsed ?: smallPane)
+    }
     val layers = listOf(
         ChartToggle("仓位", showPositions) { showPositions = !showPositions },
         ChartToggle("挂单", showOrders) { showOrders = !showOrders },
@@ -1425,10 +1430,15 @@ fun TradingChart(
                     }
                 }
                 if (legendShown && smallPane) {
-                    Text("${instrument.symbol} · ${rangeTicks?.let { "${it}R" } ?: timeframe.label}",
-                        Modifier.align(Alignment.TopStart).padding(horizontal = 4.dp)
-                            .onPlaced { legendArea = Rect(it.positionInParent(), it.size.toSize()) },
-                        style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Column(Modifier.align(Alignment.TopStart).padding(horizontal = 4.dp)
+                        .onPlaced { legendArea = Rect(it.positionInParent(), it.size.toSize()) }) {
+                        Text("${instrument.symbol} · ${rangeTicks?.let { "${it}R" } ?: timeframe.label}",
+                            Modifier.padding(end = if (indicators.isEmpty()) 0.dp else 58.dp),
+                            style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (!indicatorListCollapsed && indicators.isNotEmpty()) ChartIndicatorLegend(indicators, computedIndicators,
+                            range.first + readoutIndex, instrument, chrome, compact || chrome.tabletCompactAxis,
+                            Modifier.widthIn(max = 420.dp).fillMaxWidth().heightIn(max = 80.dp))
+                    }
                 } else if (legendShown) Column(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 96.dp)
                     .onPlaced { legendArea = Rect(it.positionInParent(), it.size.toSize()) }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!compact && !chrome.sharedToolbar) toolbar(Modifier)
@@ -1439,7 +1449,19 @@ fun TradingChart(
                             tradingKeysHint(it, chartFocused, instrument, actions.entryLots, actions.instantOrders, actions.stopRequiredForSizing, actions.attachedProtection)
                         }, keysLive = chartFocused, zoneId = chrome.chartTimeZone.zoneId, zoneLabel = chrome.chartTimeZoneLabel ?: chrome.chartTimeZone.label,
                         rangeTicks = rangeTicks)
-                    if (!collapsed && overlays.isNotEmpty()) IndicatorLegend(indicatorReadouts(overlays, range.first + readoutIndex, instrument))
+                    if (!indicatorListCollapsed && indicators.isNotEmpty()) {
+                        val height = with(density) { (size.height * .36f).toDp() }.coerceIn(42.dp, 220.dp)
+                        ChartIndicatorLegend(indicators, computedIndicators, range.first + readoutIndex, instrument, chrome,
+                            compact || chrome.tabletCompactAxis, Modifier.widthIn(max = 420.dp).fillMaxWidth().heightIn(max = height))
+                    }
+                }
+                if (legendShown && indicators.isNotEmpty()) {
+                    ChartIndicatorListToggle(indicators.size, indicatorListCollapsed,
+                        Modifier.align(Alignment.TopEnd).padding(top = if (chrome.historyNotice == null) 7.dp else 42.dp, end = 7.dp)
+                            .onPlaced { indicatorToggleArea = Rect(it.positionInParent(), it.size.toSize()) }) {
+                        indicatorListCollapsed = !indicatorListCollapsed
+                        chrome.onIndicatorListCollapsed?.invoke(indicatorListCollapsed)
+                    }
                 }
                 val navigationBottom = 38.dp + with(density) { (bottom - plotBottom).toDp() }
                 if (chrome.showNavigation && !smallPane) ChartNavigation(
@@ -1509,7 +1531,7 @@ fun TradingChart(
 }
 
 /**
- * How [TradingChart] arranges its controls. [legendCollapsed] folds the legend with its indicator list, and
+ * How [TradingChart] arranges its controls. [legendCollapsed] folds the symbol legend, and
  * [onLegendCollapsed] receives each toggle so the screen can remember it. [compact] (phones) pins one toolbar row above
  * the plot, closed by [toolbarEnd], instead of the floating toolbar, and the legend stays hidden while [ordering] (the
  * order panel is open). Grouped in one parameter because at 32 parameters D8 emitted a TradingChart that ART's verifier
@@ -1549,6 +1571,11 @@ class ChartChrome(
     val onApplyTemplate: ((com.unitrading.app.ChartTemplate) -> Unit)? = null,
     val onIndicatorChanges: ((List<IndicatorConfig>) -> Unit)? = null,
     val allIndicators: List<IndicatorConfig>? = null,
+    val indicatorListCollapsed: Boolean? = null,
+    val onIndicatorListCollapsed: ((Boolean) -> Unit)? = null,
+    val onIndicatorVisibility: ((String) -> Unit)? = null,
+    val onEditIndicator: ((String, String) -> Unit)? = null,
+    val onDeleteIndicator: ((String) -> Unit)? = null,
     val onOpenOrderAt: ((Long) -> Unit)? = null,
     val onDrawingPositionOrder: ((com.unitrading.chart.drawing.Drawing) -> Unit)? = null,
     val keyboardTrading: Boolean = false,

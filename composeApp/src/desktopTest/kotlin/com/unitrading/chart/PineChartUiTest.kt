@@ -123,7 +123,7 @@ class PineChartUiTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("chart-pine-error").fetchSemanticsNodes().isEmpty() }
     }
 
-    @Test fun lastBarChangesRefreshPineReadoutAndHidingRemovesIt() {
+    @Test fun lastBarChangesRefreshPineReadoutAndHidingKeepsItsLabel() {
         val indicator = IndicatorConfig("overlay", IndicatorKind.PINE,
             pineSource = "indicator(\"Live Pine\", overlay=true)\nplot(close + 5)")
         configs.value = listOf(indicator)
@@ -136,6 +136,8 @@ class PineChartUiTest {
         }
         compose.runOnIdle { configs.value = listOf(indicator.copy(visible = false)) }
         compose.waitUntil(5_000) { chartValue("overlays") == "0" }
+        compose.onNodeWithText("Live Pine").assertExists()
+        compose.onNodeWithText("119.00").assertDoesNotExist()
     }
 
     @Test fun replayChartDoesNotConfirmAnUnfinishedHigherTimeframeBar() {

@@ -40,27 +40,47 @@ class IndicatorUiTest {
     private fun chartState(): Map<String, String> = compose.onNodeWithTag("trading-chart").fetchSemanticsNode()
         .config[SemanticsProperties.StateDescription].split(';').associate { it.substringBefore(':') to it.substringAfter(':') }
     private fun openIndicators() {
-        compose.onNode(hasText("指标", substring = true) and hasClickAction()).performClick()
+        compose.onNodeWithTag("chart-indicators").performClick()
+        compose.onNodeWithTag("indicator-picker").assertExists()
+    }
+
+    private fun addIndicator(kind: String) {
+        val size = runtime.indicators.settings.value.indicators.size
+        compose.onNodeWithTag("add-indicator-$kind").performClick()
+        compose.waitUntil(5_000) { runtime.indicators.settings.value.indicators.size == size + 1 }
+    }
+
+    private fun closePicker() = compose.onNodeWithTag("close-indicator-picker").performClick()
+
+    private fun openSettings(index: Int) {
+        val id = runtime.indicators.settings.value.indicators[index].id
+        compose.onNodeWithTag("indicator-row-settings-$id").performScrollTo().performClick()
         compose.onNodeWithTag("indicator-settings").assertExists()
+    }
+
+    private fun saveSettings() {
+        compose.onNodeWithTag("indicators-save").assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
     }
 
     @Test fun independentLineWidthsAndPatternsSurviveSavingAndReopening() {
         render()
         openIndicators()
-        compose.onNodeWithTag("add-indicator-BOLL").performClick()
+        addIndicator("BOLL")
+        closePicker()
+        openSettings(0)
         compose.onNodeWithTag("indicator-width-0-上轨").performScrollTo().performClick()
         compose.onNodeWithTag("indicator-width-0-上轨-3").performClick()
         compose.onNodeWithTag("indicator-pattern-0-上轨").performScrollTo().performClick()
         compose.onNodeWithTag("indicator-pattern-0-上轨-DASHED").performClick()
         compose.onNodeWithTag("indicator-pattern-0-下轨").performScrollTo().performClick()
         compose.onNodeWithTag("indicator-pattern-0-下轨-DOTTED").performClick()
-        compose.onNodeWithTag("indicators-save").performClick()
-        compose.waitUntil(5_000) { runtime.indicators.settings.value.indicators.isNotEmpty() }
+        saveSettings()
         val result = IndicatorController(store).settings.value.indicators.single()
         assertEquals(com.unitrading.chart.IndicatorLineStyle(3f, com.unitrading.chart.IndicatorLinePattern.DASHED), result.lineStyle("上轨"))
         assertEquals(com.unitrading.chart.IndicatorLineStyle(1.4f, com.unitrading.chart.IndicatorLinePattern.DOTTED), result.lineStyle("下轨"))
         assertEquals(com.unitrading.chart.IndicatorLineStyle(), result.lineStyle("中轨"))
-        openIndicators()
+        openSettings(0)
         compose.onNodeWithTag("indicator-width-0-上轨").performScrollTo().assertTextContains("线宽 3")
         compose.onNodeWithTag("indicator-pattern-0-上轨").performScrollTo().assertTextContains("虚线")
         compose.onNodeWithTag("indicator-pattern-0-下轨").performScrollTo().assertTextContains("点线")
@@ -108,10 +128,9 @@ class IndicatorUiTest {
     @Test fun volumeAndVwapCanBeAddedAndSaved() {
         render()
         openIndicators()
-        compose.onNodeWithTag("add-indicator-VOLUME").performScrollTo().performClick()
-        compose.onNodeWithTag("add-indicator-VWAP").performScrollTo().performClick()
-        compose.onNodeWithTag("indicators-save").performClick()
-        compose.waitUntil(5_000) { runtime.indicators.settings.value.indicators.size == 2 }
+        addIndicator("VOLUME")
+        addIndicator("VWAP")
+        closePicker()
         assertEquals(listOf(com.unitrading.chart.IndicatorKind.VOLUME, com.unitrading.chart.IndicatorKind.VWAP),
             runtime.indicators.settings.value.indicators.map { it.kind })
         assertEquals("1", chartState()["panes"])
@@ -121,17 +140,16 @@ class IndicatorUiTest {
     @Test fun draggingACardReordersTheIndicatorsAndSavingKeepsTheOrder() {
         render()
         openIndicators()
-        compose.onNodeWithTag("add-indicator-EXPMA").performClick()
-        compose.onNodeWithTag("add-indicator-RSI").performClick()
-        val distance = compose.onNodeWithTag("indicator-1").fetchSemanticsNode().boundsInRoot.top -
-            compose.onNodeWithTag("indicator-0").fetchSemanticsNode().boundsInRoot.top
+        addIndicator("EXPMA")
+        addIndicator("RSI")
+        compose.onNodeWithTag("indicator-sort").performClick()
+        val distance = compose.onNodeWithTag("indicator-order-row-1").fetchSemanticsNode().boundsInRoot.top -
+            compose.onNodeWithTag("indicator-order-row-0").fetchSemanticsNode().boundsInRoot.top
         compose.onNodeWithTag("indicator-drag-1", useUnmergedTree = true).performMouseInput {
             moveTo(center); press(); moveBy(Offset(0f, -distance)); release()
         }
-        // Only the RSI card has reference lines, so these fields prove which card is first now.
-        compose.onNodeWithTag("indicator-reference-value-0-0").assertExists()
-        compose.onNodeWithTag("indicators-save").performClick()
-        compose.waitUntil(5_000) { runtime.indicators.settings.value.indicators.isNotEmpty() }
+        compose.onNodeWithTag("indicator-order-save").assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("indicator-order").fetchSemanticsNodes().isEmpty() }
         assertEquals(listOf(com.unitrading.chart.IndicatorKind.RSI, com.unitrading.chart.IndicatorKind.EXPMA), runtime.indicators.settings.value.indicators.map { it.kind })
     }
 
@@ -140,11 +158,15 @@ class IndicatorUiTest {
         assertEquals("0", chartState()["panes"])
         assertEquals("0", chartState()["overlays"])
         openIndicators()
-        compose.onNodeWithTag("add-indicator-EXPMA").performClick()
-        compose.onNodeWithTag("add-indicator-BOLL").performClick()
-        compose.onNodeWithTag("add-indicator-RSI").performClick()
+        addIndicator("EXPMA")
+        addIndicator("BOLL")
+        addIndicator("RSI")
+        closePicker()
+        openSettings(0)
         compose.onNodeWithTag("indicator-param-0-period").performScrollTo().performTextReplacement("30")
         compose.onNodeWithTag("indicator-color-0-EXPMA").performScrollTo().performTextReplacement("#ff0000")
+        saveSettings()
+        openSettings(2)
         compose.onNodeWithTag("indicator-param-2-period").performScrollTo().performTextReplacement("0")
         compose.onNodeWithTag("indicators-save").assertIsNotEnabled()
         compose.onNodeWithTag("indicator-param-2-period").performTextReplacement("7")
@@ -175,8 +197,7 @@ class IndicatorUiTest {
         val formImage = File("../artifacts/rsi-reference-form.png")
         formImage.parentFile.mkdirs()
         ImageIO.write(compose.onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", formImage)
-        compose.onNodeWithTag("indicators-save").assertIsEnabled().performClick()
-        compose.waitUntil(5_000) { runtime.indicators.settings.value.indicators.size == 3 }
+        saveSettings()
         val saved = runtime.indicators.settings.value.indicators
         assertEquals(listOf("EXPMA(30)", "BOLL(20,2)", "RSI(7)"), saved.map { it.label })
         assertEquals("#FF0000", saved[0].colors["EXPMA"])
@@ -184,9 +205,9 @@ class IndicatorUiTest {
         assertEquals(mapOf("25.5" to "#00FFFF", "50" to "#00FF00", "75.25" to "#FF00FF"), saved[2].referenceColors)
         assertEquals(saved, IndicatorController(store).settings.value.indicators)
         compose.onNodeWithTag("indicator-settings").assertDoesNotExist()
-        compose.onAllNodesWithTag("indicator-readout").assertCountEquals(2)
-        compose.onNodeWithText("EXPMA(30)").assertExists()
-        compose.onNodeWithText("BOLL(20,2)").assertExists()
+        compose.onAllNodesWithTag("indicator-readout").assertCountEquals(3)
+        compose.onNodeWithText("EXPMA(30)", substring = true).assertExists()
+        compose.onNodeWithText("BOLL(20,2)", substring = true).assertExists()
         assertEquals("1", chartState()["panes"])
         assertEquals("2", chartState()["overlays"])
         val target = File("../artifacts/chart-indicators.png")
@@ -211,20 +232,17 @@ class IndicatorUiTest {
         assertEquals(before["low"], chartState()["low"])
 
         // Cancel discards edits; hiding an indicator removes its pane but keeps the configuration.
-        openIndicators()
+        openSettings(2)
         compose.onNodeWithTag("indicator-reference-value-2-0").performScrollTo().assertTextContains("25.5").performTextReplacement("10")
         compose.onNodeWithTag("indicator-reference-color-2-0").performScrollTo().assertTextContains("#00FFFF")
         compose.onNodeWithTag("indicator-reference-color-2-1").performScrollTo().assertTextContains("#00FF00")
         compose.onNodeWithTag("indicator-reference-value-2-2").performScrollTo().assertTextContains("75.25")
         compose.onNodeWithTag("indicator-reference-color-2-2").performScrollTo().assertTextContains("#FF00FF")
-        compose.onNodeWithTag("remove-indicator-2").performScrollTo().performClick()
         compose.onNodeWithTag("indicators-cancel").performClick()
         assertEquals(3, runtime.indicators.settings.value.indicators.size)
         assertEquals(listOf(25.5, 50.0, 75.25), runtime.indicators.settings.value.indicators[2].guides)
         assertEquals(saved[2].referenceColors, runtime.indicators.settings.value.indicators[2].referenceColors)
-        openIndicators()
-        compose.onNodeWithTag("indicator-visible-2").performScrollTo().performClick()
-        compose.onNodeWithTag("indicators-save").performClick()
+        compose.onNodeWithTag("indicator-row-visibility-${saved[2].id}").performScrollTo().performClick()
         compose.waitUntil(5_000) { !runtime.indicators.settings.value.indicators[2].visible }
         assertEquals(3, runtime.indicators.settings.value.indicators.size)
         assertEquals("0", chartState()["panes"])
@@ -234,19 +252,20 @@ class IndicatorUiTest {
     @Test fun clearingRsiReferenceLevelsKeepsTheIndicatorAndSurvivesReopening() {
         render()
         openIndicators()
-        compose.onNodeWithTag("add-indicator-RSI").performClick()
+        addIndicator("RSI")
+        closePicker()
+        openSettings(0)
         compose.onNodeWithTag("indicator-reference-color-0-1").performScrollTo().performTextReplacement("#112233")
         compose.onNodeWithTag("remove-indicator-reference-0-0").performScrollTo().performClick()
         compose.onNodeWithTag("indicator-reference-value-0-0").performScrollTo().assertTextContains("70")
         compose.onNodeWithTag("indicator-reference-color-0-0").performScrollTo().assertTextContains("#112233")
         compose.onNodeWithTag("remove-indicator-reference-0-0").performScrollTo().performClick()
         compose.onNodeWithTag("indicator-reference-value-0-0").assertDoesNotExist()
-        compose.onNodeWithTag("indicators-save").assertIsEnabled().performClick()
-        compose.waitUntil(5_000) { runtime.indicators.settings.value.indicators.size == 1 }
+        saveSettings()
         assertEquals("1", chartState()["panes"])
         assertEquals(emptyList(), IndicatorController(store).settings.value.indicators.single().guides)
         assertEquals(emptyMap(), IndicatorController(store).settings.value.indicators.single().referenceColors)
-        openIndicators()
+        openSettings(0)
         compose.onNodeWithTag("indicator-reference-value-0-0").assertDoesNotExist()
         compose.onNodeWithTag("add-indicator-reference-0").performScrollTo().performClick()
         compose.onNodeWithTag("indicators-save").assertIsNotEnabled()
@@ -266,11 +285,15 @@ class IndicatorUiTest {
         render()
         assertEquals("2", chartState()["panes"])
         assertEquals("1", chartState()["overlays"])
-        compose.onNodeWithText("MA(5)").assertExists()
-        openIndicators()
-        compose.onNodeWithTag("remove-indicator-0").performScrollTo().performClick()
-        compose.onNodeWithTag("remove-indicator-0").performScrollTo().performClick()
-        compose.onNodeWithTag("indicators-save").performClick()
+        compose.onNodeWithText("MA(5)", substring = true).assertExists()
+        compose.onNodeWithTag("indicator-list-toggle").performClick()
+        compose.onNodeWithTag("indicator-legend-list").assertDoesNotExist()
+        assertEquals("2", chartState()["panes"])
+        assertEquals("1", chartState()["overlays"])
+        compose.onNodeWithTag("indicator-list-toggle").performClick()
+        compose.onNodeWithTag("indicator-row-delete-m").performScrollTo().performClick()
+        compose.waitUntil(5_000) { runtime.indicators.settings.value.indicators.size == 2 }
+        compose.onNodeWithTag("indicator-row-delete-k").performScrollTo().performClick()
         compose.waitUntil(5_000) { runtime.indicators.settings.value.indicators.size == 1 }
         assertEquals("MA(5)", runtime.indicators.settings.value.indicators.single().label)
         assertEquals("0", chartState()["panes"])

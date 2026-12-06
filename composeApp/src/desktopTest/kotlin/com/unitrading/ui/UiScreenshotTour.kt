@@ -150,7 +150,7 @@ class UiScreenshotTour {
         shot("phone-33-indicators")
         tap("add-indicator-RSI")
         shot("phone-33b-indicators-rsi")
-        tap("indicators-cancel")
+        tap("close-indicator-picker")
         tap("nav-3")
         scrollTap("settings-connect")
         shot("phone-34-tradovate")

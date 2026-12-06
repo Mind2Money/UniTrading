@@ -50,6 +50,7 @@ import com.unitrading.app.replayChartPeriodAvailable
 import com.unitrading.app.ChartSession
 import com.unitrading.app.ChartUndoCoordinator
 import com.unitrading.app.IndicatorController
+import com.unitrading.app.IndicatorLibrary
 import com.unitrading.app.IndicatorSettings
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.ReplayRecord
@@ -113,6 +114,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     intervals: IntervalOptions = input.intervals,
     tablet: Boolean = false,
     phone: Boolean = false,
+    indicatorLibrary: IndicatorLibrary? = null,
     tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
     onGuideFinished: (() -> Unit)? = null,
     onDismiss: () -> Unit) {
@@ -166,6 +168,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
                         } }, history = history, watch = watch, revision = revision, drawingDefaults = drawingDefaults, globalDrawings = globalDrawings, historyError = historyError,
                         historyBroker = historyBroker, replayHistoryRange = replayHistoryRange, minutePage = minutePage,
                         records = records, temporaryRecords = temporaryRecords, intervals = intervals, tablet = tablet, phone = phone,
+                        indicatorLibrary = indicatorLibrary,
                         tradingDayDivider = tradingDayDivider,
                         fullscreen = fullscreen, onFullscreenChange = { fullscreen = it }, onDismiss = onDismiss)
                 }
@@ -181,7 +184,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     revision: Long, drawingDefaults: DrawingLibrary?, globalDrawings: DrawingLibrary?, historyError: String?, records: ReplayRecords?,
     historyBroker: BrokerPlugin?, replayHistoryRange: (suspend (String, Timeframe, Long, Long) -> HistoricalRangeResult)?,
     minutePage: ReplayMinuteLoader?,
-    temporaryRecords: MutableList<ReplayRecord>, intervals: IntervalOptions, tablet: Boolean, phone: Boolean,
+    temporaryRecords: MutableList<ReplayRecord>, intervals: IntervalOptions, tablet: Boolean, phone: Boolean, indicatorLibrary: IndicatorLibrary?,
     tradingDayDivider: TradingDayDividerSettings,
     fullscreen: Boolean, onFullscreenChange: (Boolean) -> Unit, onDismiss: () -> Unit) {
     val initialMark = initialBars[(initialBars.size - 100).coerceIn(0, initialBars.lastIndex)].takeIf { input.startTimeMs == null }
@@ -272,8 +275,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         stepFrame.takeIf { it in stepChoices } ?: stepChoices.firstOrNull() ?: shortestFrame
     val draft = draftFor(spec)
     var showIndicators by remember { mutableStateOf(false) }
+    var editingIndicator by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val foldedIndicatorLists = remember { mutableStateMapOf<String, Boolean>() }
     var showHistory by remember { mutableStateOf(true) }
     val indicatorController = remember { IndicatorController(MemorySnapshotStore()) }
+    val localIndicatorLibrary = indicatorLibrary ?: remember { IndicatorLibrary(MemorySnapshotStore()) }
     val objectLayers = remember { ChartObjectLayers(MemorySnapshotStore()) }
     val indicatorSettings by indicatorController.settings.collectAsState()
     val scope = rememberCoroutineScope()
@@ -978,7 +984,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 requestFinerHistory(frame)
                             } else message = null
                         }
-                    }, intervals.copy(range = null), emptyList(), ChartToggle("指标 ${indicatorSettings.indicators.size}", true) { showIndicators = true },
+                    }, intervals.copy(range = null), emptyList(), ChartToggle("指标 ${indicatorSettings.indicators.size}", true) {
+                        editingIndicator = null
+                        showIndicators = true
+                    },
                         Modifier.fillMaxWidth(), additionalControls = {
                             AssistChip(onClick = { showHistory = !showHistory }, modifier = Modifier.testTag("replay-history-toggle"),
                                 label = { Text("历史订单") }, leadingIcon = { Icon(AppIcons.History, null, Modifier.size(18.dp)) },
@@ -1195,6 +1204,19 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     priceAxis = priceAxis, onPriceAxis = { priceAxis = it }, sharedToolbar = true, showHistory = showHistory,
                                     allIndicators = indicatorSettings.indicators,
                                     onIndicatorChanges = { configs -> scope.launch { indicatorController.apply(IndicatorSettings(configs)) } },
+                                    indicatorListCollapsed = foldedIndicatorLists[id],
+                                    onIndicatorListCollapsed = { foldedIndicatorLists[id] = it },
+                                    onIndicatorVisibility = { indicator -> scope.launch {
+                                        indicatorController.update { items -> items.map { if (it.id == indicator) it.copy(visible = !it.visible) else it } }
+                                    } },
+                                    onEditIndicator = { indicator, title ->
+                                        activeChart = id
+                                        editingIndicator = indicator to title
+                                        showIndicators = true
+                                    },
+                                    onDeleteIndicator = { indicator -> scope.launch {
+                                        indicatorController.update { items -> items.filterNot { it.id == indicator } }
+                                    } },
                                     objectLayers = objectLayers,
                                     onDrawingPositionOrder = { drawing -> activeChart = id; orderFromDrawing(instrument, cellRegular, drawing) },
                                     onOpenOrderAt = { price ->
@@ -1449,7 +1471,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             }
         }
     } }
-    if (showIndicators) IndicatorSettingsDialog(indicatorController) { showIndicators = false }
+    if (showIndicators) {
+        val edit = editingIndicator
+        if (edit == null) IndicatorPickerDialog(indicatorController, localIndicatorLibrary) { showIndicators = false }
+        else IndicatorSettingsDialog(indicatorController, edit.first, edit.second) { showIndicators = false; editingIndicator = null }
+    }
     lineToConfirm?.let { intent ->
         val action = intent.action
         AlertDialog(onDismissRequest = { lineToConfirm = null },
