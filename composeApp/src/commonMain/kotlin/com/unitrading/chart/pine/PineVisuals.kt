@@ -100,7 +100,7 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
         val item = plots.getOrPut(id) {
             PinePlot(id, args.text("title", "Plot"), DoubleArray(candles.size) { Double.NaN }, arrayOfNulls(candles.size),
                 args.enum("style", PinePlotStyle.LINE), args.integer("linewidth", 1, 1, 20).toFloat(), args.offset(),
-                args.number("histbase", 0.0), args.onPrice(), args.displayed())
+                args.number("histbase", 0.0), args.onPrice(), args.displayed(), PineDisplayFlag.DATA_WINDOW in args.display())
         }
         if (args.showsBar(bar)) {
             item.values[bar] = args.number("series")
@@ -201,5 +201,7 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
     private fun PineArgs.onPrice() = overlay || bool("force_overlay")
     private fun PineArgs.offset() = integer("offset", 0, -MAX_PINE_OFFSET, MAX_PINE_OFFSET)
     private fun PineArgs.showsBar(bar: Int) = bar >= candles.size - integer("show_last", candles.size, 1, 100_000)
-    private fun PineArgs.displayed() = enum("display", PineDisplay.ALL) != PineDisplay.NONE
+    private fun PineArgs.display() = if (has("display")) this["display"] as? PineDisplay ?: error("display 需要显示选项")
+        else PineDisplay(PineDisplayFlag.ALL.bits)
+    private fun PineArgs.displayed() = PineDisplayFlag.PANE in display()
 }

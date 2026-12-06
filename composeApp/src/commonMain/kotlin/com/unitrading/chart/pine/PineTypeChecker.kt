@@ -68,7 +68,7 @@ internal class PineTypeChecker(
         if (actual.kind != "unknown" && actual.qualifier > limit) report("$label 需要 ${limit.name.lowercase()} 或更弱限定符，实际为 ${actual.qualifier.name.lowercase()}", line)
     }
     private fun type(name: String, q: Qualifier = Qualifier.CONST): ValueType =
-        ValueType(name, if (listOf("array<", "map<", "matrix<").any { name.startsWith(it) } || name in setOf("line", "box", "label") || name in userTypes) Qualifier.SERIES else q)
+        ValueType(name, if (listOf("array<", "map<", "matrix<").any { name.startsWith(it) } || name in setOf("line", "box", "label", "table") || name in userTypes) Qualifier.SERIES else q)
     private fun stronger(vararg values: ValueType): Qualifier = values.maxOfOrNull { it.qualifier } ?: Qualifier.CONST
     private fun merged(a: ValueType, b: ValueType, line: Int): ValueType {
         val q = stronger(a, b)
@@ -101,10 +101,10 @@ internal class PineTypeChecker(
                 if (specified == null && initial.kind == "na") report("以 na 初始化时必须声明变量类型", statement.line)
                 if (initial.kind == "void") report("无返回值的调用不能赋给变量", statement.line)
                 if (specified != null) requireType(initial, specified, statement.line, "变量 ${statement.name}")
-                if (limit != null && specified?.let { name -> listOf("array<", "map<", "matrix<").any { name.startsWith(it) } } != true && specified !in setOf("line", "box", "label") && specified !in userTypes)
+                if (limit != null && specified?.let { name -> listOf("array<", "map<", "matrix<").any { name.startsWith(it) } } != true && specified !in setOf("line", "box", "label", "table") && specified !in userTypes)
                     requireQualifier(initial, limit, statement.line, "变量 ${statement.name}")
                 val kind = specified ?: initial.kind
-                if (statement.intrabar && (kind in userTypes || kind.startsWith("map<") || kind.startsWith("matrix<")))
+                if (statement.intrabar && (kind == "table" || kind in userTypes || kind.startsWith("map<") || kind.startsWith("matrix<")))
                     report("暂不支持 varip 自定义对象、映射或矩阵；请使用基本类型", statement.line)
                 val key = "${scope.path}:${statement.name}"
                 val declared = when (statement.qualifier) {
@@ -246,7 +246,8 @@ internal class PineTypeChecker(
         is PineExpr.Binary -> {
             val left = expression(expr.left, scope, flow); val right = expression(expr.right, scope, flow)
             val q = stronger(left, right)
-            when (expr.operator) {
+            if (left.kind == "display" && right.kind == "display" && expr.operator in setOf("+", "-")) type("display", q)
+            else when (expr.operator) {
                 "and", "or" -> { requireType(left, "bool", expr.line, expr.operator); requireType(right, "bool", expr.line, expr.operator); type("bool", q) }
                 "==", "!=" -> { merged(left, right, expr.line); type("bool", q) }
                 "<", "<=", ">", ">=" -> {
@@ -313,6 +314,8 @@ internal class PineTypeChecker(
         if (path in setOf("timeframe.period", "syminfo.ticker", "syminfo.tickerid", "syminfo.currency", "syminfo.timezone")) return type("string", Qualifier.SIMPLE)
         if (path in setOf("timeframe.multiplier", "bar_index", "last_bar_index", "last_bar_time", "time", "time_close", "year")) return type("int", if (path == "timeframe.multiplier") Qualifier.SIMPLE else Qualifier.SERIES)
         if (path.startsWith("chart.") || path.startsWith("color.")) return type("color", if (path.startsWith("chart.")) Qualifier.SIMPLE else Qualifier.CONST)
+        if (path.startsWith("display.")) return type("display")
+        if (path.startsWith("position.")) return type("enum")
         if (path.startsWith("barmerge.") || path.startsWith("earnings.") || path.startsWith("dividends.") || path.startsWith("splits.") || path.startsWith("order.") || path.startsWith("format.") || path.startsWith("display.") || path.startsWith("extend.") ||
             path.startsWith("xloc.") || path.startsWith("yloc.") || path.startsWith("location.") || path.startsWith("shape.") ||
             path.startsWith("text.") || path.startsWith("plot.style_") || path.startsWith("line.style_") || path.startsWith("label.style_") || path.startsWith("hline.style_")) return type("enum")
@@ -548,14 +551,18 @@ internal class PineTypeChecker(
             return type(kind, q)
         }
         if (call.name.startsWith("str.")) {
-            for (name in listOf("source", "str", "string", "target", "replacement")) args[name]?.let { requireType(it, "string", call.line, "${call.name} 的 $name") }
-            for (name in listOf("begin_pos", "end_pos", "occurrence")) integer(name)
+            for (name in listOf("source", "str", "string", "target", "replacement", "separator")) args[name]?.let { requireType(it, "string", call.line, "${call.name} 的 $name") }
+            for (name in listOf("begin_pos", "end_pos", "occurrence", "repeat")) integer(name)
             return when (call.name) {
             "str.contains", "str.startswith", "str.endswith" -> type("bool", q)
             "str.length", "str.pos" -> type("int", q)
             "str.tonumber" -> type("float", q)
             else -> type("string", q)
             }
+        }
+        if (call.name in pineTableSignatures) {
+            args["table_id"]?.let { requireType(it, "table", call.line, "table_id") }
+            return type(if (call.name == "table.new") "table" else "void")
         }
         if (call.name == "fill") {
             args["fillgaps"]?.let {

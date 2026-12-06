@@ -186,7 +186,7 @@ private fun pineSecurityScript(script: PineScript, expression: PineExpr, line: I
             is PineExpr.Call -> {
                 if (expr.name == "request.security") throw PineException("暂不支持嵌套 request.security", expr.line)
                 if (expr.name.startsWith("array.") || expr.name.startsWith("map.") || expr.name.startsWith("matrix.") ||
-                    expr.name.startsWith("line.") || expr.name.startsWith("box.") || expr.name.startsWith("label."))
+                    expr.name.startsWith("line.") || expr.name.startsWith("box.") || expr.name.startsWith("label.") || expr.name.startsWith("table."))
                     throw PineException("跨周期表达式暂不支持集合或绘图对象", expr.line)
                 functions.add(expr.name)
                 expr.arguments.forEach { visitExpression(it.value) }

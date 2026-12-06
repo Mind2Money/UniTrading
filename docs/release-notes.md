@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- Pine v6 指标支持固定位置表格、合并单元格和仅供读数的序列。增加三份开源 v6 指标的原版回归测试。
 - Pine v6 支持 `fillgaps` 与可编辑的 `input.session()`。日内交易时段筛选支持跨午夜、星期限制和时区。
 - 增加 Pine v6 的 `ta.stoch`、`ta.dmi`、`fixnan` 和锚定 `ta.vwap`，以及常用交易日、周、月的周期切换。修复仅用于执行的条件分支被错误要求返回同类型的问题，提升指标变量上限，并支持订单块常用标签样式。财报、分红和拆股锚点仍需要相应数据源；Pine 提醒不会发送。
 - 改进 Pine v6 常用指标兼容性：支持 `indicator()` 的空周期声明、数值格式和绘图层级，支持 `plotcandle`、渐变填充、文本选项和常用价格来源。指标声明的非空 `timeframe` 尚未实现；Pine 提醒条件可计算，但不会发送提醒。增加 SMA、RSI、Bollinger Bars 与 FVG 回归测试。
@@ -12,6 +13,7 @@
 
 ## English
 
+- Pine v6 indicators support fixed-position tables, merged cells, and readout-only series. Three upstream v6 indicators now run in regression tests.
 - Support Pine v6 `fillgaps` and editable `input.session()`. Intraday session filtering supports overnight ranges, weekdays and time zones.
 - Add Pine v6 `ta.stoch`, `ta.dmi`, `fixnan`, anchored `ta.vwap`, and common session, weekly, and monthly period transitions. Fix incorrect return-type checks for unused conditional branches, raise the script-variable limit, and add order-block label styles. Earnings, dividend, and split anchors still require a data provider; Pine alerts are not sent.
 - Improve Pine v6 compatibility with common indicators: support empty `indicator()` timeframe declarations, value formatting, plot order, `plotcandle`, gradient fills, string options and common price sources. Nonempty declaration timeframes remain unsupported. Pine alert conditions are calculated without sending notifications. Add SMA, RSI, Bollinger Bars and FVG regression tests.

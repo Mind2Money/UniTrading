@@ -22,7 +22,12 @@ internal fun pineSignature(required: Int, vararg parameters: String) = PineSigna
 private fun visual(required: Int, parameters: String, unsupported: String = "") =
     PineSignature(required, parameters.split(' '), unsupported.split(' ').filter(String::isNotEmpty).toSet())
 
-internal enum class PineDisplay { ALL, PANE, NONE }
+internal enum class PineDisplayFlag(val bits: Int) {
+    NONE(0), PANE(1), DATA_WINDOW(2), STATUS_LINE(4), PRICE_SCALE(8), ALL(15)
+}
+internal data class PineDisplay(val bits: Int) {
+    operator fun contains(flag: PineDisplayFlag) = bits and flag.bits != 0
+}
 internal enum class PineOrder { ASCENDING, DESCENDING }
 internal enum class PineBarMerge { GAPS_ON, GAPS_OFF, LOOKAHEAD_ON, LOOKAHEAD_OFF }
 
@@ -39,7 +44,10 @@ internal val pineConstants: Map<String, Any> = buildMap {
     }
     PineExtend.entries.forEach { put("extend.${it.name.lowercase()}", it) }
     PineXloc.entries.forEach { put("xloc.${it.name.lowercase()}", it) }
-    PineDisplay.entries.forEach { put("display.${it.name.lowercase()}", it) }
+    PineDisplayFlag.entries.forEach { put("display.${it.name.lowercase()}", PineDisplay(it.bits)) }
+    PineTablePosition.entries.forEach { put("position.${it.name.lowercase()}", it) }
+    PineTableVertical.entries.forEach { put("text.align_${it.name.lowercase()}", it) }
+    put("text.align_center", PineTextAlign.CENTER)
     put("yloc.price", PineLocation.ABSOLUTE)
     put("yloc.abovebar", PineLocation.ABOVE_BAR)
     put("yloc.belowbar", PineLocation.BELOW_BAR)
@@ -562,7 +570,7 @@ private class PineCompiler(private val program: PineProgram) {
                         if (scope.parent != null) throw PineException("${expr.name} 必须在脚本顶层调用", expr.line)
                         if (++visuals > MAX_PINE_VISUAL_CALLS) throw PineException("绘图调用最多 $MAX_PINE_VISUAL_CALLS 个", expr.line)
                     } ?: (if (expr.name == "request.security") visual(3, "symbol timeframe expression gaps lookahead ignore_invalid_symbol currency calc_bars_count", "ignore_invalid_symbol currency calc_bars_count") else null)
-                    ?: pineInputSignatures[expr.name] ?: pineFunctionSignatures[expr.name] ?: pineObjectSignatures[expr.name]
+                    ?: pineInputSignatures[expr.name] ?: pineFunctionSignatures[expr.name] ?: pineObjectSignatures[expr.name] ?: pineTableSignatures[expr.name]
                     ?: pineCollectionSignatures[expr.name]
                     ?: (if (expr.name == "array.get" && expr.arguments.size == 3) pineSignature(3, "id", "index", "column")
                         else if (expr.name == "array.set" && expr.arguments.size == 4) pineSignature(4, "id", "index", "column", "value") else null)

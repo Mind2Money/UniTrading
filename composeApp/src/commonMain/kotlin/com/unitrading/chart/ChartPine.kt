@@ -127,7 +127,7 @@ internal fun pineSampleOffset(sample: List<Candle>, current: List<Candle>): Int?
 internal class ChartPinePanel(val result: PineResult, val offset: Int) {
     fun local(range: IntRange): IntRange = if (range.isEmpty()) IntRange.EMPTY else (range.first - offset)..(range.last - offset)
     fun readout(index: Int, instrument: Instrument): IndicatorReadout = IndicatorReadout(result.title, result.plots.asSequence()
-        .filter { it.displayed }.take(6).map { plot ->
+        .filter { it.displayed || it.dataWindow }.take(6).map { plot ->
             val dataIndex = index - offset - plot.offset
             val value = plot.values.getOrNull(dataIndex) ?: Double.NaN
             val color = plot.colors.getOrNull(dataIndex)

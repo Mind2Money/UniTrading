@@ -338,7 +338,7 @@ private class PineLexer(private val source: String) {
     private fun fail(message: String): Nothing = throw PineException(message, line)
 }
 
-private val declarationTypes = setOf("int", "float", "bool", "string", "color", "line", "label", "box")
+private val declarationTypes = setOf("int", "float", "bool", "string", "color", "line", "label", "box", "table")
 private val reassignmentOperators = setOf(":=", "+=", "-=", "*=", "/=", "%=")
 private val unsupportedWords = setOf(
     "import", "export", "method",
@@ -815,11 +815,12 @@ private class PineParser(private val tokens: List<Token>) {
         }
         val receiver = path.substringBefore('.')
         val method = path.substringAfter('.', "")
-        val mapped = if (path.count { it == '.' } == 1 && receiver !in setOf("array", "map", "matrix", "box", "line", "label", "ta", "math", "color", "str", "input")) {
+        val mapped = if (path.count { it == '.' } == 1 && receiver !in setOf("array", "map", "matrix", "box", "line", "label", "table", "ta", "math", "color", "str", "input")) {
             when (method) {
                 "push", "remove", "indexof", "lastindexof", "includes", "size", "shift", "get", "set", "pop", "clear",
                 "unshift", "insert", "copy", "concat", "first", "last", "reverse", "sum", "avg", "min", "max",
                 "sort", "sort_indices", "fill", "join", "variance", "stdev", "median", "range" -> "array.$method"
+                "cell", "merge_cells", "set_position" -> "table.$method"
                 "put", "contains", "keys", "values" -> "map.$method"
                 "rows", "columns" -> "matrix.$method"
                 "get_top", "get_bottom", "get_left", "get_right", "set_top", "set_bottom", "set_left", "set_right" -> "box.$method"

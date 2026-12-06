@@ -1156,6 +1156,9 @@ fun TradingChart(
                         }
                     }
                     paintPriceObjects(false)
+                    computedIndicators.mapNotNull { it.pine }.forEach { pane ->
+                        drawPineTables(pane.result.priceTables, left, right, top, plotBottom, textMeasurer)
+                    }
                     drawingFrame?.let { drawDrawingControls(it, plotRect, textMeasurer, colors.Chart) }
                     chartPrice?.let {
                         val isReference = it.rthClose || quote == null || marketState != MarketSessionState.OPEN

@@ -19,12 +19,15 @@ internal data class PineResult(
     val precision: Int? = null,
     val explicitPlotZorder: Boolean = false,
     val behindChart: Boolean? = null,
+    val priceTables: List<PineTable> = emptyList(),
+    val paneTables: List<PineTable> = emptyList(),
 )
 
 internal data class PinePlot(
     val id: Int, val title: String, val values: DoubleArray, val colors: Array<Int?>,
     val style: PinePlotStyle, val width: Float, val offset: Int, val baseline: Double, val onPrice: Boolean,
     val displayed: Boolean = true,
+    val dataWindow: Boolean = false,
 )
 internal data class PineLevel(
     val id: Int, val title: String, val value: Double, val color: Int?, val pattern: PineStroke, val width: Float, val onPrice: Boolean,

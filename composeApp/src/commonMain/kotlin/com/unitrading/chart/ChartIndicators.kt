@@ -171,6 +171,7 @@ internal fun DrawScope.drawIndicatorPanes(
                         barOrigin = pine.offset, textBudget = pineTextBudget, geometryBudget = PineGeometryBudget(pineGeometryLimit),
                         x = localX, y = ::y)
                 }
+                drawPineTables(pine.result.paneTables, left, right, valueTop, valueBottom, textMeasurer)
             }
             item.series.forEach { s ->
                 if (s.line.histogram) {

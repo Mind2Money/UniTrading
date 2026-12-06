@@ -103,7 +103,8 @@ internal class PineRuntime(
     private val scopes = mutableMapOf<String, Scope>()
     private val history = mutableMapOf<String, Series>()
     private val callSites = mutableMapOf<String, Int>()
-    private var functions = PineFunctions()
+    private var functions = PineFunctions(instrument.tickSize / pinePriceFactor(instrument),
+        (instrument.priceDecimals - instrument.tickSize.toString().takeLastWhile { it == '0' }.length).coerceIn(0, 10))
     private var objects = PineObjects(script.lineLimit, script.labelLimit, script.boxLimit)
     private var arrays = PineArrays(objects, script.program.version)
     private var records = PineRecords()
@@ -114,6 +115,7 @@ internal class PineRuntime(
             put(spec.callId, spec.parse(raw) ?: throw PineException("参数 ${spec.title} 的值无效", spec.line))
         }
     }
+    private var tables = PineTables(script.overlay)
     private var visuals = PineVisuals(script.overlay, candles, factor)
     private val states = MutableList(candles.size) { PineBarState() }
     private var intrabarSeeds: Map<String, PineIntrabarValue> = emptyMap()
@@ -169,7 +171,7 @@ internal class PineRuntime(
 
     fun result(): PineResult {
         checkCancelled()
-        return visuals.result(script.title, objects.snapshot()).copy(valueFormat = script.valueFormat, precision = script.precision,
+        return visuals.result(script.title, objects.snapshot()).copy(priceTables = tables.snapshot(true), paneTables = tables.snapshot(false), valueFormat = script.valueFormat, precision = script.precision,
             explicitPlotZorder = script.explicitPlotZorder, behindChart = script.behindChart)
     }
 
@@ -202,6 +204,7 @@ internal class PineRuntime(
         history.forEach { (key, value) -> copy.history[key] = value.checkpoint(nextCandles.size, references) }
         copy.callSites.putAll(callSites)
         copy.seriesCount = seriesCount
+        copy.tables = tables.checkpoint()
         copy.visuals = visuals.checkpoint(nextCandles)
         for (index in states.indices) copy.states[index] = states[index]
         copy.bar = bar
@@ -656,6 +659,7 @@ internal class PineRuntime(
             in pineFunctionSignatures -> functions.call(call.name, runtimeSite, args, bar, trueRange(bar), candle.high / factor, candle.low / factor,
                 candle.volume?.toDouble() ?: Double.NaN, candle.close / factor,
                 sessionChanged = if (call.name == "ta.vwap" && !args.has("anchor")) timeframeChanged("1D", call.line) else false, charge = charge)
+            in pineTableSignatures -> tables.call(call.name, args, charge)
             in pineObjectSignatures -> objects.call(call.name, args, script.overlay)
             in pineCollectionSignatures -> collections.call(call.name, args, arrays, charge)
             in pineArraySignatures -> if (call.name == "array.copy" && args["id"] is PineRecordRef) records.copy(args["id"], call.line)
@@ -713,6 +717,7 @@ internal class PineRuntime(
             type.startsWith("array<") -> value is PineArray && value.type == type.substringAfter('<').substringBefore('>')
             type.startsWith("map<") -> value is PineMapRef && value.typeName == type
             type.startsWith("matrix<") -> value is PineMatrixRef && value.typeName == type
+            type == "table" -> value is PineTableRef
             type in setOf("line", "label", "box") -> objects.isReference(type, value)
             value is PineEnumValue -> value.typeName == type
             value is PineRecordRef -> value.typeName == type
@@ -761,6 +766,10 @@ private fun binary(left: Any?, operator: String, right: Any?, line: Int, charge:
             left == right
         }
         return if (operator == "==") equal else !equal
+    }
+    if (left is PineDisplay && right is PineDisplay) {
+        if (operator == "+") return PineDisplay(left.bits or right.bits)
+        if (operator == "-") return PineDisplay(left.bits and right.bits.inv())
     }
     if (operator == "+" && left is String && right is String) {
         charge((left.length + right.length) / 8)

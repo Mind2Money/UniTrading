@@ -77,6 +77,7 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("color.rgb", pineSignature(3, "red", "green", "blue", "transp"))
     put("color.from_gradient", pineSignature(5, "value", "bottom_value", "top_value", "bottom_color", "top_color"))
     for (name in listOf("color.r", "color.g", "color.b", "color.t")) put(name, pineSignature(1, "color"))
+    put("str.repeat", pineSignature(2, "source", "repeat", "separator"))
     put("str.tostring", pineSignature(1, "value", "format"))
     put("str.tonumber", pineSignature(1, "string"))
     put("str.length", pineSignature(1, "string"))
@@ -98,11 +99,11 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
  * first valid input; RMA/ATR/RSI use Wilder seeds. Changing a normally simple Wilder length reseeds
  * from recent inputs. An explicit `na` length masks the result without discarding the source history.
  */
-internal class PineFunctions() {
+internal class PineFunctions(private val minimumTick: Double = Double.NaN, private val tickDecimals: Int = 0) {
     private val sites = mutableMapOf<Int, Site>()
 
     /** A realtime execution must start from the last closed bar's function state. */
-    fun checkpoint(): PineFunctions = PineFunctions().also { copy ->
+    fun checkpoint(): PineFunctions = PineFunctions(minimumTick, tickDecimals).also { copy ->
         sites.forEach { (id, site) -> copy.sites[id] = site.checkpoint() }
     }
 
@@ -247,7 +248,23 @@ internal class PineFunctions() {
                 else -> (255 - (argb ushr 24)) * (100.0 / 255.0)
             }
         } ?: Double.NaN
-        "str.tostring" -> stringify(args, charge)
+        "str.repeat" -> {
+            val source = args.text("source")
+            val separator = args.text("separator")
+            val count = args.integer("repeat", 0, 0, Int.MAX_VALUE)
+            if (count == 0 || source.isEmpty() && separator.isEmpty()) "" else {
+                val stride = source.length + separator.length
+                val boundedCount = minOf(count, 2 + MAX_PINE_TEXT / stride)
+                charge(minOf(MAX_PINE_TEXT, stride * boundedCount))
+                buildString {
+                    repeat(boundedCount) { i ->
+                        if (i != 0) append(separator)
+                        append(source)
+                    }
+                }.take(MAX_PINE_TEXT)
+            }
+        }
+        "str.tostring" -> stringify(args, charge, minimumTick, tickDecimals)
         "str.tonumber" -> args.text("string").let { text ->
             charge(text.length)
             if (text.length <= 64 && numberText.matches(text)) text.toDoubleOrNull() ?: Double.NaN else Double.NaN
@@ -1004,11 +1021,10 @@ private val decimalFormat = Regex("[#0]{1,12}(?:\\.[#0]{1,10})?%?")
 private val numberText = Regex("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 /** Locale-independent masks with `#`, `0`, a decimal point and optional trailing `%`. */
-private fun stringify(args: PineArgs, charge: (Int) -> Unit): String {
+private fun stringify(args: PineArgs, charge: (Int) -> Unit, minimumTick: Double, tickDecimals: Int): String {
     val format = args.text("format")
     charge(format.length)
-    if (format == "mintick") args.error("str.tostring() 不支持 format.mintick；请使用小数格式")
-    if (format.isNotEmpty() && format != "percent" && format != "volume" && (format.length > 24 || !decimalFormat.matches(format))) {
+    if (format.isNotEmpty() && format != "percent" && format != "volume" && format != "mintick" && (format.length > 24 || !decimalFormat.matches(format))) {
         args.error("str.tostring() 不支持该格式；可使用 0.00、#.##%、format.percent 或 format.volume")
     }
     val value = args["value"]
@@ -1019,6 +1035,10 @@ private fun stringify(args: PineArgs, charge: (Int) -> Unit): String {
         value is PineEnumValue -> value.title
         value !is Double -> args.error("str.tostring() 仅支持数值、布尔值或字符串")
         format.isEmpty() -> formatDecimal(value, 0, 8, 1)
+        format == "mintick" -> {
+            if (!minimumTick.isFinite() || minimumTick <= 0) args.error("品种最小变动价位无效")
+            formatDecimal(roundUp(value / minimumTick) * minimumTick, tickDecimals, tickDecimals, 1)
+        }
         format == "percent" -> formatDecimal(value, 2, 2, 1) + "%"
         format == "volume" -> {
             val magnitude = abs(value)

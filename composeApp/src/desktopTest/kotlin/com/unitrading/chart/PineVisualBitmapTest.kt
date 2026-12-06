@@ -59,4 +59,23 @@ class PineVisualBitmapTest {
         assertTrue((upper ushr 16 and 255) > (lower ushr 16 and 255))
         assertTrue((lower ushr 8 and 255) > (upper ushr 8 and 255))
     }
+
+    @Test fun mergedTableCellStaysAnchoredInItsPane() {
+        val result = runPine(compilePine("""
+            //@version=6
+            indicator("Table")
+            var table panel = table.new(position.bottom_right, 2, 1, bgcolor=#FFA000)
+            table.cell(panel, 0, 0, "", width=25, height=25, bgcolor=#349E66)
+            table.merge_cells(panel, 0, 0, 1, 0)
+        """.trimIndent()), listOf(Candle(0, 100, 100, 100, 100)), instrument, Timeframe.M1)
+        val bitmap = ImageBitmap(120, 120)
+        CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bitmap), Size(120f, 120f)) {
+            drawRect(Color.White)
+            drawPineTables(result.paneTables, 10f, 110f, 10f, 110f, measurer)
+        }
+        val pixels = IntArray(120 * 120).also { bitmap.readPixels(it) }
+        assertEquals(0xFF349E66.toInt(), pixels[98 * 120 + 98])
+        assertEquals(0xFFFFFFFF.toInt(), pixels[15 * 120 + 15])
+        assertEquals(0xFFFFFFFF.toInt(), pixels[112 * 120 + 112])
+    }
 }
