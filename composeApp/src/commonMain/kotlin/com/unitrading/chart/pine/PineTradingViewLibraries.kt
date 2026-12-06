@@ -294,10 +294,11 @@ __tvZigZag9_findPivotPoint(series float source, series int depth, simple bool is
             if (isHigh and source[i] > pivotPrice) or (not isHigh and source[i] < pivotPrice)
                 isFound := false
                 break
-        for i = depth + 1 to 2 * depth
-            if (isHigh and source[i] >= pivotPrice) or (not isHigh and source[i] <= pivotPrice)
-                isFound := false
-                break
+        if isFound
+            for i = depth + 1 to 2 * depth
+                if (isHigh and source[i] >= pivotPrice) or (not isHigh and source[i] <= pivotPrice)
+                    isFound := false
+                    break
         if isFound
             chart.point.new(time[depth], bar_index[depth], pivotPrice)
 
@@ -429,7 +430,8 @@ __tvZigZag9_findProjectionPivot(
         float extreme = isHigh ? slice.max() : slice.min()
         int ind = slice.indexof(extreme)
         int dir = isHigh ? 1 : -1
-        bool valid = ind + depth < n and dir * __tvZigZag9_calcDev(lastPivotEnd.price, extreme) >= devThreshold
+        float extremeDev = dir * __tvZigZag9_calcDev(lastPivotEnd.price, extreme)
+        bool valid = ind + depth < n and extremeDev >= devThreshold
         if valid
             for i = 1 to depth
                 int lIndex = ind + i
@@ -439,7 +441,8 @@ __tvZigZag9_findProjectionPivot(
                     break
         if valid
             result := chart.point.new(times.get(ind), bar_index - ind, extreme)
-        else
+        // No weaker candidate can satisfy a threshold the extreme did not reach.
+        else if na(extremeDev) or na(devThreshold) or extremeDev >= devThreshold
             for i = bar_index to lastPivotEnd.index + 1
                 if i == ind
                     continue

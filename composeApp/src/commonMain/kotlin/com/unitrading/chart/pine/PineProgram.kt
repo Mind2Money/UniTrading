@@ -99,6 +99,8 @@ internal sealed interface PineExpr {
     data class ColorLiteral(val hex: String, override val line: Int) : PineExpr
     data class Name(val path: String, override val line: Int) : PineExpr {
         val parts = if ('.' in path) path.split('.') else null
+        val isMarket = path in pineMarketNames
+        val drawingEnumeration = if (path in pineDrawingEnumerations) path.substringBefore('.') else null
     }
     data class Field(val receiver: PineExpr, val name: String, override val line: Int) : PineExpr
     data class Unary(val operator: String, val value: PineExpr, override val line: Int) : PineExpr

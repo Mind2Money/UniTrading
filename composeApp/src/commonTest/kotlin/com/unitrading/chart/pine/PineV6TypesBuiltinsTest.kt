@@ -20,6 +20,20 @@ class PineV6TypesBuiltinsTest {
     private fun compile(body: String) = compilePine("//@version=6\nindicator(\"Test\", overlay=true)\n${body.trimIndent()}")
     private fun run(body: String) = runPine(compile(body), candles, instrument, Timeframe.M1)
 
+    @Test fun arrayAggregatesSkipMissingValuesInsideSlices() {
+        val plots = run("""
+            var array<float> values = array.from(100.0, na, -2.0, 5.0, 200.0)
+            slice = values.slice(1, 4)
+            plot(slice.sum())
+            plot(slice.avg())
+            plot(slice.min())
+            plot(slice.max())
+            plot(values.slice(1, 2).sum())
+        """).plots
+        assertEquals(listOf(3.0, 1.5, -2.0, 5.0), plots.take(4).map { it.values.last() })
+        assertTrue(plots.last().values.last().isNaN())
+    }
+
     @Test fun tripleQuotedTextAndWrappedLinesPreserveTheirContentsAndLineNumbers() {
         val source = listOf(
             "//@version=6", "indicator(\"Test\")", "text = \"\"\"first",

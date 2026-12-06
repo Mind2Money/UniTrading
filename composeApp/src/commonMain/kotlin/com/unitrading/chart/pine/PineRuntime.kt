@@ -710,16 +710,15 @@ internal class PineRuntime(
 
     private fun name(expr: PineExpr.Name, scope: Scope, index: Int): Any? {
         val path = expr.path
-        if (path in pineDrawingEnumerations) {
-            val type = path.substringBefore('.')
+        expr.drawingEnumeration?.let { type ->
             return arrays.readOnly(type, objects.ids(type), charge)
         }
-        if (path in pineMarketNames) return market(path, index)
+        if (expr.isMarket) return market(path, index)
+        if (path == "na") return null
+        val parts = expr.parts ?: return scope.variable(path)?.get(index)
         script.enumValues[path]?.let { return it }
         pineConstants[path]?.let { return it }
-        if (path == "na") return null
         scope.variable(path)?.let { return it.get(index) }
-        val parts = expr.parts ?: return null
         var value: Any? = scope.variable(parts.first())?.get(index) ?: return null
         for (part in 1..parts.lastIndex) value = records.get(value, parts[part], expr.line)
         return value

@@ -341,14 +341,31 @@ internal class PineArrays(private val objects: PineObjects, private val version:
                 }
             }
             "array.sum", "array.avg", "array.min", "array.max" -> {
-                if (array.type !in setOf("int", "float")) args.error("数组统计函数需要数值数组")
+                if (array.type != "int" && array.type != "float") args.error("数组统计函数需要数值数组")
                 charge(values.size)
-                val numbers = values.mapNotNull { (it as? Double)?.takeIf(Double::isFinite) }
-                if (numbers.isEmpty()) Double.NaN else when (name) {
-                    "array.sum" -> numbers.sum()
-                    "array.avg" -> numbers.average()
-                    "array.min" -> numbers.minOrNull()!!
-                    else -> numbers.maxOrNull()!!
+                if (name == "array.min" || name == "array.max") {
+                    val smallest = name == "array.min"
+                    var extreme = if (smallest) Double.POSITIVE_INFINITY else Double.NEGATIVE_INFINITY
+                    for (value in values) {
+                        if (value is Double && value.isFinite()) {
+                            extreme = if (smallest) minOf(extreme, value) else maxOf(extreme, value)
+                        }
+                    }
+                    if (extreme.isFinite()) extreme else Double.NaN
+                } else {
+                    var sum = 0.0
+                    var count = 0
+                    for (value in values) {
+                        if (value is Double && value.isFinite()) {
+                            sum += value
+                            count++
+                        }
+                    }
+                    when {
+                        count == 0 -> Double.NaN
+                        name == "array.avg" -> sum / count
+                        else -> sum
+                    }
                 }
             }
             else -> args.error("不支持的数组函数 $name")

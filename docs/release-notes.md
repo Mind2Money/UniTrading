@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- Pine 预先识别行情名称，数组求和、均值和极值直接遍历原数据。Zigzag 提前结束已无法确认的枢轴检查，候选价格达不到反转阈值时跳过投影查找。
 - Pine 支持 TradingView 部分指定版本的内置指标依赖库，覆盖 Aroon Oscillator、Chandelier Exit、Relative Volume at Time、Technical Ratings、Up/Down Volume 和 Zigzag 所用的导出接口。库源码随应用提供。
 - 增加 `ta.mfi()`、`ta.sar()` 和枢轴点计算，支持矩阵增删行。跨周期请求可重算不可变局部参数，并返回由基本类型组成的数组。使用日线数据时，枢轴点读取行情源存储的收盘值。
 - 标签支持文字对齐与居中样式，表格位置可由字符串组成。修复整型表达式作为历史偏移和绘图偏移的兼容性问题，并支持 16 位小数格式。
@@ -37,6 +38,7 @@
 
 ## English
 
+- Resolve market names before execution and scan arrays directly for sums, averages, and extrema. Zigzag exits failed pivot checks early and skips its projection search when the strongest candidate falls below the reversal threshold.
 - Bundle selected, version-pinned TradingView library exports used by Aroon Oscillator, Chandelier Exit, Relative Volume at Time, Technical Ratings, Up/Down Volume, and Zigzag.
 - Add `ta.mfi()`, `ta.sar()`, pivot point levels, and matrix row insertion and removal. Cross-timeframe requests reevaluate immutable local bindings and can return arrays of fundamental types. Daily pivot calculations use the close stored by the data provider.
 - Add label text alignment, centered labels, and table positions built from strings. Support integer expressions in history and plot offsets, and numeric masks with up to 16 decimal places.

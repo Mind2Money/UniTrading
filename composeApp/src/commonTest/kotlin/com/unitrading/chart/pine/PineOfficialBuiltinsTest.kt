@@ -134,4 +134,26 @@ class PineOfficialBuiltinsTest {
         assertTrue(result.plots[1].values.first().isNaN())
         assertEquals(9.0, result.plots[1].values[1])
     }
+
+    @Test fun zigzagProjectsAReversalOnlyWhenItsThresholdIsReached() {
+        val prices = listOf(100L, 102L, 104L, 103L, 102L, 101L, 102L)
+        val bars = prices.mapIndexed { index, price ->
+            val value = price * 100
+            Candle(index * Timeframe.M1.millis, value, value, value, value, 10)
+        }
+        val script = compile("""
+            import TradingView/ZigZag/9 as ZigZag
+            threshold = input.float(5.0, "Threshold")
+            var zigzag = ZigZag.newInstance(ZigZag.Settings.new(threshold, 4))
+            zigzag.update()
+        """)
+        fun segments(overrides: Map<String, String>) = runPine(script, bars, market, Timeframe.M1, inputOverrides = overrides)
+            .drawings.filterIsInstance<PineDrawing.Line>().filter { it.x1 != it.x2 }
+
+        assertTrue(segments(emptyMap()).isEmpty())
+        val projection = segments(mapOf(script.inputs.single().key to "1")).single()
+        assertEquals(PineStroke.DASHED, projection.pattern)
+        assertEquals(104.0, projection.y1)
+        assertEquals(101.0, projection.y2)
+    }
 }
