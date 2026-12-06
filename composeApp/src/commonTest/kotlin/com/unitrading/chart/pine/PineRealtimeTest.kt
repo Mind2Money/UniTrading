@@ -187,7 +187,7 @@ class PineRealtimeTest {
         val changed = assertNotNull(session.update(changedBars, true, false))
         assertEquals(3.0, changed.last(0)); assertEquals(4.0, changed.last(1))
         assertEquals(0.0, changed.last(2)); assertEquals(1.0, changed.last(3)); assertEquals(0.0, changed.last(4))
-        assertEquals(10.0 + 2.0 / 3.0 + (14.0 - (10.0 + 2.0 / 3.0)) * 2.0 / 3.0, changed.last(6), 1e-9)
+        assertEquals(10.5 + (14.0 - 10.5) * 2.0 / 3.0, changed.last(6), 1e-9)
         assertEquals(3.0, first.last(1), "old frames must not change on a background update")
         val closing = assertNotNull(session.update(changedBars, true, true))
         assertEquals(3.0, closing.last(0)); assertEquals(5.0, closing.last(1))

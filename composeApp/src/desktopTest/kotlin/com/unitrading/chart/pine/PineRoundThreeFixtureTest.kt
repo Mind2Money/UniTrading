@@ -121,7 +121,7 @@ class PineRoundThreeFixtureTest {
             plot(lo)
         """)
         val result = run(compiled, listOf(1000L, 1300, 1100, 1300, 800).mapIndexed(::candle))
-        assertEquals(listOf(0.0, 0.0, -1.0, 0.0, -1.0), result.plots[0].values.toList())
-        assertEquals(listOf(0.0, -1.0, -2.0, -1.0, 0.0), result.plots[1].values.toList())
+        assertEquals(listOf(Double.NaN, Double.NaN, -1.0, 0.0, -1.0), result.plots[0].values.toList())
+        assertEquals(listOf(Double.NaN, Double.NaN, -2.0, -1.0, 0.0), result.plots[1].values.toList())
     }
 }

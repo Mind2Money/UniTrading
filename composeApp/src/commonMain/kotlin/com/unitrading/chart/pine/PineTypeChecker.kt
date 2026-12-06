@@ -17,7 +17,8 @@ internal data class PineTypeAnalysis(val arrayTypes: Map<String, String>, val bo
     val usesMatrixRows: Boolean, val usesFootprint: Boolean, val securityCaptures: Map<String, PineSecurityCapturePlan>,
     val integerHistoryOffsets: Set<String>, val integerPlotOffsets: Set<String>, val tupleTypes: Map<String, PineSecurityType.Tuple>,
     val runtimeVariables: Int, val numericVariables: Map<String, Set<String>>,
-    val localHistoryVariables: Map<String, Set<String>>, val staticRequestCaptures: Map<String, PineSecurityCapturePlan>)
+    val localHistoryVariables: Map<String, Set<String>>, val staticRequestCaptures: Map<String, PineSecurityCapturePlan>,
+    val taCalls: Map<String, PineTaCallOptions>)
 
 internal data class PineResolvedCall(
     val name: String, val arguments: List<String>, val function: PineStmt.Function? = null,
@@ -48,6 +49,7 @@ internal class PineTypeChecker(
     private val variablesByRuntimeScope = mutableMapOf<String, Int>()
     private val numericVariables = mutableMapOf<String, Set<String>>()
     private val localHistoryVariables = mutableMapOf<String, MutableSet<String>>()
+    private val taCalls = mutableMapOf<String, PineTaCallOptions>()
     private var usesMatrixRows = false
     private var usesFootprint = false
     private val activeFunctions = mutableSetOf<Int>()
@@ -85,7 +87,8 @@ internal class PineTypeChecker(
         return PineTypeAnalysis(arrayTypes.toMap(), booleanConditionals.toSet(), booleanCalls.toSet(),
             securityTypes.toMap(), callBindings.toMap(), usesMatrixRows, usesFootprint, securityCaptures.toMap(),
             integerHistoryOffsets.toSet(), integerPlotOffsets.toSet(), tupleTypes.toMap(), variablesByRuntimeScope.values.sum(),
-            numericVariables.toMap(), localHistoryVariables.mapValues { it.value.toSet() }, staticRequestCaptures.toMap())
+            numericVariables.toMap(), localHistoryVariables.mapValues { it.value.toSet() }, staticRequestCaptures.toMap(),
+            taCalls.toMap())
     }
 
     private fun report(message: String, line: Int) { if (checking) throw PineException(message, line) }
@@ -765,13 +768,22 @@ internal class PineTypeChecker(
         }
         if (call.name.startsWith("ta.") || call.name == "math.sum") {
             if (call.name in pineExtremeFunctions && "length" !in args) integer("source")
-            for (name in listOf("source", "source1", "source2", "series", "mult", "factor", "peak", "valley", "stdev_mult", "start", "inc", "max")) {
+            for (name in listOf("source", "source1", "source2", "series", "mult", "factor", "high", "low",
+                    "stdev_mult", "start", "inc", "max", "leftbars", "rightbars")) {
                 if (!(name == "source" && (call.name == "ta.valuewhen" || call.name == "ta.change" && arg(name).kind == "bool"))) numeric(name)
             }
-            for (name in listOf("length", "period", "diLength", "adxSmoothing", "fastlen", "slowlen", "siglen", "atrPeriod", "leftbars", "rightbars", "occurrence")) {
-                val limit = if (call.name in setOf("ta.ema", "ta.rma", "ta.atr", "ta.rsi", "ta.macd", "ta.supertrend", "ta.dmi") || name == "occurrence") Qualifier.SIMPLE else null
+            for (name in listOf("length", "diLength", "adxSmoothing", "fastlen", "slowlen", "siglen", "atrPeriod", "occurrence")) {
+                val limit = if (call.name in pineSimpleTaLengths || name == "occurrence") Qualifier.SIMPLE else null
                 integer(name, limit)
             }
+            val simpleParameters = when (call.name) {
+                "ta.bb", "ta.bbw", "ta.kc", "ta.kcw" -> listOf("mult", "useTrueRange")
+                "ta.sar" -> listOf("start", "inc", "max")
+                "ta.tr" -> listOf("handle_na")
+                else -> emptyList()
+            }
+            for (name in simpleParameters) args[name]?.let { requireQualifier(it, Qualifier.SIMPLE, call.line, name) }
+            for (name in listOf("biased", "handle_na", "useTrueRange")) args[name]?.let { requireType(it, "bool", call.line, name) }
             if (call.name == "ta.linreg") integer("offset", Qualifier.SIMPLE)
             if (call.name == "ta.alma") {
                 for (parameter in listOf("offset", "sigma")) {
@@ -783,7 +795,7 @@ internal class PineTypeChecker(
                     requireQualifier(it, Qualifier.SIMPLE, call.line, "floor")
                 }
             }
-            if (call.name == "ta.percentile_nearest_rank") {
+            if (call.name in pinePercentileFunctions) {
                 numeric("percentage")
                 requireQualifier(arg("percentage"), Qualifier.SIMPLE, call.line, "percentage")
             }
@@ -795,14 +807,30 @@ internal class PineTypeChecker(
             args["anchor"]?.let { requireType(it, "bool", call.line, "${call.name} 的 anchor") }
             if (call.name == "ta.valuewhen" && arg("source").kind !in setOf("int", "float", "bool", "color", "unknown"))
                 report("ta.valuewhen 的 source 需要数值、布尔值或颜色", call.line)
+            if (checking && !scope.path.contains("/definition:")) {
+                val windowArguments = when (call.name) {
+                    "ta.pivothigh", "ta.pivotlow" -> listOf("leftbars", "rightbars")
+                    "ta.dmi" -> listOf("diLength", "adxSmoothing")
+                    "ta.supertrend" -> listOf("atrPeriod")
+                    "ta.change" -> if ("length" in args) listOf("length") else emptyList()
+                    in pineExtremeFunctions -> listOf(if ("length" in args) "length" else "source")
+                    else -> listOf("length")
+                }
+                val fixedWindow = windowArguments.all {
+                    args[it]?.let { value -> value.kind != "unknown" && value.qualifier <= Qualifier.SIMPLE } == true
+                }
+                if (fixedWindow)
+                    taCalls["${scope.path}:${call.id}"] = PineTaCallOptions(fixedWindow)
+            }
             val result = when (call.name) {
-                "ta.cross", "ta.crossover", "ta.crossunder" -> type("bool", Qualifier.SERIES)
+                "ta.cross", "ta.crossover", "ta.crossunder", "ta.falling", "ta.rising" -> type("bool", Qualifier.SERIES)
                 "ta.barssince", "ta.highestbars", "ta.lowestbars" -> type("int", Qualifier.SERIES)
                 "ta.change" -> arg("source").with(Qualifier.SERIES)
                 "ta.valuewhen" -> arg("source").with(Qualifier.SERIES)
-                "ta.bb", "ta.macd", "ta.dmi" -> ValueType("tuple", Qualifier.SERIES, List(3) { type("float", Qualifier.SERIES) })
+                "ta.bb", "ta.kc", "ta.macd", "ta.dmi" -> ValueType("tuple", Qualifier.SERIES, List(3) { type("float", Qualifier.SERIES) })
                 "ta.vwap" -> if ("stdev_mult" in args) ValueType("tuple", Qualifier.SERIES, List(3) { type("float", Qualifier.SERIES) }) else type("float", Qualifier.SERIES)
-                "ta.supertrend" -> ValueType("tuple", Qualifier.SERIES, listOf(type("float", Qualifier.SERIES), type("int", Qualifier.SERIES)))
+                "ta.supertrend" -> ValueType("tuple", Qualifier.SERIES, List(2) { type("float", Qualifier.SERIES) })
+                in pineIntegerWindowResults -> type(if (arg("source").kind == "int") "int" else "float", Qualifier.SERIES)
                 else -> type("float", Qualifier.SERIES)
             }
             return result

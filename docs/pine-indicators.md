@@ -39,7 +39,7 @@ fill(upper, lower, color.new(color.blue, 90))
 - `indicator(timeframe="60", timeframe_gaps=true)` 在小时线执行整个指标，在对应的图表柱发布收线结果。设为 `false` 可沿用已确认值，并在实时更新或回放的安全部分数据上显示正在形成的值。使用独立绘图对象的脚本可以在图表周期绘图，再用 `request.security()` 读取指定周期。
 - `request.security()` 和 `request.security_lower_tf()` 的 `calc_bars_count` 限制参与表达式计算的最近 K 线数，实际根数受可用行情限制。`ignore_invalid_symbol=true` 为无法匹配的品种返回 `na`。
 - 可用 `year`、`month`、`weekofyear`、`dayofmonth`、`dayofweek`、`hour`、`minute`、`second` 读取 K 线开盘日历值，也可传入时间戳及 IANA 或 UTC 偏移时区。`timestamp()` 支持数字日期参数和 ISO 日期字符串。支持 `timeframe.in_seconds()`、`timeframe.from_seconds()`。
-- `request.security_lower_tf()` 返回当前 K 线内对应的小周期数组。元组表达式返回平行数组，按时间从早到晚排列。缺失的分钟不会补值，回放只提供时钟之前已经收线的小周期数据。小周期表达式使用最近至多 5,000 根可用源 K 线。等周期调用可直接读取当前品种的图表数据。
+- `request.security_lower_tf()` 返回当前 K 线内对应的小周期数组。元组表达式返回平行数组，按时间从早到晚排列。缺失的分钟不会补值，回放只提供时钟之前已经收线的小周期数据。单次请求默认使用最近至多 5,000 根可用源 K 线，`calc_bars_count` 可设至 20,000 根。等周期调用可直接读取当前品种的图表数据。
 - `input.symbol()` 可在指标设置中编辑。跨品种请求支持券商目录中的 ES、MES、NQ、MNQ、GC、MGC、CL、MCL 连续合约及对应 TradingView 连续合约别名。回放需先选入所请求的品种，跨品种只支持可从回放原始数据聚合的日内周期。
 - `time_tradingday` 返回交易日期当天 UTC 零点的 Unix 毫秒值。`time("D")` 与 `time_close("D")` 返回交易时段的日线开盘和收盘时间。CME 电子盘中，晚间开盘归入下一交易日。回放中的 `timenow` 使用当前回放时钟。
 
@@ -68,6 +68,26 @@ fill(upper, lower, color.new(color.blue, 90))
 - 支持常用的 `ta.sma/ema/rma/rsi/wma/stdev/highest/lowest/highestbars/lowestbars/atr/tr/change/crossover/crossunder`、`ta.bb/bbw/macd/vwma/supertrend/pivothigh/pivotlow/valuewhen` 等、基础 `math.*`、`color.from_gradient`、文本格式化和部分 `str.*` 查找、替换、截取、大小写函数。数组支持 `array.from`、`array.new<类型>`、`array.new_float` 等构造方式，及 `push`、`unshift`、`insert`、`size`、`get`、`set`、`indexof`、`lastindexof`、`includes`、`remove`、`shift`、`pop`、`clear`、`copy`、`concat`、`first`、`last`、`reverse`、`sum`、`avg`、`min`、`max`、`sort`、`sort_indices`、`fill`、`join`、`variance`、`stdev`、`median`、`range` 的函数和方法写法；支持矩形对象的 `get_top/get_bottom` 方法、文字大小及水平对齐。数组和运算量有安全上限。支持 `//` 注释、三引号文本与部分跨行写法；不支持块注释。库导入限于应用内置的指定版本。运行范围为指标。
 - 同一源码在添加、编辑、图表及回放之间共用内存中的编译结果。一个指标可以复用相同行情和收线状态上的跨周期结果。回放先按播放时刻截取数据，再检查缓存。使用当前时钟或日历聚合的跨周期计算会重新执行。
 - 常规脚本初次计算使用最近至多 **5,000 根已加载 K 线**。需要会话基线的矩阵脚本可预热更早历史。`bar_index` 从计算样本的第一根算起。实时 K 线更新从前一根收线状态重新执行，保留 `varip`，并回滚尚未确认的普通变量、数组、基础映射、矩阵、自定义对象和绘图；不同脚本在受限的后台线程中独立计算。`barstate.isnew/isrealtime/ishistory/isconfirmed/islastconfirmedhistory` 区分接收到的历史和实时更新。当前券商接口提供的是图表 K 线快照，可能合并或丢失中间更新；`varip` 只统计软件实际处理的更新，不能保证逐笔一致。最新 K 线是否收线仍结合行情时间或新 K 线推断；数据断流时确认可能延迟。隐藏已运行的指标时保留其增量计算状态。行情按原顺序追加时会复用已提交状态并计算新柱。同周期回放可复用历史前缀，推进时同时重算原先的最后一根。需要按新截止时刻重新对齐的跨周期行情、旧柱修正、重新加载或切换品种周期会重建。为保持状态，顺序追加可暂保留最多 256 根超出历史窗口的旧柱。数据源没有成交量时 `volume` 为 `na`。
-- 每份源码最多 131,072 个字符和 32,768 个词法记号。每类线、矩形和标签可配置至 500 个对象。常用 `ta.*` 周期为 1–1,000。历史预热按单根 K 线检查计算量，单柱超限会报告出错行。各图表周期各自预热，实时更新可复用上一根已收线状态。绘图非常密集时会省略部分几何或文字，极端价格也不会拉伸主图交易价格轴。可用 `show_last` 或减少对象数量。保存时会显示语法或不支持调用的行号，依赖行情才出现的运行错误显示在图表上，其他指标照常工作。
+- 每份源码最多 131,072 个字符和 32,768 个词法记号。每类线、矩形和标签可配置至 500 个对象。常用 `ta.*` 周期为 1–5,000，基础状态调用实例最多 256 个，内置库可使用额外额度。普通指标可在「输入 → 计算根数」中指定最多 20,000 根已加载历史，`0` 使用默认历史。历史预热按单根 K 线检查计算量，单柱超限会报告出错行。各图表周期各自预热，实时更新可复用上一根已收线状态。绘图非常密集时会省略部分几何或文字，极端价格也不会拉伸主图交易价格轴。可用 `show_last` 或减少对象数量。保存时会显示语法或不支持调用的行号，依赖行情才出现的运行错误显示在图表上，其他指标照常工作。
 
-`map` 和 `matrix` 目前仅支持构造及部分读取、写入、复制方法，并非完整 API。部分类型检查、复杂类型与限定符组合尚未实现。内置函数已用本地用例验证，但尚未对所有边界情况逐项与 TradingView 对照；用于交易判断前请自行比对计算结果。
+`map` 和 `matrix` 目前仅支持构造及部分读取、写入、复制方法。部分复杂类型与限定符组合仍待支持。
+
+## 原生 TA 数值对照
+
+测试清单覆盖 59 个函数和 10 个序列变量，合计 113 个输出序列。测试分别核对首次预热、`na`、命名参数和常用重载、`request.security()` 内的运行、同柱重复更新和收线后的状态。
+
+```bash
+./gradlew :composeApp:desktopTest --tests '*PineTaConformanceTest'
+UNITRADING_TA_EXPORT_DIR="$PWD/ta69-probes" \
+  ./gradlew :composeApp:desktopTest --tests '*PineTaTradingViewTest' --rerun
+```
+
+把生成的 `.pine` 添加到 TradingView 日线图。建议用普通 K 线和整数成交量品种。周线版在日线图内请求 `1W`。从 Pine 日志的设置菜单选择「下载日志」，保留从第 0 根起连续的全部记录。分钟图盘中测试可开启脚本的 **Include open-bar updates**。
+
+```bash
+UNITRADING_TA_TRADINGVIEW_LOG="/path/to/tradingview-logs.csv" \
+  UNITRADING_TA_CHART_MINUTES=1440 \
+  ./gradlew :composeApp:desktopTest --tests '*PineTaTradingViewTest' --rerun
+```
+
+日线和周线优先用 `-clean.pine` 核对完整行情。缺值版会报告两种分位数和 `ta.rci()` 在部分缺值窗口的差异。日志比较携带本次输入 OHLCV，记录平台输出和对应柱号，也单独核对同一批盘中快照的增量计算与重新计算。

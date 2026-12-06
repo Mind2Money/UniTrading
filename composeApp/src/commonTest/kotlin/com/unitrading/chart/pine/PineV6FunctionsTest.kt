@@ -91,7 +91,7 @@ class PineV6FunctionsTest {
         val plots = runPine(script, bars, instrument, Timeframe.M1).plots
         for (i in bars.indices) {
             val length = if (i % 3 == 0) 999 else if (i % 5 == 0) 1 else 11
-            val recent = (i downTo maxOf(0, i - length + 1)).filter { it % 9 != 0 }
+            val recent = if (i + 1 < length) emptyList() else (i downTo 0).asSequence().filter { it % 9 != 0 }.take(length).toList()
             val high = recent.maxByOrNull { it * 17 % 23 }
             val low = recent.minByOrNull { it * 17 % 23 }
             assertEquals(high?.let { (it - i).toDouble() } ?: Double.NaN, plots[0].values[i], "highest at bar $i")
@@ -119,8 +119,8 @@ class PineV6FunctionsTest {
         val plots = runPine(script, bars, instrument, Timeframe.M1).plots
         val offCenter = exp(-2.0)
         val expected = listOf(
-            (24 * offCenter + 15) / (1 + 2 * offCenter), 300 / sqrt(22.5), 200.0 / 3.0,
-            Double.NaN, 12.0, -1.0, 4.0 / 3.0, 76.0 / 6.0, 1.0,
+            (24 * offCenter + 15) / (1 + 2 * offCenter), Double.NaN, 200.0 / 3.0,
+            100.0 / 3.0, 15.0, -1.0, 4.0 / 3.0, 76.0 / 6.0, Double.NaN,
         )
         expected.zip(plots).forEachIndexed { index, (value, plot) ->
             if (value.isNaN()) assertTrue(plot.values.last().isNaN())

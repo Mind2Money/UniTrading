@@ -88,7 +88,7 @@ internal class PineSecurityContext(
     }
 
     private class PreparedFeed(val input: List<Candle>, val frame: Timeframe, val symbol: String,
-        val acceptPartial: Boolean, val bars: PreparedBars)
+        val acceptPartial: Boolean, val limit: Int, val bars: PreparedBars)
 
     private val results = mutableMapOf<PineTargetSite, TargetResult>()
     private val plans = mutableMapOf<Pair<String, Int>, PineTargetPlan>()
@@ -274,12 +274,12 @@ internal class PineSecurityContext(
     }
 
     fun indicatorBars(target: PineResolution, chartBars: List<Candle>, chartFrame: Timeframe, instrument: Instrument,
-        latest: Long, line: Int, checkCancelled: () -> Unit): Pair<List<Candle>, List<PineSecurityWindow>> {
+        latest: Long, line: Int, checkCancelled: () -> Unit, historyLimit: Int = MAX_PINE_BARS): Pair<List<Candle>, List<PineSecurityWindow>> {
         if (replay && asOf == null) throw PineException("回放时间尚不可用，无法安全读取跨周期数据", line)
         val source = target.sourceFrame
         val sameFeed = source == chartFrame
         val input = if (sameFeed) chartBars else requireFeed(source, instrument.symbol, false, line)
-        val data = prepareBars(input, source, instrument.symbol, sameFeed || source in replayPartialFrames, checkCancelled)
+        val data = prepareBars(input, source, instrument.symbol, sameFeed || source in replayPartialFrames, checkCancelled, historyLimit)
         val end = data.intervals.indexOfFirst { it.start >= latest }.let { if (it < 0) data.candles.size else it }
         val candles = data.candles.subList(0, end)
         if (!target.aggregated) return candles to data.intervals.subList(0, end)
@@ -312,18 +312,19 @@ internal class PineSecurityContext(
         val input = localSource ?: requireFeed(source, instrument.symbol, cross, call.line)
         if (cached == null && results.size >= 32) throw PineException("跨周期表达式上下文超过限制", call.line)
         val acceptPartial = replay && !completeOnly && (localSource != null || !cross && source in replayPartialFrames)
+        val limit = maxOf(MAX_PINE_BARS, minOf(barsCount, MAX_PINE_EXTENDED_BARS))
         val supplied = localIntervals?.let { intervals ->
             val first = if (replay && asOf != null) intervals.indexOfFirst {
                 if (completeOnly) it.end > asOf else it.start >= asOf
             } else -1
             val end = if (first < 0) input.size else first
-            val start = maxOf(0, end - MAX_PINE_BARS)
+            val start = maxOf(0, end - limit)
             PreparedBars(input.subList(start, end), { intervals[end - 1] }) { intervals.subList(start, end) }
         }
         val data = supplied ?: preparedFeeds.firstOrNull {
-            it.input === input && it.frame == source && it.symbol == instrument.symbol && it.acceptPartial == acceptPartial
-        }?.bars ?: prepareBars(input, source, instrument.symbol, acceptPartial, checkCancelled).also {
-            if (preparedFeeds.size < 32) preparedFeeds.add(PreparedFeed(input, source, instrument.symbol, acceptPartial, it))
+            it.input === input && it.frame == source && it.symbol == instrument.symbol && it.acceptPartial == acceptPartial && it.limit == limit
+        }?.bars ?: prepareBars(input, source, instrument.symbol, acceptPartial, checkCancelled, limit).also {
+            if (preparedFeeds.size < 32) preparedFeeds.add(PreparedFeed(input, source, instrument.symbol, acceptPartial, limit, it))
         }
         val expressionSite = scopeKey to call.id
         fun createPlan() = pineSecurityScript(origin.script, expression, scopeKey, call)
@@ -385,12 +386,12 @@ internal class PineSecurityContext(
     }
 
     private fun prepareBars(input: List<Candle>, source: Timeframe, symbol: String, acceptPartial: Boolean,
-        checkCancelled: () -> Unit): PreparedBars {
+        checkCancelled: () -> Unit, limit: Int): PreparedBars {
         val ordered = if ((1 until input.size).any { input[it - 1].timeMs >= input[it].timeMs })
             input.sortedBy { it.timeMs }.distinctBy { it.timeMs } else input
         val cursor = PineSecurityWindows(symbol, regular, electronic)
         if (!replay || asOf == null) {
-            val bars = pineReplaySample(ordered)
+            val bars = pineReplaySample(ordered, limit)
             return PreparedBars(bars, { cursor.window(bars.last(), source) }) { bars.map { cursor.window(it, source) } }
         }
         // Walk backwards through the feed to retain the same last visible bars without materializing earlier history.
@@ -403,7 +404,7 @@ internal class PineSecurityContext(
             if (window.end <= asOf || acceptPartial && window.start < asOf) {
                 bars.add(bar)
                 intervals.add(window)
-                if (bars.size == MAX_PINE_BARS) break
+                if (bars.size == limit) break
             }
         }
         bars.reverse()

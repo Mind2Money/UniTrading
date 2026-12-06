@@ -24,13 +24,13 @@ internal fun PineScript.historyLimit(frame: Timeframe): Int =
     if (usesMatrixRows) (3_600_000L / frame.seconds).coerceIn(MAX_PINE_BARS.toLong(), 60_000L).toInt() else MAX_PINE_BARS
 
 internal fun PineScript.initialHistoryLimit(frame: Timeframe, overrides: Map<String, String>): Int {
-    val available = historyLimit(frame)
-    if (calculatedBars == 0) return available
+    val automatic = historyLimit(frame)
+    val available = maxOf(automatic, MAX_PINE_EXTENDED_BARS)
     val setting = overrides[PINE_CALCULATED_BARS_INPUT]?.let { raw ->
-        val spec = inputs.first { it.key == PINE_CALCULATED_BARS_INPUT }
+        val spec = settingsInputs.first { it.key == PINE_CALCULATED_BARS_INPUT }
         (spec.parse(raw) as? Double)?.toInt() ?: throw PineException("参数 ${spec.title} 的值无效", spec.line)
     } ?: calculatedBars
-    return if (setting == 0) available else minOf(available, setting)
+    return if (setting == 0) automatic else minOf(available, setting)
 }
 
 internal data class PineBarState(
@@ -126,6 +126,7 @@ internal class PineRuntime(
         val readsArray: Boolean,
         val builtin: Builtin,
         val integerOffsetPosition: Int,
+        val ta: PineTaCallOptions?,
     )
 
     private data class CallBinding(val plan: CallPlan, var runtimeSite: Int = -1)
@@ -337,6 +338,10 @@ internal class PineRuntime(
     private val factor = pinePriceFactor(instrument)
     private val scope = createScope(null, "root")
     private val volumeSeries = mutableMapOf<String, Series>()
+    private val volumeTotals = mutableMapOf<String, Double>()
+    private var latestVwapDay: LocalDate? = null
+    private var latestVwapWeight = 0.0
+    private var latestVwapMean = 0.0
     private val argumentFrames = mutableListOf<PineArgs>()
     private var argumentDepth = 0
     private var scopeCount = 0
@@ -494,6 +499,10 @@ internal class PineRuntime(
         }
         cloneScope(scope, copy.scope)
         volumeSeries.forEach { (name, series) -> copy.volumeSeries[name] = series.checkpoint(nextCandles.size, emptyMap()) }
+        copy.volumeTotals.putAll(volumeTotals)
+        copy.latestVwapDay = latestVwapDay
+        copy.latestVwapWeight = latestVwapWeight
+        copy.latestVwapMean = latestVwapMean
         copy.scopeCount = scopeCount
         copy.callSiteCount = callSiteCount
         copy.intrabarCount = intrabarCount
@@ -971,7 +980,15 @@ internal class PineRuntime(
             "timeframe.multiplier" -> currentResolution.count.toDouble()
             in pineDateFields -> pineDateField(name, frameWindows?.getOrNull(index)?.start ?: candle.timeMs, exchangeTimeZone)
             "ta.tr" -> trueRange(index)
-            "ta.accdist", "ta.nvi", "ta.pvi" -> volumeIndicator(name, index)
+            "ta.iii", "ta.wvad" -> {
+                val volume = candle.volume?.toDouble() ?: Double.NaN
+                val range = candle.high.toDouble() - candle.low
+                val position = if (name == "ta.iii") 2 * candle.close.toDouble() - candle.high - candle.low
+                    else candle.close.toDouble() - candle.open
+                if (range == 0.0) Double.NaN else position / range * volume
+            }
+            "ta.vwap" -> vwapVariable(index)
+            "ta.accdist", "ta.nvi", "ta.pvi", "ta.obv", "ta.pvt", "ta.wad" -> volumeIndicator(name, index)
             else -> missingNumber
         }
     }
@@ -979,34 +996,68 @@ internal class PineRuntime(
     private fun volumeIndicator(name: String, index: Int): Double {
         val series = volumeSeries.getOrPut(name) { newSeries(numeric = true) }
         if (index <= series.last) return series.getNumber(index, activeLine)
-        val accumulation = name == "ta.accdist"
-        val positive = name == "ta.pvi"
-        val saved = series.getNumber(series.last, activeLine)
-        var total = if (!isMissingNumber(saved)) saved else if (accumulation) 0.0 else 1.0
+        val indexSeries = name == "ta.nvi" || name == "ta.pvi"
+        var total = volumeTotals[name] ?: if (indexSeries) 1.0 else 0.0
+        var result = total
         chargeWork(1 + (index - series.last) / 4)
         for (i in series.last + 1..index) {
             if (i % 256 == 0) checkCancelled()
             val current = candles[i]
-            val volume = current.volume
-            if (accumulation) {
-                if (volume != null && current.high != current.low) {
-                    val range = current.high.toDouble() - current.low
-                    total += (2.0 * current.close - current.low - current.high) / range * volume
+            val previous = candles.getOrNull(i - 1)
+            val volume = current.volume?.toDouble() ?: Double.NaN
+            val difference = if (previous == null) Double.NaN else current.close.toDouble() - previous.close
+            val increment = when (name) {
+                "ta.accdist" -> if (volume.isFinite() && current.high != current.low) {
+                    (2.0 * current.close - current.low - current.high) / (current.high.toDouble() - current.low) * volume
+                } else 0.0
+                "ta.obv" -> kotlin.math.sign(difference) * volume
+                "ta.pvt" -> if (previous == null || previous.close == 0L) Double.NaN else difference / previous.close * volume
+                "ta.wad" -> when {
+                    difference > 0 -> (current.close.toDouble() - minOf(current.low, previous!!.close)) / factor
+                    difference < 0 -> (current.close.toDouble() - maxOf(current.high, previous!!.close)) / factor
+                    else -> 0.0
                 }
-            } else {
-                // The reference indices seed from 1 when the prior value is zero or missing.
-                if (total == 0.0 || !total.isFinite()) total = 1.0
-                val previous = candles.getOrNull(i - 1)
-                if (volume != null && current.close != 0L && previous != null && previous.close != 0L) {
-                    val previousVolume = previous.volume ?: 0L
-                    if (if (positive) volume > previousVolume else volume < previousVolume) {
-                        total += (current.close.toDouble() - previous.close) / previous.close * total
-                    }
+                else -> {
+                    if (total == 0.0 || !total.isFinite()) total = 1.0
+                    val previousVolume = previous?.volume ?: 0L
+                    val changed = if (name == "ta.pvi") volume > previousVolume else volume < previousVolume
+                    if (changed && current.close != 0L && previous != null && previous.close != 0L)
+                        total * (difference / previous.close)
+                    else 0.0
                 }
             }
-            series.setNumber(i, total, charge)
+            if (increment.isFinite()) total += increment
+            result = if (increment.isFinite()) total else Double.NaN
+            series.setNumber(i, result, charge)
         }
-        return total
+        volumeTotals[name] = total
+        return result
+    }
+
+    private fun vwapVariable(index: Int): Double {
+        val series = volumeSeries.getOrPut("ta.vwap") { newSeries(numeric = true) }
+        if (index <= series.last) return series.getNumber(index, activeLine)
+        chargeWork(1 + (index - series.last) / 4)
+        var result = Double.NaN
+        for (i in series.last + 1..index) {
+            if (i % 256 == 0) checkCancelled()
+            val day = tradingDate(i)
+            if (day != latestVwapDay) {
+                latestVwapDay = day
+                latestVwapMean = 0.0
+                latestVwapWeight = 0.0
+            }
+            val candle = candles[i]
+            val weight = candle.volume ?: 0L
+            if (weight > 0) {
+                val source = (candle.high.toDouble() + candle.low + candle.close) / (factor * 3)
+                latestVwapWeight += weight
+                latestVwapMean += (source - latestVwapMean) * weight / latestVwapWeight
+            }
+            result = if (latestVwapWeight == 0.0) Double.NaN else latestVwapMean
+            series.setNumber(i, result, charge)
+        }
+        return result
     }
 
     private fun trueRange(index: Int): Double {
@@ -1147,7 +1198,7 @@ internal class PineRuntime(
             script.program.version >= 6 && site in script.booleanCallSites,
             script.userTypes[name.substringBeforeLast('.', "")], name.endsWith(".copy"),
             script.arrayConstructTypes[site], name in pineArrayReaders, builtin,
-            if (site in script.integerPlotOffsets) names.indexOf("offset") else -1))
+            if (site in script.integerPlotOffsets) names.indexOf("offset") else -1, script.taCalls[site]))
     }
 
     private fun call(call: PineExpr.Call, scope: Scope, temporaryArray: Boolean): Any? {
@@ -1239,7 +1290,7 @@ internal class PineRuntime(
         }
         val value = when (plan.builtin) {
             Builtin.INPUT -> defaultInput(name, call.id, args)
-            Builtin.FUNCTION -> callFunction(name, binding.runtimeSite, args, candle)
+            Builtin.FUNCTION -> callFunction(name, binding.runtimeSite, args, candle, plan.ta)
             Builtin.TABLE -> tables.call(name, args, charge)
             Builtin.DRAWING -> objects.call(name, args, script.overlay, records, charge)
             Builtin.FOOTPRINT -> pineFootprintValue(name, args, arrays, charge)
@@ -1262,7 +1313,7 @@ internal class PineRuntime(
         }
     }
 
-    private fun callFunction(name: String, site: Int, args: PineArgs, candle: Candle): Any? {
+    private fun callFunction(name: String, site: Int, args: PineArgs, candle: Candle, ta: PineTaCallOptions?): Any? {
         if (functionPriceBar != bar) {
             functionOpen = candle.open / factor
             functionHigh = candle.high / factor
@@ -1274,7 +1325,7 @@ internal class PineRuntime(
         }
         val sessionChanged = name == "ta.vwap" && !args.has("anchor") && timeframeChanged("1D", args.line)
         return functions.call(name, site, args, bar, functionRange, functionHigh, functionLow, functionVolume, functionClose,
-            sessionChanged, functionOpen, charge)
+            sessionChanged, functionOpen, ta, charge)
     }
 
     private fun formatting(): PineTextFormats = textFormats ?: PineTextFormats().also { textFormats = it }

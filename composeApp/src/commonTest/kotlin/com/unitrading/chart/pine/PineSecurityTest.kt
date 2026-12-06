@@ -50,7 +50,7 @@ class PineSecurityTest {
         assertEquals(List(5) { 5.0 } + List(5) { 10.0 }, result.plots[0].values.toList())
         assertTrue(result.plots[1].values.take(5).all { it.isNaN() })
         assertEquals(List(5) { 5.0 }, result.plots[1].values.drop(5))
-        assertEquals(5.0 + 5.0 * 2.0 / 3.0, result.plots[2].values.last(), 1e-9)
+        assertEquals(7.5, result.plots[2].values.last(), 1e-9)
     }
 
     @Test fun samePeriodAndTuplesNeedNoAdditionalFeed() {

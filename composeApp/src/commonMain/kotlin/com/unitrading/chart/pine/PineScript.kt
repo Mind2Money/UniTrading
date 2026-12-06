@@ -10,6 +10,7 @@ plot(basis + deviation, "上轨", color=color.blue)
 plot(basis - deviation, "下轨", color=color.blue)"""
 
 internal const val MAX_PINE_BARS = 5_000
+internal const val MAX_PINE_EXTENDED_BARS = 20_000
 internal const val MAX_PINE_HISTORY = 5_000
 internal const val PINE_BLUE = 0xFF2962FF.toInt()
 internal const val PINE_WHITE = 0xFFFFFFFF.toInt()
@@ -87,10 +88,13 @@ internal val pineConstants: Map<String, Any> = buildMap {
         put(field, field)
 }
 
+internal val pineTaVariables = setOf("ta.accdist", "ta.iii", "ta.nvi", "ta.obv", "ta.pvi", "ta.pvt",
+    "ta.tr", "ta.vwap", "ta.wad", "ta.wvad")
+
 internal val pineNumericMarketNames = setOf(
     "open", "high", "low", "close", "volume", "time", "time_close", "time_tradingday", "timenow", "hl2", "hlc3", "ohlc4", "hlcc4", "bar_index", "last_bar_index",
-    "last_bar_time", "syminfo.mintick", "timeframe.multiplier", "ta.tr", "ta.accdist", "ta.nvi", "ta.pvi",
-) + pineDateFields
+    "last_bar_time", "syminfo.mintick", "timeframe.multiplier",
+) + pineDateFields + pineTaVariables
 
 internal val pineMarketNames = pineNumericMarketNames + setOf(
     "syminfo.ticker", "syminfo.tickerid", "syminfo.currency", "syminfo.timezone",
@@ -180,6 +184,7 @@ internal data class PineScript(
     val localHistoryVariables: Map<String, Set<String>> = emptyMap(),
     val dynamicRequests: Boolean = true,
     val staticRequestCaptures: Map<String, PineSecurityCapturePlan> = emptyMap(),
+    val taCalls: Map<String, PineTaCallOptions> = emptyMap(),
 ) {
     val hasManyDeclarations get() = declarationCount > 512
 }
@@ -251,7 +256,7 @@ private class PineCompiler(private val program: PineProgram) {
         if (calculatedBars > 0) {
             inputs.add(PineInputSpec(PINE_CALCULATED_BARS_INPUT, first.id, "计算根数", PineInputKind.INT,
                 calculatedBars.toString(), min = 0.0, max = Int.MAX_VALUE.toDouble(), step = 1.0, line = first.line,
-                tooltip = "加载指标时计算的历史 K 线根数。0 表示计算全部可用历史。", group = "计算"))
+                tooltip = pineCalculationHelp, group = "计算"))
         }
         return PineScript(program, args.text("shorttitle").trim().ifEmpty { title }.take(96), args.bool("overlay"),
             args.integer("max_lines_count", 50, 1, 500), args.integer("max_labels_count", 50, 1, 500),
@@ -265,7 +270,8 @@ private class PineCompiler(private val program: PineProgram) {
             securityCaptures = typeAnalysis.securityCaptures, integerHistoryOffsets = typeAnalysis.integerHistoryOffsets,
             integerPlotOffsets = typeAnalysis.integerPlotOffsets, tupleTypes = typeAnalysis.tupleTypes,
             numericVariables = typeAnalysis.numericVariables, localHistoryVariables = typeAnalysis.localHistoryVariables,
-            dynamicRequests = dynamicRequests, staticRequestCaptures = typeAnalysis.staticRequestCaptures)
+            dynamicRequests = dynamicRequests, staticRequestCaptures = typeAnalysis.staticRequestCaptures,
+            taCalls = typeAnalysis.taCalls)
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -731,6 +737,10 @@ internal fun bindPineArguments(call: PineExpr.Call, signature: PineSignature): L
         val name = argument.name?.let { name ->
             named = true
             when {
+                call.name == "ta.stoch" && name == "peak" -> "high"
+                call.name == "ta.stoch" && name == "valley" -> "low"
+                call.name == "ta.stoch" && name == "period" -> "length"
+                call.name == "ta.mfi" && name == "source" -> "series"
                 call.name == "fill" && name == "hline1" -> "plot1"
                 call.name == "fill" && name == "hline2" -> "plot2"
                 call.name in setOf("array.get", "array.set", "array.remove") && name in setOf("row", "key") -> "index"
@@ -756,6 +766,8 @@ internal fun bindPineArguments(call: PineExpr.Call, signature: PineSignature): L
         for (required in listOf("leftbars", "rightbars")) if (required !in seen)
             throw PineException("${call.name} 缺少参数 $required", call.line)
     }
+    if (call.name == "ta.vwap" && "stdev_mult" in seen && "anchor" !in seen)
+        throw PineException("ta.vwap 使用 stdev_mult 时需要 anchor", call.line)
     return names
 }
 

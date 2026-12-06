@@ -298,7 +298,7 @@ class PineV6TypesBuiltinsTest {
         """)
         assertTrue(result.plots[0].values[0].isNaN())
         assertEquals((10.0 + 2 * 11.0) / 3, result.plots[0].values[1], 1e-10)
-        assertTrue(result.plots[1].values[0].isNaN())
+        assertEquals(0.0, result.plots[1].values[0])
         assertEquals(13.0, result.plots[1].values[1], 1e-10)
         assertEquals(1.0, result.plots[2].values[1])
         assertEquals(-1.0, result.plots[2].values.last())

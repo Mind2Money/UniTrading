@@ -17,8 +17,9 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
 
-private const val MAX_PERIOD = 1_000
-private const val MAX_TA_SITES = 48
+private const val MAX_PERIOD = MAX_PINE_HISTORY
+private const val PINE_TA_ZERO = 1e-10
+internal const val MAX_TA_SITES = 256
 internal val pineTimeFunctions = setOf("time", "time_close")
 internal val pineTimeOffsetSignature = pineSignature(1, "timeframe", "bars_back", "timeframe_bars_back")
 internal val pineTimeSessionOffsetSignature = pineSignature(1, "timeframe", "session", "bars_back", "timeframe_bars_back")
@@ -39,18 +40,30 @@ private fun mathParameter(name: String) = when (name) {
 }
 
 internal val pineExtremeFunctions = setOf("ta.highest", "ta.lowest", "ta.highestbars", "ta.lowestbars")
+internal val pinePercentileFunctions = setOf("ta.percentile_nearest_rank", "ta.percentile_linear_interpolation")
+internal val pineKeltnerFunctions = setOf("ta.kc", "ta.kcw")
+internal val pineIntegerWindowResults = setOf("ta.mode", "ta.range")
+internal val pineSimpleTaLengths = setOf("ta.ema", "ta.rma", "ta.atr", "ta.rsi", "ta.macd", "ta.supertrend", "ta.dmi",
+    "ta.hma", "ta.rci") + pineKeltnerFunctions
+
+internal data class PineTaCallOptions(val fixedWindow: Boolean)
 
 internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
-    for (name in listOf("ta.sma", "ta.wma", "ta.ema", "ta.rma", "ta.rsi", "ta.roc", "ta.cci", "ta.mom", "ta.hma", "ta.mfi",
-            "ta.dev", "ta.percentrank", "ta.rci", "math.sum")) {
+    for (name in listOf("ta.sma", "ta.wma", "ta.ema", "ta.rma", "ta.rsi", "ta.roc", "ta.cci", "ta.mom", "ta.hma",
+            "ta.dev", "ta.percentrank", "ta.rci", "ta.cog", "ta.median", "ta.falling", "ta.rising", "math.sum") + pineIntegerWindowResults) {
         put(name, pineSignature(2, "source", "length"))
     }
+    put("ta.cmo", pineSignature(2, "series", "length"))
+    put("ta.mfi", pineSignature(2, "series", "length"))
+    for (name in listOf("ta.max", "ta.min")) put(name, pineSignature(1, "source"))
+    for (name in pineKeltnerFunctions) put(name, pineSignature(3, "series", "length", "mult", "useTrueRange"))
     put("ta.alma", pineSignature(4, "series", "length", "offset", "sigma", "floor"))
     put("ta.correlation", pineSignature(3, "source1", "source2", "length"))
-    put("ta.percentile_nearest_rank", pineSignature(3, "source", "length", "percentage"))
+    for (name in pinePercentileFunctions) put(name, pineSignature(3, "source", "length", "percentage"))
     put("ta.swma", pineSignature(1, "source"))
     put("ta.tsi", pineSignature(3, "source", "short_length", "long_length"))
     put("ta.stdev", pineSignature(2, "source", "length", "biased"))
+    put("ta.variance", pineSignature(2, "source", "length", "biased"))
     put("ta.linreg", pineSignature(3, "source", "length", "offset"))
     for (name in pineExtremeFunctions) put(name, pineSignature(1, "source", "length"))
     put("ta.change", pineSignature(1, "source", "length"))
@@ -70,7 +83,7 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("ta.bbw", pineSignature(3, "series", "length", "mult"))
     put("ta.macd", pineSignature(4, "source", "fastlen", "slowlen", "siglen"))
     put("ta.vwma", pineSignature(2, "source", "length"))
-    put("ta.stoch", pineSignature(4, "source", "peak", "valley", "period"))
+    put("ta.stoch", pineSignature(4, "source", "high", "low", "length"))
     put("ta.dmi", pineSignature(2, "diLength", "adxSmoothing"))
     put("ta.vwap", pineSignature(1, "source", "anchor", "stdev_mult"))
     for (name in pineTimeFunctions)
@@ -137,42 +150,92 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
 
     fun call(name: String, id: Int, args: PineArgs, bar: Int, trueRange: Double, high: Double, low: Double,
         volume: Double = Double.NaN, close: Double = Double.NaN, sessionChanged: Boolean = false,
-        open: Double = Double.NaN, charge: (Int) -> Unit): Any? = when (name) {
-        "ta.sma", "ta.wma", "ta.stdev", "ta.cci", "ta.dev", "math.sum" -> site(id, args, ::RollingSite).run {
-            advance(bar, charge)
-            evaluate(name, args.number("source"), args.period(), name != "ta.stdev" || args.bool("biased", true), charge)
+        open: Double = Double.NaN, ta: PineTaCallOptions? = null, charge: (Int) -> Unit): Any? = when (name) {
+        "ta.sma", "ta.stdev", "ta.variance", "math.sum" -> {
+            val length = args.period()
+            site(id, args) { RollingSite(ta.capacity(length)) }.run {
+                advance(bar, charge)
+                evaluate(name, args.number("source"), length, args.bool("biased", true), charge)
+            }
         }
-        "ta.alma" -> site(id, args, ::AlmaSite).evaluate(bar, args.number("series"), args.period(), args.number("offset"),
-            args.number("sigma"), args.bool("floor"), charge)
-        "ta.correlation" -> site(id, args, ::CorrelationSite).run {
-            advance(bar, charge)
-            evaluate(args.number("source1"), args.number("source2"), args.period(), charge)
+        "ta.wma" -> {
+            val length = args.period()
+            site(id, args) { WmaSite(ta.capacity(length)) }.evaluate(bar, args.number("source"), length, charge)
         }
-        "ta.percentile_nearest_rank" -> site(id, args, ::PercentileSite).run {
-            advance(bar, charge)
-            val percentage = args.number("percentage")
-            if (percentage.isFinite() && percentage !in 0.0..100.0) args.error("percentage 必须在 0–100 之间")
-            evaluate(args.number("source"), args.period(), percentage, charge)
+        "ta.cci", "ta.dev", "ta.cog" -> {
+            val length = args.period()
+            site(id, args) { DeviationSite(ta.capacity(length)) }.evaluate(name, bar, args.number("source"), length, charge)
         }
-        "ta.percentrank" -> site(id, args) { BarSampleSite(MAX_PERIOD + 1) }
-            .percentRank(bar, args.number("source"), args.period(), charge)
-        "ta.rci" -> site(id, args, ::RankCorrelationSite).evaluate(bar, args.number("source"), args.period(), charge)
+        "ta.alma" -> {
+            val length = args.period()
+            site(id, args) { AlmaSite(ta.capacity(length)) }.evaluate(bar, args.number("series"), length, args.number("offset"),
+                args.number("sigma"), args.bool("floor"), charge)
+        }
+        "ta.correlation" -> {
+            val length = args.period()
+            site(id, args) { CorrelationSite(ta.capacity(length)) }.run {
+                advance(bar, charge)
+                evaluate(args.number("source1"), args.number("source2"), length, charge)
+            }
+        }
+        in pinePercentileFunctions -> {
+            val length = args.period()
+            site(id, args) { PercentileSite(ta.capacity(length)) }
+                .evaluate(bar, args.number("source"), length, args.percentile(), name == "ta.percentile_nearest_rank", charge)
+        }
+        "ta.mode", "ta.median", "ta.range" -> {
+            val length = args.period()
+            site(id, args) { SampleWindowSite(ta.capacity(length)) }.run {
+                advance(bar, charge)
+                evaluate(name, args.number("source"), length, charge)
+            }
+        }
+        "ta.rising", "ta.falling" -> site(id, args, ::DirectionSite).run {
+            advance(bar, charge)
+            evaluate(args.number("source"), args.period(), rising = name == "ta.rising")
+        }
+        "ta.cmo" -> {
+            val length = args.period()
+            site(id, args) { ChandeSite(ta.capacity(length)) }.run {
+                advance(bar, charge)
+                evaluate(args.number("series"), length, charge)
+            }
+        }
+        "ta.max", "ta.min" -> site(id, args) { AllTimeExtremeSite(name == "ta.max") }.run {
+            advance(bar, charge)
+            evaluate(args.number("source"))
+        }
+        "ta.percentrank" -> {
+            val length = args.period()
+            site(id, args) { BarSampleSite(ta.capacity(length) + 1) }.percentRank(bar, args.number("source"), length, charge)
+        }
+        "ta.rci" -> {
+            val length = args.period()
+            site(id, args) { RankCorrelationSite(ta.capacity(length)) }.evaluate(bar, args.number("source"), length, charge)
+        }
         "ta.swma" -> site(id, args) { BarSampleSite(4) }.swma(bar, args.number("source"))
         "ta.tsi" -> site(id, args, ::TsiSite).run {
             advance(bar, charge)
             evaluate(args.number("source"), args.period("short_length"), args.period("long_length"), charge)
         }
-        "ta.linreg" -> site(id, args, ::RegressionSite).evaluate(
-            bar, args.number("source"), args.period(maximum = MAX_PINE_HISTORY), args.number("offset"), charge,
-        )
-        "ta.ema" -> site(id, args, ::EmaSite).run {
-            advance(bar, charge)
-            evaluate(args.number("source"), args.period())
+        "ta.linreg" -> {
+            val length = args.period()
+            site(id, args) { RegressionSite(ta.capacity(length)) }.evaluate(bar, args.number("source"), length, args.number("offset"), charge)
         }
-        "ta.rma", "ta.atr", "ta.rsi" -> site(id, args) { WilderSite(name == "ta.rsi") }.run {
-            advance(bar, charge)
-            val source = if (name == "ta.atr") fallbackRange(trueRange, high, low) else args.number("source")
-            evaluate(source, args.period(), charge)
+        "ta.ema" -> {
+            val length = args.period()
+            site(id, args) { EmaSite(ta.capacity(length)) }.run {
+                advance(bar, charge)
+                evaluate(args.number("source"), length, charge)
+            }
+        }
+        "ta.rma", "ta.atr", "ta.rsi" -> {
+            val length = args.period()
+            site(id, args) { WilderSite(name == "ta.rsi", ta.capacity(length)) }.run {
+                advance(bar, charge)
+                val source = if (name == "ta.atr") fallbackRange(trueRange, high, low) else args.number("source")
+                evaluate(source, length, charge)
+            }
         }
         in pineExtremeFunctions -> {
             val explicit = args.has("source") && args.has("length")
@@ -180,7 +243,7 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
             val offset = name == "ta.highestbars" || name == "ta.lowestbars"
             val source = if (explicit) args.number("source") else if (highest) high else low
             val length = args.period(if (args.has("length")) "length" else "source")
-            site(id, args) { ExtremeSite(highest, offset) }.run {
+            site(id, args) { ExtremeSite(highest, offset, ta.capacity(length)) }.run {
                 advance(bar, charge)
                 evaluate(source, length, charge)
             }
@@ -188,9 +251,9 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
         "ta.change", "ta.roc", "ta.mom" -> {
             val source = args["source"]
             val roc = name == "ta.roc"
-            if (!isMissing(source) && source !is Double && (roc || source !is Boolean)) args.error("参数 source 类型不支持")
+            if (!isMissing(source) && source !is Double && (name != "ta.change" || source !is Boolean)) args.error("参数 source 类型不支持")
             val length = args.period(default = if (name == "ta.change") 1.0 else Double.NaN)
-            val previous = site(id, args, ::LagSite).run {
+            val previous = site(id, args) { LagSite(ta.capacity(length)) }.run {
                 put(bar, source)
                 length?.let { get(bar - it) }
             }
@@ -202,7 +265,7 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
                 if (roc) if (past == 0.0) Double.NaN else 100.0 * ((current - past) / past) else current - past
             }
         }
-        "ta.crossover", "ta.crossunder", "ta.cross" -> site(id, args, ::CrossSite).run {
+        "ta.crossover", "ta.crossunder", "ta.cross" -> site(id, args) { CrossSite(skipEquality = name == "ta.cross") }.run {
             advance(bar, charge)
             evaluate(name, args.number("source1"), args.number("source2"))
         }
@@ -215,26 +278,37 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
             advance(bar, charge)
             evaluate(args.number("source"))
         }
-        "ta.bb", "ta.bbw" -> site(id, args, ::BandsSite).run {
-            advance(bar, charge)
-            val result = evaluate(bar, args.number("series"), args.period(), args.number("mult"), charge)
-            if (name == "ta.bb") PineTuple(result) else {
-                val (middle, upper, lower) = result.map { it as Double }
-                if (middle == 0.0) Double.NaN else (upper - lower) / middle
-            }
+        "ta.bb", "ta.bbw" -> {
+            val length = args.period()
+            val result = site(id, args) { BandsSite(ta.capacity(length)) }
+                .evaluate(bar, args.number("series"), length, args.number("mult"), charge)
+            if (name == "ta.bb") PineTuple(result) else bandsWidth(result) * 100.0
+        }
+        in pineKeltnerFunctions -> {
+            val span = if (args.bool("useTrueRange", true)) trueRange else high - low
+            val length = args.period()
+            val result = site(id, args) { KeltnerSite(ta.capacity(length)) }.evaluate(bar, args.number("series"), span, length, args.number("mult"), charge)
+            if (name == "ta.kc") PineTuple(result) else bandsWidth(result)
         }
         "ta.macd" -> site(id, args, ::MacdSite).run {
             advance(bar, charge)
             PineTuple(evaluate(bar, args.number("source"), args.period("fastlen"), args.period("slowlen"), args.period("siglen"), charge))
         }
-        "ta.vwma" -> site(id, args, ::VwmaSite).run {
-            advance(bar, charge)
-            evaluate(bar, args.number("source"), volume, args.period(), charge)
+        "ta.vwma" -> {
+            val length = args.period()
+            site(id, args) { VwmaSite(ta.capacity(length)) }
+                .evaluate(bar, args.number("source"), volume, length, charge)
         }
-        "ta.hma" -> site(id, args, ::HmaSite).evaluate(bar, args.number("source"), args.period(), charge)
-        "ta.mfi" -> site(id, args, ::MoneyFlowSite).run {
-            advance(bar, charge)
-            evaluate(bar, args.number("source"), volume, args.period(), charge)
+        "ta.hma" -> {
+            val length = args.period()
+            site(id, args) { HmaSite(ta.capacity(length)) }.evaluate(bar, args.number("source"), length, charge)
+        }
+        "ta.mfi" -> {
+            val length = args.period()
+            site(id, args) { MoneyFlowSite(ta.capacity(length)) }.run {
+                advance(bar, charge)
+                evaluate(bar, args.number("series"), volume, length, charge)
+            }
         }
         "ta.sar" -> site(id, args, ::SarSite).run {
             advance(bar, charge)
@@ -244,13 +318,15 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
             advance(bar, charge)
             evaluate(args, open, high, low, close)
         }
-        "ta.stoch" -> site(id, args, ::StochSite).run {
-            advance(bar, charge)
-            evaluate(bar, args.number("source"), args.number("peak"), args.number("valley"), args.period("period"), charge)
+        "ta.stoch" -> {
+            val length = args.period()
+            site(id, args) { StochSite(ta.capacity(length)) }
+                .evaluate(bar, args.number("source"), args.number("high"), args.number("low"), length, charge)
         }
-        "ta.wpr" -> site(id, args, ::StochSite).run {
-            advance(bar, charge)
-            evaluate(bar, close, high, low, args.period(), charge) - 100.0
+        "ta.wpr" -> {
+            val length = args.period()
+            site(id, args) { StochSite(ta.capacity(length), carryMissing = false) }
+                .evaluate(bar, close, high, low, length, charge) - 100.0
         }
         "ta.dmi" -> site(id, args, ::DmiSite).run {
             advance(bar, charge)
@@ -266,11 +342,14 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
             advance(bar, charge)
             PineTuple(evaluate(args.number("factor"), args.period("atrPeriod"), fallbackRange(trueRange, high, low), high, low, close, charge))
         }
-        "ta.pivothigh", "ta.pivotlow" -> site(id, args) { PivotSite(name == "ta.pivothigh") }.run {
-            advance(bar, charge)
+        "ta.pivothigh", "ta.pivotlow" -> {
             val left = args.distance("leftbars"); val right = args.distance("rightbars")
             val source = if (args.has("source")) args.number("source") else if (name == "ta.pivothigh") high else low
-            evaluate(bar, source, left, right, charge)
+            val capacity = if (ta?.fixedWindow == true && left != null && right != null) left + right + 1 else MAX_PERIOD * 2 + 1
+            site(id, args) { PivotSite(name == "ta.pivothigh", capacity) }.run {
+                advance(bar, charge)
+                evaluate(source, left, right, charge)
+            }
         }
         "ta.valuewhen" -> site(id, args, ::ValueWhenSite).run {
             advance(bar, charge)
@@ -317,7 +396,7 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
                 "color.b" -> (argb and 255).toDouble()
                 else -> (255 - (argb ushr 24)) * (100.0 / 255.0)
             }
-        } ?: Double.NaN
+        } ?: if (name == "color.t") 100.0 else 0.0
         "str.repeat" -> {
             val source = args.text("source")
             val separator = args.text("separator")
@@ -427,6 +506,14 @@ private fun gradient(args: PineArgs): PineColor? = with(args) {
 
 private fun isMissing(value: Any?) = value == null || (value is Double && value.isNaN())
 
+private fun PineTaCallOptions?.capacity(period: Int?): Int = if (this?.fixedWindow == true && period != null) period else MAX_PERIOD
+
+private fun PineArgs.percentile(): Double {
+    val value = number("percentage")
+    if (!value.isNaN() && value !in 0.0..100.0) error("percentage 必须在 0–100 之间")
+    return value
+}
+
 private fun PineArgs.period(name: String = "length", default: Double = Double.NaN, maximum: Int = MAX_PERIOD): Int? {
     val value = number(name, default)
     if (value.isNaN()) return null
@@ -437,11 +524,16 @@ private fun PineArgs.period(name: String = "length", default: Double = Double.Na
 private fun PineArgs.distance(name: String): Int? {
     val value = number(name)
     if (value.isNaN()) return null
-    if (value < 0.0 || value > MAX_PERIOD || value != floor(value)) error("参数 $name 必须是 0–$MAX_PERIOD 的整数")
+    if (value !in 0.0..MAX_PERIOD.toDouble()) error("参数 $name 必须在 0–$MAX_PERIOD 之间")
     return value.toInt()
 }
 
 private fun fallbackRange(strict: Double, high: Double, low: Double): Double = if (strict.isNaN()) high - low else strict
+
+private fun bandsWidth(values: List<Double>): Double {
+    val (middle, upper, lower) = values
+    return ((upper - lower) / middle).finiteOrNa()
+}
 
 private abstract class Site {
     var bar = -1
@@ -459,8 +551,8 @@ private abstract class Site {
     abstract fun checkpoint(): Site
 }
 
-private class ValidRing {
-    private val values = DoubleArray(MAX_PERIOD)
+private class ValidRing(private val capacity: Int = MAX_PERIOD) {
+    private var values = DoubleArray(minOf(16, capacity))
     private var next = 0
     var size = 0
         private set
@@ -468,21 +560,29 @@ private class ValidRing {
         private set
 
     fun copyFrom(other: ValidRing) {
-        other.values.copyInto(values)
+        values = other.values.copyOf()
         next = other.next
         size = other.size
         sum = other.sum
     }
 
     /** Offset 0 is the newest committed sample. */
-    operator fun get(offset: Int): Double = values[(next - 1 - offset + MAX_PERIOD) % MAX_PERIOD]
+    operator fun get(offset: Int): Double = values[(next - 1 - offset + values.size) % values.size]
 
     fun append(value: Double) {
         if (!value.isFinite()) return
-        if (size == MAX_PERIOD) sum -= values[next] else size++
+        if (size == capacity) sum -= values[next] else {
+            if (size == values.size) {
+                val grown = DoubleArray(minOf(capacity, values.size * 2))
+                for (index in 0 until size) grown[index] = this[size - index - 1]
+                values = grown
+                next = size
+            }
+            size++
+        }
         sum += value
         values[next] = value
-        next = (next + 1) % MAX_PERIOD
+        next = (next + 1) % values.size
     }
 
     fun tailSum(count: Int, charge: (Int) -> Unit): Double {
@@ -495,18 +595,36 @@ private class ValidRing {
     }
 }
 
-private open class BarSampleSite(capacity: Int) : Site() {
-    private val samples = DoubleArray(capacity)
-    private val stamps = IntArray(capacity) { -1 }
+private open class BarSampleSite(private val capacity: Int) : Site() {
+    private var samples = DoubleArray(minOf(16, capacity))
+    private var stamps = IntArray(samples.size) { -1 }
+    private var firstBar = -1
 
     protected fun <T : BarSampleSite> copyTo(copy: T): T = copied(copy).also {
-        samples.copyInto(it.samples)
-        stamps.copyInto(it.stamps)
+        it.samples = samples.copyOf()
+        it.stamps = stamps.copyOf()
+        it.firstBar = firstBar
     }
 
-    override fun checkpoint(): Site = copyTo(BarSampleSite(samples.size))
+    override fun checkpoint(): Site = copyTo(BarSampleSite(capacity))
 
     protected fun put(bar: Int, source: Double) {
+        if (firstBar < 0) firstBar = bar
+        if (bar - firstBar >= samples.size && samples.size < capacity) {
+            var nextSize = samples.size
+            do { nextSize = minOf(capacity, nextSize * 2) } while (nextSize <= bar - firstBar && nextSize < capacity)
+            val grown = DoubleArray(nextSize)
+            val indices = IntArray(nextSize) { -1 }
+            for (i in stamps.indices) {
+                val index = stamps[i]
+                if (index >= 0) {
+                    grown[index % nextSize] = samples[i]
+                    indices[index % nextSize] = index
+                }
+            }
+            samples = grown
+            stamps = indices
+        }
         val slot = bar % samples.size
         samples[slot] = source
         stamps[slot] = bar
@@ -520,12 +638,11 @@ private open class BarSampleSite(capacity: Int) : Site() {
 
     fun percentRank(bar: Int, source: Double, length: Int?, charge: (Int) -> Unit): Double {
         put(bar, source)
-        if (length == null || bar < length || !source.isFinite()) return Double.NaN
+        if (length == null || bar < length) return Double.NaN
         charge(length)
         var rank = 0
         for (i in bar - length until bar) {
             val value = sample(i)
-            if (!value.isFinite()) return Double.NaN
             if (value <= source) rank++
         }
         return 100.0 * rank / length
@@ -537,11 +654,76 @@ private open class BarSampleSite(capacity: Int) : Site() {
     }
 }
 
-private class AlmaSite : BarSampleSite(MAX_PERIOD) {
+private class DeviationSite(private val capacity: Int) : BarSampleSite(capacity) {
+    private var previousCci = Double.NaN
+    private var nextCci = Double.NaN
+
+    override fun checkpoint(): Site = copyTo(DeviationSite(capacity)).also {
+        it.previousCci = previousCci; it.nextCci = nextCci
+    }
+    override fun commit(charge: (Int) -> Unit) { previousCci = nextCci }
+
+    fun evaluate(name: String, bar: Int, source: Double, length: Int?, charge: (Int) -> Unit): Double {
+        advance(bar, charge)
+        put(bar, source)
+        nextCci = Double.NaN
+        if (length == null || bar + 1 < length) return Double.NaN
+        charge(length)
+        var total = 0.0
+        var weighted = 0.0
+        for (offset in 0 until length) {
+            val value = sample(bar - offset)
+            if (!value.isFinite()) return Double.NaN
+            total += value
+            weighted += (offset + 1) * value
+        }
+        if (name == "ta.cog") return (-weighted / total).finiteOrNa()
+        val mean = total / length
+        charge(length)
+        var deviation = 0.0
+        for (offset in 0 until length) deviation += abs(sample(bar - offset) - mean)
+        deviation /= length
+        if (name == "ta.dev") return deviation
+        val scaled = 0.015 * deviation
+        nextCci = if (scaled < PINE_TA_ZERO) {
+            if (previousCci.isFinite()) previousCci else 0.0
+        } else ((source - mean) / scaled).finiteOrNa()
+        return nextCci
+    }
+}
+
+private class DirectionSite : Site() {
+    private var previous = Double.NaN
+    private var pending = Double.NaN
+    private var run = 0
+    private var next = 0
+
+    override fun checkpoint(): Site = copied(DirectionSite()).also {
+        it.previous = previous; it.pending = pending; it.run = run; it.next = next
+    }
+
+    override fun commit(charge: (Int) -> Unit) {
+        previous = pending
+        run = next
+    }
+
+    fun evaluate(source: Double, length: Int?, rising: Boolean): Boolean {
+        pending = source
+        val change = source - previous
+        next = when {
+            change.isNaN() -> run
+            if (rising) change > 0.0 else change < 0.0 -> minOf(run + 1, MAX_PERIOD)
+            else -> 0
+        }
+        return length != null && source.isFinite() && next >= length
+    }
+}
+
+private class AlmaSite(private val capacity: Int) : BarSampleSite(capacity) {
     private class Kernel(val center: Double, val spread: Double, val weights: DoubleArray, val total: Double)
     private var previousKernel: Kernel? = null
 
-    override fun checkpoint(): Site = copyTo(AlmaSite()).also { it.previousKernel = previousKernel }
+    override fun checkpoint(): Site = copyTo(AlmaSite(capacity)).also { it.previousKernel = previousKernel }
 
     fun evaluate(bar: Int, source: Double, length: Int?, offset: Double, sigma: Double, floorCenter: Boolean,
         charge: (Int) -> Unit): Double {
@@ -566,49 +748,122 @@ private class AlmaSite : BarSampleSite(MAX_PERIOD) {
     }
 }
 
-private class PercentileSite : Site() {
-    private val history = ValidRing()
-    private val ordered = DoubleArray(MAX_PERIOD)
+private class SampleWindowSite(private val capacity: Int) : Site() {
+    private val history = ValidRing(capacity)
+    private var ordered = DoubleArray(0)
     private var pending = Double.NaN
 
-    override fun checkpoint(): Site = copied(PercentileSite()).also {
+    override fun checkpoint(): Site = copied(SampleWindowSite(capacity)).also {
         it.history.copyFrom(history)
         it.pending = pending
     }
 
     override fun commit(charge: (Int) -> Unit) = history.append(pending)
 
-    fun evaluate(source: Double, length: Int?, percentage: Double, charge: (Int) -> Unit): Double {
+    fun evaluate(name: String, source: Double, length: Int?, charge: (Int) -> Unit): Double {
         pending = source
-        if (length == null || !percentage.isFinite()) return Double.NaN
+        if (length == null) return Double.NaN
         val current = source.isFinite()
         val previous = length - if (current) 1 else 0
         if (history.size < previous) return Double.NaN
-        charge(length * (1 + 32 - length.countLeadingZeroBits()))
+        if (name == "ta.range") {
+            charge(length)
+            var minimum = if (current) source else Double.POSITIVE_INFINITY
+            var maximum = if (current) source else Double.NEGATIVE_INFINITY
+            for (i in 0 until previous) {
+                val value = history[i]
+                minimum = minOf(minimum, value)
+                maximum = maxOf(maximum, value)
+            }
+            return maximum - minimum
+        }
+        chargeSort(length, charge)
+        if (ordered.size < length) ordered = DoubleArray(length)
         for (i in 0 until previous) ordered[i] = history[i]
         if (current) ordered[previous] = source
         ordered.sort(0, length)
-        val rank = ceil(percentage * length / 100.0).toInt().coerceAtLeast(1)
-        return ordered[rank - 1]
+        return when (name) {
+            "ta.median" -> ordered[(length - 1) / 2] / 2 + ordered[length / 2] / 2
+            else -> mode(length)
+        }
+    }
+
+    private fun mode(length: Int): Double {
+        var bestCount = 0
+        var best = ordered[0]
+        var start = 0
+        for (end in 1..length) {
+            if (end == length || ordered[end] != ordered[start]) {
+                if (end - start > bestCount) {
+                    bestCount = end - start
+                    best = ordered[start]
+                }
+                start = end
+            }
+        }
+        return best
     }
 }
 
-private class RankCorrelationSite : BarSampleSite(MAX_PERIOD) {
-    private val ordered = DoubleArray(MAX_PERIOD)
-    private val ranks = DoubleArray(MAX_PERIOD)
+private fun chargeSort(length: Int, charge: (Int) -> Unit) {
+    // Primitive sorting is substantially cheaper per comparison than an interpreted operation.
+    charge(length + length * (32 - length.countLeadingZeroBits()) / 5)
+}
 
-    override fun checkpoint(): Site = copyTo(RankCorrelationSite())
+private class PercentileSite(private val capacity: Int) : BarSampleSite(capacity) {
+    private var ordered = DoubleArray(0)
+    override fun checkpoint(): Site = copyTo(PercentileSite(capacity))
+
+    fun evaluate(bar: Int, source: Double, length: Int?, percentage: Double, nearest: Boolean, charge: (Int) -> Unit): Double {
+        put(bar, source)
+        if (length == null || percentage.isNaN() || bar + 1 < length) return Double.NaN
+        charge(length)
+        if (ordered.size < length) ordered = DoubleArray(length)
+        for (offset in 0 until length) ordered[offset] = sample(bar - length + 1 + offset)
+        chargeSort(length, charge)
+        ordered.sort(0, length)
+        if (nearest) return ordered[ceil(percentage * length / 100).toInt().coerceAtLeast(1) - 1]
+        val rank = (percentage * length / 100 - 0.5).coerceIn(0.0, (length - 1).toDouble())
+        val lower = rank.toInt()
+        val upper = ceil(rank).toInt()
+        if (lower == upper) return ordered[lower]
+        return ordered[lower] + (rank - lower) * (ordered[upper] - ordered[lower])
+    }
+}
+
+private class RankCorrelationSite(private val capacity: Int) : Site() {
+    private val history = ValidRing(capacity)
+    private val ordered = DoubleArray(capacity)
+    private val ranks = DoubleArray(capacity)
+    private var pending = Double.NaN
+    private var previous = Double.NaN
+    private var result = Double.NaN
+
+    override fun checkpoint(): Site = copied(RankCorrelationSite(capacity)).also {
+        it.history.copyFrom(history)
+        it.pending = pending; it.previous = previous; it.result = result
+    }
+
+    override fun commit(charge: (Int) -> Unit) {
+        history.append(pending)
+        previous = result
+    }
 
     fun evaluate(bar: Int, source: Double, length: Int?, charge: (Int) -> Unit): Double {
-        put(bar, source)
-        if (length == null || length < 2 || bar + 1 < length) return Double.NaN
-        charge(length * (2 + 32 - length.countLeadingZeroBits()))
-        val start = bar - length + 1
-        for (i in 0 until length) {
-            val value = sample(start + i)
-            if (!value.isFinite()) return Double.NaN
-            ordered[i] = value
-        }
+        advance(bar, charge)
+        pending = source
+        result = if (length == null || length < 2) Double.NaN
+        else if (!source.isFinite()) previous
+        else calculate(source, length, charge)
+        return result
+    }
+
+    private fun calculate(source: Double, length: Int, charge: (Int) -> Unit): Double {
+        if (bar < length || history.size + 1 < length) return Double.NaN
+        charge(length)
+        chargeSort(length, charge)
+        for (i in 0 until length - 1) ordered[i] = history[length - 2 - i]
+        ordered[length - 1] = source
         ordered.sort(0, length)
         var first = 0
         while (first < length) {
@@ -622,7 +877,8 @@ private class RankCorrelationSite : BarSampleSite(MAX_PERIOD) {
         var rankSquares = 0.0
         var product = 0.0
         for (i in 0 until length) {
-            val rank = ranks[ordered.binarySearch(sample(start + i), 0, length)] - mean
+            val value = if (i == length - 1) source else history[length - 2 - i]
+            val rank = ranks[ordered.binarySearch(value, 0, length)] - mean
             rankSquares += rank * rank
             product += (i - mean) * rank
         }
@@ -630,60 +886,55 @@ private class RankCorrelationSite : BarSampleSite(MAX_PERIOD) {
     }
 }
 
-private class CorrelationSite : Site() {
-    private val first = ValidRing()
-    private val second = ValidRing()
-    private var x = Double.NaN
-    private var y = Double.NaN
+private class CorrelationSite(private val capacity: Int) : Site() {
+    private var first = RollingSite(capacity)
+    private var second = RollingSite(capacity)
+    private var product = RollingSite(capacity)
+    private var pairedFirst = RollingSite(capacity)
+    private var pairedSecond = RollingSite(capacity)
+    private var originX = Double.NaN
+    private var originY = Double.NaN
 
-    override fun checkpoint(): Site = copied(CorrelationSite()).also {
-        it.first.copyFrom(first); it.second.copyFrom(second)
-        it.x = x; it.y = y
-    }
-
-    override fun commit(charge: (Int) -> Unit) {
-        if (x.isFinite() && y.isFinite()) {
-            first.append(x)
-            second.append(y)
-        }
+    override fun checkpoint(): Site = copied(CorrelationSite(capacity)).also {
+        it.first = first.checkpoint() as RollingSite
+        it.second = second.checkpoint() as RollingSite
+        it.product = product.checkpoint() as RollingSite
+        it.pairedFirst = pairedFirst.checkpoint() as RollingSite
+        it.pairedSecond = pairedSecond.checkpoint() as RollingSite
+        it.originX = originX; it.originY = originY
     }
 
     fun evaluate(source1: Double, source2: Double, length: Int?, charge: (Int) -> Unit): Double {
-        x = source1
-        y = source2
-        if (length == null || length < 2) return Double.NaN
-        val present = x.isFinite() && y.isFinite()
-        val past = length - if (present) 1 else 0
-        if (first.size < past) return Double.NaN
-        charge(length)
-        var meanX = 0.0
-        var meanY = 0.0
-        var squareX = 0.0
-        var squareY = 0.0
-        var product = 0.0
-        for (i in 0 until length) {
-            val a = if (i == past) x else first[past - 1 - i]
-            val b = if (i == past) y else second[past - 1 - i]
-            val dx = a - meanX
-            val dy = b - meanY
-            meanX += dx / (i + 1)
-            meanY += dy / (i + 1)
-            squareX += dx * (a - meanX)
-            squareY += dy * (b - meanY)
-            product += dx * (b - meanY)
-        }
-        return if (squareX > 0 && squareY > 0) (product / sqrt(squareX) / sqrt(squareY)).coerceIn(-1.0, 1.0) else Double.NaN
+        first.advance(bar, charge); second.advance(bar, charge); product.advance(bar, charge)
+        pairedFirst.advance(bar, charge); pairedSecond.advance(bar, charge)
+        if (!originX.isFinite()) originX = source1
+        if (!originY.isFinite()) originY = source2
+        val x = source1 - originX
+        val y = source2 - originY
+        val paired = x.isFinite() && y.isFinite()
+        // Use an origin near the data to avoid losing small changes at large price levels.
+        val a = first.moments(x, length, charge)
+        val b = second.moments(y, length, charge)
+        val combined = product.moments(x * y, length, charge)
+        val alignedX = pairedFirst.moments(if (paired) x else Double.NaN, length, charge)
+        val alignedY = pairedSecond.moments(if (paired) y else Double.NaN, length, charge)
+        if (length == null || a == null || b == null || combined == null || alignedX == null || alignedY == null) return Double.NaN
+        val covariance = combined.sum - a.sum * (b.sum / length) +
+            originX * (alignedY.sum - b.sum) + originY * (alignedX.sum - a.sum)
+        if (abs(covariance / length) < PINE_TA_ZERO) return 0.0
+        if (a.m2 <= 0 || b.m2 <= 0) return Double.NaN
+        return (covariance / sqrt(a.m2) / sqrt(b.m2)).finiteOrNa()
     }
 }
 
-private class RollingSite : Site() {
-    private val history = ValidRing()
+private class RollingSite(private val capacity: Int = MAX_PERIOD) : Site() {
+    private val history = ValidRing(capacity)
     private var length = 0
     private var pending = Double.NaN
     private var committed = Moments()
     private var sinceRebuild = 0
 
-    override fun checkpoint(): Site = copied(RollingSite()).also {
+    override fun checkpoint(): Site = copied(RollingSite(capacity)).also {
         it.history.copyFrom(history); it.length = length; it.pending = pending
         it.committed = committed; it.sinceRebuild = sinceRebuild
     }
@@ -695,9 +946,9 @@ private class RollingSite : Site() {
         sinceRebuild++
     }
 
-    fun evaluate(name: String, source: Double, period: Int?, biased: Boolean, charge: (Int) -> Unit): Double {
+    fun moments(source: Double, period: Int?, charge: (Int) -> Unit): Moments? {
         pending = source
-        if (period == null) return Double.NaN
+        if (period == null) return null
         if (period != length || sinceRebuild >= MAX_PERIOD) {
             length = period
             val count = minOf(history.size, length)
@@ -707,28 +958,53 @@ private class RollingSite : Site() {
             sinceRebuild = 0
         }
         val current = if (source.isFinite()) withSample(committed, source) else committed
-        if (current.count < length) return Double.NaN
+        return current.takeIf { it.count == length }
+    }
+
+    fun evaluate(name: String, source: Double, period: Int?, biased: Boolean, charge: (Int) -> Unit): Double {
+        val current = moments(source, period, charge) ?: return Double.NaN
         return when (name) {
             "math.sum" -> current.sum
             "ta.sma" -> current.sum / length
             "ta.wma" -> current.weighted / (length * (length + 1.0) / 2.0)
-            "ta.cci", "ta.dev" -> {
-                val mean = current.sum / length
-                val count = length - if (source.isFinite()) 1 else 0
-                charge(count)
-                var deviation = if (source.isFinite()) abs(source - mean) else 0.0
-                for (offset in 0 until count) deviation += abs(history[offset] - mean)
-                if (name == "ta.dev") deviation / length else ((source - mean) / (0.015 * deviation / length)).finiteOrNa()
-            }
             else -> {
                 val divisor = if (biased) length else length - 1
-                if (divisor == 0) Double.NaN else sqrt(maxOf(0.0, current.m2) / divisor)
+                if (divisor == 0) Double.NaN else {
+                    val variance = maxOf(0.0, current.m2) / divisor
+                    if (name == "ta.variance") variance else sqrt(variance)
+                }
             }
         }
     }
 
     private fun withSample(base: Moments, value: Double): Moments =
         if (base.count < length) base.add(value) else base.slide(history[length - 1], value)
+}
+
+private class WmaSite(private val capacity: Int) : Site() {
+    private var window = RollingSite(capacity)
+    private var previous = Double.NaN
+    private var pending = Double.NaN
+    private var count = 0
+
+    override fun checkpoint(): Site = copied(WmaSite(capacity)).also {
+        it.window = window.checkpoint() as RollingSite
+        it.previous = previous; it.pending = pending; it.count = count
+    }
+    override fun commit(charge: (Int) -> Unit) {
+        if (pending.isFinite()) {
+            previous = pending
+            count++
+        }
+    }
+    fun evaluate(bar: Int, source: Double, length: Int?, charge: (Int) -> Unit): Double {
+        advance(bar, charge)
+        window.advance(bar, charge)
+        pending = source
+        val present = source.isFinite()
+        val weighted = window.evaluate("ta.wma", if (present) source else previous, length, true, charge)
+        return if (length != null && present && count + 1 >= length) weighted else Double.NaN
+    }
 }
 
 /** Welford's centered moments avoid subtracting two large sums of squares for STDEV. */
@@ -749,32 +1025,14 @@ private data class Moments(val count: Int = 0, val sum: Double = 0.0, val weight
     }
 }
 
-private class EmaSite : Site() {
-    private var previous = Double.NaN
-    private var pending = Double.NaN
-    private var previousLength: Int? = null
-    private var pendingLength: Int? = null
+private class EmaSite(private val capacity: Int = MAX_PERIOD) : Site() {
+    private val average = WilderAverage(capacity)
+    override fun checkpoint(): Site = copied(EmaSite(capacity)).also { it.average.copyFrom(average) }
+    override fun commit(charge: (Int) -> Unit) = average.commit()
 
-    override fun checkpoint(): Site = copied(EmaSite()).also {
-        it.previous = previous; it.pending = pending
-        it.previousLength = previousLength; it.pendingLength = pendingLength
-    }
-
-    override fun commit(charge: (Int) -> Unit) {
-        previous = pending
-        previousLength = pendingLength
-    }
-
-    fun evaluate(source: Double, length: Int?): Double {
-        // Leading unknown lengths have no defined alpha; keep the most recent finite seed.
-        val activeLength = length ?: previousLength
-        pendingLength = activeLength
-        pending = when {
-            !source.isFinite() -> previous
-            !previous.isFinite() || activeLength == null -> source
-            else -> blend(previous, source, 2.0 / (activeLength + 1.0))
-        }
-        return if (length == null) Double.NaN else pending
+    fun evaluate(source: Double, length: Int?, charge: (Int) -> Unit): Double {
+        val result = average.evaluate(source, length, charge, exponential = true)
+        return if (source.isFinite()) result else Double.NaN
     }
 }
 
@@ -788,26 +1046,26 @@ private class TsiSite(private val smoothing: List<EmaSite> = List(4) { EmaSite()
     }
 
     override fun commit(charge: (Int) -> Unit) {
-        if (pending.isFinite()) previous = pending
+        previous = pending
     }
 
     fun evaluate(source: Double, short: Int?, long: Int?, charge: (Int) -> Unit): Double {
         pending = source
         val change = source - previous
         smoothing.forEach { it.advance(bar, charge) }
-        val numerator = smoothing[1].evaluate(smoothing[0].evaluate(change, long), short)
-        val denominator = smoothing[3].evaluate(smoothing[2].evaluate(abs(change), long), short)
+        val numerator = smoothing[1].evaluate(smoothing[0].evaluate(change, long, charge), short, charge)
+        val denominator = smoothing[3].evaluate(smoothing[2].evaluate(abs(change), long, charge), short, charge)
         return numerator / denominator
     }
 }
 
-private class WilderSite(rsi: Boolean) : Site() {
-    private val average = WilderAverage()
-    private val loss = if (rsi) WilderAverage() else null
+private class WilderSite(rsi: Boolean, private val capacity: Int) : Site() {
+    private val average = WilderAverage(capacity)
+    private val loss = if (rsi) WilderAverage(capacity) else null
     private var previous = Double.NaN
     private var pending = Double.NaN
 
-    override fun checkpoint(): Site = copied(WilderSite(loss != null)).also {
+    override fun checkpoint(): Site = copied(WilderSite(loss != null, capacity)).also {
         it.average.copyFrom(average); if (loss != null) it.loss!!.copyFrom(loss)
         it.previous = previous; it.pending = pending
     }
@@ -819,21 +1077,24 @@ private class WilderSite(rsi: Boolean) : Site() {
     }
 
     fun evaluate(source: Double, length: Int?, charge: (Int) -> Unit): Double {
-        if (loss == null) return average.evaluate(source, length, charge)
-        pending = if (source.isFinite()) source else previous
-        val change = if (source.isFinite()) source - previous else Double.NaN
+        if (loss == null) {
+            val result = average.evaluate(source, length, charge)
+            return if (source.isFinite()) result else Double.NaN
+        }
+        pending = source
+        val change = source - previous
         val up = average.evaluate(maxOf(change, 0.0), length, charge)
         val down = loss.evaluate(maxOf(-change, 0.0), length, charge)
         return when {
-            up.isNaN() || down.isNaN() -> Double.NaN
+            !change.isFinite() || up.isNaN() || down.isNaN() -> Double.NaN
             down == 0.0 -> 100.0
             else -> 100.0 - 100.0 / (1.0 + up / down)
         }
     }
 }
 
-private class WilderAverage {
-    private val history = ValidRing()
+private class WilderAverage(capacity: Int = MAX_PERIOD) {
+    private val history = ValidRing(capacity)
     private var previousLength: Int? = null
     private var nextLength: Int? = null
     private var previous = Double.NaN
@@ -852,14 +1113,17 @@ private class WilderAverage {
         previousLength = nextLength
     }
 
-    fun evaluate(value: Double, length: Int?, charge: (Int) -> Unit): Double {
+    fun evaluate(value: Double, length: Int?, charge: (Int) -> Unit, exponential: Boolean = false): Double {
         input = value
         val period = length ?: previousLength
         nextLength = period
         val hasValue = value.isFinite()
         next = when {
             period == null -> Double.NaN
-            period == previousLength && previous.isFinite() -> if (hasValue) blend(previous, value, 1.0 / period) else previous
+            period == previousLength && previous.isFinite() -> {
+                val alpha = if (exponential) 2.0 / (period + 1.0) else 1.0 / period
+                if (hasValue) blend(previous, value, alpha) else previous
+            }
             else -> {
                 val count = period - if (hasValue) 1 else 0
                 if (history.size < count) Double.NaN
@@ -870,17 +1134,82 @@ private class WilderAverage {
     }
 }
 
-private class BandsSite : Site() {
-    private var mean = RollingSite()
-    private var deviation = RollingSite()
-    override fun checkpoint(): Site = copied(BandsSite()).also {
+private class ChandeSite(private val capacity: Int) : Site() {
+    private var gain = RollingSite(capacity)
+    private var loss = RollingSite(capacity)
+    private var previous = Double.NaN
+    private var pending = Double.NaN
+
+    override fun checkpoint(): Site = copied(ChandeSite(capacity)).also {
+        it.gain = gain.checkpoint() as RollingSite
+        it.loss = loss.checkpoint() as RollingSite
+        it.previous = previous
+        it.pending = pending
+    }
+
+    override fun commit(charge: (Int) -> Unit) {
+        previous = pending
+    }
+
+    fun evaluate(source: Double, length: Int?, charge: (Int) -> Unit): Double {
+        pending = source
+        val difference = source - previous
+        gain.advance(bar, charge)
+        loss.advance(bar, charge)
+        val positive = gain.evaluate("math.sum", if (difference >= 0) difference else 0.0, length, true, charge)
+        val negative = loss.evaluate("math.sum", if (difference >= 0) 0.0 else -difference, length, true, charge)
+        return (100 * (positive - negative) / (positive + negative)).finiteOrNa()
+    }
+}
+
+private class AllTimeExtremeSite(private val high: Boolean) : Site() {
+    private var previous = Double.NaN
+    private var pending = Double.NaN
+    override fun checkpoint(): Site = copied(AllTimeExtremeSite(high)).also {
+        it.previous = previous
+        it.pending = pending
+    }
+    override fun commit(charge: (Int) -> Unit) { previous = pending }
+
+    fun evaluate(source: Double): Double {
+        pending = when {
+            !source.isFinite() -> previous
+            !previous.isFinite() -> source
+            high -> maxOf(previous, source)
+            else -> minOf(previous, source)
+        }
+        return pending
+    }
+}
+
+private class BandsSite(private val capacity: Int) : Site() {
+    private var mean = RollingSite(capacity)
+    private var deviation = RollingSite(capacity)
+    override fun checkpoint(): Site = copied(BandsSite(capacity)).also {
         it.mean = mean.checkpoint() as RollingSite
         it.deviation = deviation.checkpoint() as RollingSite
     }
-    fun evaluate(bar: Int, source: Double, length: Int?, multiplier: Double, charge: (Int) -> Unit): List<Any?> {
+    fun evaluate(bar: Int, source: Double, length: Int?, multiplier: Double, charge: (Int) -> Unit): List<Double> {
         mean.advance(bar, charge); deviation.advance(bar, charge)
         val middle = mean.evaluate("ta.sma", source, length, true, charge)
         val width = multiplier * deviation.evaluate("ta.stdev", source, length, true, charge)
+        return listOf(middle, middle + width, middle - width)
+    }
+}
+
+private class KeltnerSite(private val capacity: Int) : Site() {
+    private var mean = EmaSite(capacity)
+    private var spread = EmaSite(capacity)
+    override fun checkpoint(): Site = copied(KeltnerSite(capacity)).also {
+        it.mean = mean.checkpoint() as EmaSite
+        it.spread = spread.checkpoint() as EmaSite
+    }
+
+    fun evaluate(bar: Int, source: Double, span: Double, length: Int?, multiplier: Double, charge: (Int) -> Unit): List<Double> {
+        mean.advance(bar, charge)
+        spread.advance(bar, charge)
+        val middle = mean.evaluate(source, length, charge)
+        val width = multiplier * spread.evaluate(span, length, charge)
         return listOf(middle, middle + width, middle - width)
     }
 }
@@ -895,16 +1224,16 @@ private class MacdSite : Site() {
     }
     fun evaluate(bar: Int, source: Double, fastLength: Int?, slowLength: Int?, signalLength: Int?, charge: (Int) -> Unit): List<Any?> {
         fast.advance(bar, charge); slow.advance(bar, charge); signal.advance(bar, charge)
-        val macd = fast.evaluate(source, fastLength) - slow.evaluate(source, slowLength)
-        val average = signal.evaluate(macd, signalLength)
+        val macd = fast.evaluate(source, fastLength, charge) - slow.evaluate(source, slowLength, charge)
+        val average = signal.evaluate(macd, signalLength, charge)
         return listOf(macd, average, macd - average)
     }
 }
 
-private class VwmaSite : Site() {
-    private var weighted = RollingSite()
-    private var volumes = RollingSite()
-    override fun checkpoint(): Site = copied(VwmaSite()).also {
+private class VwmaSite(private val capacity: Int) : Site() {
+    private var weighted = RollingSite(capacity)
+    private var volumes = RollingSite(capacity)
+    override fun checkpoint(): Site = copied(VwmaSite(capacity)).also {
         it.weighted = weighted.checkpoint() as RollingSite; it.volumes = volumes.checkpoint() as RollingSite
     }
     fun evaluate(bar: Int, source: Double, volume: Double, length: Int?, charge: (Int) -> Unit): Double {
@@ -915,32 +1244,31 @@ private class VwmaSite : Site() {
     }
 }
 
-private class HmaSite : Site() {
-    private var short = RollingSite()
-    private var full = RollingSite()
-    private var smooth = RollingSite()
+private class HmaSite(private val capacity: Int) : Site() {
+    private var short = WmaSite(maxOf(1, capacity / 2))
+    private var full = WmaSite(capacity)
+    private var smooth = WmaSite(roundUp(sqrt(capacity.toDouble())).toInt())
 
-    override fun checkpoint(): Site = copied(HmaSite()).also {
-        it.short = short.checkpoint() as RollingSite
-        it.full = full.checkpoint() as RollingSite
-        it.smooth = smooth.checkpoint() as RollingSite
+    override fun checkpoint(): Site = copied(HmaSite(capacity)).also {
+        it.short = short.checkpoint() as WmaSite
+        it.full = full.checkpoint() as WmaSite
+        it.smooth = smooth.checkpoint() as WmaSite
     }
 
     fun evaluate(bar: Int, source: Double, length: Int?, charge: (Int) -> Unit): Double {
-        short.advance(bar, charge); full.advance(bar, charge); smooth.advance(bar, charge)
-        val fast = short.evaluate("ta.wma", source, length?.let { maxOf(1, it / 2) }, true, charge)
-        val slow = full.evaluate("ta.wma", source, length, true, charge)
-        return smooth.evaluate("ta.wma", 2.0 * fast - slow, length?.let { roundUp(sqrt(it.toDouble())).toInt() }, true, charge)
+        val fast = short.evaluate(bar, source, length?.let { maxOf(1, it / 2) }, charge)
+        val slow = full.evaluate(bar, source, length, charge)
+        return smooth.evaluate(bar, 2.0 * fast - slow, length?.let { roundUp(sqrt(it.toDouble())).toInt() }, charge)
     }
 }
 
-private class MoneyFlowSite : Site() {
-    private var positive = RollingSite()
-    private var negative = RollingSite()
+private class MoneyFlowSite(private val capacity: Int) : Site() {
+    private var positive = RollingSite(capacity)
+    private var negative = RollingSite(capacity)
     private var previous = Double.NaN
     private var pending = Double.NaN
 
-    override fun checkpoint(): Site = copied(MoneyFlowSite()).also {
+    override fun checkpoint(): Site = copied(MoneyFlowSite(capacity)).also {
         it.positive = positive.checkpoint() as RollingSite
         it.negative = negative.checkpoint() as RollingSite
         it.previous = previous; it.pending = pending
@@ -955,7 +1283,7 @@ private class MoneyFlowSite : Site() {
         val flow = source * volume
         val up = positive.evaluate("math.sum", if (change <= 0.0) 0.0 else flow, length, true, charge)
         val down = negative.evaluate("math.sum", if (change >= 0.0) 0.0 else flow, length, true, charge)
-        return 100.0 - 100.0 / (1.0 + up / down)
+        return if (up.isFinite() && down == 0.0) 100.0 else 100.0 - 100.0 / (1.0 + up / down)
     }
 }
 
@@ -1067,23 +1395,23 @@ private class PivotLevelsSite : Site() {
     }
 }
 
-private class StochSite : Site() {
-    private var highest = ExtremeSite(true)
-    private var lowest = ExtremeSite(false)
-    private var completed = 0
-    private var pendingValid = false
-    override fun checkpoint(): Site = copied(StochSite()).also {
+private class StochSite(private val capacity: Int, private val carryMissing: Boolean = true) : Site() {
+    private var highest = ExtremeSite(true, capacity = capacity)
+    private var lowest = ExtremeSite(false, capacity = capacity)
+    private var previous = Double.NaN
+    private var pending = Double.NaN
+    override fun checkpoint(): Site = copied(StochSite(capacity, carryMissing)).also {
         it.highest = highest.checkpoint() as ExtremeSite; it.lowest = lowest.checkpoint() as ExtremeSite
-        it.completed = completed; it.pendingValid = pendingValid
+        it.previous = previous; it.pending = pending
     }
-    override fun commit(charge: (Int) -> Unit) { if (pendingValid) completed++ }
+    override fun commit(charge: (Int) -> Unit) { previous = pending }
     fun evaluate(bar: Int, source: Double, peak: Double, valley: Double, period: Int?, charge: (Int) -> Unit): Double {
+        advance(bar, charge)
         highest.advance(bar, charge); lowest.advance(bar, charge)
         val top = highest.evaluate(peak, period, charge); val bottom = lowest.evaluate(valley, period, charge)
-        pendingValid = peak.isFinite() && valley.isFinite()
-        if (period == null || completed + (if (pendingValid) 1 else 0) < period || !source.isFinite() || !top.isFinite() || !bottom.isFinite() || top == bottom)
-            return Double.NaN
-        return 100.0 * (source - bottom) / (top - bottom)
+        val value = 100.0 * (source - bottom) / (top - bottom)
+        pending = if (carryMissing && !value.isFinite()) previous else value.finiteOrNa()
+        return pending
     }
 }
 
@@ -1148,10 +1476,11 @@ private class VwapSite : Site() {
         val base = if (anchor) VwapState(active = true) else if (!anchorRequired && !previous.active) VwapState(active = true) else previous
         pending = base
         if (!base.active) return listOf(Double.NaN, Double.NaN, Double.NaN)
+        if (!source.isFinite()) pending = base.copy(mean = Double.NaN)
         if (source.isFinite() && volume.isFinite() && volume > 0.0) {
             val weight = base.weight + volume
             val delta = source - base.mean
-            val mean = base.mean + delta * volume / weight
+            val mean = if (base.weight == 0.0 && base.mean.isFinite()) source else base.mean + delta * volume / weight
             pending = VwapState(true, weight, mean, base.m2 + volume * delta * (source - mean))
         }
         if (pending.weight <= 0.0) return listOf(Double.NaN, Double.NaN, Double.NaN)
@@ -1197,42 +1526,33 @@ private class SupertrendSite : Site() {
             previousTrend == prevUpper -> if (close > upper) -1.0 else 1.0
             else -> if (close < lower) 1.0 else -1.0
         }
-        val trend = if (currentAtr.isNaN()) Double.NaN else if (direction < 0) lower else upper
+        val trend = when {
+            bar == 0 -> 0.0
+            currentAtr.isNaN() -> Double.NaN
+            direction < 0 -> lower
+            else -> upper
+        }
         nextClose = close; nextUpper = if (currentAtr.isNaN()) Double.NaN else upper
         nextLower = if (currentAtr.isNaN()) Double.NaN else lower; nextTrend = trend; nextAtr = currentAtr
         return listOf(trend, direction)
     }
 }
 
-private class PivotSite(private val highest: Boolean) : Site() {
-    private val values = DoubleArray(MAX_PERIOD * 2 + 1) { Double.NaN }
-    private val stamps = IntArray(values.size) { -1 }
-    override fun checkpoint(): Site = copied(PivotSite(highest)).also {
-        values.copyInto(it.values); stamps.copyInto(it.stamps)
+private class PivotSite(private val highest: Boolean, private val capacity: Int) : Site() {
+    private var extrema = ExtremeSite(highest, offset = true, capacity = capacity)
+    override fun checkpoint(): Site = copied(PivotSite(highest, capacity)).also {
+        it.extrema = extrema.checkpoint() as ExtremeSite
     }
-    fun evaluate(bar: Int, source: Double, left: Int?, right: Int?, charge: (Int) -> Unit): Double {
-        val slot = bar % values.size
-        stamps[slot] = bar; values[slot] = source
-        if (left == null || right == null || bar < left + right) return Double.NaN
-        val pivotBar = bar - right
-        val candidate = values[pivotBar % values.size]
-        if (stamps[pivotBar % values.size] != pivotBar || !candidate.isFinite()) return Double.NaN
-        charge(left + right + 1)
-        for (i in pivotBar - left..bar) {
-            if (i == pivotBar) continue
-            val index = i % values.size
-            if (stamps[index] != i || !values[index].isFinite()) return Double.NaN
-            val other = values[index]
-            // Ties to the right are newer and therefore supersede this pivot.
-            if (if (highest) other > candidate || i > pivotBar && other == candidate
-                else other < candidate || i > pivotBar && other == candidate) return Double.NaN
-        }
-        return candidate
+    fun evaluate(source: Double, left: Int?, right: Int?, charge: (Int) -> Unit): Double {
+        extrema.advance(bar, charge)
+        val length = if (left == null || right == null) null else left + right + 1
+        val bestOffset = extrema.evaluate(source, length, charge)
+        return if (right != null && bestOffset == -right.toDouble()) extrema.price else Double.NaN
     }
 }
 
 private class ValueWhenSite : Site() {
-    private val events = mutableListOf<Any?>()
+    private val events = ArrayDeque<Any?>()
     private var pending = false
     private var value: Any? = null
     override fun checkpoint(): Site = copied(ValueWhenSite()).also {
@@ -1240,9 +1560,9 @@ private class ValueWhenSite : Site() {
     }
     override fun commit(charge: (Int) -> Unit) {
         if (!pending) return
-        charge(minOf(events.size + 1, MAX_PERIOD + 1))
-        events.add(0, value)
-        if (events.size > MAX_PERIOD + 1) events.removeAt(events.lastIndex)
+        charge(1)
+        events.addFirst(value)
+        if (events.size > MAX_PERIOD + 1) events.removeLast()
     }
     fun evaluate(condition: Boolean, source: Any?, occurrence: Int, charge: (Int) -> Unit): Any? {
         pending = condition; value = source; charge(1)
@@ -1255,22 +1575,28 @@ private class ValueWhenSite : Site() {
 private fun blend(previous: Double, current: Double, alpha: Double) = alpha * current + (1 - alpha) * previous
 
 /** A monotone deque of committed candidates for every supported lookback length. */
-private class ExtremeSite(private val highest: Boolean, private val offset: Boolean = false) : Site() {
-    private val values = DoubleArray(MAX_PERIOD)
-    private val bars = IntArray(MAX_PERIOD)
+private class ExtremeSite(private val highest: Boolean, private val offset: Boolean = false,
+    private val capacity: Int = MAX_PERIOD) : Site() {
+    private var values = DoubleArray(minOf(16, capacity))
+    private var bars = IntArray(values.size)
+    private var samples = IntArray(values.size)
     private var start = 0
     private var size = 0
+    private var finiteSamples = 0
     private var pending = Double.NaN
+    var price = Double.NaN
+        private set
 
-    override fun checkpoint(): Site = copied(ExtremeSite(highest, offset)).also {
-        values.copyInto(it.values); bars.copyInto(it.bars)
-        it.start = start; it.size = size; it.pending = pending
+    override fun checkpoint(): Site = copied(ExtremeSite(highest, offset, capacity)).also {
+        it.values = values.copyOf(); it.bars = bars.copyOf(); it.samples = samples.copyOf()
+        it.start = start; it.size = size; it.finiteSamples = finiteSamples; it.pending = pending
     }
 
     override fun commit(charge: (Int) -> Unit) {
         if (!pending.isFinite()) return
-        val cutoff = bar - MAX_PERIOD + 1
-        while (size > 0 && bars[start] < cutoff) {
+        val sample = finiteSamples++
+        val cutoff = sample - capacity + 1
+        while (size > 0 && samples[start] < cutoff) {
             charge(1)
             start = slot(1)
             size--
@@ -1280,33 +1606,50 @@ private class ExtremeSite(private val highest: Boolean, private val offset: Bool
             if (better(values[slot(size - 1)], pending)) break
             size--
         }
+        if (size == values.size) grow()
         val next = slot(size)
         bars[next] = bar
+        samples[next] = sample
         values[next] = pending
         size++
     }
 
     fun evaluate(source: Double, period: Int?, charge: (Int) -> Unit): Double {
         pending = source
-        if (period == null) return Double.NaN
-        val cutoff = bar - period + 1
+        if (period == null || bar + 1 < period) return Double.NaN
+        val present = source.isFinite()
+        val cutoff = finiteSamples + (if (present) 1 else 0) - period
         var low = 0
         var high = size
-        if (size > 0 && bars[start] < cutoff) {
+        if (size > 0 && samples[start] < cutoff) {
             while (low < high) {
                 charge(1)
                 val middle = (low + high) / 2
-                if (bars[slot(middle)] < cutoff) low = middle + 1 else high = middle
+                if (samples[slot(middle)] < cutoff) low = middle + 1 else high = middle
             }
         }
         val candidate = slot(low)
-        if (low == size || source.isFinite() && !better(values[candidate], source)) {
-            return if (offset && source.isFinite()) 0.0 else source.finiteOrNa()
+        if (low == size || present && !better(values[candidate], source)) {
+            price = source.finiteOrNa()
+            return if (offset && present) 0.0 else price
         }
-        return if (offset) (bars[candidate] - bar).toDouble() else values[candidate]
+        price = values[candidate]
+        return if (offset) (bars[candidate] - bar).toDouble() else price
     }
 
-    private fun slot(index: Int) = (start + index) % MAX_PERIOD
+    private fun grow() {
+        val sizeAfterGrowth = minOf(capacity, values.size * 2)
+        val prices = DoubleArray(sizeAfterGrowth)
+        val indices = IntArray(sizeAfterGrowth)
+        val positions = IntArray(sizeAfterGrowth)
+        for (i in 0 until size) {
+            val at = slot(i)
+            prices[i] = values[at]; indices[i] = bars[at]; positions[i] = samples[at]
+        }
+        values = prices; bars = indices; samples = positions; start = 0
+    }
+
+    private fun slot(index: Int) = (start + index) % values.size
 
     private fun better(first: Double, second: Double): Boolean {
         // Offset functions break equal-price ties in favor of the newest bar.
@@ -1319,8 +1662,6 @@ private class ExtremeSite(private val highest: Boolean, private val offset: Bool
 private fun Double.finiteOrNa(): Double = if (isFinite()) this else Double.NaN
 
 private class LagSite(private val maximum: Int) : Site() {
-    constructor() : this(MAX_PERIOD)
-
     private val history = arrayOfNulls<Any>(maximum + 1)
     private val stamps = IntArray(history.size)
 
@@ -1342,7 +1683,7 @@ private class LagSite(private val maximum: Int) : Site() {
 }
 
 private class RegressionSite(private val history: LagSite) : Site() {
-    constructor() : this(LagSite(MAX_PINE_HISTORY))
+    constructor(capacity: Int) : this(LagSite(capacity))
 
     private var windowBar = -2
     private var windowLength = 0
@@ -1405,28 +1746,27 @@ private class RegressionSite(private val history: LagSite) : Site() {
     }
 }
 
-private class CrossSite : Site() {
-    private var previousBar = -2
+private class CrossSite(private val skipEquality: Boolean) : Site() {
     private var previousA = Double.NaN
     private var previousB = Double.NaN
     private var pendingA = Double.NaN
     private var pendingB = Double.NaN
 
-    override fun checkpoint(): Site = copied(CrossSite()).also {
-        it.previousBar = previousBar; it.previousA = previousA; it.previousB = previousB
+    override fun checkpoint(): Site = copied(CrossSite(skipEquality)).also {
+        it.previousA = previousA; it.previousB = previousB
         it.pendingA = pendingA; it.pendingB = pendingB
     }
 
     override fun commit(charge: (Int) -> Unit) {
-        previousBar = bar
-        previousA = pendingA
-        previousB = pendingB
+        if (pendingA.isFinite() && pendingB.isFinite() && (!skipEquality || pendingA != pendingB)) {
+            previousA = pendingA
+            previousB = pendingB
+        }
     }
 
     fun evaluate(name: String, a: Double, b: Double): Boolean {
         pendingA = a.finiteOrNa()
         pendingB = b.finiteOrNa()
-        if (bar - previousBar != 1) return false
         val over = pendingA > pendingB && previousA <= previousB
         val under = pendingA < pendingB && previousA >= previousB
         return when (name) {

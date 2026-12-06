@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 补齐 Pine v6 的 59 个原生 `ta` 函数和 10 个序列变量。按 TradingView 逐柱结果修正均线预热、缺值、极值、百分位、布林带宽度和整数中位数，并新增历史、跨周期及实时更新的数值对照测试。
+- 常规 `ta` 周期上限为 5,000，基础状态调用实例上限为 256。普通指标默认计算最近 5,000 根已加载 K 线，可在「输入 → 计算根数」中按指标设至 20,000 根。滚动窗口按需增长。
 - Pine 支持普通函数重载、对象基本类型和基本类型数组的 `varip` 字段及 `dynamic_requests=false`。局部历史在跳过柱时读取截至目标偏移最近提交的值，布尔表达式历史缺值返回 `false`。
 - 实时批量追加新柱时复用上一份已提交状态，同周期顺序回放复用历史前缀并重算原先的最后一根。
 - Pine 使用双精度原生数组保存编译时确定的数值历史，算术、比较与历史偏移可直接读写数值。技术函数复用当前 K 线的开高低收、成交量和真实波幅。自定义对象按需复制与副本或快照共享的字段。
@@ -44,6 +46,8 @@
 
 ## English
 
+- Implement all 59 native Pine v6 `ta` functions and 10 series variables. Align warm-up, missing values, extrema, percentile ranks, Bollinger Band Width, and integer-input medians with observed TradingView results. Add historical, higher-timeframe, and intrabar comparisons.
+- Raise the ordinary `ta` period limit to 5,000 and the base stateful call limit to 256. Standard indicators initially use up to 5,000 loaded bars and can opt into up to 20,000 in Inputs. Rolling windows grow as needed.
 - Support Pine function overloads, intrabar fields for fundamental values and arrays, and static data requests. Local history reads the last value committed by the requested offset, and missing boolean history returns false.
 - Reuse the committed state for consecutive live bar batches. Reuse the historical prefix and reevaluate the former last bar during same-context forward replay.
 - Store statically typed Pine numeric history in primitive double arrays and read it directly for arithmetic, comparisons, and history offsets. Reuse the current bar's market values across technical calls. Copy shared user-defined object fields only when a write requires it.

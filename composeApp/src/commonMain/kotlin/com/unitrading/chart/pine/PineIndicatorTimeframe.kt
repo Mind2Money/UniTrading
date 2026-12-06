@@ -31,7 +31,7 @@ internal class PineIndicatorTimeframe(
         val fallbackEnd = if (lastChart.end == Long.MAX_VALUE) lastChart.start + chartFrame.millis else lastChart.end
         val latest = minOf(lastChart.end, data.asOf ?: (fallbackEnd - if (lastConfirmed) 0L else 1L))
         val (feed, windows) = data.indicatorBars(target, chart, chartFrame, instrument, latest,
-            script.program.statements.first().line, checkCancelled)
+            script.program.statements.first().line, checkCancelled, maxOf(MAX_PINE_BARS, session.historyLimit))
         val targetConfirmed = windows.lastOrNull()?.let { it.end <= latest } ?: true
         val result = session.update(feed, realtime, targetConfirmed, data, windows)
             ?: return PineResult(script.title, script.overlay, emptyList(), emptyList(), emptyList(), emptyList(),

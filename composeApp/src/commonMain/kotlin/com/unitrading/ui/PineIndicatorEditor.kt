@@ -23,6 +23,7 @@ import com.unitrading.chart.pine.MAX_PINE_STRING
 import com.unitrading.chart.pine.PineException
 import com.unitrading.chart.pine.PineInputKind
 import com.unitrading.chart.pine.PineInputSpec
+import com.unitrading.chart.pine.PINE_CALCULATED_BARS_INPUT
 import com.unitrading.chart.pine.chineseTitle
 import com.unitrading.chart.pine.optionLabel
 import com.unitrading.chart.pine.pineChineseHelp
@@ -30,6 +31,7 @@ import com.unitrading.chart.pine.pineChineseSetting
 import com.unitrading.chart.pine.pineCompileCache
 import com.unitrading.chart.pine.parsePineSession
 import com.unitrading.chart.pine.pineSourceOptions
+import com.unitrading.chart.pine.settingsInputs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -47,7 +49,7 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
     LaunchedEffect(source) {
         if (source != openingSource) delay(100)
         specs = withContext(Dispatchers.Default) {
-            try { pineCompileCache.compile(source).inputs } catch (_: PineException) { emptyList() }
+            try { pineCompileCache.compile(source).settingsInputs } catch (_: PineException) { emptyList() }
         }
     }
     val shown = specs.orEmpty().filter { (it.kind == PineInputKind.COLOR) == styleOnly }
@@ -91,7 +93,7 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
         if (!styleOnly) {
             if (inputs.isNotEmpty()) TextButton({ onInputs(emptyMap()) }, enabled = !saving, modifier = Modifier.testTag("pine-input-reset-$index")) { Text("恢复默认参数") }
             if (shown.isNotEmpty()) HorizontalDivider(Modifier.padding(top = 8.dp))
-            val sourceOpen = showSource ?: specs.orEmpty().isEmpty()
+            val sourceOpen = showSource ?: specs.orEmpty().none { it.key != PINE_CALCULATED_BARS_INPUT }
             if (specs.orEmpty().isNotEmpty()) TextButton({ showSource = !sourceOpen }, Modifier.testTag("pine-source-disclosure-$index")) {
                 Icon(if (sourceOpen) AppIcons.ExpandLess else AppIcons.ExpandMore, null, Modifier.size(18.dp))
                 Text("Pine 源码")

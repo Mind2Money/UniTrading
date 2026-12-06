@@ -24,8 +24,8 @@ internal class PineRealtimeSession(
 ) {
     private enum class SecurityUpdate { UNCHANGED, OPEN_BAR, HISTORY }
 
-    private val availableHistoryLimit = script.historyLimit(timeframe)
     private val initialHistoryLimit = script.initialHistoryLimit(timeframe, inputs)
+    private val availableHistoryLimit = maxOf(script.historyLimit(timeframe), initialHistoryLimit)
     val usesFootprint = script.usesFootprint
     val hasManyDeclarations = script.hasManyDeclarations
     private var bars: List<Candle> = emptyList()
