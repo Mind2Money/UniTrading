@@ -140,5 +140,11 @@ class ReplayMultiProductUiTest {
         compose.onNodeWithTag("replay-clock").assertTextEquals(clock)
         compose.onNodeWithTag("review-order").assertIsNotEnabled()
         compose.runOnIdle { assertEquals(listOf(earliest to (start - 100 * minute)), calls) }
+        tap("replay-next")
+        repeat(4) {
+            chart.performMouseInput { moveTo(Offset(width * .25f, height * .5f)); press(); moveBy(Offset(width * .6f, 0f)); release() }
+        }
+        compose.waitForIdle()
+        compose.runOnIdle { assertEquals(1, calls.size, "Stepping must not discard the older page and fetch it again") }
     }
 }

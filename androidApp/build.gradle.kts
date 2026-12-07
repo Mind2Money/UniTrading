@@ -15,8 +15,8 @@ android {
         applicationId = "com.unitrading.demo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "1.9.0"
+        versionCode = 26
+        versionName = "1.9.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testProguardFiles("test-r8-rules.pro")
         // Separate application ID for credential tests; never replace the normal installation.
@@ -52,6 +52,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures.compose = true
+    androidResources.noCompress += "kxz"
+    providers.gradleProperty("replayAssetsDir").orNull?.let { sourceSets.getByName("main").assets.srcDir(it) }
 }
 kotlin { compilerOptions.jvmTarget.set(JvmTarget.JVM_17) }
 

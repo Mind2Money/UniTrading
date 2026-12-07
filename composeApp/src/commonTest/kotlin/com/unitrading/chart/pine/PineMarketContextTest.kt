@@ -27,6 +27,40 @@ class PineMarketContextTest {
     private fun time(text: String) = Instant.parse(text).toEpochMilliseconds()
     private fun values(result: PineResult, index: Int = 0) = result.plots[index].values.toList()
 
+    @Test fun bidAndAskAreMissingOnTimeBasedCharts() {
+        val code = script("""
+            series float offer = ask
+            series float demand = bid
+            plot(offer)
+            plot(demand)
+            plot(ask[1] - bid[1])
+            spread = not na(bid) and not na(ask) and ask >= bid ? ask - bid : na
+            plot(nz(spread, 1.25))
+        """)
+        for (frame in listOf(Timeframe.ofSeconds(1), Timeframe.M1, Timeframe.M5, Timeframe.M15)) {
+            val bars = listOf(candle(0), candle(frame.millis))
+            val result = runPine(code, bars, es, frame, lastBarConfirmed = false)
+            for (index in 0..2) assertTrue(values(result, index).all { it.isNaN() })
+            assertEquals(listOf(1.25, 1.25), values(result, 3))
+        }
+    }
+
+    @Test fun userVariablesAndParametersCanShadowQuoteNames() {
+        val code = script("""
+            spread(float ask) =>
+                float bid = 99.0
+                ask - bid
+            float ask = 101.0
+            plot(ask)
+            plot(spread(ask))
+            plot(bid)
+        """)
+        val result = runPine(code, listOf(candle(0)), es, Timeframe.M1)
+        assertEquals(101.0, values(result).single())
+        assertEquals(2.0, values(result, 1).single())
+        assertTrue(values(result, 2).single().isNaN())
+    }
+
     @Test fun futuresMetadataAndQualifiers() {
         val code = script("""
             simple string id = syminfo.tickerid

@@ -144,7 +144,7 @@ private class KxzReplayCacheCodec(private val compression: KxzCompression) {
         val indexOffset = dataOffset.toLong() + blocks.sumOf { it.payload.size.toLong() }
         val size = indexOffset + INDEX_BYTES.toLong() * blocks.size
         require(size <= Int.MAX_VALUE)
-        val output = CacheBuffer(ByteArray(size.toInt()))
+        val output = KxzBuffer(ByteArray(size.toInt()))
         output.put(cacheMagic)
         output.putLong(indexOffset)
         output.putInt(blocks.size)
@@ -192,7 +192,7 @@ private class KxzReplayCacheCodec(private val compression: KxzCompression) {
     }
 
     fun decode(key: String, payload: ByteArray): CandleCacheSnapshot {
-        val input = CacheBuffer(payload)
+        val input = KxzBuffer(payload)
         require(input.take(cacheMagic.size).contentEquals(cacheMagic))
         val index = input.getLong()
         val count = input.getInt()
@@ -267,7 +267,7 @@ internal class KxzWords(private val data: ByteArray, private val rows: Int, priv
 internal fun fromKxzZigzag(word: Long): Long = (word ushr 1) xor -(word and 1)
 private fun toKxzZigzag(word: Long): Long = (word shl 1) xor (word shr 63)
 
-private class CacheBuffer(val data: ByteArray, var position: Int = 0) {
+internal class KxzBuffer(val data: ByteArray, var position: Int = 0) {
     fun put(bytes: ByteArray) {
         bytes.copyInto(data, position)
         position += bytes.size

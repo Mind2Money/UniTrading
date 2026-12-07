@@ -5,7 +5,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.window.ComposeUIViewController
 import com.unitrading.app.LicenseController
+import com.unitrading.app.KxzArchiveInput
+import com.unitrading.app.KxzArchiveIOException
 import com.unitrading.app.KxzCompression
+import com.unitrading.app.KxzReplayArchive
 import com.unitrading.app.KxzReplayCacheStore
 import com.unitrading.app.ReplayCacheFiles
 import com.unitrading.app.SnapshotStore
@@ -19,6 +22,7 @@ import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import platform.Foundation.NSCachesDirectory
+import platform.Foundation.NSBundle
 import platform.Foundation.NSData
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileSize
@@ -34,16 +38,57 @@ import platform.darwin.COMPRESSION_LZMA
 import platform.darwin.compression_decode_buffer
 import platform.darwin.compression_encode_buffer
 import platform.posix.memcpy
+import platform.posix.SEEK_END
+import platform.posix.SEEK_SET
+import platform.posix.fclose
+import platform.posix.fopen
+import platform.posix.fread
+import platform.posix.fseek
+import platform.posix.ftell
 
+@OptIn(ExperimentalForeignApi::class)
 fun MainViewController(platform: NativePlatformBridge) = ComposeUIViewController {
     val store = remember { AppleSnapshotStore() }
     val runtime = remember {
-        TradingRuntime(store, credentialStore = platform.credentials, replayStore = AppleReplaySnapshotStore().asKxzStore())
+        TradingRuntime(store, credentialStore = platform.credentials, replayStore = AppleReplaySnapshotStore().asKxzStore()).apply {
+            NSBundle.mainBundle.resourcePath?.let { resources ->
+                replayHistoryArchive = KxzReplayArchive(
+                    { name -> openAppleReplayArchive("$resources/replay-data/$name") },
+                    AppleKxzCompression::decompress,
+                )
+            }
+        }
     }
     val license = remember { LicenseController(platform.licenseCredentials) }
     DisposableEffect(runtime) { onDispose { runtime.registry.plugins.forEach { it.disconnect() } } }
     LaunchedEffect(runtime) { runtime.livePnl.run(platform.livePnlPresenter) }
     LicenseGate(license, runtime.theme) { TradingScreen(runtime, platform.login) }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun openAppleReplayArchive(path: String): KxzArchiveInput? {
+    val file = fopen(path, "rb") ?: return null
+    val fileLength = if (fseek(file, 0, SEEK_END) == 0) ftell(file) else -1
+    if (fileLength < 0) {
+        fclose(file)
+        throw KxzArchiveIOException()
+    }
+    return object : KxzArchiveInput {
+        override val length = fileLength
+
+        override fun read(offset: Long, size: Int): ByteArray {
+            if (offset < 0 || size < 0 || offset > length - size || fseek(file, offset, SEEK_SET) != 0) {
+                throw KxzArchiveIOException()
+            }
+            return ByteArray(size).also { data ->
+                if (data.isNotEmpty() && data.usePinned { fread(it.addressOf(0), 1uL, size.toULong(), file) } != size.toULong()) {
+                    throw KxzArchiveIOException()
+                }
+            }
+        }
+
+        override fun close() { fclose(file) }
+    }
 }
 
 private class AppleSnapshotStore : SnapshotStore {

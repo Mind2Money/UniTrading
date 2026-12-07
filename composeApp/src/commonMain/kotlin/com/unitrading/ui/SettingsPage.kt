@@ -37,6 +37,7 @@ import com.unitrading.app.TradingKeys
 import com.unitrading.app.TradingPreferences
 import com.unitrading.app.TradingRuntime
 import com.unitrading.app.candleCacheProviderForBroker
+import com.unitrading.app.chartFeed
 import com.unitrading.broker.*
 import com.unitrading.chart.indicatorLineEffect
 import com.unitrading.chart.parseHexColor
@@ -61,6 +62,8 @@ internal fun SettingsPage(
     modifier: Modifier = Modifier,
     onClose: (() -> Unit)? = null,
     onConnectRithmic: (() -> Unit)? = null,
+    onConnectHyperprop: (() -> Unit)? = null,
+    onChooseHyperpropSource: (() -> Unit)? = null,
     barActions: @Composable RowScope.() -> Unit = {},
     updates: AppUpdates? = null,
     showOrderLayout: Boolean = true,
@@ -108,7 +111,7 @@ internal fun SettingsPage(
     var chooseChartSession by remember { mutableStateOf(false) }
     var editTradingDayDivider by remember { mutableStateOf(false) }
     var showRangeRthNotice by remember { mutableStateOf(false) }
-    val mainRange = plugin is RangeChartFeed && "main" in chartPreferences.chartRangeTicks
+    val mainRange = plugin.chartFeed is RangeChartFeed && "main" in chartPreferences.chartRangeTicks
     val candleSettings = runtime.candleCacheSettings
     val candleCount by candleSettings.size.collectAsState()
     val cacheUsage by candleSettings.usage.collectAsState()
@@ -186,6 +189,8 @@ internal fun SettingsPage(
                         onSync, enabled = plugin.capabilities.resynchronize && market.connected && !busy)
                     SettingsRow("连接 Tradovate", "添加或重新登录 Demo / Live 账户", AppIcons.Add, "settings-connect", onConnect)
                     if (onConnectRithmic != null) SettingsRow("连接 Rithmic", "登录 Test / Paper / Live 系统", AppIcons.Add, "settings-connect-rithmic", onConnectRithmic)
+                    if (onConnectHyperprop != null) SettingsRow("连接 Hyperprop", "使用个人 API 密钥连接 Traders Launch 等账户", AppIcons.Add, "settings-connect-hyperprop", onConnectHyperprop, enabled = !busy)
+                    if (onChooseHyperpropSource != null) SettingsRow("切换行情数据源", "选择已登录的 Tradovate 或 Rithmic", AppIcons.Sync, "settings-hyperprop-source", onChooseHyperpropSource)
                     if (!localDemo) SettingsRow("断开 $loginName", if (loginSaved) "断开当前连接，保留本机登录" else "断开当前连接；这个登录未保存，本机分析缓存一并清除", AppIcons.Logout, "settings-disconnect", onDisconnect, destructive = true)
                 }
 
@@ -353,9 +358,9 @@ internal fun SettingsPage(
                 val selected = value == if (mainRange) com.unitrading.app.ChartSession.ELECTRONIC else chartPreferences.sessionForChart("main")
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings-chart-session-${value.name}").selectable(selected, role = Role.RadioButton, onClick = {
                     preferenceScope.launch {
-                        val saved = runtime.chartPreferences.setChartSessionFor("main", value, enforceRange = plugin is RangeChartFeed)
+                        val saved = runtime.chartPreferences.setChartSessionFor("main", value, enforceRange = plugin.chartFeed is RangeChartFeed)
                         if (saved) chooseChartSession = false
-                        else if (value == com.unitrading.app.ChartSession.REGULAR && plugin is RangeChartFeed &&
+                        else if (value == com.unitrading.app.ChartSession.REGULAR && plugin.chartFeed is RangeChartFeed &&
                             "main" in runtime.chartPreferences.preferences.value.chartRangeTicks) {
                             chooseChartSession = false
                             showRangeRthNotice = true

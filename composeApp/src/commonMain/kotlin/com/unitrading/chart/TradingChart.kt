@@ -130,24 +130,27 @@ fun TradingChart(
         else chartViewKey(instrument.symbol, timeframe)
     fun barDateTime(time: Long): String = if (rangeBars != null) rangeDateTime(time, chrome.chartTimeZone.zoneId)
         else chartBarDateTime(time, timeframe, chrome.chartTimeZone.zoneId)
+    val replayRunKey = accountKey.takeIf { chrome.replayAxisSession != null }
     /** This chart's bar count before a change of series: a series it has not shown before opens with it, on the newest bar. */
-    val shownCount = remember { doubleArrayOf(views?.count ?: ChartViewport().count) }
+    val shownCount = remember(replayRunKey) {
+        doubleArrayOf(views?.count ?: ChartViewport().count)
+    }
     // A series shown before opens as it was left. A view of the past finds its right edge among the bars by time, so while
     // the bars are still on their way it waits for them in [restoring].
-    val savedView = remember(marketDataSource, viewKey) { views?.view(viewKey) }
-    var restoring by remember(marketDataSource, viewKey) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null && candles.isEmpty() }) }
-    var viewport by remember(marketDataSource, viewKey) { mutableStateOf(savedView?.viewport(candles, rangeBars) ?: ChartViewport(count = shownCount[0])) }
+    val savedView = remember(marketDataSource, viewKey, replayRunKey) { views?.view(viewKey) }
+    var restoring by remember(marketDataSource, viewKey, replayRunKey) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null && candles.isEmpty() }) }
+    var viewport by remember(marketDataSource, viewKey, replayRunKey) { mutableStateOf(savedView?.viewport(candles, rangeBars) ?: ChartViewport(count = shownCount[0])) }
     // A price axis set by hand comes back only with a view of the past: a view on the newest bar opens on the automatic
     // axis, centred on the current price, since the price has usually moved away from where the kept axis was.
-    var manualScale by remember(marketDataSource, viewKey) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null }?.priceScale()) }
+    var manualScale by remember(marketDataSource, viewKey, replayRunKey) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null }?.priceScale()) }
     /** Whether a kept axis was checked against the bars it opened on; see [PriceScale.suits]. */
-    var manualChecked by remember(marketDataSource, viewKey) { mutableStateOf(manualScale == null) }
+    var manualChecked by remember(marketDataSource, viewKey, replayRunKey) { mutableStateOf(manualScale == null) }
     /** The middle of the automatic axis while it follows the price; see [PriceScale.followedCenter]. */
     val autoCenter = remember(marketDataSource, viewKey, chrome.replayAxisSession) { doubleArrayOf(Double.NaN) }
     /** Locked, the wheel moves the chart back and forth through time instead of zooming it. */
     val locked = chrome.locked
-    var previousCandles by remember(marketDataSource, viewKey) { mutableStateOf(candles) }
-    var previousRangeBars by remember(marketDataSource, viewKey) { mutableStateOf(rangeBars.orEmpty()) }
+    var previousCandles by remember(marketDataSource, viewKey, replayRunKey) { mutableStateOf(candles) }
+    var previousRangeBars by remember(marketDataSource, viewKey, replayRunKey) { mutableStateOf(rangeBars.orEmpty()) }
     val localLayers = remember { ChartLayerState() }
     val layerState = chrome.layerState ?: localLayers
     var localShowHistory by layerState::showHistory

@@ -19,6 +19,12 @@ class PineTextFormatsTest {
         bars, instrument, Timeframe.M1,
     )
 
+    @Test fun preservesEnglishFvgAndIfvgTimeframeLabels() {
+        val captions = listOf("1m FVG", "5m FVG", "15m FVG", "4h FVG", "1D FVG", "5m iFVG", "1m FVG*")
+        assertEquals(captions, captions.map(::pineChineseDrawingText))
+        assertEquals("扫单 纽约高点", pineChineseDrawingText("RAID NYH"))
+    }
+
     @Test fun timeUsesTheExchangeZoneAndHandlesDaylightSavingAndFixedOffsets() {
         val result = run("""
             label.new(bar_index, high, str.format_time(time))

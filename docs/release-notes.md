@@ -1,3 +1,57 @@
+# v1.9.1
+
+## 简体中文
+
+以下为相对 v1.8.6 的累计更新。
+
+### Pine 指标与图表
+
+- 内置 66 个 TradingView 公开的 Pine v6 指标及 FVG MTF v6。支持搜索、收藏、粘贴源码和导入 `.pine`、`.txt` 文件。编译成功后自动保存。
+- 支持执行本地 Pine 库源码、解析版本依赖并自动补齐随应用提供的库。扩展技术函数、集合、绘图对象、跨周期数据和市场会话等 Pine v6 功能。
+- 指标列表可折叠。桌面悬停或触屏点按可显示可见、设置和删除控件。设置支持输入、样式和周期可见范围，保留脚本原名及参数说明。
+- 每张图表最多添加 25 个指标。Pine 根据设备和工作量分配并发任务，桌面最多 6 个、手机和平板最多 4 个。复用编译结果、预热缓存及已收线状态，切换标签页、子账户或恢复指标显示时保留图表历史和计算状态。适用脚本可将计算窗口设为最多 20,000 根已加载的 K 线。
+
+### 行情与交易
+
+- Tradovate 使用上一完整交易日的收盘价和成交量匹配连续合约的实际月份，并在后台复核。手动刷新使用已收盘 K 线。
+- 支持通过 Hyperprop 连接 Traders Launch 账户，可选择 Tradovate 或 Rithmic 行情源。切换 TL 子账户时保留所选行情源。账户总览支持查看规则和订单记录，下单按券商返回的合约额度校验数量。
+- 桌面右键和手机、平板长按菜单提供「一键推保本」，将现有止损移至持仓入场价。手机图表可显示商品代码和周期水印，下单可使用上滑面板或停靠栏。
+
+### 历史回放
+
+- 支持按日期、小时和分钟选择起点，独立设置回放时区。切换时区后保留当前播放位置。
+- 支持从桌面和平板的本地 KXZ 档案加载行情，缺失区间由券商补齐。回放推进时保留已加载的历史，重新开始时恢复初始数据、位置和缩放。
+
+### 下载
+
+- 提供 Android 基础版、Windows x64、macOS Apple Silicon 和未签名 iOS 安装包。Android 基础版使用系统 WebView。
+
+## English
+
+Cumulative changes since v1.8.6.
+
+### Pine indicators and charts
+
+- Browse 66 public TradingView Pine v6 indicators and FVG MTF v6. Search, favorite, paste source, or import `.pine` and `.txt` files. Scripts are saved after compilation.
+- Compile and run local Pine library sources, resolve versioned dependencies, and install available bundled libraries. Extend Pine v6 coverage for technical functions, collections, drawing objects, cross-timeframe data, and market sessions.
+- Collapse the indicator list and reveal visibility, settings, and removal controls by hovering over or tapping a row. Settings cover inputs, style, and timeframe visibility, with script names and descriptions from the source.
+- Add up to 25 indicators per chart. Pine schedules up to six concurrent jobs on desktop and four on phones and tablets. Reuse compiled scripts, warm-up caches, and state from closed candles. Chart history and indicator state remain available when switching tabs or subaccounts or showing an indicator again. Supported scripts can use up to 20,000 loaded candles.
+
+### Market data and trading
+
+- Tradovate matches continuous contracts to their listed months using the previous completed trading day's close and volume, then checks the match in the background. Manual refresh uses closed candles.
+- Connect Traders Launch accounts through Hyperprop and select a Tradovate or Rithmic market feed. Switching TL subaccounts retains the selected feed. Review account rules and order history, and validate order size against the returned contract limits.
+- Move an existing stop to the position's entry price from the desktop context menu or the touch long-press menu. Phones offer a symbol and interval watermark, a slide-up order panel, and a docked order bar.
+
+### Historical replay
+
+- Choose the starting date, hour, and minute. Replay has its own time zone and preserves the current playback position when it changes.
+- Load local KXZ archives on desktop and tablets and retrieve missing ranges from the broker. Loaded candles remain available as replay advances. Restarting restores the initial data, chart position, and zoom.
+
+### Downloads
+
+- Available for Android Standard, Windows x64, macOS Apple Silicon, and iOS as an unsigned package. Android Standard uses the system WebView.
+
 # v1.9.0
 
 ## 简体中文

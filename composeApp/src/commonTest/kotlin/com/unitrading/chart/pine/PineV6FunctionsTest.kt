@@ -55,6 +55,29 @@ class PineV6FunctionsTest {
         assertContentEquals(doubleArrayOf(Double.NaN, Double.NaN, Double.NaN, 110.0), plots[1].values)
     }
 
+    @Test fun wideScriptsKeepIndependentHistoriesForRepeatedFunctionCalls() {
+        val calls = 72
+        val steps = 24
+        val script = compile(buildString {
+            appendLine("accumulate(float price) =>")
+            appendLine("    var float total = 0.0")
+            appendLine("    total += price")
+            appendLine("    float part0 = total")
+            for (step in 1..steps) appendLine("    float part$step = part${step - 1} + 1")
+            appendLine("    part$steps")
+            appendLine("float sum = 0.0")
+            repeat(calls) { appendLine("sum += accumulate(close + $it)") }
+            appendLine("plot(sum)")
+        })
+        val expected = doubleArrayOf(10.0, 21.0, 34.0, 46.0).mapIndexed { index, total ->
+            calls * (total + steps) + (index + 1) * (0 until calls).sum().toDouble()
+        }.toDoubleArray()
+        val session = PineRealtimeSession(script, instrument, Timeframe.M1, 0, 0, emptyMap())
+        assertNotNull(session.update(candles.dropLast(1), realtime = false, lastConfirmed = true))
+        val result = assertNotNull(session.update(candles, realtime = true, lastConfirmed = false))
+        assertContentEquals(expected, result.plots.single().values)
+    }
+
     @Test fun booleanExpressionHistoryIsFalseBeforeItsFirstCommittedValue() {
         val plot = run("""
             flag() => bar_index % 2 == 0

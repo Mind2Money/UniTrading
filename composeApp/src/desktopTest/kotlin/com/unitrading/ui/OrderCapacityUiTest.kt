@@ -5,17 +5,22 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.CachedCapacity
+import com.unitrading.app.HyperpropAccountDetails
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.OrderCapacityCache
+import com.unitrading.app.hyperpropOrderCapacity
 import com.unitrading.broker.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
+import java.io.File
+import javax.imageio.ImageIO
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -115,6 +120,45 @@ class OrderCapacityUiTest {
         awaitChecks(3)
         compose.waitUntil(5_000) { state.maximum == 100L }
         assertNull(state.message)
+    }
+
+    @Test fun hyperpropNeverUsesPersistedCapacityAndRechecksRuleChanges() {
+        val broker = "hyperprop-personal"
+        val key = OrderCapacityCache.key(broker, session.account.id, mes.symbol, draft.side)
+        kotlinx.coroutines.runBlocking { cache.put(key, CachedCapacity(9_900, "old")) }
+        session.answer = OrderCapacity(500, "current")
+        compose.setContent {
+            state = rememberQuantityCapacity(cache, broker, session, mes, draft, account, ready = true, localDemo = false).first
+        }
+        compose.runOnIdle { assertNull(state.maximum, "A previous portfolio's capacity must not be shown") }
+        awaitChecks(1)
+        compose.waitUntil(5_000) { state.maximum == 500L }
+        assertNull(session.lastKnown.single())
+        assertEquals(9_900L, cache.entries.value[key]?.maximum, "Dynamic capacity is not persisted")
+
+        session.answer = OrderCapacity(message = "rule unavailable")
+        compose.runOnIdle { account = account.copy(orderCapacityRevision = "changed-rule") }
+        awaitChecks(2)
+        compose.waitUntil(5_000) { !state.loading && state.message == "rule unavailable" }
+        assertNull(state.maximum, "An unavailable rule must not reuse the old result")
+    }
+
+    @Test fun hyperpropEstimatedLimitIsVisibleOnTheOrderForm() {
+        val snapshot = AccountSnapshot("A1", 0,
+            positions = listOf(Position("p", "MESZ6", Side.BUY, 300, 5_000_000_000, 0, marginMicros = 0)),
+            orders = listOf(PendingOrder("o", OrderRequest("MESZ6", Side.BUY, OrderKind.LIMIT, 300, 5_000_000_000), 0)))
+        val estimate = hyperpropOrderCapacity(HyperpropAccountDetails(maxContracts = "1", microRatio = "10"), snapshot,
+            OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100))
+        assertEquals(400L, estimate.maximumLotsHundredths)
+        compose.setContent { TradingTheme { Box(Modifier.requiredSize(360.dp, 820.dp)) {
+            OrderForm(mes, Quote(5_000_000_000, 5_000_250_000, 1), BrokerCapabilities(),
+                OrderDraft(quantity = "1"), {}, null, false, {},
+                capacity = QuantityCapacityState(estimate.maximumLotsHundredths, estimate.message), onRefreshCapacity = {})
+        } } }
+        compose.onNodeWithTag("order-quantity-capacity").assertTextContains("最多 4 张", substring = true)
+        compose.onNodeWithTag("order-quantity-capacity").assertTextContains("TL 规则可能更严格", substring = true)
+        val output = File("../artifacts/hyperprop-capacity/order-form.png").also { it.parentFile.mkdirs() }
+        ImageIO.write(compose.onRoot().captureToImage().toAwtImage(), "png", output)
     }
 
     @Test fun thePlusButtonWorksUntilTheServerGivesALimit() {
