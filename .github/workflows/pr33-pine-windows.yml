@@ -40,6 +40,7 @@ jobs:
           --tests com.unitrading.chart.pine.PineRuntimeTest
           --tests com.unitrading.chart.pine.PineRealtimeTest
           --tests com.unitrading.chart.pine.PineV6FunctionsTest
+          --tests com.unitrading.chart.pine.PineMathConformanceTest
           --tests com.unitrading.chart.pine.PineV6TypesBuiltinsTest
           --tests com.unitrading.chart.pine.PineSecurityTest
           --tests com.unitrading.chart.pine.PineCalendarSecurityTest

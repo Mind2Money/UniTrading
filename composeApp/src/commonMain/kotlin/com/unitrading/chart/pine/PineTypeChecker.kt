@@ -971,7 +971,7 @@ internal class PineTypeChecker(
             val kind = when (call.name) {
                 "math.floor", "math.ceil" -> "int"
                 "math.round" -> if (args.containsKey("precision")) "float" else "int"
-                "math.abs", "math.sign" -> arg("number").kind
+                "math.abs" -> arg("number").kind
                 "math.min", "math.max" -> if (args.values.all { it.kind == "int" }) "int" else "float"
                 else -> "float"
             }

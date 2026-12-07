@@ -151,7 +151,7 @@ class PineDrawingMathMatrixTest {
         assertTrue(assertFailsWith<PineException> { runPine(badShape, bars, symbol, Timeframe.M1) }.detail.contains("维度"))
     }
 
-    @Test fun mintickAndSeededRandomRespectSymbolAndRealtimeRollback() {
+    @Test fun mintickAndSeededRandomRespectSymbolAndLiveUpdates() {
         val script = compile("""
             plot(math.round_to_mintick(1.125))
             plot(math.round_to_mintick(-1.125))
@@ -160,7 +160,7 @@ class PineDrawingMathMatrixTest {
         """)
         val first = runPine(script, bars, symbol, Timeframe.M1)
         assertEquals(1.25, first.plots[0].values.last())
-        assertEquals(-1.0, first.plots[1].values.last())
+        assertEquals(-1.25, first.plots[1].values.last())
         assertTrue(first.plots[2].values.last().isNaN())
         val values = first.plots[3].values
         assertTrue(values.all { it > 2 && it < 3 } && values.toSet().size == values.size)
@@ -170,7 +170,8 @@ class PineDrawingMathMatrixTest {
         val revised = bars.dropLast(1) + bars.last().copy(close=1_120)
         val latest = assertNotNull(session.update(revised, true, false))
         assertContentEquals(values, initial.plots[3].values)
-        assertContentEquals(values, latest.plots[3].values)
+        assertContentEquals(values.dropLast(1), latest.plots[3].values.dropLast(1))
+        assertEquals(2.1207360513905087, latest.plots[3].values.last(), 1e-15)
     }
 
     @Test fun longHistoryAndRepeatedLastBarLeaveSharedMatrixAndOlderResultsIntact() {

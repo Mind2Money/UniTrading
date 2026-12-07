@@ -19,7 +19,9 @@ private const val MAX_PINE_VISUAL_CALLS = 64
 internal const val MAX_PINE_TEXT = 512
 internal const val MAX_PINE_STRING = 4_096
 
-internal class PineSignature(val required: Int, val parameters: List<String>, val unsupported: Set<String> = emptySet())
+internal class PineSignature(
+    val required: Int, val parameters: List<String>, val unsupported: Set<String> = emptySet(), val positionalVararg: String? = null,
+)
 private fun visual(required: Int, parameters: String, unsupported: String = "") =
     PineSignature(required, parameters.split(' '), unsupported.split(' ').filter(String::isNotEmpty).toSet())
 
@@ -74,7 +76,7 @@ internal val pineConstants: Map<String, Any> = buildMap {
     put("math.pi", kotlin.math.PI)
     put("math.e", kotlin.math.E)
     put("math.phi", 1.618033988749895)
-    put("math.rphi", 0.618033988749895)
+    put("math.rphi", 0.6180339887498948)
     put("order.ascending", PineOrder.ASCENDING)
     put("order.descending", PineOrder.DESCENDING)
     put("barmerge.gaps_on", PineBarMerge.GAPS_ON)
@@ -497,17 +499,28 @@ private class PineCompiler(private val program: PineProgram) {
         }
         is PineExpr.Binary -> {
             val left = staticInput(expr.left)
-            val right = staticInput(expr.right)
-            if (left is PineTextFormatting && right is PineTextFormatting && expr.operator == "+") PineTextFormatting(left.bits or right.bits)
-            else if (left is String && right is String && expr.operator == "+") (left + right).take(MAX_PINE_STRING)
-            else if (left !is Double || right !is Double) DynamicInput else when (expr.operator) {
-                "+" -> left + right
-                "-" -> left - right
-                "*" -> left * right
-                "/" -> left / right
-                "%" -> left % right
-                else -> DynamicInput
+            when {
+                left === DynamicInput -> DynamicInput
+                expr.operator == "and" && left == false -> false
+                expr.operator == "or" && left == true -> true
+                else -> {
+                    val right = staticInput(expr.right)
+                    when {
+                        right === DynamicInput -> DynamicInput
+                        expr.operator == "and" || expr.operator == "or" -> if (left is Boolean && right is Boolean) right else DynamicInput
+                        else -> try {
+                            pineBinary(left, expr.operator, right, expr.line) { }
+                        } catch (_: PineException) {
+                            DynamicInput
+                        }
+                    }
+                }
             }
+        }
+        is PineExpr.Choose -> when (staticInput(expr.condition)) {
+            true -> staticInput(expr.yes)
+            false -> staticInput(expr.no)
+            else -> DynamicInput
         }
         is PineExpr.Call -> {
             if (expr.isMethod || expr.name !in pineConstCalls) DynamicInput else {
@@ -766,6 +779,14 @@ private class PineCompiler(private val program: PineProgram) {
                 expr.arguments.forEachIndexed { index, argument ->
                     expression(argument.value, scope, readsArray = arrayReader && names[index] == "id")
                 }
+                if (expr.name == "math.round") {
+                    val precision = expr.arguments.getOrNull(names.indexOf("precision"))?.value
+                    // Reject invalid literals at compile time. Variables can change before the call runs.
+                    if (precision is PineExpr.Literal || precision is PineExpr.Unary && precision.value is PineExpr.Literal) {
+                        val value = staticInput(precision)
+                        if (value is Double) validateMathRoundPrecision(value, precision.line)
+                    }
+                }
                 if (hasNumericOptions) numericOptions(expr, names.zip(expr.arguments.map { it.value }).toMap())
             }
         }
@@ -797,6 +818,11 @@ private class PineCompiler(private val program: PineProgram) {
 }
 
 internal fun bindPineArguments(call: PineExpr.Call, signature: PineSignature): List<String> {
+    signature.positionalVararg?.let { prefix ->
+        if (call.arguments.any { it.name != null }) throw PineException("${call.name} 的可变参数只接受位置参数", call.line)
+        if (call.arguments.size < signature.required) throw PineException("${call.name} 至少需要 ${signature.required} 个参数", call.line)
+        return List(call.arguments.size) { "$prefix$it" }
+    }
     val seen = mutableSetOf<String>()
     var named = false
     val names = call.arguments.mapIndexed { index, argument ->
@@ -878,6 +904,7 @@ internal class PineArgs() {
     val size: Int get() = layout.names.size
     fun has(name: String) = layout.indexOf(name) >= 0
     operator fun get(name: String): Any? = value(name).let { if (it === Missing) null else it }
+    fun numberAt(index: Int): Double = pineNumber(values[index], line)
     fun number(name: String, default: Double = Double.NaN): Double =
         value(name).let { if (it === Missing) default else pineNumber(it, line) }
     fun bool(name: String, default: Boolean = false): Boolean =

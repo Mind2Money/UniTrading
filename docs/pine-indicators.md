@@ -101,6 +101,16 @@ plot(ranges.width(high, low))
 
 `map` 和 `matrix` 目前仅支持构造及部分读取、写入、复制方法。部分复杂类型与限定符组合仍待支持。
 
+## Math 数值回归
+
+Math 回归覆盖 Pine v6 的 24 个函数和 4 个常量。基准来自 TradingView Pine 日志，使用确定性的输入、缺值、动态求和窗口、固定种子及 `BINANCE:DOGEUSDT` 的 `0.00001` 最小跳动。测试同时检查返回类型、命名参数、4,096 个位置参数、`precision` 的 0–100 范围、库常量表达式和实时回滚。`math.sum()` 按最近的有效样本求和，周期上限为 5,000。动态窗口复用已累加的样本分组，长历史测试覆盖缓冲区回卷。
+
+在 PR33 的 Windows 预览 CI 中运行同一套回归。可在本地单独运行。
+
+```bash
+./gradlew :composeApp:desktopTest --tests '*PineMathConformanceTest'
+```
+
 ## 原生 TA 数值对照
 
 测试清单覆盖 59 个函数和 10 个序列变量，合计 113 个输出序列。测试分别核对首次预热、`na`、命名参数和常用重载、`request.security()` 内的运行、同柱重复更新和收线后的状态。

@@ -11,22 +11,24 @@ import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.log10
-import kotlin.math.nextDown
-import kotlin.math.nextUp
 import kotlin.math.pow
 import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
+import kotlin.math.ulp
 import kotlin.random.Random
 
 private const val MAX_PERIOD = MAX_PINE_HISTORY
 private const val PINE_TA_ZERO = 1e-10
+private const val RANDOM_MULTIPLIER = 25_214_903_917L
+private const val RANDOM_MASK = (1L shl 48) - 1L
 internal const val MAX_TA_SITES = 256
 internal val pineTimeFunctions = setOf("time", "time_close")
 internal val pineTimeOffsetSignature = pineSignature(1, "timeframe", "bars_back", "timeframe_bars_back")
 internal val pineTimeSessionOffsetSignature = pineSignature(1, "timeframe", "session", "bars_back", "timeframe_bars_back")
-private val aggregateParameters = List(16) { "number$it" }
+internal val pineMathAggregates = setOf("math.min", "math.max", "math.avg")
+internal const val MAX_MATH_ROUND_PRECISION = 100
 private val unaryMath: Map<String, (Double) -> Double> = mapOf(
     "math.abs" to ::abs, "math.ceil" to ::ceil, "math.floor" to ::floor,
     "math.exp" to ::exp, "math.log" to ::ln, "math.log10" to ::log10,
@@ -41,7 +43,7 @@ internal val pineConstCalls = unaryMath.keys + setOf(
 )
 
 private fun mathParameter(name: String) = when (name) {
-    "math.sin", "math.cos", "math.tan" -> "angle"
+    "math.sin", "math.cos", "math.tan", "math.asin", "math.acos", "math.atan" -> "angle"
     "math.todegrees" -> "radians"
     "math.toradians" -> "degrees"
     else -> "number"
@@ -114,7 +116,7 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("math.round", pineSignature(1, "number", "precision"))
     put("math.round_to_mintick", pineSignature(1, "number"))
     put("math.random", pineSignature(0, "min", "max", "seed"))
-    for (name in listOf("math.min", "math.max", "math.avg")) put(name, PineSignature(2, aggregateParameters))
+    for (name in pineMathAggregates) put(name, PineSignature(2, emptyList(), positionalVararg = "number"))
     for (name in listOf("na", "float", "int", "bool", "color")) put(name, pineSignature(1, "x"))
     put("nz", pineSignature(1, "source", "replacement"))
     put("fixnan", pineSignature(1, "source"))
@@ -150,16 +152,56 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
  */
 internal class PineFunctions(private val minimumTick: Double = Double.NaN, private val tickDecimals: Int = 0) {
     private val sites = mutableMapOf<Int, Site>()
+    private val randomStates = mutableMapOf<String, Long>()
 
     /** A realtime execution must start from the last closed bar's function state. */
     fun checkpoint(): PineFunctions = PineFunctions(minimumTick, tickDecimals).also { copy ->
         sites.forEach { (id, site) -> copy.sites[id] = site.checkpoint() }
+        copy.randomStates.putAll(randomStates)
+    }
+
+    fun randomSnapshot(): Map<String, Long> = randomStates.toMap()
+
+    fun restoreRandomStates(states: Map<String, Long>) { randomStates.putAll(states) }
+
+    fun random(site: String, args: PineArgs): Double {
+        val min = args.number("min", 0.0)
+        val max = args.number("max", 1.0)
+        val seed = args.number("seed")
+        if (!seed.isNaN() && (!seed.isFinite() || seed % 1.0 != 0.0 || abs(seed) > 9_007_199_254_740_991.0))
+            args.error("参数 seed 必须是有效整数")
+        val state = randomStates[site] ?: run {
+            if (sites.size + randomStates.size >= MAX_TA_SITES) args.error("有状态 Pine 函数位置不能超过 $MAX_TA_SITES 个")
+            val initial = if (seed.isNaN()) Random.nextLong() else seed.toLong()
+            (initial xor RANDOM_MULTIPLIER) and RANDOM_MASK
+        }
+        // The reference seeded sequence matches java.util.Random's 48-bit recurrence.
+        val first = (state * RANDOM_MULTIPLIER + 11L) and RANDOM_MASK
+        val second = (first * RANDOM_MULTIPLIER + 11L) and RANDOM_MASK
+        randomStates[site] = second
+        val bits = ((first ushr 22) shl 27) + (second ushr 21)
+        return min + (max - min) * (bits / 9_007_199_254_740_992.0)
     }
 
     fun call(name: String, id: Int, args: PineArgs, bar: Int, trueRange: Double, high: Double, low: Double,
         volume: Double = Double.NaN, close: Double = Double.NaN, sessionChanged: Boolean = false,
         open: Double = Double.NaN, ta: PineTaCallOptions? = null, charge: (Int) -> Unit): Any? = when (name) {
-        "ta.sma", "ta.stdev", "ta.variance", "math.sum" -> {
+        "math.sum" -> {
+            val length = args.period()
+            val value = args.number("source")
+            if (ta?.fixedWindow == true) {
+                site(id, args) { RollingSite(ta.capacity(length)) }.run {
+                    advance(bar, charge)
+                    evaluate(name, value, length, true, charge)
+                }
+            } else {
+                site(id, args, ::MathSumSite).run {
+                    advance(bar, charge)
+                    evaluate(value, length, charge)
+                }
+            }
+        }
+        "ta.sma", "ta.stdev", "ta.variance" -> {
             val length = args.period()
             site(id, args) { RollingSite(ta.capacity(length)) }.run {
                 advance(bar, charge)
@@ -366,18 +408,14 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
         }
         "math.pow" -> args.number("base").pow(args.number("exponent"))
         "math.round" -> {
-            val number = args.number("number")
             val precision = args.number("precision", 0.0)
             if (precision.isNaN()) Double.NaN else {
-                if (precision !in -15.0..15.0 || precision != floor(precision)) args.error("参数 precision 必须是 -15–15 的整数")
-                val scale = 10.0.pow(precision)
-                val scaled = number * scale
-                if (scaled.isInfinite() && number.isFinite()) number else roundUp(scaled) / scale
+                validateMathRoundPrecision(precision, args.line)
+                roundPineNumber(args.number("number"), precision.toInt())
             }
         }
         "math.round_to_mintick" -> roundToTick(args.number("number"), minimumTick, tickDecimals)
-        "math.random" -> site(id, args, ::RandomSite).evaluate(args)
-        "math.min", "math.max", "math.avg" -> aggregate(name, args, charge)
+        in pineMathAggregates -> aggregate(name, args, charge)
         "na" -> isMissing(args["x"])
         "nz" -> replaceNa(args)
         "fixnan" -> site(id, args, ::FixNanSite).run { advance(bar, charge); evaluate(args["source"], args.line) }
@@ -472,7 +510,7 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
     private inline fun <reified S : Site> site(id: Int, args: PineArgs, create: () -> S): S {
         val existing = sites[id]
         if (existing != null) return existing as? S ?: args.error("Pine 函数位置重复")
-        if (sites.size >= MAX_TA_SITES) args.error("有状态 Pine 函数位置不能超过 $MAX_TA_SITES 个")
+        if (sites.size + randomStates.size >= MAX_TA_SITES) args.error("有状态 Pine 函数位置不能超过 $MAX_TA_SITES 个")
         return create().also { sites[id] = it }
     }
 }
@@ -561,31 +599,80 @@ private abstract class Site {
     abstract fun checkpoint(): Site
 }
 
-private class RandomSite : Site() {
-    private var state: Long? = null
+/** Holds the most recent valid samples, with cached totals for blocks that are no longer being written. */
+private class MathSumSite : Site() {
+    private var samples = DoubleArray(BLOCK_SIZE)
+    private var blockTotals = DoubleArray(1)
+    private var next = 0
+    private var size = 0
+    private var pending = Double.NaN
 
-    fun evaluate(args: PineArgs): Double {
-        val min = args.number("min", 0.0)
-        val max = args.number("max", 1.0)
-        val seed = args.number("seed")
-        if (!seed.isNaN() && (!seed.isFinite() || seed % 1.0 != 0.0 || abs(seed) > 9_007_199_254_740_991.0))
-            args.error("参数 seed 必须是有效整数")
-        if (!min.isFinite() || !max.isFinite() || min >= max) return Double.NaN
-        // SplitMix64 gives the same seeded sequence on each platform and allows cheap rollback.
-        val next = (state ?: if (seed.isNaN()) Random.nextLong() else seed.toLong()) - 7046029254386353131L
-        state = next
-        var bits = (next xor (next ushr 30)) * -4658895280553007687L
-        bits = (bits xor (bits ushr 27)) * -7723592293110705685L
-        val fraction = (((bits xor (bits ushr 31)) ushr 12).toDouble() + 0.5) / 4_503_599_627_370_496.0
-        val result = min * (1 - fraction) + max * fraction
-        return when {
-            result <= min -> min.nextUp().takeIf { it < max } ?: Double.NaN
-            result >= max -> max.nextDown().takeIf { it > min } ?: Double.NaN
-            else -> result
+    override fun commit(charge: (Int) -> Unit) {
+        if (!pending.isFinite()) return
+        if (size == samples.size && size < MAX_PERIOD) {
+            val newSize = minOf(MAX_PERIOD, size * 2)
+            samples = samples.copyOf(newSize)
+            blockTotals = blockTotals.copyOf((newSize + BLOCK_SIZE - 1) / BLOCK_SIZE)
+            next = size
         }
+        val block = next / BLOCK_SIZE
+        samples[next++] = pending
+        if (size < samples.size) size++
+        if (next % BLOCK_SIZE == 0 || next == samples.size) {
+            val start = block * BLOCK_SIZE
+            var sum = 0.0
+            for (i in start until next) sum += samples[i]
+            charge(next - start)
+            blockTotals[block] = sum
+        }
+        if (next == samples.size) next = 0
     }
 
-    override fun checkpoint(): Site = copied(RandomSite()).also { it.state = state }
+    fun evaluate(source: Double, length: Int?, charge: (Int) -> Unit): Double {
+        pending = source
+        if (length == null) return Double.NaN
+        val hasSource = source.isFinite()
+        val needed = length - if (hasSource) 1 else 0
+        if (needed > size) return Double.NaN
+        var total = 0.0
+        if (needed != 0) {
+            val start = (next - needed + samples.size) % samples.size
+            val end = start + needed
+            total = rangeSum(start, minOf(end, samples.size), charge)
+            if (end > samples.size) total += rangeSum(0, end - samples.size, charge)
+        }
+        return if (hasSource) total + source else total
+    }
+
+    private fun rangeSum(start: Int, end: Int, charge: (Int) -> Unit): Double {
+        val active = next / BLOCK_SIZE
+        var cursor = start
+        var total = 0.0
+        var work = 0
+        while (cursor < end) {
+            val block = cursor / BLOCK_SIZE
+            val blockEnd = minOf((block + 1) * BLOCK_SIZE, samples.size)
+            if (cursor % BLOCK_SIZE == 0 && block != active && blockEnd <= end) {
+                total += blockTotals[block]
+                cursor = blockEnd
+            } else {
+                total += samples[cursor++]
+            }
+            work++
+        }
+        charge(work)
+        return total
+    }
+
+    override fun checkpoint(): Site = copied(MathSumSite()).also {
+        it.samples = samples.copyOf()
+        it.blockTotals = blockTotals.copyOf()
+        it.next = next
+        it.size = size
+        it.pending = pending
+    }
+
+    private companion object { const val BLOCK_SIZE = 64 }
 }
 
 private class ValidRing(private val capacity: Int = MAX_PERIOD) {
@@ -1847,33 +1934,60 @@ private fun roundUp(number: Double): Double {
     return if (number - lower >= 0.5) lower + 1.0 else lower
 }
 
+internal fun validateMathRoundPrecision(precision: Double, line: Int) {
+    if (!precision.isNaN() && (precision !in 0.0..MAX_MATH_ROUND_PRECISION.toDouble() || precision != floor(precision)))
+        throw PineException("参数 precision 必须是 0–$MAX_MATH_ROUND_PRECISION 的整数", line)
+}
+
+private val mathRoundSteps = DoubleArray(MAX_MATH_ROUND_PRECISION + 1) { 10.0.pow(-it) }
+
+private fun roundPineNumber(number: Double, precision: Int): Double {
+    if (!number.isFinite()) return Double.NaN
+    val magnitude = abs(number)
+    val step = mathRoundSteps[precision]
+    val scaled = magnitude / step
+    if (scaled >= 4_503_599_627_370_496.0) return number
+    val roundedUnits = if (precision == 0) {
+        roundMathGrid(scaled)
+    } else {
+        // Normalize the fractional units after scaling to match Pine's decimal rounding near ties.
+        val lower = floor(scaled)
+        val normalized = roundUp((scaled - lower) / step) * step
+        lower + roundMathGrid(normalized)
+    }
+    val rounded = roundedUnits * step
+    return if (number < 0.0 && rounded != 0.0) -rounded else rounded
+}
+
+private fun roundMathGrid(units: Double, tickTolerance: Double = 0.0): Double {
+    val lower = floor(units)
+    val jitter = minOf(maxOf(units.ulp, 0.5.ulp), 1e-12)
+    return if (units - lower >= 0.5 - maxOf(jitter, tickTolerance)) lower + 1.0 else lower
+}
+
 private fun roundToTick(number: Double, tick: Double, decimals: Int): Double {
     if (!number.isFinite() || !tick.isFinite() || tick <= 0.0) return Double.NaN
     // Use the feed's price scale to avoid dividing by an inexact fractional tick at a decimal tie.
     val scale = 10.0.pow(decimals)
     val tickUnits = roundUp(tick * scale).takeIf { it > 0.0 } ?: return Double.NaN
-    val units = (number * scale) / tickUnits
-    if (!units.isFinite() || abs(units) >= 4_503_599_627_370_496.0) return number
-    return (roundUp(units) * tickUnits) / scale
+    val units = (abs(number) * scale) / tickUnits
+    if (!units.isFinite() || units >= 4_503_599_627_370_496.0) return number
+    val rounded = (roundMathGrid(units, minOf(1e-16 / tick, 1e-9)) * tickUnits) / scale
+    return if (number < 0.0 && rounded != 0.0) -rounded else rounded
 }
 
 private fun aggregate(name: String, args: PineArgs, charge: (Int) -> Unit): Double {
-    var result = args.number("number0")
-    var count = 1
+    var result = args.numberAt(0)
     charge(args.size - 1)
-    for (i in 1 until aggregateParameters.size) {
-        if (count == args.size) break
-        val parameter = aggregateParameters[i]
-        if (!args.has(parameter)) continue
-        val value = args.number(parameter)
+    for (i in 1 until args.size) {
+        val value = args.numberAt(i)
         result = when (name) {
             "math.min" -> minOf(result, value)
             "math.max" -> maxOf(result, value)
             else -> result + value
         }
-        count++
     }
-    return if (name == "math.avg") result / count else result
+    return if (name == "math.avg") result / args.size else result
 }
 
 private fun replaceNa(args: PineArgs): Any? {

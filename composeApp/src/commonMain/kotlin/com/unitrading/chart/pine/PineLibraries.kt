@@ -253,7 +253,7 @@ private fun PineExpr.libraryConstant(isConstant: (String) -> Boolean): Boolean =
     is PineExpr.Unary -> value.libraryConstant(isConstant)
     is PineExpr.Binary -> left.libraryConstant(isConstant) && right.libraryConstant(isConstant)
     is PineExpr.Choose -> condition.libraryConstant(isConstant) && yes.libraryConstant(isConstant) && no.libraryConstant(isConstant)
-    is PineExpr.Call -> name in pineConstCalls &&
+    is PineExpr.Call -> !isMethod && name in pineConstCalls &&
         arguments.all { it.value.libraryConstant(isConstant) }
     else -> false
 }

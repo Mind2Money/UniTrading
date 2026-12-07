@@ -78,6 +78,7 @@ internal sealed interface PineIntrabarValue {
 internal data class PineIntrabarState(
     val variables: Map<String, PineIntrabarValue> = emptyMap(),
     val fields: Map<PineRecordRef, Map<String, PineIntrabarValue>> = emptyMap(),
+    val randomStates: Map<String, Long> = emptyMap(),
 ) {
     companion object { val Empty = PineIntrabarState() }
 }
@@ -157,6 +158,7 @@ internal class PineRuntime(
         val builtin: Builtin,
         val integerOffsetPosition: Int,
         val ta: PineTaCallOptions?,
+        val randomSite: String?,
     )
 
     private data class CallBinding(val plan: CallPlan, var runtimeSite: Int = -1)
@@ -468,6 +470,7 @@ internal class PineRuntime(
         appliedSeeds.clear()
         restoredArrays.clear()
         if (seeds.fields.isNotEmpty()) records.restoreIntrabar(seeds.fields, ::restoreIntrabarValue)
+        if (seeds.randomStates.isNotEmpty()) functions.restoreRandomStates(seeds.randomStates)
         try {
             block(script.program.statements, scope)
         } catch (error: PineException) {
@@ -581,7 +584,7 @@ internal class PineRuntime(
             }
             collect(scope)
         }
-        return PineIntrabarState(variables, records.intrabarValues(::captureIntrabarValue))
+        return PineIntrabarState(variables, records.intrabarValues(::captureIntrabarValue), functions.randomSnapshot())
     }
 
     private fun block(statements: List<PineStmt>, scope: Scope): Any? {
@@ -635,7 +638,7 @@ internal class PineRuntime(
                         if (returnsValue) boxedNumber(next) else NoBranch
                     } else {
                         val value = eval(statement.value, scope)
-                        val next = if (statement.operator == ":=") value else binary(series.get(bar), statement.operation, value, statement.line, charge)
+                        val next = if (statement.operator == ":=") value else pineBinary(series.get(bar), statement.operation, value, statement.line, charge)
                         series.set(bar, next, charge)
                         next
                     }
@@ -654,7 +657,7 @@ internal class PineRuntime(
                         ?.firstOrNull { it.name == parts.last() }
                         ?: throw PineException("类型 ${ref.typeName} 没有字段 ${parts.last()}", statement.line)
                     val value = eval(statement.value, scope)
-                    val next = if (statement.operator == ":=") value else binary(records.get(ref, field.name, statement.line),
+                    val next = if (statement.operator == ":=") value else pineBinary(records.get(ref, field.name, statement.line),
                         statement.operator.removeSuffix("="), value, statement.line, charge)
                     validateParameter(field.name, field.type, next, statement.line)
                     records.set(ref, field.name, next, statement.line)
@@ -715,7 +718,7 @@ internal class PineRuntime(
             val matches = if (case.condition == null) true else {
                 val value = eval(case.condition, parent)
                 if (statement.subject == null) condition(value, case.line)
-                else binary(subject, "==", value, case.line, charge) == true
+                else pineBinary(subject, "==", value, case.line, charge) == true
             }
             if (matches) return block(case.body, childScope(parent, statement.scopeKeys[index]))
         }
@@ -866,7 +869,7 @@ internal class PineRuntime(
                         val second = if (evaluateRight) condition(eval(expr.right, scope), expr.line) else false
                         if (expr.operator == "and") first && second else first || second
                     }
-                    else -> binary(left, expr.operator, eval(expr.right, scope), expr.line, charge)
+                    else -> pineBinary(left, expr.operator, eval(expr.right, scope), expr.line, charge)
                 }
             }
             is PineExpr.Choose -> if (condition(eval(expr.condition, scope), expr.line)) eval(expr.yes, scope) else eval(expr.no, scope)
@@ -1312,7 +1315,8 @@ internal class PineRuntime(
             script.program.version >= 6 && site in script.booleanCallSites,
             script.userTypes[name.substringBeforeLast('.', "")], name.endsWith(".copy"),
             script.arrayConstructTypes[site], name in pineArrayReaders, builtin,
-            if (site in script.integerPlotOffsets) names.indexOf("offset") else -1, script.taCalls[site]))
+            if (site in script.integerPlotOffsets) names.indexOf("offset") else -1, script.taCalls[site],
+            site.takeIf { name == "math.random" }))
     }
 
     private fun call(call: PineExpr.Call, scope: Scope, temporaryArray: Boolean): Any? {
@@ -1345,6 +1349,8 @@ internal class PineRuntime(
     private fun builtinCall(binding: CallBinding, call: PineExpr.Call, args: PineArgs, temporaryArray: Boolean): Any? {
         val plan = binding.plan
         val name = plan.name
+        // A random stream advances on every executed update, including speculative realtime bars.
+        plan.randomSite?.let { return functions.random(it, args).finiteOrNaN() }
         val candle = candles[bar]
         when (name) {
             "alert" -> return null // Indicator imports have no alert dispatcher.
@@ -1650,7 +1656,7 @@ private fun numericComparison(a: Double, operator: String, b: Double, line: Int)
     else -> throw PineException("不支持的运算符 $operator", line)
 }
 
-private fun binary(left: Any?, operator: String, right: Any?, line: Int, charge: (Int) -> Unit): Any? {
+internal fun pineBinary(left: Any?, operator: String, right: Any?, line: Int, charge: (Int) -> Unit): Any? {
     if (operator == "==" || operator == "!=") {
         if (pineNa(left) || pineNa(right)) return false
         // Double comparison deliberately uses numeric equality (including +0.0 vs. -0.0).
