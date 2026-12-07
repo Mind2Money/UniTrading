@@ -41,12 +41,13 @@ class PineChartUiTest {
     private val candles = mutableStateOf(bars)
     private val currentFrame = mutableStateOf(Timeframe.M1)
     private val quote = mutableStateOf<Quote?>(null)
+    private val orderAccount = mutableStateOf("account-1")
 
     private fun display(axis: PriceAxisSettings = PriceAxisSettings(fitAllBars = true, showPlus = false), ordering: Boolean = false) {
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f)) {
                 TradingTheme {
-                    TradingChart("test", instrument, quote.value, candles.value, currentFrame.value, {}, emptyList(), emptyList(), null, null, null, null,
+                    TradingChart(orderAccount.value, instrument, quote.value, candles.value, currentFrame.value, {}, emptyList(), emptyList(), null, null, null, null,
                         emptyList(), actions, modifier = Modifier.size(720.dp, 460.dp), indicators = configs.value,
                         chrome = ChartChrome(sharedToolbar = true, showNavigation = false, desktopAxisStyle = true, priceAxis = axis, ordering = ordering))
                 }
@@ -178,6 +179,29 @@ class PineChartUiTest {
         compose.runOnIdle { candles.value = bars.dropLast(1) + bars.last().copy(close = 10_200) }
         compose.runOnIdle { configs.value = listOf(indicator) }
         compose.waitUntil(5_000) { hasReadout("2") }
+    }
+
+    @Test fun switchingOrderAccountsKeepsRealtimePineState() {
+        configs.value = listOf(IndicatorConfig("counter", IndicatorKind.PINE, pineSource = """
+            //@version=6
+            indicator("Realtime updates", overlay=true, precision=0)
+            varip int ticks = 0
+            if barstate.isrealtime
+                ticks += 1
+            plot(ticks)
+        """.trimIndent()))
+        quote.value = Quote(10_000, 10_000, bars.last().timeMs)
+        display()
+        fun readout(text: String) = compose.onAllNodes(hasText(text) and hasAnyAncestor(hasTestTag("indicator-row-counter")))
+            .fetchSemanticsNodes().isNotEmpty()
+        compose.waitUntil(15_000) { readout("1") }
+        compose.runOnIdle { candles.value = bars.dropLast(1) + bars.last().copy(close = 10_200) }
+        compose.waitUntil(5_000) { readout("2") }
+        compose.runOnIdle { orderAccount.value = "account-2" }
+        compose.waitForIdle()
+        assertTrue(readout("2"))
+        compose.runOnIdle { candles.value = bars.dropLast(1) + bars.last().copy(close = 10_175) }
+        compose.waitUntil(5_000) { readout("3") }
     }
 
     @Test fun outOfRangeIndicatorKeepsItsControlsAndDrawsOnAnAllowedInterval() {

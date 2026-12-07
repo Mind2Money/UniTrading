@@ -2,7 +2,8 @@ package com.unitrading.chart.pine
 
 internal const val MAX_PINE_INPUTS = 160
 internal const val PINE_CALCULATED_BARS_INPUT = "indicator.calc_bars_count"
-internal const val pineCalculationHelp = "设定指标首次计算的历史 K 线根数。0 使用默认历史。普通指标可设至 20,000 根，实际根数取决于可用行情。"
+internal const val pineCalculationTitle = "Bars to calculate"
+internal const val pineCalculationHelp = "Historical bars used for the first calculation. Set to 0 for the default. Regular indicators can use up to 20,000 bars when available."
 internal enum class PineInputKind { INT, FLOAT, BOOL, COLOR, ENUM, TIMEFRAME, SESSION, STRING, TEXT_AREA, SOURCE }
 internal val pineSourceOptions = listOf("open", "high", "low", "close", "hl2", "hlc3", "ohlc4", "hlcc4")
 
@@ -57,7 +58,7 @@ internal fun pineInputColorText(value: PineColor): String {
 internal fun pineInputError(script: PineScript, overrides: Map<String, String>): String? {
     for (spec in script.settingsInputs) {
         val value = overrides[spec.key] ?: continue
-        if (spec.parse(value) == null) return "第 ${spec.line} 行：参数 ${spec.chineseTitle} 的值无效"
+        if (spec.parse(value) == null) return "第 ${spec.line} 行：参数 ${spec.title} 的值无效"
     }
     return null
 }
@@ -65,7 +66,7 @@ internal fun pineInputError(script: PineScript, overrides: Map<String, String>):
 internal val PineScript.settingsInputs: List<PineInputSpec>
     get() {
         if (inputs.any { it.key == PINE_CALCULATED_BARS_INPUT }) return inputs
-        return inputs + PineInputSpec(PINE_CALCULATED_BARS_INPUT, -1, "计算根数", PineInputKind.INT, calculatedBars.toString(),
+        return inputs + PineInputSpec(PINE_CALCULATED_BARS_INPUT, -1, pineCalculationTitle, PineInputKind.INT, calculatedBars.toString(),
             min = 0.0, max = MAX_PINE_EXTENDED_BARS.toDouble(), step = 1.0, line = 1,
-            tooltip = pineCalculationHelp, group = "计算")
+            tooltip = pineCalculationHelp, group = "Calculation")
     }

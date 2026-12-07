@@ -4,6 +4,7 @@ import androidx.compose.ui.test.*
 import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorLibrary
 import com.unitrading.app.MemorySnapshotStore
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -36,6 +37,39 @@ class IndicatorPickerUiTest {
         assertEquals(source, IndicatorController(store).settings.value.indicators.single().pineSource)
         assertEquals(source, IndicatorLibrary(store).settings.value.scripts.single().source)
     }
+
+    @Test fun searchFindsOfficialAndSuppliedSourcesAndDeletionOnlyRemovesTheSavedCopy() =
+        runDesktopComposeUiTest(width = 780, height = 660) {
+            runBlocking { assertEquals(null, library.addPine(chart, source)) }
+            val saved = library.settings.value.scripts.single()
+            openPicker()
+            onNodeWithTag("indicator-section-pine").performClick()
+            val search = onNodeWithTag("indicator-search")
+            search.performTextReplacement("chart HEL")
+            onNodeWithTag("add-saved-pine-${saved.id}").assertTextContains("Chart helper").performClick()
+            waitUntil(timeoutMillis = 5_000) { chart.settings.value.indicators.size == 2 }
+            onNodeWithTag("delete-saved-pine-${saved.id}").performClick()
+            waitUntil(timeoutMillis = 5_000) { library.settings.value.scripts.isEmpty() }
+            assertTrue(IndicatorLibrary(store).settings.value.scripts.isEmpty())
+            assertEquals(listOf(source, source), chart.settings.value.indicators.map { it.pineSource })
+
+            search.performTextReplacement("supertrend")
+            val supertrend = "add-bundled-pine-supertrend"
+            waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(supertrend).fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithTag("favorite-bundled-pine-supertrend").performClick()
+            waitUntil(timeoutMillis = 5_000) { "supertrend" in library.settings.value.bundledPineFavorites }
+            onNodeWithTag(supertrend).performClick()
+            waitUntil(timeoutMillis = 5_000) { chart.settings.value.indicators.size == 3 }
+            assertTrue(chart.settings.value.indicators.last().pineSource.orEmpty().contains("ta.supertrend("))
+            assertTrue(library.settings.value.scripts.isEmpty())
+
+            search.performTextReplacement("independent v6")
+            onNodeWithTag("add-bundled-pine-fvg-mtf-v6").assertTextContains("FVG MTF v6").performClick()
+            waitUntil(timeoutMillis = 5_000) { chart.settings.value.indicators.size == 4 }
+            onNodeWithTag("indicator-section-favorites").performClick()
+            search.performTextReplacement("supertrend")
+            onNodeWithTag(supertrend).assertIsDisplayed()
+        }
 
     @Test fun tabletShowsCategoriesBesideTheCatalogAndStarsAreReusable() = runDesktopComposeUiTest(width = 900, height = 690) {
         openPicker()

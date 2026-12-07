@@ -53,7 +53,7 @@ private data class ChartPineInput(val bars: List<Candle>, val confirmed: Boolean
 
 @Composable
 internal fun rememberChartPine(
-    accountKey: String, instrument: Instrument, timeframe: Timeframe, settings: List<IndicatorConfig>, activeIds: Set<String>,
+    marketDataSource: Any, instrument: Instrument, timeframe: Timeframe, settings: List<IndicatorConfig>, activeIds: Set<String>,
     candles: List<Candle>,
     chartForeground: Int, chartBackground: Int, lastBarConfirmed: Boolean, realtime: Boolean, sessionKey: String?,
     securityFeeds: Map<Timeframe, List<Candle>> = emptyMap(), regular: Boolean = false, electronic: Boolean = false,
@@ -72,14 +72,14 @@ internal fun rememberChartPine(
     val input = ChartPineInput(candles, lastBarConfirmed, realtime, securityFeeds, asOf, replayPartialFrames, unavailable,
         crossInstruments, crossFeeds, crossUnavailable, warmup, footprintTape, replayCrossPartialFrames, chartContext)
     // Collect the newest chart state once. Each indicator can advance independently or skip superseded inputs.
-    val inputs = remember(accountKey, instrument, timeframe, sessionKey, regular, electronic) { MutableStateFlow(input) }
+    val inputs = remember(marketDataSource, instrument, timeframe, sessionKey, regular, electronic) { MutableStateFlow(input) }
     SideEffect { inputs.value = input }
     val reportRequests by rememberUpdatedState(onRequests)
     val reportCrossRequests by rememberUpdatedState(onCrossRequests)
     val reportWarmup by rememberUpdatedState(onWarmupRequest)
     val reportFootprint by rememberUpdatedState(onFootprintRequest)
     val workers = mutableMapOf<String, ChartPineWorker>()
-    key(accountKey, instrument, timeframe, chartForeground, chartBackground, sessionKey, regular, electronic) {
+    key(marketDataSource, instrument, timeframe, chartForeground, chartBackground, sessionKey, regular, electronic) {
         for (config in configs) key(config.id, config.pineSource, config.pineInputs,
             libraries.takeIf { config.pineSource?.contains("import") == true }) {
             var worker by remember { mutableStateOf(ChartPineWorker()) }

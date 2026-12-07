@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 在 Pine 指标页加入 66 个 TradingView 内置 v6 源码和随附的 FVG MTF v6，支持按名称或缩写搜索。已保存指标可从列表删除，点击名称仍可添加到图表。Pine 设置显示源码中的参数、分组、选项和说明。
+- 同一图表切换子账户时复用 Pine 的运行状态和历史计算。桌面右键与手机、平板长按菜单提供「一键推保本」，直接提交将现有止损改到持仓入场价。
 - 扩展 Pine v6 数组、矩阵和表格，支持统计、搜索、矩阵分解及单元格属性更新。读取图表类型和可见 K 线时间，校验 248 个内置 API 名称。
 - 对齐 Pine Math v6 的反三角函数参数、符号返回类型、固定种子的随机序列及小数和最小跳动舍入。数学聚合支持长位置参数列表，动态求和复用样本分组。加入覆盖全部 Math API 的 TradingView 数值回归与 PR33 CI 检查。
 - Pine 的添加、文件导入、编辑和恢复共用精确版本依赖解析与编译校验。源码和库一起写入本机目录，图表配置在校验成功后更新。修正长脚本和计算根数的输入保存。
@@ -16,7 +18,7 @@
 - Pine 支持普通函数重载、对象基本类型和基本类型数组的 `varip` 字段及 `dynamic_requests=false`。局部历史在跳过柱时读取截至目标偏移最近提交的值，布尔表达式历史缺值返回 `false`。
 - 实时批量追加新柱时复用上一份已提交状态，同周期顺序回放复用历史前缀并重算原先的最后一根。
 - Pine 使用双精度原生数组保存编译时确定的数值历史，算术、比较与历史偏移可直接读写数值。技术函数复用当前 K 线的开高低收、成交量和真实波幅。自定义对象按需复制与副本或快照共享的字段。
-- Pine 指标的列表、图例和设置标题使用源码名称。补充已验证指标的中文设置项、分组、选项和说明。
+- Pine 指标的列表、图例和设置标题使用源码名称。
 - Pine 新增指定版本的 `TradingView/ZigZag/7`，并补齐 `TradingView/ta/11` 的 KAMA、PMO、Special K 和 Ulcer Index。支持 Auto Fib 与 Auto Pitchfork 用到的函数参数和坐标对象。
 - Pine 新增 ALMA、相关系数、RCI、平均绝对偏差、百分位排名、最近秩百分位、SWMA、TSI、A/D、NVI 和 PVI。最高与最低值及其柱偏移使用滚动计算，支持可变周期和并列极值时取最近柱。
 - Pine 预先识别行情名称，数组求和、均值和极值直接遍历原数据。Zigzag 提前结束已无法确认的枢轴检查，候选价格达不到反转阈值时跳过投影查找。
@@ -55,6 +57,8 @@
 
 ## English
 
+- Bundle 66 TradingView built-in v6 indicators and the supplied FVG MTF v6. Search by name or abbreviation, add scripts by clicking their name, and delete saved copies from the catalog. Pine settings display the source's parameter labels, groups, options, and help.
+- Keep Pine calculation state and historical results when switching subaccounts on the same chart. Use the break-even command in the desktop right-click or phone and tablet long-press menus to move an existing stop to the position's entry price.
 - Expand Pine v6 array, matrix, and table operations with statistics, searches, matrix factorizations, and cell setters. Expose the chart type and visible bar times and verify 248 built-in API names.
 - Align Pine Math v6 inverse-trigonometric parameters, sign types, seeded random sequences, and decimal and tick rounding. Support long positional argument lists and reuse sample blocks for dynamic sums. Run the full Math API comparison against recorded TradingView outputs in PR33 CI.
 - Resolve exact Pine library versions and validate sources through the same path when adding, importing, editing, or restoring indicators. Commit source and dependencies together in the saved catalogue and update chart settings after validation. Persist large input sets and the calculation-bar override.
@@ -69,7 +73,7 @@
 - Support Pine function overloads, intrabar fields for fundamental values and arrays, and static data requests. Local history reads the last value committed by the requested offset, and missing boolean history returns false.
 - Reuse the committed state for consecutive live bar batches. Reuse the historical prefix and reevaluate the former last bar during same-context forward replay.
 - Store statically typed Pine numeric history in primitive double arrays and read it directly for arithmetic, comparisons, and history offsets. Reuse the current bar's market values across technical calls. Copy shared user-defined object fields only when a write requires it.
-- Show Pine source names in the picker, chart legend, and settings header. Expand Chinese settings, options, groups, and help for the verified indicators.
+- Show Pine source names in the picker, chart legend, and settings header.
 - Bundle `TradingView/ZigZag/7` and add KAMA, PMO, Special K, and Ulcer Index exports from `TradingView/ta/11`. Support the function parameters and chart points used by Auto Fib and Auto Pitchfork.
 - Add ALMA, correlation, RCI, mean absolute deviation, percent rank, nearest-rank percentile, SWMA, TSI, A/D, NVI, and PVI. Roll highs, lows, and their bar offsets forward with variable lookbacks and resolve offset ties to the newest bar.
 - Resolve market names before execution and scan arrays directly for sums, averages, and extrema. Zigzag exits failed pivot checks early and skips its projection search when the strongest candidate falls below the reversal threshold.

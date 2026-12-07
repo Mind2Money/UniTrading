@@ -125,6 +125,7 @@ fun TradingChart(
     val rangeTicks = intervals.range?.ticks
     val watermark = if (chrome.showWatermark) chartWatermarkText(instrument.symbol, timeframe, rangeTicks, chrome.replayAxisSession != null) else null
     val rangeSeries = chrome.rangeSeries
+    val marketDataSource = chrome.marketDataSource ?: environment
     val viewKey = if (rangeBars != null) "${instrument.symbol}|${environment.name}|${rangeSeries?.symbol.orEmpty()}|${rangeTicks}r"
         else chartViewKey(instrument.symbol, timeframe)
     fun barDateTime(time: Long): String = if (rangeBars != null) rangeDateTime(time, chrome.chartTimeZone.zoneId)
@@ -133,20 +134,20 @@ fun TradingChart(
     val shownCount = remember { doubleArrayOf(views?.count ?: ChartViewport().count) }
     // A series shown before opens as it was left. A view of the past finds its right edge among the bars by time, so while
     // the bars are still on their way it waits for them in [restoring].
-    val savedView = remember(accountKey, viewKey) { views?.view(viewKey) }
-    var restoring by remember(accountKey, viewKey) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null && candles.isEmpty() }) }
-    var viewport by remember(accountKey, viewKey) { mutableStateOf(savedView?.viewport(candles, rangeBars) ?: ChartViewport(count = shownCount[0])) }
+    val savedView = remember(marketDataSource, viewKey) { views?.view(viewKey) }
+    var restoring by remember(marketDataSource, viewKey) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null && candles.isEmpty() }) }
+    var viewport by remember(marketDataSource, viewKey) { mutableStateOf(savedView?.viewport(candles, rangeBars) ?: ChartViewport(count = shownCount[0])) }
     // A price axis set by hand comes back only with a view of the past: a view on the newest bar opens on the automatic
     // axis, centred on the current price, since the price has usually moved away from where the kept axis was.
-    var manualScale by remember(accountKey, viewKey) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null }?.priceScale()) }
+    var manualScale by remember(marketDataSource, viewKey) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null }?.priceScale()) }
     /** Whether a kept axis was checked against the bars it opened on; see [PriceScale.suits]. */
-    var manualChecked by remember(accountKey, viewKey) { mutableStateOf(manualScale == null) }
+    var manualChecked by remember(marketDataSource, viewKey) { mutableStateOf(manualScale == null) }
     /** The middle of the automatic axis while it follows the price; see [PriceScale.followedCenter]. */
-    val autoCenter = remember(accountKey, viewKey, chrome.replayAxisSession) { doubleArrayOf(Double.NaN) }
+    val autoCenter = remember(marketDataSource, viewKey, chrome.replayAxisSession) { doubleArrayOf(Double.NaN) }
     /** Locked, the wheel moves the chart back and forth through time instead of zooming it. */
     val locked = chrome.locked
-    var previousCandles by remember(accountKey, viewKey) { mutableStateOf(candles) }
-    var previousRangeBars by remember(accountKey, viewKey) { mutableStateOf(rangeBars.orEmpty()) }
+    var previousCandles by remember(marketDataSource, viewKey) { mutableStateOf(candles) }
+    var previousRangeBars by remember(marketDataSource, viewKey) { mutableStateOf(rangeBars.orEmpty()) }
     val localLayers = remember { ChartLayerState() }
     val layerState = chrome.layerState ?: localLayers
     var localShowHistory by layerState::showHistory
@@ -280,7 +281,7 @@ fun TradingChart(
             tradingDayDividerSlots(candles, range, instrument.symbol, chrome.regularSession)
         else emptyList()
     }
-    val heikinCache = remember(accountKey, viewKey) { HeikinAshiCache() }
+    val heikinCache = remember(marketDataSource, viewKey) { HeikinAshiCache() }
     val displayCandles = remember(candles, chrome.chartStyle, heikinCache) {
         if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) heikinCache.update(candles) else candles
     }
@@ -311,7 +312,7 @@ fun TradingChart(
     val pineClock = chrome.pineReplayTime ?: quote?.timeMs
     val pineConfirmed = pineLastBarConfirmed(candles.lastOrNull(), timeframe, pineClock, pineRealtime,
         instrument, chrome.regularSession, chrome.pineElectronicSession)
-    val pineFrame = if (rangeBars == null) rememberChartPine(accountKey, instrument, timeframe, configuredIndicators, activePineIds, candles,
+    val pineFrame = if (rangeBars == null) rememberChartPine(marketDataSource, instrument, timeframe, configuredIndicators, activePineIds, candles,
         colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed, pineRealtime, chrome.replayAxisSession,
         chrome.pineSecurityFeeds, chrome.regularSession, chrome.pineElectronicSession,
         pineClock, chrome.pineReplayPartialFrames, chrome.pineUnavailableFrames, chrome.onPineSecurityRequests,
@@ -364,7 +365,7 @@ fun TradingChart(
         }
     }
     val nowMs = if (remote) wallClockMs.takeIf { it > 0 } else quote?.timeMs
-    val connectedAt = remember(accountKey, instrument.symbol, connected) { if (remote) Clock.System.now().toEpochMilliseconds() else quote?.timeMs ?: 0L }
+    val connectedAt = remember(marketDataSource, instrument.symbol, connected) { if (remote) Clock.System.now().toEpochMilliseconds() else quote?.timeMs ?: 0L }
     val marketState = marketSessionState(instrument, chrome.statusQuote ?: quote, connected, nowMs ?: 0L, connectedAt)
     val countdown = when {
         rangeBars != null || nowMs == null -> null
@@ -417,7 +418,7 @@ fun TradingChart(
     // reference while following. Panning, zooming, switching session or restarting fits a fresh view.
     val firstOpen = visible.firstOrNull()?.open?.takeIf { it > 0 } ?: 1L
     val replayFit = if (chrome.replayAxisSession != null && visible.isNotEmpty() && (range.last == candles.lastIndex || atReplayEdge)) {
-        key(accountKey, viewKey, chrome.replayAxisSession, viewport.count, viewport.offset.coerceAtLeast(0.0), axis.mode) {
+        key(marketDataSource, viewKey, chrome.replayAxisSession, viewport.count, viewport.offset.coerceAtLeast(0.0), axis.mode) {
             val reference = remember { firstOpen }
             val automaticScale = if (manualScale == null && drag == null) {
                 val previous = remember(axis.fitAllBars, axis.chartOnly, axis.lockRatio) { arrayOfNulls<ReplayAxisWindow>(1) }
@@ -494,6 +495,13 @@ fun TradingChart(
     val currentTrades by rememberUpdatedState(trades)
     val currentExecutions by rememberUpdatedState(executions)
     val currentActions by rememberUpdatedState(actions)
+    val currentStopPosition by rememberUpdatedState(positions.firstOrNull { it.id == selectedPositionId } ?: positions.singleOrNull())
+    fun moveStopToEntry(position: Position?): (() -> Unit)? {
+        val move = actions.onMoveStopToEntry ?: return null
+        if (position == null || !position.protectionEditable || position.stopLoss == null || position.stopLoss == position.entryPrice)
+            return null
+        return { move(position) }
+    }
     val currentQuote by rememberUpdatedState(quote)
     val currentDrawingLayer by rememberUpdatedState(drawingLayer)
     val currentTotal by rememberUpdatedState(candles.size)
@@ -787,7 +795,11 @@ fun TradingChart(
                                 if ((if (axis.left) point.x < left else point.x > right) && point.y in top..currentPlotBottom) { axisPage = 0; axisMenu = true; return true }
                                 if (point.x !in left..right || point.y !in top..currentPlotBottom) return false
                                 val line = lineAt(point, currentTags, currentLines, currentScale, (if (touch) 14 else 8) * density.density)
-                                if (line != null) lineMenu = LineMenu(point, line.cells.filter { it.action != null })
+                                if (line != null) {
+                                    val position = (line.edit as? EditableLine.Protection)?.position
+                                        ?: (line.cells.lastOrNull()?.action as? LineAction.ClosePosition)?.position
+                                    lineMenu = LineMenu(point, line.cells.filter { it.action != null }, position)
+                                }
                                 else {
                                     // Nothing under the pointer: the plot's own menu, at the price the crosshair shows there.
                                     val price = currentScale.price(point.y, instrument.tickSize)
@@ -796,7 +808,7 @@ fun TradingChart(
                                     val ranges = currentRangeBars
                                     plotMenu = PlotMenu(point, price, orders, desktop = !touch,
                                         timeMs = if (ranges == null) slotTime(currentCandles, index, periodMs) else rangeSlotTime(ranges, index),
-                                        longPress = touch, rangeBarKey = ranges?.getOrNull(index)?.key)
+                                        longPress = touch, rangeBarKey = ranges?.getOrNull(index)?.key, position = currentStopPosition)
                                 }
                                 return true
                             }
@@ -1430,7 +1442,10 @@ fun TradingChart(
                     }, modifier = Modifier.offset(x = with(density) { axisX.toDp() }, y = with(density) { y.toDp() } - 12.dp)
                         .size(24.dp).testTag("price-axis-plus"), contentPadding = PaddingValues(0.dp)) { Text("+") }
                 }
-                lineMenu?.let { menu -> LineContextMenu(menu, { lineMenu = null }) { action -> actions.onLineAction(action) } }
+                lineMenu?.let { menu ->
+                    LineContextMenu(menu, { lineMenu = null }, moveStopToEntry(menu.position), chrome.phoneContextMenu,
+                        chrome.compactContextMenu, actions.onLineAction)
+                }
                 plotMenu?.let { menu ->
                     val phoneMenu = chrome.phoneContextMenu && (menu.longPress || menu.desktop)
                     PlotContextMenu(menu, instrument, actions.entryLots, { plotMenu = null }, onReset = ::resetView,
@@ -1439,6 +1454,7 @@ fun TradingChart(
                         onOrder = { order -> actions.onEntryOrder(order.side, order.kind, menu.price.takeUnless { order.kind == OrderKind.MARKET }) },
                         stopRequiredForSizing = actions.stopRequiredForSizing, attached = actions.attachedProtection, phone = phoneMenu,
                         compact = chrome.compactContextMenu,
+                        moveStopToEntry = moveStopToEntry(menu.position),
                         desktopActions = if (!menu.desktop && !phoneMenu) null else PlotMenuActions(
                             copyPrice = { clipboard.setText(AnnotatedString(instrument.formatPrice(menu.price))) },
                             pasteDrawing = chrome.drawings?.takeIf { it.canPaste }?.let { drawings -> { drawings.paste() } },
@@ -1660,6 +1676,8 @@ class ChartChrome(
     val synchronization: ChartPaneSynchronization? = null,
     val pineLibraries: Map<String, String> = emptyMap(),
     val pineReplayCrossPartialFrames: Set<Pair<String, Timeframe>> = emptySet(),
+    /** Order accounts can change while the chart uses the same market feed. */
+    val marketDataSource: BrokerPlugin? = null,
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */

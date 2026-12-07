@@ -1,0 +1,603 @@
+[
+  {
+    "id": "accumulation-distribution",
+    "title": "Accumulation/distribution",
+    "shortTitle": "Accum/dist",
+    "tradingViewId": "STD;Accumulation_Distribution",
+    "version": "30.0",
+    "license": "MPL-2.0",
+    "sha256": "cc6debeaa6f0b1f1dc8c80be9d16052c606638e1082983d898fb2aae67fa041a"
+  },
+  {
+    "id": "arnaud-legoux-moving-average",
+    "title": "Arnaud Legoux moving average",
+    "shortTitle": "ALMA",
+    "tradingViewId": "STD;Arnaud%1Legoux%1Moving%1Average",
+    "version": "30.0",
+    "license": "MPL-2.0",
+    "sha256": "6392823a19e1c4cf55a794491c857dff845230998cba8eb92f0d6646d0caff04"
+  },
+  {
+    "id": "aroon",
+    "title": "Aroon",
+    "shortTitle": "Aroon",
+    "tradingViewId": "STD;Aroon",
+    "version": "33.0",
+    "license": "MPL-2.0",
+    "sha256": "d9723dec60160be0673fbbe413badf8ae6a197845473649f3e98e983f131fa03"
+  },
+  {
+    "id": "aroon-oscillator",
+    "title": "Aroon oscillator",
+    "shortTitle": "Aroon osc",
+    "tradingViewId": "STD;Aroon_Oscillator",
+    "version": "4.0",
+    "license": "MPL-2.0",
+    "sha256": "8b67d3151ec3d168a902b311f0a4f75f6ec9f5c8eb5e37890e149ce0426e4c9d"
+  },
+  {
+    "id": "auto-fib-extension",
+    "title": "Auto fib extension",
+    "shortTitle": "Auto fib extension",
+    "tradingViewId": "STD;Auto%1Fib%1Extension%1",
+    "version": "31.0",
+    "license": "MPL-2.0",
+    "sha256": "3d5fbf99bb4f888c1ddbef5198b627d5474abf7c1b1af4d0b1b93ada51adba1c"
+  },
+  {
+    "id": "auto-fib-retracement",
+    "title": "Auto fib retracement",
+    "shortTitle": "Auto fib retracement",
+    "tradingViewId": "STD;Auto%1Fib%1Retracement%1",
+    "version": "41.0",
+    "license": "MPL-2.0",
+    "sha256": "69bec48adf380d5197acb818e63bc0c5d47dc0832ba9d58dd53b9b896b672383"
+  },
+  {
+    "id": "auto-pitchfork",
+    "title": "Auto pitchfork",
+    "shortTitle": "Auto pitchfork",
+    "tradingViewId": "STD;Auto%1Pitchfork",
+    "version": "13.0",
+    "license": "MPL-2.0",
+    "sha256": "40366e14e3f35c058df8cadd3883b631992970ff4070ab8c0277e5f16f3412bd"
+  },
+  {
+    "id": "average-daily-range",
+    "title": "Average daily range",
+    "shortTitle": "ADR",
+    "tradingViewId": "STD;Average%Day%Range",
+    "version": "9.0",
+    "license": "MPL-2.0",
+    "sha256": "5e35e1877cc951f9dd6660f048ddb74650fb3e433b6eee605e1abdbf821c6bb7"
+  },
+  {
+    "id": "average-directional-index",
+    "title": "Average directional index",
+    "shortTitle": "ADX",
+    "tradingViewId": "STD;Average%1Directional%1Index",
+    "version": "32.0",
+    "license": "MPL-2.0",
+    "sha256": "cf55e15d58647958017a2808de669381ff7e43386d1e929ea6f54407a121ce09"
+  },
+  {
+    "id": "average-true-range",
+    "title": "Average true range",
+    "shortTitle": "ATR",
+    "tradingViewId": "STD;Average_True_Range",
+    "version": "32.0",
+    "license": "MPL-2.0",
+    "sha256": "3e163b4996cbb23173cc108b675ba475597b08431c64c33698f5051164d6274f"
+  },
+  {
+    "id": "awesome-oscillator",
+    "title": "Awesome oscillator",
+    "shortTitle": "AO",
+    "tradingViewId": "STD;Awesome_Oscillator",
+    "version": "31.0",
+    "license": "MPL-2.0",
+    "sha256": "359c1a2a2b0eaf0df3af3c5e4f327d58b3ce736de97eb07bb225a43779f69158"
+  },
+  {
+    "id": "bbtrend",
+    "title": "BBTrend",
+    "shortTitle": "BBTrend",
+    "tradingViewId": "STD;BBTrend",
+    "version": "5.0",
+    "license": "MPL-2.0",
+    "sha256": "3a2e2882a59646b3baca46aab11013497759a63eaf8902b5f3e3b254e19ec89f"
+  },
+  {
+    "id": "bollinger-bands",
+    "title": "Bollinger Bands",
+    "shortTitle": "BB",
+    "tradingViewId": "STD;Bollinger_Bands",
+    "version": "35.0",
+    "license": "MPL-2.0",
+    "sha256": "0735a0a353908f3744f782e02ce108ff8129e0d65b4bb4f8e8718f4495ae5a6b"
+  },
+  {
+    "id": "bollinger-bands-b",
+    "title": "Bollinger Bands %b",
+    "shortTitle": "BB %b",
+    "tradingViewId": "STD;Bollinger_Bands_B",
+    "version": "36.0",
+    "license": "MPL-2.0",
+    "sha256": "e7c3c4dc4fdc9f3526293c0661db018d3fce6af7b1b0e03e75a548dbcc590258"
+  },
+  {
+    "id": "bollinger-bandwidth",
+    "title": "Bollinger BandWidth",
+    "shortTitle": "BBW",
+    "tradingViewId": "STD;Bollinger_Bands_Width",
+    "version": "34.0",
+    "license": "MPL-2.0",
+    "sha256": "045847f67f3e9dbc51ad1f9a26d653b00b9285c60d7b91aea535b139a48c19d6"
+  },
+  {
+    "id": "bollinger-bars",
+    "title": "Bollinger Bars",
+    "shortTitle": "Bollinger bars",
+    "tradingViewId": "STD;Bollinger%1Bars",
+    "version": "4.0",
+    "license": "MPL-2.0",
+    "sha256": "aa9fbace8e1573174be41bec7b770ad11ee617b3f4085a8703e358fc4d26f49d"
+  },
+  {
+    "id": "bull-bear-power",
+    "title": "Bull bear power",
+    "shortTitle": "BBP",
+    "tradingViewId": "STD;Bull%Bear%Power",
+    "version": "7.0",
+    "license": "MPL-2.0",
+    "sha256": "d92b835970edc8fc513895ec5ebb1729ba82c52f06661462ba88100e7e3aed30"
+  },
+  {
+    "id": "chaikin-money-flow",
+    "title": "Chaikin money flow",
+    "shortTitle": "CMF",
+    "tradingViewId": "STD;Chaikin_Money_Flow",
+    "version": "32.0",
+    "license": "MPL-2.0",
+    "sha256": "51a4a1b755c25ffa64dc46e0d82db9c459bb89b3fb37fc38d0847f66c4855c22"
+  },
+  {
+    "id": "chaikin-oscillator",
+    "title": "Chaikin oscillator",
+    "shortTitle": "Chaikin osc",
+    "tradingViewId": "STD;Chaikin_Oscillator",
+    "version": "32.0",
+    "license": "MPL-2.0",
+    "sha256": "2faa935f0c5fd4cf47b170097f09bdda12f0f630e6aecfd13c9d4b3a11ece5ee"
+  },
+  {
+    "id": "chande-momentum-oscillator",
+    "title": "Chande momentum oscillator",
+    "shortTitle": "ChandeMO",
+    "tradingViewId": "STD;Chande_Momentum_Oscillator",
+    "version": "31.0",
+    "license": "MPL-2.0",
+    "sha256": "ef940d043082e310a2bb5bf08dcffccbc37a7eeea7e3cc1fb93d3985223e7fac"
+  },
+  {
+    "id": "chandelier-exit",
+    "title": "Chandelier exit",
+    "shortTitle": "Chandelier",
+    "tradingViewId": "STD;Chandelier_Exit",
+    "version": "4.0",
+    "license": "MPL-2.0",
+    "sha256": "b66ee578b5a5645af8173c752838221ea848729ea593459d26ffaf7417a7a37f"
+  },
+  {
+    "id": "commodity-channel-index",
+    "title": "Commodity channel index",
+    "shortTitle": "CCI",
+    "tradingViewId": "STD;CCI",
+    "version": "40.0",
+    "license": "MPL-2.0",
+    "sha256": "bc8c64ba67859acb7e5c3a593ae6044ae1acf562c522de031056a4d99f1c10aa"
+  },
+  {
+    "id": "connors-rsi",
+    "title": "Connors RSI",
+    "shortTitle": "CRSI",
+    "tradingViewId": "STD;Connors_RSI",
+    "version": "33.0",
+    "license": "MPL-2.0",
+    "sha256": "3683d4a70ef838c01da31e8beb890962446c999114859c596d6a1176ee1212eb"
+  },
+  {
+    "id": "detrended-price-oscillator",
+    "title": "Detrended price oscillator",
+    "shortTitle": "DPO",
+    "tradingViewId": "STD;DPO",
+    "version": "32.0",
+    "license": "MPL-2.0",
+    "sha256": "e6ddefe64e45e5b2b2555e577730ce2a5b7dfec0398c8319160ae5b257512339"
+  },
+  {
+    "id": "directional-movement-index",
+    "title": "Directional movement index",
+    "shortTitle": "DMI",
+    "tradingViewId": "STD;DMI",
+    "version": "34.0",
+    "license": "MPL-2.0",
+    "sha256": "ddeab0f5331f2ae970d511c3311fab2c935139563f826ae66554a25632c9b7ee"
+  },
+  {
+    "id": "donchian-channels",
+    "title": "Donchian channels",
+    "shortTitle": "DC",
+    "tradingViewId": "STD;Donchian_Channels",
+    "version": "32.0",
+    "license": "MPL-2.0",
+    "sha256": "1c2092e5bd3919968c13dea205d77c5bc60233685ffd1281b39b1676a2461f69"
+  },
+  {
+    "id": "double-exponential-moving-average",
+    "title": "Double exponential moving average",
+    "shortTitle": "DEMA",
+    "tradingViewId": "STD;DEMA",
+    "version": "33.0",
+    "license": "MPL-2.0",
+    "sha256": "3ee1596ff7c45cad3beb5ba2dbc4c8e6dd1d7b4b724751248d812d4f218850ef"
+  },
+  {
+    "id": "elders-force-index",
+    "title": "Elder's force index",
+    "shortTitle": "EFI",
+    "tradingViewId": "STD;EFI",
+    "version": "32.0",
+    "license": "MPL-2.0",
+    "sha256": "421ac38d0d9100398fbd8212d92d9e683873484e4034b30dcf90611dbdd79bb0"
+  },
+  {
+    "id": "exponential-moving-average",
+    "title": "Exponential moving average",
+    "shortTitle": "EMA",
+    "tradingViewId": "STD;EMA",
+    "version": "38.0",
+    "license": "MPL-2.0",
+    "sha256": "fadf5374335bfc15ba74eb86e4bb65a1bce1075a16457ef00341219cb53f0eb2"
+  },
+  {
+    "id": "fisher-transform",
+    "title": "Fisher transform",
+    "shortTitle": "Fisher",
+    "tradingViewId": "STD;Fisher_Transform",
+    "version": "32.0",
+    "license": "MPL-2.0",
+    "sha256": "83e99f94eb20e1e19c3ae2964748a5492638280e22581465d754b89d49819432"
+  },
+  {
+    "id": "gaps",
+    "title": "Gaps",
+    "shortTitle": "Gaps",
+    "tradingViewId": "STD;Gaps",
+    "version": "9.0",
+    "license": "MPL-2.0",
+    "sha256": "34fe410a4c018f3b31d8aa2cb23fb4508359bd32274c237e431616c69e68bbb0"
+  },
+  {
+    "id": "historical-volatility",
+    "title": "Historical volatility",
+    "shortTitle": "HV",
+    "tradingViewId": "STD;Historical_Volatility",
+    "version": "31.0",
+    "license": "MPL-2.0",
+    "sha256": "9669e98b989210508c2d28b396b111e5a6683fb7ed2173078f374b292d7886bf"
+  },
+  {
+    "id": "ichimoku-cloud",
+    "title": "Ichimoku cloud",
+    "shortTitle": "Ichimoku",
+    "tradingViewId": "STD;Ichimoku%1Cloud",
+    "version": "35.0",
+    "license": "MPL-2.0",
+    "sha256": "e7a3a7d6def9943acb891cac8d8e785b9b170189b1df9a2131c8f58faf705924"
+  },
+  {
+    "id": "kaufmans-adaptive-moving-average",
+    "title": "Kaufman's adaptive moving average",
+    "shortTitle": "KAMA",
+    "tradingViewId": "STD;Kaufmans_Adaptive_Moving_Average",
+    "version": "4.0",
+    "license": "MPL-2.0",
+    "sha256": "f3e30878cf9c0cc4bf95dc1d09ce95b6748e1ba86fe723d73196b9277b41a45a"
+  },
+  {
+    "id": "keltner-channels",
+    "title": "Keltner channels",
+    "shortTitle": "KC",
+    "tradingViewId": "STD;Keltner_Channels",
+    "version": "35.0",
+    "license": "MPL-2.0",
+    "sha256": "102f0093433635000a53bf731f0fabe2a1f17cc7a28de12de14af81b7d1417bb"
+  },
+  {
+    "id": "least-squares-moving-average",
+    "title": "Least squares moving average",
+    "shortTitle": "LSMA",
+    "tradingViewId": "STD;Least%1Squares%1Moving%1Average",
+    "version": "30.0",
+    "license": "MPL-2.0",
+    "sha256": "0454f77822ea2d48d989106c72a1798dbded9d380034eed30002f2c58ddd2d33"
+  },
+  {
+    "id": "linear-regression-channel",
+    "title": "Linear regression channel",
+    "shortTitle": "Lin reg channel",
+    "tradingViewId": "STD;Linear_Regression",
+    "version": "32.0",
+    "license": "MPL-2.0",
+    "sha256": "31d85c31b907a3667033e87c91bd2d1fb56c2990ef0d163e881fe3997a59f22b"
+  },
+  {
+    "id": "mcginley-dynamic",
+    "title": "McGinley dynamic",
+    "shortTitle": "McGinley dynamic",
+    "tradingViewId": "STD;McGinley%1Dynamic",
+    "version": "30.0",
+    "license": "MPL-2.0",
+    "sha256": "7e34d51b328427ba8190fa71622607c6cdd4274fb97ee4efce20e5ddb21fe2b6"
+  },
+  {
+    "id": "momentum",
+    "title": "Momentum",
+    "shortTitle": "Mom",
+    "tradingViewId": "STD;Momentum",
+    "version": "31.0",
+    "license": "MPL-2.0",
+    "sha256": "84ab2cb56276aa6682a68d9c383becef8918a3de35eb3617544ca9eec44aae71"
+  },
+  {
+    "id": "money-flow-index",
+    "title": "Money flow index",
+    "shortTitle": "MFI",
+    "tradingViewId": "STD;Money_Flow",
+    "version": "33.0",
+    "license": "MPL-2.0",
+    "sha256": "88a24cd84597d406a4f3893a78fdc716a8007cab7b43d373790b7e205844d8d9"
+  },
+  {
+    "id": "moving-average-convergence-divergence",
+    "title": "Moving average convergence divergence",
+    "shortTitle": "MACD",
+    "tradingViewId": "STD;MACD",
+    "version": "43.0",
+    "license": "MPL-2.0",
+    "sha256": "569525e80149118b5ef4c0fc29cca0799ca4927db15d8a1c751fdc16abd96679"
+  },
+  {
+    "id": "moving-average-crossover",
+    "title": "Moving average crossover",
+    "shortTitle": "Moving average crossover",
+    "tradingViewId": "STD;MA%1Cross",
+    "version": "33.0",
+    "license": "MPL-2.0",
+    "sha256": "556c4a03982e656ac75fe9288a00be8a1ce891bb6b77ae9ee65b937506ba3a86"
+  },
+  {
+    "id": "moving-average-ribbon",
+    "title": "Moving average ribbon",
+    "shortTitle": "MA ribbon",
+    "tradingViewId": "STD;MA%Ribbon",
+    "version": "16.0",
+    "license": "MPL-2.0",
+    "sha256": "60a779c51e2b4ad437ae57f48919c3184d36301f4c553b9bfb903e4dae4c2700"
+  },
+  {
+    "id": "on-balance-volume",
+    "title": "On-balance volume",
+    "shortTitle": "OBV",
+    "tradingViewId": "STD;On_Balance_Volume",
+    "version": "39.0",
+    "license": "MPL-2.0",
+    "sha256": "8cdf3a656421663610ff5f5b0cf091da484b80572669a82fa7adc800a9d3864e"
+  },
+  {
+    "id": "parabolic-sar",
+    "title": "Parabolic SAR",
+    "shortTitle": "SAR",
+    "tradingViewId": "STD;PSAR",
+    "version": "33.0",
+    "license": "MPL-2.0",
+    "sha256": "0b65333a9c928edf614ff55fb66654e0f66fa00a7fc57d7e2d590923df77350e"
+  },
+  {
+    "id": "pivot-points-high-low",
+    "title": "Pivot points high low",
+    "shortTitle": "Pivots HL",
+    "tradingViewId": "STD;Pivot%1Points%1High%1Low",
+    "version": "13.0",
+    "license": "MPL-2.0",
+    "sha256": "33dca3b75c19120b98783d68180e31996bb866f86ff9fdfd212ecf3be55047c3"
+  },
+  {
+    "id": "price-momentum-oscillator",
+    "title": "Price momentum oscillator",
+    "shortTitle": "PMO",
+    "tradingViewId": "STD;Price_Momentum_Oscillator",
+    "version": "4.0",
+    "license": "MPL-2.0",
+    "sha256": "a91da6296482f3a937c6deef55d5bb11d59e2fc3bd23eb22394f3c8cd1db46e5"
+  },
+  {
+    "id": "rank-correlation-index",
+    "title": "Rank correlation index",
+    "shortTitle": "RCI",
+    "tradingViewId": "STD;Rank_Correlation_Index",
+    "version": "6.0",
+    "license": "MPL-2.0",
+    "sha256": "698beb94396a2b88a48bab42394d03feaa4a0796b39cbbd4ced6cc88a519c2ea"
+  },
+  {
+    "id": "rate-of-change",
+    "title": "Rate of change",
+    "shortTitle": "ROC",
+    "tradingViewId": "STD;ROC",
+    "version": "31.0",
+    "license": "MPL-2.0",
+    "sha256": "9cfb1ed02ef4b9c98becb5a13edeebebdc1b82595c68289114c3bbb9e8bde648"
+  },
+  {
+    "id": "relative-strength-index",
+    "title": "Relative strength index",
+    "shortTitle": "RSI",
+    "tradingViewId": "STD;RSI",
+    "version": "47.0",
+    "license": "MPL-2.0",
+    "sha256": "138554a3d9e36943c7e2fa86f4609d7239b310a2677442f54c56641d8f369007"
+  },
+  {
+    "id": "relative-volume-at-time",
+    "title": "Relative volume at time",
+    "shortTitle": "Rel vol",
+    "tradingViewId": "STD;Relative%1Volume%1at%1Time",
+    "version": "7.0",
+    "license": "MPL-2.0",
+    "sha256": "c771ea5aef43808a1878ac8bc878fa20b3d7c71dd28ab7b3f71b46e2b7783c5e"
+  },
+  {
+    "id": "rsi-divergence-indicator",
+    "title": "RSI divergence indicator",
+    "shortTitle": "RSI divergence",
+    "tradingViewId": "STD;Divergence%1Indicator",
+    "version": "37.0",
+    "license": "MPL-2.0",
+    "sha256": "15e69249505ff17635e4d98524315f13a5a144fe7dbaa43323afb3efcbcc3858"
+  },
+  {
+    "id": "simple-moving-average",
+    "title": "Simple moving average",
+    "shortTitle": "SMA",
+    "tradingViewId": "STD;SMA",
+    "version": "41.0",
+    "license": "MPL-2.0",
+    "sha256": "eb317391ee233246085cd659fade4d31724ec999a289d0013899f59750a6d5fc"
+  },
+  {
+    "id": "stochastic",
+    "title": "Stochastic",
+    "shortTitle": "Stoch",
+    "tradingViewId": "STD;Stochastic",
+    "version": "33.0",
+    "license": "MPL-2.0",
+    "sha256": "9b00afeef2c25ffc6468eda350736710b7120d1d0934ad6278b22a44dac852b8"
+  },
+  {
+    "id": "stochastic-rsi",
+    "title": "Stochastic RSI",
+    "shortTitle": "Stoch RSI",
+    "tradingViewId": "STD;Stochastic_RSI",
+    "version": "33.0",
+    "license": "MPL-2.0",
+    "sha256": "1efda9937d6f197cefac02598b8fe6d53fd25aa004ca74fddf2d8038a0c2090e"
+  },
+  {
+    "id": "supertrend",
+    "title": "Supertrend",
+    "shortTitle": "Supertrend",
+    "tradingViewId": "STD;Supertrend",
+    "version": "12.0",
+    "license": "MPL-2.0",
+    "sha256": "0c4115d2b12d1a3eb07c12bbc44e9dd99eaded6019781a40115be066311c42e3"
+  },
+  {
+    "id": "technical-ratings",
+    "title": "Technical ratings",
+    "shortTitle": "Technicals",
+    "tradingViewId": "STD;Technical%1Ratings",
+    "version": "18.0",
+    "license": "MPL-2.0",
+    "sha256": "57006b75deb74af771b267492ce8384837d6669fb8b8de9752e50d17bf99e5ad"
+  },
+  {
+    "id": "time-weighted-average-price",
+    "title": "Time-weighted average price",
+    "shortTitle": "TWAP",
+    "tradingViewId": "STD;Time%1Weighted%1Average%1Price",
+    "version": "7.0",
+    "license": "MPL-2.0",
+    "sha256": "a03810345192c0b3088070885ca69e76a74762eeaeeb07fb842ac3a6512605f8"
+  },
+  {
+    "id": "triple-exponential-moving-average",
+    "title": "Triple exponential moving average",
+    "shortTitle": "TEMA",
+    "tradingViewId": "STD;TEMA",
+    "version": "33.0",
+    "license": "MPL-2.0",
+    "sha256": "5b1eba20ff4241b5dd4b7b11cc8cfdc83ef040fe8b013c43051377f151bf459d"
+  },
+  {
+    "id": "true-strength-index",
+    "title": "True strength index",
+    "shortTitle": "TSI",
+    "tradingViewId": "STD;True%1Strength%1Indicator",
+    "version": "31.0",
+    "license": "MPL-2.0",
+    "sha256": "d754f9a1362997e4bafbde8a520cb9361560c072ea5c67d312edfa43eba0b886"
+  },
+  {
+    "id": "up-down-volume",
+    "title": "Up/down volume",
+    "shortTitle": "Up/dn vol",
+    "tradingViewId": "STD;UP_DOWN_Volume",
+    "version": "10.0",
+    "license": "MPL-2.0",
+    "sha256": "1f1aa8cf9491a381b734e8c3b911d3ce4aada72d871271ba40fafac08f82c0e2"
+  },
+  {
+    "id": "volatility-stop",
+    "title": "Volatility stop",
+    "shortTitle": "VStop",
+    "tradingViewId": "STD;Volatility_Stop",
+    "version": "21.0",
+    "license": "MPL-2.0",
+    "sha256": "2f3723456e88937be4e14717fc4da87d617ac8c4545c6e5579b7bbd31a45da88"
+  },
+  {
+    "id": "volume-weighted-average-price",
+    "title": "Volume-weighted average price",
+    "shortTitle": "VWAP",
+    "tradingViewId": "STD;VWAP",
+    "version": "48.0",
+    "license": "MPL-2.0",
+    "sha256": "176f7d7ab679f72bfe98e7ac6cb7c10279a91cd15aa50a982107f58bc3ac83a8"
+  },
+  {
+    "id": "volume-weighted-moving-average",
+    "title": "Volume-weighted moving average",
+    "shortTitle": "VWMA",
+    "tradingViewId": "STD;VWMA",
+    "version": "32.0",
+    "license": "MPL-2.0",
+    "sha256": "a9ff278a4d923248883722362643fb81924e446431411542070656db7ace32e1"
+  },
+  {
+    "id": "weighted-moving-average",
+    "title": "Weighted moving average",
+    "shortTitle": "WMA",
+    "tradingViewId": "STD;WMA",
+    "version": "31.0",
+    "license": "MPL-2.0",
+    "sha256": "f542549e2fa27369d38bc8c72a820eb4c1cd142abc4d9b6e2d134626019b1f6d"
+  },
+  {
+    "id": "zigzag",
+    "title": "Zigzag",
+    "shortTitle": "Zigzag",
+    "tradingViewId": "STD;Zig_Zag",
+    "version": "44.0",
+    "license": "MPL-2.0",
+    "sha256": "0e4f8700d8bccf11c2d1276e0891d991d99a1f34e3301ab2f9137e8ef1b38f27"
+  },
+  {
+    "id": "fvg-mtf-v6",
+    "title": "FVG MTF v6",
+    "shortTitle": "MTF FVG + iFVG (Independent v6)",
+    "license": "CC-BY-NC-SA-4.0",
+    "sha256": "4c79fc6b5ecbeeed8406b3aae10bce0a7071acfbc10729aaa018920f1b367717"
+  }
+]

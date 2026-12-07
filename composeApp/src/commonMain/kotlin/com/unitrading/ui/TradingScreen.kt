@@ -983,16 +983,18 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 } finally { busy = false }
             }
         }
-        fun editProtection(position: Position, sl: Long? = position.stopLoss, tp: Long? = position.takeProfit, fromChart: Boolean = false) {
+        fun editProtection(position: Position, sl: Long? = position.stopLoss, tp: Long? = position.takeProfit,
+            fromChart: Boolean = false, immediately: Boolean = false) {
             if (!plugin.capabilities.modifyProtection || !position.protectionEditable || busy) return
             val spec = plugin.instruments.firstOrNull { it.symbol == position.symbol }
                 ?: run { showNotice("品种或账户已切换，请重新选择仓位", attention = true); return }
-            if (fromChart && skipConfirmation) {
+            if (immediately || fromChart && skipConfirmation) {
                 val current = session.state.value.positions.firstOrNull { it.id == position.id }
                 val error = when {
-                    current == null || current.version != position.version || current.stopLoss != position.stopLoss || current.takeProfit != position.takeProfit -> "仓位或止损/止盈已更新，请重新选择"
-                    listOfNotNull(sl, tp).any { it <= 0 || it % spec.tickSize != 0L } -> "价格须大于零并符合最小变动单位"
-                    else -> protectionEditError(plugin.capabilities, current, sl, tp) ?: positionProtectionError(spec, current, market.quotes[current.symbol], sl, tp)
+                    current == null || current.version != position.version || current.entryPrice != position.entryPrice ||
+                        current.stopLoss != position.stopLoss || current.takeProfit != position.takeProfit -> "仓位或止损/止盈已更新，请重新选择"
+                    else -> protectionEditError(plugin.capabilities, current, sl, tp)
+                        ?: positionProtectionError(spec, current, plugin.market.value.quotes[current.symbol], sl, tp)
                 }
                 if (error != null) { showNotice(error, attention = true); return }
                 perform { session.modifyProtection(requestId(), position.id, position.version, sl, tp) }
@@ -1575,6 +1577,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         estimatePendingProtection = displayedSession?.let { target -> target::previewOrderProtection } ?: { _, _, _ -> OrderPreview(null) },
                         onPendingProtection = { order, sl, tp -> onActive { editPendingProtection(order, sl, tp, fromChart = true) } },
                         onProtection = { p, sl, tp -> onActive { editProtection(p, sl, tp, fromChart = true) } },
+                        onMoveStopToEntry = if (active && displayedSession?.account?.readOnly == false && plugin.capabilities.modifyProtection) {
+                            { position -> onActive {
+                                if (!accountOperationPending()) editProtection(position, sl = position.entryPrice, immediately = true)
+                            } }
+                        } else null,
                         onLineAction = { action -> onActive { runLineAction(action) } },
                         draftQuantity = draft.quantity,
                         onDraftQuantity = { value -> onActive { changeDraft(draft.copy(quantity = value)) } },
@@ -1659,6 +1666,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onNeedEarlierHistory = requestOlder,
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
                             regularSession = regularSession,
+                            marketDataSource = plugin,
                             pineSecurityFeeds = pineSecurityFeeds,
                             pineLibraries = pineLibraries,
                             pineWarmup = pineWarmup,

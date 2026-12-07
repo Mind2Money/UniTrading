@@ -31,11 +31,13 @@ import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorLibrary
 import com.unitrading.app.IndicatorSettings
+import com.unitrading.app.PineIndicatorPack
 import com.unitrading.app.newIndicatorId
 import com.unitrading.chart.IndicatorConfig
 import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
+import com.unitrading.chart.pine.PineException
 import kotlinx.coroutines.launch
 
 private enum class IndicatorSection(val label: String, val tag: String) {
@@ -60,6 +62,13 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
     var working by remember { mutableStateOf(false) }
     var sorting by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<IndicatorFeedback?>(null) }
+    val bundledCatalog by produceState<Result<List<PineIndicatorPack.Entry>>?>(null, library) {
+        value = try {
+            Result.success(library.bundledPineIndicators())
+        } catch (error: PineException) {
+            Result.failure(error)
+        }
+    }
     val chartFull = chart.indicators.size >= IndicatorSettings.MAX_INDICATORS
     val editingLibrary = section == IndicatorSection.PINE_LIBRARY
     val editingSource = editingLibrary || section == IndicatorSection.PINE
@@ -122,7 +131,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                         }
                         VerticalDivider()
                         Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = if (narrow) 10.dp else 20.dp)) {
-                            if (!editingSource) {
+                            if (!editingLibrary) {
                                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp)
                                     .testTag("indicator-search"), label = { Text("搜索指标") }, singleLine = true,
                                     leadingIcon = { Icon(AppIcons.Search, contentDescription = null) })
@@ -146,9 +155,14 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                     (section == IndicatorSection.PINE || section == IndicatorSection.FAVORITES && it.favorite) &&
                                         it.title.contains(search, ignoreCase = true)
                                 }
-                                LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 10.dp),
+                                val bundled = bundledCatalog?.getOrNull().orEmpty().filter {
+                                    (section == IndicatorSection.PINE ||
+                                        section == IndicatorSection.FAVORITES && it.id in shelf.bundledPineFavorites) && it.matches(search)
+                                }
+                                LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("indicator-catalog-results"),
+                                    contentPadding = PaddingValues(vertical = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (editingSource) item {
+                                    if (editingSource && search.isEmpty()) item {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             if (editingLibrary) {
                                                 OutlinedTextField(libraryPath, { libraryPath = it; feedback = null },
@@ -194,10 +208,6 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                     }
                                                 }
                                             }
-                                            if (scripts.isNotEmpty()) {
-                                                HorizontalDivider(Modifier.padding(top = 6.dp))
-                                                Text("已保存的 Pine 指标", Modifier.padding(top = 2.dp), style = MaterialTheme.typography.titleSmall)
-                                            }
                                         }
                                     }
                                     if (editingLibrary) {
@@ -206,7 +216,13 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                 style = MaterialTheme.typography.bodyMedium)
                                         }
                                     }
-                                    if (!editingSource && builtIns.isEmpty() && scripts.isEmpty()) item {
+                                    if (section == IndicatorSection.PINE) {
+                                        bundledCatalog?.exceptionOrNull()?.let { failure ->
+                                            item { Text(failure.message.orEmpty(), color = colors.error, style = MaterialTheme.typography.bodySmall) }
+                                        }
+                                    }
+                                    if (!editingLibrary && builtIns.isEmpty() && scripts.isEmpty() && bundled.isEmpty() &&
+                                        (section != IndicatorSection.PINE || search.isNotEmpty() && bundledCatalog?.isSuccess == true)) item {
                                         Text(if (search.isEmpty()) "尚未收藏指标" else "没有匹配的指标", Modifier.padding(top = 12.dp),
                                             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                                     }
@@ -221,12 +237,35 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                 }
                                             })
                                     }
+                                    if (section == IndicatorSection.PINE && scripts.isNotEmpty()) item {
+                                        IndicatorCatalogHeading("已保存的 Pine 指标")
+                                    }
                                     items(scripts, key = { it.id }) { script ->
                                         val title = script.title
                                         IndicatorPickerRow(title, script.favorite, "favorite-pine-${script.id}", "add-saved-pine-${script.id}",
                                             canAdd = !working && !chartFull, canFavorite = !working,
                                             onFavorite = { perform { if (library.toggleFavorite(script.id)) null else "收藏保存失败，请重试。" } },
-                                            onAdd = { perform("已添加 $title。") { library.addPine(controller, script.source) } })
+                                            onAdd = { perform("已添加 $title。") { library.addPine(controller, script.source) } },
+                                            showAddIcon = false, deleteTag = "delete-saved-pine-${script.id}",
+                                            onDelete = {
+                                                perform("已删除保存的 $title。") {
+                                                    if (library.deleteSavedPine(script.id)) null else "删除指标失败，请重试。"
+                                                }
+                                            })
+                                    }
+                                    val (official, supplied) = bundled.partition { it.tradingViewId != null }
+                                    for ((heading, entries) in listOf("随附 Pine 指标" to supplied, "TradingView 内置 Pine 指标" to official)) {
+                                        if (section == IndicatorSection.PINE && entries.isNotEmpty()) item {
+                                            IndicatorCatalogHeading(heading)
+                                        }
+                                        items(entries, key = { "bundled-${it.id}" }) { entry ->
+                                            val title = entry.title
+                                            IndicatorPickerRow(title, entry.id in shelf.bundledPineFavorites, "favorite-bundled-pine-${entry.id}",
+                                                "add-bundled-pine-${entry.id}", canAdd = !working && !chartFull, canFavorite = !working,
+                                                onFavorite = { perform { if (library.toggleBundledPineFavorite(entry.id)) null else "收藏保存失败，请重试。" } },
+                                                onAdd = { perform("已添加 $title。") { library.addBundledPine(controller, entry) } },
+                                                showAddIcon = false)
+                                        }
                                     }
                                 }
                             }
@@ -268,8 +307,15 @@ private fun IndicatorSectionButton(item: IndicatorSection, selected: Boolean, co
 }
 
 @Composable
+private fun IndicatorCatalogHeading(title: String) {
+    HorizontalDivider(Modifier.padding(top = 6.dp))
+    Text(title, Modifier.padding(top = 6.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+}
+
+@Composable
 private fun IndicatorPickerRow(title: String, favorite: Boolean, favoriteTag: String, addTag: String,
-    canAdd: Boolean, canFavorite: Boolean, onFavorite: () -> Unit, onAdd: () -> Unit) {
+    canAdd: Boolean, canFavorite: Boolean, onFavorite: () -> Unit, onAdd: () -> Unit,
+    showAddIcon: Boolean = true, deleteTag: String? = null, onDelete: (() -> Unit)? = null) {
     val scheme = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         ActionIcon(if (favorite) AppIcons.Star else AppIcons.StarBorder, if (favorite) "取消收藏 $title" else "收藏 $title",
@@ -279,7 +325,12 @@ private fun IndicatorPickerRow(title: String, favorite: Boolean, favoriteTag: St
             .heightIn(min = 46.dp).padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-            Icon(AppIcons.Add, contentDescription = null, Modifier.size(18.dp), tint = if (canAdd) scheme.primary else scheme.onSurfaceVariant)
+            if (showAddIcon) Icon(AppIcons.Add, contentDescription = null, Modifier.size(18.dp),
+                tint = if (canAdd) scheme.primary else scheme.onSurfaceVariant)
+        }
+        if (onDelete != null) {
+            ActionIcon(AppIcons.Delete, "删除 $title", deleteTag, Modifier.size(42.dp), canFavorite,
+                scheme.onSurfaceVariant, 18.dp, onDelete)
         }
     }
 }

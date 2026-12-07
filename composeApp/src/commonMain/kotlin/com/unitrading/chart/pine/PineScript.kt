@@ -295,9 +295,9 @@ private class PineCompiler(private val program: PineProgram) {
         val behindChart = args.bool("behind_chart", true)
         val calculatedBars = args.integer("calc_bars_count", 0, 0, Int.MAX_VALUE)
         if (calculatedBars > 0) {
-            inputs.add(PineInputSpec(PINE_CALCULATED_BARS_INPUT, first.id, "计算根数", PineInputKind.INT,
+            inputs.add(PineInputSpec(PINE_CALCULATED_BARS_INPUT, first.id, pineCalculationTitle, PineInputKind.INT,
                 calculatedBars.toString(), min = 0.0, max = Int.MAX_VALUE.toDouble(), step = 1.0, line = first.line,
-                tooltip = pineCalculationHelp, group = "计算"))
+                tooltip = pineCalculationHelp, group = "Calculation"))
         }
         return PineScript(program, args.text("shorttitle").trim().ifEmpty { title }.take(96), args.bool("overlay"),
             args.integer("max_lines_count", 50, 1, 500), args.integer("max_labels_count", 50, 1, 500),

@@ -26,7 +26,6 @@ import com.unitrading.broker.parseFixed
 import com.unitrading.chart.*
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.PineInputSpec
-import com.unitrading.chart.pine.chineseTitle
 import com.unitrading.chart.pine.pineChineseSetting
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
@@ -205,7 +204,7 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
         }
         editingPineColor?.let { spec ->
             val old = draft.pineInputs[spec.key] ?: spec.defaultValue
-            ColorPicker(spec.chineseTitle, parseHexColor(old.take(7)) ?: TradingColors.Accent, { editingPineColor = null }) { value ->
+            ColorPicker(spec.title, parseHexColor(old.take(7)) ?: TradingColors.Accent, { editingPineColor = null }) { value ->
                 val alpha = if (old.matches(Regex("#[0-9a-fA-F]{8}"))) old.takeLast(2) else ""
                 update(draft.copy(pineInputs = draft.pineInputs + (spec.key to (colorHex(value) + alpha))))
                 editingPineColor = null

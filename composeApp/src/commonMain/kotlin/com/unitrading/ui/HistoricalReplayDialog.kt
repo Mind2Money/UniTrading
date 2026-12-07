@@ -721,6 +721,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             runCatching { state.modifyPending(instrument, pendingId(order.id), price, sl, tp, tradingBar(instrument, regularOnly).close) }
                 .onSuccess { state = it; message = null }.onFailure { message = it.message }
         }
+        fun modifyProtection(position: Position, sl: Long?, tp: Long?) {
+            runCatching { state.protect(instrument, position, tradingBar(instrument, regularOnly).close, sl, tp) }
+                .onSuccess { state = it; message = null }.onFailure { message = it.message }
+        }
         return ChartOrderActions(
             estimateDraft = { it to previewOrder(instrument, regularOnly, it) },
             onDraftEntry = { price -> editDraft(instrument, draftFor(instrument).copy(entry = instrument.formatPrice(price))) },
@@ -738,9 +742,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     ?.let { pendingPreview(instrument, regularOnly, orderId, it.price, sl, tp) } ?: OrderPreview(null)
             },
             onPendingProtection = { order, sl, tp -> order.request.entryPrice?.let { modifyPending(order, it, sl, tp) } },
-            onProtection = { position, sl, tp ->
-                runCatching { state.protect(instrument, position, tradingBar(instrument, regularOnly).close, sl, tp) }
-                    .onSuccess { state = it; message = null }.onFailure { message = it.message }
+            onProtection = ::modifyProtection,
+            onMoveStopToEntry = { position ->
+                if (position in state.positions) modifyProtection(position, position.entryPrice, position.takeProfit)
+                else message = "模拟仓位或止损/止盈已更新，请重新选择"
             },
             onLineAction = { requestLine(instrument, regularOnly, it) }, addPositionProtection = true, removeProtection = true,
             addProtection = true, draftQuantity = draftFor(instrument).quantity,

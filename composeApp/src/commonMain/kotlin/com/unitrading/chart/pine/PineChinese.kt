@@ -3,20 +3,6 @@ package com.unitrading.chart.pine
 /** Translate display text only. Settings and script comparisons continue to use the original strings. */
 internal fun pineChineseText(text: String): String = pineLabels[text.trim().lowercase()] ?: text
 internal fun pineChineseHelp(text: String): String = pineHelp[text] ?: pineSettingHelp[text] ?: pineChineseText(text)
-internal val PineInputSpec.chineseTitle: String get() = pineChineseSetting(title)
-
-internal fun PineInputSpec.optionLabel(raw: String, label: String = raw): String {
-    if (raw.isEmpty()) return "当前周期"
-    val frame = if (kind == PineInputKind.TIMEFRAME || title.contains("timeframe", ignoreCase = true)) pineParseResolution(raw) else null
-    if (frame != null) return when (frame.unit) {
-        PineResolutionUnit.SECOND -> "${frame.count} 秒"
-        PineResolutionUnit.MINUTE -> if (frame.count % 60 == 0) "${frame.count / 60} 小时" else "${frame.count} 分钟"
-        PineResolutionUnit.DAY -> "${frame.count} 日"
-        PineResolutionUnit.WEEK -> "${frame.count} 周"
-        PineResolutionUnit.MONTH -> "${frame.count} 月"
-    }
-    return pineChineseSetting(label)
-}
 
 /** Script-generated chart labels can include values assembled at runtime. */
 internal fun pineChineseDrawingText(text: String): String {
