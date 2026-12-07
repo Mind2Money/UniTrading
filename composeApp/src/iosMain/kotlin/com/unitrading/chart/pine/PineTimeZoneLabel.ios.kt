@@ -6,6 +6,8 @@ import platform.Foundation.NSDateFormatter
 import platform.Foundation.NSLocale
 import platform.Foundation.NSTimeZone
 import kotlin.time.Instant
+import platform.Foundation.timeZoneForSecondsFromGMT
+import platform.Foundation.timeZoneWithName
 
 @OptIn(ExperimentalForeignApi::class)
 internal actual fun pineTimeZoneLabel(zoneId: String, millis: Long, offsetSeconds: Int, longName: Boolean): String {

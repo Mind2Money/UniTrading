@@ -1002,11 +1002,25 @@ private class RankCorrelationSite(private val capacity: Int) : Site() {
         var product = 0.0
         for (i in 0 until length) {
             val value = if (i == length - 1) source else history[length - 2 - i]
-            val rank = ranks[ordered.binarySearch(value, 0, length)] - mean
+            val rank = ranks[orderedIndex(value, length)] - mean
             rankSquares += rank * rank
             product += (i - mean) * rank
         }
         return if (rankSquares == 0.0) Double.NaN else 100 * (product / sqrt(indexSquares * rankSquares)).coerceIn(-1.0, 1.0)
+    }
+
+    private fun orderedIndex(value: Double, length: Int): Int {
+        var low = 0
+        var high = length
+        while (low < high) {
+            val middle = (low + high) ushr 1
+            if (ordered[middle] < value) {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        return low
     }
 }
 
