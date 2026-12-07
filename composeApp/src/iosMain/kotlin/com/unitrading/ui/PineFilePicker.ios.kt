@@ -16,8 +16,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import platform.Foundation.NSFileHandle
 import platform.Foundation.NSURL
-import platform.UIKit.UIDocumentPickerDelegateProtocol
+import platform.Foundation.closeFile
 import platform.Foundation.fileHandleForReadingFromURL
+import platform.Foundation.readDataOfLength
+import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerViewController
 import platform.UniformTypeIdentifiers.UTTypeData
 import platform.darwin.NSObject
