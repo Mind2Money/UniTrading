@@ -1,6 +1,8 @@
 package com.unitrading.chart
 
 import com.unitrading.broker.Candle
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.Timeframe
 import com.unitrading.chart.pine.PineDrawing
 import com.unitrading.chart.pine.PineCandlePlot
 import com.unitrading.chart.pine.PineExtend
@@ -19,6 +21,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 class PineChartDrawingTest {
     private val blue = 0xFF3684FA.toInt()
@@ -43,6 +46,14 @@ class PineChartDrawingTest {
         assertTrue(pineLastBarConfirmed(last, com.unitrading.broker.Timeframe.M1, last.timeMs + 60_000, true))
         assertFalse(pineLastBarConfirmed(last, com.unitrading.broker.Timeframe.M1, null, true))
         assertTrue(pineLastBarConfirmed(last, com.unitrading.broker.Timeframe.M1, null, false))
+    }
+
+    @Test fun shortenedRthBarConfirmsAtTheSessionClose() {
+        val instrument = Instrument("CME_MINI:ES1!", "ES", "期货", 2, 25, 12_500_000, isContinuous = true)
+        val last = bars.last().copy(timeMs = Instant.parse("2026-03-09T19:30:00Z").toEpochMilliseconds())
+        val end = Instant.parse("2026-03-09T20:15:00Z").toEpochMilliseconds()
+        assertFalse(pineLastBarConfirmed(last, Timeframe.H1, end - 1, true, instrument, regular = true))
+        assertTrue(pineLastBarConfirmed(last, Timeframe.H1, end, true, instrument, regular = true))
     }
 
     @Test fun timeCoordinatesCollapseSessionGapsAndExtrapolateByPeriod() {

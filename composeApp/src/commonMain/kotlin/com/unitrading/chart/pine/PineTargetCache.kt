@@ -15,6 +15,7 @@ internal data class PineTargetSite(
 internal data class PineTargetSignature(
     val script: PineScript, val instrument: Instrument, val regular: Boolean, val electronic: Boolean,
     val confirmed: Boolean, val foreground: Int, val background: Int, val inputs: Map<String, String>, val replay: Boolean,
+    val mainTickerId: String, val mainPeriod: String,
 )
 
 /** A single chart script owns this cache, and accesses it from its sequential background worker. */

@@ -223,7 +223,7 @@ internal class PineRealtimeSession(
                 val committedIndex = minOf(if (open) bars.lastIndex - 1 else bars.lastIndex, sample.lastIndex)
                 val committedEnd = if (committedIndex < 0) Long.MIN_VALUE
                     else next.chartWindow(sample, committedIndex, timeframe, instrument).end
-                val firstNew = pineSecurityWindow(after[before.size], frame, instrument.symbol, next.regular, next.electronic)
+                val firstNew = pineSecurityWindow(after[before.size], frame, instrument, next.regular, next.electronic)
                 if (firstNew.start >= committedEnd) {
                     update = SecurityUpdate.OPEN_BAR
                     continue
@@ -237,7 +237,7 @@ internal class PineRealtimeSession(
                 return SecurityUpdate.HISTORY
             }
             // With lookahead off, closed chart bars can only have read completed target candles.
-            val changedEnd = pineSecurityWindow(after.last(), frame, instrument.symbol, next.regular, next.electronic).end
+            val changedEnd = pineSecurityWindow(after.last(), frame, instrument, next.regular, next.electronic).end
             if (sample.size > 1 && changedEnd <= next.chartWindow(sample, sample.lastIndex - 1, timeframe, instrument).end)
                 return SecurityUpdate.HISTORY
             update = SecurityUpdate.OPEN_BAR

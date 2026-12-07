@@ -6,6 +6,7 @@ import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
 import com.unitrading.broker.cmeElectronicSessionAt
 import com.unitrading.broker.regularChartBucket
+import com.unitrading.broker.regularBucketEnd
 import com.unitrading.broker.usesCmeElectronicSession
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
@@ -336,6 +337,7 @@ internal class PineRuntime(
     }
 
     private val factor = pinePriceFactor(instrument)
+    private val marketContext by lazy(LazyThreadSafetyMode.NONE) { PineMarketContext(instrument, factor) }
     private val scope = createScope(null, "root")
     private val volumeSeries = mutableMapOf<String, Series>()
     private val volumeTotals = mutableMapOf<String, Double>()
@@ -909,8 +911,8 @@ internal class PineRuntime(
 
     private fun unavailableHistory(value: PineExpr, scope: Scope): Any? =
         if (value is PineExpr.Name &&
-            (scope.variable(value.path)?.isBoolean == true || value.path.startsWith("barstate.") ||
-                value.path.startsWith("timeframe.is") && value.isMarket)) false else null
+            (scope.variable(value.path)?.isBoolean == true || value.path in pineSeriesBooleanMarkets ||
+                value.path in pineSimpleBooleanMarkets)) false else null
 
     private fun numberName(expr: PineExpr.Name, scope: Scope, index: Int): Double = when {
         expr.isNumericMarket -> marketNumber(expr.path, index)
@@ -940,11 +942,24 @@ internal class PineRuntime(
 
     private fun market(name: String, index: Int): Any? = when (name) {
         "syminfo.ticker", "syminfo.tickerid" -> instrument.symbol.take(MAX_PINE_TEXT)
+        "syminfo.main_tickerid" -> (requestOrigin?.instrument ?: instrument).symbol.take(MAX_PINE_TEXT)
+        "syminfo.root" -> marketContext.root.take(MAX_PINE_TEXT)
+        "syminfo.prefix" -> marketContext.prefix.take(MAX_PINE_TEXT)
+        "syminfo.type" -> marketContext.type
+        "syminfo.session" -> pineNamedSession()
+        "session.ismarket" -> pineSessionMarket(index)
+        "session.ispremarket", "session.ispostmarket" -> false
+        "session.isfirstbar" -> pineSessionFirst(index, defaultSession = false)
+        "session.islastbar" -> pineSessionLast(index, defaultSession = false)
+        "session.isfirstbar_regular" -> pineSessionFirst(index, defaultSession = true)
+        "session.islastbar_regular" -> pineSessionLast(index, defaultSession = true)
         "syminfo.currency" -> instrument.currency.take(MAX_PINE_TEXT)
         "syminfo.timezone" -> exchangeTimeZone.id
         "chart.fg_color" -> PineColor(chartForeground)
         "chart.bg_color" -> PineColor(chartBackground)
         "timeframe.period" -> currentPeriod
+        "timeframe.main_period" -> requestOrigin?.resolution?.period ?: currentPeriod
+        "timeframe.isticks" -> false // Only time-based chart resolutions currently exist.
         "timeframe.isseconds" -> currentResolution.unit == PineResolutionUnit.SECOND
         "timeframe.isminutes" -> currentResolution.unit == PineResolutionUnit.MINUTE
         "timeframe.isintraday" -> currentResolution.isIntraday
@@ -971,8 +986,7 @@ internal class PineRuntime(
             "close" -> candle.close / factor
             "volume" -> candle.volume?.toDouble() ?: Double.NaN
             "time" -> (frameWindows?.getOrNull(index)?.start ?: candle.timeMs).toDouble()
-            "time_close" -> frameWindows?.getOrNull(index)?.end?.let { if (it == Long.MAX_VALUE) Double.NaN else it.toDouble() }
-                ?: (candle.timeMs.toDouble() + timeframe.millis)
+            "time_close" -> chartTimeWindow(index).timeValue(close = true)
             "time_tradingday" -> tradingDayTimestamp(index)
             "timenow" -> executionTime.toDouble()
             "hl2" -> (candle.high.toDouble() + candle.low) / (factor * 2)
@@ -983,6 +997,10 @@ internal class PineRuntime(
             "last_bar_index" -> candles.lastIndex.toDouble()
             "last_bar_time" -> (frameWindows?.lastOrNull()?.start ?: candles.last().timeMs).toDouble()
             "syminfo.mintick" -> instrument.tickSize / factor
+            "syminfo.pointvalue" -> marketContext.pointValue
+            "syminfo.mincontract" -> marketContext.minContract
+            "syminfo.minmove" -> instrument.tickSize.toDouble()
+            "syminfo.pricescale" -> factor
             "timeframe.multiplier" -> currentResolution.count.toDouble()
             in pineDateFields -> pineDateField(name, frameWindows?.getOrNull(index)?.start ?: candle.timeMs, exchangeTimeZone)
             "ta.tr" -> trueRange(index)
@@ -1073,6 +1091,57 @@ internal class PineRuntime(
         return maxOf(candle.high.toDouble() - candle.low, abs(candle.high - previous), abs(candle.low - previous)) / factor
     }
 
+    // TradingView's default CME futures "regular" is ETH.
+    // UniTrading's sessionRegular flag refers to the RTH subsession.
+    private fun pineNamedSession(): String =
+        if (currentResolution.isIntraday && cmeSession && sessionRegular) "us_regular" else "regular"
+
+    private fun sessionBarStart(index: Int): Long =
+        frameWindows?.getOrNull(index)?.start ?: candles[index].timeMs
+
+    private var knownMarketSession: PineSecurityWindow? = null
+    private fun activeMarketSession(start: Long): PineSecurityWindow? {
+        knownMarketSession?.takeIf { start in it.start until it.end }?.let { return it }
+        val electronic = electronicSession(start) ?: return null
+        val window = if (sessionRegular) {
+            val open = regularChartBucket(instrument.symbol, Timeframe.D1, start) ?: return null
+            PineSecurityWindow(open, regularBucketEnd(open, Timeframe.D1))
+        } else PineSecurityWindow(electronic.openMs, electronic.closeMs)
+        knownMarketSession = window
+        return window
+    }
+
+    private fun pineSessionFirst(index: Int, defaultSession: Boolean): Boolean {
+        if (!currentResolution.isIntraday)
+            return currentResolution.unit == PineResolutionUnit.DAY && currentResolution.count == 1
+        if (defaultSession && cmeSession && sessionRegular) return false
+        val start = sessionBarStart(index)
+        val window = activeMarketSession(start)
+        if (window != null) {
+            // Do not invent an opening signal in truncated history.
+            if (index == 0) return start == window.start
+            return sessionBarStart(index - 1) < window.start
+        }
+        if (cmeSession) return false
+        // Conservative fallback when the provider does not expose a calendar.
+        return index > 0 && tradingDate(index) != tradingDate(index - 1)
+    }
+
+    private fun pineSessionLast(index: Int, defaultSession: Boolean): Boolean {
+        if (!currentResolution.isIntraday)
+            return currentResolution.unit == PineResolutionUnit.DAY && currentResolution.count == 1
+        if (defaultSession && cmeSession && sessionRegular) return false
+        val session = activeMarketSession(sessionBarStart(index)) ?: return false
+        val window = chartTimeWindow(index) ?: return false
+        // Scheduled session close, never candles.lastIndex or the next candle.
+        return window.start >= session.start && window.start < session.end &&
+            window.end >= session.end && window.end != Long.MAX_VALUE
+    }
+
+    private fun pineSessionMarket(index: Int): Boolean =
+        !currentResolution.isIntraday || !cmeSession ||
+            electronicSession(sessionBarStart(index)) != null
+
     private fun tradingDate(index: Int): LocalDate {
         val candle = candles[index]
         if (cmeSession && timeframe == Timeframe.D1 && !sessionRegular)
@@ -1091,7 +1160,7 @@ internal class PineRuntime(
         return date.toEpochDays().toDouble() * 86_400_000.0
     }
 
-    private val cmeSession = usesCmeElectronicSession(instrument.symbol)
+    private val cmeSession = usesCmeElectronicSession(instrument)
     private val exchangeTimeZone = if (cmeSession)
         TimeZone.of("America/Chicago") else TimeZone.UTC
     private var knownElectronicSession: CmeElectronicSession? = null
@@ -1120,7 +1189,8 @@ internal class PineRuntime(
 
     private fun chartTimeWindow(index: Int): PineSecurityWindow? =
         candles.getOrNull(index)?.let { candle ->
-            frameWindows?.getOrNull(index) ?: pineSecurityWindow(candle, timeframe, instrument.symbol, sessionRegular, cmeSession)
+            frameWindows?.getOrNull(index) ?:
+                pineSecurityWindow(candle, timeframe, sessionRegular, cmeSession, cmeSession, ::electronicSession)
         }
 
     private fun sessionTime(close: Boolean, args: PineArgs): Double {

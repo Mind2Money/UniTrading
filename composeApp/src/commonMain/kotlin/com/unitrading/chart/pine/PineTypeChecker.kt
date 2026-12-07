@@ -392,8 +392,13 @@ internal class PineTypeChecker(
             }
         }
         if (path == "na") return type("na")
-        if (path.startsWith("barstate.")) return type("bool", Qualifier.SERIES)
-        if (path.startsWith("timeframe.is")) return type("bool", Qualifier.SIMPLE)
+        if (path in pineSeriesBooleanMarkets) return type("bool", Qualifier.SERIES)
+        if (path in pineSimpleBooleanMarkets) return type("bool", Qualifier.SIMPLE)
+        if (path in setOf("session.regular", "session.extended")) return type("string", Qualifier.CONST)
+        if (path in setOf("syminfo.main_tickerid", "syminfo.root", "syminfo.prefix", "syminfo.type", "syminfo.session", "timeframe.main_period"))
+            return type("string", Qualifier.SIMPLE)
+        if (path in setOf("syminfo.minmove", "syminfo.pricescale")) return type("int", Qualifier.SIMPLE)
+        if (path in setOf("syminfo.pointvalue", "syminfo.mincontract")) return type("float", Qualifier.SIMPLE)
         if (path in setOf("timeframe.period", "syminfo.ticker", "syminfo.tickerid", "syminfo.currency", "syminfo.timezone")) return type("string", Qualifier.SIMPLE)
         if (path.startsWith("dayofweek.")) return type("int")
         if (path in pineDateFields) return type("int", Qualifier.SERIES)

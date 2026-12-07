@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- Pine v6 增加品种规格、交易会话和主周期变量。期货规格使用券商数据，代码别名共用会话解析，回放中的会话首尾柱按现有交易时段判断。
 - Pine v6 指标可编译执行本机保存的库源码。支持按版本导入、解析依赖、隔离命名空间及导出函数、方法、类型、枚举和常量。内置库使用同一编译流程。
 - 跨周期请求可按券商品种代码读取行情，传输自定义数据对象，并限制回放中的数据读取时点。
 - 补齐 Pine v6 的 59 个原生 `ta` 函数和 10 个序列变量。按 TradingView 逐柱结果修正均线预热、缺值、极值、百分位、布林带宽度和整数中位数，并新增历史、跨周期及实时更新的数值对照测试。
@@ -48,6 +49,7 @@
 
 ## English
 
+- Add Pine v6 instrument, session, and main-timeframe variables. Use broker futures specifications and shared symbol aliases to identify the chart session boundaries in historical and replay data.
 - Compile and run local Pine v6 library sources with version-pinned imports, transitive dependencies, isolated namespaces, and exported functions, methods, types, enums, and constants. Bundled libraries use the same compiler.
 - Resolve cross-timeframe requests against the broker symbol catalog, transfer user-defined data objects, and bound replay requests to revealed market data.
 - Implement all 59 native Pine v6 `ta` functions and 10 series variables. Align warm-up, missing values, extrema, percentile ranks, Bollinger Band Width, and integer-input medians with observed TradingView results. Add historical, higher-timeframe, and intrabar comparisons.

@@ -2,6 +2,7 @@ package com.unitrading.chart.pine
 
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.cmeElectronicSessionAt
 import com.unitrading.broker.usesCmeElectronicSession
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
@@ -47,9 +48,9 @@ internal fun pineCalendarBucket(date: LocalDate, period: PineResolution): PineCa
     else -> error("Not a calendar bucket")
 }
 
-private fun expectedCalendarClose(end: LocalDate, symbol: String, regular: Boolean): Long {
+private fun expectedCalendarClose(end: LocalDate, cme: Boolean, regular: Boolean): Long {
     var last = end.minus(1, DateTimeUnit.DAY)
-    if (usesCmeElectronicSession(symbol) || regular) {
+    if (cme || regular) {
         while (last.dayOfWeek.ordinal >= 5) last = last.minus(1, DateTimeUnit.DAY)
         val close = if (regular) LocalTime(15, 15) else LocalTime(16, 0)
         return LocalDateTime(last, close).toInstant(chicago).toEpochMilliseconds()
@@ -60,6 +61,7 @@ private fun expectedCalendarClose(end: LocalDate, symbol: String, regular: Boole
 /** Build calendar bars only from the caller's daily snapshots, including a safely developing replay day. */
 internal fun pineAggregateCalendar(
     daily: List<Candle>, period: PineResolution, symbol: String, regular: Boolean, asOf: Long?, line: Int,
+    cme: Boolean = usesCmeElectronicSession(symbol),
 ): List<PineCalendarBar> {
     require(period.aggregated)
     if (daily.isEmpty()) return emptyList()
@@ -69,7 +71,7 @@ internal fun pineAggregateCalendar(
     val firstYearIncomplete = period.unit == PineResolutionUnit.DAY && firstDate > LocalDate(firstDate.year, 1, 7)
     val initialBucket = if (period.unit == PineResolutionUnit.DAY) null else pineCalendarBucket(firstDate, period)
     var firstExpected = initialBucket?.start
-    if (firstExpected != null && (usesCmeElectronicSession(symbol) || regular)) {
+    if (firstExpected != null && (cme || regular)) {
         while (firstExpected!!.dayOfWeek.ordinal >= 5) firstExpected = firstExpected!!.plus(1, DateTimeUnit.DAY)
     }
     val firstBucketIncomplete = firstExpected != null && firstDate > firstExpected
@@ -106,15 +108,15 @@ internal fun pineAggregateCalendar(
             val n = bar.volume
             volume = if (volume == null || n == null || n < 0 || n > Long.MAX_VALUE - volume) null else volume + n
         }
-        val open = pineSecurityWindow(first, Timeframe.D1, symbol, regular, false).start
-        val lastClose = pineSecurityWindow(last, Timeframe.D1, symbol, regular, false).end
+        val open = pineSecurityWindow(first, Timeframe.D1, regular, false, cme, ::cmeElectronicSessionAt).start
+        val lastClose = pineSecurityWindow(last, Timeframe.D1, regular, false, cme, ::cmeElectronicSessionAt).end
         val end = when {
             index != groups.lastIndex -> lastClose
             period.unit == PineResolutionUnit.DAY && bars.size >= period.count -> lastClose
             period.unit == PineResolutionUnit.DAY && asOf != null &&
                 Instant.fromEpochMilliseconds(asOf).toLocalDateTime(if (regular) chicago else TimeZone.UTC).year > group.year -> lastClose
             period.unit == PineResolutionUnit.DAY -> Long.MAX_VALUE
-            else -> maxOf(lastClose, expectedCalendarClose(requireNotNull(group.end), symbol, regular))
+            else -> maxOf(lastClose, expectedCalendarClose(requireNotNull(group.end), cme, regular))
         }
         PineCalendarBar(Candle(first.timeMs, first.open, bars.maxOf { it.high }, bars.minOf { it.low }, last.close, volume),
             PineSecurityWindow(open, end))

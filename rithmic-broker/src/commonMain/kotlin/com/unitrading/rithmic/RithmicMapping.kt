@@ -67,14 +67,16 @@ internal fun mapInstrument(data: ProtoMessage): RithmicSpec? = runCatching {
     require(tickValue > 0)
     val name = data.str(Rf.SYMBOL_NAME)?.trim()?.takeIf { it.isNotEmpty() } ?: symbol
     val expiration = data.str(Rf.EXPIRATION_DATE)?.trim()?.takeIf { it.isNotEmpty() }
+    val productCode = data.str(Rf.PRODUCT_CODE)?.trim()?.takeIf { it.isNotEmpty() }
     val tradable = data.str(Rf.IS_TRADABLE)?.trim()?.lowercase()
     require(tradable == null || tradable.isEmpty() || tradable == "true" || tradable == "1" || tradable == "yes")
     RithmicSpec(
         Instrument(symbol, name, "期货 · $exchange${expiration?.let { " · $it" } ?: ""}", scale.decimals, tickUnits, tickValue,
             minLotsHundredths = 100, maxLotsHundredths = Int.MAX_VALUE.toLong() * 100, lotStepHundredths = 100,
             minStopTicks = 1, currency = currency, quantityUnit = "张", quantityDecimals = 0,
-            displayPriceDecimals = scale.decimals, estimatesIncludeFees = false),
-        exchange, scale, data.str(Rf.PRODUCT_CODE)?.trim()?.takeIf { it.isNotEmpty() }, expiration)
+            displayPriceDecimals = scale.decimals, estimatesIncludeFees = false,
+            futures = FuturesContractSpec(productCode, exchange, pointValue)),
+        exchange, scale, productCode, expiration)
 }.getOrNull()
 
 /** Order state merged from Rithmic (351) and exchange (352) notifications and order snapshots. */

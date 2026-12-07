@@ -1,0 +1,49 @@
+package com.unitrading.chart.pine
+
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.MICROS_PER_USD
+import com.unitrading.broker.cmeFuturesProduct
+import com.unitrading.broker.futuresProductCode
+
+/** Contract-level values are constant throughout one execution context. */
+internal class PineMarketContext(instrument: Instrument, priceScale: Double) {
+    private val futures = instrument.futures
+    private val legacyContract = instrument.isFutures && instrument.quantityDecimals == 0 &&
+        instrument.minLotsHundredths >= 100 && instrument.currency.equals("USD", ignoreCase = true)
+
+    val root = if (instrument.isFutures)
+        futures?.productCode ?: futuresProductCode(instrument.symbol)
+    else instrument.symbol.substringAfter(':')
+    val prefix = instrument.symbol.substringBefore(':', "").ifEmpty {
+        cmeFuturesProduct(instrument)?.feedPrefix ?: futures?.exchange.orEmpty()
+    }
+    val type = if (instrument.isFutures) "futures" else when (instrument.category.trim().lowercase()) {
+        "股票", "stock", "stocks", "equity", "equities" -> "stock"
+        "外汇", "forex", "fx" -> "forex"
+        "数字资产", "crypto" -> "crypto"
+        else -> ""
+    }
+    val pointValue = futures?.pointValue?.takeIf { it.isFinite() && it > 0 } ?: when {
+        legacyContract && instrument.tickSize > 0 && instrument.tickValueMicrosPerLot > 0 ->
+            instrument.tickValueMicrosPerLot.toDouble() / MICROS_PER_USD / (instrument.tickSize / priceScale)
+        else -> Double.NaN
+    }
+    val minContract = if ((futures != null || legacyContract) && instrument.minLotsHundredths > 0)
+        instrument.minLotsHundredths / 100.0 else Double.NaN
+}
+
+/** Resolve presentation aliases to the real broker symbol without changing existing Pine ticker values. */
+internal fun pineResolveSymbol(symbol: String, current: Instrument, available: List<Instrument>): Instrument? {
+    val id = symbol.trim()
+    if (id.isEmpty() || id.equals(current.symbol, ignoreCase = true)) return current
+    available.firstOrNull { it.symbol.equals(id, ignoreCase = true) }?.let { return it }
+    val product = cmeFuturesProduct(id)?.takeIf { id.isFrontAlias(it.code) } ?: return null
+    fun matches(candidate: Instrument): Boolean = candidate.isContinuous &&
+        candidate.symbol.isFrontAlias(product.code) && cmeFuturesProduct(candidate) == product
+    return current.takeIf(::matches) ?: available.firstOrNull(::matches)
+}
+
+private fun String.isFrontAlias(root: String): Boolean {
+    val ticker = substringAfter(':').removePrefix("@")
+    return ticker.equals(root, ignoreCase = true) || ticker.equals("${root}1!", ignoreCase = true)
+}

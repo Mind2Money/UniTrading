@@ -28,6 +28,7 @@ import com.unitrading.chart.pine.PineTargetCache
 import com.unitrading.chart.pine.pineCompileCache
 import com.unitrading.chart.pine.pinePriceFactor
 import com.unitrading.chart.pine.pineReplaySample
+import com.unitrading.chart.pine.pineSecurityWindow
 import com.unitrading.chart.pine.pineWorkers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -143,12 +144,16 @@ internal fun pineChartWarmupSample(candles: List<Candle>, warmup: List<Candle>, 
 }
 
 /** A quote/replay timestamp before the candle end cannot confirm that the current bar has closed. */
-internal fun pineLastBarConfirmed(last: Candle?, timeframe: Timeframe, timestamp: Long?, liveExpected: Boolean): Boolean {
+internal fun pineLastBarConfirmed(
+    last: Candle?, timeframe: Timeframe, timestamp: Long?, liveExpected: Boolean,
+    instrument: Instrument? = null, regular: Boolean = false, electronic: Boolean = false,
+): Boolean {
     if (last == null) return true
     if (timestamp == null) return !liveExpected
     val duration = timeframe.millis
     if (duration <= 0 || last.timeMs > Long.MAX_VALUE - duration) return false
-    return timestamp >= last.timeMs + duration
+    val end = instrument?.let { pineSecurityWindow(last, timeframe, it, regular, electronic).end } ?: last.timeMs + duration
+    return end != Long.MAX_VALUE && timestamp >= end
 }
 
 /** Align a completed replay with the current chart by time, not the old size. A new prepend/roll can shift indices. */

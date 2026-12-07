@@ -15,11 +15,46 @@ private val chicago = TimeZone.of("America/Chicago")
 private val electronicOpen = LocalTime(17, 0)
 private val electronicClose = LocalTime(16, 0)
 private val deliveryMonth = Regex("[FGHJKMNQUVXZ][0-9]{1,4}$")
-private val sessionProducts = setOf("ES", "MES", "NQ", "MNQ", "YM", "MYM", "RTY", "M2K", "CL", "QM", "MCL", "GC", "MGC")
+private val continuousContract = Regex("[1-9][0-9]*!$")
+
+data class CmeFuturesProduct(val code: String, val exchange: String, val feedPrefix: String)
+
+private val sessionProducts = buildMap {
+    fun add(exchange: String, feedPrefix: String, vararg codes: String) {
+        for (code in codes) put(code, CmeFuturesProduct(code, exchange, feedPrefix))
+    }
+    add("CME", "CME_MINI", "ES", "MES", "NQ", "MNQ", "RTY", "M2K")
+    add("CBOT", "CBOT_MINI", "YM", "MYM")
+    add("NYMEX", "NYMEX", "CL", "QM", "MCL")
+    add("COMEX", "COMEX", "GC", "MGC")
+}
+
+/** Call for a known futures symbol, including a dated contract or a continuous series. */
+fun futuresProductCode(symbol: String): String {
+    val ticker = symbol.substringAfter(':').trim().uppercase().removePrefix("@")
+    return if (ticker.endsWith("!")) ticker.replace(continuousContract, "") else ticker.replace(deliveryMonth, "")
+}
+
+private fun exchangeCode(prefix: String): String = prefix.trim().uppercase().removeSuffix("_DL").removeSuffix("_MINI")
+
+fun cmeFuturesProduct(symbol: String): CmeFuturesProduct? {
+    val product = sessionProducts[futuresProductCode(symbol)] ?: return null
+    val prefix = symbol.substringBefore(':', "")
+    return product.takeIf { prefix.isEmpty() || exchangeCode(prefix) == product.exchange }
+}
+
+fun cmeFuturesProduct(instrument: Instrument): CmeFuturesProduct? {
+    if (!instrument.isFutures) return null
+    val product = cmeFuturesProduct(instrument.symbol) ?: return null
+    val spec = instrument.futures ?: return product
+    if (spec.productCode != null && !spec.productCode.equals(product.code, ignoreCase = true)) return null
+    return product.takeIf { spec.exchange == null || exchangeCode(spec.exchange) == product.exchange }
+}
 
 /** Products with a common 17:00–16:00 Chicago electronic session. */
-fun usesCmeElectronicSession(symbol: String): Boolean =
-    symbol.uppercase().removePrefix("@").removeSuffix("1!").replace(deliveryMonth, "") in sessionProducts
+fun usesCmeElectronicSession(symbol: String): Boolean = cmeFuturesProduct(symbol) != null
+
+fun usesCmeElectronicSession(instrument: Instrument): Boolean = cmeFuturesProduct(instrument) != null
 
 data class CmeElectronicSession(val openMs: Long, val closeMs: Long) {
     fun contains(timeMs: Long): Boolean = timeMs in openMs until closeMs

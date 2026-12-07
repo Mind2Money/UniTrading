@@ -115,3 +115,11 @@ UNITRADING_TA_TRADINGVIEW_LOG="/path/to/tradingview-logs.csv" \
 ```
 
 日线和周线优先用 `-clean.pine` 核对完整行情。缺值版会报告两种分位数和 `ta.rci()` 在部分缺值窗口的差异。日志比较携带本次输入 OHLCV，记录平台输出和对应柱号，也单独核对同一批盘中快照的增量计算与重新计算。
+
+## 品种与会话信息
+
+- `syminfo.pointvalue` 和 `syminfo.mincontract` 读取券商期货规格。已保存的美元期货旧规格可由每跳价值、价格刻度及最小张数恢复。缺少可靠规格时返回 `na`。品种类型和交易所共同决定是否使用 CME 会话模板。
+- `syminfo.minmove / syminfo.pricescale` 等于 `syminfo.mintick`。分子和分母使用券商价格编码。相同最小跳动的两套行情可能使用不同的整数对。
+- `syminfo.ticker` 和 `syminfo.tickerid` 沿用券商品种标识。用 `syminfo.root` 和 `syminfo.prefix` 分别读取根代码和前缀。跨品种请求也能解析已识别的首月连续合约别名，例如 `@ES`、`ES1!` 和 `CME_MINI:ES1!`。`syminfo.main_tickerid` 和 `timeframe.main_period` 在跨周期和嵌套请求中保持脚本主上下文。
+- 对使用 CME 模板的期货，`syminfo.session` 在电子盘返回 `regular`，在图表日内常规时段返回 `us_regular`。会话首尾柱和截短柱使用图表时段边界。回放停在时段中间时，当前最右柱仍按会话边界判断。会话布尔值在历史缺值处返回 `false`。
+- 会话边界目前采用芝加哥时区的标准周历和图表 RTH 模板。逐品种节假日、提前收市、股票盘前盘后以及按命名会话请求行情仍属兼容范围之外。`timeframe.isticks` 在现有时间柱上返回 `false`。

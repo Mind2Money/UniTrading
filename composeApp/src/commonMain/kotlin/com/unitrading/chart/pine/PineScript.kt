@@ -33,6 +33,8 @@ internal enum class PineOrder { ASCENDING, DESCENDING }
 internal enum class PineBarMerge { GAPS_ON, GAPS_OFF, LOOKAHEAD_ON, LOOKAHEAD_OFF }
 
 internal val pineConstants: Map<String, Any> = buildMap {
+    put("session.regular", "regular")
+    put("session.extended", "extended")
     mapOf(
         "aqua" to 0x00BCD4, "black" to 0x363A45, "blue" to 0x2962FF, "fuchsia" to 0xE040FB,
         "gray" to 0x787B86, "green" to 0x4CAF50, "lime" to 0x00E676, "maroon" to 0x880E4F,
@@ -94,15 +96,25 @@ internal val pineTaVariables = setOf("ta.accdist", "ta.iii", "ta.nvi", "ta.obv",
 internal val pineNumericMarketNames = setOf(
     "open", "high", "low", "close", "volume", "time", "time_close", "time_tradingday", "timenow", "hl2", "hlc3", "ohlc4", "hlcc4", "bar_index", "last_bar_index",
     "last_bar_time", "syminfo.mintick", "timeframe.multiplier",
+    "syminfo.pointvalue", "syminfo.mincontract", "syminfo.minmove", "syminfo.pricescale",
 ) + pineDateFields + pineTaVariables
 
-internal val pineMarketNames = pineNumericMarketNames + setOf(
-    "syminfo.ticker", "syminfo.tickerid", "syminfo.currency", "syminfo.timezone",
-    "chart.fg_color", "chart.bg_color",
-    "timeframe.period", "timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday", "timeframe.isdaily",
-    "timeframe.isweekly", "timeframe.ismonthly", "timeframe.isdwm",
+internal val pineSeriesBooleanMarkets = setOf(
     "barstate.isfirst", "barstate.islast", "barstate.isnew", "barstate.ishistory", "barstate.isrealtime", "barstate.isconfirmed",
     "barstate.islastconfirmedhistory",
+    "session.ismarket", "session.ispremarket", "session.ispostmarket",
+    "session.isfirstbar", "session.islastbar", "session.isfirstbar_regular", "session.islastbar_regular",
+)
+internal val pineSimpleBooleanMarkets = setOf(
+    "timeframe.isticks", "timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday",
+    "timeframe.isdaily", "timeframe.isweekly", "timeframe.ismonthly", "timeframe.isdwm",
+)
+
+internal val pineMarketNames = pineNumericMarketNames + pineSeriesBooleanMarkets + pineSimpleBooleanMarkets + setOf(
+    "syminfo.ticker", "syminfo.tickerid", "syminfo.currency", "syminfo.timezone",
+    "syminfo.main_tickerid", "syminfo.root", "syminfo.prefix", "syminfo.type", "syminfo.session",
+    "timeframe.period", "timeframe.main_period",
+    "chart.fg_color", "chart.bg_color",
 )
 
 private val indicatorSignature = visual(1,
@@ -582,8 +594,7 @@ private class PineCompiler(private val program: PineProgram) {
     // boolean forms without evaluating either branch; explicit bool declarations take precedence.
     private fun isBoolean(expr: PineExpr, scope: Scope): Boolean = when (expr) {
         is PineExpr.Literal -> expr.value is Boolean
-        is PineExpr.Name -> scope.isBoolean(expr.path) || expr.path.startsWith("barstate.is") ||
-            expr.path in setOf("timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday", "timeframe.isdaily", "timeframe.isweekly", "timeframe.ismonthly", "timeframe.isdwm")
+        is PineExpr.Name -> scope.isBoolean(expr.path) || expr.path in pineSeriesBooleanMarkets || expr.path in pineSimpleBooleanMarkets
         is PineExpr.Unary -> expr.operator == "not"
         is PineExpr.Binary -> expr.operator in setOf("and", "or", "==", "!=", "<", "<=", ">", ">=")
         is PineExpr.Choose -> isBoolean(expr.yes, scope) || isBoolean(expr.no, scope)

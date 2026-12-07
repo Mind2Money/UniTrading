@@ -1,0 +1,198 @@
+package com.unitrading.chart.pine
+
+import com.unitrading.broker.Candle
+import com.unitrading.broker.FuturesContractSpec
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.Timeframe
+import com.unitrading.broker.cmeElectronicSessionAt
+import com.unitrading.broker.usesCmeElectronicSession
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Instant
+
+class PineMarketContextTest {
+    private val es = Instrument("@ES", "ES", "Futures", 2, tickSize = 25,
+        tickValueMicrosPerLot = 12_500_000, minLotsHundredths = 100, quantityDecimals = 0, isContinuous = true,
+        futures = FuturesContractSpec("ES", "CME", 50.0))
+    private val nq = es.copy(symbol = "NQ", name = "NQ", tickValueMicrosPerLot = 5_000_000,
+        futures = FuturesContractSpec("NQ", "CME", 20.0))
+    private val generic = Instrument("TEST", "Test", "Futures", 2, tickValueMicrosPerLot = 1)
+
+    private fun script(body: String) =
+        compilePine("//@version=6\nindicator(\"Market context\")\n${body.trimIndent()}")
+    private fun candle(time: Long) = Candle(time, 100, 100, 100, 100, 1)
+    private fun time(text: String) = Instant.parse(text).toEpochMilliseconds()
+    private fun values(result: PineResult, index: Int = 0) = result.plots[index].values.toList()
+
+    @Test fun futuresMetadataAndQualifiers() {
+        val code = script("""
+            simple string id = syminfo.tickerid
+            simple string root = syminfo.root
+            simple float pv = syminfo.pointvalue
+            simple float mc = syminfo.mincontract
+            simple int move = syminfo.minmove
+            simple int scale = syminfo.pricescale
+            plot(id == "@ES" and root == "ES" and syminfo.prefix == "CME_MINI" ? 1 : 0)
+            plot(syminfo.ticker == "@ES" and syminfo.type == "futures" ? 1 : 0)
+            plot(pv)
+            plot(mc)
+            plot(move == 25 and scale == 100 and move / float(scale) == syminfo.mintick ? 1 : 0)
+            plot(timeframe.main_period == "1" and not timeframe.isticks ? 1 : 0)
+            plot(session.regular == "regular" and session.extended == "extended" ? 1 : 0)
+        """)
+        val result = runPine(code, listOf(candle(0)), es, Timeframe.M1)
+        assertEquals(listOf(1.0, 1.0, 50.0, 1.0, 1.0, 1.0, 1.0),
+            result.plots.map { it.values.last() })
+        val unknown = runPine(script("plot(syminfo.pointvalue)"), listOf(candle(0)), generic, Timeframe.M1)
+        assertTrue(unknown.plots.single().values.last().isNaN())
+    }
+
+    @Test fun metadataComesFromTheBrokerAndLegacyContractsKeepTheirSpecifications() {
+        val code = script("""
+            plot(syminfo.pointvalue)
+            plot(syminfo.mincontract)
+            plot(syminfo.root == "FGBL" and syminfo.prefix == "EUREX" and syminfo.type == "futures" ? 1 : 0)
+        """)
+        val other = es.copy(symbol = "FGBLZ6", name = "FGBL", tickSize = 1, tickValueMicrosPerLot = 11_250_000,
+            isContinuous = false, minLotsHundredths = 200, futures = FuturesContractSpec("FGBL", "EUREX", 1125.125))
+        val result = runPine(code, listOf(candle(0)), other, Timeframe.M1)
+        assertEquals(listOf(1125.125, 2.0, 1.0), result.plots.map { it.values.single() })
+
+        val legacy = runPine(code, listOf(candle(0)), es.copy(futures = null), Timeframe.M1)
+        assertEquals(listOf(50.0, 1.0, 0.0), legacy.plots.map { it.values.single() })
+    }
+
+    @Test fun identicalStockAndFuturesRootsKeepSeparateMetadataAndRequests() {
+        val stock = Instrument("NYSE:ES", "Equity", "股票", 2, tickValueMicrosPerLot = 10_000)
+        val code = script("""
+            plot(syminfo.pointvalue)
+            plot(syminfo.type == "stock" and syminfo.root == "ES" and syminfo.prefix == "NYSE" ? 1 : 0)
+        """)
+        val result = runPine(code, listOf(candle(0)), stock, Timeframe.M1)
+        assertTrue(values(result).single().isNaN())
+        assertEquals(1.0, values(result, 1).single())
+        assertEquals(stock, pineResolveSymbol("NYSE:ES", es, listOf(stock)))
+        assertEquals(es, pineResolveSymbol("CME_MINI_DL:ES1!", stock, listOf(es)))
+        assertEquals(es, pineResolveSymbol("ES", es, emptyList()))
+        assertNull(pineResolveSymbol("CME_MINI:ES2!", es, listOf(stock)))
+        assertNull(pineResolveSymbol("CME_MINI:ESZ6", es, listOf(stock)))
+        assertNull(pineResolveSymbol("COMEX:ES1!", es, listOf(stock)))
+        assertTrue(!usesCmeElectronicSession(stock.copy(symbol = "ES")))
+    }
+
+    @Test fun mainContextRemainsStableInCrossSymbolRequests() {
+        val minute = List(10) { candle(it * 60_000L) }
+        val five = listOf(candle(0), candle(300_000))
+        val code = script("""
+            result = request.security("CME_MINI:NQ1!", "5",
+                 syminfo.root == "NQ" and
+                 syminfo.main_tickerid == "TEST" and
+                 timeframe.period == "5" and timeframe.main_period == "1")
+            plot(result ? 1 : 0)
+        """)
+        val context = PineSecurityContext(emptyMap(), instruments = listOf(nq),
+            crossFeeds = mapOf((nq.symbol to Timeframe.M5) to five))
+        val result = runPine(code, minute, generic, Timeframe.M1, security = context)
+        assertEquals(1.0, result.plots.single().values.last())
+    }
+
+    @Test fun targetCacheSeparatesMainTimeframes() {
+        val target = listOf(candle(0), candle(300_000))
+        val cache = PineTargetCache()
+        val code = script("""
+            plot(request.security("", "5", timeframe.main_period == "1" ? 1 : 2))
+        """)
+        fun context() = PineSecurityContext(mapOf(Timeframe.M5 to target), targetCache = cache)
+        val one = runPine(code, List(10) { candle(it * 60_000L) }, generic, Timeframe.M1, security = context())
+        val two = runPine(code, List(5) { candle(it * 120_000L) }, generic,
+            Timeframe.ofSeconds(120), security = context())
+        assertEquals(1.0, one.plots.single().values.last())
+        assertEquals(2.0, two.plots.single().values.last())
+    }
+
+    @Test fun declaredMainPeriodSurvivesNestedRequests() {
+        val minute = List(15) { candle(it * Timeframe.M1.millis) }
+        val five = List(3) { candle(it * Timeframe.M5.millis) }
+        val fifteen = Timeframe.ofMinutes(15)
+        val code = compilePine("""
+            //@version=6
+            indicator("Declared market context", timeframe="5")
+            nested() => request.security("", "1", timeframe.period == "1" and timeframe.main_period == "5" and syminfo.main_tickerid == "@ES")
+            plot(request.security("", "15", nested()) ? 1 : 0)
+        """.trimIndent())
+        val result = runPine(code, minute, es, Timeframe.M1, security =
+            PineSecurityContext(mapOf(Timeframe.M1 to minute, Timeframe.M5 to five, fifteen to listOf(candle(0)))))
+        assertEquals(1.0, values(result).last())
+    }
+
+    @Test fun electronicSessionAcrossMidnightAndDst() {
+        assertTrue(usesCmeElectronicSession(es.symbol))
+        val open = time("2026-03-08T22:00:00Z")
+        val session = assertNotNull(cmeElectronicSessionAt(open))
+        assertEquals(open, session.openMs)
+        val close = session.closeMs
+        val bars = listOf(candle(open), candle(open + 60_000), candle(close - 60_000))
+        val code = script("""
+            plot(session.isfirstbar ? 1 : 0)
+            plot(session.islastbar ? 1 : 0)
+            plot(session.isfirstbar_regular ? 1 : 0)
+            plot(session.islastbar_regular ? 1 : 0)
+            plot(session.ismarket and not session.ispremarket and not session.ispostmarket ? 1 : 0)
+            plot(syminfo.session == session.regular ? 1 : 0)
+        """)
+        val result = runPine(code, bars, es, Timeframe.M1,
+            security = PineSecurityContext(emptyMap(), electronic = true))
+        assertEquals(listOf(1.0, 0.0, 0.0), values(result, 0))
+        assertEquals(listOf(0.0, 0.0, 1.0), values(result, 1))
+        assertEquals(values(result, 0), values(result, 2))
+        assertEquals(values(result, 1), values(result, 3))
+        assertEquals(listOf(1.0, 1.0, 1.0), values(result, 4))
+        assertEquals(listOf(1.0, 1.0, 1.0), values(result, 5))
+        val partial = runPine(code, bars.dropLast(1), es, Timeframe.M1,
+            security = PineSecurityContext(emptyMap(), electronic = true))
+        assertEquals(listOf(0.0, 0.0), values(partial, 1))
+        val truncated = runPine(code, bars.drop(1), es, Timeframe.M1,
+            security = PineSecurityContext(emptyMap(), electronic = true))
+        assertEquals(listOf(0.0, 0.0), values(truncated, 0))
+    }
+
+    @Test fun prefixedRthContractKeepsTheSubsessionAndItsShortFinalHour() {
+        val open = time("2026-03-09T13:30:00Z")
+        val close = time("2026-03-09T20:15:00Z")
+        val bars = List(7) { candle(open + it * Timeframe.H1.millis) }
+        val prefixed = es.copy(symbol = "CME_MINI:ES1!")
+        val result = runPine(script("""
+            plot(syminfo.session == "us_regular" ? 1 : 0)
+            plot(session.isfirstbar ? 1 : 0)
+            plot(session.isfirstbar_regular ? 1 : 0)
+            plot(session.islastbar_regular ? 1 : 0)
+            plot(session.islastbar ? 1 : 0)
+            plot(time_close)
+        """), bars, prefixed, Timeframe.H1,
+            security = PineSecurityContext(emptyMap(), regular = true))
+        assertEquals(List(7) { 1.0 }, values(result, 0))
+        assertEquals(listOf(1.0) + List(6) { 0.0 }, values(result, 1))
+        assertEquals(List(7) { 0.0 }, values(result, 2))
+        assertEquals(List(7) { 0.0 }, values(result, 3))
+        assertEquals(List(6) { 0.0 } + 1.0, values(result, 4))
+        assertEquals(close.toDouble(), values(result, 5).last())
+    }
+
+    @Test fun replayRightEdgeIsNotSessionClose() {
+        val open = time("2026-03-08T22:00:00Z")
+        val code = script("""
+            plot(session.islastbar ? 1 : 0)
+            plot(session.ismarket[1] ? 1 : 0)
+            plot(session.ismarket[1] == false ? 1 : 0)
+        """)
+        val result = runPine(code, listOf(candle(open), candle(open + 60_000)), es, Timeframe.M1,
+            security = PineSecurityContext(emptyMap(), electronic = true, replay = true,
+                asOf = open + 120_000))
+        assertEquals(listOf(0.0, 0.0), values(result, 0))
+        assertEquals(listOf(0.0, 1.0), values(result, 1))
+        assertEquals(listOf(1.0, 0.0), values(result, 2))
+    }
+}

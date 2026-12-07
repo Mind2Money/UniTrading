@@ -115,7 +115,7 @@ internal class PineFootprints(
 
     private fun read(candle: Candle, state: PineBarState, settings: Settings, args: PineArgs, charge: (Int) -> Unit): PineFootprint? {
         val source = context ?: return null
-        val window = pineSecurityWindow(candle, frame, instrument.symbol, source.regular, source.electronic)
+        val window = pineSecurityWindow(candle, frame, instrument, source.regular, source.electronic)
         val end = minOf(window.end, source.asOf ?: if (state.confirmed) window.end else window.start)
         if (end <= window.start || window.end == Long.MAX_VALUE) return null
         val total = candle.volume.takeIf { state.confirmed && end == window.end }

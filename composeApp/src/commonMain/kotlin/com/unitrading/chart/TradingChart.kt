@@ -307,7 +307,8 @@ fun TradingChart(
     val pineRealtime = chrome.replayAxisSession != null || environment != BrokerEnvironment.LOCAL_DEMO || quote != null
     // Another pane's status quote cannot confirm this symbol's candle.
     val pineClock = chrome.pineReplayTime ?: quote?.timeMs
-    val pineConfirmed = pineLastBarConfirmed(candles.lastOrNull(), timeframe, pineClock, pineRealtime)
+    val pineConfirmed = pineLastBarConfirmed(candles.lastOrNull(), timeframe, pineClock, pineRealtime,
+        instrument, chrome.regularSession, chrome.pineElectronicSession)
     val pineFrame = if (rangeBars == null) rememberChartPine(accountKey, instrument, timeframe, configuredIndicators, activePineIds, candles,
         colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed, pineRealtime, chrome.replayAxisSession,
         chrome.pineSecurityFeeds, chrome.regularSession, chrome.pineElectronicSession,

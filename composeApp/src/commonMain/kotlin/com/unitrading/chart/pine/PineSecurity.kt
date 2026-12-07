@@ -37,30 +37,6 @@ internal data class PineRequestOrigin(
     val intervals: List<PineSecurityWindow>?,
 )
 
-private val pineFuturesExchanges = mapOf(
-    "ES" to "CME", "MES" to "CME", "NQ" to "CME", "MNQ" to "CME",
-    "GC" to "COMEX", "MGC" to "COMEX", "CL" to "NYMEX", "MCL" to "NYMEX",
-)
-
-private fun pineFuturesProduct(symbol: String): String? {
-    val text = symbol.trim().uppercase()
-    val exchange = text.substringBefore(':', "").removeSuffix("_MINI")
-    val product = text.substringAfter(':').removePrefix("@").removeSuffix("1!")
-    val expected = pineFuturesExchanges[product] ?: return null
-    return product.takeIf { exchange.isEmpty() || exchange == expected }
-}
-
-internal fun pineResolveSymbol(symbol: String, current: Instrument, available: List<Instrument>): Instrument? {
-    val id = symbol.trim()
-    if (id.isEmpty() || id.equals(current.symbol, ignoreCase = true)) return current
-    available.firstOrNull { it.symbol.equals(id, ignoreCase = true) }?.let { return it }
-    val product = pineFuturesProduct(id) ?: return null
-    if (current.isContinuous && pineFuturesProduct(current.symbol) == product) return current
-    return available.firstOrNull { candidate ->
-        candidate.isContinuous && pineFuturesProduct(candidate.symbol) == product
-    }
-}
-
 /** A single chart update owns the snapshots and all computed target expressions. No data is written to disk. */
 internal class PineSecurityContext(
     val feeds: Map<Timeframe, List<Candle>>,
@@ -88,7 +64,7 @@ internal class PineSecurityContext(
         val intervals by lazy(LazyThreadSafetyMode.NONE, windows)
     }
 
-    private class PreparedFeed(val input: List<Candle>, val frame: Timeframe, val symbol: String,
+    private class PreparedFeed(val input: List<Candle>, val frame: Timeframe, val instrument: Instrument,
         val acceptPartial: Boolean, val limit: Int, val bars: PreparedBars)
 
     private val results = mutableMapOf<PineTargetSite, TargetResult>()
@@ -281,11 +257,11 @@ internal class PineSecurityContext(
         val source = target.sourceFrame
         val sameFeed = source == chartFrame
         val input = if (sameFeed) chartBars else requireFeed(source, instrument.symbol, false, line)
-        val data = prepareBars(input, source, instrument.symbol, sameFeed || source in replayPartialFrames, checkCancelled, historyLimit)
+        val data = prepareBars(input, source, instrument, sameFeed || source in replayPartialFrames, checkCancelled, historyLimit)
         val end = data.intervals.indexOfFirst { it.start >= latest }.let { if (it < 0) data.candles.size else it }
         val candles = data.candles.subList(0, end)
         if (!target.aggregated) return candles to data.intervals.subList(0, end)
-        val entries = pineAggregateCalendar(candles, target, instrument.symbol, regular, latest, line)
+        val entries = pineAggregateCalendar(candles, target, instrument.symbol, regular, latest, line, usesCmeElectronicSession(instrument))
         return entries.map { it.candle } to entries.map { it.window }
     }
 
@@ -325,9 +301,9 @@ internal class PineSecurityContext(
             PreparedBars(input.subList(start, end), { intervals[end - 1] }) { intervals.subList(start, end) }
         }
         val data = supplied ?: preparedFeeds.firstOrNull {
-            it.input === input && it.frame == source && it.symbol == instrument.symbol && it.acceptPartial == acceptPartial && it.limit == limit
-        }?.bars ?: prepareBars(input, source, instrument.symbol, acceptPartial, checkCancelled, limit).also {
-            if (preparedFeeds.size < 32) preparedFeeds.add(PreparedFeed(input, source, instrument.symbol, acceptPartial, limit, it))
+            it.input === input && it.frame == source && it.instrument == instrument && it.acceptPartial == acceptPartial && it.limit == limit
+        }?.bars ?: prepareBars(input, source, instrument, acceptPartial, checkCancelled, limit).also {
+            if (preparedFeeds.size < 32) preparedFeeds.add(PreparedFeed(input, source, instrument, acceptPartial, limit, it))
         }
         val expressionSite = scopeKey to call.id
         fun createPlan() = pineSecurityScript(origin.script, expression, scopeKey, call)
@@ -345,7 +321,8 @@ internal class PineSecurityContext(
             targetCache != null && !target.aggregated && !script.usesWallClock && !plan.nested && supplied == null -> {
                 val confirmed = asOf == null || data.lastInterval.end <= asOf
                 val signature = PineTargetSignature(origin.script, instrument, regular, electronic, confirmed,
-                    foreground, background, inputs, replay)
+                    foreground, background, inputs, replay,
+                    mainTickerId = origin.instrument.symbol, mainPeriod = origin.resolution.period)
                 targetCache.series(site, signature, data.candles, ::evaluate)
             }
             else -> evaluate()
@@ -361,7 +338,8 @@ internal class PineSecurityContext(
         val bars: List<Candle>
         val intervals: List<PineSecurityWindow>
         if (target.aggregated && !alreadyAggregated) {
-            val entries = pineAggregateCalendar(source.candles, target, instrument.symbol, regular, asOf, call.line)
+            val entries = pineAggregateCalendar(source.candles, target, instrument.symbol, regular, asOf, call.line,
+                usesCmeElectronicSession(instrument))
             bars = entries.map { it.candle }
             intervals = entries.map { it.window }
         } else {
@@ -389,11 +367,11 @@ internal class PineSecurityContext(
         return windows to data
     }
 
-    private fun prepareBars(input: List<Candle>, source: Timeframe, symbol: String, acceptPartial: Boolean,
+    private fun prepareBars(input: List<Candle>, source: Timeframe, instrument: Instrument, acceptPartial: Boolean,
         checkCancelled: () -> Unit, limit: Int): PreparedBars {
         val ordered = if ((1 until input.size).any { input[it - 1].timeMs >= input[it].timeMs })
             input.sortedBy { it.timeMs }.distinctBy { it.timeMs } else input
-        val cursor = PineSecurityWindows(symbol, regular, electronic)
+        val cursor = PineSecurityWindows(instrument, regular, electronic)
         if (!replay || asOf == null) {
             val bars = pineReplaySample(ordered, limit)
             return PreparedBars(bars, { cursor.window(bars.last(), source) }) { bars.map { cursor.window(it, source) } }
@@ -418,16 +396,16 @@ internal class PineSecurityContext(
 
     fun chartWindow(chartBars: List<Candle>, index: Int, chartFrame: Timeframe, instrument: Instrument): PineSecurityWindow {
         val cached = chartWindows
-        val windows = if (cached != null && cached.bars === chartBars && cached.frame == chartFrame && cached.symbol == instrument.symbol)
-            cached else PineChartWindows(chartBars, chartFrame, instrument.symbol, regular, electronic).also { chartWindows = it }
+        val windows = if (cached != null && cached.bars === chartBars && cached.frame == chartFrame && cached.instrument == instrument)
+            cached else PineChartWindows(chartBars, chartFrame, instrument, regular, electronic).also { chartWindows = it }
         return windows.window(index)
     }
 }
 
 private class PineChartWindows(
-    val bars: List<Candle>, val frame: Timeframe, val symbol: String, regular: Boolean, electronic: Boolean,
+    val bars: List<Candle>, val frame: Timeframe, val instrument: Instrument, regular: Boolean, electronic: Boolean,
 ) {
-    private val cursor = PineSecurityWindows(symbol, regular, electronic)
+    private val cursor = PineSecurityWindows(instrument, regular, electronic)
     private val indices = IntArray(2) { -1 }
     private val recent = arrayOfNulls<PineSecurityWindow>(2)
 
@@ -446,8 +424,8 @@ private class PineChartWindows(
     }
 }
 
-private class PineSecurityWindows(symbol: String, private val regular: Boolean, private val electronic: Boolean) {
-    private val cme = usesCmeElectronicSession(symbol)
+private class PineSecurityWindows(instrument: Instrument, private val regular: Boolean, private val electronic: Boolean) {
+    private val cme = usesCmeElectronicSession(instrument)
     private var session: CmeElectronicSession? = null
 
     fun window(bar: Candle, frame: Timeframe): PineSecurityWindow =
@@ -479,9 +457,14 @@ internal fun pineSecurityWindow(bar: Candle, frame: Timeframe, symbol: String, r
         !regular && (frame == Timeframe.D1 || electronic && frame.seconds < Timeframe.DAY) && usesCmeElectronicSession(symbol),
         ::cmeElectronicSessionAt)
 
+internal fun pineSecurityWindow(bar: Candle, frame: Timeframe, instrument: Instrument, regular: Boolean, electronic: Boolean): PineSecurityWindow =
+    pineSecurityWindow(bar, frame, regular, electronic,
+        !regular && (frame == Timeframe.D1 || electronic && frame.seconds < Timeframe.DAY) && usesCmeElectronicSession(instrument),
+        ::cmeElectronicSessionAt)
+
 private val pineChicago = TimeZone.of("America/Chicago")
 
-private inline fun pineSecurityWindow(bar: Candle, frame: Timeframe, regular: Boolean, electronic: Boolean,
+internal inline fun pineSecurityWindow(bar: Candle, frame: Timeframe, regular: Boolean, electronic: Boolean,
     cme: Boolean, sessionAt: (Long) -> CmeElectronicSession?): PineSecurityWindow {
     if (frame == Timeframe.D1 && !regular && cme) {
         val date = Instant.fromEpochMilliseconds(bar.timeMs).toLocalDateTime(TimeZone.UTC).date
