@@ -35,15 +35,18 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
 
     /** Keep bars evicted by the rolling recent window while a user is looking at older pages. */
     fun retainDisplaced(current: List<Candle>) {
-        val first = current.firstOrNull()?.timeMs
-        if (older.isNotEmpty() && first != null && previous.isNotEmpty() && first > previous.first().timeMs) {
+        val first = current.firstOrNull()?.timeMs ?: return
+        if (older.isNotEmpty() && previous.isNotEmpty() && first > previous.first().timeMs) {
             val displaced = previous.takeWhile { it.timeMs < first }
             if (displaced.isNotEmpty()) older = mergeCandleHistory(older, displaced)
         }
         previous = current
     }
 
-    fun displayed(recent: List<Candle>): List<Candle> = if (older.isEmpty()) recent else mergeCandleHistory(older, recent)
+    fun displayed(recent: List<Candle>): List<Candle> {
+        val available = recent.ifEmpty { previous }
+        return if (older.isEmpty()) available else mergeCandleHistory(older, available)
+    }
 
     fun request(before: Long) {
         if (before <= earliest || job?.isActive == true || attempted == before) return

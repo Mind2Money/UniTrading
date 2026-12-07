@@ -1,31 +1,46 @@
 package com.unitrading.chart
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unitrading.broker.Candle
 import com.unitrading.chart.pine.PineDrawing
+import com.unitrading.chart.pine.PineCandlePlot
+import com.unitrading.chart.pine.PineFill
 import com.unitrading.chart.pine.PineExtend
 import com.unitrading.chart.pine.PineLevel
 import com.unitrading.chart.pine.PineLocation
 import com.unitrading.chart.pine.PineMark
 import com.unitrading.chart.pine.PinePlot
 import com.unitrading.chart.pine.PinePlotStyle
+import com.unitrading.chart.pine.PinePolylineVertex
 import com.unitrading.chart.pine.PineResult
 import com.unitrading.chart.pine.PineShape
 import com.unitrading.chart.pine.PineStroke
+import com.unitrading.chart.pine.PineTextAlign
+import com.unitrading.chart.pine.PineTextVertical
+import com.unitrading.chart.pine.pineChineseDrawingText
+import com.unitrading.chart.pine.pineChineseHelp
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -54,7 +69,7 @@ private fun IntRange.intersect(other: IntRange) = maxOf(first, other.first)..min
 private fun PineExtend.leftward() = this == PineExtend.LEFT || this == PineExtend.BOTH
 private fun PineExtend.rightward() = this == PineExtend.RIGHT || this == PineExtend.BOTH
 private fun Float.validSize() = isFinite() && this > 0f
-private fun PinePlot.isLine() = style == PinePlotStyle.LINE || style == PinePlotStyle.LINE_BREAK
+private fun PinePlot.isLine() = style == PinePlotStyle.LINE || style == PinePlotStyle.LINE_BREAK || style == PinePlotStyle.STEPLINE
 private fun PinePlot.hasBaseline() = style == PinePlotStyle.COLUMNS || style == PinePlotStyle.HISTOGRAM
 
 /** Invert the offset without wrapping at the ends of Int. The source index may be outside the visible loaded range. */
@@ -69,7 +84,8 @@ private inline fun PinePlot.forEachSegment(slots: IntRange, work: PineGeometryBu
     if (slots.isEmpty() || values.size < 2 || slots.last < offset || slots.first.toLong() > values.lastIndex.toLong() + offset) return
     val first = (slots.first.toLong() - offset).coerceIn(0, values.size.toLong()).toInt()
     val last = (slots.last.toLong() - offset).coerceIn(-1, values.lastIndex.toLong()).toInt()
-    val bridge = style == PinePlotStyle.LINE
+    val stepped = style == PinePlotStyle.STEPLINE
+    val bridge = style == PinePlotStyle.LINE || stepped
     // Take a neighbor on either side of the visible window, even if a LINE gap straddles that edge.
     var before = first - 1
     while (bridge && before >= 0 && !values[before].isFinite()) {
@@ -85,16 +101,27 @@ private inline fun PinePlot.forEachSegment(slots: IntRange, work: PineGeometryBu
     for (index in maxOf(0, before)..minOf(values.lastIndex, after)) {
         if (work?.take() == false) return
         val value = values[index]
+        val color = colors.getOrNull(index).visibleColor()
         if (!value.isFinite()) {
-            if (!bridge) previous = -1
+            if (!bridge || stepped && color == null) previous = -1
             continue
         }
-        val color = colors.getOrNull(index).visibleColor()
         if (color == null) {
             previous = -1
             continue
         }
-        if (previous >= 0) emit(previous.toDouble() + offset, values[previous], index.toDouble() + offset, value, color)
+        if (previous >= 0) {
+            val left = previous.toDouble() + offset
+            val right = index.toDouble() + offset
+            val prior = values[previous]
+            if (stepped && prior != value) {
+                if (work?.take(2) == false) return
+                val middle = (left + right) / 2
+                emit(left, prior, middle, prior, colors.getOrNull(previous).visibleColor() ?: color)
+                emit(middle, prior, middle, value, color)
+                emit(middle, value, right, value, color)
+            } else emit(left, prior, right, value, color)
+        }
         previous = index
     }
 }
@@ -106,19 +133,18 @@ private fun mix(a: Double, b: Double, t: Double): Double = when {
     else -> a + (b - a) * t
 }
 
-/** Fill colors belong to destination bars; plot values are independently unshifted. Two neighboring
- * samples are needed so a fill never bridges an NA, even if its boundary is an ordinary LINE plot. */
+/** Fill colors belong to destination bars; plot values are independently unshifted. */
 private inline fun PineResult.forEachBand(
     slots: IntRange, work: PineGeometryBudget? = null,
-    emit: (Int, Double, Double, Double, Double, Double, Double, Int) -> Unit,
+    emit: (Int, Double, Double, Double, Double, Double, Double, Int, Int) -> Unit,
 ) {
     if (fills.isEmpty() || slots.isEmpty() || work?.exhausted == true) return
     val plotsById = plots.associateBy { it.id }
     val levelsById = levels.associateBy { it.id }
     for ((fillIndex, fill) in fills.withIndex()) {
         if (work?.exhausted == true) break
-        val first = fillEndpoint(plotsById[fill.first], levelsById[fill.first]) ?: continue
-        val second = fillEndpoint(plotsById[fill.second], levelsById[fill.second]) ?: continue
+        val first = fillEndpoint(plotsById[fill.first], levelsById[fill.first], fill.fillGaps) ?: continue
+        val second = fillEndpoint(plotsById[fill.second], levelsById[fill.second], fill.fillGaps) ?: continue
         val from = maxOf(-1L, slots.first.toLong() - 1).toInt()
         val until = minOf(fill.colors.lastIndex, slots.last)
         for (index in from..until) {
@@ -133,29 +159,40 @@ private inline fun PineResult.forEachBand(
             if (!a1.isFinite() || !a2.isFinite() || !b1.isFinite() || !b2.isFinite()) continue
             val a = index.toDouble()
             val b = a + 1.0
-            if (leftColor != null && leftColor == rightColor) {
+            if (leftColor != null && leftColor == rightColor && fill.gradient == null) {
                 if (work?.take() == false) return
-                emit(fillIndex, a, a1, b1, b, a2, b2, leftColor)
+                emit(fillIndex, a, a1, b1, b, a2, b2, leftColor, index)
             } else {
                 val midA = mix(a1, a2, .5)
                 val midB = mix(b1, b2, .5)
                 if (leftColor != null) {
                     if (work?.take() == false) return
-                    emit(fillIndex, a, a1, b1, a + .5, midA, midB, leftColor)
+                    emit(fillIndex, a, a1, b1, a + .5, midA, midB, leftColor, index)
                 }
                 if (rightColor != null) {
                     if (work?.take() == false) return
-                    emit(fillIndex, a + .5, midA, midB, b, a2, b2, rightColor)
+                    emit(fillIndex, a + .5, midA, midB, b, a2, b2, rightColor, index + 1)
                 }
             }
         }
     }
 }
 
-private fun fillEndpoint(plot: PinePlot?, level: PineLevel?): ((Int) -> Double)? = when {
-    plot != null -> { target ->
-        val source = target.toLong() - plot.offset
-        if (source >= 0 && source < plot.values.size) plot.values[source.toInt()] else Double.NaN
+private fun fillEndpoint(plot: PinePlot?, level: PineLevel?, fillGaps: Boolean): ((Int) -> Double)? = when {
+    plot != null -> {
+        val values = if (fillGaps) {
+            var last = Double.NaN
+            DoubleArray(plot.values.size) { index ->
+                val value = plot.values[index]
+                if (value.isFinite()) last = value
+                last
+            }
+        } else plot.values
+        val endpoint: (Int) -> Double = { target ->
+            val source = target.toLong() - plot.offset
+            if (source >= 0 && source < values.size) values[source.toInt()] else Double.NaN
+        }
+        endpoint
     }
     level != null -> { _ -> level.value }
     else -> null
@@ -182,6 +219,44 @@ private fun visibleLineValues(
     val distance = end - start
     if (!distance.isFinite()) return null
     return mix(startValue, endValue, (lo - start) / distance) to mix(startValue, endValue, (hi - start) / distance)
+}
+
+private fun lineFillPolygon(
+    drawing: PineDrawing.LineFill, window: IndexWindow,
+    x: (Double, Boolean) -> Double?, y: (Double) -> Double,
+): List<PinePolylineVertex> {
+    fun endpoints(line: PineDrawing.Line): Pair<PinePolylineVertex, PinePolylineVertex>? {
+        val first = PinePolylineVertex(x(line.x1, line.byTime) ?: return null, y(line.y1))
+        val second = PinePolylineVertex(x(line.x2, line.byTime) ?: return null, y(line.y2))
+        if (!first.x.isFinite() || !first.y.isFinite() || !second.x.isFinite() || !second.y.isFinite()) return null
+        return if (first.x <= second.x) first to second else second to first
+    }
+    val (a, b) = endpoints(drawing.first) ?: return emptyList()
+    val (c, d) = endpoints(drawing.second) ?: return emptyList()
+    fun at(first: PinePolylineVertex, second: PinePolylineVertex, x: Double) =
+        PinePolylineVertex(x, mix(first.y, second.y, (x - first.x) / (second.x - first.x)))
+
+    val canExtend = a.x < b.x && c.x < d.x
+    val extendLeft = canExtend && drawing.first.extend.leftward() && drawing.second.extend.leftward()
+    val extendRight = canExtend && drawing.first.extend.rightward() && drawing.second.extend.rightward()
+    val left = minOf(window.left, a.x, c.x)
+    val right = maxOf(window.right, b.x, d.x)
+    val vertices = listOf(
+        if (extendLeft) at(a, b, left) else a,
+        if (extendRight) at(a, b, right) else b,
+        if (extendRight) at(c, d, right) else d,
+        if (extendLeft) at(c, d, left) else c,
+    )
+    fun List<PinePolylineVertex>.clip(edge: Double, minimum: Boolean): List<PinePolylineVertex> = buildList {
+        fun inside(point: PinePolylineVertex) = if (minimum) point.x >= edge else point.x <= edge
+        for (index in this@clip.indices) {
+            val first = this@clip[(index + this@clip.size - 1) % this@clip.size]
+            val second = this@clip[index]
+            if (inside(first) != inside(second)) add(at(first, second, edge))
+            if (inside(second)) add(second)
+        }
+    }
+    return vertices.clip(window.left, true).clip(window.right, false)
 }
 
 private fun hasMarker(shape: PineShape, color: Int?) = shape != PineShape.TEXT && color.visibleColor() != null
@@ -248,10 +323,19 @@ internal fun pineValueBounds(
     for (level in result.levels) {
         if (level.displayed && level.color.visibleColor() != null && level.width.validSize()) include(level.value)
     }
-    result.forEachBand(slots) { _, x1, a1, b1, x2, a2, b2, _ ->
+    result.forEachBand(slots) { _, x1, a1, b1, x2, a2, b2, _, _ ->
         if (x1 < window.right && x2 > window.left) {
             includeLine(x1, a1, x2, a2)
             includeLine(x1, b1, x2, b2)
+        }
+    }
+    for (plot in result.candlePlots) {
+        if (!plot.displayed) continue
+        for (index in slots.intersect(range)) {
+            if (plot.colors.getOrNull(index).visibleColor() == null && plot.wickColors.getOrNull(index).visibleColor() == null &&
+                plot.borderColors.getOrNull(index).visibleColor() == null) continue
+            include(plot.lows.getOrNull(index) ?: Double.NaN)
+            include(plot.highs.getOrNull(index) ?: Double.NaN)
         }
     }
     for (i in result.marks.markSlots(slots)) {
@@ -262,6 +346,10 @@ internal fun pineValueBounds(
     for (drawing in result.drawings) {
         fun index(x: Double, byTime: Boolean) = pineLocalIndex(x, byTime, candles, periodMs, barOrigin)
         when (drawing) {
+            is PineDrawing.LineFill -> {
+                if (drawing.color.visibleColor() == null) continue
+                lineFillPolygon(drawing, window, ::index) { it }.forEach { include(it.y) }
+            }
             is PineDrawing.Line -> {
                 if (drawing.color.visibleColor() == null || !drawing.width.validSize()) continue
                 val a = index(drawing.x1, drawing.byTime) ?: continue
@@ -290,6 +378,22 @@ internal fun pineValueBounds(
                     !hasMarker(drawing.shape, drawing.color) && !hasText(drawing.text, drawing.textColor)) continue
                 val anchor = index(drawing.x, drawing.byTime) ?: continue
                 if (window.contains(anchor)) include(drawing.y)
+            }
+            is PineDrawing.Polyline -> {
+                if (drawing.color.visibleColor() == null && drawing.fill.visibleColor() == null) continue
+                val points = drawing.vertices.mapNotNull { point ->
+                    index(point.x, drawing.byTime)?.let { PinePolylineVertex(it, point.y) }
+                }
+                points.polylineEdges(drawing.closed) { previous, a, b, next ->
+                    if (drawing.curved) {
+                        val c1 = polylineControl(a, b, previous)
+                        val c2 = polylineControl(b, a, next)
+                        if (window.overlaps(minOf(a.x, b.x, c1.x, c2.x), maxOf(a.x, b.x, c1.x, c2.x))) {
+                            include(minOf(a.y, b.y, c1.y, c2.y))
+                            include(maxOf(a.y, b.y, c1.y, c2.y))
+                        }
+                    } else includeLine(a.x, a.y, b.x, b.y)
+                }
             }
         }
     }
@@ -367,10 +471,13 @@ internal fun DrawScope.drawPineBackground(
 private fun DrawScope.pineStrokeWidth(width: Float): Float =
     if (width.validSize()) width.coerceAtMost(100f).dp.toPx().takeIf { it.validSize() } ?: 0f else 0f
 
-private fun DrawScope.pineEffect(pattern: PineStroke, width: Float): PathEffect? = when (pattern) {
+private fun DrawScope.pineEffect(pattern: PineStroke, width: Float, distance: Double = 0.0): PathEffect? = when (pattern) {
     PineStroke.SOLID -> null
-    PineStroke.DASHED -> PathEffect.dashPathEffect(floatArrayOf(maxOf(width * 4, 6.dp.toPx()), maxOf(width * 3, 4.dp.toPx())))
-    PineStroke.DOTTED -> PathEffect.dashPathEffect(floatArrayOf(width, width * 3))
+    PineStroke.DASHED, PineStroke.DOTTED -> {
+        val dash = if (pattern == PineStroke.DASHED) maxOf(width * 4, 6.dp.toPx()) else width
+        val gap = if (pattern == PineStroke.DASHED) maxOf(width * 3, 4.dp.toPx()) else width * 3
+        PathEffect.dashPathEffect(floatArrayOf(dash, gap), (distance % (dash + gap)).toFloat())
+    }
 }
 
 /** Share one of these across scripts in a pane on each paint pass. Shapes do not consume this text-only budget. */
@@ -401,7 +508,8 @@ internal class PineGeometryBudget(limit: Int = 16_000) {
 
 private fun PineShape.geometryCost() = when (this) {
     PineShape.ARROW_UP, PineShape.ARROW_DOWN -> 4
-    PineShape.CROSS, PineShape.X_CROSS, PineShape.LABEL_UP, PineShape.LABEL_DOWN, PineShape.FLAG -> 3
+    PineShape.CROSS, PineShape.X_CROSS, PineShape.LABEL_UP, PineShape.LABEL_DOWN, PineShape.LABEL_LEFT, PineShape.LABEL_RIGHT,
+    PineShape.LABEL_UPPER_LEFT, PineShape.LABEL_UPPER_RIGHT, PineShape.LABEL_LOWER_LEFT, PineShape.LABEL_LOWER_RIGHT, PineShape.FLAG -> 3
     PineShape.TEXT -> 1
     else -> 2
 }
@@ -424,6 +532,7 @@ internal fun DrawScope.drawPineVisuals(
     left: Float, right: Float, top: Float, bottom: Float, step: Float, textMeasurer: TextMeasurer,
     priceFactor: Double = 1.0, barOrigin: Int = 0, textBudget: PineTextBudget = PineTextBudget(),
     geometryBudget: PineGeometryBudget = PineGeometryBudget(), nonPositiveBaselineY: Float = Float.NaN,
+    tooltip: PineTooltipHover? = null,
     x: (Double) -> Float, y: (Double) -> Float,
 ) {
     val window = PineWindow(left, right, top, bottom)
@@ -434,9 +543,11 @@ internal fun DrawScope.drawPineVisuals(
         var firstDrawing = drawings.size
         while (firstDrawing > 0) {
             val cost = when (val drawing = drawings[firstDrawing - 1]) {
-                is PineDrawing.Line -> 1
+                is PineDrawing.Line -> 1 + drawing.arrows.count
+                is PineDrawing.LineFill -> 1
                 is PineDrawing.Box -> 6 // four edges, fill, text
                 is PineDrawing.Label -> drawing.shape.geometryCost()
+                is PineDrawing.Polyline -> drawing.vertices.size + 1 + drawing.arrows.count
             }
             if (!geometryBudget.take(cost)) break
             firstDrawing--
@@ -448,7 +559,7 @@ internal fun DrawScope.drawPineVisuals(
         val visibleMarks = result.marks.markSlots(slots)
         var firstMark = visibleMarks.last + 1
         // Do not let a run of markers crowd out all plot data. The newest marks get the available space.
-        val hasPlots = result.plots.any { it.displayed }
+        val hasPlots = result.plots.any { it.displayed } || result.candlePlots.any { it.displayed }
         val markLimit = if (!hasPlots && result.fills.isEmpty()) geometryBudget.remaining else geometryBudget.remaining / 3
         var markWork = 0
         while (firstMark > visibleMarks.first) {
@@ -457,34 +568,40 @@ internal fun DrawScope.drawPineVisuals(
             markWork += cost
             firstMark--
         }
-        // Dense fills are optional when the cap is hit; leave at least half of the remaining work for plot strokes.
-        if (result.fills.isNotEmpty() && !geometryBudget.exhausted) {
-            val fillLimit = if (hasPlots) geometryBudget.remaining / 2 else geometryBudget.remaining
-            val fillBudget = PineGeometryBudget(fillLimit)
-            drawPineBands(this@drawPineVisuals, result, slots, fillBudget, x, y)
-            geometryBudget.take(fillLimit - fillBudget.remaining)
+        val fillBudget = PineGeometryBudget(if (hasPlots) geometryBudget.remaining / 2 else geometryBudget.remaining)
+        fun paintFill(fill: PineFill) {
+            if (geometryBudget.exhausted || fillBudget.exhausted) return
+            val before = fillBudget.remaining
+            drawPineBands(this@drawPineVisuals, result.copy(fills = listOf(fill)), slots, fillBudget, x, y)
+            geometryBudget.take(before - fillBudget.remaining)
         }
-        for (i in 0 until levelCount) {
-            val level = levels[i]
-            val color = level.color.visibleColor() ?: continue
+        fun paintLevel(level: PineLevel) {
+            val color = level.color.visibleColor() ?: return
             val width = pineStrokeWidth(level.width)
-            if (!level.displayed || !width.validSize() || !level.value.isFinite()) continue
+            if (!level.displayed || !width.validSize() || !level.value.isFinite()) return
             val row = y(level.value)
             segment(left, row, right, row, Color(color), width, pineEffect(level.pattern, width))
         }
-        for (plot in result.plots) {
-            if (geometryBudget.exhausted) break
-            if (!plot.displayed) continue
+        fun paintPlot(plot: PinePlot) {
+            if (geometryBudget.exhausted || !plot.displayed) return
             val width = pineStrokeWidth(plot.width)
-            if (!width.validSize()) continue
+            if (!width.validSize()) return
             if (plot.isLine()) {
+                var distance = 0.0
+                var previous = Offset.Unspecified
                 plot.forEachSegment(slots, geometryBudget) { x1, y1, x2, y2, color ->
-                    segment(x(x1), y(y1), x(x2), y(y2), Color(color), width)
+                    val start = Offset(x(x1), y(y1))
+                    val end = Offset(x(x2), y(y2))
+                    if (previous != start) distance = 0.0
+                    segment(start.x, start.y, end.x, end.y, Color(color), width, pineEffect(plot.pattern, width, distance))
+                    if (plot.pattern != PineStroke.SOLID && start.x.isFinite() && start.y.isFinite() && end.x.isFinite() && end.y.isFinite())
+                        distance += kotlin.math.hypot(end.x.toDouble() - start.x, end.y.toDouble() - start.y)
+                    previous = end
                 }
-                continue
+                return
             }
             val baseline = if (plot.hasBaseline()) pineBaselineY(plot.baseline, nonPositiveBaselineY, y) else Float.NaN
-            if (plot.hasBaseline() && !baseline.isFinite()) continue
+            if (plot.hasBaseline() && !baseline.isFinite()) return
             val targets = if (plot.offset == 0) slots.intersect(range) else slots
             val cost = if (plot.style == PinePlotStyle.CROSS) 2 else 1
             for (index in plot.sourceSlots(targets)) {
@@ -509,6 +626,33 @@ internal fun DrawScope.drawPineVisuals(
                 }
             }
         }
+        fun paintCandles(plot: PineCandlePlot) {
+            if (!plot.displayed) return
+            val half = maxOf(0.5f, step * .35f)
+            val width = maxOf(1f, minOf(step * .12f, 2f))
+            for (index in slots.intersect(range)) {
+                val open = plot.opens.getOrNull(index) ?: continue
+                val high = plot.highs.getOrNull(index) ?: continue
+                val low = plot.lows.getOrNull(index) ?: continue
+                val close = plot.closes.getOrNull(index) ?: continue
+                if (!open.isFinite() || !high.isFinite() || !low.isFinite() || !close.isFinite()) continue
+                val fill = plot.colors.getOrNull(index).visibleColor()
+                val wick = plot.wickColors.getOrNull(index).visibleColor()
+                val border = plot.borderColors.getOrNull(index).visibleColor()
+                if (fill == null && wick == null && border == null) continue
+                if (!geometryBudget.take(6)) break
+                val px = x(index.toDouble()); val openY = y(open); val closeY = y(close)
+                if (!px.isFinite() || !openY.isFinite() || !closeY.isFinite()) continue
+                wick?.let { segment(px, y(high), px, y(low), Color(it), width) }
+                val a = minOf(openY, closeY); val b = maxOf(maxOf(openY, closeY), a + 1f)
+                fill?.let { rect(Color(it), px - half, a, px + half, b) }
+                border?.let {
+                    val color = Color(it)
+                    segment(px - half, a, px + half, a, color, width); segment(px - half, b, px + half, b, color, width)
+                    segment(px - half, a, px - half, b, color, width); segment(px + half, a, px + half, b, color, width)
+                }
+            }
+        }
         // Measure newest visible object text first, then newest plot marks. Replay the original paint order below.
         fun index(value: Double, byTime: Boolean) = pineLocalIndex(value, byTime, candles, periodMs, barOrigin)
         val layouts = HashMap<Int, TextLayoutResult>()
@@ -527,7 +671,7 @@ internal fun DrawScope.drawPineVisuals(
                     val anchor = index(drawing.x, drawing.byTime) ?: continue
                     val value = pineLabelValue(drawing, anchor, candles, priceFactor, barOrigin)
                     measureMarkerText(this@drawPineVisuals, x(anchor), value, drawing.location, drawing.size, drawing.onPrice,
-                        drawing.text, drawing.textColor, textMeasurer, textBudget, y)
+                        drawing.text, drawing.textColor, textMeasurer, textBudget, y, drawing.textAlign, drawing.monospace, drawing.textFormatting)
                 }
                 else -> null
             }
@@ -542,21 +686,61 @@ internal fun DrawScope.drawPineVisuals(
                 mark.onPrice, mark.text, mark.textColor, textMeasurer, textBudget, y)
             if (layout != null) markLayouts[i] = layout
         }
-        for (i in firstMark..visibleMarks.last) {
-            val mark = result.marks[i]
-            drawMarkerIn(this@drawPineVisuals, x(mark.index.toDouble()), mark.value, mark.location, mark.shape,
-                mark.color, mark.size, mark.onPrice, markLayouts[i], y)
+        fun paintMarks(site: Int? = null) {
+            for (i in firstMark..visibleMarks.last) {
+                val mark = result.marks[i]
+                if (site != null && mark.siteId != site) continue
+                drawMarkerIn(this@drawPineVisuals, x(mark.index.toDouble()), mark.value, mark.location, mark.shape,
+                    mark.color, mark.size, mark.onPrice, markLayouts[i], y)
+            }
+        }
+        if (result.explicitPlotZorder && result.visualOrder.isNotEmpty()) {
+            val plots = result.plots.associateBy { it.id }
+            val candlesById = result.candlePlots.associateBy { it.id }
+            val fills = result.fills.associateBy { it.id }
+            val displayedLevels = levels.take(levelCount).associateBy { it.id }
+            for (id in result.visualOrder) {
+                fills[id]?.let(::paintFill)
+                displayedLevels[id]?.let(::paintLevel)
+                plots[id]?.let(::paintPlot)
+                candlesById[id]?.let(::paintCandles)
+                paintMarks(id)
+            }
+        } else {
+            result.fills.forEach(::paintFill)
+            levels.take(levelCount).forEach(::paintLevel)
+            result.plots.forEach(::paintPlot)
+            result.candlePlots.forEach(::paintCandles)
+            paintMarks()
         }
         for (i in firstDrawing..drawings.lastIndex) {
             when (val drawing = drawings[i]) {
+                is PineDrawing.LineFill -> {
+                    val color = drawing.color.visibleColor() ?: continue
+                    val vertices = lineFillPolygon(drawing, IndexWindow(left.toDouble(), right.toDouble()),
+                        { value, byTime -> index(value, byTime)?.let(x)?.toDouble() }, { value -> y(value).toDouble() })
+                    if (vertices.size < 3 || vertices.any { !it.y.isFinite() }) continue
+                    val limit = 8.0 * (bottom - top)
+                    val path = Path().apply {
+                        for ((vertex, point) in vertices.withIndex()) {
+                            val row = point.y.coerceIn(top - limit, bottom + limit).toFloat()
+                            if (vertex == 0) moveTo(point.x.toFloat(), row) else lineTo(point.x.toFloat(), row)
+                        }
+                        close()
+                    }
+                    drawPath(path, Color(color))
+                }
                 is PineDrawing.Line -> {
                     val color = drawing.color.visibleColor() ?: continue
                     val width = pineStrokeWidth(drawing.width)
                     if (!width.validSize() || !drawing.y1.isFinite() || !drawing.y2.isFinite()) continue
                     val a = index(drawing.x1, drawing.byTime) ?: continue
                     val b = index(drawing.x2, drawing.byTime) ?: continue
-                    segment(x(a), y(drawing.y1), x(b), y(drawing.y2), Color(color), width,
-                        pineEffect(drawing.pattern, width), drawing.extend)
+                    val from = Offset(x(a), y(drawing.y1))
+                    val to = Offset(x(b), y(drawing.y2))
+                    segment(from.x, from.y, to.x, to.y, Color(color), width, pineEffect(drawing.pattern, width), drawing.extend)
+                    if (drawing.arrows.first) drawPineArrow(from, to, Color(color), width)
+                    if (drawing.arrows.last) drawPineArrow(to, from, Color(color), width)
                 }
                 is PineDrawing.Box -> {
                     val a = index(drawing.left, drawing.byTime) ?: continue
@@ -567,11 +751,111 @@ internal fun DrawScope.drawPineVisuals(
                 is PineDrawing.Label -> {
                     val anchor = index(drawing.x, drawing.byTime) ?: continue
                     val value = pineLabelValue(drawing, anchor, candles, priceFactor, barOrigin)
+                    val hover: ((Rect) -> Unit)? = if (tooltip != null && drawing.tooltip.isNotBlank()) {
+                        { bounds -> tooltip.hit(bounds, Rect(left, top, right, bottom), drawing.tooltip) }
+                    } else null
                     drawMarkerIn(this@drawPineVisuals, x(anchor), value, drawing.location, drawing.shape, drawing.color,
-                        drawing.size, drawing.onPrice, layouts[i], y)
+                        drawing.size, drawing.onPrice, layouts[i], y, hover)
                 }
+                is PineDrawing.Polyline -> drawPinePolyline(drawing, { index(it, drawing.byTime)?.let(x) }, y)
             }
         }
+    }
+}
+
+private inline fun List<PinePolylineVertex>.polylineEdges(
+    closed: Boolean, edge: (PinePolylineVertex, PinePolylineVertex, PinePolylineVertex, PinePolylineVertex) -> Unit,
+) {
+    if (size < 2) return
+    val wrap = closed && size > 2
+    for (i in 0 until if (wrap) size else lastIndex) {
+        val next = (i + 1) % size
+        val previous = if (i > 0) i - 1 else if (wrap) lastIndex else 0
+        val following = if (next < lastIndex) next + 1 else if (wrap) 0 else lastIndex
+        edge(this[previous], this[i], this[next], this[following])
+    }
+}
+
+/** Tangents at each vertex are shared by its incoming and outgoing cubic segments. */
+private fun polylineControl(point: PinePolylineVertex, toward: PinePolylineVertex, away: PinePolylineVertex) =
+    PinePolylineVertex(point.x + toward.x / 6 - away.x / 6, point.y + toward.y / 6 - away.y / 6)
+
+private fun DrawScope.drawPinePolyline(drawing: PineDrawing.Polyline, x: (Double) -> Float?, y: (Double) -> Float) {
+    val outline = drawing.color.visibleColor()
+    val fill = drawing.fill.visibleColor()
+    if (outline == null && fill == null) return
+    val points = drawing.vertices.mapNotNull { vertex ->
+        val px = x(vertex.x) ?: return@mapNotNull null
+        val py = y(vertex.y)
+        if (px.isFinite() && py.isFinite()) PinePolylineVertex(px.toDouble(), py.toDouble()) else null
+    }
+    if (points.size < 2) return
+    val path = Path().apply {
+        val start = points.first()
+        moveTo(start.x.toFloat(), start.y.toFloat())
+        points.polylineEdges(drawing.closed) { previous, a, b, next ->
+            if (drawing.curved) {
+                val c1 = polylineControl(a, b, previous)
+                val c2 = polylineControl(b, a, next)
+                cubicTo(c1.x.toFloat(), c1.y.toFloat(), c2.x.toFloat(), c2.y.toFloat(), b.x.toFloat(), b.y.toFloat())
+            } else lineTo(b.x.toFloat(), b.y.toFloat())
+        }
+        if (drawing.closed) close()
+    }
+    if (fill != null && points.size >= 3) drawPath(path, Color(fill))
+    val width = pineStrokeWidth(drawing.width)
+    if (outline != null && width.validSize()) {
+        val ink = Color(outline)
+        drawPath(path, ink, style = Stroke(width, pathEffect = pineEffect(drawing.pattern, width)))
+        if (!drawing.closed) {
+            if (drawing.arrows.first) drawPineArrow(points[0].offset(), points[1].offset(), ink, width)
+            if (drawing.arrows.last) drawPineArrow(points.last().offset(), points[points.lastIndex - 1].offset(), ink, width)
+        }
+    }
+}
+
+private fun PinePolylineVertex.offset() = Offset(x.toFloat(), y.toFloat())
+
+private fun DrawScope.drawPineArrow(tip: Offset, away: Offset, color: Color, width: Float) {
+    val length = maxOf(7.dp.toPx(), width * 3f)
+    if (tip.x !in -length..size.width + length || tip.y !in -length..size.height + length) return
+    val arrow = pineArrowBase(tip, away, length) ?: return
+    drawPinePolygon(color, tip, arrow.first, arrow.second)
+}
+
+private fun pineArrowBase(tip: Offset, away: Offset, length: Float): Pair<Offset, Offset>? {
+    // Normalize in Double so a long, mostly offscreen line keeps its direction.
+    val dx = away.x.toDouble() - tip.x
+    val dy = away.y.toDouble() - tip.y
+    val distance = kotlin.math.hypot(dx, dy)
+    if (distance == 0.0 || !distance.isFinite()) return null
+    val along = minOf(distance, length.toDouble())
+    val base = Offset((tip.x + dx / distance * along).toFloat(), (tip.y + dy / distance * along).toFloat())
+    val normal = Offset((-dy / distance * along * .45).toFloat(), (dx / distance * along * .45).toFloat())
+    return (base + normal) to (base - normal)
+}
+
+internal class PineTooltipHover(private val pointer: Offset) {
+    private var content: String? = null
+
+    fun hit(bounds: Rect, clip: Rect, text: String) {
+        if (bounds.contains(pointer) && clip.contains(pointer)) content = pineChineseHelp(text)
+    }
+
+    fun draw(scope: DrawScope, measurer: TextMeasurer, fill: Color, ink: Color) = with(scope) {
+        val text = content ?: return@with
+        val padding = 6.dp.toPx()
+        val maxWidth = (minOf(size.width, 320.dp.toPx()) - 2 * padding).toInt()
+        val maxHeight = (size.height - 2 * padding).toInt()
+        if (maxWidth < 1 || maxHeight < 1) return@with
+        val layout = measurer.measure(text, TextStyle(color = ink, fontSize = 12.sp),
+            overflow = TextOverflow.Ellipsis, constraints = Constraints(maxWidth = maxWidth, maxHeight = maxHeight))
+        val box = Size(layout.size.width + 2 * padding, layout.size.height + 2 * padding)
+        val left = (pointer.x + padding).coerceIn(0f, (size.width - box.width).coerceAtLeast(0f))
+        val above = pointer.y - box.height - padding
+        val top = (if (above >= 0f) above else pointer.y + padding).coerceIn(0f, (size.height - box.height).coerceAtLeast(0f))
+        drawRoundRect(fill, Offset(left, top), box, CornerRadius(padding / 2))
+        drawText(layout, topLeft = Offset(left + padding, top + padding))
     }
 }
 
@@ -591,8 +875,18 @@ private fun DrawScope.drawPinePolygon(color: Color, a: Offset, b: Offset, c: Off
 private fun PineWindow.inMarkerWindow(x: Float, y: Float, pad: Float) =
     x.isFinite() && y.isFinite() && x in left - pad..right + pad && y in top - pad..bottom + pad
 
-private fun pineText(textMeasurer: TextMeasurer, text: String, color: Int, size: Float, maxWidth: Int): TextLayoutResult =
-    textMeasurer.measure(text.take(512), TextStyle(color = Color(color), fontSize = size.sp), overflow = TextOverflow.Ellipsis,
+internal fun pineObjectTextStyle(color: Int, size: Float, monospace: Boolean, formatting: Int,
+    align: TextAlign = TextAlign.Unspecified): TextStyle = TextStyle(
+    color = Color(color), fontSize = size.sp, textAlign = align,
+    fontFamily = FontFamily.Monospace.takeIf { monospace },
+    fontWeight = FontWeight.Bold.takeIf { formatting and 1 != 0 },
+    fontStyle = FontStyle.Italic.takeIf { formatting and 2 != 0 },
+)
+
+private fun pineText(textMeasurer: TextMeasurer, text: String, color: Int, size: Float, maxWidth: Int,
+    align: TextAlign = TextAlign.Unspecified, monospace: Boolean = false, formatting: Int = 0): TextLayoutResult =
+    textMeasurer.measure(text.take(512), pineObjectTextStyle(color, size, monospace, formatting, align),
+        overflow = TextOverflow.Ellipsis,
         maxLines = 4, constraints = Constraints(maxWidth = maxWidth.coerceIn(1, 2048)))
 
 private fun PineWindow.measureBoxText(
@@ -609,7 +903,8 @@ private fun PineWindow.measureBoxText(
     val padding = with(scope) { 3.dp.toPx() }
     val available = (b.toDouble() - a - 2 * padding).coerceAtMost(2048.0).toInt()
     if (available < 1 || !inMarkerWindow(a / 2f + b / 2f, c / 2f + d / 2f, maxOf(available / 2f, padding * 30)) || !budget.take()) return null
-    return pineText(textMeasurer, box.text, ink, 12f, available)
+    return pineText(textMeasurer, pineChineseDrawingText(box.text), ink, box.textSize, available,
+        monospace = box.monospace, formatting = box.textFormatting)
 }
 
 private fun PineWindow.markerRow(
@@ -626,6 +921,7 @@ private fun PineWindow.markerRow(
 private fun PineWindow.measureMarkerText(
     scope: DrawScope, px: Float, value: Double, location: PineLocation, size: Float, onPrice: Boolean,
     text: String, textColor: Int?, textMeasurer: TextMeasurer, budget: PineTextBudget, y: (Double) -> Float,
+    align: PineTextAlign? = null, monospace: Boolean = false, formatting: Int = 0,
 ): TextLayoutResult? {
     val ink = textColor.visibleColor() ?: return null
     if (text.isEmpty() || !size.validSize()) return null
@@ -636,7 +932,13 @@ private fun PineWindow.measureMarkerText(
     val row = markerRow(value, location, radius, gap, onPrice, y)
     val available = (right - left).coerceAtMost(512f).toInt()
     if (!inMarkerWindow(px, row, maxOf(radius * 6, available / 2f)) || !budget.take()) return null
-    return pineText(textMeasurer, text, ink, unit, available)
+    val textAlign = when (align) {
+        PineTextAlign.LEFT -> TextAlign.Left
+        PineTextAlign.CENTER -> TextAlign.Center
+        PineTextAlign.RIGHT -> TextAlign.Right
+        null -> TextAlign.Unspecified
+    }
+    return pineText(textMeasurer, pineChineseDrawingText(text), ink, unit, available, textAlign, monospace, formatting)
 }
 
 private fun PineWindow.drawPineBands(
@@ -652,7 +954,7 @@ private fun PineWindow.drawPineBands(
     }
     val lo = top - 1_000_000f
     val hi = bottom + 1_000_000f
-    result.forEachBand(slots, budget) { fill, i1, v1, w1, i2, v2, w2, argb ->
+    result.forEachBand(slots, budget) { fill, i1, v1, w1, i2, v2, w2, argb, sourceIndex ->
         val x1 = x(i1)
         val x2 = x(i2)
         if (!x1.isFinite() || !x2.isFinite() || x1 == x2 || maxOf(x1, x2) <= left || minOf(x1, x2) >= right) return@forEachBand
@@ -662,6 +964,23 @@ private fun PineWindow.drawPineBands(
         val b2 = y(w2)
         if (!a1.isFinite() || !b1.isFinite() || !a2.isFinite() || !b2.isFinite() ||
             maxOf(a1, b1, a2, b2) <= top || minOf(a1, b1, a2, b2) >= bottom) return@forEachBand
+        val gradient = result.fills[fill].gradient
+        if (gradient != null) {
+            flush()
+            val topValue = gradient.top.getOrNull(sourceIndex) ?: return@forEachBand
+            val bottomValue = gradient.bottom.getOrNull(sourceIndex) ?: return@forEachBand
+            val topColor = gradient.topColors.getOrNull(sourceIndex) ?: return@forEachBand
+            val bottomColor = gradient.bottomColors.getOrNull(sourceIndex) ?: return@forEachBand
+            val topY = y(topValue); val bottomY = y(bottomValue)
+            if (!topY.isFinite() || !bottomY.isFinite()) return@forEachBand
+            val path = Path().apply { addPinePolygon(Offset(x1, a1.coerceIn(lo, hi)), Offset(x2, a2.coerceIn(lo, hi)),
+                Offset(x2, b2.coerceIn(lo, hi)), Offset(x1, b1.coerceIn(lo, hi))) }
+            if (topY == bottomY) drawPath(path, Color(bottomColor)) else {
+                val colors = if (topY < bottomY) listOf(Color(topColor), Color(bottomColor)) else listOf(Color(bottomColor), Color(topColor))
+                drawPath(path, Brush.verticalGradient(colors, minOf(topY, bottomY), maxOf(topY, bottomY)))
+            }
+            return@forEachBand
+        }
         // One fill's slices occupy disjoint x intervals. Batch their colors, but never reorder different fills.
         if (fill != activeFill || contours == 128 || paths.size == 8 && argb !in paths) flush()
         activeFill = fill
@@ -697,7 +1016,18 @@ private fun PineWindow.drawBoxIn(
     if (text == null || a >= b || c >= d || b <= left || a >= right || d <= top || c >= bottom) return@with
     val centerX = a / 2f + b / 2f
     val centerY = c / 2f + d / 2f
-    val origin = Offset(centerX - text.size.width / 2f, centerY - text.size.height / 2f)
+    val padding = 3.dp.toPx()
+    val originX = when (box.textAlign) {
+        PineTextAlign.LEFT -> a + padding
+        PineTextAlign.CENTER -> centerX - text.size.width / 2f
+        PineTextAlign.RIGHT -> b - padding - text.size.width
+    }
+    val originY = when (box.textVertical) {
+        PineTextVertical.TOP -> c + padding
+        PineTextVertical.CENTER -> centerY - text.size.height / 2f
+        PineTextVertical.BOTTOM -> d - padding - text.size.height
+    }
+    val origin = Offset(originX, originY)
     if (!inMarkerWindow(centerX, centerY, maxOf(text.size.width, text.size.height).toFloat())) return@with
     clipRect(maxOf(left, a), maxOf(top, c), minOf(right, b), minOf(bottom, d)) { drawText(text, topLeft = origin) }
 }
@@ -705,6 +1035,7 @@ private fun PineWindow.drawBoxIn(
 private fun PineWindow.drawMarkerIn(
     scope: DrawScope, px: Float, value: Double, location: PineLocation, shape: PineShape, argb: Int?,
     size: Float, onPrice: Boolean, layout: TextLayoutResult?, y: (Double) -> Float,
+    onBounds: ((Rect) -> Unit)? = null,
 ) = with(scope) {
     val color = argb.visibleColor()?.let { Color(it) }?.takeUnless { shape == PineShape.TEXT }
     if (!size.validSize() || color == null && layout == null || !px.isFinite()) return@with
@@ -714,40 +1045,68 @@ private fun PineWindow.drawMarkerIn(
     val above = location == PineLocation.ABOVE_BAR
     val below = location == PineLocation.BELOW_BAR
     val row = markerRow(value, location, radius, gap, onPrice, y)
-    val label = shape == PineShape.LABEL_UP || shape == PineShape.LABEL_DOWN
-    val pad = maxOf(radius * 4, (layout?.size?.width ?: 0) / 2f, (layout?.size?.height ?: 0) + radius)
+    val horizontal = shape.isSideLabel
+    val pad = maxOf(radius * 4, (layout?.size?.width ?: 0) / if (horizontal) 1f else 2f, (layout?.size?.height ?: 0) + radius)
     if (!inMarkerWindow(px, row, pad)) return@with
-    if (label) {
+    if (shape.isLabel) {
+        if (horizontal) {
+            val right = shape == PineShape.LABEL_LEFT || shape == PineShape.LABEL_UPPER_LEFT || shape == PineShape.LABEL_LOWER_LEFT
+            val width = maxOf(radius * 2, (layout?.size?.width ?: 0) + gap * 2)
+            val height = maxOf(radius * 2, (layout?.size?.height ?: 0) + gap * 2)
+            val edge = px + (if (right) 1f else -1f) * radius * .65f
+            val left = if (right) edge else edge - width
+            val top = when (shape) {
+                PineShape.LABEL_UPPER_LEFT, PineShape.LABEL_UPPER_RIGHT -> row
+                PineShape.LABEL_LOWER_LEFT, PineShape.LABEL_LOWER_RIGHT -> row - height
+                else -> row - height / 2
+            }
+            onBounds?.invoke(Rect(minOf(left, px), top, maxOf(left + width, px), top + height))
+            if (color != null) {
+                rect(color, left, top, left + width, top + height)
+                val pointerY = row.coerceIn(top + radius / 2, top + height - radius / 2)
+                drawPinePolygon(color, Offset(edge, pointerY - radius / 2), Offset(edge, pointerY + radius / 2), Offset(px, row))
+            }
+            if (layout != null) drawText(layout, topLeft = Offset(left + (width - layout.size.width) / 2, top + (height - layout.size.height) / 2))
+            return@with
+        }
         val up = shape == PineShape.LABEL_UP
         val height = maxOf(radius * 2f, (layout?.size?.height ?: 0) + gap * 2f)
         val half = maxOf(radius, (layout?.size?.width ?: 0) / 2f + gap)
         // Preserve the orientation of the pointer but keep a relative marker's body away from its bar or pane edge.
-        val center = when (location) {
+        val center = if (shape == PineShape.LABEL_CENTER) row else when (location) {
             PineLocation.TOP -> row + height / 2f
             PineLocation.BOTTOM -> row - height / 2f
             PineLocation.ABOVE_BAR -> row + if (onPrice) -height / 2f else height / 2f
             PineLocation.BELOW_BAR -> row + if (onPrice) height / 2f else -height / 2f
             PineLocation.ABSOLUTE -> row + (if (up) 1f else -1f) * (height / 2f + radius * .65f)
         }
+        onBounds?.invoke(Rect(px - half, minOf(center - height / 2f, row), px + half, maxOf(center + height / 2f, row)))
         if (color != null) {
             val topEdge = center - height / 2f
             val bottomEdge = center + height / 2f
             rect(color, px - half, topEdge, px + half, bottomEdge)
-            val edge = if (up) topEdge else bottomEdge
-            drawPinePolygon(color, Offset(px - radius / 2f, edge), Offset(px + radius / 2f, edge),
-                Offset(px, edge + (if (up) -1f else 1f) * radius * .65f))
+            if (shape != PineShape.LABEL_CENTER) {
+                val edge = if (up) topEdge else bottomEdge
+                drawPinePolygon(color, Offset(px - radius / 2f, edge), Offset(px + radius / 2f, edge),
+                    Offset(px, edge + (if (up) -1f else 1f) * radius * .65f))
+            }
         }
         if (layout != null) drawText(layout, topLeft = Offset(px - layout.size.width / 2f, center - layout.size.height / 2f))
         return@with
     }
-    if (color != null && inMarkerWindow(px, row, radius * 2)) drawGlyph(px, row, radius, shape, color)
+    if (color != null && inMarkerWindow(px, row, radius * 2)) {
+        onBounds?.invoke(Rect(px - radius, row - radius, px + radius, row + radius))
+        drawGlyph(px, row, radius, shape, color)
+    }
     if (layout != null) {
         val dy = when {
             color == null -> -layout.size.height / 2f
             above && onPrice || location == PineLocation.BOTTOM || below && !onPrice -> -radius - gap - layout.size.height
             else -> radius + gap
         }
-        drawText(layout, topLeft = Offset(px - layout.size.width / 2f, row + dy))
+        val origin = Offset(px - layout.size.width / 2f, row + dy)
+        onBounds?.invoke(Rect(origin, Size(layout.size.width.toFloat(), layout.size.height.toFloat())))
+        drawText(layout, topLeft = origin)
     }
 }
 
@@ -775,6 +1134,7 @@ private fun DrawScope.drawGlyph(x: Float, y: Float, r: Float, shape: PineShape, 
             line(-.75f, 1f, -.75f, -1f)
             drawPinePolygon(color, point(-.75f, -1f), point(.95f, -.7f), point(.35f, -.33f), point(-.75f, -.18f))
         }
-        PineShape.LABEL_UP, PineShape.LABEL_DOWN, PineShape.TEXT -> Unit
+        PineShape.LABEL_UP, PineShape.LABEL_DOWN, PineShape.LABEL_CENTER, PineShape.LABEL_LEFT, PineShape.LABEL_RIGHT,
+        PineShape.LABEL_UPPER_LEFT, PineShape.LABEL_UPPER_RIGHT, PineShape.LABEL_LOWER_LEFT, PineShape.LABEL_LOWER_RIGHT, PineShape.TEXT -> Unit
     }
 }

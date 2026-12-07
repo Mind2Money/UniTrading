@@ -26,12 +26,11 @@ class IndicatorDraftTest {
         for (text in listOf("", "  ", "-0.01", "100.01", "25.555", "NaN", "Infinity", "abc", "30,70", "1e1", "999999999999999999999")) {
             val invalid = rsi.copy(referenceLevels = rows(text))
             assertNull(invalid.toConfig(), text)
-            assertNull(listOf(invalid).toSettings(), text)
         }
         for (values in listOf(rows("30", "30.00"), rows("0", "-0.00"))) {
             val duplicate = rsi.copy(referenceLevels = values)
             assertNull(duplicate.parseReferenceLevels())
-            assertNull(listOf(duplicate).toSettings())
+            assertNull(duplicate.toConfig())
         }
     }
 
@@ -39,7 +38,7 @@ class IndicatorDraftTest {
         for (color in listOf("", "red", "#FFF", "123456", "#12345G", "#12345678")) {
             val row = ReferenceLevelDraft("25.5", color)
             assertFalse(row.colorValid(), color)
-            assertNull(listOf(rsi.copy(referenceLevels = rsi.referenceLevels + row)).toSettings(), color)
+            assertNull(rsi.copy(referenceLevels = rsi.referenceLevels + row).toConfig(), color)
         }
     }
 
@@ -66,14 +65,14 @@ class IndicatorDraftTest {
     }
 
     @Test fun referenceLevelsAreIndependentForEachRsiAndDontAffectOtherKinds() {
-        val settings = assertNotNull(listOf(rsi.copy(referenceLevels = listOf(ReferenceLevelDraft("20", "#123456"), ReferenceLevelDraft("80"))),
+        val indicators = listOf(rsi.copy(referenceLevels = listOf(ReferenceLevelDraft("20", "#123456"), ReferenceLevelDraft("80"))),
             rsi.copy(id = "second", referenceLevels = listOf(ReferenceLevelDraft("20", "#ABCDEF"), ReferenceLevelDraft("60"))),
-            IndicatorDraft.from(IndicatorConfig("kdj", IndicatorKind.KDJ))).toSettings())
-        assertEquals(listOf(listOf(20.0, 80.0), listOf(20.0, 60.0), listOf(20.0, 80.0)), settings.indicators.map { it.guides })
-        assertEquals("#123456", settings.indicators[0].guideColor(20.0))
-        assertEquals("#ABCDEF", settings.indicators[1].guideColor(20.0))
-        assertNull(settings.indicators.last().referenceLevels)
-        assertEquals(emptyMap(), settings.indicators.last().referenceColors)
+            IndicatorDraft.from(IndicatorConfig("kdj", IndicatorKind.KDJ))).map { assertNotNull(it.toConfig()) }
+        assertEquals(listOf(listOf(20.0, 80.0), listOf(20.0, 60.0), listOf(20.0, 80.0)), indicators.map { it.guides })
+        assertEquals("#123456", indicators[0].guideColor(20.0))
+        assertEquals("#ABCDEF", indicators[1].guideColor(20.0))
+        assertNull(indicators.last().referenceLevels)
+        assertEquals(emptyMap(), indicators.last().referenceColors)
         for (kind in IndicatorKind.entries.filter { it != IndicatorKind.RSI }) {
             val config = assertNotNull(IndicatorDraft.from(IndicatorConfig(kind.name, kind)).toConfig())
             assertNull(config.referenceLevels)

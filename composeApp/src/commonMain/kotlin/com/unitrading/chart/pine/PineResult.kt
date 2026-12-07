@@ -12,29 +12,63 @@ internal data class PineResult(
     val backgrounds: Array<Int?>,
     val barColors: Array<Int?>,
     val priceBackgrounds: Array<Int?> = emptyArray(),
+    val candlePlots: List<PineCandlePlot> = emptyList(),
+    val alerts: List<PineAlertCondition> = emptyList(),
+    val visualOrder: List<Int> = emptyList(),
+    val valueFormat: String = "inherit",
+    val precision: Int? = null,
+    val explicitPlotZorder: Boolean = false,
+    val behindChart: Boolean? = null,
+    val priceTables: List<PineTable> = emptyList(),
+    val paneTables: List<PineTable> = emptyList(),
 )
 
 internal data class PinePlot(
     val id: Int, val title: String, val values: DoubleArray, val colors: Array<Int?>,
     val style: PinePlotStyle, val width: Float, val offset: Int, val baseline: Double, val onPrice: Boolean,
     val displayed: Boolean = true,
+    val dataWindow: Boolean = false,
+    val pattern: PineStroke = PineStroke.SOLID,
+    val valueFormat: String? = null,
+    val precision: Int? = null,
 )
 internal data class PineLevel(
     val id: Int, val title: String, val value: Double, val color: Int?, val pattern: PineStroke, val width: Float, val onPrice: Boolean,
     val displayed: Boolean = true,
 )
-internal data class PineFill(val first: Int, val second: Int, val colors: Array<Int?>, val onPrice: Boolean)
+internal data class PineFill(val first: Int, val second: Int, val colors: Array<Int?>, val onPrice: Boolean,
+    val id: Int = -1, val gradient: PineGradient? = null, val fillGaps: Boolean = false)
+internal data class PineGradient(val top: DoubleArray, val bottom: DoubleArray, val topColors: Array<Int?>, val bottomColors: Array<Int?>)
+internal data class PineCandlePlot(
+    val id: Int, val title: String, val opens: DoubleArray, val highs: DoubleArray, val lows: DoubleArray, val closes: DoubleArray,
+    val colors: Array<Int?>, val wickColors: Array<Int?>, val borderColors: Array<Int?>, val onPrice: Boolean, val displayed: Boolean,
+)
+internal data class PineAlertCondition(val title: String, val message: String, val values: BooleanArray)
 internal data class PineMark(
     val index: Int, val value: Double, val location: PineLocation, val shape: PineShape, val color: Int?,
-    val text: String, val textColor: Int?, val size: Float, val onPrice: Boolean,
+    val text: String, val textColor: Int?, val size: Float, val onPrice: Boolean, val siteId: Int = -1,
 )
-internal enum class PinePlotStyle { LINE, LINE_BREAK, HISTOGRAM, COLUMNS, CIRCLES, CROSS }
+internal enum class PinePlotStyle { LINE, LINE_BREAK, STEPLINE, HISTOGRAM, COLUMNS, CIRCLES, CROSS }
 internal enum class PineStroke { SOLID, DASHED, DOTTED }
+internal enum class PineLineArrows(val first: Boolean, val last: Boolean) {
+    NONE(false, false), LEFT(true, false), RIGHT(false, true), BOTH(true, true);
+
+    val count: Int get() = if (this == BOTH) 2 else if (this == NONE) 0 else 1
+}
 internal enum class PineExtend { NONE, LEFT, RIGHT, BOTH }
 internal enum class PineLocation { ABOVE_BAR, BELOW_BAR, TOP, BOTTOM, ABSOLUTE }
-internal enum class PineShape { CIRCLE, TRIANGLE_UP, TRIANGLE_DOWN, ARROW_UP, ARROW_DOWN, CROSS, X_CROSS, DIAMOND, SQUARE, LABEL_UP, LABEL_DOWN, FLAG, TEXT }
+internal enum class PineShape {
+    CIRCLE, TRIANGLE_UP, TRIANGLE_DOWN, ARROW_UP, ARROW_DOWN, CROSS, X_CROSS, DIAMOND, SQUARE, FLAG, TEXT,
+    LABEL_UP, LABEL_DOWN, LABEL_CENTER, LABEL_LEFT, LABEL_RIGHT, LABEL_UPPER_LEFT, LABEL_UPPER_RIGHT, LABEL_LOWER_LEFT, LABEL_LOWER_RIGHT;
+
+    val isLabel: Boolean get() = this >= LABEL_UP
+    val isSideLabel: Boolean get() = this >= LABEL_LEFT
+}
 internal enum class PineXloc { BAR_INDEX, BAR_TIME }
+internal enum class PineTextAlign { LEFT, CENTER, RIGHT }
+internal enum class PineTextVertical { TOP, CENTER, BOTTOM }
 internal data class PineColor(val argb: Int)
+internal data class PinePolylineVertex(val x: Double, val y: Double)
 
 internal sealed interface PineDrawing {
     val onPrice: Boolean
@@ -42,16 +76,32 @@ internal sealed interface PineDrawing {
     data class Line(
         val x1: Double, val y1: Double, val x2: Double, val y2: Double, val byTime: Boolean,
         val extend: PineExtend, val color: Int?, val pattern: PineStroke, val width: Float, override val onPrice: Boolean,
+        val arrows: PineLineArrows = PineLineArrows.NONE,
     ) : PineDrawing
+
+    data class LineFill(val first: Line, val second: Line, val color: Int) : PineDrawing {
+        override val onPrice: Boolean get() = first.onPrice
+    }
 
     data class Box(
         val left: Double, val top: Double, val right: Double, val bottom: Double, val byTime: Boolean,
         val extend: PineExtend, val border: Int?, val borderPattern: PineStroke, val borderWidth: Float,
         val background: Int?, val text: String, val textColor: Int?, override val onPrice: Boolean,
+        val textSize: Float = 12f, val textAlign: PineTextAlign = PineTextAlign.CENTER,
+        val textVertical: PineTextVertical = PineTextVertical.CENTER,
+        val monospace: Boolean = false, val textFormatting: Int = 0,
     ) : PineDrawing
 
     data class Label(
         val x: Double, val y: Double, val byTime: Boolean, val location: PineLocation, val shape: PineShape,
         val color: Int?, val text: String, val textColor: Int?, val size: Float, override val onPrice: Boolean,
+        val tooltip: String = "", val textAlign: PineTextAlign = PineTextAlign.CENTER, val monospace: Boolean = false,
+        val textFormatting: Int = 0,
+    ) : PineDrawing
+
+    data class Polyline(
+        val vertices: List<PinePolylineVertex>, val byTime: Boolean, val curved: Boolean, val closed: Boolean,
+        val color: Int?, val fill: Int?, val pattern: PineStroke, val width: Float, override val onPrice: Boolean,
+        val arrows: PineLineArrows = PineLineArrows.NONE,
     ) : PineDrawing
 }

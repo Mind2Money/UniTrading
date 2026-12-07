@@ -1,12 +1,17 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
@@ -493,6 +498,42 @@ class ProtectionUiTest {
         compose.onNodeWithText("确认撤单").assertExists()
         compose.onNodeWithTag("line-menu-0").assertDoesNotExist()
     }
+
+    @Test fun aDesktopRightClickMovesOnlyTheStopToEntry() = moveStopFromMenu(ChartPlatform.DESKTOP, 960, 720)
+
+    @Test fun aPhoneLongPressMovesOnlyTheStopToEntry() = moveStopFromMenu(ChartPlatform.ANDROID, 420, 900)
+
+    @Test fun aTabletLongPressMovesOnlyTheStopToEntry() = moveStopFromMenu(ChartPlatform.ANDROID, 1050, 800)
+
+    private fun moveStopFromMenu(platform: ChartPlatform, width: Int, height: Int) =
+        runDesktopComposeUiTest(width = width, height = height) {
+            val broker = OfflineProtectionBroker()
+            val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+            setContent {
+                CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform, LocalPanelWindowHost provides null) {
+                    Box(Modifier.requiredSize(width.dp, height.dp)) { TradingScreen(runtime) }
+                }
+            }
+            val chart = onNodeWithTag("trading-chart")
+            val at = chart.fetchSemanticsNode().config[OrderTagButtons].entries.single { it.key.startsWith("平仓 买入") }.value.center
+            if (platform == ChartPlatform.DESKTOP)
+                chart.performMouseInput { moveTo(at); press(MouseButton.Secondary); release(MouseButton.Secondary) }
+            else chart.performTouchInput { longClick(at) }
+            val menu = onNodeWithTag("move-stop-to-entry").assertIsDisplayed()
+            val font = when {
+                platform == ChartPlatform.DESKTOP -> 16.sp
+                width < 600 -> 12.sp
+                else -> 14.sp
+            }
+            onNode(hasText("一键推保本") and hasAnyAncestor(hasTestTag("move-stop-to-entry")), useUnmergedTree = true).assertMenuFontSize(font)
+            onNodeWithTag("plot-icon-break-even", useUnmergedTree = true).assertExists()
+            assertEquals(0, broker.protectionCalls)
+            menu.performClick()
+            waitUntil(timeoutMillis = 5_000) { broker.protectionCalls == 1 }
+            assertEquals(broker.position.entryPrice to broker.position.takeProfit, broker.lastProtection)
+            assertEquals(broker.position.entryPrice, broker.accountState.value.positions.single().stopLoss)
+            onNodeWithTag("confirm-protection").assertDoesNotExist()
+        }
     @Test fun theWheelZoomsTimeOverThePlotAndPriceOverTheAxis() {
         render(OfflineProtectionBroker())
         val size = chart().fetchSemanticsNode().size

@@ -42,6 +42,7 @@ class RithmicMappingTest {
         assertEquals(25, spec.instrument.tickSize)
         assertEquals(2, spec.instrument.priceDecimals)
         assertEquals(1_250_000, spec.instrument.tickValueMicrosPerLot)
+        assertEquals(FuturesContractSpec("MES", "CME", 5.0), spec.instrument.futures)
         assertEquals("张", spec.instrument.quantityUnit)
         assertEquals(100, spec.instrument.lotStepHundredths)
         assertFalse(spec.instrument.estimatesIncludeFees)

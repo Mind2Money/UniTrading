@@ -107,6 +107,7 @@ class HistoricalReplayUiTest {
         awaitReplay()
         compose.onNodeWithTag("replay-chart-main").assertContentDescriptionEquals("回放 MES ${frame.label}")
         val chart = compose.onNodeWithTag("trading-chart")
+            .assert(hasContentDescription("回放 · MES · ${frame.label}", substring = true))
         val first = chart.chartAxis(1f)
         repeat(3) {
             compose.onNodeWithTag("replay-next").performClick()
@@ -183,6 +184,24 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("replay-clock").assertTextEquals(start)
         compose.onNodeWithText("点击播放或前进一步显示首根 K 线").assertDoesNotExist()
         compose.onNodeWithTag("replay-next").assertIsNotEnabled()
+    }
+
+    @Test fun changingTheReplayClockZoneKeepsTheCurrentBarAndNextStep() {
+        val market = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000)
+        val start = requireNotNull(com.unitrading.chart.parseChartTime("2026-07-06 14:30", "UTC"))
+        val bars = List(2) { Candle(start + it * Timeframe.M1.millis, 10_000, 10_025, 9_975, 10_000) }
+        compose.setContent { TradingTheme {
+            HistoricalReplayDialog(ReplayInput(market, Timeframe.M1, false, ChartTimeZone.SHANGHAI,
+                bars, emptyList(), startTimeMs = start)) {}
+        } }
+        awaitReplay()
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 22:30")
+        compose.onNodeWithTag("replay-next").performClick()
+        compose.onNodeWithTag("replay-clock-zone").performClick()
+        compose.onNodeWithTag("replay-timezone-CHICAGO").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 09:30")
+        compose.onNodeWithTag("replay-next").performClick()
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 09:31")
     }
 
     @Test fun continuousHistoryNoticeIsHiddenButErrorsRemainVisible() {

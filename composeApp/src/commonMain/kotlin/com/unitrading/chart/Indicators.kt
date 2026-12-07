@@ -80,7 +80,7 @@ data class IndicatorLineStyle(val width: Float = 1.4f, val pattern: IndicatorLin
     fun validate() { require(width.isFinite() && width in 1f..5f) { "线宽须在 1–5 之间" } }
 }
 
-@Serializable
+@Serializable(with = IndicatorConfigSerializer::class)
 data class IndicatorConfig(
     val id: String,
     val kind: IndicatorKind,
@@ -94,6 +94,9 @@ data class IndicatorConfig(
     /** Output line styles keyed by line name; old settings retain the original appearance. */
     val lineStyles: Map<String, IndicatorLineStyle> = emptyMap(),
     val pineSource: String? = null,
+    /** User input overrides keyed by the parsed call site; old settings keep their source defaults. */
+    val pineInputs: Map<String, String> = emptyMap(),
+    val visibility: IndicatorVisibility = IndicatorVisibility(),
 ) {
     fun param(key: String): Double = params[key] ?: kind.param(key).default
     fun color(line: Int): String = colors[kind.lines[line].name] ?: indicatorPalette[line % indicatorPalette.size]
@@ -105,8 +108,16 @@ data class IndicatorConfig(
 
     fun validate() {
         require(id.isNotBlank()) { "指标缺少 ID" }
+        visibility.validate()
         pineSource?.let {
             require(kind == IndicatorKind.PINE && it.length <= MAX_PINE_SOURCE_LENGTH && it.isNotBlank()) { "Pine 源码须为 1–$MAX_PINE_SOURCE_LENGTH 个字符" }
+        }
+        require(pineInputs.isEmpty() || (kind == IndicatorKind.PINE && !pineSource.isNullOrBlank())) { "仅带源码的 Pine 指标支持脚本参数" }
+        require(validPineInputs(pineInputs)) {
+            "Pine 参数数量或长度超出限制"
+        }
+        require(pineSource == null || sourceWithPineInputs(pineSource, pineInputs).length <= MAX_PINE_SOURCE_LENGTH) {
+            "Pine 源码和参数合计超过 $MAX_PINE_SOURCE_LENGTH 个字符"
         }
         params.forEach { (key, value) ->
             val spec = kind.params.firstOrNull { it.key == key } ?: throw IllegalArgumentException("${kind.label} 没有参数 $key")

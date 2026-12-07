@@ -1,13 +1,5 @@
 package com.unitrading.chart
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -18,7 +10,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -33,7 +24,7 @@ import kotlin.math.roundToLong
 
 internal class ComputedIndicator(val config: IndicatorConfig, val series: List<IndicatorSeries>, val pine: ChartPinePanel? = null) {
     val overlay: Boolean get() = pine?.result?.overlay ?: (config.kind.pane == IndicatorPane.OVERLAY)
-    val title: String get() = pine?.result?.title ?: config.label
+    val title: String get() = pine?.title ?: config.indicatorTitle()
 
     fun readout(index: Int, instrument: Instrument): IndicatorReadout = pine?.readout(index, instrument) ?: IndicatorReadout(title,
         series.map { formatIndicatorValue(config.kind, it.values.getOrNull(index) ?: Double.NaN, instrument) to if (it.line.histogram) "" else it.color })
@@ -41,7 +32,7 @@ internal class ComputedIndicator(val config: IndicatorConfig, val series: List<I
     fun bounds(range: IntRange, slots: IntRange, candles: List<Candle>, periodMs: Long): ClosedFloatingPointRange<Double> =
         pine?.let { paddedPineRange(it.bounds(range, slots, candles, periodMs)) } ?: paneRange(config.kind, series, range)
 
-    fun formatPaneValue(value: Double, instrument: Instrument): String = if (pine == null) formatIndicatorValue(config.kind, value, instrument) else formatPineNumber(value)
+    fun formatPaneValue(value: Double, instrument: Instrument): String = if (pine == null) formatIndicatorValue(config.kind, value, instrument) else formatPineResultValue(value, pine.result, instrument)
 }
 
 internal fun computeIndicators(configs: List<IndicatorConfig>, candles: List<Candle>, timeframe: com.unitrading.broker.Timeframe): List<ComputedIndicator> =
@@ -80,9 +71,6 @@ internal fun overlayScaleValues(overlays: List<ComputedIndicator>, range: IntRan
         if (v.isFinite()) add(v.roundToLong())
     }
 }
-
-internal fun indicatorReadouts(items: List<ComputedIndicator>, index: Int, instrument: Instrument): List<IndicatorReadout> =
-    items.map { it.readout(index, instrument) }
 
 fun parseHexColor(value: String?): Color? =
     value?.removePrefix("#")?.takeIf { it.length == 6 }?.toLongOrNull(16)?.let { Color(0xFF000000L or it) }
@@ -140,6 +128,8 @@ internal fun DrawScope.drawIndicatorPanes(
     periodMs: Long = 1,
     pineTextBudget: PineTextBudget,
     pineGeometryLimit: Int,
+    pineTooltip: PineTooltipHover? = null,
+    pineTableTooltip: PineTooltipHover? = pineTooltip,
     x: (Double) -> Float,
 ) {
     val labelPadding = 3.dp.toPx()
@@ -169,8 +159,9 @@ internal fun DrawScope.drawIndicatorPanes(
                     drawPineVisuals(pine.result, localRange, pine.local(slots), candles, periodMs,
                         left, right, valueTop, valueBottom, step, textMeasurer,
                         barOrigin = pine.offset, textBudget = pineTextBudget, geometryBudget = PineGeometryBudget(pineGeometryLimit),
-                        x = localX, y = ::y)
+                        tooltip = pineTooltip, x = localX, y = ::y)
                 }
+                drawPineTables(pine.result.paneTables, left, right, valueTop, valueBottom, textMeasurer, pineTableTooltip)
             }
             item.series.forEach { s ->
                 if (s.line.histogram) {
@@ -214,23 +205,6 @@ internal fun DrawScope.drawIndicatorPanes(
                 val valueLayout = textMeasurer.measure(value, labelStyle.copy(color = color, fontWeight = FontWeight.Medium))
                 drawText(valueLayout, topLeft = Offset(cursor, titleTop))
                 cursor += valueLayout.size.width + labelPadding * 3
-            }
-        }
-    }
-}
-
-/** Overlay readouts under the OHLC legend: one row per indicator with its label and coloured values. */
-@Composable
-internal fun IndicatorLegend(readouts: List<IndicatorReadout>, modifier: Modifier = Modifier) {
-    val colors = TradingColors
-    Column(
-        modifier.background(colors.Surface.copy(alpha = .8f), androidx.compose.material3.MaterialTheme.shapes.small).padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        readouts.forEach { readout ->
-            Row(Modifier.testTag("indicator-readout"), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(readout.title, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = colors.Muted)
-                readout.values.forEach { (value, hex) -> Text(value, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = parseHexColor(hex) ?: colors.Ink) }
             }
         }
     }

@@ -37,13 +37,13 @@ class PineParserTest {
             listOf(PineArg("title", PineExpr.Literal("示例 // \"引号\"", 4)), PineArg("overlay", PineExpr.Literal(true, 7))),
             indicator.arguments,
         )
-        assertEquals(PineStmt.Declare("text", PineExpr.Literal("line\n\t'//\\", 9), false, 9), statements[1])
+        assertEquals(PineStmt.Declare("text", PineExpr.Literal("line\n\t'//\\", 9), false, 9, "string"), statements[1])
         assertEquals(
-            PineStmt.Declare("number", PineExpr.Unary("+", PineExpr.Literal(50.0, 10), 10), false, 10),
+            PineStmt.Declare("number", PineExpr.Unary("+", PineExpr.Literal(50.0, 10), 10), false, 10, "float"),
             statements[2],
         )
         assertEquals(PineStmt.Assign("number", "+=", PineExpr.Literal(1.0, 11), 11), statements[3])
-        assertEquals(PineStmt.Declare("trend", PineExpr.Name("na", 12), true, 12), statements[4])
+        assertEquals(PineStmt.Declare("trend", PineExpr.Name("na", 12), true, 12, "line"), statements[4])
         val plot = assertIs<PineExpr.Call>(assertIs<PineStmt.Evaluate>(statements[5]).expression)
         assertEquals("plot", plot.name)
         assertEquals("series", plot.arguments.single().name)
@@ -83,7 +83,7 @@ class PineParserTest {
     @Test
     fun parsesBlocksAcrossBlankLinesAndAlignedElseIf() {
         val source = listOf(
-            "//@version=5",
+            "//@version=6",
             "var float acc = na",
             "if barstate.isfirst",
             " // A comment at a non-block indentation",
@@ -137,7 +137,9 @@ class PineParserTest {
             val outer = assertIs<PineExpr.Call>(assertIs<PineStmt.Declare>(parsePine(source).statements.single()).initializer)
             assertEquals("my.namespace.f", outer.name)
             assertEquals(0, outer.id)
-            val histories = outer.arguments.map { assertIs<PineExpr.History>(it.value) }
+            assertTrue(outer.isMethod)
+            assertEquals(PineExpr.Name("my.namespace", 1), outer.arguments.first().value)
+            val histories = outer.arguments.drop(1).map { assertIs<PineExpr.History>(it.value) }
             assertEquals(listOf(0, 1, 2), histories.map { it.id })
             assertEquals(1, assertIs<PineExpr.Call>(histories[1].value).id)
             assertEquals(3, assertIs<PineExpr.History>(histories[2].offset).id)
@@ -149,7 +151,7 @@ class PineParserTest {
         assertTrue(parsePine("// just a comment\r \t\r").statements.isEmpty())
         val statements = parsePine(
             "strategy(\"if\", \"not\", \"=\", \"[\", \"#00ff00\")\r" +
-                "// a version annotation may be after the declaration\r//@version=5\r" +
+                "// a version annotation may be after the declaration\r//@version=6\r" +
                 "custom := custom.function(missing, unknown = 0)\r",
         ).statements
         val strategy = assertIs<PineExpr.Call>(assertIs<PineStmt.Evaluate>(statements.first()).expression)
@@ -158,32 +160,34 @@ class PineParserTest {
         val assignment = assertIs<PineStmt.Assign>(statements.last())
         assertEquals(4, assignment.line)
         assertEquals("custom.function", assertIs<PineExpr.Call>(assignment.value).name)
-        for (type in listOf("int", "float", "bool", "string", "color", "line", "label", "box")) {
+        for (type in listOf("int", "float", "bool", "string", "color", "line", "label", "box", "linefill")) {
             val declaration = assertIs<PineStmt.Declare>(parsePine("$type x = na").statements.single())
             assertEquals("x", declaration.name)
+            assertEquals(type, declaration.declaredType)
             assertFalse(declaration.persistent)
         }
     }
 
     @Test
     fun reportsUnsupportedConstructsAndMalformedLiteralsAtTheirSourceLine() {
-        assertRejected("// license\r\n//@version=4\r\nplot(close)", "仅支持 Pine v5 或 v6", line = 2)
+        assertRejected("// license\r\n//@version=4\r\nplot(close)", "仅支持 Pine v6", line = 2)
+        assertRejected("//@version=5\nplot(close)", "仅支持 Pine v6", line = 1)
         assertRejected("//@version ???", "版本指令应写", line = 1)
-        assertRejected("plot(close)\nvarip int a = 1", "varip", line = 2)
-        assertRejected("table t = na", "类型标注 'table'", line = 1)
-        assertRejected("if true\n  x = 1", "每层须缩进四个空格", line = 2)
+        assertTrue(assertIs<PineStmt.Declare>(parsePine("varip int a = 1").statements.single()).intrabar)
+        assertRejected("widget p = na", "类型标注 'widget'", line = 1)
+        assertFailsWith<PineException> { parsePine("if true\n  x = 1") }
         assertRejected("if true\n    // a comment is not a body", "缺少缩进代码块", line = 1)
         assertRejected("plot(1)\nelse\n    plot(2)", "else 没有匹配", line = 2)
         assertRejected("x = #1234567", "#RRGGBB", line = 1)
         assertRejected("x = 1e+", "指数缺少数字", line = 1)
         assertRejected("x = 'unterminated", "字符串未闭合", line = 1)
-        assertRejected("x = if close > open\n    1", "作为表达式", line = 1)
+        assertRejected("x = if close > open\nplot(close)", "缺少缩进代码块", line = 2)
         assertRejected("before = 1\nx = (\n  1 + 2", "未闭合", line = 2)
         assertRejected("x = (1]", "没有匹配的开括号", line = 1)
         assertRejected("x = close[1][2]", "连续使用两次历史引用", line = 1)
-        assertRejected("c.value := 1", "赋值目标须为简单变量名", line = 1)
-        assertRejected("f(x) => x", "函数定义", line = 1)
-        assertRejected("for i in values\n    f(i)", "仅支持 for", line = 1)
+        assertIs<PineStmt.FieldAssign>(parsePine("c.value := 1").statements.single())
+        assertIs<PineStmt.Function>(parsePine("f(x) => x").statements.single())
+        assertRejected("for i values\n    f(i)", "仅支持 for", line = 1)
     }
 
     @Test
@@ -191,7 +195,7 @@ class PineParserTest {
         val withinLimit = "//" + "x".repeat(MAX_PINE_SOURCE_LENGTH - 2)
         assertTrue(parsePine(withinLimit).statements.isEmpty())
         assertRejected("${withinLimit}x", "脚本长度", line = 1)
-        assertRejected("x = 1\n".repeat(3_000), "脚本记号数")
+        assertRejected("x = 1\n".repeat(8_193), "脚本记号数")
         assertRejected("plot(close)\n" + "x".repeat(129) + " = 1", "标识符长度", line = 2)
         assertRejected("x = " + "a.".repeat(128) + "z", "名称路径长度", line = 1)
         assertRejected("x = " + "9".repeat(129), "数字字面量长度", line = 1)

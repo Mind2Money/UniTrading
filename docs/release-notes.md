@@ -1,3 +1,53 @@
+# v1.9.0
+
+## 简体中文
+
+本版更新对比 v1.8.6。
+
+### Bug 修复
+
+- 修复含 Pine 指标的图表切换标签页或子账户时重复计算的问题。切回标签页后沿用该图表的运行状态、跨周期订阅和已加载 K 线，行情短暂中断时继续显示原有历史。
+- 修复 LiqSweep+iFVG 等长脚本在 1 小时图预热时触发累计计算量限制的问题。每个周期使用独立的预热历史，并按单根 K 线检查执行量。
+- 修复 Supertrend 的断档填充、会话输入、整型历史偏移以及部分技术函数的预热和缺值处理问题。回放按当前播放时间截取跨周期行情。
+
+### 新功能
+
+- Pine 指标内置 66 个 TradingView 公开 v6 指标和 FVG MTF v6。支持搜索、收藏、粘贴源码及导入 `.pine` 和 `.txt`。编译成功后自动保存到本机。
+- 指标图例可折叠，鼠标悬停或触屏点按指标行可显示可见、设置和删除按钮。设置包含输入、样式和周期可见范围，并显示脚本原有名称、参数和说明。
+- 扩展 Pine v6 的函数与方法、集合、跨周期行情、市场会话和绘图。支持编译并执行本机库源码，按版本解析依赖，自动补充随应用提供的库版本。
+- 桌面右键和手机、平板长按菜单增加「一键推保本」，可将现有止损直接移动到持仓入场价。手机提供商品代码和周期水印，并保留上滑面板和停靠下单栏两种下单布局。
+- 历史回放支持指定小时和分钟开始，回放时区独立保存。播放中切换时区会更新时钟和时间轴，保留当前播放位置。
+
+### 优化
+
+- 单张图表最多添加 25 个指标。Pine 根据设备核心数和待计算指标数分配工作线程，桌面最多 6 个，手机和平板最多 4 个。
+- 复用脚本编译结果、历史预热和跨周期缓存。实时行情追加时从最近已收线的计算状态继续，隐藏再显示指标时复用运行状态。
+- 数值历史使用原生双精度数组，极值及柱偏移改用滚动计算，减少长脚本中的临时对象分配。普通指标可在设置中将计算窗口扩至 20,000 根已加载 K 线。
+
+## English
+
+Changes since v1.8.6.
+
+### Bug fixes
+
+- Preserve Pine state when switching chart tabs or subaccounts. Returning to a tab reuses its subscriptions and loaded candles. The chart keeps its history visible during a temporary data interruption.
+- Fix cumulative execution-limit errors during long hourly warm-ups for scripts such as LiqSweep+iFVG. Warm up each timeframe independently and check the execution budget per candle.
+- Fix Supertrend gap fills, session inputs, integer history offsets, and warm-up and missing-value handling for several technical functions. Cross-timeframe data in replay is limited to the current playback time.
+
+### New features
+
+- Browse 66 public TradingView Pine v6 indicators and FVG MTF v6. Search, favorite, paste, or import `.pine` and `.txt` files. Scripts are saved locally after compilation.
+- Collapse the indicator legend and reveal visibility, settings, and removal controls by hovering or tapping a row. Indicator settings include inputs, style, and timeframe visibility, with names and descriptions from the source.
+- Extend Pine v6 functions, methods, collections, cross-timeframe data, market sessions, and drawings. Compile and run local Pine library sources, resolve versioned dependencies, and install available bundled versions automatically.
+- Move an existing stop to the entry price from the desktop context menu or the touch long-press menu. Phones gain the symbol and interval watermark and offer the slide-up and docked order panels.
+- Start historical replay at a selected hour and minute. Replay has its own saved time zone. Changing it updates the clock and chart axis and preserves playback position.
+
+### Improvements
+
+- Add up to 25 indicators per chart. Schedule Pine jobs according to available CPU cores and workload, with up to six workers on desktop and four on phones and tablets.
+- Reuse compiled scripts, warm-up results, and cross-timeframe caches. Continue from the latest closed candle when live bars arrive, and keep the running state when an indicator is hidden and shown again.
+- Store numeric history in primitive double arrays, calculate extrema and bar offsets with rolling windows, and reduce temporary allocations. Indicators can opt in to a window of up to 20,000 loaded candles.
+
 # v1.8.6
 
 ## 简体中文

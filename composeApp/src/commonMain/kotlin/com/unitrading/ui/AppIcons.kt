@@ -41,6 +41,8 @@ internal object AppIcons {
     val Fullscreen by lazy { icon("Fullscreen", paths = arrayOf("M7 14H5v5h5v-2H7v-3zM5 10h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z")) }
     val FullscreenExit by lazy { icon("FullscreenExit", paths = arrayOf("M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z")) }
     val Add by lazy { icon("Add", paths = arrayOf("M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z")) }
+    val BreakEven by lazy { icon("BreakEven", evenOdd = true,
+        paths = arrayOf("M12 2L3 6v5c0 5.6 3.8 10 9 11c5.2-1 9-5.4 9-11V6zm0 2.2L5 7.3V11c0 4.3 2.7 7.9 7 8.9c4.3-1 7-4.6 7-8.9V7.3z", "M8 9h8v2H8zm0 4h8v2H8z")) }
     val Language by lazy { icon("Language", paths = arrayOf("M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10s10 -4.48 10 -10S17.52 2 12 2zM19.93 11h-3.07a15.65 15.65 0 0 0 -1.38 -5.18A8.03 8.03 0 0 1 19.93 11zM12 4.04c0.83 1.2 1.77 3.55 1.98 6.96h-3.96C10.23 7.59 11.17 5.24 12 4.04zM8.52 5.82A15.65 15.65 0 0 0 7.14 11H4.07a8.03 8.03 0 0 1 4.45 -5.18zM4.07 13h3.07c0.18 1.87 0.65 3.62 1.38 5.18A8.03 8.03 0 0 1 4.07 13zM12 19.96c-0.83 -1.2 -1.77 -3.55 -1.98 -6.96h3.96c-0.21 3.41 -1.15 5.76 -1.98 6.96zM15.48 18.18A15.65 15.65 0 0 0 16.86 13h3.07a8.03 8.03 0 0 1 -4.45 5.18z")) }
     val Link by lazy { icon("Link", paths = arrayOf("M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7a5 5 0 0 0 0 10h4v-1.9H7A3.1 3.1 0 0 1 3.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 1 1 0 6.2h-4V17h4a5 5 0 0 0 0-10z")) }
     /** Order ticket, depth ladder, performance bars and a new window use distinct silhouettes. */

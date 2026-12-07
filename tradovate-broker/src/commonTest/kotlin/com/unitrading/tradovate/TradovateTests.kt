@@ -377,6 +377,7 @@ class TradovateTests {
         assertEquals("MESZ6", dated.symbol)
         assertEquals(250_000, dated.tickSize)
         assertEquals(1_250_000, dated.tickValueMicrosPerLot)
+        assertEquals(FuturesContractSpec("MES", null, 5.0), dated.futures)
         assertEquals(100, dated.lotStepHundredths)
         assertEquals(5_500_000_000, broker.market.value.quotes.getValue("MESZ6").bid)
         assertEquals(1, broker.history("MESZ6", Timeframe.M5).size)

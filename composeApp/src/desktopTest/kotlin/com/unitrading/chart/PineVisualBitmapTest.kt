@@ -1,0 +1,214 @@
+package com.unitrading.chart
+
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.font.createFontFamilyResolver
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import com.unitrading.broker.Candle
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.Timeframe
+import com.unitrading.chart.pine.compilePine
+import com.unitrading.chart.pine.runPine
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class PineVisualBitmapTest {
+    private val instrument = Instrument("MES", "Micro ES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1)
+    private val measurer = TextMeasurer(createFontFamilyResolver(), Density(1f), LayoutDirection.Ltr)
+
+    private fun paint(source: String, candles: List<Candle>, x: (Double) -> Float, y: (Double) -> Float,
+        pointer: Offset? = null): IntArray {
+        val result = runPine(compilePine(source), candles, instrument, Timeframe.M1)
+        val bitmap = ImageBitmap(120, 120)
+        CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bitmap), Size(120f, 120f)) {
+            drawRect(Color.White)
+            val hover = pointer?.let(::PineTooltipHover)
+            drawPineVisuals(result, candles.indices, candles.indices, candles, 60_000L,
+                0f, 120f, 0f, 120f, 24f, measurer, x = x, y = y, tooltip = hover)
+            hover?.draw(this, measurer, Color.Yellow, Color.Black)
+        }
+        return IntArray(120 * 120).also { bitmap.readPixels(it) }
+    }
+
+    @Test fun dashedAndDottedPlotsKeepGapsAcrossAdjacentSegments() {
+        val candles = List(26) { Candle(it * 60_000L, 100, 100, 100, 100) }
+        val pixels = paint("""
+            //@version=6
+            indicator("Line patterns")
+            plot(1, color=#000000, linewidth=2, linestyle=plot.linestyle_solid)
+            plot(2, color=#000000, linewidth=2, linestyle=plot.linestyle_dashed)
+            plot(3, color=#000000, linewidth=2, linestyle=plot.linestyle_dotted)
+        """.trimIndent(), candles, { 8f + it.toFloat() * 4f }, { it.toFloat() * 30f })
+        fun ink(row: Int) = (12 until 106).count { pixels[row * 120 + it] != 0xFFFFFFFF.toInt() }
+        assertEquals(94, ink(30))
+        assertTrue(ink(60) in 20..80)
+        assertTrue(ink(90) in 10 until ink(60))
+    }
+
+    @Test fun arrowHeadsPaintAtObjectEndpointsAndNotAtViewClips() {
+        val candles = List(3) { Candle(it * 60_000L, 100, 100, 100, 100) }
+        val pixels = paint("""
+            //@version=6
+            indicator("Endpoint arrows")
+            if barstate.islast
+                line.new(0, 20, 2, 20, color=#000000, style=line.style_arrow_both)
+                line.new(-2, 50, 2, 50, color=#000000, style=line.style_arrow_left)
+                points = array.from(chart.point.from_index(0, 80), chart.point.from_index(2, 80))
+                polyline.new(points, line_color=#000000, line_style=line.style_arrow_right)
+        """.trimIndent(), candles, { 20f + it.toFloat() * 40f }, { it.toFloat() })
+        fun hasArrowInk(y: Int, x: IntRange) = (y + 2..y + 4).any { row ->
+            x.any { pixels[row * 120 + it] != 0xFFFFFFFF.toInt() }
+        }
+        assertTrue(hasArrowInk(20, 21..27))
+        assertTrue(hasArrowInk(20, 93..99))
+        assertTrue(!hasArrowInk(50, 0..10))
+        assertTrue(!hasArrowInk(80, 21..27))
+        assertTrue(hasArrowInk(80, 93..99))
+    }
+
+    @Test fun tooltipAppearsOnlyWhenThePointerHitsTheRenderedLabel() {
+        val source = """
+            //@version=6
+            indicator("Tooltip")
+            label.new(0, 2, "", style=label.style_circle, color=#000000, size=size.large, tooltip="Footprint level")
+        """.trimIndent()
+        val candles = listOf(Candle(0, 100, 100, 100, 100))
+        fun paintAt(point: Offset) = paint(source, candles, { 60f }, { 60f }, point)
+        assertTrue(0xFFFFFF00.toInt() in paintAt(Offset(60f, 60f)))
+        assertTrue(0xFFFFFF00.toInt() !in paintAt(Offset(10f, 10f)))
+    }
+
+    @Test fun bollingerBarsDrawTheBodyAboveTheEarlierWickLayer() {
+        val candles = listOf(Candle(0, 1_800, 2_000, 1_000, 1_200, 10))
+        val pixels = paint("""
+            //@version=6
+            indicator("Bars", overlay=true, explicit_plot_zorder=true, behind_chart=false)
+            plotcandle(high, high, low, low, color=#0D349E, bordercolor=#0D349E, wickcolor=na)
+            plotcandle(open, high, low, close, color=#F23645, bordercolor=#F23645, wickcolor=na)
+        """.trimIndent(), candles, { 60f }, { 100f - it.toFloat() * 4f })
+        assertEquals(0xFF0D349E.toInt(), pixels[25 * 120 + 60])
+        assertEquals(0xFFF23645.toInt(), pixels[40 * 120 + 60])
+    }
+
+    @Test fun rsiGradientChangesColorWithinTheBand() {
+        val candles = listOf(Candle(0, 100, 100, 100, 100), Candle(60_000, 100, 100, 100, 100))
+        val pixels = paint("""
+            //@version=6
+            indicator("Gradient")
+            p = plot(100, color=na)
+            q = plot(0, color=na)
+            fill(p, q, 100, 0, top_color=color.red, bottom_color=color.green)
+        """.trimIndent(), candles, { 20f + it.toFloat() * 80f }, { 100f - it.toFloat() })
+        val upper = pixels[10 * 120 + 60]
+        val lower = pixels[90 * 120 + 60]
+        assertTrue((upper ushr 16 and 255) > (lower ushr 16 and 255))
+        assertTrue((lower ushr 8 and 255) > (upper ushr 8 and 255))
+    }
+
+    @Test fun steppedPlotChangesVerticallyBetweenTheCandleCenters() {
+        val candles = listOf(Candle(0, 1_000, 1_000, 1_000, 1_000), Candle(60_000, 2_000, 2_000, 2_000, 2_000))
+        val color = 0xFF0D349E.toInt()
+        val pixels = paint("""
+            //@version=6
+            indicator("Steps", overlay=true)
+            plot(close, color=#0D349E, linewidth=4, style=plot.style_stepline)
+        """.trimIndent(), candles, { 20f + it.toFloat() * 80f }, { 100f - it.toFloat() * 3f })
+        assertEquals(color, pixels[70 * 120 + 40])
+        assertEquals(color, pixels[55 * 120 + 60])
+        assertEquals(color, pixels[40 * 120 + 80])
+        assertEquals(0xFFFFFFFF.toInt(), pixels[62 * 120 + 40])
+    }
+
+    @Test fun boxTextUsesTheRequestedVerticalAlignment() {
+        val candles = listOf(Candle(0, 100, 100, 100, 100), Candle(60_000, 100, 100, 100, 100))
+        val pixels = paint("""
+            //@version=6
+            indicator("Text")
+            area = box.new(0, 80, 1, 20, bgcolor=na, border_color=na, text="BOTTOM", text_color=#000000)
+            area.set_text_valign(text.align_bottom)
+        """.trimIndent(), candles, { 20f + it.toFloat() * 80f }, { 110f - it.toFloat() })
+        fun hasInk(rows: IntRange) = rows.any { row -> (22..98).any { pixels[row * 120 + it] != 0xFFFFFFFF.toInt() } }
+        assertTrue(hasInk(68..88))
+        assertTrue(!hasInk(32..60))
+    }
+
+    @Test fun linefillsPaintBetweenInvisibleLinesAndFollowOnlySharedExtensions() {
+        val candles = List(3) { Candle(it * 60_000L, 100, 100, 100, 100) }
+        fun channel(secondExtend: String) = paint("""
+            //@version=6
+            indicator("Channel")
+            if barstate.islast
+                upper = line.new(0, 20, 1, 30, color=na, extend=extend.right)
+                lower = line.new(0, 40, 1, 50, color=na, extend=extend.$secondExtend)
+                linefill.new(upper, lower, #0080FF)
+        """.trimIndent(), candles, { 20f + it.toFloat() * 40f }, { it.toFloat() })
+        val sharedExtension = channel("right")
+        val oneExtension = channel("none")
+        val blue = 0xFF0080FF.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        assertEquals(blue, sharedExtension[45 * 120 + 100])
+        assertEquals(white, oneExtension[45 * 120 + 100])
+        assertEquals(blue, oneExtension[35 * 120 + 40])
+        assertEquals(white, sharedExtension[30 * 120 + 100])
+    }
+
+    @Test fun polylinesRenderTheClosedFillAndTheCurvedStrokeOnTheChart() {
+        val candles = List(3) { Candle(it * 60_000L, 100, 100, 100, 100) }
+        val coordinates = { value: Double -> 20f + value.toFloat() * 40f }
+        val price = { value: Double -> value.toFloat() }
+        val closed = paint("""
+            //@version=6
+            indicator("Polygon")
+            if barstate.islast
+                points = array.from(chart.point.from_index(0, 95), chart.point.from_index(1, 25), chart.point.from_index(2, 95))
+                doomed = polyline.new(points, closed=true, fill_color=#FF0000, line_color=na)
+                polyline.delete(doomed)
+                polyline.new(points, closed=true, fill_color=#0080FF, line_color=#000000, line_width=2)
+        """.trimIndent(), candles, coordinates, price)
+        assertEquals(0xFF0080FF.toInt(), closed[65 * 120 + 60])
+        assertEquals(0xFF000000.toInt(), closed[95 * 120 + 60])
+        assertEquals(0xFFFFFFFF.toInt(), closed[65 * 120 + 20])
+        val curved = paint("""
+            //@version=6
+            indicator("Curve")
+            if barstate.islast
+                points = array.from(chart.point.from_index(0, 80), chart.point.from_index(1, 80), chart.point.from_index(2, 20))
+                polyline.new(points, curved=true, line_color=#000000, line_width=2)
+        """.trimIndent(), candles, coordinates, price)
+        assertTrue((82..87).any { curved[it * 120 + 40] != 0xFFFFFFFF.toInt() })
+        assertEquals(0xFFFFFFFF.toInt(), curved[79 * 120 + 40])
+    }
+
+    @Test fun mergedTableCellStaysAnchoredInItsPane() {
+        val result = runPine(compilePine("""
+            //@version=6
+            indicator("Table")
+            var table panel = table.new(position.bottom_right, 2, 1, bgcolor=#FFA000)
+            table.cell(panel, 0, 0, "", width=25, height=25, bgcolor=#349E66, tooltip="Merged cell")
+            table.merge_cells(panel, 0, 0, 1, 0)
+        """.trimIndent()), listOf(Candle(0, 100, 100, 100, 100)), instrument, Timeframe.M1)
+        fun paint(pointer: Offset): IntArray {
+            val bitmap = ImageBitmap(120, 120)
+            CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bitmap), Size(120f, 120f)) {
+                drawRect(Color.White)
+                val hover = PineTooltipHover(pointer)
+                drawPineTables(result.paneTables, 10f, 110f, 10f, 110f, measurer, hover)
+                hover.draw(this, measurer, Color.Magenta, Color.Black)
+            }
+            return IntArray(120 * 120).also { bitmap.readPixels(it) }
+        }
+        val pixels = paint(Offset(111f, 105f))
+        assertEquals(0xFF349E66.toInt(), pixels[98 * 120 + 98])
+        assertEquals(0xFFFFFFFF.toInt(), pixels[15 * 120 + 15])
+        assertEquals(0xFFFFFFFF.toInt(), pixels[112 * 120 + 112])
+        assertTrue(pixels.none { it == 0xFFFF00FF.toInt() })
+        assertTrue(paint(Offset(108f, 105f)).any { it == 0xFFFF00FF.toInt() })
+    }
+}

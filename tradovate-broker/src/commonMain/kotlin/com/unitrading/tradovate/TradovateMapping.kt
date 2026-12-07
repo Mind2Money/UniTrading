@@ -96,7 +96,9 @@ internal fun mapInstrument(contract: JsonObject, maturity: JsonObject, product: 
         // Protocol bound only; the ticket's usable maximum comes from the account's dry-run risk checks.
         minLotsHundredths = 100, maxLotsHundredths = Int.MAX_VALUE.toLong() * 100, lotStepHundredths = 100,
         minStopTicks = 1, currency = currency, quantityUnit = "张", quantityDecimals = 0,
-        displayPriceDecimals = digits, estimatesIncludeFees = false)
+        displayPriceDecimals = digits, estimatesIncludeFees = false,
+        futures = FuturesContractSpec(product.str("name")?.trim()?.takeIf { it.isNotEmpty() }, null,
+            point.toDouble() / MICROS_PER_USD))
 }.getOrNull()
 
 internal fun activeOrder(order: JsonObject) = order.str("ordStatus") in setOf("Working", "Suspended", "PendingNew", "PendingReplace", "PendingCancel")

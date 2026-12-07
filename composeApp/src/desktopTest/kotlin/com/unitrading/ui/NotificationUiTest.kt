@@ -186,7 +186,7 @@ class NotificationUiTest {
 
     @Test fun phoneOrderRejectionIsVisibleInsideTheDockAndKeepsTheDraft() = rejectionIsVisibleInsideThePage(OrderPanelLayout.DOCKED, "order-dock")
 
-    @Test fun phoneOrderRejectionIsVisibleInsideThePopupAndKeepsTheDraft() = rejectionIsVisibleInsideThePage(OrderPanelLayout.POPUP, "order-popup")
+    @Test fun savedPhonePopupShowsRejectionsInTheSheetAndKeepsTheDraft() = rejectionIsVisibleInsideThePage(OrderPanelLayout.POPUP, "order-sheet")
 
     @Test fun directCompactSubmitBlocksDuplicatesAndKeepsRejectedDraft() {
         val gate = CompletableDeferred<Unit>()

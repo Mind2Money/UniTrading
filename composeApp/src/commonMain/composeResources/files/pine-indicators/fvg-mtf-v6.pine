@@ -1,0 +1,358 @@
+//@version=6
+// Independent functional recreation inspired by the public feature list of
+// FVG (Nephew_Sam_). Not the original protected script.
+// Optional FVG filter inspired by Fair Value Gap [LuxAlgo] (c) LuxAlgo.
+// License: CC BY-NC-SA 4.0
+// https://creativecommons.org/licenses/by-nc-sa/4.0/
+// https://www.tradingview.com/script/G8b8t2er-FVG-Nephew-Sam/
+// https://www.tradingview.com/script/jWY4Uiez-Fair-Value-Gap-LuxAlgo/
+
+indicator("MTF FVG + iFVG (Independent v6)", "FVG MTF v6", overlay = true, max_boxes_count = 500, dynamic_requests = true)
+
+// ============================================================================
+// SETTINGS
+// ============================================================================
+showFVG = input.bool(true, "Show FVG", group = "General")
+showIFVG = input.bool(false, "Show iFVG", group = "General")
+waitClose = input.bool(true, "Wait for Candle Close", group = "General")
+deleteFilled = input.bool(true, "Delete Lines / Boxes When Filled", group = "General")
+fillOption = input.string("Wick", "Fill Option", options = ["Wick", "Close"], group = "General")
+hideLower = input.bool(true, "Hide Lower Timeframes", group = "General")
+historyBars = input.int(5000, "Max Bars Back (chart bars)", minval = 100, maxval = 20000, group = "General")
+maxZones = input.int(60, "Max Zones per Timeframe", minval = 1, maxval = 95, group = "General")
+
+lineLength = input.int(20, "Line Length (chart intervals)", minval = 0, maxval = 500, group = "Style")
+extendActive = input.bool(true, "Extend Active Zones", group = "Style")
+showLabels = input.bool(true, "Show Labels", group = "Style")
+labelSize = input.string("Small", "Label Size", options = ["Tiny", "Small", "Normal", "Large"], group = "Style")
+showBorder = input.bool(false, "Show Borders", group = "Style")
+bullColor = input.color(color.new(#089981, 85), "Bullish FVG", group = "Style")
+bearColor = input.color(color.new(#f23645, 85), "Bearish FVG", group = "Style")
+bullIFVGColor = input.color(color.new(#d4a017, 83), "Bullish iFVG", group = "Style")
+bearIFVGColor = input.color(color.new(#e67e22, 83), "Bearish iFVG", group = "Style")
+
+useLuxFilter = input.bool(false, "Require Middle Candle Close Beyond Gap", group = "Detection Filters")
+minGapTicks = input.int(0, "Minimum Gap (ticks)", minval = 0, group = "Detection Filters")
+minGapPct = input.float(0.0, "Minimum Gap (%)", minval = 0.0, step = 0.01, group = "Detection Filters")
+
+useTF1 = input.bool(true, "TF 1", inline = "tf1", group = "Timeframes")
+tf1 = input.timeframe("", "", inline = "tf1", group = "Timeframes")
+tag1 = input.string("", "Label", inline = "tf1", group = "Timeframes")
+useTF2 = input.bool(false, "TF 2", inline = "tf2", group = "Timeframes")
+tf2 = input.timeframe("5", "", inline = "tf2", group = "Timeframes")
+tag2 = input.string("", "Label", inline = "tf2", group = "Timeframes")
+useTF3 = input.bool(false, "TF 3", inline = "tf3", group = "Timeframes")
+tf3 = input.timeframe("15", "", inline = "tf3", group = "Timeframes")
+tag3 = input.string("", "Label", inline = "tf3", group = "Timeframes")
+useTF4 = input.bool(false, "TF 4", inline = "tf4", group = "Timeframes")
+tf4 = input.timeframe("60", "", inline = "tf4", group = "Timeframes")
+tag4 = input.string("", "Label", inline = "tf4", group = "Timeframes")
+useTF5 = input.bool(false, "TF 5", inline = "tf5", group = "Timeframes")
+tf5 = input.timeframe("240", "", inline = "tf5", group = "Timeframes")
+tag5 = input.string("", "Label", inline = "tf5", group = "Timeframes")
+
+int chartSeconds = int(timeframe.in_seconds())
+int chartMs = chartSeconds * 1000
+int chartEnd = nz(time_close, time + chartMs)
+string txtSize = labelSize == "Tiny" ? size.tiny : labelSize == "Normal" ? size.normal : labelSize == "Large" ? size.large : size.small
+bool inHistory = bar_index >= last_bar_index - historyBars + 1
+
+// ============================================================================
+// GAP STATE
+// side: 1 = bullish, -1 = bearish
+// state: 0 = active FVG, 1 = active iFVG,
+//        2 = filled FVG waiting for possible inversion, 3 = retired
+// ============================================================================
+type Gap
+    box area
+    float top
+    float bottom
+    int side
+    int state
+    int leftTime
+    int validFrom
+    int bornBar
+
+var array<Gap> zones1 = array.new<Gap>()
+var array<Gap> zones2 = array.new<Gap>()
+var array<Gap> zones3 = array.new<Gap>()
+var array<Gap> zones4 = array.new<Gap>()
+var array<Gap> zones5 = array.new<Gap>()
+
+// ============================================================================
+// DETECTION. Every price and timestamp comes from the same source timeframe.
+// ============================================================================
+f_sample() =>
+    float upSize = low - high[2]
+    float downSize = low[2] - high
+    float minSize = minGapTicks * syminfo.mintick
+    float upPct = high[2] != 0 ? upSize / math.abs(high[2]) * 100.0 : 0.0
+    float downPct = high != 0 ? downSize / math.abs(high) * 100.0 : 0.0
+    bool bull = not na(high[2]) and low > high[2] and upSize >= minSize and upPct >= minGapPct and (not useLuxFilter or close[1] > high[2])
+    bool bear = not na(low[2]) and high < low[2] and downSize >= minSize and downPct >= minGapPct and (not useLuxFilter or close[1] < low[2])
+    int dir = bull ? 1 : bear ? -1 : 0
+    float top = bull ? low : bear ? low[2] : na
+    float bottom = bull ? high[2] : bear ? high : na
+    [dir, top, bottom, time[2], time, time_close, high, low, close]
+
+// HTF non-repainting request: offset ALL returned fields by one source bar.
+f_confirmed() =>
+    [d, hi, lo, left, stamp, endTime, h, l, c] = f_sample()
+    [d[1], hi[1], lo[1], left[1], stamp[1], endTime[1]]
+
+// ============================================================================
+// DRAWINGS
+// ============================================================================
+f_tag(string tf, string custom) =>
+    float mins = str.tonumber(tf)
+    string autoTag = na(mins) ? tf : mins >= 60 and mins % 60 == 0 ? str.tostring(int(mins / 60)) + "H" : tf + "m"
+    custom == "" ? autoTag : custom
+
+f_color(int side, bool inverse) =>
+    inverse ? (side == 1 ? bullIFVGColor : bearIFVGColor) : (side == 1 ? bullColor : bearColor)
+
+f_caption(string tag, bool inverse, bool provisional) =>
+    showLabels ? tag + (inverse ? " iFVG" : " FVG") + (provisional ? "*" : "") : ""
+
+f_right(int endTime) =>
+    endTime + lineLength * chartMs
+
+f_draw(int leftTime, float top, float bottom, int endTime, int side, bool inverse, string tag, bool provisional) =>
+    color base = f_color(side, inverse)
+    color bg = provisional ? color.new(base, 94) : base
+    box b = box.new(leftTime, top, f_right(endTime), bottom, xloc = xloc.bar_time, bgcolor = bg, border_color = showBorder ? color.new(base, 30) : na, border_width = 1, text = f_caption(tag, inverse, provisional), text_color = color.new(base, 0), text_size = txtSize, text_halign = text.align_right, text_valign = text.align_center)
+    b
+
+f_remove(array<Gap> zones, int i) =>
+    Gap z = array.get(zones, i)
+    if not na(z.area)
+        box.delete(z.area)
+    array.remove(zones, i)
+    0
+
+f_prune(array<Gap> zones) =>
+    int i = array.size(zones) - 1
+    while i >= 0
+        Gap z = array.get(zones, i)
+        if bar_index - z.bornBar >= historyBars
+            f_remove(zones, i)
+        i -= 1
+    0
+
+f_add(array<Gap> zones, int dir, float top, float bottom, int leftTime, int endTime, string tag) =>
+    while array.size(zones) >= maxZones
+        f_remove(zones, 0)
+    box area = na
+    if showFVG
+        area := f_draw(leftTime, top, bottom, endTime, dir, false, tag, false)
+    array.push(zones, Gap.new(area, top, bottom, dir, 0, leftTime, endTime, bar_index))
+    0
+
+f_finish(Gap z, int endTime) =>
+    if not na(z.area)
+        if deleteFilled
+            box.delete(z.area)
+            z.area := na
+        else
+            // Freeze a historical zone at its fill/invalidation time.
+            int finish = extendActive ? endTime : math.min(box.get_right(z.area), endTime)
+            box.set_right(z.area, math.max(z.leftTime, finish))
+    0
+
+f_invert(Gap z, int endTime, string tag) =>
+    z.side := -z.side
+    z.state := 1
+    z.validFrom := endTime
+    // Retain original left boundary; the role changes only at confirmation.
+    if na(z.area)
+        z.area := f_draw(z.leftTime, z.top, z.bottom, endTime, z.side, true, tag, false)
+    else
+        color base = f_color(z.side, true)
+        box.set_bgcolor(z.area, base)
+        box.set_border_color(z.area, showBorder ? color.new(base, 30) : na)
+        box.set_text(z.area, f_caption(tag, true, false))
+        box.set_text_color(z.area, color.new(base, 0))
+        box.set_right(z.area, f_right(endTime))
+    0
+
+// ============================================================================
+// LIFECYCLE
+// Wick fills at the far edge. Close fills require a confirmed close beyond it.
+// Inversion is always a confirmed close through the far edge, never wick only.
+// A wick-filled FVG can remain a hidden tracker for a later inversion.
+// iFVG invalidation is a confirmed close through its opposite far edge.
+// ============================================================================
+f_manage(array<Gap> zones, int startTime, int endTime, float h, float l, float c, bool confirmed, string tag) =>
+    bool filledBull = false
+    bool filledBear = false
+    bool invertedBull = false
+    bool invertedBear = false
+    int i = array.size(zones) - 1
+    while i >= 0
+        Gap z = array.get(zones, i)
+        bool removeZone = false
+        // Never use prices from the formation bar or earlier bars.
+        if startTime >= z.validFrom and z.state != 3
+            bool broken = confirmed and (z.side == 1 ? c < z.bottom : c > z.top)
+            bool wickFill = z.side == 1 ? l <= z.bottom : h >= z.top
+            bool filled = fillOption == "Wick" ? wickFill : broken
+            if z.state == 0 or z.state == 2
+                if z.state == 0 and filled
+                    filledBull := filledBull or z.side == 1
+                    filledBear := filledBear or z.side == -1
+                if showIFVG and broken
+                    f_invert(z, endTime, tag)
+                    invertedBull := invertedBull or z.side == 1
+                    invertedBear := invertedBear or z.side == -1
+                else if z.state == 0 and filled
+                    f_finish(z, endTime)
+                    z.state := showIFVG ? 2 : 3
+                    removeZone := deleteFilled and not showIFVG
+            else if z.state == 1 and broken
+                filledBull := filledBull or z.side == 1
+                filledBear := filledBear or z.side == -1
+                f_finish(z, endTime)
+                z.state := 3
+                removeZone := deleteFilled
+        if removeZone
+            f_remove(zones, i)
+        i -= 1
+    [filledBull, filledBear, invertedBull, invertedBear]
+
+f_extend(array<Gap> zones, int endTime) =>
+    if extendActive and array.size(zones) > 0
+        for i = 0 to array.size(zones) - 1
+            Gap z = array.get(zones, i)
+            if (z.state == 0 or z.state == 1) and not na(z.area)
+                box.set_right(z.area, math.max(box.get_right(z.area), f_right(endTime)))
+    0
+
+// ============================================================================
+// ONE TIMEFRAME SLOT
+// Each written call has its own persistent 'seen' and provisional box.
+// HTF: confirmed request with [1] + lookahead_on.
+// LTF: all available intrabars, processed in chronological order.
+// Equal TF: direct chart prices, no unnecessary request.
+// ============================================================================
+f_scan(bool enabled, string selected, string custom, array<Gap> zones) =>
+    var int seen = na
+    var box preview = na
+    bool newBull = false
+    bool newBear = false
+    bool filledBull = false
+    bool filledBear = false
+    bool invertedBull = false
+    bool invertedBear = false
+
+    // A provisional box is disposable and cannot enter the confirmed zone list.
+    if not na(preview)
+        box.delete(preview)
+        preview := na
+
+    string tf = selected == "" ? timeframe.period : selected
+    int seconds = int(timeframe.in_seconds(tf))
+    bool isLower = seconds < chartSeconds
+    bool isHigher = seconds > chartSeconds
+    string tag = f_tag(tf, custom)
+
+    if enabled and inHistory and (not hideLower or not isLower)
+        f_prune(zones)
+
+        if isLower
+            [dirs, tops, bottoms, lefts, stamps, ends, highs, lows, closes] = request.security_lower_tf(syminfo.tickerid, tf, f_sample())
+            int count = array.size(stamps)
+            if count > 0
+                for j = 0 to count - 1
+                    int stamp = array.get(stamps, j)
+                    int endTime = array.get(ends, j)
+                    int d = array.get(dirs, j)
+                    bool done = not barstate.isrealtime or barstate.isconfirmed or endTime <= timenow
+                    bool unseen = na(seen) or stamp > seen
+                    if done and unseen and not na(endTime)
+                        // Mitigate old zones before adding a newly formed zone.
+                        [fb, fs, ib, ins] = f_manage(zones, stamp, endTime, array.get(highs, j), array.get(lows, j), array.get(closes, j), true, tag)
+                        filledBull := filledBull or fb
+                        filledBear := filledBear or fs
+                        invertedBull := invertedBull or ib
+                        invertedBear := invertedBear or ins
+                        seen := stamp
+                        if d != 0 and not na(array.get(lefts, j))
+                            f_add(zones, d, array.get(tops, j), array.get(bottoms, j), array.get(lefts, j), endTime, tag)
+                            newBull := newBull or d == 1
+                            newBear := newBear or d == -1
+                    else if not done and unseen and not waitClose and showFVG and d != 0 and not na(array.get(lefts, j)) and not na(endTime)
+                        if not na(preview)
+                            box.delete(preview)
+                        preview := f_draw(array.get(lefts, j), array.get(tops, j), array.get(bottoms, j), endTime, d, false, tag, true)
+
+        else if isHigher
+            [d, top, bottom, left, stamp, endTime] = request.security(syminfo.tickerid, tf, f_confirmed(), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on)
+            if not na(stamp) and not na(endTime) and (na(seen) or stamp > seen)
+                seen := stamp
+                if d != 0 and not na(left)
+                    f_add(zones, d, top, bottom, left, endTime, tag)
+                    newBull := d == 1
+                    newBear := d == -1
+
+            // Higher-timeframe gaps are filled/invalidated using chart bars.
+            [fb, fs, ib, ins] = f_manage(zones, time, chartEnd, high, low, close, barstate.isconfirmed, tag)
+            filledBull := fb
+            filledBear := fs
+            invertedBull := ib
+            invertedBear := ins
+
+            // Preload this request historically before using it in realtime.
+            if not waitClose
+                [liveD, liveTop, liveBottom, liveLeft, liveStamp, liveEnd, liveH, liveL, liveC] = request.security(syminfo.tickerid, tf, f_sample(), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+                if barstate.isrealtime and showFVG and liveD != 0 and not na(liveLeft) and not na(liveEnd) and (na(seen) or liveStamp > seen)
+                    preview := f_draw(liveLeft, liveTop, liveBottom, liveEnd, liveD, false, tag, true)
+
+        else
+            // Current-timeframe mitigation precedes current-timeframe creation.
+            [fb, fs, ib, ins] = f_manage(zones, time, chartEnd, high, low, close, barstate.isconfirmed, tag)
+            filledBull := fb
+            filledBear := fs
+            invertedBull := ib
+            invertedBear := ins
+
+            [d, top, bottom, left, stamp, endTime, h, l, c] = f_sample()
+            if barstate.isconfirmed and not na(endTime) and (na(seen) or stamp > seen)
+                seen := stamp
+                if d != 0 and not na(left)
+                    f_add(zones, d, top, bottom, left, endTime, tag)
+                    newBull := d == 1
+                    newBear := d == -1
+            else if not barstate.isconfirmed and not waitClose and showFVG and d != 0 and not na(left) and not na(endTime)
+                preview := f_draw(left, top, bottom, endTime, d, false, tag, true)
+
+        if barstate.islast
+            f_extend(zones, chartEnd)
+
+    [newBull, newBear, filledBull, filledBear, invertedBull, invertedBear]
+
+// ============================================================================
+// FIVE INDEPENDENT TIMEFRAMES
+// ============================================================================
+[b1, s1, fb1, fs1, ib1, is1] = f_scan(useTF1, tf1, tag1, zones1)
+[b2, s2, fb2, fs2, ib2, is2] = f_scan(useTF2, tf2, tag2, zones2)
+[b3, s3, fb3, fs3, ib3, is3] = f_scan(useTF3, tf3, tag3, zones3)
+[b4, s4, fb4, fs4, ib4, is4] = f_scan(useTF4, tf4, tag4, zones4)
+[b5, s5, fb5, fs5, ib5, is5] = f_scan(useTF5, tf5, tag5, zones5)
+
+// ============================================================================
+// ALERTS. Alerts are for confirmed formations, not provisional boxes.
+// Configure "Once Per Bar Close" in TradingView for stable delivery.
+// ============================================================================
+bool newBull = b1 or b2 or b3 or b4 or b5
+bool newBear = s1 or s2 or s3 or s4 or s5
+bool filledBull = fb1 or fb2 or fb3 or fb4 or fb5
+bool filledBear = fs1 or fs2 or fs3 or fs4 or fs5
+bool invertedBull = ib1 or ib2 or ib3 or ib4 or ib5
+bool invertedBear = is1 or is2 or is3 or is4 or is5
+
+alertcondition(newBull, "Bullish FVG", "Bullish FVG detected on an enabled timeframe")
+alertcondition(newBear, "Bearish FVG", "Bearish FVG detected on an enabled timeframe")
+alertcondition(filledBull, "Bullish Gap Filled", "Bullish FVG filled or bullish iFVG invalidated")
+alertcondition(filledBear, "Bearish Gap Filled", "Bearish FVG filled or bearish iFVG invalidated")
+alertcondition(invertedBull, "Bullish iFVG", "Bearish FVG inverted into bullish iFVG")
+alertcondition(invertedBear, "Bearish iFVG", "Bullish FVG inverted into bearish iFVG")

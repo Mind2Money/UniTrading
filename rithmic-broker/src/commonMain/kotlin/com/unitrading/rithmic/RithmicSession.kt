@@ -55,7 +55,7 @@ class RithmicCredentials(
 
     companion object {
         const val DEFAULT_APP_NAME = "UniTrading"
-        const val DEFAULT_APP_VERSION = "1.8.6"
+        const val DEFAULT_APP_VERSION = "1.9.0"
         internal fun slug(value: String): String = value.trim().lowercase().map { if (it.isLetterOrDigit()) it else '-' }.joinToString("")
     }
 }

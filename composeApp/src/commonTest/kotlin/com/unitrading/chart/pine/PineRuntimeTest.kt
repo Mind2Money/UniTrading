@@ -3,12 +3,19 @@ package com.unitrading.chart.pine
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class PineRuntimeTest {
@@ -20,6 +27,49 @@ class PineRuntimeTest {
 
     private fun run(body: String, overlay: Boolean = true, bars: List<Candle> = candles) =
         runPine(compilePine("//@version=6\nindicator(\"Test\", overlay=$overlay)\n${body.trimIndent()}"), bars, instrument, Timeframe.M1)
+
+    @Test fun longIndicatorsExposeAndApplyInputsBeyondTheOldLimit() {
+        fun source(count: Int) = buildString {
+            appendLine("//@version=6")
+            appendLine("indicator(\"Inputs\")")
+            for (n in 1..count) appendLine("p$n = input.int($n, \"Parameter $n\", minval=1)")
+            append("plot(p$count)")
+        }
+        val script = compilePine(source(MAX_PINE_INPUTS))
+        assertEquals(160, script.inputs.size)
+        val result = runPine(script, candles, instrument, Timeframe.M1,
+            inputOverrides = mapOf(script.inputs.last().key to "42"))
+        assertContentEquals(DoubleArray(candles.size) { 42.0 }, result.plots.single().values)
+        assertFailsWith<PineException> { compilePine(source(MAX_PINE_INPUTS + 1)) }
+    }
+
+    @Test fun compiledProgramsAreReusedAndEvictedByExactSource() = runTest {
+        val cache = PineCompileCache(maxEntries = 2)
+        val first = cache.compile(DEFAULT_PINE_SOURCE)
+        val secondSource = DEFAULT_PINE_SOURCE.replace("布林带", "布林通道")
+        val second = cache.compile(secondSource)
+        assertNotSame(first, second)
+        assertSame(first, cache.compile(DEFAULT_PINE_SOURCE))
+        cache.compile(DEFAULT_PINE_SOURCE.replace("布林带", "布林指标"))
+        assertSame(first, cache.compile(DEFAULT_PINE_SOURCE))
+        assertNotSame(second, cache.compile(secondSource))
+        assertSame(first, cache.compile(DEFAULT_PINE_SOURCE))
+    }
+
+    @Test fun concurrentCompilesShareTheProgramForTheSameSource() = runTest {
+        val cache = PineCompileCache()
+        val start = CompletableDeferred<Unit>()
+        val calls = List(12) { index ->
+            async(Dispatchers.Default) {
+                start.await()
+                cache.compile(DEFAULT_PINE_SOURCE.replace("布林带", "Bands ${index % 2}"))
+            }
+        }
+        start.complete(Unit)
+        val programs = calls.awaitAll()
+        assertNotSame(programs[0], programs[1])
+        programs.forEachIndexed { index, program -> assertSame(programs[index % 2], program) }
+    }
 
     @Test fun defaultScriptDrawsTwentyPeriodBollingerBandsOnThePriceChart() {
         val bars = List(21) { i ->
@@ -51,8 +101,8 @@ class PineRuntimeTest {
         assertTrue(result.overlay)
         assertContentEquals(doubleArrayOf(Double.NaN, 10.5, 12.0, 12.5, 13.5), result.plots[0].values)
         assertTrue(result.plots[1].values.first().isNaN())
-        assertEquals(10.0, result.plots[1].values[1])
-        assertEquals(10.0 + 2.0 / 3, result.plots[1].values[2], 1e-10)
+        assertTrue(result.plots[1].values[1].isNaN())
+        assertEquals(10.5, result.plots[1].values[2], 1e-10)
         assertEquals(15.25, result.plots[2].values.last())
         assertEquals(14.0, result.plots[3].values[3])
         assertEquals(12.0, result.plots[4].values[3])
@@ -98,7 +148,7 @@ class PineRuntimeTest {
 
     @Test fun objectsCanBeUpdatedDeletedAndReplayedOnTheChangingLastBar() {
         val script = compilePine("""
-            //@version=5
+            //@version=6
             indicator("Objects", overlay=true, max_labels_count=2)
             var line guide = na
             if barstate.isfirst
@@ -130,13 +180,13 @@ class PineRuntimeTest {
         val invalid = listOf(
             "indicator(\"X\")\nstrategy.entry(\"buy\", strategy.long)" to 2,
             "strategy(\"X\")" to 1,
-            "indicator(\"X\")\nplot(request.security(\"ES\", \"60\", close))" to 2,
+            "indicator(\"X\")\nplot(request.security_lower_tf(\"ES\", \"1\", close))" to 2,
             "indicator(\"X\")\nif true\n    plot(close)" to 3,
             "indicator(\"X\")\nplot(close, color=color.red, color=color.green)" to 2,
             "indicator(\"X\")\nplot(noSuchSeries)" to 2,
         )
         for ((source, line) in invalid) assertEquals(line, assertFailsWith<PineException>(source) { compilePine(source) }.line)
-        assertNull(pineScriptError(DEFAULT_PINE_SOURCE))
+        assertNull(pineInputError(compilePine(DEFAULT_PINE_SOURCE), emptyMap()))
         val limit = assertFailsWith<PineException> {
             run("""
                 var total = 0
@@ -162,6 +212,187 @@ class PineRuntimeTest {
             plot(y)
         """)
         assertContentEquals(DoubleArray(candles.size) { 24.0 }, result.plots.single().values)
+    }
+
+    @Test fun conditionalValuesSupportElseIfNestedBlocksAndSideEffects() {
+        val result = run("""
+            var total = 0
+            value = if bar_index == 0
+                total += 1
+                10
+            else if bar_index == 1
+                total += 2
+                20
+            else
+                local = close * 2
+                local
+            nested = if bar_index < 2
+                if bar_index == 0
+                    1
+                else
+                    2
+            else
+                3
+            plot(value)
+            plot(total)
+            plot(nested)
+        """)
+        assertContentEquals(doubleArrayOf(10.0, 20.0, 26.0, 24.0, 30.0), result.plots[0].values)
+        assertContentEquals(doubleArrayOf(1.0, 3.0, 3.0, 3.0, 3.0), result.plots[1].values)
+        assertContentEquals(doubleArrayOf(1.0, 2.0, 3.0, 3.0, 3.0), result.plots[2].values)
+    }
+
+    @Test fun missingElseUsesV6BooleanDefaults() {
+        val body = """
+            signal = if bar_index > 0
+                close > close[1]
+            bool typed = if bar_index > 0
+                close > close[1]
+            plot(signal ? 0 : 1)
+            plot(typed == false ? 1 : 0)
+        """.trimIndent()
+        val v6 = run(body)
+        assertContentEquals(doubleArrayOf(1.0, 0.0, 0.0, 1.0, 0.0), v6.plots[0].values)
+        assertContentEquals(doubleArrayOf(1.0, 0.0, 0.0, 1.0, 0.0), v6.plots[1].values)
+    }
+
+    @Test fun conditionalValueCanReassignAndLocalNamesRemainScoped() {
+        val result = run("""
+            var x = 0
+            x := if close > close[1]
+                x + 1
+            else
+                x
+            plot(x)
+        """)
+        assertContentEquals(doubleArrayOf(0.0, 1.0, 2.0, 2.0, 3.0), result.plots.single().values)
+        val error = assertFailsWith<PineException> {
+            run("value = if true\n    local = close\n    local\nelse\n    0\nplot(local)")
+        }
+        assertTrue(error.message.orEmpty().contains("local"))
+    }
+
+    @Test fun switchChoosesOneCaseAndReturnsTheBlockResult() {
+        val result = run("""
+            value = switch bar_index % 3
+                0 => high
+                1 =>
+                    v = close * 2
+                    v
+                => low
+            flag = switch
+                bar_index == 1 => true
+                bar_index == 3 => true
+            plot(value)
+            plot(flag ? 1 : 0)
+        """)
+        assertContentEquals(doubleArrayOf(11.0, 22.0, 12.0, 13.0, 30.0), result.plots[0].values)
+        assertContentEquals(doubleArrayOf(0.0, 1.0, 0.0, 1.0, 0.0), result.plots[1].values)
+    }
+
+    @Test fun arraysCanStoreAndMutateBoxReferencesWhileLooping() {
+        val result = run("""
+            var boxes = array.new<box>(1, box(na))
+            if barstate.isfirst
+                boxes.push(box.new(bar_index, high, bar_index + 2, low, text="gap", text_size=size.small, text_halign=text.align_right))
+            if barstate.islast
+                for b in boxes
+                    if not na(b)
+                        b.set_right(bar_index + 3)
+                boxes.remove(0)
+            plot(boxes.size())
+        """)
+        assertEquals(1.0, result.plots.single().values.last())
+        val box = result.drawings.filterIsInstance<PineDrawing.Box>().single()
+        assertEquals(7.0, box.right)
+        assertEquals(10f, box.textSize)
+        assertEquals(PineTextAlign.RIGHT, box.textAlign)
+    }
+
+    @Test fun arrayBoundsAndNegativeIndexesFollowV6() {
+        val body = """
+            var xs = array.new<float>(1, 3)
+            xs.push(7)
+            plot(xs.get(-1))
+        """.trimIndent()
+        assertEquals(7.0, run(body).plots.single().values.first())
+    }
+
+    @Test fun gradientsInterpolateColorsAndTransparentEndpoints() {
+        val result = run("""
+            series float amount = bar_index
+            plot(close, color=color.from_gradient(amount, 0, 4, #FF000080, #0000FF80))
+            plot(close, color=color.from_gradient(amount, 0, 4, na, color.red))
+        """)
+        assertEquals(0x80800080.toInt(), result.plots[0].colors[2])
+        assertNull(result.plots[1].colors[0])
+        assertEquals(0x80F23645.toInt(), result.plots[1].colors[2])
+    }
+
+    @Test fun forInUsesTheCurrentArraySizeWhenAnItemIsRemoved() {
+        val result = run("""
+            var values = array.new<int>(0)
+            if barstate.isfirst
+                values.push(1)
+                values.push(2)
+                values.push(3)
+            sum = 0
+            if barstate.islast
+                for item in values
+                    sum += item
+                    if item == 1
+                        values.remove(values.indexof(item))
+            plot(sum)
+            plot(values.size())
+        """)
+        assertEquals(4.0, result.plots[0].values.last())
+        assertEquals(2.0, result.plots[1].values.last())
+    }
+
+    @Test fun lastUnconfirmedBarDoesNotProduceConfirmedOnlySignals() {
+        val script = compilePine("""
+            //@version=6
+            indicator("Confirmed")
+            plot(barstate.isconfirmed ? 1 : 0)
+            plot(barstate.islastconfirmedhistory ? 1 : 0)
+        """.trimIndent())
+        val live = runPine(script, candles, instrument, Timeframe.M1, lastBarConfirmed = false)
+        assertContentEquals(doubleArrayOf(1.0, 1.0, 1.0, 1.0, 0.0), live.plots[0].values)
+        assertContentEquals(doubleArrayOf(0.0, 0.0, 0.0, 1.0, 0.0), live.plots[1].values)
+        val closed = runPine(script, candles, instrument, Timeframe.M1, lastBarConfirmed = true)
+        assertEquals(1.0, closed.plots[0].values.last())
+    }
+
+    @Test fun booleanOperandsUseV6LazyEvaluation() {
+        val body = """
+            value = bar_index == 2 and ta.crossover(close, 12)
+            plot(value ? 1 : 0)
+        """.trimIndent()
+        val v6 = run(body)
+        assertEquals(0.0, v6.plots.single().values[2])
+    }
+
+    @Test fun declaredScalarInputsCanBeOverriddenAndValidatedWithoutChangingSource() {
+        val source = """
+            //@version=6
+            indicator("Inputs")
+            count = input.int(6, "Count", minval=1, maxval=10)
+            enabled = input.bool(false, "Enabled")
+            weight = input.float(0.5, "Weight", minval=0, maxval=1)
+            ink = input.color(color.rgb(194, 25, 25), "Ink")
+            plot(enabled ? count * weight : na, color=ink)
+        """.trimIndent()
+        val script = compilePine(source)
+        val specs = script.inputs.associateBy { it.title }
+        assertEquals(setOf("Count", "Enabled", "Weight", "Ink"), specs.keys)
+        assertEquals("#C21919", specs.getValue("Ink").defaultValue)
+        val overrides = mapOf(specs.getValue("Count").key to "8", specs.getValue("Enabled").key to "true",
+            specs.getValue("Weight").key to "0.25", specs.getValue("Ink").key to "#112233")
+        assertNull(pineInputError(script, overrides))
+        val result = runPine(script, candles, instrument, Timeframe.M1, inputOverrides = overrides)
+        assertEquals(2.0, result.plots.single().values.last())
+        assertEquals(0xFF112233.toInt(), result.plots.single().colors.last())
+        assertTrue(pineInputError(script, overrides + (specs.getValue("Count").key to "11")).orEmpty().contains("Count"))
     }
 
     @Test fun historyIsCappedAndCancellationIsNotSwallowed() {

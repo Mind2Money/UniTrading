@@ -186,23 +186,34 @@ class MobileLayoutTest {
         compose.onNodeWithTag("order-entry").assertTextContains(instrument.formatPrice(scale.price(y + 24f, instrument.tickSize)))
     }
 
-    @Test fun legendFoldWithItsIndicatorListIsRememberedAcrossTabsAndRestarts() = phoneTest {
+    @Test fun chartLegendAndIndicatorListFoldIndependentlyAcrossTabsAndRestarts() = phoneTest {
         runBlocking { assertTrue(runtime.indicators.apply(IndicatorSettings(listOf(IndicatorConfig("m", IndicatorKind.MA))))) }
         render(platform = ChartPlatform.ANDROID)
-        compose.onNodeWithTag("indicator-readout").assertExists()
+        val readout = compose.onNodeWithTag("indicator-readout", useUnmergedTree = true)
+        readout.assertExists()
         compose.onNodeWithTag("legend-toggle").performClick()
         compose.onNodeWithTag("chart-readout").assertDoesNotExist()
-        compose.onNodeWithTag("indicator-readout").assertDoesNotExist()
+        readout.assertExists()
         compose.waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.legendCollapsed == true }
+        compose.onNodeWithTag("indicator-list-toggle").performClick()
+        readout.assertDoesNotExist()
+        compose.waitUntil(timeoutMillis = 5_000) {
+            runtime.chartPreferences.preferences.value.chartIndicatorListCollapsed.values.singleOrNull() == true
+        }
         // Leaving the chart tab drops the chart from composition; it comes back folded.
         compose.onNodeWithTag("nav-4").performClick()
         compose.onNodeWithTag("account-tab-1").performClick()
         compose.onNodeWithTag("nav-1").performClick()
-        compose.onNodeWithTag("indicator-readout").assertDoesNotExist()
-        assertEquals(true, ChartPreferencesController(store).preferences.value.legendCollapsed, "a restart reads the saved fold")
-        compose.onNodeWithTag("legend-toggle").performClick()
-        compose.onNodeWithTag("indicator-readout").assertExists()
-        compose.waitUntil(timeoutMillis = 5_000) { ChartPreferencesController(store).preferences.value.legendCollapsed == false }
+        readout.assertDoesNotExist()
+        val restored = ChartPreferencesController(store).preferences.value
+        assertEquals(true, restored.legendCollapsed)
+        assertEquals(true, restored.chartIndicatorListCollapsed.values.singleOrNull())
+        compose.onNodeWithTag("indicator-list-toggle").performClick()
+        readout.assertExists()
+        compose.onNodeWithTag("chart-readout").assertDoesNotExist()
+        compose.waitUntil(timeoutMillis = 5_000) {
+            ChartPreferencesController(store).preferences.value.chartIndicatorListCollapsed.values.singleOrNull() == false
+        }
     }
 
     @Test fun nativeSwipeAndAccessibilityCollapsePreserveTheDraft() = phoneTest {
@@ -433,8 +444,9 @@ class MobileLayoutTest {
         compose.onNodeWithTag("interval-option-240").performScrollTo().performClick()
         compose.onNodeWithText("${instrument.name} · 4小时 · ${instrument.category}").assertExists()
         compose.onNodeWithTag("chart-indicators").performScrollTo().performClick()
-        compose.onNodeWithTag("indicator-settings").assertExists()
-        compose.onNodeWithTag("indicators-cancel").performClick()
+        compose.onNodeWithTag("indicator-picker").assertExists()
+        compose.onNodeWithTag("indicator-section-pine").assertExists()
+        compose.onNodeWithTag("close-indicator-picker").performClick()
         compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
         compose.onNodeWithTag("layer-3").performClick()
         compose.onNodeWithTag("ohlc-table").assertExists()

@@ -5,11 +5,87 @@ import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.DEFAULT_INDICATOR_GUIDE_COLOR
 import com.unitrading.chart.IndicatorLineStyle
 import com.unitrading.chart.IndicatorLinePattern
+import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
+import com.unitrading.chart.pine.PINE_CALCULATED_BARS_INPUT
+import com.unitrading.chart.pine.compilePine
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class IndicatorSettingsTest {
+    // The public JSON shape used before Pine input settings were added.
+    @Serializable
+    private data class LegacyIndicator(
+        val id: String,
+        val kind: IndicatorKind,
+        val params: Map<String, Double> = emptyMap(),
+        val colors: Map<String, String> = emptyMap(),
+        val visible: Boolean = true,
+        val referenceLevels: List<Double>? = null,
+        val referenceColors: Map<String, String> = emptyMap(),
+        val lineStyles: Map<String, IndicatorLineStyle> = emptyMap(),
+        val pineSource: String? = null,
+    )
+
+    @Serializable
+    private data class LegacyIndicators(val indicators: List<LegacyIndicator>)
+
+    @Test fun pineInputsPersistWithoutBreakingTheOlderIndicatorFormat() = runTest {
+        val source = "//@version=6\nindicator(\"Test\")\nint n = input.int(3, \"Period\")\nplot(close)\n"
+        val inputs = mapOf("3:n" to "8")
+        val config = IndicatorConfig("pine", IndicatorKind.PINE, pineSource = source, pineInputs = inputs)
+        val store = MemorySnapshotStore()
+        assertTrue(IndicatorController(store).apply(IndicatorSettings(listOf(config))))
+        val persisted = store.read("indicators-v1")!!
+        val legacy = Json.decodeFromString<LegacyIndicators>(persisted).indicators.single()
+        assertTrue(legacy.pineSource!!.startsWith(source))
+        assertTrue(legacy.pineSource.endsWith("7d")) // Last UTF-8 byte of the encoded JSON object.
+        assertFalse(persisted.contains("\"pineInputs\""))
+        assertEquals(config, IndicatorController(store).settings.value.indicators.single())
+        assertEquals(config, Json.decodeFromString<IndicatorSettings>(persisted).indicators.single())
+
+        val untouched = config.copy(pineInputs = emptyMap())
+        assertEquals(source, Json.decodeFromString<LegacyIndicators>(Json.encodeToString(IndicatorSettings(listOf(untouched))))
+            .indicators.single().pineSource)
+    }
+
+    @Test fun oldVersionCanBeReopenedForEditingButFailsRestoreValidation() = runTest {
+        val source = "//@version=5\nindicator(\"Test\")\nplot(close)"
+        val oldJson = Json.encodeToString(LegacyIndicators(listOf(LegacyIndicator("pine", IndicatorKind.PINE, pineSource = source))))
+        val store = MemorySnapshotStore().apply { write("indicators-v1", oldJson) }
+        val chart = IndicatorController(store)
+        chart.restorePine()
+        assertTrue(chart.error.value.orEmpty().contains("仅支持 Pine v6"))
+        assertEquals(source, chart.settings.value.indicators.single().pineSource)
+        assertEquals(oldJson, store.read("indicators-v1"))
+        assertTrue(chart.update { listOf(it.single().copy(pineSource = source.replace("version=5", "version=6"))) })
+        assertNull(chart.error.value)
+    }
+
+    @Test fun largePineInputSetsAndCalculationBarsSurviveStorage() = runTest {
+        val source = buildString {
+            appendLine("//@version=6")
+            appendLine("indicator(\"Many inputs\")")
+            repeat(66) { index -> appendLine("n$index = input.int(2)") }
+            appendLine("plot(n65)")
+        }
+        val inputs = compilePine(source).inputs.associate { it.key to "3" } + (PINE_CALCULATED_BARS_INPUT to "10000")
+        val store = MemorySnapshotStore()
+        val config = IndicatorConfig("pine", IndicatorKind.PINE, pineSource = source, pineInputs = inputs)
+        assertTrue(IndicatorController(store).apply(IndicatorSettings(listOf(config))))
+        assertEquals(inputs, IndicatorController(store).settings.value.indicators.single().pineInputs)
+    }
+
+    @Test fun invalidPineSettingsCommentIsNotRemovedAndStorageLimitIsEnforced() {
+        val malformed = "//@version=5\nindicator(\"Test\")\n// unitrading:pinesettings:v1:not-hex"
+        val oldJson = Json.encodeToString(LegacyIndicators(listOf(LegacyIndicator("p", IndicatorKind.PINE, pineSource = malformed))))
+        assertEquals(malformed, Json.decodeFromString<IndicatorSettings>(oldJson).indicators.single().pineSource)
+        val source = "x".repeat(MAX_PINE_SOURCE_LENGTH - 1)
+        assertFailsWith<IllegalArgumentException> {
+            IndicatorConfig("p", IndicatorKind.PINE, pineSource = source, pineInputs = mapOf("1:x" to "2")).validate()
+        }
+    }
     @Test fun eachChartRemovesAndRestoresItsOwnIndicatorsAndDrawings() = runTest {
         val store = MemorySnapshotStore()
         val runtime = TradingRuntime(store)
@@ -125,11 +201,26 @@ class IndicatorSettingsTest {
         }
         val controller = IndicatorController(store)
         assertFailsWith<IllegalArgumentException> { controller.apply(IndicatorSettings(listOf(IndicatorConfig("1", IndicatorKind.MA), IndicatorConfig("1", IndicatorKind.RSI)))) }
-        assertFailsWith<IllegalArgumentException> { controller.apply(IndicatorSettings(List(13) { IndicatorConfig("$it", IndicatorKind.MA) })) }
+        assertFailsWith<IllegalArgumentException> {
+            controller.apply(IndicatorSettings(List(26) { IndicatorConfig("$it", IndicatorKind.MA) }))
+        }
         assertFailsWith<IllegalArgumentException> { controller.apply(IndicatorSettings(listOf(IndicatorConfig("1", IndicatorKind.MA, mapOf("period" to 0.0))))) }
         assertFalse(controller.apply(custom))
         assertEquals(IndicatorSettings(), controller.settings.value)
         assertNotNull(controller.error.value)
+    }
+
+    @Test fun twentyFiveIndicatorsPersistAndAnAdditionalIndicatorIsRejected() = runTest {
+        val store = MemorySnapshotStore()
+        val controller = IndicatorController(store)
+        val indicators = List(25) { index ->
+            IndicatorConfig("$index", if (index == 0) IndicatorKind.MA else IndicatorKind.PINE)
+        }
+        assertTrue(controller.update { indicators })
+        assertFalse(controller.update { it + IndicatorConfig("extra", IndicatorKind.PINE) })
+        assertTrue(controller.error.value.orEmpty().contains("25"))
+        assertEquals(indicators, controller.settings.value.indicators)
+        assertEquals(indicators, IndicatorController(store).settings.value.indicators)
     }
 
     @Test fun corruptOrUnknownSavedIndicatorsFallBackToAnEmptyStack() {

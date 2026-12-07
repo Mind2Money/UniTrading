@@ -59,6 +59,9 @@ data class Timeframe private constructor(val seconds: Int) {
 }
 
 @Serializable
+data class FuturesContractSpec(val productCode: String?, val exchange: String?, val pointValue: Double)
+
+@Serializable
 data class Instrument(
     val symbol: String,
     val name: String,
@@ -84,7 +87,11 @@ data class Instrument(
     val tradeSymbolStatus: String? = null,
     /** Last volume-confirmed dated contract, kept for Bid/Ask display while unconfirmed; never an order symbol. */
     val quoteSymbol: String? = null,
+    /** Broker contract metadata. Older snapshots retain their price/quantity encoding. */
+    val futures: FuturesContractSpec? = null,
 ) {
+    val isFutures: Boolean get() = futures != null || isContinuous ||
+        category.substringBefore('·').trim().lowercase() in futuresCategories
     val executionSymbol: String? get() = if (isContinuous) tradeSymbol else symbol
     val executionLabel: String get() = executionSymbol ?: tradeSymbolStatus ?: "主力待确认"
     /** Contract whose quotes a watch list shows; equals [executionSymbol] whenever the mapping is confirmed. */
@@ -101,6 +108,8 @@ data class Instrument(
     fun formatQuantity(value: Long) = if (quantityDecimals == 0) (value / 100).toString() else formatFixed(value, 2)
     fun parseQuantity(text: String): Long? = if (quantityDecimals == 0) parseFixed(text, 0)?.let { runCatching { checkedMultiply(it, 100) }.getOrNull() } else parseFixed(text, 2)
 }
+
+private val futuresCategories = setOf("期货", "期货合约", "连续合约", "future", "futures")
 
 @Serializable
 data class Quote(

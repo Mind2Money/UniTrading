@@ -1,0 +1,108 @@
+package com.unitrading.chart.pine
+
+import com.unitrading.broker.Candle
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.Timeframe
+
+/** Execute on the declared bars, then map their visual series back to the chart's bars. */
+internal class PineIndicatorTimeframe(
+    private val script: PineScript,
+    private val instrument: Instrument,
+    private val chartFrame: Timeframe,
+    private val target: PineResolution,
+    foreground: Int,
+    background: Int,
+    inputs: Map<String, String>,
+    private val checkCancelled: () -> Unit,
+) {
+    private val session = PineRealtimeSession(script.copy(declaredTimeframe = null), instrument, target.nominalFrame,
+        foreground, background, inputs, checkCancelled, executionFrame = target)
+    private data class Projection(val input: PineResult, val selection: IntArray, val result: PineResult)
+    private var projection: Projection? = null
+
+    fun update(chart: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext?,
+        chartContext: PineChartContext): PineResult? {
+        if (chart.isEmpty()) {
+            session.update(emptyList(), realtime, lastConfirmed)
+            projection = null
+            return null
+        }
+        val data = security ?: PineSecurityContext(emptyMap())
+        val lastChart = data.chartWindow(chart, chart.lastIndex, chartFrame, instrument)
+        val fallbackEnd = if (lastChart.end == Long.MAX_VALUE) lastChart.start + chartFrame.millis else lastChart.end
+        val latest = minOf(lastChart.end, data.asOf ?: (fallbackEnd - if (lastConfirmed) 0L else 1L))
+        val (feed, windows) = data.indicatorBars(target, chart, chartFrame, instrument, latest,
+            script.program.statements.first().line, checkCancelled, maxOf(MAX_PINE_BARS, session.historyLimit))
+        val targetConfirmed = windows.lastOrNull()?.let { it.end <= latest } ?: true
+        val result = session.update(feed, realtime, targetConfirmed, data, windows, chartContext)
+            ?: return PineResult(script.title, script.overlay, emptyList(), emptyList(), emptyList(), emptyList(),
+                emptyList(), emptyArray(), emptyArray(), valueFormat = script.valueFormat, precision = script.precision,
+                explicitPlotZorder = script.explicitPlotZorder, behindChart = script.behindChart)
+        val evaluated = windows.subList(windows.size - session.evaluatedBars.size, windows.size)
+        val developing = (realtime || data.replay) && !script.timeframeGaps
+        val selection = IntArray(chart.size) { -1 }
+        val firstChartBar = IntArray(evaluated.size) { -1 }
+        var closed = -1
+        var previousEnd = Long.MIN_VALUE
+        for (i in chart.indices) {
+            if (i % 256 == 0) checkCancelled()
+            val chartWindow = data.chartWindow(chart, i, chartFrame, instrument)
+            val cutoff = minOf(chartWindow.end, latest)
+            while (closed + 1 < evaluated.size && evaluated[closed + 1].end <= cutoff) closed++
+            val next = evaluated.getOrNull(closed + 1)
+            val previous = if (i == 0) chartWindow.start else previousEnd
+            val selected = when {
+                i == chart.lastIndex && developing && next != null && next.start < cutoff -> closed + 1
+                closed < 0 -> -1
+                script.timeframeGaps && evaluated[closed].end <= previous -> -1
+                else -> closed
+            }
+            selection[i] = selected
+            if (selected >= 0 && firstChartBar[selected] < 0) firstChartBar[selected] = i
+            previousEnd = cutoff
+        }
+        val previous = projection
+        if (previous != null && previous.input === result && previous.selection.contentEquals(selection)) return previous.result
+        return result.toChartBars(selection, firstChartBar, checkCancelled).also { projection = Projection(result, selection, it) }
+    }
+}
+
+private fun PineResult.toChartBars(
+    selection: IntArray, firstChartBar: IntArray, checkCancelled: () -> Unit,
+): PineResult {
+    fun DoubleArray.align(offset: Int = 0) = DoubleArray(selection.size) { i ->
+        val index = selection[i]
+        if (index < 0) Double.NaN else getOrNull(index - offset) ?: Double.NaN
+    }
+    fun Array<Int?>.align(offset: Int = 0) = if (isEmpty()) this else Array(selection.size) { i ->
+        val index = selection[i]
+        if (index < 0) null else getOrNull(index - offset)
+    }
+    return copy(
+        plots = plots.map {
+            checkCancelled()
+            it.copy(values = it.values.align(it.offset), colors = it.colors.align(it.offset), offset = 0)
+        },
+        fills = fills.map { f ->
+            f.copy(colors = f.colors.align(), gradient = f.gradient?.let {
+                PineGradient(it.top.align(), it.bottom.align(), it.topColors.align(), it.bottomColors.align())
+            })
+        },
+        marks = marks.mapNotNull { mark ->
+            firstChartBar.getOrNull(mark.index)?.takeIf { it >= 0 }?.let { mark.copy(index = it) }
+        },
+        backgrounds = backgrounds.align(),
+        priceBackgrounds = priceBackgrounds.align(),
+        barColors = barColors.align(),
+        candlePlots = candlePlots.map {
+            it.copy(opens = it.opens.align(), highs = it.highs.align(), lows = it.lows.align(), closes = it.closes.align(),
+                colors = it.colors.align(), wickColors = it.wickColors.align(), borderColors = it.borderColors.align())
+        },
+        alerts = alerts.map { alert ->
+            alert.copy(values = BooleanArray(selection.size) { i ->
+                val index = selection[i]
+                index >= 0 && firstChartBar[index] == i && alert.values.getOrNull(index) == true
+            })
+        },
+    )
+}

@@ -326,6 +326,7 @@ class ChartOrderActions(
     /** Replay can supply its exact averaged entry cost while live accounts keep their broker pricing. */
     val positionPnlOverride: ((Position, Quote) -> Long?)? = null,
     val positionExitPnlOverride: ((Position, Long, Long) -> Long?)? = null,
+    val onMoveStopToEntry: ((Position) -> Unit)? = null,
 )
 
 /** The side [key] trades under these trading keys; null for every other key, and for any key held with a modifier. */

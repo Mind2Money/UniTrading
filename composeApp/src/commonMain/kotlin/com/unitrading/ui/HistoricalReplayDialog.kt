@@ -50,6 +50,7 @@ import com.unitrading.app.replayChartPeriodAvailable
 import com.unitrading.app.ChartSession
 import com.unitrading.app.ChartUndoCoordinator
 import com.unitrading.app.IndicatorController
+import com.unitrading.app.IndicatorLibrary
 import com.unitrading.app.IndicatorSettings
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.ReplayRecord
@@ -113,11 +114,14 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     intervals: IntervalOptions = input.intervals,
     tablet: Boolean = false,
     phone: Boolean = false,
+    indicatorLibrary: IndicatorLibrary? = null,
     tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
     onGuideFinished: (() -> Unit)? = null,
+    saveReplayTimeZone: suspend (ChartTimeZone) -> Boolean = { true },
     onDismiss: () -> Unit) {
     var selected by remember(input) { mutableStateOf(input.instrument) }
     var fineSnapshot by remember(input) { mutableStateOf<List<Candle>?>(null) }
+    var displayZone by remember(input) { mutableStateOf(input.zone) }
     // Unsaved completed runs belong to this replay window, even after a restart or symbol change.
     val temporaryRecords = remember(input) { mutableStateListOf<ReplayRecord>() }
     val window = input.minuteWindows[selected.symbol]
@@ -166,7 +170,11 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
                         } }, history = history, watch = watch, revision = revision, drawingDefaults = drawingDefaults, globalDrawings = globalDrawings, historyError = historyError,
                         historyBroker = historyBroker, replayHistoryRange = replayHistoryRange, minutePage = minutePage,
                         records = records, temporaryRecords = temporaryRecords, intervals = intervals, tablet = tablet, phone = phone,
+                        indicatorLibrary = indicatorLibrary,
                         tradingDayDivider = tradingDayDivider,
+                        displayZone = displayZone, selectDisplayZone = { zone ->
+                            saveReplayTimeZone(zone).also { if (it) displayZone = zone }
+                        },
                         fullscreen = fullscreen, onFullscreenChange = { fullscreen = it }, onDismiss = onDismiss)
                 }
             }
@@ -181,8 +189,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     revision: Long, drawingDefaults: DrawingLibrary?, globalDrawings: DrawingLibrary?, historyError: String?, records: ReplayRecords?,
     historyBroker: BrokerPlugin?, replayHistoryRange: (suspend (String, Timeframe, Long, Long) -> HistoricalRangeResult)?,
     minutePage: ReplayMinuteLoader?,
-    temporaryRecords: MutableList<ReplayRecord>, intervals: IntervalOptions, tablet: Boolean, phone: Boolean,
+    temporaryRecords: MutableList<ReplayRecord>, intervals: IntervalOptions, tablet: Boolean, phone: Boolean, indicatorLibrary: IndicatorLibrary?,
     tradingDayDivider: TradingDayDividerSettings,
+    displayZone: ChartTimeZone, selectDisplayZone: suspend (ChartTimeZone) -> Boolean,
     fullscreen: Boolean, onFullscreenChange: (Boolean) -> Unit, onDismiss: () -> Unit) {
     val initialMark = initialBars[(initialBars.size - 100).coerceIn(0, initialBars.lastIndex)].takeIf { input.startTimeMs == null }
     val series = remember(input, initialBars) {
@@ -272,8 +281,13 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         stepFrame.takeIf { it in stepChoices } ?: stepChoices.firstOrNull() ?: shortestFrame
     val draft = draftFor(spec)
     var showIndicators by remember { mutableStateOf(false) }
+    var editingIndicator by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val foldedIndicatorLists = remember { mutableStateMapOf<String, Boolean>() }
     var showHistory by remember { mutableStateOf(true) }
-    val indicatorController = remember { IndicatorController(MemorySnapshotStore()) }
+    val localIndicatorLibrary = indicatorLibrary ?: remember { IndicatorLibrary(MemorySnapshotStore()) }
+    val indicatorController = remember(localIndicatorLibrary) { IndicatorController(MemorySnapshotStore(), localIndicatorLibrary) }
+    val indicatorLibrarySettings by localIndicatorLibrary.settings.collectAsState()
+    val pineLibraries = indicatorLibrarySettings.pineLibraries
     val objectLayers = remember { ChartObjectLayers(MemorySnapshotStore()) }
     val indicatorSettings by indicatorController.settings.collectAsState()
     val scope = rememberCoroutineScope()
@@ -298,6 +312,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     val beforeStart = playhead == null
     val replayTime = clockTime()
     val replayEnd = visibleUntil()
+    val replayZoneLabel = displayZone.labelAt(replayTime)
+    var chooseTimeZone by remember { mutableStateOf(false) }
+    val zoneChoices = remember { ChartTimeZone.entries.sortedBy { it.fixedOffsetHours != null } }
     val canStep = products.any { it.moreAhead || it.bars.last().timeMs >= (playhead?.plus(1) ?: startTime) } &&
         !risk.failed && !risk.targetReached
     // The shared minute clock always matches every selected product. A chart's RTH filter is display-only in split replay.
@@ -713,6 +730,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             runCatching { state.modifyPending(instrument, pendingId(order.id), price, sl, tp, tradingBar(instrument, regularOnly).close) }
                 .onSuccess { state = it; message = null }.onFailure { message = it.message }
         }
+        fun modifyProtection(position: Position, sl: Long?, tp: Long?) {
+            runCatching { state.protect(instrument, position, tradingBar(instrument, regularOnly).close, sl, tp) }
+                .onSuccess { state = it; message = null }.onFailure { message = it.message }
+        }
         return ChartOrderActions(
             estimateDraft = { it to previewOrder(instrument, regularOnly, it) },
             onDraftEntry = { price -> editDraft(instrument, draftFor(instrument).copy(entry = instrument.formatPrice(price))) },
@@ -730,9 +751,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     ?.let { pendingPreview(instrument, regularOnly, orderId, it.price, sl, tp) } ?: OrderPreview(null)
             },
             onPendingProtection = { order, sl, tp -> order.request.entryPrice?.let { modifyPending(order, it, sl, tp) } },
-            onProtection = { position, sl, tp ->
-                runCatching { state.protect(instrument, position, tradingBar(instrument, regularOnly).close, sl, tp) }
-                    .onSuccess { state = it; message = null }.onFailure { message = it.message }
+            onProtection = ::modifyProtection,
+            onMoveStopToEntry = { position ->
+                if (position in state.positions) modifyProtection(position, position.entryPrice, position.takeProfit)
+                else message = "模拟仓位或止损/止盈已更新，请重新选择"
             },
             onLineAction = { requestLine(instrument, regularOnly, it) }, addPositionProtection = true, removeProtection = true,
             addProtection = true, draftQuantity = draftFor(instrument).quantity,
@@ -941,12 +963,33 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(start = 4.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AppLogo(24.dp, Modifier.testTag("replay-header-logo"))
-                    Text("历史回放 · 本地模拟", style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    Text(if (phone) "历史回放" else "历史回放 · 本地模拟", style = MaterialTheme.typography.titleMedium, maxLines = 1)
                     Text("${spec.symbol} · 图表 ${chartFrame.label} · 推进 ${selectedStep.label}", Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                    Text(chartBarDateTime(replayTime, sourceFrame, input.zone.zoneId),
-                        Modifier.guideAnchor(GuideTarget.REPLAY_CLOCK).testTag("replay-clock"),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(chartBarDateTime(replayTime, sourceFrame, displayZone.zoneId),
+                            Modifier.guideAnchor(GuideTarget.REPLAY_CLOCK).testTag("replay-clock"),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        Text(replayZoneLabel, style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    }
+                    Box {
+                        IconButton(onClick = { chooseTimeZone = true }, modifier = Modifier.size(36.dp).testTag("replay-clock-zone")) {
+                            Icon(AppIcons.Language, "回放时区", Modifier.size(18.dp))
+                        }
+                        DropdownMenu(chooseTimeZone, { chooseTimeZone = false }, Modifier.widthIn(min = 208.dp).heightIn(max = 352.dp)) {
+                            for (zone in zoneChoices) {
+                                if (zone == ChartTimeZone.UTC_MINUS_12) HorizontalDivider()
+                                DropdownMenuItem(text = { Text(zone.labelAt(replayTime)) },
+                                    leadingIcon = { RadioButton(zone == displayZone, onClick = null) },
+                                    modifier = Modifier.testTag("replay-timezone-${zone.name}"),
+                                    onClick = {
+                                        chooseTimeZone = false
+                                        scope.launch { if (!selectDisplayZone(zone)) message = "回放时区保存失败，请重试" }
+                                    })
+                            }
+                        }
+                    }
                     ActionIcon(AppIcons.Close, "关闭回放", "replay-close", modifier = Modifier.size(36.dp), iconSize = 18.dp) {
                         playing = false; if (started) confirmExit = true else onDismiss()
                     }
@@ -978,7 +1021,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 requestFinerHistory(frame)
                             } else message = null
                         }
-                    }, intervals.copy(range = null), emptyList(), ChartToggle("指标 ${indicatorSettings.indicators.size}", true) { showIndicators = true },
+                    }, intervals.copy(range = null), emptyList(), ChartToggle("指标 ${indicatorSettings.indicators.size}", true) {
+                        editingIndicator = null
+                        showIndicators = true
+                    },
                         Modifier.fillMaxWidth(), additionalControls = {
                             AssistChip(onClick = { showHistory = !showHistory }, modifier = Modifier.testTag("replay-history-toggle"),
                                 label = { Text("历史订单") }, leadingIcon = { Icon(AppIcons.History, null, Modifier.size(18.dp)) },
@@ -1052,6 +1098,93 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         val revealed = remember(product, product.bars, product.earlier, replayEnd, useSource) {
                             if (useSource) product.revealed(replayEnd) else emptyList()
                         }
+                        var pineFrames by remember(recordId, id, instrument.symbol) { mutableStateOf<Set<Timeframe>>(emptySet()) }
+                        var pineWarmupLimit by remember(recordId, id, instrument.symbol) { mutableStateOf(0) }
+                        var pineCrossRequests by remember(recordId, id, instrument.symbol) {
+                            mutableStateOf<Set<Pair<String, Timeframe>>>(emptySet())
+                        }
+                        val pineCrossFeeds = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
+                        val pineCrossUnavailable = mutableMapOf<Pair<String, Timeframe>, String>()
+                        val pineCrossPartial = mutableSetOf<Pair<String, Timeframe>>()
+                        for ((symbol, target) in pineCrossRequests) {
+                            val pair = symbol to target
+                            val other = products.firstOrNull { it.instrument.symbol == symbol }
+                            if (other == null || target.seconds < sourceFrame.seconds || target.seconds >= Timeframe.DAY ||
+                                target.seconds % sourceFrame.seconds != 0) {
+                                pineCrossUnavailable[pair] = "跨品种回放需要已选品种及可由回放原始周期合成的日内周期"
+                                continue
+                            }
+                            val raw = other.revealed(replayEnd)
+                            val electronicTarget = !cellRegular && target.seconds >= Timeframe.HOUR &&
+                                historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(symbol)
+                            val bars = runCatching {
+                                replayChartBars(raw, raw.lastIndex, sourceFrame, target, symbol, cellRegular, electronicTarget)
+                            }.getOrNull()
+                            if (bars.isNullOrEmpty()) pineCrossUnavailable[pair] = "所请求品种在当前回放时间没有可用 K 线"
+                            else {
+                                pineCrossFeeds[pair] = bars
+                                pineCrossPartial.add(pair)
+                            }
+                        }
+                        val pineRevealed = remember(product, product.bars, product.earlier, replayEnd) { product.revealed(replayEnd) }
+                        val pineDailyEnd = (replayEnd / dayMs + 2) * dayMs
+                        val pineDailyStart = firstDaily ?: product.bars.firstOrNull()?.let { it.timeMs / dayMs * dayMs }
+                        val pineDaily by produceState<HistoricalRangeResult?>(null, instrument.symbol, pineDailyStart, pineDailyEnd,
+                            Timeframe.D1 in pineFrames, cellRegular, replayHistoryRange) {
+                            if (cellRegular || Timeframe.D1 !in pineFrames || pineDailyStart == null || replayHistoryRange == null) return@produceState
+                            value = try { replayHistoryRange(instrument.symbol, Timeframe.D1, pineDailyStart, pineDailyEnd) }
+                                catch (cancel: CancellationException) { throw cancel }
+                                catch (failure: Exception) { HistoricalRangeResult(emptyList(), failure.message ?: "回放日线读取失败") }
+                        }
+                        val pineFeeds = mutableMapOf<Timeframe, List<Candle>>()
+                        val pineUnavailable = mutableMapOf<Timeframe, String>()
+                        val pinePartial = mutableSetOf<Timeframe>()
+                        for (target in pineFrames) {
+                            val targetElectronic = !cellRegular && target.seconds in Timeframe.HOUR until Timeframe.DAY &&
+                                historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(instrument.symbol)
+                            if (target.seconds < sourceFrame.seconds) {
+                                // The replay's source may be 1m while Pine requests seconds. Load a bounded broker window;
+                                // PineSecurityContext filters all bars after the replay clock before evaluating expressions.
+                                val block = target.millis * 2_500L
+                                val slot = replayEnd / block
+                                val earliest = window?.bounds?.start ?: product.bars.first().timeMs
+                                val latest = window?.bounds?.end ?: (product.bars.last().timeMs + sourceFrame.millis)
+                                val from = maxOf(earliest, (slot - 1).coerceAtLeast(0) * block)
+                                val until = minOf(latest, (slot + 2) * block)
+                                val finer by key(target) {
+                                    produceState<Pair<Pair<Long, Long>, HistoricalRangeResult>?>(null, instrument.symbol, target, from, until, replayHistoryRange) {
+                                        if (replayHistoryRange == null || from >= until) return@produceState
+                                        val result = try { replayHistoryRange(instrument.symbol, target, from, until) }
+                                            catch (cancel: CancellationException) { throw cancel }
+                                            catch (failure: Exception) { HistoricalRangeResult(emptyList(), failure.message ?: "低周期历史读取失败") }
+                                        value = (from to until) to result
+                                    }
+                                }
+                                val history = finer?.takeIf { it.first == (from to until) }?.second
+                                if (replayHistoryRange == null) pineUnavailable[target] = "当前回放无法向券商读取更低周期历史"
+                                else if (history != null && history.candles.isEmpty())
+                                    pineUnavailable[target] = history.warning ?: "券商未返回该低周期历史数据"
+                                else if (history != null) pineFeeds[target] = history.candles
+                            } else if (target == Timeframe.D1 && !cellRegular) {
+                                if (replayHistoryRange == null) pineUnavailable[target] = "回放无法读取跨周期日线历史"
+                                else if (pineDaily != null) {
+                                    val history = pineDaily!!
+                                    if (history.candles.isEmpty() && history.warning != null)
+                                        pineUnavailable[target] = history.warning ?: "回放日线读取失败"
+                                    else {
+                                        val daily = replaySecurityDailyBars(history.candles, pineRevealed, instrument.symbol, replayEnd)
+                                        if (daily == null) pineUnavailable[target] = "回放当前日线缺少开盘前数据，请先向左加载历史"
+                                        else { pineFeeds[target] = daily; pinePartial.add(target) }
+                                    }
+                                }
+                            } else if (target.seconds >= sourceFrame.seconds && target.seconds % sourceFrame.seconds == 0 &&
+                                (target.seconds < Timeframe.DAY || cellRegular && target == Timeframe.D1)) {
+                                val bars = runCatching { replayChartBars(pineRevealed, pineRevealed.lastIndex, sourceFrame, target,
+                                    instrument.symbol, cellRegular, targetElectronic) }
+                                bars.onSuccess { pineFeeds[target] = it; pinePartial.add(target) }
+                                    .onFailure { pineUnavailable[target] = it.message ?: "无法计算回放跨周期数据" }
+                            } else pineUnavailable[target] = "回放数据周期不能生成所请求的跨周期 K 线"
+                        }
                         val visible = remember(revealed, instrument.symbol, sourceFrame, frame, cellRegular, electronic, brokerBars, replayEnd, useSource) {
                             if (useSource) runCatching {
                                 replayChartBars(revealed, revealed.lastIndex, sourceFrame, frame, instrument.symbol, cellRegular, electronic)
@@ -1064,6 +1197,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             }
                         }
                         val currentHistoryRange by rememberUpdatedState(replayHistoryRange)
+                        val pineWarmup = rememberPineWarmup(recordId.takeIf { replayHistoryRange != null || historyBroker != null },
+                            instrument.symbol, frame, cellRegular, pineWarmupLimit, visible) { target, from, until ->
+                            currentHistoryRange?.invoke(instrument.symbol, target, from, until)
+                                ?: historyBroker?.historicalRange(instrument.symbol, target, from, until) ?: HistoricalRangeResult(emptyList())
+                        }
                         val olderHistory = remember(historyBroker, instrument.symbol, frame, cellRegular, window, useSource, recordId) {
                             historyBroker?.takeIf { window == null || !useSource && brokerFrame == Timeframe.D1 && replayHistoryRange != null }?.let { broker ->
                                 DesktopOlderHistory(broker, instrument.symbol, frame, cellRegular, scope, useCache = false,
@@ -1107,6 +1245,19 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     priceAxis = priceAxis, onPriceAxis = { priceAxis = it }, sharedToolbar = true, showHistory = showHistory,
                                     allIndicators = indicatorSettings.indicators,
                                     onIndicatorChanges = { configs -> scope.launch { indicatorController.apply(IndicatorSettings(configs)) } },
+                                    indicatorListCollapsed = foldedIndicatorLists[id],
+                                    onIndicatorListCollapsed = { foldedIndicatorLists[id] = it },
+                                    onIndicatorVisibility = { indicator -> scope.launch {
+                                        indicatorController.update { items -> items.map { if (it.id == indicator) it.copy(visible = !it.visible) else it } }
+                                    } },
+                                    onEditIndicator = { indicator, title ->
+                                        activeChart = id
+                                        editingIndicator = indicator to title
+                                        showIndicators = true
+                                    },
+                                    onDeleteIndicator = { indicator -> scope.launch {
+                                        indicatorController.update { items -> items.filterNot { it.id == indicator } }
+                                    } },
                                     objectLayers = objectLayers,
                                     onDrawingPositionOrder = { drawing -> activeChart = id; orderFromDrawing(instrument, cellRegular, drawing) },
                                     onOpenOrderAt = { price ->
@@ -1116,7 +1267,18 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     desktopAxisStyle = true, tabletCompactAxis = tablet, phoneContextMenu = phone, compactContextMenu = tablet,
                                     onNeedEarlierHistory = earlier, historyNotice = if (window != null && useSource) product.earlierNotice else olderHistory?.notice,
                                     replayAxisSession = "$recordId:$cellRegular",
-                                    showNavigation = false, showWatermark = true, chartTimeZone = input.zone,
+                                    pineReplayTime = replayEnd,
+                                    pineSecurityFeeds = pineFeeds, pineReplayPartialFrames = pinePartial, pineUnavailableFrames = pineUnavailable,
+                                    pineLibraries = pineLibraries,
+                                    pineWarmup = pineWarmup,
+                                    onPineWarmupRequest = { pineWarmupLimit = it },
+                                    pineElectronicSession = !cellRegular && historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(instrument.symbol),
+                                    onPineSecurityRequests = { pineFrames = it },
+                                    pineCrossInstruments = products.map { it.instrument },
+                                    pineCrossFeeds = pineCrossFeeds, pineCrossUnavailable = pineCrossUnavailable,
+                                    pineReplayCrossPartialFrames = pineCrossPartial,
+                                    onPineCrossRequests = { pineCrossRequests = it },
+                                    showNavigation = false, showWatermark = true, chartTimeZone = displayZone, chartTimeZoneLabel = replayZoneLabel,
                                     tradingDayDivider = tradingDayDivider, regularSession = cellRegular))
                             if (!useSource && visible.isEmpty()) Surface(Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.small,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -1133,7 +1295,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 Text("日线历史 · 仅显示已完成 K 线", Modifier.align(Alignment.BottomStart).padding(8.dp),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                         }
-                    }, Modifier.weight(1f).fillMaxHeight(), favoriteDrawings = drawings)
+                    }, Modifier.weight(1f).fillMaxHeight(), favoriteDrawings = drawings, showFrames = !phone)
                     }
 
                 }
@@ -1352,7 +1514,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             }
         }
     } }
-    if (showIndicators) IndicatorSettingsDialog(indicatorController) { showIndicators = false }
+    if (showIndicators) {
+        val edit = editingIndicator
+        if (edit == null) IndicatorPickerDialog(indicatorController, localIndicatorLibrary) { showIndicators = false }
+        else IndicatorSettingsDialog(indicatorController, edit.first, edit.second, pineLibraries) { showIndicators = false; editingIndicator = null }
+    }
     lineToConfirm?.let { intent ->
         val action = intent.action
         AlertDialog(onDismissRequest = { lineToConfirm = null },

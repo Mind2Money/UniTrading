@@ -1,12 +1,20 @@
 # Pine 指标与绘图
 
-在图表工具条点 **指标 → Pine**，可直接保存默认的布林带（20 周期、2 倍标准差），也可粘贴自己的 Pine 源码后点 **保存**。可添加多份脚本、独立隐藏、排序或移除；源码与其他指标一起保存在当前图表的本机配置中，切换品种或周期后继续使用。保存图表模板也会带上脚本源码，不要把不愿分享的源码贴进准备共享的模板。
+在图表工具条点 **指标**，选择 **收藏指标**、**内置指标** 或 **Pine 指标**。Pine 源码可直接粘贴，也可导入 `.pine` 或 `.txt` 文本。点 **添加到图表** 后校验编译，成功的源码会保存到 **已保存的 Pine 指标**，可以在不同图表重新添加。
+
+**Pine 指标**随应用提供 66 个 TradingView 公开内置 v6 指标及 `FVG MTF v6`。搜索支持指标名称和缩写，点击名称即可添加到图表。已保存指标右侧的垃圾桶删除本地保存的源码，图表中已添加的实例继续使用其自身保存的源码。
+
+随附目录的 `index.json` 记录 TradingView 指标的源码 ID、版本与校验值。官方源码按 MPL 2.0 提供，许可文本与源码一同打包。`FVG MTF v6` 沿用上传文件注明的 CC BY-NC-SA 4.0 许可及署名。
+
+指标列表左下角的上箭头收起列表。收起后，下箭头旁显示指标数量，点击可展开。桌面悬停与手机、平板点按指标行可显示可见、设置与删除按钮。指标弹窗右上角可调整当前图表的指标顺序。
+
+指标设置分为 **输入**、**样式** 和 **可见范围**。Pine 参数、分组、选项和说明直接显示脚本原文，按 `group` 和 `inline` 排列。会话起止时间采用 24 小时制，例如 20:00–01:00。可见范围可按秒、分钟、小时、日和 Range 图表设置。参数和可见范围随当前图表保存在本机，保存图表模板时也会带上脚本源码。同一行情源和图表周期内切换子账户时，指标复用现有历史和实时状态。回放水印格式为“回放 · 商品代码 · 周期”。
 
 ## 主图、副图和绘图对象
 
-`indicator(…, overlay=true)` 与 K 线共用价格轴；省略 `overlay` 或写 `false` 会为这个脚本创建独立、可拖拽调整高度的副图。支持 `force_overlay=true` 的绘图调用可以从副图脚本画到价格图。脚本读取的是实际价格（例如 `5250.25`，不是内部定点整数），`time` 为 Unix 毫秒。切换品种、加载历史或更新 K 线时，应用根据最新的 K 线快照重算；画线、矩形和标签跟随图表平移和缩放。
+`indicator(…, overlay=true)` 与 K 线共用价格轴；省略 `overlay` 或写 `false` 会为这个脚本创建独立、可拖拽调整高度的副图。支持 `force_overlay=true` 的绘图调用可以从副图脚本画到价格图。脚本读取的是实际价格（例如 `5250.25`，不是内部定点整数），`time` 为 Unix 毫秒。画线、矩形和标签跟随图表平移和缩放。
 
-默认脚本仅在主图上画布林带的中轨、上轨和下轨：
+下面的示例在主图上画布林带的中轨、上轨和下轨。
 
 ```pine
 //@version=6
@@ -22,7 +30,7 @@ plot(basis - deviation, "下轨", color=color.blue)
 如果要画在独立副图，下面是 RSI 和水平参考区间的写法：
 
 ```pine
-//@version=5
+//@version=6
 indicator("Pine RSI")
 plot(ta.rsi(close, 14), "RSI", color=color.aqua, linewidth=2)
 upper = hline(70, "Upper", linestyle=hline.style_dashed)
@@ -30,10 +38,129 @@ lower = hline(30, "Lower", linestyle=hline.style_dashed)
 fill(upper, lower, color.new(color.blue, 90))
 ```
 
+## 导入 Pine 库
+
+添加、导入、编辑或恢复指标时，应用会读取指标及各个库的 `import`，从本地和随应用提供的库包解析精确版本，再校验脚本和输入。库包中的 `PineCoders/ConditionalAverages/1` 可离线安装，原始导入路径仍为 `/1`。添加时，编译成功的指标源码和新增库会一起保存到本机目录。编辑、恢复和撤销在校验成功后提交图表配置。缺少的版本会和引用位置一起显示。
+
+在 **指标 → Pine 库** 补齐缺失版本。填写 `作者/库名/版本`，粘贴源码或导入 `.pine`、`.txt` 文件，再点 **编译并保存**。版本号使用正整数，`library()` 声明的库名应与路径一致。
+
+例如，把这份源码保存为 `Local/RangeTools/1`。
+
+```pine
+//@version=6
+library("RangeTools")
+export width(series float top, series float bottom) => top - bottom
+```
+
+再在 **Pine 指标** 中添加引用该库的指标。
+
+```pine
+//@version=6
+indicator("Bar Range")
+import Local/RangeTools/1 as ranges
+plot(ranges.width(high, low))
+```
+
+库的函数、方法、类型、枚举和基本类型 `const` 常量可用 `export` 公开。每个版本有独立命名空间，函数调用位置各自保存历史。库的顶层演示绘图不会出现在调用它的指标里。源码保存在本机，重启后可继续使用。修改过的库使用新版本号，既有指标仍引用原来的版本。编译或运行出错时会显示库路径和源码行号。库内仍适用下文列出的 Pine 兼容范围。
+
+## 跨周期与期货时间
+
+- `indicator(timeframe="60", timeframe_gaps=true)` 在小时线执行整个指标，在对应的图表柱发布收线结果。设为 `false` 可沿用已确认值，并在实时更新或回放的安全部分数据上显示正在形成的值。使用独立绘图对象的脚本可以在图表周期绘图，再用 `request.security()` 读取指定周期。
+- `request.security()` 和 `request.security_lower_tf()` 的 `calc_bars_count` 限制参与表达式计算的最近 K 线数，实际根数受可用行情限制。`ignore_invalid_symbol=true` 为无法匹配的品种返回 `na`。
+- 可用 `year`、`month`、`weekofyear`、`dayofmonth`、`dayofweek`、`hour`、`minute`、`second` 读取 K 线开盘日历值，也可传入时间戳及 IANA 或 UTC 偏移时区。`timestamp()` 支持数字日期参数和 ISO 日期字符串。支持 `timeframe.in_seconds()`、`timeframe.from_seconds()`。
+- `request.security_lower_tf()` 返回当前 K 线内对应的小周期数组。元组表达式返回平行数组，按时间从早到晚排列。缺失的分钟不会补值，回放只提供时钟之前已经收线的小周期数据。单次请求默认使用最近至多 5,000 根可用源 K 线，`calc_bars_count` 可设至 20,000 根。等周期调用可直接读取当前品种的图表数据。
+- `input.symbol()` 可在指标设置中编辑。跨品种请求可用券商目录中的品种代码，也支持 ES、MES、NQ、MNQ、GC、MGC、CL、MCL 对应的 TradingView 连续合约别名。回放需先选入所请求的品种，跨品种只支持可从回放原始数据聚合的日内周期。形成中的目标 K 线只使用截至回放时钟已公开的源 K 线重建。
+- `request.security()` 可返回由基本值、坐标、自定义数据对象及其数组组成的结果。`request.security_lower_tf()` 可逐根返回自定义对象，包括含数组字段的对象。跨周期对象按请求的数据快照复制，绘图对象、映射和矩阵暂不可传输。
+- `time_tradingday` 返回交易日期当天 UTC 零点的 Unix 毫秒值。`time("D")` 与 `time_close("D")` 返回交易时段的日线开盘和收盘时间。CME 电子盘中，晚间开盘归入下一交易日。回放中的 `timenow` 使用当前回放时钟。
+
+## 会话基线与成交足迹
+
+- 使用 `matrix.row()` 的脚本可以用更长的历史预热，例如 Session Pulse v2 的 20 个会话基线。计算上限为 1 分钟 60,000 根、5 分钟 12,000 根，实际样本量取决于已加载的历史和券商可补齐的数据。
+- `request.footprint()` 支持总量、买量、卖量、Delta、POC、VAH、VAL、逐行数据和不平衡标记。实时活动图表用时间和总量覆盖有效的逐笔成交。有未知方向的逐笔成交时，这部分只计入总量。较低周期 K 线可用于历史和回放，按涨跌分类并按每根小周期 K 线的收盘价计量。已收线柱的柱内量需与图表成交量相符。
+- 缺少柱内数据的区间返回 `na`。随包回放历史只有分钟线和日线，因此 5 分钟柱可以用分钟成交量计算足迹，1 分钟柱需额外读取秒线。数值受券商数据源与分价方法影响。
+
 ## 兼容范围
 
-- 支持 Pine **v5/v6 子集**：变量与 `var`、重赋值、运算和三元表达式、`[n]` 历史引用、`if` / `else` 和有界的 `for`。可读当前品种的 OHLCV、时间与部分品种/周期信息。`input.*` 取源码中的默认值；要改参数，请修改源码中的默认值。
-- 支持 `plot`（普通线、断点线、柱、直方图、圆点、十字）、`hline`、`fill`、`plotshape`、`plotchar`、`bgcolor`、`barcolor`，以及数值坐标版本的 `line.new`、`label.new`、`box.new` 和常用 `set_*`、`get_*`、`copy`、`delete`。支持 `xloc.bar_index` 和 `xloc.bar_time`；`box` 的延伸只延长两条横边，不延长填充。无值的填充会断开。
-- 支持常用的 `ta.sma/ema/rma/rsi/wma/stdev/highest/lowest/atr/tr/change/crossover/crossunder` 等、基础 `math.*`、颜色和文本格式化。并非 TradingView 的完整运行时；依赖数组、元组、自定义函数、库导入、其他品种/周期的 `request.*`、策略、告警、`table` 或 `polyline` 的脚本不能直接使用。脚本没有联网、文件或交易接口，不会下单。
-- 脚本使用最近至多 **5,000 根已加载 K 线**，`bar_index` 从这段样本的第一根算起；没有分钟内逐笔执行状态。每次重算都回放快照，因此 `barstate.islast` 标记最后一根，`barstate.isrealtime` 始终为 `false`。数据源没有成交量时 `volume` 为 `na`。回放和缺失数据处理可能与 TradingView 不同。
-- 每份源码最多 32,768 个字符，常用 `ta.*` 周期为 1–1,000。运行限制历史引用、循环工作量及绘图输出；绘图非常密集时会省略部分几何或文字，极端价格也不会拉伸主图交易价格轴。可用 `show_last` 或减少对象数量。保存时会显示语法或不支持调用的行号；依赖行情才出现的运行错误显示在图表上，其他指标照常工作。
+- `chart.point` 可从柱号、时间或当前 K 线创建。`polyline.new()` 从坐标数组复制各顶点并绘制直线段或曲线，支持闭合填充。`polyline.all` 和 `polyline.delete()` 可用于管理已有多点线，每个脚本可配置至 100 条。
+- `line.new()`、`line.set_style()` 和 `polyline.new()` 支持三种端点箭头线型。 `linefill.all` 按创建顺序提供只读列表。矩形、标签、表格文字支持等宽字体及粗体、斜体。
+- `math.round_to_mintick()` 使用当前品种的最小跳动。 `math.random()` 支持可选种子。库导出的常量支持可在编译期求值的纯数学函数。
+- `matrix.col()`、`add_col()`、`remove_col()`、`fill()`、`transpose()`、`reshape()`、`elements_count()`、`trace()` 和数值矩阵 `sum()`、`diff()`、`mult()` 支持函数和方法调用。 `mult()` 支持矩阵、数值和数组操作数。
+- `plot(..., linestyle=plot.linestyle_dashed)` 和 `plot.linestyle_dotted` 为折线绘制虚线与点线。悬停在带有 `tooltip` 的标签上可读到说明。 `box.all`、`label.all` 和 `line.all` 提供从最早创建到最近的只读对象列表。
+- `input.timeframe(..., options=["5", "15", "60"])` 在设置中显示周期下拉选项。`input.text_area()` 保存换行。多行文字与参数提示均支持最多 4,096 个字符。可用 `str.trim()` 去除首尾空白。
+- `max_bars_back(series, n)` 可声明最多 5,000 根的向后引用。 `matrix.row()` 返回一份行数组，其中的对象元素保留原来的引用。 `array.slice()` 覆盖起点至终点之前的元素，对切片中的修改会写回父数组。
+- 自定义 `method` 的第一个参数需要声明接收类型。可按接收类型和实参选择方法重载，连续调用返回对象的自定义方法及内置方法，例如 `handles.copy().get(0).set_color(color.red)`。`box.new` 和矩形方法支持文字水平与垂直对齐。独立的跨周期表达式仍使用受限的函数子集。
+- `table.new`、`table.cell`、`table.clear`、`table.merge_cells`、`table.delete` 和 `table.set_position` 可在主图或副图绘制固定位置面板。表格位置跟随窗格，与 K 线缩放独立。支持单元格文字、颜色、对齐、尺寸及边框。
+- `plot(..., display=display.data_window)` 的数值会出现在指标读数中，曲线和价格缩放排除该序列。支持用加减组合显示标记。UniTrading 将数据窗口数值显示在现有指标读数区。
+
+- 支持 Pine **v6 子集**。脚本应声明 v6。支持变量与重赋值、算术和条件表达式、`if`、`switch`、有界的 `for`、`for … in`、`while`、`break` 和 `continue`。`and`、`or` 短路求值。条件需为布尔值，布尔历史缺值为 `false`。支持部分 `const/input/simple/series` 限定符和基本枚举。
+- 顶层自定义函数与方法支持重载、命名参数、默认值和元组返回。同名重载按必填参数的数量和带限定符的类型区分。每个书写位置有独立的局部变量和历史。同一位置跳过部分柱时，历史偏移读取截至目标柱最近提交的局部值。
+- 自定义对象按引用传递，`copy()` 浅拷贝字段。对象字段可声明 `varip`，支持基本类型、枚举和基本类型数组。实时更新会保留同一对象的 `varip` 字段并回滚普通字段。变量级 `varip` 支持相同的值类型和数组类型。
+- `dynamic_requests=false` 支持全局静态行情请求及从全局调用的函数或方法封装。行情品种、周期等上下文参数须为 `simple` 或更弱的限定符。循环和条件体中的请求需要动态模式。静态请求引用另一个请求的结果时，内层请求仍使用原图表上下文。
+- 可读当前品种的 OHLCV、时间与部分品种和周期信息。直接赋给变量、且默认值可静态识别的 `input.int/float/bool/color/enum` 可在指标设置中修改并保存。修改源码会重置输入值。
+- 支持 `plot`（普通线、断点线、阶梯线、柱、直方图、圆点、十字）、`hline`、`fill`、`plotshape`、`plotchar`、`bgcolor`、`barcolor`，以及数值坐标版本的 `line.new`、`label.new`、`box.new` 和常用 `set_*`、`get_*`、`copy`、`delete`。支持 `xloc.bar_index` 和 `xloc.bar_time`；`box` 的延伸只延长两条横边，不延长填充。无值的填充会断开。
+- 支持常用的 `ta.sma/ema/rma/rsi/wma/stdev/highest/lowest/highestbars/lowestbars/atr/tr/change/crossover/crossunder`、`ta.bb/bbw/macd/vwma/supertrend/pivothigh/pivotlow/valuewhen` 等、基础 `math.*`、`color.from_gradient`、文本格式化和部分 `str.*` 查找、替换、截取、大小写函数。数组支持 `array.from`、`array.new<类型>`、`array.new_float` 等构造方式，及 `push`、`unshift`、`insert`、`size`、`get`、`set`、`indexof`、`lastindexof`、`includes`、`remove`、`shift`、`pop`、`clear`、`copy`、`concat`、`first`、`last`、`reverse`、`sum`、`avg`、`min`、`max`、`sort`、`sort_indices`、`fill`、`join`、`variance`、`stdev`、`median`、`range` 的函数和方法写法；支持矩形对象的 `get_top/get_bottom` 方法、文字大小及水平对齐。数组和运算量有安全上限。支持 `//` 注释、三引号文本与部分跨行写法；不支持块注释。可在图表运行指标，以及指标导入的库函数。
+- 指标源码及其库版本一致时，添加、编辑、图表和回放可共用内存中的编译结果。一个指标可以复用相同行情和收线状态上的跨周期结果。回放先按播放时刻截取数据，再检查缓存。使用当前时钟或日历聚合的跨周期计算会重新执行。
+- 常规脚本初次计算使用最近至多 **5,000 根已加载 K 线**。需要会话基线的矩阵脚本可预热更早历史。`bar_index` 从计算样本的第一根算起。实时 K 线更新从前一根收线状态重新执行，保留 `varip`，并回滚尚未确认的普通变量、数组、基础映射、矩阵、自定义对象和绘图；不同脚本在受限的后台线程中独立计算。`barstate.isnew/isrealtime/ishistory/isconfirmed/islastconfirmedhistory` 区分接收到的历史和实时更新。当前券商接口提供的是图表 K 线快照，可能合并或丢失中间更新；`varip` 只统计软件实际处理的更新，不能保证逐笔一致。最新 K 线是否收线仍结合行情时间或新 K 线推断；数据断流时确认可能延迟。隐藏已运行的指标时保留其增量计算状态。行情按原顺序追加时会复用已提交状态并计算新柱。同周期回放可复用历史前缀，推进时同时重算原先的最后一根。需要按新截止时刻重新对齐的跨周期行情、旧柱修正、重新加载或切换品种周期会重建。为保持状态，顺序追加可暂保留最多 256 根超出历史窗口的旧柱。数据源没有成交量时 `volume` 为 `na`。
+- 每份源码最多 131,072 个字符和 32,768 个词法记号。每个指标最多 64 个绘图调用，每类线、矩形和标签可配置至 500 个对象。常用 `ta.*` 周期为 1–5,000，基础状态调用实例最多 256 个。普通指标可在「输入 → 计算根数」中指定最多 20,000 根已加载历史，`0` 使用默认历史。历史预热按单根 K 线检查计算量，单柱超限会报告出错行。各图表周期各自预热，实时更新可复用上一根已收线状态。绘图非常密集时会省略部分几何或文字，极端价格也不会拉伸主图交易价格轴。可用 `show_last` 或减少对象数量。保存时会显示语法或不支持调用的行号，依赖行情才出现的运行错误显示在图表上，其他指标照常工作。
+
+`map` 和 `matrix` 目前仅支持构造及部分读取、写入、复制方法。部分复杂类型与限定符组合仍待支持。
+
+## Pine v6 内置 API 清单
+
+回归清单按 2026-12-07 的 [Pine v6 参考手册](https://www.tradingview.com/pine-script-reference/v6/) 记录 248 个名称。同一名称的函数重载和变量写法计一次。CI 检查编译器登记和构造器别名，并运行数组、矩阵、表格和图表环境样例。
+
+| 命名空间 | 数量 | 本版验证 |
+| --- | ---: | --- |
+| `ta.*` | 67 | 函数、序列变量及 `ta.median()` 的整数重载 |
+| `math.*` | 28 | 全函数和常量的 TradingView 日志回归 |
+| `array.*` | 55 | 搜索、排序字段、百分位、标准化、协方差、逻辑聚合、表格引用 |
+| `matrix.*` | 49 | 拼接、重排、统计、结构判断、LU 分解、伪逆、秩和特征分解 |
+| `table.*` | 23 | `table.all`、表格属性及单元格属性更新 |
+| `chart.*` | 17 | 图表类型、颜色、可见区间和 `chart.point` |
+| `session.*` | 9 | 已加载行情的 CME 电子时段与 RTH 子会话 |
+
+滚动和缩放图表会重新执行读取可见区间的脚本。图表类型读取普通和平均 K 线的显示样式，指标的价格输入使用行情源的原始 OHLC。Pine 在应用内运行于时间周期图表。CME 会话按本地时区的交易时段模板计算，节假日和临时提前收盘需要行情源提供对应日历。
+
+矩阵特征向量的符号和复共轭对的相位按分解结果定义。测试通过矩阵乘积复核特征向量，并用重建误差核对矩形矩阵的伪逆。
+
+```bash
+./gradlew :composeApp:desktopTest --tests '*PineBuiltinCoverageTest'
+```
+
+## Math 数值回归
+
+Math 回归覆盖 Pine v6 的 24 个函数和 4 个常量。基准来自 TradingView Pine 日志，使用确定性的输入、缺值、动态求和窗口、固定种子及 `BINANCE:DOGEUSDT` 的 `0.00001` 最小跳动。测试同时检查返回类型、命名参数、4,096 个位置参数、`precision` 的 0–100 范围、库常量表达式和实时回滚。`math.sum()` 按最近的有效样本求和，周期上限为 5,000。动态窗口复用已累加的样本分组，长历史测试覆盖缓冲区回卷。
+
+在 PR33 的 Windows 预览 CI 中运行同一套回归。可在本地单独运行。
+
+```bash
+./gradlew :composeApp:desktopTest --tests '*PineMathConformanceTest'
+```
+
+## 原生 TA 数值对照
+
+测试清单覆盖 59 个函数和 10 个序列变量，合计 113 个输出序列。测试分别核对首次预热、`na`、命名参数和常用重载、`request.security()` 内的运行、同柱重复更新和收线后的状态。
+
+```bash
+./gradlew :composeApp:desktopTest --tests '*PineTaConformanceTest'
+UNITRADING_TA_EXPORT_DIR="$PWD/ta69-probes" \
+  ./gradlew :composeApp:desktopTest --tests '*PineTaTradingViewTest' --rerun
+```
+
+把生成的 `.pine` 添加到 TradingView 日线图。建议用普通 K 线和整数成交量品种。周线版在日线图内请求 `1W`。从 Pine 日志的设置菜单选择「下载日志」，保留从第 0 根起连续的全部记录。分钟图盘中测试可开启脚本的 **Include open-bar updates**。
+
+```bash
+UNITRADING_TA_TRADINGVIEW_LOG="/path/to/tradingview-logs.csv" \
+  UNITRADING_TA_CHART_MINUTES=1440 \
+  ./gradlew :composeApp:desktopTest --tests '*PineTaTradingViewTest' --rerun
+```
+
+日线和周线优先用 `-clean.pine` 核对完整行情。缺值版会报告两种分位数和 `ta.rci()` 在部分缺值窗口的差异。日志比较携带本次输入 OHLCV，记录平台输出和对应柱号，也单独核对同一批盘中快照的增量计算与重新计算。
+
+## 品种与会话信息
+
+- `syminfo.pointvalue` 和 `syminfo.mincontract` 读取券商期货规格。已保存的美元期货旧规格可由每跳价值、价格刻度及最小张数恢复。缺少可靠规格时返回 `na`。品种类型和交易所共同决定是否使用 CME 会话模板。
+- `syminfo.minmove / syminfo.pricescale` 等于 `syminfo.mintick`。分子和分母使用券商价格编码。相同最小跳动的两套行情可能使用不同的整数对。
+- `syminfo.ticker` 和 `syminfo.tickerid` 沿用券商品种标识。用 `syminfo.root` 和 `syminfo.prefix` 分别读取根代码和前缀。跨品种请求也能解析已识别的首月连续合约别名，例如 `@ES`、`ES1!` 和 `CME_MINI:ES1!`。`syminfo.main_tickerid` 和 `timeframe.main_period` 在跨周期和嵌套请求中保持脚本主上下文。
+- 对使用 CME 模板的期货，`syminfo.session` 在电子盘返回 `regular`，在图表日内常规时段返回 `us_regular`。会话首尾柱和截短柱使用图表时段边界。回放停在时段中间时，当前最右柱仍按会话边界判断。会话布尔值在历史缺值处返回 `false`。
+- 会话边界目前采用芝加哥时区的标准周历和图表 RTH 模板。逐品种节假日、提前收市、股票盘前盘后以及按命名会话请求行情仍属兼容范围之外。`timeframe.isticks` 在现有时间柱上返回 `false`。

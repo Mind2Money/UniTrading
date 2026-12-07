@@ -1,7 +1,10 @@
 package com.unitrading.chart
 
 import com.unitrading.broker.Candle
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.Timeframe
 import com.unitrading.chart.pine.PineDrawing
+import com.unitrading.chart.pine.PineCandlePlot
 import com.unitrading.chart.pine.PineExtend
 import com.unitrading.chart.pine.PineFill
 import com.unitrading.chart.pine.PineLevel
@@ -18,6 +21,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 class PineChartDrawingTest {
     private val blue = 0xFF3684FA.toInt()
@@ -26,6 +30,30 @@ class PineChartDrawingTest {
     private val start = 1_700_000_000_000L
     private val bars = listOf(0L, 1L, 2880L).mapIndexed { i, offset ->
         Candle(start + offset * period, 10_000, 10_324L + 50L * i, 9_876L - 25L * i, 10_001)
+    }
+
+    @Test fun visibleCandlePlotsContributeToPaneBounds() {
+        val plot = PineCandlePlot(1, "Candles", doubleArrayOf(10.0, 20.0), doubleArrayOf(13.0, 23.0),
+            doubleArrayOf(8.0, 18.0), doubleArrayOf(11.0, 21.0), arrayOf(blue, null), arrayOf(null, blue),
+            arrayOf(null, null), false, true)
+        assertEquals(8.0..23.0, bounds(result().copy(candlePlots = listOf(plot)), 0..1, 0..1))
+        assertNull(bounds(result().copy(candlePlots = listOf(plot.copy(displayed = false))), 0..1, 0..1))
+    }
+
+    @Test fun currentBarNeedsATimestampAtOrAfterItsEndToBeConfirmed() {
+        val last = bars.last()
+        assertFalse(pineLastBarConfirmed(last, com.unitrading.broker.Timeframe.M1, last.timeMs + 59_999, true))
+        assertTrue(pineLastBarConfirmed(last, com.unitrading.broker.Timeframe.M1, last.timeMs + 60_000, true))
+        assertFalse(pineLastBarConfirmed(last, com.unitrading.broker.Timeframe.M1, null, true))
+        assertTrue(pineLastBarConfirmed(last, com.unitrading.broker.Timeframe.M1, null, false))
+    }
+
+    @Test fun shortenedRthBarConfirmsAtTheSessionClose() {
+        val instrument = Instrument("CME_MINI:ES1!", "ES", "期货", 2, 25, 12_500_000, isContinuous = true)
+        val last = bars.last().copy(timeMs = Instant.parse("2026-03-09T19:30:00Z").toEpochMilliseconds())
+        val end = Instant.parse("2026-03-09T20:15:00Z").toEpochMilliseconds()
+        assertFalse(pineLastBarConfirmed(last, Timeframe.H1, end - 1, true, instrument, regular = true))
+        assertTrue(pineLastBarConfirmed(last, Timeframe.H1, end, true, instrument, regular = true))
     }
 
     @Test fun timeCoordinatesCollapseSessionGapsAndExtrapolateByPeriod() {
@@ -89,6 +117,7 @@ class PineChartDrawingTest {
         assertEquals(-5.0..20.0, bounds(result, 0..2, 1..2))
         assertEquals(-2.5..20.0, bounds(result, 2..2, 2..2))
         assertNull(bounds(result, IntRange.EMPTY, 3..3))
+        assertEquals(4.5..20.0, bounds(result.copy(fills = listOf(fill.copy(fillGaps = true))), 3..3, 3..3))
         assertNull(bounds(result.copy(fills = listOf(fill.copy(colors = arrayOf(blue, null, transparent, blue)))), 0..2, 1..2))
         val levelBand = result(plots = emptyList(), levels = listOf(level(3, -9.0, null), level(4, 7.5, null)),
             fills = listOf(PineFill(3, 4, arrayOf(blue, blue, blue), false)))
@@ -112,6 +141,15 @@ class PineChartDrawingTest {
         val offscreen = box.copy(left = 4.0, right = 7.0, extend = PineExtend.LEFT)
         assertNull(bounds(result(drawings = listOf(offscreen)), viewport, viewport), "only borders extend")
         assertEquals(-3.0..9.0, bounds(result(drawings = listOf(offscreen.copy(border = blue, borderWidth = 1f))), viewport, viewport))
+    }
+
+    @Test fun linefillBoundsIncludeOnlyTheVisibleRegionOfInvisibleBoundaryLines() {
+        val first = line(0.0, 0.0, 1.0, 10.0, PineExtend.RIGHT).copy(color = null)
+        val second = line(0.0, 4.0, 1.0, 14.0, PineExtend.RIGHT).copy(color = null)
+        val fill = PineDrawing.LineFill(first, second, blue)
+        assertBounds(15.0, 29.0, bounds(result(drawings = listOf(fill)), 0..2, 2..2))
+        assertNull(bounds(result(drawings = listOf(fill.copy(second = second.copy(extend = PineExtend.NONE)))), 0..2, 2..2))
+        assertNull(bounds(result(drawings = listOf(fill.copy(color = transparent))), 0..2, 2..2))
     }
 
     @Test fun labelsAndMarksContributeOnlyIfAbsoluteAndHorizontallyVisible() {

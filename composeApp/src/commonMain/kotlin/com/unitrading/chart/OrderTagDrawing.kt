@@ -27,6 +27,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.unitrading.broker.Position
 import com.unitrading.ui.TradingPalette
 import com.unitrading.ui.contentOn
 import com.unitrading.ui.pnl
@@ -97,12 +98,16 @@ internal fun DrawScope.drawOrderTag(tag: PlacedTag, style: OrderTagStyle, lineEn
 }
 
 /** A right click on an order line, and the buttons of that line, offered by name. */
-internal data class LineMenu(val at: Offset, val cells: List<LineCell>)
+internal data class LineMenu(val at: Offset, val cells: List<LineCell>, val position: Position? = null)
 
 @Composable
-internal fun LineContextMenu(menu: LineMenu, onDismiss: () -> Unit, onAction: (LineAction) -> Unit) {
+internal fun LineContextMenu(menu: LineMenu, onDismiss: () -> Unit, moveStopToEntry: (() -> Unit)?,
+    phone: Boolean, compact: Boolean, onAction: (LineAction) -> Unit) {
     Box(Modifier.offset { IntOffset(menu.at.x.roundToInt(), menu.at.y.roundToInt()) }) {
-        DropdownMenu(true, onDismiss, Modifier.widthIn(min = 160.dp)) {
+        val width = if (phone) Modifier.widthIn(160.dp, 230.dp) else if (compact) Modifier.widthIn(180.dp, 280.dp)
+            else Modifier.widthIn(min = 200.dp)
+        DropdownMenu(true, onDismiss, width) {
+            if (moveStopToEntry != null) BreakEvenMenuItem(Modifier, phone, compact) { onDismiss(); moveStopToEntry() }
             menu.cells.forEachIndexed { index, cell ->
                 DropdownMenuItem(
                     text = { Text(cell.hint, color = if (cell.kind == CellKind.CLOSE) MaterialTheme.colorScheme.error else Color.Unspecified) },

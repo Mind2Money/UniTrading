@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.OrderKind
+import com.unitrading.broker.Position
 import com.unitrading.broker.Quote
 import com.unitrading.broker.Side
 import com.unitrading.ui.DividerLine
@@ -41,7 +42,7 @@ internal data class PlotOrder(val side: Side, val kind: OrderKind)
  * quote does not change the item under the pointer.
  */
 internal data class PlotMenu(val at: Offset, val price: Long, val orders: List<PlotOrder>, val desktop: Boolean = false,
-    val timeMs: Long? = null, val longPress: Boolean = false, val rangeBarKey: String? = null)
+    val timeMs: Long? = null, val longPress: Boolean = false, val rangeBarKey: String? = null, val position: Position? = null)
 
 internal class PlotMenuActions(
     val copyPrice: () -> Unit,
@@ -99,6 +100,17 @@ private fun PlotMenuIcon(icon: ImageVector, name: String, tint: Color = Material
     Icon(icon, contentDescription = null, modifier = Modifier.size(if (phone) 16.dp else 18.dp).testTag("plot-icon-$name"), tint = tint)
 }
 
+@Composable
+internal fun BreakEvenMenuItem(modifier: Modifier, phone: Boolean, compact: Boolean, onClick: () -> Unit) {
+    val typography = MaterialTheme.typography
+    DropdownMenuItem(
+        text = { Text("一键推保本", style = if (phone) typography.bodySmall else if (compact) typography.bodyMedium else typography.bodyLarge) },
+        leadingIcon = { PlotMenuIcon(AppIcons.BreakEven, "break-even", phone = phone || compact) },
+        modifier = modifier.testTag("move-stop-to-entry"),
+        onClick = onClick,
+    )
+}
+
 /**
  * A long press offers a view reset; the price-axis menu can still add a horizontal line. [lotsHundredths] is the
  * quantity an order would carry, shown in its label.
@@ -107,7 +119,7 @@ private fun PlotMenuIcon(icon: ImageVector, name: String, tint: Color = Material
 internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundredths: Long?, onDismiss: () -> Unit,
     onReset: () -> Unit, onLine: (() -> Unit)?, onOrder: (PlotOrder) -> Unit,
     stopRequiredForSizing: Boolean = false, attached: String? = null, desktopActions: PlotMenuActions? = null,
-    phone: Boolean = false, compact: Boolean = false) {
+    phone: Boolean = false, compact: Boolean = false, moveStopToEntry: (() -> Unit)? = null) {
     val colors = TradingColors
     val extended = menu.desktop || phone
     val shortcut = menu.desktop && !phone
@@ -163,9 +175,13 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
                 onClick = { onDismiss(); onLine() },
                 modifier = itemSize.testTag("plot-menu-horizontal-line"),
             )
-            // The reset or line, the market orders and priced orders form separate groups.
+            if (moveStopToEntry != null) {
+                if (menu.longPress) DividerLine(Modifier.padding(vertical = 4.dp))
+                BreakEvenMenuItem(itemSize, phone, compact) { onDismiss(); moveStopToEntry() }
+            }
+            // The reset, position action, market orders and priced orders form separate groups.
             val groups = listOf(menu.orders.filter { it.kind == OrderKind.MARKET }, menu.orders.filter { it.kind != OrderKind.MARKET })
-            var above = !menu.desktop && (menu.longPress || onLine != null)
+            var above = moveStopToEntry != null || !menu.desktop && (menu.longPress || onLine != null)
             groups.filter { it.isNotEmpty() }.forEach { group ->
                 if (above) DividerLine(Modifier.padding(vertical = 4.dp))
                 above = true

@@ -97,6 +97,7 @@ data class ChartPreferences(
     val customMinutes: List<Int> = emptyList(),
     val legendCollapsed: Boolean? = null,
     val chartLegendCollapsed: Map<String, Boolean> = emptyMap(),
+    val chartIndicatorListCollapsed: Map<String, Boolean> = emptyMap(),
     val indicatorPaneFractions: Map<String, Float> = emptyMap(),
     val lastSymbols: Map<String, String> = emptyMap(),
     val lastTimeframeMinutes: Int? = null,
@@ -132,6 +133,7 @@ data class ChartPreferences(
     val chartRangeTicks: Map<String, Int> = emptyMap(),
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
     val workspaceSync: Map<String, ChartSyncSettings> = emptyMap(),
+    val replayTimeZone: ChartTimeZone? = null,
 ) {
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession
     fun styleForChart(chartId: String): ChartStyle = chartStyles[chartId] ?: ChartStyle.CANDLES
@@ -327,6 +329,10 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         preferences.value.chartTimeZone == zone || persist(preferences.value.copy(chartTimeZone = zone))
     }
 
+    suspend fun setReplayTimeZone(zone: ChartTimeZone): Boolean = saveMutex.withLock {
+        preferences.value.replayTimeZone == zone || persist(preferences.value.copy(replayTimeZone = zone))
+    }
+
     suspend fun setChartWatermark(visible: Boolean): Boolean = saveMutex.withLock {
         preferences.value.showChartWatermark == visible || persist(preferences.value.copy(showChartWatermark = visible))
     }
@@ -340,6 +346,13 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         val current = preferences.value
         current.chartLegendCollapsed[chartId] == collapsed ||
             persist(current.copy(chartLegendCollapsed = current.chartLegendCollapsed + (chartId to collapsed)))
+    }
+
+    suspend fun setChartIndicatorListCollapsed(chartId: String, collapsed: Boolean): Boolean = saveMutex.withLock {
+        require(chartId.isNotBlank() && chartId.length <= 64)
+        val current = preferences.value
+        current.chartIndicatorListCollapsed[chartId] == collapsed ||
+            persist(current.copy(chartIndicatorListCollapsed = current.chartIndicatorListCollapsed + (chartId to collapsed)))
     }
 
     suspend fun setChartLocked(locked: Boolean): Boolean = saveMutex.withLock {

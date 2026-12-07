@@ -78,7 +78,7 @@ class MobileOrderPagesTest {
     }
     private fun handle() = compose.onNodeWithTag("order-sheet-handle", useUnmergedTree = true)
 
-    @Test fun theSheetOpensByDefaultAndTheSettingsSwitchToTheDockThePopupAndBack() = phoneTest {
+    @Test fun thePhoneSettingsSwitchBetweenTheSheetAndTheDock() = phoneTest {
         render(platform = ChartPlatform.ANDROID)
         assertEquals(OrderPanelLayout.SHEET, TradingPreferences().orderPanelLayout)
         assertEquals(OrderPanelLayout.SHEET, runtime.tradingPreferences.preferences.value.orderPanelLayout)
@@ -91,13 +91,12 @@ class MobileOrderPagesTest {
         assertTrue(height("trading-chart") >= closed, "the sheet lies over the chart and takes none of its height")
         compose.onNodeWithTag("close-order").performClick()
 
-        // The settings name the three pages and say what each does.
+        // Phone settings list both chart-based order pages.
         compose.onNodeWithTag("nav-3").performClick()
         compose.onNodeWithTag("settings-order-layout").performScrollTo().performClick()
-        for (layout in OrderPanelLayout.entries) compose.onNodeWithTag("settings-order-layout-${layout.name}")
+        for (layout in listOf(OrderPanelLayout.SHEET, OrderPanelLayout.DOCKED)) compose.onNodeWithTag("settings-order-layout-${layout.name}")
             .assertIsDisplayed().assertTextContains(layout.label).assertTextContains(layout.summary)
-        assertEquals(listOf("上滑面板" to "从底部上滑，可拖动收起", "停靠下单栏" to "停在图表下方或右侧，不遮挡 K 线", "独立弹窗" to "在对话框中下单"),
-            OrderPanelLayout.entries.map { it.label to it.summary })
+        compose.onNodeWithTag("settings-order-layout-POPUP").assertDoesNotExist()
         capture("settings-order-page-choices")
         compose.onNodeWithTag("settings-order-layout-close").performClick()
         compose.onNodeWithTag("settings-order-layout-SHEET").assertDoesNotExist()
@@ -112,48 +111,32 @@ class MobileOrderPagesTest {
         assertTrue(height("trading-chart") < closed, "the dock takes its space from the chart")
         compose.onNodeWithTag("close-order").performClick()
 
-        choose(OrderPanelLayout.POPUP, from = OrderPanelLayout.DOCKED)
-        compose.onNodeWithTag("open-order").performClick()
-        compose.onNodeWithTag("order-popup").assertIsDisplayed()
-        compose.onNodeWithTag("order-dock").assertDoesNotExist()
-        handle().assertDoesNotExist()
-        assertEquals(closed, height("trading-chart"), "the popup leaves the chart page as it is")
-        compose.onNodeWithTag("popup-discard-order").performClick()
-
-        choose(OrderPanelLayout.SHEET, from = OrderPanelLayout.POPUP)
+        choose(OrderPanelLayout.SHEET, from = OrderPanelLayout.DOCKED)
         compose.onNodeWithTag("open-order").performClick()
         handle().assertExists()
         compose.onNodeWithTag("order-dock").assertDoesNotExist()
         compose.onNodeWithTag("order-popup").assertDoesNotExist()
     }
 
-    @Test fun choosePopupAndReturnToTheChartWithoutChangingItsHeight() = phoneTest {
-        render(platform = ChartPlatform.ANDROID)
-        val chartHeight = height("trading-chart")
-        choose(OrderPanelLayout.POPUP, from = OrderPanelLayout.SHEET)
+    @Test fun phoneUsesTheSheetForSavedPopupSettingsAndOffersTheWatermark() = phoneTest {
+        runBlocking { assertTrue(runtime.tradingPreferences.setKeyboardTrading(true)) }
+        render(OrderPanelLayout.POPUP, platform = ChartPlatform.ANDROID)
+        val chart = compose.onNodeWithTag("trading-chart")
+        chart.assert(hasContentDescription("水印 ${plugin.instruments.first().symbol}", substring = true))
+        chart.assert(!hasContentDescription("已开启键盘下单", substring = true))
+        compose.onNodeWithTag("nav-3").performClick()
+        compose.onNodeWithTag("settings-keyboard-trading").assertDoesNotExist()
+        compose.onNodeWithTag("settings-chart-watermark").performScrollTo().assertIsOn().performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { !runtime.chartPreferences.preferences.value.showChartWatermark }
+        compose.onNodeWithTag("settings-order-layout").performScrollTo().assertTextContains("上滑面板", substring = true)
+        compose.onNodeWithTag("nav-1").performClick()
+        chart.assert(!hasContentDescription("水印", substring = true))
         compose.onNodeWithTag("open-order").performClick()
-        compose.onNodeWithTag("order-popup").assertIsDisplayed()
+        handle().assertExists()
+        compose.onNodeWithTag("order-sheet").assertIsDisplayed()
         compose.onNodeWithTag("order-dock").assertDoesNotExist()
-        assertEquals(chartHeight, height("trading-chart"))
-        compose.onNodeWithTag("order-quantity").performTextReplacement("0.25")
-        compose.onNodeWithTag("popup-adjust-on-chart").performClick()
         compose.onNodeWithTag("order-popup").assertDoesNotExist()
-        assertEquals(chartHeight, height("trading-chart"))
-        compose.onNodeWithTag("open-order").performClick()
-        compose.onNodeWithTag("order-quantity").assertTextContains("0.25")
-        compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithTag("order-popup").assertDoesNotExist()
-        compose.onNodeWithTag("confirm-action").assertIsDisplayed()
-        compose.onNodeWithText("取消").performClick()
-        compose.onNodeWithTag("order-quantity").assertTextContains("0.25")
-        compose.onNodeWithTag("close-order-dialog").performClick()
-        // The draft the popup left on the chart is the dock's minimized order once the dock is chosen.
-        choose(OrderPanelLayout.DOCKED, from = OrderPanelLayout.POPUP)
-        compose.onNodeWithTag("minimized-order").assertIsDisplayed()
-        compose.onNodeWithTag("restore-order").performClick()
-        compose.onNodeWithTag("order-dock").assertIsDisplayed()
-        compose.onNodeWithTag("order-quantity").assertTextContains("0.25")
-        assertTrue(height("trading-chart") < chartHeight)
+        assertEquals(OrderPanelLayout.POPUP, runtime.tradingPreferences.preferences.value.orderPanelLayout)
     }
 
     @Test fun popupCloseButtonAndATapBesideItKeepTheDraftAndOnlyCancelOrderDropsIt() = phoneTest {
