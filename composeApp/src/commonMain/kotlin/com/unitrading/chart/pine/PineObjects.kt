@@ -8,7 +8,7 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     put("line.new", pineSignature(4, "x1", "y1", "x2", "y2", "xloc", "extend", "color", "style", "width", "force_overlay"))
     put("label.new", PineSignature(2,
         "x y text xloc yloc color style textcolor size textalign tooltip text_font_family force_overlay text_formatting".split(' '),
-        setOf("text_font_family", "text_formatting")))
+        setOf("text_formatting")))
     put("box.new", PineSignature(4,
         "left top right bottom border_color border_width border_style extend xloc bgcolor text text_size text_color text_halign text_valign text_wrap text_font_family force_overlay text_formatting".split(' '),
         setOf("text_wrap", "text_font_family", "text_formatting")))
@@ -49,6 +49,7 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     member("label", "set_xloc", "x", "xloc")
     member("label", "set_tooltip", "tooltip")
     member("label", "set_textalign", "textalign")
+    member("label", "set_text_font_family", "text_font_family")
     member("label", "set_point", "point")
 
     for (coordinate in listOf("left", "top", "right", "bottom")) {
@@ -215,20 +216,20 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
                 val first = coordinate("first_point", "x1", "y1")
                 val second = coordinate("second_point", "x2", "y2")
                 PineDrawing.Line(first.x, first.y, second.x, second.y, byTime,
-                    enum("extend", PineExtend.NONE), color("color", PINE_BLUE), enum("style", PineStroke.SOLID),
+                    enum("extend", PineExtend.NONE), color("color", PINE_BLUE), stroke("style"),
                     integer("width", 1, 1, 100).toFloat(), onPrice)
             }
             Kind.LABEL -> {
                 val point = coordinate("point", "x", "y")
                 PineDrawing.Label(point.x, point.y, byTime, labelLocation(), labelStyle(),
                     color("color", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("textcolor", PINE_WHITE), labelSize(), onPrice,
-                    text("tooltip").take(MAX_PINE_STRING), textHorizontal("textalign", PineTextAlign.CENTER))
+                    text("tooltip").take(MAX_PINE_STRING), textHorizontal("textalign", PineTextAlign.CENTER), monospace())
             }
             Kind.BOX -> {
                 val first = coordinate("top_left", "left", "top")
                 val second = coordinate("bottom_right", "right", "bottom")
                 PineDrawing.Box(first.x, first.y, second.x, second.y, byTime, enum("extend", PineExtend.NONE),
-                    color("border_color", PINE_BLUE), enum("border_style", PineStroke.SOLID), integer("border_width", 1, 0, 100).toFloat(),
+                    color("border_color", PINE_BLUE), stroke("border_style"), integer("border_width", 1, 0, 100).toFloat(),
                     color("bgcolor", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("text_color", 0xFF363A45.toInt()),
                     onPrice, textSize("text_size"), textHorizontal("text_halign", PineTextAlign.CENTER), textVertical())
             }
@@ -241,7 +242,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
                     point.takeIf { it.x.validX(byTime) && it.y.isFinite() }
                 }
                 PineDrawing.Polyline(vertices, byTime, bool("curved"), bool("closed"), color("line_color", PINE_BLUE),
-                    color("fill_color"), enum("line_style", PineStroke.SOLID), integer("line_width", 1, 1, 100).toFloat(), onPrice)
+                    color("fill_color"), stroke("line_style"), integer("line_width", 1, 1, 100).toFloat(), onPrice)
             }
         }
     }
@@ -264,7 +265,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
             "set_xloc" -> d.copy(x1 = number("x1"), x2 = number("x2"), byTime = byTime())
             "set_extend" -> d.copy(extend = enum("extend", PineExtend.NONE))
             "set_color" -> d.copy(color = color("color"))
-            "set_style" -> d.copy(pattern = enum("style", PineStroke.SOLID))
+            "set_style" -> d.copy(pattern = stroke("style"))
             "set_width" -> d.copy(width = integer("width", 1, 1, 100).toFloat())
             else -> error("不支持的绘图对象函数 line.$op")
         }
@@ -288,6 +289,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
             "set_size" -> d.copy(size = labelSize())
             "set_tooltip" -> d.copy(tooltip = text("tooltip").take(MAX_PINE_STRING))
             "set_textalign" -> d.copy(textAlign = textHorizontal("textalign", PineTextAlign.CENTER))
+            "set_text_font_family" -> d.copy(monospace = monospace())
             else -> error("不支持的绘图对象函数 label.$op")
         }
     }
@@ -309,7 +311,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
             "set_xloc" -> d.copy(left = number("left"), right = number("right"), byTime = byTime())
             "set_extend" -> d.copy(extend = enum("extend", PineExtend.NONE))
             "set_border_color" -> d.copy(border = color("color"))
-            "set_border_style" -> d.copy(borderPattern = enum("style", PineStroke.SOLID))
+            "set_border_style" -> d.copy(borderPattern = stroke("style"))
             "set_border_width" -> d.copy(borderWidth = integer("width", 1, 0, 100).toFloat())
             "set_bgcolor" -> d.copy(background = color("color"))
             "set_text" -> d.copy(text = text("text").take(MAX_PINE_TEXT))
@@ -353,6 +355,12 @@ internal fun PineArgs.textVertical(): PineTextVertical {
 }
 
 private fun PineArgs.byTime() = enum("xloc", PineXloc.BAR_INDEX) == PineXloc.BAR_TIME
+
+private fun PineArgs.monospace(): Boolean = when (text("text_font_family", "default")) {
+    "default" -> false
+    "monospace" -> true
+    else -> error("字体需要 font.family_default 或 font.family_monospace")
+}
 
 private fun PineArgs.labelLocation(): PineLocation = when (val location = enum("yloc", PineLocation.ABSOLUTE)) {
     PineLocation.TOP, PineLocation.BOTTOM -> error("参数 yloc 需要 yloc.price、yloc.abovebar 或 yloc.belowbar")

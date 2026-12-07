@@ -158,6 +158,7 @@ private fun PineInputRow(index: Int, spec: PineInputSpec, value: String, enabled
                     val raw = "${it.typeName}.${it.member}"
                     raw to spec.optionLabel(raw, it.title)
                 }
+                PineInputKind.INT, PineInputKind.FLOAT -> spec.numericOptions.map { spec.numericOptionText(it) }.map { it to it }
                 else -> spec.stringOptions.map { it to spec.optionLabel(it) }
             }
             if (choices.isEmpty()) IndicatorValueField(value, onChange, spec.chineseTitle, field.testTag(tag), enabled,

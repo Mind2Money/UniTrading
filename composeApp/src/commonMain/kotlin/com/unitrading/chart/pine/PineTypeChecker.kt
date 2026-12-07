@@ -406,11 +406,12 @@ internal class PineTypeChecker(
         if (path.startsWith("chart.") || path.startsWith("color.")) return type("color", if (path.startsWith("chart.")) Qualifier.SIMPLE else Qualifier.CONST)
         if (path.startsWith("display.")) return type("display")
         if (path.startsWith("position.") || path.startsWith("text.") || path.startsWith("size.") || path.startsWith("settlement_as_close.") ||
-            path.startsWith("label.style_") || path.startsWith("alert.freq_")) return type("string")
+            path.startsWith("line.style_") || path.startsWith("label.style_") || path.startsWith("font.family_") ||
+            path.startsWith("alert.freq_")) return type("string")
         if (path.startsWith("barmerge.") || path.startsWith("earnings.") || path.startsWith("dividends.") || path.startsWith("splits.") || path.startsWith("order.") || path.startsWith("format.") || path.startsWith("display.") || path.startsWith("extend.") ||
             path.startsWith("xloc.") || path.startsWith("yloc.") || path.startsWith("location.") || path.startsWith("shape.") ||
             path.startsWith("plot.style_") || path.startsWith("plot.linestyle_") ||
-            path.startsWith("line.style_") || path.startsWith("hline.style_")) return type("enum")
+            path.startsWith("hline.style_")) return type("enum")
         if (path.startsWith("math.")) return type("float")
         if (path == "syminfo.mintick") return type("float", Qualifier.SIMPLE)
         return type("float", Qualifier.SERIES)
@@ -1025,7 +1026,8 @@ internal class PineTypeChecker(
             requireType(arg("points"), "array<chart.point>", call.line, "多点线的 points")
             for (name in listOf("curved", "closed", "force_overlay")) args[name]?.let { requireType(it, "bool", call.line, name) }
             for (name in listOf("line_color", "fill_color")) args[name]?.let { requireType(it, "color", call.line, name) }
-            for (name in listOf("xloc", "line_style")) args[name]?.let { requireType(it, "enum", call.line, name) }
+            args["xloc"]?.let { requireType(it, "enum", call.line, "xloc") }
+            args["line_style"]?.let { if (it.kind != "enum") requireType(it, "string", call.line, "line_style") }
             integer("line_width")
             return type("polyline", Qualifier.SERIES)
         }
@@ -1046,6 +1048,9 @@ internal class PineTypeChecker(
             for (name in listOf("point", "first_point", "second_point", "top_left", "bottom_right"))
                 args[name]?.let { requireType(it, "chart.point", call.line, name) }
             if (call.name == "polyline.delete") requireType(arg("id"), "polyline", call.line, "要删除的多点线")
+            if (call.name.startsWith("label.")) args["text_font_family"]?.let {
+                requireType(it, "string", call.line, "text_font_family")
+            }
         }
         if (call.name in setOf("line.new", "box.new", "label.new", "line.copy", "box.copy", "label.copy"))
             return type(call.name.substringBefore('.'))

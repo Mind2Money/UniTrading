@@ -15,6 +15,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -668,7 +669,7 @@ internal fun DrawScope.drawPineVisuals(
                     val anchor = index(drawing.x, drawing.byTime) ?: continue
                     val value = pineLabelValue(drawing, anchor, candles, priceFactor, barOrigin)
                     measureMarkerText(this@drawPineVisuals, x(anchor), value, drawing.location, drawing.size, drawing.onPrice,
-                        drawing.text, drawing.textColor, textMeasurer, textBudget, y, drawing.textAlign)
+                        drawing.text, drawing.textColor, textMeasurer, textBudget, y, drawing.textAlign, drawing.monospace)
                 }
                 else -> null
             }
@@ -844,8 +845,9 @@ private fun PineWindow.inMarkerWindow(x: Float, y: Float, pad: Float) =
     x.isFinite() && y.isFinite() && x in left - pad..right + pad && y in top - pad..bottom + pad
 
 private fun pineText(textMeasurer: TextMeasurer, text: String, color: Int, size: Float, maxWidth: Int,
-    align: TextAlign = TextAlign.Unspecified): TextLayoutResult =
-    textMeasurer.measure(text.take(512), TextStyle(color = Color(color), fontSize = size.sp, textAlign = align), overflow = TextOverflow.Ellipsis,
+    align: TextAlign = TextAlign.Unspecified, fontFamily: FontFamily? = null): TextLayoutResult =
+    textMeasurer.measure(text.take(512), TextStyle(color = Color(color), fontSize = size.sp, textAlign = align, fontFamily = fontFamily),
+        overflow = TextOverflow.Ellipsis,
         maxLines = 4, constraints = Constraints(maxWidth = maxWidth.coerceIn(1, 2048)))
 
 private fun PineWindow.measureBoxText(
@@ -879,7 +881,7 @@ private fun PineWindow.markerRow(
 private fun PineWindow.measureMarkerText(
     scope: DrawScope, px: Float, value: Double, location: PineLocation, size: Float, onPrice: Boolean,
     text: String, textColor: Int?, textMeasurer: TextMeasurer, budget: PineTextBudget, y: (Double) -> Float,
-    align: PineTextAlign? = null,
+    align: PineTextAlign? = null, monospace: Boolean = false,
 ): TextLayoutResult? {
     val ink = textColor.visibleColor() ?: return null
     if (text.isEmpty() || !size.validSize()) return null
@@ -896,7 +898,8 @@ private fun PineWindow.measureMarkerText(
         PineTextAlign.RIGHT -> TextAlign.Right
         null -> TextAlign.Unspecified
     }
-    return pineText(textMeasurer, pineChineseDrawingText(text), ink, unit, available, textAlign)
+    return pineText(textMeasurer, pineChineseDrawingText(text), ink, unit, available, textAlign,
+        FontFamily.Monospace.takeIf { monospace })
 }
 
 private fun PineWindow.drawPineBands(

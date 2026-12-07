@@ -88,7 +88,7 @@ internal sealed interface PineDrawing {
     data class Label(
         val x: Double, val y: Double, val byTime: Boolean, val location: PineLocation, val shape: PineShape,
         val color: Int?, val text: String, val textColor: Int?, val size: Float, override val onPrice: Boolean,
-        val tooltip: String = "", val textAlign: PineTextAlign = PineTextAlign.CENTER,
+        val tooltip: String = "", val textAlign: PineTextAlign = PineTextAlign.CENTER, val monospace: Boolean = false,
     ) : PineDrawing
 
     data class Polyline(

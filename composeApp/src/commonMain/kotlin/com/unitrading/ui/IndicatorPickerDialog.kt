@@ -190,7 +190,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                             library.addPine(controller, input).also { if (it == null) source = "" }
                                                         }
                                                     }, Modifier.testTag("indicator-pine-add"), enabled = !working && !chartFull && source.isNotBlank()) {
-                                                        Text(if (working) "处理中…" else "添加到图表")
+                                                        Text(if (working) "检查依赖并编译…" else "添加到图表")
                                                     }
                                                 }
                                             }

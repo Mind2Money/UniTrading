@@ -105,7 +105,7 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
             PinePlot(id, args.text("title", "Plot"), DoubleArray(candles.size) { Double.NaN }, arrayOfNulls(candles.size),
                 args.enum("style", PinePlotStyle.LINE), args.integer("linewidth", 1, 1, 20).toFloat(), args.offset(),
                 args.number("histbase", 0.0), args.onPrice(), args.displayed(), PineDisplayFlag.DATA_WINDOW in args.display(),
-                args.enum("linestyle", PineStroke.SOLID), format.takeUnless { it == "inherit" },
+                args.stroke("linestyle"), format.takeUnless { it == "inherit" },
                 if (args.has("precision")) args.integer("precision", 0, 0, 16) else null)
         }
         if (args.showsBar(bar)) {
@@ -118,7 +118,7 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
     private fun hline(id: Int, args: PineArgs): VisualRef {
         val item = levels.getOrPut(id) {
             PineLevel(id, args.text("title", "水平线"), args.number("price"), args.color("color", 0xFF787B86.toInt()),
-                args.enum("linestyle", PineStroke.SOLID), args.integer("linewidth", 1, 1, 20).toFloat(), overlay, args.displayed())
+                args.stroke("linestyle"), args.integer("linewidth", 1, 1, 20).toFloat(), overlay, args.displayed())
         }
         return VisualRef(id, true, item.onPrice)
     }

@@ -122,6 +122,42 @@ class PineOfficialBuiltinsTest {
         assertEquals(PineTextAlign.RIGHT, label.textAlign)
     }
 
+    @Test fun numericInputOptionsRemainEditableInsideExpressions() {
+        val script = compile("""
+            int period = input.int(7, "Days", options = [3, 7, 30]) * 1440
+            float scale = input.float(0.5, "Scale", [0.25, 0.5, 1.0])
+            plot(period * scale)
+        """)
+        val (days, scale) = script.inputs
+        assertEquals(listOf(3.0, 7.0, 30.0), days.numericOptions)
+        assertEquals(listOf(0.25, 0.5, 1.0), scale.numericOptions)
+        assertEquals(null, days.parse("8"))
+        assertEquals(null, days.parse("3.5"))
+        val changed = runPine(script, minutes, market, Timeframe.M1, inputOverrides = mapOf(days.key to "3", scale.key to "0.25"))
+        assertEquals(1080.0, changed.plots.single().values.last())
+        assertFailsWith<PineException> { compile("plot(input.int(5, options = [3, 7, 30]))") }
+        assertFailsWith<PineException> { compile("plot(input.int(7, options = [3, 7, 30], minval = 1))") }
+    }
+
+    @Test fun denseIndicatorsKeepTheirFillsTypedLineStylesAndLabelFonts() {
+        val body = buildString {
+            for (index in 1..27) appendLine("level$index = plot(close + $index)")
+            for (index in 1..9) appendLine("fill(level$index, level${index + 1}, color=color.blue)")
+            appendLine("string pattern = line.style_dotted")
+            appendLine("if barstate.islast")
+            appendLine("    line.new(bar_index - 1, close, bar_index, close, style=pattern)")
+            appendLine("    label.new(bar_index, close, \"Mono\", text_font_family=font.family_monospace)")
+            appendLine("    tag = label.new(bar_index, close, \"Default\", text_font_family=font.family_monospace)")
+            appendLine("    tag.set_text_font_family(font.family_default)")
+        }
+        val result = run(body)
+        assertEquals(27, result.plots.size)
+        assertEquals(9, result.fills.size)
+        assertEquals(PineStroke.DOTTED, result.drawings.filterIsInstance<PineDrawing.Line>().single().pattern)
+        assertEquals(listOf(true, false), result.drawings.filterIsInstance<PineDrawing.Label>().map { it.monospace })
+        assertFailsWith<PineException> { compile(List(65) { "plot(close)" }.joinToString("\n")) }
+    }
+
     @Test fun moneyFlowAndSarUseTheActualBarPricesAndVolume() {
         val prices = listOf(1_000L, 1_200L, 1_100L, 1_400L)
         val candles = prices.mapIndexed { i, price ->

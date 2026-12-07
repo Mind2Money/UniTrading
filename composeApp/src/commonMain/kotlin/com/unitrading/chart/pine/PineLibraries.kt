@@ -55,6 +55,53 @@ private fun pineSourceFile(source: String): PineSourceFile {
     return PineSourceFile(body, imports.values.toList(), version)
 }
 
+/** Stage every available dependency before compilation, while reporting all known missing paths together. */
+internal suspend fun stagePineLibraries(
+    source: String, installed: Map<String, String>, packed: suspend (String) -> String?,
+): Map<String, String> {
+    if ("import" !in source) return emptyMap()
+    val loading = linkedSetOf<String>()
+    val seen = mutableSetOf<String>()
+    val added = linkedMapOf<String, String>()
+    val missing = linkedMapOf<String, Pair<PineImport, String?>>()
+    var sourceLength = 0
+
+    suspend fun visit(spec: PineImport, parent: String?) {
+        val path = spec.path
+        if (path in loading) throw PineException("Pine 库循环依赖 ${(loading + path).joinToString(" → ")} → $path", spec.line, parent)
+        if (!seen.add(path)) return
+        if (seen.size > MAX_LINKED_LIBRARIES)
+            throw PineException("单个脚本最多链接 $MAX_LINKED_LIBRARIES 个 Pine 库", spec.line, parent)
+        val body = pineBundledLibraries[path] ?: installed[path] ?: packed(path)?.also { added[path] = it }
+        if (body == null) {
+            missing[path] = spec to parent
+            return
+        }
+        sourceLength += body.length
+        if (sourceLength > MAX_LINKED_LIBRARY_SOURCE)
+            throw PineException("此脚本依赖的 Pine 库源码总量超过限制", spec.line, parent)
+        val file = try {
+            pineSourceFile(body)
+        } catch (error: PineException) {
+            throw PineException(error.detail, error.line, path)
+        }
+        loading += path
+        for (dependency in file.imports) visit(dependency, path)
+        loading.remove(path)
+    }
+
+    for (spec in pineSourceFile(source).imports) visit(spec, null)
+    if (missing.isNotEmpty()) {
+        val (first, parent) = missing.values.first()
+        val paths = missing.entries.joinToString("、") { (path, origin) ->
+            val (request, importer) = origin
+            "$path（${importer ?: "指标"}第 ${request.line} 行）"
+        }
+        throw PineException("未找到 Pine 库 $paths。请在「Pine 库」导入所需版本源码后重试。", first.line, parent)
+    }
+    return added
+}
+
 private enum class PineExport { FUNCTION, TYPE, ENUM, CONSTANT }
 
 private data class PineModule(

@@ -3,7 +3,13 @@ package com.unitrading.ui
 import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorLibrary
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.app.PineLibraryPack
+import com.unitrading.broker.Candle
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.Timeframe
 import com.unitrading.chart.IndicatorKind
+import com.unitrading.chart.pine.PineRealtimeSession
+import com.unitrading.chart.pine.compilePine
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -71,5 +77,82 @@ class IndicatorLibraryTest {
         assertEquals(mapOf("Test/Dependency/1" to dependency, "Test/Levels/2" to module), restored.settings.value.pineLibraries)
         assertNull(restored.addPine(chart, indicator))
         assertEquals(indicator, chart.settings.value.indicators.single().pineSource)
+    }
+
+    @Test fun addingAnIndicatorInstallsOnlyItsMissingPackedDependencies() = runTest {
+        val store = MemorySnapshotStore()
+        val fetched = mutableListOf<String>()
+        val resources = mapOf(
+            "Test/Levels/1" to "//@version=6\nlibrary(\"Levels\")\nimport Test/Value/2 as value\nexport level(float x) => value.get(x)",
+            "Test/Value/2" to "//@version=6\nlibrary(\"Value\")\nexport get(float x) => x + 1",
+        )
+        val library = IndicatorLibrary(store) { path -> fetched.add(path); resources[path] }
+        val chart = IndicatorController(store)
+        val study = source.replace("plot(close)", "import Test/Levels/1\nimport Test/Value/2\nplot(Levels.level(Value.get(close)))")
+        assertNull(library.addPine(chart, study))
+        assertEquals(listOf("Test/Levels/1", "Test/Value/2"), fetched)
+        assertEquals(resources, library.settings.value.pineLibraries)
+
+        val restored = IndicatorLibrary(store) { error("Already installed: $it") }
+        assertEquals(study, restored.settings.value.scripts.single().source)
+        assertNull(restored.addPine(chart, study))
+        assertEquals(2, chart.settings.value.indicators.size)
+    }
+
+    @Test fun missingAndInvalidDependenciesDoNotSaveAnIncompleteInstall() = runTest {
+        val store = MemorySnapshotStore()
+        val chart = IndicatorController(store)
+        val library = IndicatorLibrary(store) { path ->
+            if (path == "Test/Levels/1") "//@version=6\nlibrary(\"Levels\")\nimport Test/Missing/1\nexport level(float x) => x"
+            else null
+        }
+        val failure = library.addPine(chart, source.replace("plot(close)",
+            "import Test/Levels/1\nimport Test/Absent/2\nplot(close)")).orEmpty()
+        assertTrue(failure.contains("Test/Missing/1") && failure.contains("Test/Absent/2"), failure)
+        assertTrue(library.settings.value.pineLibraries.isEmpty())
+
+        val validPack = IndicatorLibrary(store) { "//@version=6\nlibrary(\"Levels\")\nexport level(float x) => x" }
+        assertTrue(validPack.addPine(chart, source.replace("plot(close)", "import Test/Levels/1\nplot(unknown)"))
+            ?.contains("unknown") == true)
+        assertTrue(validPack.settings.value.pineLibraries.isEmpty())
+        assertTrue(validPack.settings.value.scripts.isEmpty())
+        assertTrue(chart.settings.value.indicators.isEmpty())
+    }
+
+    @Test fun conditionalAveragesLoadsFromThePackWithTheOriginalImport() = runTest {
+        val store = MemorySnapshotStore()
+        val library = IndicatorLibrary(store)
+        val chart = IndicatorController(store)
+        val path = "PineCoders/ConditionalAverages/1"
+        val study = source.replace("plot(close)", "import $path as pc\nplot(pc.totalForTimeWhen(volume, 604800000, true))")
+        assertNull(library.addPine(chart, study))
+        assertEquals(setOf(path), library.settings.value.pineLibraries.keys)
+        assertEquals(study, chart.settings.value.indicators.single().pineSource)
+        val script = compilePine(study, IndicatorLibrary(store).settings.value.pineLibraries)
+        val instrument = Instrument("TEST", "Test", "Futures", 0, tickValueMicrosPerLot = 1)
+        val session = PineRealtimeSession(script, instrument, Timeframe.M1, 0, 0, emptyMap())
+        val warm = List(5000) { i -> Candle(i * 60_000L, 10, 10, 10, 10, 2) }
+        assertEquals(10_000.0, session.update(warm, realtime = true, lastConfirmed = true)?.plots?.single()?.values?.last())
+        val live = warm + Candle(5000 * 60_000L, 10, 10, 10, 10, 3)
+        assertEquals(10_003.0, session.update(live, realtime = true, lastConfirmed = false)?.plots?.single()?.values?.last())
+        val revised = warm + live.last().copy(volume = 4)
+        assertEquals(10_004.0, session.update(revised, realtime = true, lastConfirmed = false)?.plots?.single()?.values?.last())
+    }
+
+    @Test fun rejectsAChangedPackSourceBeforeSavingIt() = runTest {
+        val path = "Test/Levels/1"
+        val pack = PineLibraryPack { resource ->
+            if (resource.endsWith("/index.json")) """
+                [{"path":"$path","upstream":"https://example.com/source","license":"test",
+                  "upstreamPineVersion":6,"adaptation":1,"sha256":"${"0".repeat(64)}"}]
+            """.trimIndent().encodeToByteArray()
+            else "//@version=6\nlibrary(\"Levels\")\nexport level(float x) => x".encodeToByteArray()
+        }
+        val store = MemorySnapshotStore()
+        val library = IndicatorLibrary(store, pack::source)
+        val study = source.replace("plot(close)", "import $path\nplot(Levels.level(close))")
+        val failure = library.addPine(IndicatorController(store), study).orEmpty()
+        assertTrue(failure.contains(path) && failure.contains("校验失败"), failure)
+        assertTrue(library.settings.value.pineLibraries.isEmpty())
     }
 }

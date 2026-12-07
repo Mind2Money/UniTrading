@@ -5,7 +5,7 @@ import com.unitrading.broker.Instrument
 import com.unitrading.broker.OrderFlowSnapshot
 import com.unitrading.broker.Timeframe
 
-private const val LIVE_HISTORY_HEADROOM = 256
+internal const val LIVE_HISTORY_HEADROOM = 256
 
 /**
  * One sequential interpreter per indicator. A realtime execution forks the state committed at

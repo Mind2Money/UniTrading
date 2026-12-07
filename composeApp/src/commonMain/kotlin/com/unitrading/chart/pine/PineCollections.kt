@@ -1,6 +1,8 @@
 package com.unitrading.chart.pine
 
 private const val MAX_COLLECTION_SIZE = 5_000
+// A rolling map can retain one sample per bar through the live history extension.
+private const val MAX_MAP_SIZE = MAX_PINE_EXTENDED_BARS + LIVE_HISTORY_HEADROOM
 private const val MAX_COLLECTION_ELEMENTS = 500_000
 private const val MAX_MATRIX_ELEMENTS = 100_000
 private const val MAX_COLLECTIONS = 10_000
@@ -89,7 +91,7 @@ internal class PineCollections(private val objects: PineObjects) {
                     "put" -> {
                         validate(ref.valueType, args["value"], args)
                         if (key !in data) {
-                            if (data.size >= MAX_COLLECTION_SIZE || elements >= MAX_COLLECTION_ELEMENTS) args.error("映射容量超过限制")
+                            if (data.size >= MAX_MAP_SIZE || elements >= MAX_COLLECTION_ELEMENTS) args.error("映射容量超过限制")
                             elements++
                         }
                         val previous = data.put(key!!, args["value"])

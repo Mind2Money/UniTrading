@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 添加 Pine 指标时自动解析依赖，并从随应用提供的校验库包安装缺失版本。首批包含 `PineCoders/ConditionalAverages/1` 的 v6 适配版。增加数值输入下拉、标签等宽字体和字符串线型，绘图调用上限提高到 64。
 - Pine v6 增加品种规格、交易会话和主周期变量。期货规格使用券商数据，代码别名共用会话解析，回放中的会话首尾柱按现有交易时段判断。
 - Pine v6 指标可编译执行本机保存的库源码。支持按版本导入、解析依赖、隔离命名空间及导出函数、方法、类型、枚举和常量。内置库使用同一编译流程。
 - 跨周期请求可按券商品种代码读取行情，传输自定义数据对象，并限制回放中的数据读取时点。
@@ -49,6 +50,7 @@
 
 ## English
 
+- Resolve dependencies when adding Pine indicators and install missing versions from the verified library pack included with the app. The first pack includes the v6 adaptation of `PineCoders/ConditionalAverages/1`. Add numeric input dropdowns, monospace labels, and string line styles, and raise the visual call limit to 64.
 - Add Pine v6 instrument, session, and main-timeframe variables. Use broker futures specifications and shared symbol aliases to identify the chart session boundaries in historical and replay data.
 - Compile and run local Pine v6 library sources with version-pinned imports, transitive dependencies, isolated namespaces, and exported functions, methods, types, enums, and constants. Bundled libraries use the same compiler.
 - Resolve cross-timeframe requests against the broker symbol catalog, transfer user-defined data objects, and bound replay requests to revealed market data.

@@ -1,0 +1,10 @@
+[
+  {
+    "path": "PineCoders/ConditionalAverages/1",
+    "upstream": "https://www.tradingview.com/script/9l0ZpuQU-ConditionalAverages/",
+    "license": "TradingView public Pine library, original attribution retained",
+    "upstreamPineVersion": 5,
+    "adaptation": 1,
+    "sha256": "3bf3192e6918e0f3cfa0c1fbce40bb2c6adceacd1d06709bf502c9df4e3b98ad"
+  }
+]

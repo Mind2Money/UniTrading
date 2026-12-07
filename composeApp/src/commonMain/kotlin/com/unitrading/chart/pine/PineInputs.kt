@@ -16,12 +16,14 @@ internal data class PineInputSpec(
     val group: String = "",
     val inline: String = "",
     val showTitle: Boolean = true,
+    val numericOptions: List<Double> = emptyList(),
 ) {
     fun parse(text: String): Any? = when (kind) {
         PineInputKind.BOOL -> when (text.trim()) { "true" -> true; "false" -> false; else -> null }
         PineInputKind.INT, PineInputKind.FLOAT -> text.trim().toDoubleOrNull()?.takeIf {
             it.isFinite() && (kind != PineInputKind.INT || it % 1.0 == 0.0) &&
-                (min == null || it >= min) && (max == null || it <= max)
+                (min == null || it >= min) && (max == null || it <= max) &&
+                (numericOptions.isEmpty() || it in numericOptions)
         }
         PineInputKind.COLOR -> parsePineInputColor(text)
         PineInputKind.ENUM -> enumOptions.firstOrNull { "${it.typeName}.${it.member}" == text }
@@ -33,6 +35,9 @@ internal data class PineInputSpec(
         PineInputKind.TEXT_AREA -> text.takeIf { it.length <= MAX_PINE_STRING }
         PineInputKind.SOURCE -> text.takeIf { it in pineSourceOptions }
     }
+
+    fun numericOptionText(value: Double): String =
+        if (kind == PineInputKind.INT) value.toLong().toString() else value.toString()
 }
 
 internal fun parsePineInputColor(text: String): PineColor? {
