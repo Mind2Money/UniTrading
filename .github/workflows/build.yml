@@ -34,8 +34,7 @@ jobs:
   build-android:
     name: Android APK
     if: >-
-      github.ref != 'refs/heads/feature/separate-replay-history-cache' && github.head_ref != 'feature/separate-replay-history-cache' &&
-      github.ref != 'refs/heads/feature/pine-conditional-support' && github.head_ref != 'feature/pine-conditional-support'
+      github.ref != 'refs/heads/feature/separate-replay-history-cache' && github.head_ref != 'feature/separate-replay-history-cache'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     outputs:
@@ -262,6 +261,16 @@ jobs:
 
       - name: 打包桌面应用
         run: ./gradlew.bat :composeApp:createDistributable
+
+      - name: 加入回放历史档案
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.8.6 --repo $env:GITHUB_REPOSITORY --pattern 'UniTrading-1.8.6-windows-x64.zip' --dir "$env:RUNNER_TEMP/replay-source"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the published replay archive' }
+          python scripts/include-replay-data.py "$env:RUNNER_TEMP/replay-source/UniTrading-1.8.6-windows-x64.zip" 'composeApp/build/compose/binaries/main/app/UniTrading/replay-data'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not include the replay archive' }
 
       # The packaged app finds the login host only under app/resources; the
       # repo-relative fallbacks serve `run`, so nothing earlier notices it missing.

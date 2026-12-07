@@ -1,120 +1,52 @@
-# Unreleased
+# v1.9.0
 
 ## 简体中文
 
-- 手机 K 线图使用无边框布局，可在「外观与图表」打开商品代码与周期水印。手机下单界面保留上滑面板和停靠下单栏，旧的独立弹窗设置会打开上滑面板。键盘下单设置继续用于桌面和平板。
-- 创建回放时可指定开始日期、小时和分钟。回放时区独立保存，播放中切换时区会更新回放时钟与图表时间轴。
-- 切换图表标签页时，保留各页的已加载 K 线、Pine 运行状态和跨周期订阅。行情短暂为空时继续显示该图表已加载的历史。
-- 在 Pine 指标页加入 66 个 TradingView 内置 v6 源码和随附的 FVG MTF v6，支持按名称或缩写搜索。已保存指标可从列表删除，点击名称仍可添加到图表。Pine 设置显示源码中的参数、分组、选项和说明。
-- 同一图表切换子账户时复用 Pine 的运行状态和历史计算。桌面右键与手机、平板长按菜单提供「一键推保本」，直接提交将现有止损改到持仓入场价。
-- 扩展 Pine v6 数组、矩阵和表格，支持统计、搜索、矩阵分解及单元格属性更新。读取图表类型和可见 K 线时间，校验 248 个内置 API 名称。
-- 对齐 Pine Math v6 的反三角函数参数、符号返回类型、固定种子的随机序列及小数和最小跳动舍入。数学聚合支持长位置参数列表，动态求和复用样本分组。加入覆盖全部 Math API 的 TradingView 数值回归与 PR33 CI 检查。
-- Pine 的添加、文件导入、编辑和恢复共用精确版本依赖解析与编译校验。源码和库一起写入本机目录，图表配置在校验成功后更新。修正长脚本和计算根数的输入保存。
-- 支持 Pine 三种箭头线型、`linefill.all`、矩形字体和字号，以及标签、矩形和表格的粗体与斜体。库可在导出的常量中调用纯数学函数，支持按最小跳动取整、可设种子的随机数和矩阵的列操作、填充、转置、变形及基础代数。
-- Pine 按实际参数数量处理短数组和数学聚合，复用近期时间窗口，并按需复制共享矩阵与 K 线状态，减少长历史计算和实时更新的开销。
-- 添加 Pine 指标时自动解析依赖，并从随应用提供的校验库包安装缺失版本。首批包含 `PineCoders/ConditionalAverages/1` 的 v6 适配版。增加数值输入下拉、标签等宽字体和字符串线型，绘图调用上限提高到 64。
-- Pine v6 增加品种规格、交易会话和主周期变量。期货规格使用券商数据，代码别名共用会话解析，回放中的会话首尾柱按现有交易时段判断。
-- Pine v6 指标可编译执行本机保存的库源码。支持按版本导入、解析依赖、隔离命名空间及导出函数、方法、类型、枚举和常量。内置库使用同一编译流程。
-- 跨周期请求可按券商品种代码读取行情，传输自定义数据对象，并限制回放中的数据读取时点。
-- 补齐 Pine v6 的 59 个原生 `ta` 函数和 10 个序列变量。按 TradingView 逐柱结果修正均线预热、缺值、极值、百分位、布林带宽度和整数中位数，并新增历史、跨周期及实时更新的数值对照测试。
-- 常规 `ta` 周期上限为 5,000，基础状态调用实例上限为 256。普通指标默认计算最近 5,000 根已加载 K 线，可在「输入 → 计算根数」中按指标设至 20,000 根。滚动窗口按需增长。
-- Pine 支持普通函数重载、对象基本类型和基本类型数组的 `varip` 字段及 `dynamic_requests=false`。局部历史在跳过柱时读取截至目标偏移最近提交的值，布尔表达式历史缺值返回 `false`。
-- 实时批量追加新柱时复用上一份已提交状态，同周期顺序回放复用历史前缀并重算原先的最后一根。
-- Pine 使用双精度原生数组保存编译时确定的数值历史，算术、比较与历史偏移可直接读写数值。技术函数复用当前 K 线的开高低收、成交量和真实波幅。自定义对象按需复制与副本或快照共享的字段。
-- Pine 指标的列表、图例和设置标题使用源码名称。
-- Pine 新增指定版本的 `TradingView/ZigZag/7`，并补齐 `TradingView/ta/11` 的 KAMA、PMO、Special K 和 Ulcer Index。支持 Auto Fib 与 Auto Pitchfork 用到的函数参数和坐标对象。
-- Pine 新增 ALMA、相关系数、RCI、平均绝对偏差、百分位排名、最近秩百分位、SWMA、TSI、A/D、NVI 和 PVI。最高与最低值及其柱偏移使用滚动计算，支持可变周期和并列极值时取最近柱。
-- Pine 预先识别行情名称，数组求和、均值和极值直接遍历原数据。Zigzag 提前结束已无法确认的枢轴检查，候选价格达不到反转阈值时跳过投影查找。
-- Pine 支持 TradingView 部分指定版本的内置指标依赖库，覆盖 Aroon Oscillator、Chandelier Exit、Relative Volume at Time、Technical Ratings、Up/Down Volume 和 Zigzag 所用的导出接口。库源码随应用提供。
-- 增加 `ta.mfi()`、`ta.sar()` 和枢轴点计算，支持矩阵增删行。跨周期请求可重算不可变局部参数，并返回由基本类型组成的数组。使用日线数据时，枢轴点读取行情源存储的收盘值。
-- 标签支持文字对齐与居中样式，表格位置可由字符串组成。修复整型表达式作为历史偏移和绘图偏移的兼容性问题，并支持 16 位小数格式。
-- Pine 表格支持单元格提示，以及单独更新提示、文本和背景色。桌面悬停和触摸设备点按均可查看表格提示。
-- `time()` 和 `time_close()` 支持周月边界、图表柱偏移与目标周期偏移。`indicator(calc_bars_count=...)` 可按指标运行周期设定初始历史根数，并在输入设置中调整。
-- 支持 `linefill` 和 `ta.linreg()`，用于线性回归通道和双线填充。扩展跨周期表达式中的方法调用和嵌套请求。
-- Pine 历史预热按单根 K 线限制执行量，修复 LiqSweep+iFVG 等指标在 1 小时图长历史上的累计计算量错误。减少数组循环和自定义对象字段访问的开销。
-- 同品种高周期请求仅更新未收线柱且已收线历史可复用时，只重算当前图表柱。
-- Pine 指标可在 `indicator(timeframe=...)` 指定的周期上计算，并按 `timeframe_gaps` 对齐到图表。跨周期行情请求支持 `calc_bars_count` 和 `ignore_invalid_symbol`。`time("D")` 和 `time_close("D")` 按交易时段读取日线边界。
-- 支持 `chart.point` 和 `polyline`。脚本可按柱号或时间连接坐标，绘制直线段、曲线和闭合填充，枚举或删除多点线。
-- 复用常用的数字格式和只读字符串拆分结果，扩充长脚本的变量及作用域容量。导入指标中的 `alert()` 是空操作，适用于只查看绘图结果的场景。
-- Pine v6 支持 `str.format()` 与 `str.format_time()`，包括常用数字格式、交易所时区和夏令时。字号和标签样式常量可传给字符串类型的参数。
-- 可配置的 Pine 输入上限提高到 160 个。函数内只读且不会被返回、转存或访问历史的 `str.split()` 数组按临时值执行，减少长历史的数组分配。
-- Pine 根据可用逻辑核心和待处理任务分配并发，桌面最多 6 个，手机和平板最多 4 个。超长历史任务限制同时运行的数量，给常规更新留出名额。每张图最多添加 25 个指标。
-- 不同源码可以并行编译，相同源码共用编译结果。每张图统一发布行情更新，同一份行情的跨周期请求复用交易时段和 K 线边界。解释器复用函数参数和作用域，实时更新按需复制被写入的历史页。
-- 内置指标显示中文名称，Pine 设置与图表使用已收录的中文译名。桌面指标行在悬停时显示操作，手机和平板点按指标行显示操作。回放水印显示回放、商品代码和周期。
-- 共用完整源码的 Pine 编译结果，缓存同一指标中数据与收线状态一致的跨周期序列。指标首次加载继续进行完整历史预热。
-- 指标图例使用透明背景，左下角箭头负责收起和展开。指标设置增加输入、样式和可见范围三个标签页，Pine 会话显示为 24 小时制的起止时间。
-- 已运行的 Pine 指标在隐藏时保留状态。实时追加新柱优先使用增量计算，与脚本无关的跨周期数据变化跳过历史重算。
-- 桌面、手机和平板使用统一的指标弹窗，可收藏内置与 Pine 指标，粘贴源码或导入 `.pine`、`.txt`。编译成功的 Pine 源码自动保存，可在其他图表重新添加。图表可独立折叠指标列表，每项提供显示、设置和删除按钮。
-- Pine v6 支持 `plot` 虚线和点线、`max_bars_back`、交易日时间戳、带选项的周期输入、多行文字输入和较长的提示。标签支持鼠标悬停提示，脚本可枚举已有矩形和标签。增加 MACD、Session Pulse v2 和 Volume Delta Histogram 原版回归。
-- 增加 `matrix.row()` 与共享底层数据的 `array.slice()`，按周期为会话基线加载更早历史。足迹数据优先读取覆盖该柱的实时逐笔成交，也可用已收线的低周期成交量重建分价量。柱内数据缺失时返回 `na`。
-- Pine v6 支持自定义方法、方法重载和链式调用，支持阶梯线、矩形文字垂直对齐和极值柱偏移。源码最多 131,072 个字符，另设词法记号、执行和绘图上限。增加 Functions and methods 与 LiqSweep+iFVG 原版回归。
-- Pine v6 支持日期和周期换算、`request.security_lower_tf()` 柱内数组及常用期货连续合约跨品种行情。增加 Daily Open 和 Volume Profile 原版回归，覆盖夏令时、缺失分钟及回放截止。
-- Pine v6 指标支持固定位置表格、合并单元格和仅供读数的序列。增加三份开源 v6 指标的原版回归测试。
-- Pine v6 支持 `fillgaps` 与可编辑的 `input.session()`。日内交易时段筛选支持跨午夜、星期限制和时区。
-- 增加 Pine v6 的 `ta.stoch`、`ta.dmi`、`fixnan` 和锚定 `ta.vwap`，以及常用交易日、周、月的周期切换。修复仅用于执行的条件分支被错误要求返回同类型的问题，提升指标变量上限，并支持订单块常用标签样式。财报、分红和拆股锚点仍需要相应数据源；Pine 提醒不会发送。
-- 改进 Pine v6 常用指标兼容性：支持 `indicator()` 的空周期声明、数值格式和绘图层级，支持 `plotcandle`、渐变填充、文本选项和常用价格来源。指标声明的非空 `timeframe` 尚未实现；Pine 提醒条件可计算，但不会发送提醒。增加 SMA、RSI、Bollinger Bars 与 FVG 回归测试。
-- Pine v6 的 `request.security()` 支持同一品种的低周期、同周期以及多日、周线和月线。表达式在请求的周期计算；回放只向指标暴露已播放的数据，缺少更低周期历史时按需向券商读取。多日按可用日线交易日期分组，周月按日历分组；交易所节假日或缺失数据可能影响边界，需与券商核对。部分局部变量和集合尚未支持。
-- 加强 Pine v6 类型和限定符检查，增加基础枚举、自定义对象、映射和矩阵类型；扩展常用数组和技术指标函数，支持三引号与部分换行写法。仍仅支持 Pine v6 子集，复杂类型、`varip` 对象及部分集合操作尚未实现。
-- 扩展 Pine v6 自定义函数、局部变量与元组返回，增加 `while`、循环控制、索引遍历以及部分数组和字符串方法。不同函数调用位置分别保存自身状态；不支持的语言功能仍会提示，尚未实现完整 Pine v6。
-- 扩展 Pine v6 指标子集，支持 `if` 和 `switch` 的条件赋值、部分数组操作及 `for … in` 遍历；支持矩形文字对齐、图表前景色和渐变颜色，可运行更多 FVG 指标。脚本中的常量数字、开关和颜色输入可在指标设置中修改。实时 K 线采用收线状态回滚和 `varip` 保存，独立脚本在后台计算；旧版 Pine 脚本须先转换为 v6。尚不支持完整 Pine 语言。
+本版更新对比 v1.8.6。
+
+### Bug 修复
+
+- 修复含 Pine 指标的图表切换标签页或子账户时重复计算的问题。切回标签页后沿用该图表的运行状态、跨周期订阅和已加载 K 线，行情短暂中断时继续显示原有历史。
+- 修复 LiqSweep+iFVG 等长脚本在 1 小时图预热时触发累计计算量限制的问题。每个周期使用独立的预热历史，并按单根 K 线检查执行量。
+- 修复 Supertrend 的断档填充、会话输入、整型历史偏移以及部分技术函数的预热和缺值处理问题。回放按当前播放时间截取跨周期行情。
+
+### 新功能
+
+- Pine 指标内置 66 个 TradingView 公开 v6 指标和 FVG MTF v6。支持搜索、收藏、粘贴源码及导入 `.pine` 和 `.txt`。编译成功后自动保存到本机。
+- 指标图例可折叠，鼠标悬停或触屏点按指标行可显示可见、设置和删除按钮。设置包含输入、样式和周期可见范围，并显示脚本原有名称、参数和说明。
+- 扩展 Pine v6 的函数与方法、集合、跨周期行情、市场会话和绘图。支持编译并执行本机库源码，按版本解析依赖，自动补充随应用提供的库版本。
+- 桌面右键和手机、平板长按菜单增加「一键推保本」，可将现有止损直接移动到持仓入场价。手机提供商品代码和周期水印，并保留上滑面板和停靠下单栏两种下单布局。
+- 历史回放支持指定小时和分钟开始，回放时区独立保存。播放中切换时区会更新时钟和时间轴，保留当前播放位置。
+
+### 优化
+
+- 单张图表最多添加 25 个指标。Pine 根据设备核心数和待计算指标数分配工作线程，桌面最多 6 个，手机和平板最多 4 个。
+- 复用脚本编译结果、历史预热和跨周期缓存。实时行情追加时从最近已收线的计算状态继续，隐藏再显示指标时复用运行状态。
+- 数值历史使用原生双精度数组，极值及柱偏移改用滚动计算，减少长脚本中的临时对象分配。普通指标可在设置中将计算窗口扩至 20,000 根已加载 K 线。
 
 ## English
 
-- Use a frameless chart on phones and show the symbol and interval watermark when enabled. The phone order editor offers the sheet and dock. Saved popup preferences open the sheet on phones. Keyboard trading stays available on desktops and tablets.
-- Choose a start date, hour, and minute when creating a replay. Save the replay time zone independently and apply a time-zone change to the replay clock and chart axis during playback.
-- Retain loaded candles, Pine interpreter state, and cross-timeframe subscriptions when switching chart tabs. Keep the displayed history while a feed briefly returns an empty snapshot.
-- Bundle 66 TradingView built-in v6 indicators and the supplied FVG MTF v6. Search by name or abbreviation, add scripts by clicking their name, and delete saved copies from the catalog. Pine settings display the source's parameter labels, groups, options, and help.
-- Keep Pine calculation state and historical results when switching subaccounts on the same chart. Use the break-even command in the desktop right-click or phone and tablet long-press menus to move an existing stop to the position's entry price.
-- Expand Pine v6 array, matrix, and table operations with statistics, searches, matrix factorizations, and cell setters. Expose the chart type and visible bar times and verify 248 built-in API names.
-- Align Pine Math v6 inverse-trigonometric parameters, sign types, seeded random sequences, and decimal and tick rounding. Support long positional argument lists and reuse sample blocks for dynamic sums. Run the full Math API comparison against recorded TradingView outputs in PR33 CI.
-- Resolve exact Pine library versions and validate sources through the same path when adding, importing, editing, or restoring indicators. Commit source and dependencies together in the saved catalogue and update chart settings after validation. Persist large input sets and the calculation-bar override.
-- Add three Pine arrow line styles, `linefill.all`, box fonts and text sizes, and bold and italic text on labels, boxes, and tables. Support pure math in exported constants, tick rounding, seedable random values, and matrix column operations, fill, transpose, reshape, and basic arithmetic.
-- Process small Pine array and math calls using their actual argument counts, reuse recent time windows, and copy shared matrix cells and bar states on write.
-- Resolve dependencies when adding Pine indicators and install missing versions from the verified library pack included with the app. The first pack includes the v6 adaptation of `PineCoders/ConditionalAverages/1`. Add numeric input dropdowns, monospace labels, and string line styles, and raise the visual call limit to 64.
-- Add Pine v6 instrument, session, and main-timeframe variables. Use broker futures specifications and shared symbol aliases to identify the chart session boundaries in historical and replay data.
-- Compile and run local Pine v6 library sources with version-pinned imports, transitive dependencies, isolated namespaces, and exported functions, methods, types, enums, and constants. Bundled libraries use the same compiler.
-- Resolve cross-timeframe requests against the broker symbol catalog, transfer user-defined data objects, and bound replay requests to revealed market data.
-- Implement all 59 native Pine v6 `ta` functions and 10 series variables. Align warm-up, missing values, extrema, percentile ranks, Bollinger Band Width, and integer-input medians with observed TradingView results. Add historical, higher-timeframe, and intrabar comparisons.
-- Raise the ordinary `ta` period limit to 5,000 and the base stateful call limit to 256. Standard indicators initially use up to 5,000 loaded bars and can opt into up to 20,000 in Inputs. Rolling windows grow as needed.
-- Support Pine function overloads, intrabar fields for fundamental values and arrays, and static data requests. Local history reads the last value committed by the requested offset, and missing boolean history returns false.
-- Reuse the committed state for consecutive live bar batches. Reuse the historical prefix and reevaluate the former last bar during same-context forward replay.
-- Store statically typed Pine numeric history in primitive double arrays and read it directly for arithmetic, comparisons, and history offsets. Reuse the current bar's market values across technical calls. Copy shared user-defined object fields only when a write requires it.
-- Show Pine source names in the picker, chart legend, and settings header.
-- Bundle `TradingView/ZigZag/7` and add KAMA, PMO, Special K, and Ulcer Index exports from `TradingView/ta/11`. Support the function parameters and chart points used by Auto Fib and Auto Pitchfork.
-- Add ALMA, correlation, RCI, mean absolute deviation, percent rank, nearest-rank percentile, SWMA, TSI, A/D, NVI, and PVI. Roll highs, lows, and their bar offsets forward with variable lookbacks and resolve offset ties to the newest bar.
-- Resolve market names before execution and scan arrays directly for sums, averages, and extrema. Zigzag exits failed pivot checks early and skips its projection search when the strongest candidate falls below the reversal threshold.
-- Bundle selected, version-pinned TradingView library exports used by Aroon Oscillator, Chandelier Exit, Relative Volume at Time, Technical Ratings, Up/Down Volume, and Zigzag.
-- Add `ta.mfi()`, `ta.sar()`, pivot point levels, and matrix row insertion and removal. Cross-timeframe requests reevaluate immutable local bindings and can return arrays of fundamental types. Daily pivot calculations use the close stored by the data provider.
-- Add label text alignment, centered labels, and table positions built from strings. Support integer expressions in history and plot offsets, and numeric masks with up to 16 decimal places.
-- Add Pine table-cell tooltips and separate tooltip, text, and background updates. View tooltips by hovering on desktop or tapping on touch devices.
-- Add weekly and monthly boundaries, chart-bar offsets, and target-timeframe offsets to `time()` and `time_close()`. `indicator(calc_bars_count=...)` sets the initial history count in the indicator’s execution timeframe and exposes it in Inputs.
-- Add `linefill` and `ta.linreg()` for regression channels and fills between drawing lines. Extend method calls and nested requests in cross-timeframe expressions.
-- Apply Pine execution limits per bar during warm-up. Fix cumulative work errors in long hourly histories, including LiqSweep+iFVG. Reduce array-loop and record-field overhead.
-- Recompute only the open chart bar when a developing higher-timeframe candle for the same symbol changes and the confirmed chart state can be reused.
-- Evaluate Pine indicators in their declared timeframe and align the output using `timeframe_gaps`. Security requests accept `calc_bars_count` and `ignore_invalid_symbol`. `time("D")` and `time_close("D")` read daily session boundaries.
-- Add `chart.point` and `polyline` with bar-index and time coordinates, straight and curved segments, closed fills, enumeration, and deletion.
-- Cache common number formats and read-only string splits. Increase variable and scope capacity for long indicators. Treat `alert()` as a no-op in imported indicators.
-- Add Pine v6 `str.format()` and `str.format_time()` with common number formats, exchange time zones, and daylight-saving offsets. Size and label-style constants can be passed to string parameters.
-- Accept up to 160 configurable Pine inputs. Treat read-only function-local `str.split()` arrays as temporary values when they cannot escape or be history-referenced, reducing allocations over long histories.
-- Size Pine concurrency by available logical cores and queued work, up to six workers on desktop and four on phones and tablets. Limit concurrent long-history jobs to leave room for ordinary updates. Add up to 25 indicators per chart.
-- Compile different Pine sources concurrently and reuse the result for identical sources. Publish chart updates once per chart and reuse bar and session boundaries for requests on the same data. Reuse call arguments and scopes, and copy series history pages on write during live updates.
-- Show Chinese names for built-in indicators and available translations for Pine settings and chart labels. Hover over a desktop indicator row or tap a phone or tablet row to reveal its actions. Replay watermarks show the replay mode, symbol, and interval.
-- Reuse compiled Pine scripts and cache cross-timeframe series when their data and confirmation state match. Keep the full indicator warm-up on initial load.
-- Use a transparent indicator legend with a collapse and expand arrow beneath the list. Indicator settings provide Inputs, Style, and Visibility tabs, with 24-hour start and end fields for Pine sessions.
-- Preserve the state of running Pine indicators when hidden. Update new live bars incrementally within the retained window and skip historical replays for unrelated feed changes.
-- Use the same indicator picker on desktop, phones, and tablets. Favorite built-in or Pine indicators, paste Pine source, or import a `.pine` or `.txt` file. Compiled scripts are saved locally for reuse across charts. Collapse the chart's indicator list independently and show, edit, or remove each indicator from its row.
-- Add Pine v6 dashed and dotted plots, `max_bars_back`, trading-day timestamps, timeframe choices, multiline inputs, and longer tooltips. Labels display tooltips on hover, and scripts can enumerate existing boxes and labels. Add upstream MACD, Session Pulse v2, and Volume Delta Histogram regressions.
-- Add `matrix.row()`, shared `array.slice()` views, and longer history for clock-slot session baselines. Footprint requests use live trades when they cover the bar, with a fallback to volume classified from closed lower-timeframe bars. Return `na` when intrabar data is unavailable.
-- Support Pine v6 user-defined methods, method overloads, and chained calls. Add step plots, vertical box-text alignment, and offsets to recent extrema. Accept up to 131,072 source characters, with separate limits for tokens, execution, and drawings. Add upstream Functions and methods and LiqSweep+iFVG regressions.
-- Add Pine v6 calendar and interval conversion, intrabar arrays through `request.security_lower_tf()`, and cross-symbol data for common continuous futures. Run upstream Daily Open and Volume Profile regressions with DST, missing-minute, and replay-cutoff checks.
-- Pine v6 indicators support fixed-position tables, merged cells, and readout-only series. Three upstream v6 indicators now run in regression tests.
-- Support Pine v6 `fillgaps` and editable `input.session()`. Intraday session filtering supports overnight ranges, weekdays and time zones.
-- Add Pine v6 `ta.stoch`, `ta.dmi`, `fixnan`, anchored `ta.vwap`, and common session, weekly, and monthly period transitions. Fix incorrect return-type checks for unused conditional branches, raise the script-variable limit, and add order-block label styles. Earnings, dividend, and split anchors still require a data provider; Pine alerts are not sent.
-- Improve Pine v6 compatibility with common indicators: support empty `indicator()` timeframe declarations, value formatting, plot order, `plotcandle`, gradient fills, string options and common price sources. Nonempty declaration timeframes remain unsupported. Pine alert conditions are calculated without sending notifications. Add SMA, RSI, Bollinger Bars and FVG regression tests.
-- Extend Pine v6 `request.security()` for the current symbol to lower intervals and multi-day, weekly and monthly intervals. Expressions execute in the requested interval; replay exposes only revealed data and requests missing finer history from the broker. Multi-day grouping uses available daily trading dates, while weekly and monthly grouping uses calendar boundaries; holidays and missing data can affect the result. Some collections and local references remain unsupported.
-- Add partial Pine v6 type and qualifier checks, basic enums, user-defined objects, maps and matrices, more array and technical analysis functions, triple-quoted strings, and selected line wrapping. This remains a Pine v6 subset; complex types, `varip` objects and some collection operations are not implemented.
-- Extend the Pine v6 subset with user functions, local state and tuple returns, `while`, loop control, indexed iteration, and selected array and string methods. Each written function call keeps its own state. Unsupported language features still report an error; this is not full Pine v6 compatibility.
-- Extend the Pine v6 indicator subset with conditional `if` and `switch` values, selected array operations and `for … in` loops, box text alignment, chart colors, and gradients. Configure supported inputs in indicator settings. Realtime candles roll back to the last committed state while preserving `varip`; independent scripts run in the background. Convert older Pine scripts to v6 before use. Full Pine compatibility is not claimed.
+Changes since v1.8.6.
+
+### Bug fixes
+
+- Preserve Pine state when switching chart tabs or subaccounts. Returning to a tab reuses its subscriptions and loaded candles. The chart keeps its history visible during a temporary data interruption.
+- Fix cumulative execution-limit errors during long hourly warm-ups for scripts such as LiqSweep+iFVG. Warm up each timeframe independently and check the execution budget per candle.
+- Fix Supertrend gap fills, session inputs, integer history offsets, and warm-up and missing-value handling for several technical functions. Cross-timeframe data in replay is limited to the current playback time.
+
+### New features
+
+- Browse 66 public TradingView Pine v6 indicators and FVG MTF v6. Search, favorite, paste, or import `.pine` and `.txt` files. Scripts are saved locally after compilation.
+- Collapse the indicator legend and reveal visibility, settings, and removal controls by hovering or tapping a row. Indicator settings include inputs, style, and timeframe visibility, with names and descriptions from the source.
+- Extend Pine v6 functions, methods, collections, cross-timeframe data, market sessions, and drawings. Compile and run local Pine library sources, resolve versioned dependencies, and install available bundled versions automatically.
+- Move an existing stop to the entry price from the desktop context menu or the touch long-press menu. Phones gain the symbol and interval watermark and offer the slide-up and docked order panels.
+- Start historical replay at a selected hour and minute. Replay has its own saved time zone. Changing it updates the clock and chart axis and preserves playback position.
+
+### Improvements
+
+- Add up to 25 indicators per chart. Schedule Pine jobs according to available CPU cores and workload, with up to six workers on desktop and four on phones and tablets.
+- Reuse compiled scripts, warm-up results, and cross-timeframe caches. Continue from the latest closed candle when live bars arrive, and keep the running state when an indicator is hidden and shown again.
+- Store numeric history in primitive double arrays, calculate extrema and bar offsets with rolling windows, and reduce temporary allocations. Indicators can opt in to a window of up to 20,000 loaded candles.
 
 # v1.8.6
 
