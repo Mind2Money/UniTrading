@@ -84,7 +84,7 @@ internal val pinePointDrawingSignatures = mapOf(
     PineSignature(points.size, points + numeric.parameters.drop(numeric.required), numeric.unsupported)
 }
 
-internal val pineDrawingEnumerations = setOf("box.all", "label.all", "line.all", "polyline.all", "linefill.all")
+internal val pineDrawingEnumerations = setOf("box.all", "label.all", "line.all", "polyline.all", "linefill.all", "table.all")
 internal val pineDrawingConstructors = setOf("line.new", "label.new", "box.new", "polyline.new", "linefill.new", "table.new")
 
 internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polylineLimit: Int) {

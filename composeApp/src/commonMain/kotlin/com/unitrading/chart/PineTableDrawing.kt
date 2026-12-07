@@ -44,7 +44,8 @@ internal fun DrawScope.drawPineTables(
                 val color = cell.color
                 if (occupied[idx] || cell.text.isEmpty() || color == null || color ushr 24 == 0) null
                 else idx to measurer.measure(pineChineseDrawingText(cell.text),
-                    pineObjectTextStyle(color, cell.size.toFloat(), cell.monospace, cell.textFormatting),
+                    pineObjectTextStyle(color, (cell.size.takeIf { it > 0 } ?: 14).coerceAtMost(200).toFloat(),
+                        cell.monospace, cell.textFormatting),
                     maxLines = 3, overflow = TextOverflow.Ellipsis,
                     constraints = Constraints(maxWidth = ceil(availableWidth).toInt().coerceIn(1, 2048)))
             }.toMap()

@@ -20,7 +20,8 @@ internal class PineIndicatorTimeframe(
     private data class Projection(val input: PineResult, val selection: IntArray, val result: PineResult)
     private var projection: Projection? = null
 
-    fun update(chart: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext?): PineResult? {
+    fun update(chart: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext?,
+        chartContext: PineChartContext): PineResult? {
         if (chart.isEmpty()) {
             session.update(emptyList(), realtime, lastConfirmed)
             projection = null
@@ -33,7 +34,7 @@ internal class PineIndicatorTimeframe(
         val (feed, windows) = data.indicatorBars(target, chart, chartFrame, instrument, latest,
             script.program.statements.first().line, checkCancelled, maxOf(MAX_PINE_BARS, session.historyLimit))
         val targetConfirmed = windows.lastOrNull()?.let { it.end <= latest } ?: true
-        val result = session.update(feed, realtime, targetConfirmed, data, windows)
+        val result = session.update(feed, realtime, targetConfirmed, data, windows, chartContext)
             ?: return PineResult(script.title, script.overlay, emptyList(), emptyList(), emptyList(), emptyList(),
                 emptyList(), emptyArray(), emptyArray(), valueFormat = script.valueFormat, precision = script.precision,
                 explicitPlotZorder = script.explicitPlotZorder, behindChart = script.behindChart)

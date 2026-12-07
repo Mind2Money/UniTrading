@@ -395,6 +395,7 @@ internal class PineTypeChecker(
         if (path == "na") return type("na")
         if (path in pineSeriesBooleanMarkets) return type("bool", Qualifier.SERIES)
         if (path in pineSimpleBooleanMarkets) return type("bool", Qualifier.SIMPLE)
+        if (path in pineChartViewportNames) return type("int", Qualifier.INPUT)
         if (path in setOf("session.regular", "session.extended")) return type("string", Qualifier.CONST)
         if (path in setOf("syminfo.main_tickerid", "syminfo.root", "syminfo.prefix", "syminfo.type", "syminfo.session", "timeframe.main_period"))
             return type("string", Qualifier.SIMPLE)
@@ -404,7 +405,8 @@ internal class PineTypeChecker(
         if (path.startsWith("dayofweek.")) return type("int")
         if (path in pineDateFields) return type("int", Qualifier.SERIES)
         if (path in setOf("timeframe.multiplier", "bar_index", "last_bar_index", "last_bar_time", "time", "time_close", "time_tradingday", "timenow", "year")) return type("int", if (path == "timeframe.multiplier") Qualifier.SIMPLE else Qualifier.SERIES)
-        if (path.startsWith("chart.") || path.startsWith("color.")) return type("color", if (path.startsWith("chart.")) Qualifier.SIMPLE else Qualifier.CONST)
+        if (path in setOf("chart.bg_color", "chart.fg_color")) return type("color", Qualifier.INPUT)
+        if (path.startsWith("color.")) return type("color")
         if (path.startsWith("display.")) return type("display")
         if (path.startsWith("text.format_")) return type("text_format")
         if (path.startsWith("position.") || path.startsWith("text.") || path.startsWith("size.") || path.startsWith("settlement_as_close.") ||
@@ -763,10 +765,23 @@ internal class PineTypeChecker(
             val operation = call.name.substringAfter('.')
             if ("matrix.$operation" !in pineCollectionSignatures)
                 report("不支持矩阵方法 $operation", call.line)
-            for (name in listOf("row", "index", "column", "rows", "columns", "from_row", "to_row", "from_column", "to_column")) integer(name)
+            for (name in listOf("row", "index", "column", "rows", "columns", "from_row", "to_row", "from_column", "to_column",
+                "row1", "row2", "column1", "column2", "power")) integer(name)
             if (operation in setOf("get", "set") && "column" !in args) report("矩阵操作需要 column", call.line)
             args["value"]?.let { requireType(it, element, call.line, "矩阵元素") }
             args["array_id"]?.let { requireType(it, "array<$element>", call.line, "矩阵新增行或列") }
+            if (operation == "concat" || operation == "kron") requireType(arg("id2"), collection.kind, call.line, "id2")
+            if (operation == "sort") {
+                if (element !in setOf("int", "float", "string", "unknown") && element !in userTypes)
+                    report("${call.name} 需要数值、文本或自定义对象矩阵", call.line)
+                args["sort_field"]?.let {
+                    if (it.kind !in setOf("unknown", "int", "string")) report("参数 sort_field 需要 int 或 string", call.line)
+                    if (element !in userTypes && element != "unknown") report("参数 sort_field 需要自定义对象矩阵", call.line)
+                }
+            }
+            if ((operation in pineMatrixNumerical || operation in pineMatrixPredicates && operation != "is_square" ||
+                operation in pineMatrixStatistics || operation == "kron") && element !in setOf("int", "float", "unknown"))
+                report("${call.name} 需要数值矩阵", call.line)
             if (call.name in pineMatrixArithmetic || operation == "trace") {
                 if (element != "int" && element != "float") report("${call.name} 需要数值矩阵", call.line)
                 if (operation == "trace") return type(element, Qualifier.SERIES)
@@ -777,9 +792,11 @@ internal class PineTypeChecker(
             }
             return when (operation) {
                 "get" -> type(element, Qualifier.SERIES)
-                "rows", "columns", "elements_count" -> type("int", Qualifier.SERIES)
-                "row", "col", "remove_row", "remove_col" -> type("array<$element>")
-                "copy", "transpose" -> collection
+                "rows", "columns", "elements_count", "rank" -> type("int", Qualifier.SERIES)
+                "row", "col", "remove_row", "remove_col", "eigenvalues" -> type("array<$element>")
+                "copy", "transpose", "concat", "submatrix", "kron", "inv", "pinv", "pow", "eigenvectors" -> collection
+                "det", in pineMatrixStatistics -> type(element, Qualifier.SERIES)
+                in pineMatrixPredicates -> type("bool", Qualifier.SERIES)
                 else -> type("void")
             }
         }
@@ -788,27 +805,38 @@ internal class PineTypeChecker(
             if (call.name == "array.copy" && arr.kind in userTypes) return arr
             if (!arr.kind.startsWith("array<") && arr.kind != "unknown") report("${call.name} 需要数组", call.line)
             if ("column" in args) report("数组操作不接受列坐标", call.line)
-            for (n in listOf("index", "index_from", "index_to")) integer(n)
+            for (n in listOf("index", "index_from", "index_to", "nth")) integer(n)
+            numeric("percentage")
             if (call.name in setOf("array.push", "array.unshift", "array.insert", "array.set", "array.fill", "array.indexof", "array.lastindexof", "array.includes"))
                 args["value"]?.let { if (element != "unknown") requireType(it, element, call.line, "数组元素") }
             if (call.name == "array.concat") args["array_id"]?.let { requireType(it, arr.kind, call.line, "待拼接数组") }
-            if (call.name in setOf("array.sum", "array.avg", "array.min", "array.max", "array.variance", "array.stdev", "array.median", "array.range") &&
+            if ((call.name in pineArrayStatistics || call.name == "array.covariance") &&
                 element !in setOf("int", "float", "unknown")) report("${call.name} 需要数值数组", call.line)
-            if (call.name in setOf("array.sort", "array.sort_indices") && element !in setOf("int", "float", "string", "unknown"))
-                report("${call.name} 需要数值或文本数组", call.line)
-            if (call.name == "array.binary_search_leftmost") {
-                if (element !in setOf("int", "float", "unknown")) report("${call.name} 需要数值数组", call.line)
+            if (call.name in setOf("array.every", "array.some"))
+                requireType(arr, "array<bool>", call.line, call.name)
+            if (call.name in setOf("array.sort", "array.sort_indices") && element !in setOf("int", "float", "string", "unknown") && element !in userTypes)
+                report("${call.name} 需要数值、文本或自定义对象数组", call.line)
+            if (call.name in pineArraySearches) {
+                if (element !in setOf("int", "float", "unknown") && element !in userTypes)
+                    report("${call.name} 需要数值或自定义对象数组", call.line)
                 numeric("val")
             }
+            args["sort_field"]?.let {
+                if (it.kind !in setOf("unknown", "int", "string")) report("参数 sort_field 需要 int 或 string", call.line)
+                if (element !in userTypes && element != "unknown") report("参数 sort_field 需要自定义对象数组", call.line)
+            }
+            if (call.name == "array.covariance" && arg("id2").kind !in setOf("array<int>", "array<float>", "unknown"))
+                report("参数 id2 需要数值数组", call.line)
             args["biased"]?.let { requireType(it, "bool", call.line, "biased") }
             return when (call.name) {
-                "array.size", "array.indexof", "array.lastindexof", "array.binary_search_leftmost" -> type("int", Qualifier.SERIES)
-                "array.includes" -> type("bool", Qualifier.SERIES)
+                "array.size", "array.indexof", "array.lastindexof", in pineArraySearches -> type("int", Qualifier.SERIES)
+                "array.includes", "array.every", "array.some" -> type("bool", Qualifier.SERIES)
                 "array.get", "array.remove", "array.shift", "array.pop", "array.first", "array.last" -> type(element, Qualifier.SERIES)
-                "array.copy", "array.concat", "array.slice" -> arr
+                "array.copy", "array.concat", "array.slice", "array.abs", "array.standardize" -> arr
                 "array.sort_indices" -> type("array<int>")
                 "array.join" -> type("string", Qualifier.SERIES)
-                "array.sum", "array.avg", "array.min", "array.max", "array.variance", "array.stdev", "array.median", "array.range" -> type("float", Qualifier.SERIES)
+                "array.covariance" -> type("float", Qualifier.SERIES)
+                in pineArrayStatistics -> type(element, Qualifier.SERIES)
                 else -> type("void")
             }
         }
@@ -999,9 +1027,15 @@ internal class PineTypeChecker(
         if (call.name in pineTableSignatures) {
             args["table_id"]?.let { requireType(it, "table", call.line, "table_id") }
             integer("column"); integer("row")
-            args["text"]?.let { requireType(it, "string", call.line, "${call.name} 的 text") }
-            args["tooltip"]?.let { requireType(it, "string", call.line, "${call.name} 的 tooltip") }
-            args["bgcolor"]?.let { requireType(it, "color", call.line, "${call.name} 的 bgcolor") }
+            for (name in listOf("columns", "rows", "frame_width", "border_width", "start_column", "start_row", "end_column", "end_row"))
+                integer(name)
+            numeric("width"); numeric("height")
+            for (name in listOf("text", "tooltip", "position", "text_halign", "text_valign", "text_font_family"))
+                args[name]?.let { requireType(it, "string", call.line, name) }
+            for (name in listOf("bgcolor", "text_color", "frame_color", "border_color"))
+                args[name]?.let { requireType(it, "color", call.line, name) }
+            args["text_size"]?.let { if (it.kind != "string") requireType(it, "int", call.line, "text_size") }
+            args["text_formatting"]?.let { requireType(it, "text_format", call.line, "text_formatting") }
             return type(if (call.name == "table.new") "table" else "void")
         }
         if (call.name == "fill") {
@@ -1059,10 +1093,6 @@ internal class PineTypeChecker(
                 "linefill.get_line1", "linefill.get_line2" -> type("line", Qualifier.SERIES)
                 else -> type("void")
             }
-        }
-        if (call.name in pineTableSignatures) {
-            args["text_font_family"]?.let { requireType(it, "string", call.line, "text_font_family") }
-            args["text_formatting"]?.let { requireType(it, "text_format", call.line, "text_formatting") }
         }
         if (call.name in pineObjectSignatures) {
             for (name in listOf("point", "first_point", "second_point", "top_left", "bottom_right"))

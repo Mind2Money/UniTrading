@@ -28,6 +28,7 @@ internal class PineRealtimeSession(
     private val availableHistoryLimit = maxOf(script.historyLimit(timeframe), initialHistoryLimit)
     val usesFootprint = script.usesFootprint
     val hasManyDeclarations = script.hasManyDeclarations
+    fun chartContext(chart: PineChartContext) = script.chartContext(chart)
     private var bars: List<Candle> = emptyList()
     val evaluatedBars: List<Candle> get() = bars
     private var priorWindows: List<PineSecurityWindow>? = null
@@ -42,6 +43,7 @@ internal class PineRealtimeSession(
     private var replayPrefix: PineRuntime? = null
     private var seeds = PineIntrabarState.Empty
     private var lastResult: PineResult? = null
+    private var lastChart = PineChartContext()
     private var lastSecurity: PineSecurityContext? = null
     private var lastRequested: Set<Timeframe> = emptySet()
     private var lastCrossRequested: Set<Pair<String, Timeframe>> = emptySet()
@@ -50,10 +52,11 @@ internal class PineRealtimeSession(
     private var priorFootprintClock: Long? = null
 
     fun update(candles: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext? = null,
-        executionWindows: List<PineSecurityWindow>? = null): PineResult? {
+        executionWindows: List<PineSecurityWindow>? = null, chart: PineChartContext = PineChartContext.wholeFeed(candles)): PineResult? {
+        val context = chartContext(chart)
         if (indicatorTimeframe != null) {
             val sample = pineReplaySample(candles, historyLimit)
-            val result = indicatorTimeframe.update(sample, realtime, lastConfirmed, security)
+            val result = indicatorTimeframe.update(sample, realtime, lastConfirmed, security, context)
             bars = sample
             return result
         }
@@ -87,6 +90,7 @@ internal class PineRealtimeSession(
         priorFootprintFeeds = footprintFeeds
         priorFootprintTape = tape
         priorFootprintClock = clock
+        if (context != lastChart) return rebuild(sample, realtime, lastConfirmed, security, windows, context)
         val requestUpdate = if (script.securityTypes.isEmpty()) SecurityUpdate.UNCHANGED
             else securityUpdate(security, sample, realtime)
         if (changedFootprintHistory || requestUpdate == SecurityUpdate.HISTORY)
@@ -294,11 +298,11 @@ internal class PineRealtimeSession(
     }
 
     private fun rebuild(sample: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext?,
-        windows: List<PineSecurityWindow>?): PineResult {
+        windows: List<PineSecurityWindow>?, chart: PineChartContext = lastChart): PineResult {
         val runtime = PineRuntime(script, sample, instrument, timeframe, foreground, background, lastConfirmed, inputs, checkCancelled,
-            security, frameResolution = executionFrame, frameWindows = windows)
+            security, frameResolution = executionFrame, frameWindows = windows, chartContext = chart)
         val isOpen = realtime && !lastConfirmed
-        val continuing = realtime && live && open && bars.lastOrNull()?.timeMs == sample.lastOrNull()?.timeMs
+        val continuing = chart == lastChart && realtime && live && open && bars.lastOrNull()?.timeMs == sample.lastOrNull()?.timeMs
         val realtimeStep = isOpen || continuing
         val retainReplay = !realtimeStep && reusableReplay(security)
         val historicalEnd = sample.lastIndex - if (realtimeStep || retainReplay) 1 else 0
@@ -330,6 +334,7 @@ internal class PineRealtimeSession(
         committed = if (replayPrefix != null) null else if (isOpen) base else resultRuntime
         seeds = nextSeeds
         lastResult = result
+        lastChart = chart
         recordRequests(security, rebuilt = true)
         return result
     }

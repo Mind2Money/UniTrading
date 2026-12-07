@@ -1,9 +1,26 @@
 package com.unitrading.chart.pine
 
+import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.MICROS_PER_USD
 import com.unitrading.broker.cmeFuturesProduct
 import com.unitrading.broker.futuresProductCode
+
+internal enum class PineChartType(val pineName: String) {
+    STANDARD("chart.is_standard"), HEIKIN_ASHI("chart.is_heikinashi"), RANGE("chart.is_range"),
+    RENKO("chart.is_renko"), KAGI("chart.is_kagi"), LINE_BREAK("chart.is_linebreak"), POINT_AND_FIGURE("chart.is_pnf")
+}
+
+internal val pineChartTypeNames = PineChartType.entries.map { it.pineName }.toSet()
+internal val pineChartViewportNames = setOf("chart.left_visible_bar_time", "chart.right_visible_bar_time")
+internal data class PineChartContext(
+    val type: PineChartType = PineChartType.STANDARD, val leftTime: Long? = null, val rightTime: Long? = null,
+) {
+    companion object {
+        fun wholeFeed(candles: List<Candle>) = PineChartContext(leftTime = candles.firstOrNull()?.timeMs,
+            rightTime = candles.lastOrNull()?.timeMs)
+    }
+}
 
 /** Contract-level values are constant throughout one execution context. */
 internal class PineMarketContext(instrument: Instrument, priceScale: Double) {

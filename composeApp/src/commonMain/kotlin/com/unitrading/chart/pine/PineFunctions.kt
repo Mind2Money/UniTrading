@@ -52,7 +52,7 @@ private fun mathParameter(name: String) = when (name) {
 internal val pineExtremeFunctions = setOf("ta.highest", "ta.lowest", "ta.highestbars", "ta.lowestbars")
 internal val pinePercentileFunctions = setOf("ta.percentile_nearest_rank", "ta.percentile_linear_interpolation")
 internal val pineKeltnerFunctions = setOf("ta.kc", "ta.kcw")
-internal val pineIntegerWindowResults = setOf("ta.mode", "ta.range")
+internal val pineIntegerWindowResults = setOf("ta.mode", "ta.range", "ta.median")
 internal val pineSimpleTaLengths = setOf("ta.ema", "ta.rma", "ta.atr", "ta.rsi", "ta.macd", "ta.supertrend", "ta.dmi",
     "ta.hma", "ta.rci") + pineKeltnerFunctions
 
@@ -60,7 +60,7 @@ internal data class PineTaCallOptions(val fixedWindow: Boolean)
 
 internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     for (name in listOf("ta.sma", "ta.wma", "ta.ema", "ta.rma", "ta.rsi", "ta.roc", "ta.cci", "ta.mom", "ta.hma",
-            "ta.dev", "ta.percentrank", "ta.rci", "ta.cog", "ta.median", "ta.falling", "ta.rising", "math.sum") + pineIntegerWindowResults) {
+            "ta.dev", "ta.percentrank", "ta.rci", "ta.cog", "ta.falling", "ta.rising", "math.sum") + pineIntegerWindowResults) {
         put(name, pineSignature(2, "source", "length"))
     }
     put("ta.cmo", pineSignature(2, "series", "length"))

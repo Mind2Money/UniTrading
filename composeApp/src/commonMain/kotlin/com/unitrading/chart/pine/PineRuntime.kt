@@ -100,16 +100,19 @@ internal fun runPine(
     chartForeground: Int = 0xFF363A45.toInt(), chartBackground: Int = 0xFFFFFFFF.toInt(), lastBarConfirmed: Boolean = true,
     inputOverrides: Map<String, String> = emptyMap(),
     security: PineSecurityContext? = null,
+    chartContext: PineChartContext = PineChartContext.wholeFeed(candles),
     checkCancelled: () -> Unit = {},
 ): PineResult {
     if (script.declaredTimeframe != null && script.declaredTimeframe != PineResolution.fromChart(timeframe) && candles.isNotEmpty()) {
         val session = PineRealtimeSession(script, instrument, timeframe, chartForeground, chartBackground, inputOverrides, checkCancelled)
-        return checkNotNull(session.update(candles, realtime = !lastBarConfirmed && security?.replay != true, lastBarConfirmed, security))
+        return checkNotNull(session.update(candles, realtime = !lastBarConfirmed && security?.replay != true,
+            lastBarConfirmed, security, chart = chartContext))
     }
     var limit = script.initialHistoryLimit(timeframe, inputOverrides)
     if (!lastBarConfirmed && security?.replay != true && limit < script.historyLimit(timeframe)) limit++
     return PineRuntime(script, pineReplaySample(candles, limit), instrument, timeframe,
-        chartForeground, chartBackground, lastBarConfirmed, inputOverrides, checkCancelled, security).run()
+        chartForeground, chartBackground, lastBarConfirmed, inputOverrides, checkCancelled, security,
+        chartContext = chartContext).run()
 }
 
 internal class PineRuntime(
@@ -128,6 +131,7 @@ internal class PineRuntime(
     private val sessionRegular: Boolean = security?.regular == true,
     private val requestOrigin: PineRequestOrigin? = null,
     private val requestDepth: Int = 0,
+    private val chartContext: PineChartContext = PineChartContext.wholeFeed(candles),
 ) {
     private val executionTime = security?.asOf ?: Clock.System.now().toEpochMilliseconds()
     private object NoBranch
@@ -383,7 +387,7 @@ internal class PineRuntime(
     private var functions = PineFunctions(instrument.tickSize / factor,
         (instrument.priceDecimals - instrument.tickSize.toString().takeLastWhile { it == '0' }.length).coerceIn(0, 10))
     private var objects = PineObjects(script.lineLimit, script.labelLimit, script.boxLimit, script.polylineLimit)
-    private var arrays = PineArrays(objects, script.program.version)
+    private var arrays = PineArrays(objects, script.program.version, script.userTypes)
     private var records = PineRecords()
     private var textFormats: PineTextFormats? = null
     private var collections = PineCollections(objects)
@@ -513,7 +517,7 @@ internal class PineRuntime(
         require(nextCandles.size >= candles.size)
         val copy = PineRuntime(script, nextCandles, instrument, timeframe, chartForeground, chartBackground,
             lastBarConfirmed, inputOverrides, checkCancelled, nextSecurity, frameResolution, nextFrameWindows,
-            nextSecurity?.regular ?: sessionRegular, requestOrigin, requestDepth)
+            nextSecurity?.regular ?: sessionRegular, requestOrigin, requestDepth, chartContext)
         copy.functions = functions.checkpoint()
         copy.textFormats = textFormats
         copy.objects = objects.checkpoint()
@@ -960,7 +964,7 @@ internal class PineRuntime(
     private fun name(expr: PineExpr.Name, scope: Scope, index: Int): Any? {
         val path = expr.path
         expr.drawingEnumeration?.let { type ->
-            return arrays.readOnly(type, objects.ids(type), charge)
+            return arrays.readOnly(type, if (type == "table") tables.ids() else objects.ids(type), charge)
         }
         if (expr.isMarket) return market(path, index)
         if (path == "na") return null
@@ -990,6 +994,7 @@ internal class PineRuntime(
         "syminfo.timezone" -> exchangeTimeZone.id
         "chart.fg_color" -> PineColor(chartForeground)
         "chart.bg_color" -> PineColor(chartBackground)
+        in pineChartTypeNames -> chartContext.type.pineName == name
         "timeframe.period" -> currentPeriod
         "timeframe.main_period" -> requestOrigin?.resolution?.period ?: currentPeriod
         "timeframe.isticks" -> false // Only time-based chart resolutions currently exist.
@@ -1022,6 +1027,8 @@ internal class PineRuntime(
             "time_close" -> chartTimeWindow(index).timeValue(close = true)
             "time_tradingday" -> tradingDayTimestamp(index)
             "timenow" -> executionTime.toDouble()
+            "chart.left_visible_bar_time" -> chartContext.leftTime?.toDouble() ?: Double.NaN
+            "chart.right_visible_bar_time" -> chartContext.rightTime?.toDouble() ?: Double.NaN
             "hl2" -> (candle.high.toDouble() + candle.low) / (factor * 2)
             "hlc3" -> (candle.high.toDouble() + candle.low + candle.close) / (factor * 3)
             "ohlc4" -> (candle.open.toDouble() + candle.high + candle.low + candle.close) / (factor * 4)
@@ -1173,7 +1180,7 @@ internal class PineRuntime(
 
     private fun pineSessionMarket(index: Int): Boolean =
         !currentResolution.isIntraday || !cmeSession ||
-            electronicSession(sessionBarStart(index)) != null
+            activeMarketSession(sessionBarStart(index)) != null
 
     private fun tradingDate(index: Int): LocalDate {
         val candle = candles[index]
@@ -1370,6 +1377,10 @@ internal class PineRuntime(
             }
             "timestamp" -> return pineTimestamp(args, exchangeTimeZone)
             "str.format" -> return formatting().format(args, charge)
+            "str.tostring" -> when (val value = args["value"]) {
+                is PineArray -> return pineCollectionText(value.values, value.values.size, args, charge)
+                is PineMatrixRef -> return collections.text(value, args, charge)
+            }
             "str.format_time" -> return formatting().formatTime(args, timeZone(args.text("timezone"), args), charge)
             "timeframe.in_seconds" -> {
                 val period = args.text("timeframe")
@@ -1414,15 +1425,15 @@ internal class PineRuntime(
             Builtin.TABLE -> tables.call(name, args, charge)
             Builtin.DRAWING -> objects.call(name, args, script.overlay, records, charge)
             Builtin.FOOTPRINT -> pineFootprintValue(name, args, arrays, charge)
-            Builtin.COLLECTION -> collections.call(name, args, arrays, charge, temporaryArray)
-            Builtin.NEW_COLLECTION -> collections.call(name, args, arrays, charge)
+            Builtin.COLLECTION -> collections.call(name, args, arrays, records, charge, temporaryArray)
+            Builtin.NEW_COLLECTION -> collections.call(name, args, arrays, records, charge)
             Builtin.ARRAY -> when (val id = args["id"]) {
                 is PineRecordRef -> if (name == "array.copy") records.copy(id, call.line)
-                    else arrays.call(name, args, charge, plan.arrayType, temporaryArray)
-                is PineMapRef, is PineMatrixRef -> collections.call(name, args, arrays, charge)
-                else -> arrays.call(name, args, charge, plan.arrayType, temporaryArray)
+                    else arrays.call(name, args, charge, records, plan.arrayType, temporaryArray)
+                is PineMapRef, is PineMatrixRef -> collections.call(name, args, arrays, records, charge)
+                else -> arrays.call(name, args, charge, records, plan.arrayType, temporaryArray)
             }
-            Builtin.NEW_ARRAY -> arrays.call(name, args, charge)
+            Builtin.NEW_ARRAY -> arrays.call(name, args, charge, records)
             Builtin.VISUAL -> visuals.call(name, call.id, args, bar)
         }
         return when (value) {

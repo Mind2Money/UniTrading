@@ -18,6 +18,7 @@ import com.unitrading.broker.Timeframe
 import com.unitrading.broker.formatFixed
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.MAX_PINE_BARS
+import com.unitrading.chart.pine.PineChartContext
 import com.unitrading.chart.pine.PineException
 import com.unitrading.chart.pine.PinePlot
 import com.unitrading.chart.pine.PineResult
@@ -33,7 +34,9 @@ import com.unitrading.chart.pine.pineWorkers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToLong
@@ -46,7 +49,7 @@ private data class ChartPineInput(val bars: List<Candle>, val confirmed: Boolean
     val feeds: Map<Timeframe, List<Candle>>, val clock: Long?, val replayPartialFrames: Set<Timeframe>, val unavailable: Map<Timeframe, String>,
     val crossInstruments: List<Instrument>, val crossFeeds: Map<Pair<String, Timeframe>, List<Candle>>,
     val crossUnavailable: Map<Pair<String, Timeframe>, String>, val warmup: List<Candle>, val tape: OrderFlowSnapshot?,
-    val replayCrossPartialFrames: Set<Pair<String, Timeframe>>)
+    val replayCrossPartialFrames: Set<Pair<String, Timeframe>>, val chart: PineChartContext)
 
 @Composable
 internal fun rememberChartPine(
@@ -62,11 +65,12 @@ internal fun rememberChartPine(
     footprintTape: OrderFlowSnapshot? = null, onFootprintRequest: ((Boolean) -> Unit)? = null,
     libraries: Map<String, String> = emptyMap(),
     replayCrossPartialFrames: Set<Pair<String, Timeframe>> = emptySet(),
+    chartContext: PineChartContext = PineChartContext.wholeFeed(candles),
 ): Map<String, ChartPineRun> {
     val configs = remember(settings) { settings.filter { it.kind == IndicatorKind.PINE } }
     val active by rememberUpdatedState(activeIds)
     val input = ChartPineInput(candles, lastBarConfirmed, realtime, securityFeeds, asOf, replayPartialFrames, unavailable,
-        crossInstruments, crossFeeds, crossUnavailable, warmup, footprintTape, replayCrossPartialFrames)
+        crossInstruments, crossFeeds, crossUnavailable, warmup, footprintTape, replayCrossPartialFrames, chartContext)
     // Collect the newest chart state once. Each indicator can advance independently or skip superseded inputs.
     val inputs = remember(accountKey, instrument, timeframe, sessionKey, regular, electronic) { MutableStateFlow(input) }
     SideEffect { inputs.value = input }
@@ -97,7 +101,7 @@ internal fun rememberChartPine(
                 val limit = session.historyLimit
                 val targetCache = PineTargetCache()
                 worker = ChartPineWorker(limit, session.usesFootprint)
-                inputs.collect { input ->
+                inputs.map { it.copy(chart = session.chartContext(it.chart)) }.distinctUntilChanged().collect { input ->
                     val next = pineWorkers.execute {
                         val history = if (limit <= MAX_PINE_BARS) input.bars else pineChartWarmupSample(input.bars, input.warmup, limit)
                         pineWorkers.withHistoryBudget(maxOf(minOf(history.size, limit), session.evaluatedBars.size), session.hasManyDeclarations) {
@@ -108,7 +112,7 @@ internal fun rememberChartPine(
                             fun outcome(result: PineResult? = null, message: String? = null) =
                                 ChartPineRun(result, message, session.evaluatedBars, context.requested.toSet(), context.crossRequested.toSet())
                             try {
-                                outcome(session.update(history, input.live, input.confirmed, context))
+                                outcome(session.update(history, input.live, input.confirmed, context, chart = input.chart))
                             } catch (pending: PineSecurityPending) {
                                 val symbol = pending.symbol?.let { "$it " }.orEmpty()
                                 outcome(message = "正在读取 $symbol${pending.frame.label} 跨周期数据")

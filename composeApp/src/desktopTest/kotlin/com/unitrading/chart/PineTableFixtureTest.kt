@@ -112,7 +112,7 @@ class PineTableFixtureTest {
         """.trimIndent())
         val cells = runPine(script, candles(Timeframe.M1, 1), instrument, Timeframe.M1).paneTables.single().cells
         assertEquals(PineTableCell("After", 0xFF334455.toInt(), 0xFF123456.toInt(), 17,
-            PineTextAlign.LEFT, PineTextVertical.TOP, 25, 12, "Updated hint"), cells[0])
+            PineTextAlign.LEFT, PineTextVertical.TOP, 25f, 12f, "Updated hint"), cells[0])
         val empty = cells.getValue(1)
         assertEquals("", empty.text)
         assertEquals("", empty.tooltip)

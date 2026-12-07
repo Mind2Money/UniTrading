@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 扩展 Pine v6 数组、矩阵和表格，支持统计、搜索、矩阵分解及单元格属性更新。读取图表类型和可见 K 线时间，校验 248 个内置 API 名称。
 - 对齐 Pine Math v6 的反三角函数参数、符号返回类型、固定种子的随机序列及小数和最小跳动舍入。数学聚合支持长位置参数列表，动态求和复用样本分组。加入覆盖全部 Math API 的 TradingView 数值回归与 PR33 CI 检查。
 - Pine 的添加、文件导入、编辑和恢复共用精确版本依赖解析与编译校验。源码和库一起写入本机目录，图表配置在校验成功后更新。修正长脚本和计算根数的输入保存。
 - 支持 Pine 三种箭头线型、`linefill.all`、矩形字体和字号，以及标签、矩形和表格的粗体与斜体。库可在导出的常量中调用纯数学函数，支持按最小跳动取整、可设种子的随机数和矩阵的列操作、填充、转置、变形及基础代数。
@@ -54,6 +55,7 @@
 
 ## English
 
+- Expand Pine v6 array, matrix, and table operations with statistics, searches, matrix factorizations, and cell setters. Expose the chart type and visible bar times and verify 248 built-in API names.
 - Align Pine Math v6 inverse-trigonometric parameters, sign types, seeded random sequences, and decimal and tick rounding. Support long positional argument lists and reuse sample blocks for dynamic sums. Run the full Math API comparison against recorded TradingView outputs in PR33 CI.
 - Resolve exact Pine library versions and validate sources through the same path when adding, importing, editing, or restoring indicators. Commit source and dependencies together in the saved catalogue and update chart settings after validation. Persist large input sets and the calculation-bar override.
 - Add three Pine arrow line styles, `linefill.all`, box fonts and text sizes, and bold and italic text on labels, boxes, and tables. Support pure math in exported constants, tick rounding, seedable random values, and matrix column operations, fill, transpose, reshape, and basic arithmetic.

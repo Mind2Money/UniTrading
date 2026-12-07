@@ -60,6 +60,8 @@ import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.ChartStyle
 import com.unitrading.app.TradingDayDividerSettings
 import com.unitrading.chart.drawing.*
+import com.unitrading.chart.pine.PineChartContext
+import com.unitrading.chart.pine.PineChartType
 import com.unitrading.chart.pine.pinePriceFactor
 import com.unitrading.ui.*
 import com.unitrading.ui.LocalChartSessionClock
@@ -315,7 +317,9 @@ fun TradingChart(
         pineClock, chrome.pineReplayPartialFrames, chrome.pineUnavailableFrames, chrome.onPineSecurityRequests,
         chrome.pineCrossInstruments, chrome.pineCrossFeeds, chrome.pineCrossUnavailable, chrome.onPineCrossRequests,
         chrome.pineWarmup, chrome.onPineWarmupRequest, chrome.pineFootprintTape, chrome.onPineFootprintRequest,
-        chrome.pineLibraries, chrome.pineReplayCrossPartialFrames) else emptyMap()
+        chrome.pineLibraries, chrome.pineReplayCrossPartialFrames,
+        PineChartContext(if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) PineChartType.HEIKIN_ASHI else PineChartType.STANDARD,
+            visible.firstOrNull()?.timeMs, visible.lastOrNull()?.timeMs)) else emptyMap()
     val computedIndicators = remember(activeIndicators, builtin, pineFrame, candles) {
         mergeChartIndicators(activeIndicators, builtin, pineFrame, candles)
     }

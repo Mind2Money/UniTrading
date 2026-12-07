@@ -1,5 +1,7 @@
 package com.unitrading.chart.pine
 
+import kotlin.math.abs
+
 private const val MAX_COLLECTION_SIZE = 5_000
 // A rolling map can retain one sample per bar through the live history extension.
 private const val MAX_MAP_SIZE = MAX_PINE_EXTENDED_BARS + LIVE_HISTORY_HEADROOM
@@ -15,6 +17,11 @@ internal data class PineMatrixRef(val elementType: String, val id: Int) {
 }
 
 internal val pineMatrixArithmetic = setOf("matrix.sum", "matrix.diff", "matrix.mult")
+internal val pineMatrixBinary = pineMatrixArithmetic + setOf("matrix.concat", "matrix.kron")
+internal val pineMatrixStatistics = setOf("avg", "min", "max", "median", "mode")
+internal val pineMatrixPredicates = setOf("is_square", "is_zero", "is_binary", "is_identity", "is_diagonal",
+    "is_antidiagonal", "is_triangular", "is_symmetric", "is_antisymmetric", "is_stochastic")
+internal val pineMatrixNumerical = setOf("det", "inv", "pinv", "pow", "rank", "eigenvalues", "eigenvectors")
 
 internal val pineCollectionSignatures: Map<String, PineSignature> = mapOf(
     "map.put" to pineSignature(3, "id", "key", "value"),
@@ -45,7 +52,15 @@ internal val pineCollectionSignatures: Map<String, PineSignature> = mapOf(
     "matrix.sum" to pineSignature(2, "id", "id2"),
     "matrix.diff" to pineSignature(2, "id", "id2"),
     "matrix.mult" to pineSignature(2, "id", "id2"),
-)
+    "matrix.concat" to pineSignature(2, "id", "id2"),
+    "matrix.kron" to pineSignature(2, "id", "id2"),
+    "matrix.submatrix" to pineSignature(1, "id", "from_row", "to_row", "from_column", "to_column"),
+    "matrix.swap_rows" to pineSignature(3, "id", "row1", "row2"),
+    "matrix.swap_columns" to pineSignature(3, "id", "column1", "column2"),
+    "matrix.reverse" to pineSignature(1, "id"),
+    "matrix.sort" to pineSignature(1, "id", "column", "order", "sort_field"),
+    "matrix.pow" to pineSignature(2, "id", "power"),
+) + (pineMatrixStatistics + pineMatrixPredicates + (pineMatrixNumerical - "pow")).associate { "matrix.$it" to pineSignature(1, "id") }
 
 /** Reference IDs survive realtime forks. Matrix cells are copied on the first write. */
 internal class PineCollections(private val objects: PineObjects) {
@@ -76,6 +91,11 @@ internal class PineCollections(private val objects: PineObjects) {
     private var nextId = 0
     private var elements = 0
 
+    fun text(ref: PineMatrixRef, args: PineArgs, charge: (Int) -> Unit): String {
+        val matrix = matrices[ref] ?: args.error("矩阵不存在")
+        return pineCollectionText(matrix.values, matrix.columns, args, charge)
+    }
+
     fun checkpoint(newObjects: PineObjects, arrays: Map<PineArray, PineArray>): PineCollections = PineCollections(newObjects).also { copy ->
         copy.nextId = nextId; copy.elements = elements
         fun clone(value: Any?) = if (value is PineArray) arrays[value] ?: value else value
@@ -87,7 +107,8 @@ internal class PineCollections(private val objects: PineObjects) {
         matrices.forEach { (ref, data) -> copy.matrices[ref] = data.fork() }
     }
 
-    fun call(name: String, args: PineArgs, arrays: PineArrays, charge: (Int) -> Unit, temporary: Boolean = false): Any? {
+    fun call(name: String, args: PineArgs, arrays: PineArrays, records: PineRecords, charge: (Int) -> Unit,
+        temporary: Boolean = false): Any? {
         if (name.startsWith("map.new<")) {
             val types = name.substringAfter('<').substringBefore('>').split(',')
             if (types.size != 2) args.error("map 需要键和值类型")
@@ -144,12 +165,12 @@ internal class PineCollections(private val objects: PineObjects) {
                     else -> args.error("不支持映射方法 $action")
                 }
             }
-            is PineMatrixRef -> matrixCall(name.substringAfter('.'), ref, args, arrays, charge, temporary)
+            is PineMatrixRef -> matrixCall(name.substringAfter('.'), ref, args, arrays, records, charge, temporary)
             else -> args.error("需要有效的映射或矩阵")
         }
     }
 
-    private fun matrixCall(action: String, ref: PineMatrixRef, args: PineArgs, arrays: PineArrays,
+    private fun matrixCall(action: String, ref: PineMatrixRef, args: PineArgs, arrays: PineArrays, records: PineRecords,
         charge: (Int) -> Unit, temporary: Boolean): Any? {
         val data = matrices[ref] ?: args.error("矩阵不存在")
         val type = ref.elementType
@@ -179,7 +200,7 @@ internal class PineCollections(private val objects: PineObjects) {
                     val from = index * data.columns
                     data.values.subList(from, from + data.columns)
                 } else List(data.rows) { data.values[it * data.columns + index] }
-                arrays.create(type, values, args.line, charge, temporary = temporary)
+                arrays.collectionResult(type, values, args, charge, temporary)
             }
             "add_row", "add_col" -> {
                 insertMatrixSlice(data, type, action == "add_row", args, charge)
@@ -224,6 +245,51 @@ internal class PineCollections(private val objects: PineObjects) {
                 data.columns = columns
                 null
             }
+            "submatrix" -> {
+                val firstRow = args.integer("from_row", 0, 0, data.rows)
+                val rows = args.integer("to_row", data.rows, firstRow, data.rows) - firstRow
+                val firstColumn = args.integer("from_column", 0, 0, data.columns)
+                val columns = args.integer("to_column", data.columns, firstColumn, data.columns) - firstColumn
+                val count = matrixCapacity(rows, columns, args)
+                charge(count)
+                storeMatrix(type, Matrix(rows, columns, MutableList(count) {
+                    data.values[(firstRow + it / columns) * data.columns + firstColumn + it % columns]
+                }))
+            }
+            "concat" -> {
+                val other = matrixOperand(type, args)
+                if (other.columns != data.columns) args.error("拼接矩阵需要相同的列数")
+                if (data.rows + other.rows > MAX_COLLECTION_SIZE || data.values.size + other.values.size > MAX_MATRIX_ELEMENTS ||
+                    elements + other.values.size > MAX_COLLECTION_ELEMENTS) args.error("矩阵容量超过限制")
+                val additions = if (data === other) other.values.toList() else other.values
+                charge(additions.size)
+                data.writable().addAll(additions)
+                data.rows += other.rows
+                elements += additions.size
+                ref
+            }
+            "reverse" -> {
+                charge(data.values.size)
+                data.writable().reverse()
+                null
+            }
+            "swap_rows", "swap_columns" -> {
+                swapMatrix(data, action == "swap_rows", args, charge)
+                null
+            }
+            "sort" -> {
+                val field = arrays.sortField(type, args)
+                val column = args.integer("column", 0, 0, data.columns - 1)
+                val descending = args.enum("order", PineOrder.ASCENDING) == PineOrder.DESCENDING
+                charge(pineCollectionSortWork(data.rows) + data.values.size)
+                val keys = List(data.rows) { sortValue(data.values[it * data.columns + column], field, records, args) }
+                val ordered = (0 until data.rows).sortedWith { a, b ->
+                    val comparison = pineCompareSortValues(keys[a], keys[b], args)
+                    if (descending) -comparison else comparison
+                }
+                data.replace(MutableList(data.values.size) { data.values[ordered[it / data.columns] * data.columns + it % data.columns] })
+                null
+            }
             "trace" -> {
                 requireNumericMatrix(type, args)
                 val size = minOf(data.rows, data.columns)
@@ -233,15 +299,139 @@ internal class PineCollections(private val objects: PineObjects) {
                 result
             }
             "sum", "diff", "mult" -> matrixArithmetic(action, data, type, args, arrays, charge, temporary)
+            "kron" -> {
+                requireNumericMatrix(type, args)
+                val other = matrixOperand(type, args)
+                val rows = data.rows * other.rows
+                val columns = data.columns * other.columns
+                val count = matrixCapacity(rows, columns, args)
+                charge(count)
+                storeMatrix(type, Matrix(rows, columns, MutableList(count) {
+                    val row = it / columns
+                    val column = it % columns
+                    val left = data.values[(row / other.rows) * data.columns + column / other.columns]
+                    val right = other.values[(row % other.rows) * other.columns + column % other.columns]
+                    pineNumber(left, args.line) * pineNumber(right, args.line)
+                }))
+            }
+            in pineMatrixStatistics -> matrixStatistic(action, data, type, args, charge)
+            in pineMatrixPredicates -> matrixPredicate(action, data, type, args, charge)
+            in pineMatrixNumerical -> matrixNumerical(action, data, type, args, arrays, charge, temporary)
             else -> args.error("不支持矩阵方法 $action")
         }
     }
 
     private fun matrixCapacity(rows: Int, columns: Int, args: PineArgs): Int {
+        if (rows > MAX_COLLECTION_SIZE || columns > MAX_COLLECTION_SIZE) args.error("矩阵维度超过限制")
         val count = rows * columns
         if (count > MAX_MATRIX_ELEMENTS || count > MAX_COLLECTION_ELEMENTS - elements || maps.size + matrices.size >= MAX_COLLECTIONS)
             args.error("矩阵容量超过限制")
         return count
+    }
+
+    private fun matrixOperand(type: String, args: PineArgs): Matrix {
+        val ref = args["id2"] as? PineMatrixRef ?: args.error("需要矩阵 id2")
+        if (ref.elementType != type) args.error("矩阵元素类型不匹配")
+        return matrices[ref] ?: args.error("矩阵不存在")
+    }
+
+    private fun swapMatrix(data: Matrix, rows: Boolean, args: PineArgs, charge: (Int) -> Unit) {
+        val maximum = (if (rows) data.rows else data.columns) - 1
+        val prefix = if (rows) "row" else "column"
+        val first = args.integer("${prefix}1", 0, 0, maximum)
+        val second = args.integer("${prefix}2", 0, 0, maximum)
+        if (first == second) return
+        val count = if (rows) data.columns else data.rows
+        charge(count)
+        val values = data.writable()
+        for (i in 0 until count) {
+            val a = if (rows) first * data.columns + i else i * data.columns + first
+            val b = if (rows) second * data.columns + i else i * data.columns + second
+            val cell = values[a]; values[a] = values[b]; values[b] = cell
+        }
+    }
+
+    private fun matrixStatistic(action: String, data: Matrix, type: String, args: PineArgs, charge: (Int) -> Unit): Double {
+        requireNumericMatrix(type, args)
+        charge(data.values.size)
+        val values = data.values.mapNotNull { (it as? Double)?.takeIf(Double::isFinite) }
+        if (values.isEmpty()) return Double.NaN
+        return when (action) {
+            "avg" -> values.average()
+            "min" -> values.minOrNull()!!
+            "max" -> values.maxOrNull()!!
+            "mode" -> pineCollectionMode(values)
+            else -> {
+                charge(pineCollectionSortWork(values.size))
+                pineCollectionMedian(values.sorted())
+            }
+        }
+    }
+
+    private fun matrixPredicate(action: String, data: Matrix, type: String, args: PineArgs, charge: (Int) -> Unit): Boolean {
+        val square = data.rows == data.columns
+        if (action == "is_square") return square
+        requireNumericMatrix(type, args)
+        if (!square && action !in setOf("is_binary", "is_zero", "is_stochastic")) return false
+        charge(data.values.size)
+        var upper = true
+        var lower = true
+        for (row in 0 until data.rows) {
+            var rowSum = 0.0
+            for (column in 0 until data.columns) {
+                val value = pineNumber(data.values[row * data.columns + column], args.line)
+                if (!value.isFinite()) return false
+                val valid = when (action) {
+                    "is_zero" -> value == 0.0
+                    "is_binary" -> value == 0.0 || value == 1.0
+                    "is_identity" -> value == if (row == column) 1.0 else 0.0
+                    "is_diagonal" -> value == 0.0 || row == column
+                    "is_antidiagonal" -> value == 0.0 || row + column == data.columns - 1
+                    "is_symmetric" -> value == pineNumber(data.values[column * data.columns + row], args.line)
+                    "is_antisymmetric" -> value == -pineNumber(data.values[column * data.columns + row], args.line)
+                    "is_stochastic" -> {
+                        rowSum += value
+                        value >= 0.0
+                    }
+                    else -> {
+                        if (value != 0.0 && row > column) upper = false
+                        if (value != 0.0 && row < column) lower = false
+                        upper || lower
+                    }
+                }
+                if (!valid) return false
+            }
+            if (action == "is_stochastic" && abs(rowSum - 1) > 1e-9) return false
+        }
+        return true
+    }
+
+    private fun matrixNumerical(action: String, data: Matrix, type: String, args: PineArgs, arrays: PineArrays,
+        charge: (Int) -> Unit, temporary: Boolean): Any {
+        requireNumericMatrix(type, args)
+        if (action != "pinv" && action != "rank" && data.rows != data.columns) args.error("矩阵运算需要方阵")
+        charge(data.values.size)
+        val values = DoubleArray(data.values.size) { pineNumber(data.values[it], args.line) }
+        val size = data.rows
+        fun result(rows: Int, columns: Int, calculate: () -> DoubleArray): PineMatrixRef {
+            matrixCapacity(rows, columns, args)
+            val numbers = calculate()
+            return storeMatrix(type, Matrix(rows, columns, MutableList(numbers.size) { numbers[it] }))
+        }
+        return when (action) {
+            "det" -> PineMatrixFactor(size, values, charge).determinant()
+            "inv" -> result(size, size) { PineMatrixFactor(size, values, charge).inverse(args, charge) }
+            "pow" -> result(size, size) {
+                pineMatrixPower(values, size, args.integer("power", 0, 0, Int.MAX_VALUE), charge)
+            }
+            "rank" -> PineMatrixSvd(values, data.rows, data.columns, false, args, charge).rank()
+            "pinv" -> result(data.columns, data.rows) {
+                PineMatrixSvd(values, data.rows, data.columns, true, args, charge).pseudoinverse(charge)
+            }
+            "eigenvalues" -> arrays.collectionResult(type, PineMatrixEigen(values, size, args, charge, false).eigenvalues(),
+                args, charge, temporary)
+            else -> result(size, size) { PineMatrixEigen(values, size, args, charge, true).eigenvectors() }
+        }
     }
 
     private fun storeMatrix(type: String, matrix: Matrix): PineMatrixRef {
@@ -292,7 +482,7 @@ internal class PineCollections(private val objects: PineObjects) {
         val columns = data.columns
         if (row) {
             val start = index * columns
-            val removed = arrays.create(type, data.values.subList(start, start + columns), args.line, charge, temporary = temporary)
+            val removed = arrays.collectionResult(type, data.values.subList(start, start + columns), args, charge, temporary)
             charge((data.values.size - start) / 16)
             data.writable().subList(start, start + columns).clear()
             data.rows--
@@ -300,7 +490,7 @@ internal class PineCollections(private val objects: PineObjects) {
             return removed
         }
         val rows = data.rows
-        val removed = arrays.create(type, List(rows) { data.values[it * columns + index] }, args.line, charge, temporary = temporary)
+        val removed = arrays.collectionResult(type, List(rows) { data.values[it * columns + index] }, args, charge, temporary)
         val nextColumns = columns - 1
         charge(rows * nextColumns)
         data.replace(MutableList(rows * nextColumns) {
@@ -342,7 +532,7 @@ internal class PineCollections(private val objects: PineObjects) {
                 sum
             }
             return if (other != null) storeMatrix(type, Matrix(data.rows, columns, values))
-                else arrays.create(type, values, args.line, charge, temporary = temporary)
+                else arrays.collectionResult(type, values, args, charge, temporary)
         }
         if (other != null && (other.rows != data.rows || other.columns != data.columns))
             args.error("矩阵加减法要求相同形状")
@@ -373,6 +563,7 @@ internal class PineCollections(private val objects: PineObjects) {
             "string" -> value is String
             "color" -> value is PineColor
             "box", "line", "label", "polyline", "linefill" -> objects.isReference(type, value)
+            "table" -> value is PineTableRef
             "footprint" -> value is PineFootprint
             "volume_row" -> value is PineVolumeRow
             else -> value is PineEnumValue && value.typeName == type || value is PineRecordRef && value.typeName == type

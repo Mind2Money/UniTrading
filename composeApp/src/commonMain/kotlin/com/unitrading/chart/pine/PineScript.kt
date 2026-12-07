@@ -110,7 +110,7 @@ internal val pineNumericMarketNames = setOf(
     "open", "high", "low", "close", "volume", "time", "time_close", "time_tradingday", "timenow", "hl2", "hlc3", "ohlc4", "hlcc4", "bar_index", "last_bar_index",
     "last_bar_time", "syminfo.mintick", "timeframe.multiplier",
     "syminfo.pointvalue", "syminfo.mincontract", "syminfo.minmove", "syminfo.pricescale",
-) + pineDateFields + pineTaVariables
+) + pineDateFields + pineTaVariables + pineChartViewportNames
 
 internal val pineSeriesBooleanMarkets = setOf(
     "barstate.isfirst", "barstate.islast", "barstate.isnew", "barstate.ishistory", "barstate.isrealtime", "barstate.isconfirmed",
@@ -121,7 +121,7 @@ internal val pineSeriesBooleanMarkets = setOf(
 internal val pineSimpleBooleanMarkets = setOf(
     "timeframe.isticks", "timeframe.isseconds", "timeframe.isminutes", "timeframe.isintraday",
     "timeframe.isdaily", "timeframe.isweekly", "timeframe.ismonthly", "timeframe.isdwm",
-)
+) + pineChartTypeNames
 
 internal val pineMarketNames = pineNumericMarketNames + pineSeriesBooleanMarkets + pineSimpleBooleanMarkets + setOf(
     "syminfo.ticker", "syminfo.tickerid", "syminfo.currency", "syminfo.timezone",
@@ -212,8 +212,18 @@ internal data class PineScript(
     val dynamicRequests: Boolean = true,
     val staticRequestCaptures: Map<String, PineSecurityCapturePlan> = emptyMap(),
     val taCalls: Map<String, PineTaCallOptions> = emptyMap(),
+    val usesChartViewport: Boolean = false,
+    val usesChartType: Boolean = false,
 ) {
     val hasManyDeclarations get() = declarationCount > 512
+    fun chartContext(context: PineChartContext): PineChartContext {
+        if (usesChartType && usesChartViewport) return context
+        return PineChartContext(
+            type = if (usesChartType) context.type else PineChartType.STANDARD,
+            leftTime = context.leftTime.takeIf { usesChartViewport },
+            rightTime = context.rightTime.takeIf { usesChartViewport },
+        )
+    }
 }
 
 internal suspend fun pineScriptError(source: String, overrides: Map<String, String> = emptyMap(),
@@ -230,6 +240,8 @@ internal fun compilePine(source: String, libraries: Map<String, String> = emptyM
 
 private class PineCompiler(private val program: PineProgram) {
     private val arguments = mutableMapOf<Int, List<String>>()
+    private var usesChartViewport = false
+    private var usesChartType = false
     private var variables = 0
     private var visuals = 0
     private val booleanIfLines = mutableSetOf<Int>()
@@ -300,7 +312,7 @@ private class PineCompiler(private val program: PineProgram) {
             integerPlotOffsets = typeAnalysis.integerPlotOffsets, tupleTypes = typeAnalysis.tupleTypes,
             numericVariables = typeAnalysis.numericVariables, localHistoryVariables = typeAnalysis.localHistoryVariables,
             dynamicRequests = dynamicRequests, staticRequestCaptures = typeAnalysis.staticRequestCaptures,
-            taCalls = typeAnalysis.taCalls)
+            taCalls = typeAnalysis.taCalls, usesChartViewport = usesChartViewport, usesChartType = usesChartType)
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -662,7 +674,8 @@ private class PineCompiler(private val program: PineProgram) {
         is PineExpr.Choose -> isBoolean(expr.yes, scope) || isBoolean(expr.no, scope)
         is PineExpr.History -> isBoolean(expr.value, scope)
         is PineExpr.Call -> !expr.isMethod && (expr.name in booleanFunctions || expr.name in setOf("bool", "na", "input.bool", "timeframe.change", "ta.cross", "ta.crossover", "ta.crossunder",
-            "array.includes", "str.contains", "str.startswith", "str.endswith") ||
+            "array.includes", "array.every", "array.some", "str.contains", "str.startswith", "str.endswith") ||
+            expr.name.startsWith("matrix.") && expr.name.substringAfter('.') in pineMatrixPredicates ||
             expr.name in setOf("ta.change", "ta.valuewhen") && arguments[expr.id]?.indexOf("source")?.let { index ->
                 index >= 0 && isBoolean(expr.arguments[index].value, scope)
             } == true)
@@ -703,6 +716,8 @@ private class PineCompiler(private val program: PineProgram) {
             is PineExpr.ColorLiteral -> Unit
             is PineExpr.Name -> {
                 val path = expr.path
+                if (path in pineChartViewportNames) usesChartViewport = true
+                if (path in pineChartTypeNames) usesChartType = true
                 if (!readsArray || expr.parts != null) scope.arrayCall(path.substringBefore('.'))?.let(temporaryArrayCalls::remove)
                 if (path != "na" && path !in pineConstants && path !in pineMarketNames && path !in enumValues &&
                     path !in pineDrawingEnumerations && !scope.contains(path) &&
@@ -833,7 +848,8 @@ internal fun bindPineArguments(call: PineExpr.Call, signature: PineSignature): L
                 call.name == "ta.stoch" && name == "valley" -> "low"
                 call.name == "ta.stoch" && name == "period" -> "length"
                 call.name == "ta.mfi" && name == "source" -> "series"
-                call.name in pineMatrixArithmetic && name == "id1" -> "id"
+                call.name in pineMatrixBinary && name == "id1" -> "id"
+                call.name == "array.covariance" && name == "id1" -> "id"
                 call.name == "fill" && name == "hline1" -> "plot1"
                 call.name == "fill" && name == "hline2" -> "plot2"
                 call.name in setOf("array.get", "array.set", "array.remove") && name in setOf("row", "key") -> "index"
@@ -904,6 +920,7 @@ internal class PineArgs() {
     val size: Int get() = layout.names.size
     fun has(name: String) = layout.indexOf(name) >= 0
     operator fun get(name: String): Any? = value(name).let { if (it === Missing) null else it }
+    fun valueAt(index: Int): Any? = values[index]
     fun numberAt(index: Int): Double = pineNumber(values[index], line)
     fun number(name: String, default: Double = Double.NaN): Double =
         value(name).let { if (it === Missing) default else pineNumber(it, line) }
