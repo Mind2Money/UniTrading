@@ -319,6 +319,7 @@ internal class PineTypeChecker(
             }
             val q = stronger(left, right)
             if (left.kind == "display" && right.kind == "display" && expr.operator in setOf("+", "-")) type("display", q)
+            else if (left.kind == "text_format" && right.kind == "text_format" && expr.operator == "+") type("text_format", q)
             else when (expr.operator) {
                 "and", "or" -> { requireType(left, "bool", expr.line, expr.operator); requireType(right, "bool", expr.line, expr.operator); type("bool", q) }
                 "==", "!=" -> { merged(left, right, expr.line); type("bool", q) }
@@ -405,6 +406,7 @@ internal class PineTypeChecker(
         if (path in setOf("timeframe.multiplier", "bar_index", "last_bar_index", "last_bar_time", "time", "time_close", "time_tradingday", "timenow", "year")) return type("int", if (path == "timeframe.multiplier") Qualifier.SIMPLE else Qualifier.SERIES)
         if (path.startsWith("chart.") || path.startsWith("color.")) return type("color", if (path.startsWith("chart.")) Qualifier.SIMPLE else Qualifier.CONST)
         if (path.startsWith("display.")) return type("display")
+        if (path.startsWith("text.format_")) return type("text_format")
         if (path.startsWith("position.") || path.startsWith("text.") || path.startsWith("size.") || path.startsWith("settlement_as_close.") ||
             path.startsWith("line.style_") || path.startsWith("label.style_") || path.startsWith("font.family_") ||
             path.startsWith("alert.freq_")) return type("string")
@@ -759,17 +761,25 @@ internal class PineTypeChecker(
         if ((call.name.startsWith("matrix.") || call.name.startsWith("array.")) && collection.kind.startsWith("matrix<")) {
             val element = collection.kind.substringAfter('<').substringBefore('>')
             val operation = call.name.substringAfter('.')
-            if (operation !in setOf("get", "set", "rows", "columns", "copy", "row", "add_row", "remove_row"))
+            if ("matrix.$operation" !in pineCollectionSignatures)
                 report("不支持矩阵方法 $operation", call.line)
-            integer("row"); integer("index"); integer("column")
+            for (name in listOf("row", "index", "column", "rows", "columns", "from_row", "to_row", "from_column", "to_column")) integer(name)
             if (operation in setOf("get", "set") && "column" !in args) report("矩阵操作需要 column", call.line)
-            if (operation == "set") args["value"]?.let { requireType(it, element, call.line, "矩阵元素") }
-            args["array_id"]?.let { requireType(it, "array<$element>", call.line, "矩阵新增行") }
+            args["value"]?.let { requireType(it, element, call.line, "矩阵元素") }
+            args["array_id"]?.let { requireType(it, "array<$element>", call.line, "矩阵新增行或列") }
+            if (call.name in pineMatrixArithmetic || operation == "trace") {
+                if (element != "int" && element != "float") report("${call.name} 需要数值矩阵", call.line)
+                if (operation == "trace") return type(element, Qualifier.SERIES)
+                val operand = arg("id2")
+                if (operation == "mult" && operand.kind == "array<$element>") return type("array<$element>")
+                if (operand.kind != collection.kind) requireType(operand, element, call.line, "矩阵运算的右操作数")
+                return collection
+            }
             return when (operation) {
                 "get" -> type(element, Qualifier.SERIES)
-                "rows", "columns" -> type("int", Qualifier.SERIES)
-                "row", "remove_row" -> type("array<$element>")
-                "copy" -> collection
+                "rows", "columns", "elements_count" -> type("int", Qualifier.SERIES)
+                "row", "col", "remove_row", "remove_col" -> type("array<$element>")
+                "copy", "transpose" -> collection
                 else -> type("void")
             }
         }
@@ -949,6 +959,12 @@ internal class PineTypeChecker(
             for (name in listOf("bottom_color", "top_color")) args[name]?.let { requireType(it, "color", call.line, name) }
             return if (call.name in setOf("color.r", "color.g", "color.b", "color.t")) type("float", q) else type("color", q)
         }
+        if (call.name == "math.random") {
+            numeric("min")
+            numeric("max")
+            integer("seed", Qualifier.SIMPLE)
+            return type("float", Qualifier.SERIES)
+        }
         if (call.name.startsWith("math.")) {
             args.forEach { (name, value) -> if (name == "precision") requireType(value, "int", call.line, "precision")
                 else requireNumeric(value, call.line, "${call.name} 的 $name") }
@@ -959,7 +975,7 @@ internal class PineTypeChecker(
                 "math.min", "math.max" -> if (args.values.all { it.kind == "int" }) "int" else "float"
                 else -> "float"
             }
-            return type(kind, q)
+            return type(kind, if (call.name == "math.round_to_mintick") maxOf(q, Qualifier.SIMPLE) else q)
         }
         if (call.name == "str.format_time") {
             integer("time")
@@ -1044,13 +1060,16 @@ internal class PineTypeChecker(
                 else -> type("void")
             }
         }
+        if (call.name in pineTableSignatures) {
+            args["text_font_family"]?.let { requireType(it, "string", call.line, "text_font_family") }
+            args["text_formatting"]?.let { requireType(it, "text_format", call.line, "text_formatting") }
+        }
         if (call.name in pineObjectSignatures) {
             for (name in listOf("point", "first_point", "second_point", "top_left", "bottom_right"))
                 args[name]?.let { requireType(it, "chart.point", call.line, name) }
             if (call.name == "polyline.delete") requireType(arg("id"), "polyline", call.line, "要删除的多点线")
-            if (call.name.startsWith("label.")) args["text_font_family"]?.let {
-                requireType(it, "string", call.line, "text_font_family")
-            }
+            args["text_font_family"]?.let { requireType(it, "string", call.line, "text_font_family") }
+            args["text_formatting"]?.let { requireType(it, "text_format", call.line, "text_formatting") }
         }
         if (call.name in setOf("line.new", "box.new", "label.new", "line.copy", "box.copy", "label.copy"))
             return type(call.name.substringBefore('.'))

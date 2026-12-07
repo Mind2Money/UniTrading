@@ -28,11 +28,8 @@ import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.PineInputSpec
 import com.unitrading.chart.pine.chineseTitle
 import com.unitrading.chart.pine.pineChineseSetting
-import com.unitrading.chart.pine.pineScriptError
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 internal data class ReferenceLevelDraft(val value: String = "", val color: String = DEFAULT_INDICATOR_GUIDE_COLOR) {
     fun parse(): Double? = parseFixed(value.trim(), 2)?.let { it / 100.0 }?.takeIf { it in 0.0..100.0 }
@@ -105,41 +102,30 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
     val error by controller.error.collectAsState()
     val scope = rememberCoroutineScope()
     var savePhase by remember(id) { mutableStateOf<IndicatorSavePhase?>(null) }
-    var pineFailure by remember(id) { mutableStateOf<String?>(null) }
+    var pineFailure by remember(id, pineLibraries) { mutableStateOf<String?>(null) }
     var tab by remember(id) { mutableStateOf(IndicatorSettingsTab.INPUTS) }
     var editingColor by remember(id) { mutableStateOf<String?>(null) }
     var editingReferenceColor by remember(id) { mutableStateOf<Int?>(null) }
     var editingPineColor by remember(id) { mutableStateOf<PineInputSpec?>(null) }
     val candidate = remember(draft) { draft.toConfig() }
-    val saving = savePhase == IndicatorSavePhase.SAVING
+    val saving = savePhase != null
 
     fun update(next: IndicatorDraft) {
         if (!saving && next != draft) {
             draft = next
             pineFailure = null
+            controller.error.value = null
         }
     }
     fun save() {
-        if (savePhase != null || pineFailure != null) return
+        if (saving || pineFailure != null) return
         val next = candidate ?: return
-        val snapshot = draft
         val pine = next.kind == IndicatorKind.PINE &&
             (next.pineSource != config.pineSource || next.pineInputs != config.pineInputs)
         savePhase = if (pine) IndicatorSavePhase.CHECKING_PINE else IndicatorSavePhase.SAVING
         scope.launch {
             try {
-                if (pine) {
-                    val failure = withContext(Dispatchers.Default) {
-                        pineScriptError(next.pineSource ?: DEFAULT_PINE_SOURCE, next.pineInputs, pineLibraries)
-                    }
-                    if (draft != snapshot) return@launch
-                    if (failure != null) {
-                        pineFailure = failure
-                        return@launch
-                    }
-                    savePhase = IndicatorSavePhase.SAVING
-                }
-                if (controller.update { indicators ->
+                if (controller.update(pineLibraries, onRejectedSource = { pineFailure = it }) { indicators ->
                     indicators.map { if (it.id == id) next.copy(visible = it.visible) else it }
                 }) onDismiss()
             } finally {
@@ -169,8 +155,7 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
                             enabled = !saving, modifier = Modifier.testTag("indicator-settings-tab-${item.name.lowercase()}"),
                             text = { Text(item.label) })
                     }
-                    val message = pineFailure ?: error
-                    message?.let {
+                    (pineFailure ?: error)?.let {
                         Text(it, Modifier.fillMaxWidth().padding(horizontal = side, vertical = 6.dp)
                             .testTag("indicator-pine-error").semantics { liveRegion = LiveRegionMode.Polite },
                             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -180,8 +165,8 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
                         if (tab == IndicatorSettingsTab.VISIBILITY) {
                             IndicatorVisibilityEditor(draft.visibility, !saving) { update(draft.copy(visibility = it)) }
                         } else if (draft.kind == IndicatorKind.PINE) {
-                            PineIndicatorEditor(index, draft.pineSource ?: DEFAULT_PINE_SOURCE, draft.pineInputs, pineFailure, saving,
-                                libraries = pineLibraries,
+                            PineIndicatorEditor(index, draft.pineSource ?: DEFAULT_PINE_SOURCE, draft.pineInputs, pineFailure ?: error, saving,
+                                libraries = pineLibraries, compile = controller.pineLibrary::compileDraft,
                                 styleOnly = tab == IndicatorSettingsTab.STYLE,
                                 onSource = { update(draft.copy(pineSource = it, pineInputs = emptyMap())) },
                                 onInputs = { update(draft.copy(pineInputs = it)) },
@@ -195,7 +180,7 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
                     Row(Modifier.fillMaxWidth().padding(horizontal = side, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                         OutlinedButton(dismiss, Modifier.testTag("indicators-cancel"), enabled = !saving) { Text("取消") }
                         Button(::save, Modifier.testTag("indicators-save"),
-                            enabled = candidate != null && savePhase == null && pineFailure == null) {
+                            enabled = candidate != null && !saving && pineFailure == null) {
                             Text(if (savePhase == IndicatorSavePhase.CHECKING_PINE) "校验中" else "保存")
                         }
                     }

@@ -11,11 +11,14 @@ import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.log10
+import kotlin.math.nextDown
+import kotlin.math.nextUp
 import kotlin.math.pow
 import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
+import kotlin.random.Random
 
 private const val MAX_PERIOD = MAX_PINE_HISTORY
 private const val PINE_TA_ZERO = 1e-10
@@ -32,6 +35,11 @@ private val unaryMath: Map<String, (Double) -> Double> = mapOf(
     "math.asin" to ::asin, "math.acos" to ::acos, "math.atan" to ::atan,
     "math.todegrees" to { it * (180.0 / PI) }, "math.toradians" to { it * (PI / 180.0) },
 )
+internal val pineConstCalls = unaryMath.keys + setOf(
+    "math.pow", "math.round", "math.min", "math.max", "math.avg",
+    "int", "float", "bool", "color", "color.new", "color.rgb",
+)
+
 private fun mathParameter(name: String) = when (name) {
     "math.sin", "math.cos", "math.tan" -> "angle"
     "math.todegrees" -> "radians"
@@ -104,6 +112,8 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     for (name in unaryMath.keys) put(name, pineSignature(1, mathParameter(name)))
     put("math.pow", pineSignature(2, "base", "exponent"))
     put("math.round", pineSignature(1, "number", "precision"))
+    put("math.round_to_mintick", pineSignature(1, "number"))
+    put("math.random", pineSignature(0, "min", "max", "seed"))
     for (name in listOf("math.min", "math.max", "math.avg")) put(name, PineSignature(2, aggregateParameters))
     for (name in listOf("na", "float", "int", "bool", "color")) put(name, pineSignature(1, "x"))
     put("nz", pineSignature(1, "source", "replacement"))
@@ -365,6 +375,8 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
                 if (scaled.isInfinite() && number.isFinite()) number else roundUp(scaled) / scale
             }
         }
+        "math.round_to_mintick" -> roundToTick(args.number("number"), minimumTick, tickDecimals)
+        "math.random" -> site(id, args, ::RandomSite).evaluate(args)
         "math.min", "math.max", "math.avg" -> aggregate(name, args, charge)
         "na" -> isMissing(args["x"])
         "nz" -> replaceNa(args)
@@ -547,6 +559,33 @@ private abstract class Site {
 
     protected fun <T : Site> copied(value: T): T = value.also { it.bar = bar }
     abstract fun checkpoint(): Site
+}
+
+private class RandomSite : Site() {
+    private var state: Long? = null
+
+    fun evaluate(args: PineArgs): Double {
+        val min = args.number("min", 0.0)
+        val max = args.number("max", 1.0)
+        val seed = args.number("seed")
+        if (!seed.isNaN() && (!seed.isFinite() || seed % 1.0 != 0.0 || abs(seed) > 9_007_199_254_740_991.0))
+            args.error("参数 seed 必须是有效整数")
+        if (!min.isFinite() || !max.isFinite() || min >= max) return Double.NaN
+        // SplitMix64 gives the same seeded sequence on each platform and allows cheap rollback.
+        val next = (state ?: if (seed.isNaN()) Random.nextLong() else seed.toLong()) - 7046029254386353131L
+        state = next
+        var bits = (next xor (next ushr 30)) * -4658895280553007687L
+        bits = (bits xor (bits ushr 27)) * -7723592293110705685L
+        val fraction = (((bits xor (bits ushr 31)) ushr 12).toDouble() + 0.5) / 4_503_599_627_370_496.0
+        val result = min * (1 - fraction) + max * fraction
+        return when {
+            result <= min -> min.nextUp().takeIf { it < max } ?: Double.NaN
+            result >= max -> max.nextDown().takeIf { it > min } ?: Double.NaN
+            else -> result
+        }
+    }
+
+    override fun checkpoint(): Site = copied(RandomSite()).also { it.state = state }
 }
 
 private class ValidRing(private val capacity: Int = MAX_PERIOD) {
@@ -1808,11 +1847,22 @@ private fun roundUp(number: Double): Double {
     return if (number - lower >= 0.5) lower + 1.0 else lower
 }
 
+private fun roundToTick(number: Double, tick: Double, decimals: Int): Double {
+    if (!number.isFinite() || !tick.isFinite() || tick <= 0.0) return Double.NaN
+    // Use the feed's price scale to avoid dividing by an inexact fractional tick at a decimal tie.
+    val scale = 10.0.pow(decimals)
+    val tickUnits = roundUp(tick * scale).takeIf { it > 0.0 } ?: return Double.NaN
+    val units = (number * scale) / tickUnits
+    if (!units.isFinite() || abs(units) >= 4_503_599_627_370_496.0) return number
+    return (roundUp(units) * tickUnits) / scale
+}
+
 private fun aggregate(name: String, args: PineArgs, charge: (Int) -> Unit): Double {
     var result = args.number("number0")
     var count = 1
-    charge(aggregateParameters.size - 1)
+    charge(args.size - 1)
     for (i in 1 until aggregateParameters.size) {
+        if (count == args.size) break
         val parameter = aggregateParameters[i]
         if (!args.has(parameter)) continue
         val value = args.number(parameter)
@@ -1879,7 +1929,7 @@ private fun stringify(args: PineArgs, charge: (Int) -> Unit, minimumTick: Double
         format.isEmpty() -> formatDecimal(value, 0, 8, 1)
         format == "mintick" -> {
             if (!minimumTick.isFinite() || minimumTick <= 0) args.error("品种最小变动价位无效")
-            formatDecimal(roundUp(value / minimumTick) * minimumTick, tickDecimals, tickDecimals, 1)
+            formatDecimal(roundToTick(value, minimumTick, tickDecimals), tickDecimals, tickDecimals, 1)
         }
         format == "percent" -> formatDecimal(value, 2, 2, 1) + "%"
         format == "volume" -> {

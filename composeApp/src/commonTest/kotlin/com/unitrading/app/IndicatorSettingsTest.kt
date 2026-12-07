@@ -6,6 +6,8 @@ import com.unitrading.chart.DEFAULT_INDICATOR_GUIDE_COLOR
 import com.unitrading.chart.IndicatorLineStyle
 import com.unitrading.chart.IndicatorLinePattern
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
+import com.unitrading.chart.pine.PINE_CALCULATED_BARS_INPUT
+import com.unitrading.chart.pine.compilePine
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -30,7 +32,7 @@ class IndicatorSettingsTest {
     private data class LegacyIndicators(val indicators: List<LegacyIndicator>)
 
     @Test fun pineInputsPersistWithoutBreakingTheOlderIndicatorFormat() = runTest {
-        val source = "//@version=5\nindicator(\"Test\")\nint n = input.int(3, \"Period\")\nplot(close)\n"
+        val source = "//@version=6\nindicator(\"Test\")\nint n = input.int(3, \"Period\")\nplot(close)\n"
         val inputs = mapOf("3:n" to "8")
         val config = IndicatorConfig("pine", IndicatorKind.PINE, pineSource = source, pineInputs = inputs)
         val store = MemorySnapshotStore()
@@ -46,6 +48,33 @@ class IndicatorSettingsTest {
         val untouched = config.copy(pineInputs = emptyMap())
         assertEquals(source, Json.decodeFromString<LegacyIndicators>(Json.encodeToString(IndicatorSettings(listOf(untouched))))
             .indicators.single().pineSource)
+    }
+
+    @Test fun oldVersionCanBeReopenedForEditingButFailsRestoreValidation() = runTest {
+        val source = "//@version=5\nindicator(\"Test\")\nplot(close)"
+        val oldJson = Json.encodeToString(LegacyIndicators(listOf(LegacyIndicator("pine", IndicatorKind.PINE, pineSource = source))))
+        val store = MemorySnapshotStore().apply { write("indicators-v1", oldJson) }
+        val chart = IndicatorController(store)
+        chart.restorePine()
+        assertTrue(chart.error.value.orEmpty().contains("仅支持 Pine v6"))
+        assertEquals(source, chart.settings.value.indicators.single().pineSource)
+        assertEquals(oldJson, store.read("indicators-v1"))
+        assertTrue(chart.update { listOf(it.single().copy(pineSource = source.replace("version=5", "version=6"))) })
+        assertNull(chart.error.value)
+    }
+
+    @Test fun largePineInputSetsAndCalculationBarsSurviveStorage() = runTest {
+        val source = buildString {
+            appendLine("//@version=6")
+            appendLine("indicator(\"Many inputs\")")
+            repeat(66) { index -> appendLine("n$index = input.int(2)") }
+            appendLine("plot(n65)")
+        }
+        val inputs = compilePine(source).inputs.associate { it.key to "3" } + (PINE_CALCULATED_BARS_INPUT to "10000")
+        val store = MemorySnapshotStore()
+        val config = IndicatorConfig("pine", IndicatorKind.PINE, pineSource = source, pineInputs = inputs)
+        assertTrue(IndicatorController(store).apply(IndicatorSettings(listOf(config))))
+        assertEquals(inputs, IndicatorController(store).settings.value.indicators.single().pineInputs)
     }
 
     @Test fun invalidPineSettingsCommentIsNotRemovedAndStorageLimitIsEnforced() {

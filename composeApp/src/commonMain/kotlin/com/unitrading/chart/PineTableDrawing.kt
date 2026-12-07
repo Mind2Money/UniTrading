@@ -8,12 +8,10 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextMeasurer
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.unitrading.chart.pine.PineTable
 import com.unitrading.chart.pine.PineTableRegion
 import com.unitrading.chart.pine.PineTextVertical
@@ -45,7 +43,8 @@ internal fun DrawScope.drawPineTables(
             val text = table.cells.mapNotNull { (idx, cell) ->
                 val color = cell.color
                 if (occupied[idx] || cell.text.isEmpty() || color == null || color ushr 24 == 0) null
-                else idx to measurer.measure(pineChineseDrawingText(cell.text), TextStyle(color = Color(color), fontSize = cell.size.sp),
+                else idx to measurer.measure(pineChineseDrawingText(cell.text),
+                    pineObjectTextStyle(color, cell.size.toFloat(), cell.monospace, cell.textFormatting),
                     maxLines = 3, overflow = TextOverflow.Ellipsis,
                     constraints = Constraints(maxWidth = ceil(availableWidth).toInt().coerceIn(1, 2048)))
             }.toMap()

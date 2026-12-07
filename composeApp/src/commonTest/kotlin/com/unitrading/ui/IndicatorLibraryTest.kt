@@ -2,6 +2,9 @@ package com.unitrading.ui
 
 import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorLibrary
+import com.unitrading.app.IndicatorSettings
+import com.unitrading.app.SnapshotStore
+import com.unitrading.chart.IndicatorConfig
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.PineLibraryPack
 import com.unitrading.broker.Candle
@@ -14,6 +17,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -137,6 +141,74 @@ class IndicatorLibraryTest {
         assertEquals(10_003.0, session.update(live, realtime = true, lastConfirmed = false)?.plots?.single()?.values?.last())
         val revised = warm + live.last().copy(volume = 4)
         assertEquals(10_004.0, session.update(revised, realtime = true, lastConfirmed = false)?.plots?.single()?.values?.last())
+    }
+
+    @Test fun editorAndRestoreResolveTheSameDependenciesBeforeChangingTheChart() = runTest {
+        val store = MemorySnapshotStore()
+        val path = "Test/Levels/1"
+        val body = "//@version=6\nlibrary(\"Levels\")\nexport level(float x) => x + 1"
+        val shelf = IndicatorLibrary(store) { if (it == path) body else null }
+        val chart = IndicatorController(store, shelf)
+        assertNull(shelf.addPine(chart, source))
+        val original = chart.settings.value
+        val before = original.indicators.single()
+        val edited = source.replace("plot(close)", "import $path\nplot(Levels.level(close))")
+        assertEquals("中文指标", shelf.compileDraft(edited, emptyMap()).title)
+        assertTrue(shelf.settings.value.pineLibraries.isEmpty())
+        val missing = edited.replace(path, "Test/Levels/2")
+        assertFalse(chart.update { listOf(before.copy(pineSource = missing)) })
+        assertTrue(chart.error.value.orEmpty().contains("Test/Levels/2"))
+        assertEquals(original, chart.settings.value)
+
+        assertTrue(chart.update { listOf(before.copy(pineSource = edited)) })
+        assertEquals(mapOf(path to body), shelf.settings.value.pineLibraries)
+        assertTrue(chart.undo())
+        assertEquals(original, chart.settings.value)
+        assertTrue(chart.redo())
+        val saved = chart.settings.value
+        assertEquals(edited, saved.indicators.single().pineSource)
+        val invalid = before.copy(id = "invalid", pineSource = missing)
+        val persisted = store.read("indicators-v1")
+        assertFalse(chart.apply(IndicatorSettings(saved.indicators + invalid)))
+        assertEquals(persisted, store.read("indicators-v1"))
+        assertEquals(saved, chart.settings.value)
+
+        val restored = IndicatorController(store, IndicatorLibrary(store))
+        restored.restorePine()
+        assertNull(restored.error.value)
+        assertEquals(saved, restored.settings.value)
+    }
+
+    @Test fun dependencyAndChartWriteFailuresPreserveTheLastUsableState() = runTest {
+        val storage = MemorySnapshotStore()
+        var failureKey: String? = null
+        val store = object : SnapshotStore by storage {
+            override fun write(key: String, value: String) {
+                if (key == failureKey) error("simulated storage failure")
+                storage.write(key, value)
+            }
+        }
+        val path = "Test/Levels/1"
+        val body = "//@version=6\nlibrary(\"Levels\")\nexport level(float x) => x + 1"
+        val shelf = IndicatorLibrary(store) { if (it == path) body else null }
+        val chart = IndicatorController(store, shelf)
+        assertNull(shelf.addPine(chart, source))
+        val previous = chart.settings.value
+        val persisted = storage.read("indicators-v1")
+        val edited = source.replace("plot(close)", "import $path\nplot(Levels.level(close))")
+        val edit = { configs: List<IndicatorConfig> -> listOf(configs.single().copy(pineSource = edited)) }
+        failureKey = "indicator-library-v1"
+        assertFalse(chart.update(edit = edit))
+        assertTrue(shelf.settings.value.pineLibraries.isEmpty())
+        failureKey = "indicators-v1"
+        assertFalse(chart.update(edit = edit))
+        assertEquals(previous, chart.settings.value)
+        assertEquals(persisted, storage.read("indicators-v1"))
+        assertTrue(chart.canUndo.value)
+        assertFalse(chart.canRedo.value)
+        failureKey = null
+        assertTrue(chart.update(edit = edit))
+        assertEquals(edited, chart.settings.value.indicators.single().pineSource)
     }
 
     @Test fun rejectsAChangedPackSourceBeforeSavingIt() = runTest {

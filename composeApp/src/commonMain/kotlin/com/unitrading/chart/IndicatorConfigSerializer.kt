@@ -1,6 +1,8 @@
 package com.unitrading.chart
 
+import com.unitrading.chart.pine.MAX_PINE_INPUTS
 import com.unitrading.chart.pine.MAX_PINE_STRING
+import com.unitrading.chart.pine.PINE_CALCULATED_BARS_INPUT
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -11,10 +13,14 @@ import kotlinx.serialization.json.Json
 // Older versions read the Pine source directly. The trailing comment carries input overrides
 // and is removed before the source is shown or edited.
 private const val PINE_SETTINGS_MARKER = "\n// unitrading:pinesettings:v1:"
-private val pineInputKey = Regex("[0-9]{1,5}:[A-Za-z_][A-Za-z0-9_]{0,127}")
+private val pineInputKey = Regex("[0-9]{1,5}:[A-Za-z_][A-Za-z0-9_]{0,127}(?::[1-9][0-9]{0,2})?")
 
-internal fun validPineInputs(inputs: Map<String, String>): Boolean =
-    inputs.size <= 64 && inputs.all { (key, value) -> key.matches(pineInputKey) && value.length <= MAX_PINE_STRING }
+internal fun validPineInputs(inputs: Map<String, String>): Boolean {
+    val scriptInputCount = inputs.size - if (PINE_CALCULATED_BARS_INPUT in inputs) 1 else 0
+    return scriptInputCount <= MAX_PINE_INPUTS && inputs.all { (key, value) ->
+        (key == PINE_CALCULATED_BARS_INPUT || key.matches(pineInputKey)) && value.length <= MAX_PINE_STRING
+    }
+}
 
 internal fun sourceWithPineInputs(source: String, inputs: Map<String, String>): String {
     if (inputs.isEmpty()) return source

@@ -1604,6 +1604,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val indicatorController = runtime.indicatorsForChart(chartId)
                     runtime.undoForChart(chartId, scope)
                     val chartIndicatorSettings by indicatorController.settings.collectAsState()
+                    LaunchedEffect(indicatorController) { indicatorController.restorePine() }
                     BoxWithConstraints(m.pointerInput(chartId) {
                         // On the Initial pass and without consuming: the press that makes this chart the active one still does what it did.
                         awaitPointerEventScope { while (true) { if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) activate.value(chartId) } }
@@ -1694,7 +1695,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 if (indicatorController.apply(IndicatorSettings(template.indicators))) {
                                     runtime.chartPreferences.selectPriceAxis(template.axis)
                                     runtime.chartPreferences.savePriceAxis()
-                                }
+                                } else indicatorController.error.value?.let { showNotice(it, attention = true) }
                             } },
                             onIndicatorChanges = { configs -> scope.launch { indicatorController.apply(IndicatorSettings(configs)) } },
                             allIndicators = chartIndicatorSettings.indicators,

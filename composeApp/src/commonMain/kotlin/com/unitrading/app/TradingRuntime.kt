@@ -68,7 +68,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     val marketWatch: MarketWatchPreferences by lazy { MarketWatchPreferences(store) }
     val orderCapacity: OrderCapacityCache by lazy { OrderCapacityCache(store) }
     /** Chart indicator stack; also read lazily, when the first chart asks for it. */
-    val indicators: IndicatorController by lazy { IndicatorController(store) }
+    val indicators: IndicatorController by lazy { IndicatorController(store, indicatorLibrary) }
     internal val indicatorLibrary by lazy { IndicatorLibrary(store) }
     /** Chart drawings of every symbol, read when the first chart opens. */
     val drawingLibrary: com.unitrading.chart.drawing.DrawingLibrary by lazy { com.unitrading.chart.drawing.DrawingLibrary(store) }
@@ -114,7 +114,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
         return true
     }
     fun indicatorsForChart(id: String): IndicatorController = if (id == "main") indicators else
-        chartIndicatorControllers.getOrPut(id) { IndicatorController(chartStore(id)) }
+        chartIndicatorControllers.getOrPut(id) { IndicatorController(chartStore(id), indicatorLibrary) }
     internal fun objectLayersForChart(id: String): com.unitrading.chart.ChartObjectLayers =
         chartObjectLayers.getOrPut(id) { com.unitrading.chart.ChartObjectLayers(if (id == "main") store else chartStore(id)) }
     fun drawingsForChart(id: String): com.unitrading.chart.drawing.ChartDrawings = if (id == "main") drawings else

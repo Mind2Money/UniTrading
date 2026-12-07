@@ -42,6 +42,35 @@ internal data class PineBarState(
     val lastConfirmedHistory: Boolean = false,
 )
 
+internal val historicalPineBar = PineBarState()
+private const val BAR_STATE_PAGE_SIZE = 256
+
+private class PineBarStates(size: Int) {
+    private class Page(val values: Array<PineBarState?> = arrayOfNulls(BAR_STATE_PAGE_SIZE), var shared: Boolean = false)
+    private val pages = arrayOfNulls<Page>((size + BAR_STATE_PAGE_SIZE - 1) / BAR_STATE_PAGE_SIZE)
+
+    operator fun get(index: Int): PineBarState =
+        pages[index / BAR_STATE_PAGE_SIZE]?.values?.get(index % BAR_STATE_PAGE_SIZE) ?: historicalPineBar
+
+    operator fun set(index: Int, state: PineBarState) {
+        val slot = index / BAR_STATE_PAGE_SIZE
+        val previous = pages[slot]
+        val value = state.takeUnless { it == historicalPineBar }
+        if (previous?.values?.get(index % BAR_STATE_PAGE_SIZE) == value) return
+        val page = when {
+            previous == null -> Page()
+            previous.shared -> Page(previous.values.copyOf())
+            else -> previous
+        }
+        page.values[index % BAR_STATE_PAGE_SIZE] = value
+        pages[slot] = page
+    }
+
+    fun checkpoint(size: Int): PineBarStates = PineBarStates(size).also { copy ->
+        for (index in pages.indices) copy.pages[index] = pages[index]?.also { it.shared = true }
+    }
+}
+
 internal sealed interface PineIntrabarValue {
     data class Scalar(val value: Any?) : PineIntrabarValue
     data class ArrayValue(val identity: Any, val type: String, val values: List<Any?>) : PineIntrabarValue
@@ -367,7 +396,7 @@ internal class PineRuntime(
     private var tables = PineTables(script.overlay)
     private val securityObjects = mutableMapOf<PineSecurityObject, Any>()
     private var visuals = PineVisuals(script.overlay, candles, factor)
-    private val states = PineBarState().let { initial -> Array(candles.size) { initial } }
+    private var states = PineBarStates(candles.size)
     private var intrabarSeeds: Map<String, PineIntrabarValue> = emptyMap()
     private val appliedSeeds = mutableSetOf<String>()
     private val restoredArrays = mutableMapOf<Any, PineArray>()
@@ -416,9 +445,10 @@ internal class PineRuntime(
         checkCancelled()
         for (index in candles.indices) {
             val last = index == candles.lastIndex
-            step(index, PineBarState(realtime = last && !lastBarConfirmed, new = true,
-                confirmed = !last || lastBarConfirmed, last = last,
-                lastConfirmedHistory = index == candles.lastIndex - if (lastBarConfirmed) 0 else 1))
+            val lastHistory = index == candles.lastIndex - if (lastBarConfirmed) 0 else 1
+            step(index, if (!last && !lastHistory) historicalPineBar else PineBarState(
+                realtime = last && !lastBarConfirmed, confirmed = !last || lastBarConfirmed,
+                last = last, lastConfirmedHistory = lastHistory))
         }
         return result()
     }
@@ -517,7 +547,7 @@ internal class PineRuntime(
         copy.seriesCount = seriesCount
         copy.tables = tables.checkpoint()
         copy.visuals = visuals.checkpoint(nextCandles)
-        states.copyInto(copy.states)
+        copy.states = states.checkpoint(nextCandles.size)
         copy.bar = bar
         copy.barLimit = barLimit
         return copy
@@ -1187,11 +1217,19 @@ internal class PineRuntime(
             if (sessionZones.size < 32) sessionZones[text] = it
         }
 
-    private fun chartTimeWindow(index: Int): PineSecurityWindow? =
-        candles.getOrNull(index)?.let { candle ->
-            frameWindows?.getOrNull(index) ?:
-                pineSecurityWindow(candle, timeframe, sessionRegular, cmeSession, cmeSession, ::electronicSession)
-        }
+    private val recentWindowIndices = IntArray(8) { -1 }
+    private val recentWindows = arrayOfNulls<PineSecurityWindow>(recentWindowIndices.size)
+
+    private fun chartTimeWindow(index: Int): PineSecurityWindow? {
+        val candle = candles.getOrNull(index) ?: return null
+        frameWindows?.getOrNull(index)?.let { return it }
+        val slot = index % recentWindows.size
+        if (recentWindowIndices[slot] == index) return recentWindows[slot]
+        val window = pineSecurityWindow(candle, timeframe, sessionRegular, cmeSession, cmeSession, ::electronicSession)
+        recentWindowIndices[slot] = index
+        recentWindows[slot] = window
+        return window
+    }
 
     private fun sessionTime(close: Boolean, args: PineArgs): Double {
         val text = args.text("timeframe")
@@ -1622,6 +1660,8 @@ private fun binary(left: Any?, operator: String, right: Any?, line: Int, charge:
         }
         return if (operator == "==") equal else !equal
     }
+    if (left is PineTextFormatting && right is PineTextFormatting && operator == "+")
+        return PineTextFormatting(left.bits or right.bits)
     if (left is PineDisplay && right is PineDisplay) {
         if (operator == "+") return PineDisplay(left.bits or right.bits)
         if (operator == "-") return PineDisplay(left.bits and right.bits.inv())

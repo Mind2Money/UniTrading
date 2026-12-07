@@ -29,6 +29,8 @@ internal enum class PineDisplayFlag(val bits: Int) {
 internal data class PineDisplay(val bits: Int) {
     operator fun contains(flag: PineDisplayFlag) = bits and flag.bits != 0
 }
+internal data class PineTextFormatting(val bits: Int)
+
 internal enum class PineOrder { ASCENDING, DESCENDING }
 internal enum class PineBarMerge { GAPS_ON, GAPS_OFF, LOOKAHEAD_ON, LOOKAHEAD_OFF }
 
@@ -46,6 +48,13 @@ internal val pineConstants: Map<String, Any> = buildMap {
         put("line.$style", it.name.lowercase()); put("hline.$style", it)
         put("plot.linestyle_${it.name.lowercase()}", it)
     }
+    for (arrows in PineLineArrows.entries) if (arrows != PineLineArrows.NONE) {
+        val style = "arrow_" + arrows.name.lowercase()
+        put("line.style_$style", style)
+    }
+    put("text.format_none", PineTextFormatting(0))
+    put("text.format_bold", PineTextFormatting(1))
+    put("text.format_italic", PineTextFormatting(2))
     put("font.family_default", "default")
     put("font.family_monospace", "monospace")
     PineExtend.entries.forEach { put("extend.${it.name.lowercase()}", it) }
@@ -489,7 +498,8 @@ private class PineCompiler(private val program: PineProgram) {
         is PineExpr.Binary -> {
             val left = staticInput(expr.left)
             val right = staticInput(expr.right)
-            if (left is String && right is String && expr.operator == "+") (left + right).take(MAX_PINE_STRING)
+            if (left is PineTextFormatting && right is PineTextFormatting && expr.operator == "+") PineTextFormatting(left.bits or right.bits)
+            else if (left is String && right is String && expr.operator == "+") (left + right).take(MAX_PINE_STRING)
             else if (left !is Double || right !is Double) DynamicInput else when (expr.operator) {
                 "+" -> left + right
                 "-" -> left - right
@@ -500,7 +510,7 @@ private class PineCompiler(private val program: PineProgram) {
             }
         }
         is PineExpr.Call -> {
-            if (expr.name !in setOf("color.rgb", "color.new")) DynamicInput else {
+            if (expr.isMethod || expr.name !in pineConstCalls) DynamicInput else {
                 val names = arguments[expr.id]
                 val values = expr.arguments.map { staticInput(it.value) }
                 if (names == null || values.any { it === DynamicInput }) DynamicInput else runCatching {
@@ -797,6 +807,7 @@ internal fun bindPineArguments(call: PineExpr.Call, signature: PineSignature): L
                 call.name == "ta.stoch" && name == "valley" -> "low"
                 call.name == "ta.stoch" && name == "period" -> "length"
                 call.name == "ta.mfi" && name == "source" -> "series"
+                call.name in pineMatrixArithmetic && name == "id1" -> "id"
                 call.name == "fill" && name == "hline1" -> "plot1"
                 call.name == "fill" && name == "hline2" -> "plot2"
                 call.name in setOf("array.get", "array.set", "array.remove") && name in setOf("row", "key") -> "index"
@@ -864,6 +875,7 @@ internal class PineArgs() {
         return if (slot >= 0) values[slot] else Missing
     }
 
+    val size: Int get() = layout.names.size
     fun has(name: String) = layout.indexOf(name) >= 0
     operator fun get(name: String): Any? = value(name).let { if (it === Missing) null else it }
     fun number(name: String, default: Double = Double.NaN): Double =

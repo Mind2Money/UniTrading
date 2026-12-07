@@ -155,7 +155,7 @@ internal class PineRealtimeSession(
         val runtime = base.checkpoint(sample, security, windows)
         for (index in previous.size until sample.lastIndex) {
             checkCancelled()
-            runtime.step(index, PineBarState(), carriedSeeds)
+            runtime.step(index, historicalPineBar, carriedSeeds)
             carriedSeeds = runtime.intrabarValues(carriedSeeds)
         }
         val isOpen = realtime && !lastConfirmed
@@ -263,7 +263,7 @@ internal class PineRealtimeSession(
         val base = if (start == sample.lastIndex) prefix else prefix.checkpoint(sample, security, windows).also { runtime ->
             for (index in start until sample.lastIndex) {
                 checkCancelled()
-                runtime.step(index, PineBarState())
+                runtime.step(index, historicalPineBar)
             }
         }
         val runtime = replayLast(base, sample, security, windows)
@@ -309,9 +309,10 @@ internal class PineRealtimeSession(
         }
         for (index in 0..historicalEnd) {
             checkCancelled()
-            runtime.step(index, PineBarState(last = index == sample.lastIndex,
-                confirmed = executionFrame == null || index != sample.lastIndex || lastConfirmed,
-                lastConfirmedHistory = index == lastConfirmedHistory))
+            val last = index == sample.lastIndex
+            val lastHistory = index == lastConfirmedHistory
+            runtime.step(index, if (!last && !lastHistory) historicalPineBar else PineBarState(
+                last = last, confirmed = executionFrame == null || !last || lastConfirmed, lastConfirmedHistory = lastHistory))
         }
         val base = runtime
         val priorSeeds = if (continuing) seeds else PineIntrabarState.Empty

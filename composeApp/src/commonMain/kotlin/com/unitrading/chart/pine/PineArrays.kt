@@ -167,8 +167,11 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             return create("string", parts, args.line, charge, temporary = temporary)
         }
         if (name == "array.from") {
-            val data = buildList<Any?> {
-                for (index in 0 until 128) if (args.has("value$index")) add(args["value$index"])
+            val data = buildList<Any?>(args.size) {
+                for (index in 0 until 128) {
+                    if (size == args.size) break
+                    if (args.has("value$index")) add(args["value$index"])
+                }
             }
             return create(elementType ?: args.error("无法推断 array.from 的元素类型"), data, args.line, charge, temporary = temporary)
         }

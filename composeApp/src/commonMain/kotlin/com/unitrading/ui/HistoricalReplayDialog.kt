@@ -278,8 +278,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     var editingIndicator by remember { mutableStateOf<Pair<String, String>?>(null) }
     val foldedIndicatorLists = remember { mutableStateMapOf<String, Boolean>() }
     var showHistory by remember { mutableStateOf(true) }
-    val indicatorController = remember { IndicatorController(MemorySnapshotStore()) }
     val localIndicatorLibrary = indicatorLibrary ?: remember { IndicatorLibrary(MemorySnapshotStore()) }
+    val indicatorController = remember(localIndicatorLibrary) { IndicatorController(MemorySnapshotStore(), localIndicatorLibrary) }
     val indicatorLibrarySettings by localIndicatorLibrary.settings.collectAsState()
     val pineLibraries = indicatorLibrarySettings.pineLibraries
     val objectLayers = remember { ChartObjectLayers(MemorySnapshotStore()) }

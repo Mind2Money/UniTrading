@@ -36,7 +36,7 @@ fill(upper, lower, color.new(color.blue, 90))
 
 ## 导入 Pine 库
 
-点击 **添加到图表** 时，应用会读取指标及各个库的 `import`，从本地和随应用提供的库包解析精确版本。库包中的 `PineCoders/ConditionalAverages/1` 可离线安装，原始导入路径仍为 `/1`。指标编译成功后，新增库和指标源码一起保存。缺少的版本会和引用位置一起显示。
+添加、导入、编辑或恢复指标时，应用会读取指标及各个库的 `import`，从本地和随应用提供的库包解析精确版本，再校验脚本和输入。库包中的 `PineCoders/ConditionalAverages/1` 可离线安装，原始导入路径仍为 `/1`。添加时，编译成功的指标源码和新增库会一起保存到本机目录。编辑、恢复和撤销在校验成功后提交图表配置。缺少的版本会和引用位置一起显示。
 
 在 **指标 → Pine 库** 补齐缺失版本。填写 `作者/库名/版本`，粘贴源码或导入 `.pine`、`.txt` 文件，再点 **编译并保存**。版本号使用正整数，`library()` 声明的库名应与路径一致。
 
@@ -78,6 +78,9 @@ plot(ranges.width(high, low))
 ## 兼容范围
 
 - `chart.point` 可从柱号、时间或当前 K 线创建。`polyline.new()` 从坐标数组复制各顶点并绘制直线段或曲线，支持闭合填充。`polyline.all` 和 `polyline.delete()` 可用于管理已有多点线，每个脚本可配置至 100 条。
+- `line.new()`、`line.set_style()` 和 `polyline.new()` 支持三种端点箭头线型。 `linefill.all` 按创建顺序提供只读列表。矩形、标签、表格文字支持等宽字体及粗体、斜体。
+- `math.round_to_mintick()` 使用当前品种的最小跳动。 `math.random()` 支持可选种子。库导出的常量支持可在编译期求值的纯数学函数。
+- `matrix.col()`、`add_col()`、`remove_col()`、`fill()`、`transpose()`、`reshape()`、`elements_count()`、`trace()` 和数值矩阵 `sum()`、`diff()`、`mult()` 支持函数和方法调用。 `mult()` 支持矩阵、数值和数组操作数。
 - `plot(..., linestyle=plot.linestyle_dashed)` 和 `plot.linestyle_dotted` 为折线绘制虚线与点线。悬停在带有 `tooltip` 的标签上可读到说明。 `box.all`、`label.all` 和 `line.all` 提供从最早创建到最近的只读对象列表。
 - `input.timeframe(..., options=["5", "15", "60"])` 在设置中显示周期下拉选项。`input.text_area()` 保存换行。多行文字与参数提示均支持最多 4,096 个字符。可用 `str.trim()` 去除首尾空白。
 - `max_bars_back(series, n)` 可声明最多 5,000 根的向后引用。 `matrix.row()` 返回一份行数组，其中的对象元素保留原来的引用。 `array.slice()` 覆盖起点至终点之前的元素，对切片中的修改会写回父数组。

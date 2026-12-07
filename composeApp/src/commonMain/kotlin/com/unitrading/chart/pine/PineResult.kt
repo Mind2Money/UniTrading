@@ -50,6 +50,11 @@ internal data class PineMark(
 )
 internal enum class PinePlotStyle { LINE, LINE_BREAK, STEPLINE, HISTOGRAM, COLUMNS, CIRCLES, CROSS }
 internal enum class PineStroke { SOLID, DASHED, DOTTED }
+internal enum class PineLineArrows(val first: Boolean, val last: Boolean) {
+    NONE(false, false), LEFT(true, false), RIGHT(false, true), BOTH(true, true);
+
+    val count: Int get() = if (this == BOTH) 2 else if (this == NONE) 0 else 1
+}
 internal enum class PineExtend { NONE, LEFT, RIGHT, BOTH }
 internal enum class PineLocation { ABOVE_BAR, BELOW_BAR, TOP, BOTTOM, ABSOLUTE }
 internal enum class PineShape {
@@ -71,6 +76,7 @@ internal sealed interface PineDrawing {
     data class Line(
         val x1: Double, val y1: Double, val x2: Double, val y2: Double, val byTime: Boolean,
         val extend: PineExtend, val color: Int?, val pattern: PineStroke, val width: Float, override val onPrice: Boolean,
+        val arrows: PineLineArrows = PineLineArrows.NONE,
     ) : PineDrawing
 
     data class LineFill(val first: Line, val second: Line, val color: Int) : PineDrawing {
@@ -83,16 +89,19 @@ internal sealed interface PineDrawing {
         val background: Int?, val text: String, val textColor: Int?, override val onPrice: Boolean,
         val textSize: Float = 12f, val textAlign: PineTextAlign = PineTextAlign.CENTER,
         val textVertical: PineTextVertical = PineTextVertical.CENTER,
+        val monospace: Boolean = false, val textFormatting: Int = 0,
     ) : PineDrawing
 
     data class Label(
         val x: Double, val y: Double, val byTime: Boolean, val location: PineLocation, val shape: PineShape,
         val color: Int?, val text: String, val textColor: Int?, val size: Float, override val onPrice: Boolean,
         val tooltip: String = "", val textAlign: PineTextAlign = PineTextAlign.CENTER, val monospace: Boolean = false,
+        val textFormatting: Int = 0,
     ) : PineDrawing
 
     data class Polyline(
         val vertices: List<PinePolylineVertex>, val byTime: Boolean, val curved: Boolean, val closed: Boolean,
         val color: Int?, val fill: Int?, val pattern: PineStroke, val width: Float, override val onPrice: Boolean,
+        val arrows: PineLineArrows = PineLineArrows.NONE,
     ) : PineDrawing
 }

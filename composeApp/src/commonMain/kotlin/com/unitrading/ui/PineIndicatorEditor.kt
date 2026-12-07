@@ -28,7 +28,7 @@ import com.unitrading.chart.pine.chineseTitle
 import com.unitrading.chart.pine.optionLabel
 import com.unitrading.chart.pine.pineChineseHelp
 import com.unitrading.chart.pine.pineChineseSetting
-import com.unitrading.chart.pine.pineCompileCache
+import com.unitrading.chart.pine.PineScript
 import com.unitrading.chart.pine.parsePineSession
 import com.unitrading.chart.pine.pineSourceOptions
 import com.unitrading.chart.pine.settingsInputs
@@ -40,7 +40,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String, String>, error: String?, saving: Boolean, styleOnly: Boolean,
     onSource: (String) -> Unit, onInputs: (Map<String, String>) -> Unit, onPickColor: (PineInputSpec) -> Unit,
-    libraries: Map<String, String> = emptyMap()) {
+    libraries: Map<String, String>, compile: suspend (String, Map<String, String>) -> PineScript) {
     var specs by remember(source, libraries) { mutableStateOf<List<PineInputSpec>?>(null) }
     var overLimit by remember { mutableStateOf(false) }
     var showSource by remember { mutableStateOf<Boolean?>(null) }
@@ -50,7 +50,7 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
     LaunchedEffect(source, libraries) {
         if (source != openingSource) delay(100)
         specs = withContext(Dispatchers.Default) {
-            try { pineCompileCache.compile(source, libraries).settingsInputs } catch (_: PineException) { emptyList() }
+            try { compile(source, libraries).settingsInputs } catch (_: PineException) { emptyList() }
         }
     }
     val shown = specs.orEmpty().filter { (it.kind == PineInputKind.COLOR) == styleOnly }

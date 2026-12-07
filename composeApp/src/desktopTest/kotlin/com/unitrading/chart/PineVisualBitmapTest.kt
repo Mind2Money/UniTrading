@@ -52,6 +52,27 @@ class PineVisualBitmapTest {
         assertTrue(ink(90) in 10 until ink(60))
     }
 
+    @Test fun arrowHeadsPaintAtObjectEndpointsAndNotAtViewClips() {
+        val candles = List(3) { Candle(it * 60_000L, 100, 100, 100, 100) }
+        val pixels = paint("""
+            //@version=6
+            indicator("Endpoint arrows")
+            if barstate.islast
+                line.new(0, 20, 2, 20, color=#000000, style=line.style_arrow_both)
+                line.new(-2, 50, 2, 50, color=#000000, style=line.style_arrow_left)
+                points = array.from(chart.point.from_index(0, 80), chart.point.from_index(2, 80))
+                polyline.new(points, line_color=#000000, line_style=line.style_arrow_right)
+        """.trimIndent(), candles, { 20f + it.toFloat() * 40f }, { it.toFloat() })
+        fun hasArrowInk(y: Int, x: IntRange) = (y + 2..y + 4).any { row ->
+            x.any { pixels[row * 120 + it] != 0xFFFFFFFF.toInt() }
+        }
+        assertTrue(hasArrowInk(20, 21..27))
+        assertTrue(hasArrowInk(20, 93..99))
+        assertTrue(!hasArrowInk(50, 0..10))
+        assertTrue(!hasArrowInk(80, 21..27))
+        assertTrue(hasArrowInk(80, 93..99))
+    }
+
     @Test fun tooltipAppearsOnlyWhenThePointerHitsTheRenderedLabel() {
         val source = """
             //@version=6

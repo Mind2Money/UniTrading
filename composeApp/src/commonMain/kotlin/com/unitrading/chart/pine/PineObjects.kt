@@ -7,11 +7,10 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     for (kind in listOf("line", "label", "box", "polyline")) put(kind, pineSignature(1, "x"))
     put("line.new", pineSignature(4, "x1", "y1", "x2", "y2", "xloc", "extend", "color", "style", "width", "force_overlay"))
     put("label.new", PineSignature(2,
-        "x y text xloc yloc color style textcolor size textalign tooltip text_font_family force_overlay text_formatting".split(' '),
-        setOf("text_formatting")))
+        "x y text xloc yloc color style textcolor size textalign tooltip text_font_family force_overlay text_formatting".split(' ')))
     put("box.new", PineSignature(4,
         "left top right bottom border_color border_width border_style extend xloc bgcolor text text_size text_color text_halign text_valign text_wrap text_font_family force_overlay text_formatting".split(' '),
-        setOf("text_wrap", "text_font_family", "text_formatting")))
+        setOf("text_wrap")))
     put("polyline.new", pineSignature(1, "points", "curved", "closed", "xloc", "line_color", "fill_color",
         "line_style", "line_width", "force_overlay"))
     put("linefill", pineSignature(1, "x"))
@@ -50,6 +49,7 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     member("label", "set_tooltip", "tooltip")
     member("label", "set_textalign", "textalign")
     member("label", "set_text_font_family", "text_font_family")
+    member("label", "set_text_formatting", "text_formatting")
     member("label", "set_point", "point")
 
     for (coordinate in listOf("left", "top", "right", "bottom")) {
@@ -70,6 +70,9 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     member("box", "set_text_color", "text_color")
     member("box", "set_text_halign", "text_halign")
     member("box", "set_text_valign", "text_valign")
+    member("box", "set_text_size", "text_size")
+    member("box", "set_text_font_family", "text_font_family")
+    member("box", "set_text_formatting", "text_formatting")
 }
 
 internal val pinePointDrawingSignatures = mapOf(
@@ -81,7 +84,7 @@ internal val pinePointDrawingSignatures = mapOf(
     PineSignature(points.size, points + numeric.parameters.drop(numeric.required), numeric.unsupported)
 }
 
-internal val pineDrawingEnumerations = setOf("box.all", "label.all", "line.all", "polyline.all")
+internal val pineDrawingEnumerations = setOf("box.all", "label.all", "line.all", "polyline.all", "linefill.all")
 internal val pineDrawingConstructors = setOf("line.new", "label.new", "box.new", "polyline.new", "linefill.new", "table.new")
 
 internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polylineLimit: Int) {
@@ -107,7 +110,8 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
 
     fun isReference(namespace: String, value: Any?): Boolean =
         if (namespace == "linefill") value is FillRef else value is Ref && value.kind.namespace == namespace
-    fun ids(namespace: String): List<Any?> = objects[Kind.entries.first { it.namespace == namespace }.ordinal].keys.toList()
+    fun ids(namespace: String): List<Any?> = if (namespace == "linefill") fills.values.map { it.ref }
+        else objects[Kind.entries.first { it.namespace == namespace }.ordinal].keys.toList()
 
     fun call(name: String, args: PineArgs, overlay: Boolean, records: PineRecords, charge: (Int) -> Unit): Any? {
         if (name !in pineObjectSignatures) args.error("不支持的绘图对象函数 $name")
@@ -216,14 +220,14 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
                 val first = coordinate("first_point", "x1", "y1")
                 val second = coordinate("second_point", "x2", "y2")
                 PineDrawing.Line(first.x, first.y, second.x, second.y, byTime,
-                    enum("extend", PineExtend.NONE), color("color", PINE_BLUE), stroke("style"),
-                    integer("width", 1, 1, 100).toFloat(), onPrice)
+                    enum("extend", PineExtend.NONE), color("color", PINE_BLUE), lineStroke("style"),
+                    integer("width", 1, 1, 100).toFloat(), onPrice, lineArrows("style"))
             }
             Kind.LABEL -> {
                 val point = coordinate("point", "x", "y")
                 PineDrawing.Label(point.x, point.y, byTime, labelLocation(), labelStyle(),
                     color("color", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("textcolor", PINE_WHITE), labelSize(), onPrice,
-                    text("tooltip").take(MAX_PINE_STRING), textHorizontal("textalign", PineTextAlign.CENTER), monospace())
+                    text("tooltip").take(MAX_PINE_STRING), textHorizontal("textalign", PineTextAlign.CENTER), monospace(), textFormatting())
             }
             Kind.BOX -> {
                 val first = coordinate("top_left", "left", "top")
@@ -231,7 +235,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
                 PineDrawing.Box(first.x, first.y, second.x, second.y, byTime, enum("extend", PineExtend.NONE),
                     color("border_color", PINE_BLUE), stroke("border_style"), integer("border_width", 1, 0, 100).toFloat(),
                     color("bgcolor", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("text_color", 0xFF363A45.toInt()),
-                    onPrice, textSize("text_size"), textHorizontal("text_halign", PineTextAlign.CENTER), textVertical())
+                    onPrice, textSize("text_size"), textHorizontal("text_halign", PineTextAlign.CENTER), textVertical(), monospace(), textFormatting())
             }
             Kind.POLYLINE -> {
                 val points = this["points"] as? PineArray ?: error("polyline.new 需要 array<chart.point>")
@@ -242,7 +246,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
                     point.takeIf { it.x.validX(byTime) && it.y.isFinite() }
                 }
                 PineDrawing.Polyline(vertices, byTime, bool("curved"), bool("closed"), color("line_color", PINE_BLUE),
-                    color("fill_color"), stroke("line_style"), integer("line_width", 1, 1, 100).toFloat(), onPrice)
+                    color("fill_color"), lineStroke("line_style"), integer("line_width", 1, 1, 100).toFloat(), onPrice, lineArrows("line_style"))
             }
         }
     }
@@ -265,7 +269,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
             "set_xloc" -> d.copy(x1 = number("x1"), x2 = number("x2"), byTime = byTime())
             "set_extend" -> d.copy(extend = enum("extend", PineExtend.NONE))
             "set_color" -> d.copy(color = color("color"))
-            "set_style" -> d.copy(pattern = stroke("style"))
+            "set_style" -> d.copy(pattern = lineStroke("style"), arrows = lineArrows("style"))
             "set_width" -> d.copy(width = integer("width", 1, 1, 100).toFloat())
             else -> error("不支持的绘图对象函数 line.$op")
         }
@@ -290,6 +294,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
             "set_tooltip" -> d.copy(tooltip = text("tooltip").take(MAX_PINE_STRING))
             "set_textalign" -> d.copy(textAlign = textHorizontal("textalign", PineTextAlign.CENTER))
             "set_text_font_family" -> d.copy(monospace = monospace())
+            "set_text_formatting" -> d.copy(textFormatting = textFormatting())
             else -> error("不支持的绘图对象函数 label.$op")
         }
     }
@@ -318,6 +323,9 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
             "set_text_color" -> d.copy(textColor = color("text_color"))
             "set_text_halign" -> d.copy(textAlign = textHorizontal("text_halign", PineTextAlign.CENTER))
             "set_text_valign" -> d.copy(textVertical = textVertical())
+            "set_text_size" -> d.copy(textSize = textSize("text_size"))
+            "set_text_font_family" -> d.copy(monospace = monospace())
+            "set_text_formatting" -> d.copy(textFormatting = textFormatting())
             else -> error("不支持的绘图对象函数 box.$op")
         }
     }
@@ -356,7 +364,22 @@ internal fun PineArgs.textVertical(): PineTextVertical {
 
 private fun PineArgs.byTime() = enum("xloc", PineXloc.BAR_INDEX) == PineXloc.BAR_TIME
 
-private fun PineArgs.monospace(): Boolean = when (text("text_font_family", "default")) {
+private fun PineArgs.lineArrows(name: String): PineLineArrows = when (this[name]) {
+    "arrow_left" -> PineLineArrows.LEFT
+    "arrow_right" -> PineLineArrows.RIGHT
+    "arrow_both" -> PineLineArrows.BOTH
+    else -> PineLineArrows.NONE
+}
+
+private fun PineArgs.lineStroke(name: String): PineStroke =
+    if (lineArrows(name) == PineLineArrows.NONE) stroke(name) else PineStroke.SOLID
+
+internal fun PineArgs.textFormatting(): Int {
+    if (!has("text_formatting")) return 0
+    return (this["text_formatting"] as? PineTextFormatting)?.bits ?: error("text_formatting 需要 text.format_* 选项")
+}
+
+internal fun PineArgs.monospace(): Boolean = when (text("text_font_family", "default")) {
     "default" -> false
     "monospace" -> true
     else -> error("字体需要 font.family_default 或 font.family_monospace")

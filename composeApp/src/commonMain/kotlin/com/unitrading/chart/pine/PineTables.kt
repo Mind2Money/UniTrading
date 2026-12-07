@@ -13,7 +13,7 @@ private fun PineArgs.tablePosition(): PineTablePosition {
 internal data class PineTableCell(
     val text: String, val color: Int?, val background: Int?, val size: Int,
     val horizontal: PineTextAlign, val vertical: PineTextVertical, val width: Int, val height: Int,
-    val tooltip: String = "",
+    val tooltip: String = "", val monospace: Boolean = false, val textFormatting: Int = 0,
 )
 
 private val defaultPineTableCell = PineTableCell(
@@ -35,7 +35,9 @@ internal data class PineTableRef(val id: Int)
 
 internal val pineTableSignatures = mapOf(
     "table.new" to pineSignature(3, "position", "columns", "rows", "bgcolor", "frame_color", "frame_width", "border_color", "border_width", "force_overlay"),
-    "table.cell" to pineSignature(3, "table_id", "column", "row", "text", "width", "height", "text_color", "text_halign", "text_valign", "text_size", "bgcolor", "tooltip"),
+    "table.cell" to pineSignature(3, "table_id", "column", "row", "text", "width", "height", "text_color", "text_halign", "text_valign", "text_size", "bgcolor", "tooltip", "text_font_family", "text_formatting"),
+    "table.cell_set_text_font_family" to pineSignature(4, "table_id", "column", "row", "text_font_family"),
+    "table.cell_set_text_formatting" to pineSignature(4, "table_id", "column", "row", "text_formatting"),
     "table.cell_set_tooltip" to pineSignature(4, "table_id", "column", "row", "tooltip"),
     "table.cell_set_text" to pineSignature(4, "table_id", "column", "row", "text"),
     "table.cell_set_bgcolor" to pineSignature(4, "table_id", "column", "row", "bgcolor"),
@@ -87,7 +89,8 @@ internal class PineTables(private val overlay: Boolean) {
         val table = entry.table
         when (name) {
             "table.set_position" -> entry.table = table.copy(position = args.tablePosition())
-            "table.cell", "table.cell_set_tooltip", "table.cell_set_text", "table.cell_set_bgcolor" -> {
+            "table.cell", "table.cell_set_tooltip", "table.cell_set_text", "table.cell_set_bgcolor",
+            "table.cell_set_text_font_family", "table.cell_set_text_formatting" -> {
                 val column = args.integer("column", 0, 0, table.columns - 1)
                 val row = args.integer("row", 0, 0, table.rows - 1)
                 val index = row * table.columns + column
@@ -96,12 +99,14 @@ internal class PineTables(private val overlay: Boolean) {
                     "table.cell_set_tooltip" -> cell.copy(tooltip = args.text("tooltip").take(MAX_PINE_STRING))
                     "table.cell_set_text" -> cell.copy(text = args.text("text").take(MAX_PINE_TEXT))
                     "table.cell_set_bgcolor" -> cell.copy(background = args.color("bgcolor"))
+                    "table.cell_set_text_font_family" -> cell.copy(monospace = args.monospace())
+                    "table.cell_set_text_formatting" -> cell.copy(textFormatting = args.textFormatting())
                     else -> PineTableCell(
                         args.text("text").take(MAX_PINE_TEXT), args.color("text_color", defaultPineTableCell.color),
                         args.color("bgcolor"), args.namedSize("text_size") ?: args.integer("text_size", defaultPineTableCell.size, 1, 96),
                         args.textHorizontal("text_halign", defaultPineTableCell.horizontal), args.textVertical(),
                         args.integer("width", 0, 0, 100), args.integer("height", 0, 0, 100),
-                        args.text("tooltip").take(MAX_PINE_STRING),
+                        args.text("tooltip").take(MAX_PINE_STRING), args.monospace(), args.textFormatting(),
                     )
                 }
             }

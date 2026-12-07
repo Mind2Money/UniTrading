@@ -16,6 +16,8 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -541,11 +543,11 @@ internal fun DrawScope.drawPineVisuals(
         var firstDrawing = drawings.size
         while (firstDrawing > 0) {
             val cost = when (val drawing = drawings[firstDrawing - 1]) {
-                is PineDrawing.Line -> 1
+                is PineDrawing.Line -> 1 + drawing.arrows.count
                 is PineDrawing.LineFill -> 1
                 is PineDrawing.Box -> 6 // four edges, fill, text
                 is PineDrawing.Label -> drawing.shape.geometryCost()
-                is PineDrawing.Polyline -> drawing.vertices.size + 1
+                is PineDrawing.Polyline -> drawing.vertices.size + 1 + drawing.arrows.count
             }
             if (!geometryBudget.take(cost)) break
             firstDrawing--
@@ -669,7 +671,7 @@ internal fun DrawScope.drawPineVisuals(
                     val anchor = index(drawing.x, drawing.byTime) ?: continue
                     val value = pineLabelValue(drawing, anchor, candles, priceFactor, barOrigin)
                     measureMarkerText(this@drawPineVisuals, x(anchor), value, drawing.location, drawing.size, drawing.onPrice,
-                        drawing.text, drawing.textColor, textMeasurer, textBudget, y, drawing.textAlign, drawing.monospace)
+                        drawing.text, drawing.textColor, textMeasurer, textBudget, y, drawing.textAlign, drawing.monospace, drawing.textFormatting)
                 }
                 else -> null
             }
@@ -734,8 +736,11 @@ internal fun DrawScope.drawPineVisuals(
                     if (!width.validSize() || !drawing.y1.isFinite() || !drawing.y2.isFinite()) continue
                     val a = index(drawing.x1, drawing.byTime) ?: continue
                     val b = index(drawing.x2, drawing.byTime) ?: continue
-                    segment(x(a), y(drawing.y1), x(b), y(drawing.y2), Color(color), width,
-                        pineEffect(drawing.pattern, width), drawing.extend)
+                    val from = Offset(x(a), y(drawing.y1))
+                    val to = Offset(x(b), y(drawing.y2))
+                    segment(from.x, from.y, to.x, to.y, Color(color), width, pineEffect(drawing.pattern, width), drawing.extend)
+                    if (drawing.arrows.first) drawPineArrow(from, to, Color(color), width)
+                    if (drawing.arrows.last) drawPineArrow(to, from, Color(color), width)
                 }
                 is PineDrawing.Box -> {
                     val a = index(drawing.left, drawing.byTime) ?: continue
@@ -800,8 +805,34 @@ private fun DrawScope.drawPinePolyline(drawing: PineDrawing.Polyline, x: (Double
     if (fill != null && points.size >= 3) drawPath(path, Color(fill))
     val width = pineStrokeWidth(drawing.width)
     if (outline != null && width.validSize()) {
-        drawPath(path, Color(outline), style = Stroke(width, pathEffect = pineEffect(drawing.pattern, width)))
+        val ink = Color(outline)
+        drawPath(path, ink, style = Stroke(width, pathEffect = pineEffect(drawing.pattern, width)))
+        if (!drawing.closed) {
+            if (drawing.arrows.first) drawPineArrow(points[0].offset(), points[1].offset(), ink, width)
+            if (drawing.arrows.last) drawPineArrow(points.last().offset(), points[points.lastIndex - 1].offset(), ink, width)
+        }
     }
+}
+
+private fun PinePolylineVertex.offset() = Offset(x.toFloat(), y.toFloat())
+
+private fun DrawScope.drawPineArrow(tip: Offset, away: Offset, color: Color, width: Float) {
+    val length = maxOf(7.dp.toPx(), width * 3f)
+    if (tip.x !in -length..size.width + length || tip.y !in -length..size.height + length) return
+    val arrow = pineArrowBase(tip, away, length) ?: return
+    drawPinePolygon(color, tip, arrow.first, arrow.second)
+}
+
+private fun pineArrowBase(tip: Offset, away: Offset, length: Float): Pair<Offset, Offset>? {
+    // Normalize in Double so a long, mostly offscreen line keeps its direction.
+    val dx = away.x.toDouble() - tip.x
+    val dy = away.y.toDouble() - tip.y
+    val distance = kotlin.math.hypot(dx, dy)
+    if (distance == 0.0 || !distance.isFinite()) return null
+    val along = minOf(distance, length.toDouble())
+    val base = Offset((tip.x + dx / distance * along).toFloat(), (tip.y + dy / distance * along).toFloat())
+    val normal = Offset((-dy / distance * along * .45).toFloat(), (dx / distance * along * .45).toFloat())
+    return (base + normal) to (base - normal)
 }
 
 internal class PineTooltipHover(private val pointer: Offset) {
@@ -844,9 +875,17 @@ private fun DrawScope.drawPinePolygon(color: Color, a: Offset, b: Offset, c: Off
 private fun PineWindow.inMarkerWindow(x: Float, y: Float, pad: Float) =
     x.isFinite() && y.isFinite() && x in left - pad..right + pad && y in top - pad..bottom + pad
 
+internal fun pineObjectTextStyle(color: Int, size: Float, monospace: Boolean, formatting: Int,
+    align: TextAlign = TextAlign.Unspecified): TextStyle = TextStyle(
+    color = Color(color), fontSize = size.sp, textAlign = align,
+    fontFamily = FontFamily.Monospace.takeIf { monospace },
+    fontWeight = FontWeight.Bold.takeIf { formatting and 1 != 0 },
+    fontStyle = FontStyle.Italic.takeIf { formatting and 2 != 0 },
+)
+
 private fun pineText(textMeasurer: TextMeasurer, text: String, color: Int, size: Float, maxWidth: Int,
-    align: TextAlign = TextAlign.Unspecified, fontFamily: FontFamily? = null): TextLayoutResult =
-    textMeasurer.measure(text.take(512), TextStyle(color = Color(color), fontSize = size.sp, textAlign = align, fontFamily = fontFamily),
+    align: TextAlign = TextAlign.Unspecified, monospace: Boolean = false, formatting: Int = 0): TextLayoutResult =
+    textMeasurer.measure(text.take(512), pineObjectTextStyle(color, size, monospace, formatting, align),
         overflow = TextOverflow.Ellipsis,
         maxLines = 4, constraints = Constraints(maxWidth = maxWidth.coerceIn(1, 2048)))
 
@@ -864,7 +903,8 @@ private fun PineWindow.measureBoxText(
     val padding = with(scope) { 3.dp.toPx() }
     val available = (b.toDouble() - a - 2 * padding).coerceAtMost(2048.0).toInt()
     if (available < 1 || !inMarkerWindow(a / 2f + b / 2f, c / 2f + d / 2f, maxOf(available / 2f, padding * 30)) || !budget.take()) return null
-    return pineText(textMeasurer, pineChineseDrawingText(box.text), ink, box.textSize, available)
+    return pineText(textMeasurer, pineChineseDrawingText(box.text), ink, box.textSize, available,
+        monospace = box.monospace, formatting = box.textFormatting)
 }
 
 private fun PineWindow.markerRow(
@@ -881,7 +921,7 @@ private fun PineWindow.markerRow(
 private fun PineWindow.measureMarkerText(
     scope: DrawScope, px: Float, value: Double, location: PineLocation, size: Float, onPrice: Boolean,
     text: String, textColor: Int?, textMeasurer: TextMeasurer, budget: PineTextBudget, y: (Double) -> Float,
-    align: PineTextAlign? = null, monospace: Boolean = false,
+    align: PineTextAlign? = null, monospace: Boolean = false, formatting: Int = 0,
 ): TextLayoutResult? {
     val ink = textColor.visibleColor() ?: return null
     if (text.isEmpty() || !size.validSize()) return null
@@ -898,8 +938,7 @@ private fun PineWindow.measureMarkerText(
         PineTextAlign.RIGHT -> TextAlign.Right
         null -> TextAlign.Unspecified
     }
-    return pineText(textMeasurer, pineChineseDrawingText(text), ink, unit, available, textAlign,
-        FontFamily.Monospace.takeIf { monospace })
+    return pineText(textMeasurer, pineChineseDrawingText(text), ink, unit, available, textAlign, monospace, formatting)
 }
 
 private fun PineWindow.drawPineBands(
