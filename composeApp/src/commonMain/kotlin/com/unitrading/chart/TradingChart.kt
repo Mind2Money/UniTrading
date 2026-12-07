@@ -131,7 +131,9 @@ fun TradingChart(
     fun barDateTime(time: Long): String = if (rangeBars != null) rangeDateTime(time, chrome.chartTimeZone.zoneId)
         else chartBarDateTime(time, timeframe, chrome.chartTimeZone.zoneId)
     /** This chart's bar count before a change of series: a series it has not shown before opens with it, on the newest bar. */
-    val shownCount = remember { doubleArrayOf(views?.count ?: ChartViewport().count) }
+    val shownCount = remember(if (chrome.replayAxisSession != null) accountKey else null) {
+        doubleArrayOf(views?.count ?: ChartViewport().count)
+    }
     // A series shown before opens as it was left. A view of the past finds its right edge among the bars by time, so while
     // the bars are still on their way it waits for them in [restoring].
     val savedView = remember(marketDataSource, viewKey) { views?.view(viewKey) }

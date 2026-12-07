@@ -7,7 +7,6 @@ import com.unitrading.app.REPLAY_MINUTE_BATCH
 import com.unitrading.app.ReplayHistoryPage
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
-import com.unitrading.broker.Timeframe
 import com.unitrading.broker.lowerBound
 import kotlinx.coroutines.Job
 
@@ -24,32 +23,23 @@ internal class ReplaySeries(val instrument: Instrument, val initialBars: List<Ca
 
     fun next(from: Long): Candle? = bars.getOrNull(lowerBound(bars, from))
 
-    private fun recentFrom(until: Int): Int = if (window == null) 0 else (until - REPLAY_MINUTE_BATCH).coerceAtLeast(0)
-
     fun revealed(until: Long): List<Candle> {
         val end = lowerBound(bars, until)
-        val recent = bars.subList(recentFrom(end), end)
-        return if (earlier.isEmpty()) recent else earlier + recent
+        val loaded = bars.subList(0, end)
+        return if (earlier.isEmpty()) loaded else JoinedCandles(earlier, loaded)
     }
 
     fun earlierUntil(replayEnd: Long): Long? {
         if (earlierExhausted || earlierJob?.isActive == true) return null
-        val left = earlier.firstOrNull() ?: bars.getOrNull(recentFrom(lowerBound(bars, replayEnd)))
+        val left = earlier.firstOrNull() ?: bars.firstOrNull()
         return left?.timeMs?.coerceAtMost(replayEnd)?.takeIf { window != null && it > window.bounds.start }
     }
 
     fun aheadLimit(replayEnd: Long): Int = REPLAY_MINUTE_BATCH - (bars.size - lowerBound(bars, replayEnd))
 
-    fun append(page: ReplayHistoryPage, replayEnd: Long) {
+    fun append(page: ReplayHistoryPage) {
         if (page.candles.isNotEmpty()) {
-            val from = recentFrom(lowerBound(bars, replayEnd))
-            if (earlier.isNotEmpty()) {
-                // Keep the join with the older pages intact while prefetch runs in the background.
-                val boundary = earlier.last().timeMs + Timeframe.M1.millis
-                val first = lowerBound(bars, boundary)
-                if (first < from) earlier = earlier + bars.subList(first, from)
-            }
-            bars = bars.drop(from) + page.candles
+            bars = bars + page.candles
         }
         moreAhead = page.hasMore
     }
@@ -67,5 +57,14 @@ internal class ReplaySeries(val instrument: Instrument, val initialBars: List<Ca
         bars = initialBars
         mark = initialMark
         moreAhead = window?.after?.hasMore == true
+    }
+}
+
+/** Read both pages without copying the entire visible history for every replay step. */
+private class JoinedCandles(private val earlier: List<Candle>, private val loaded: List<Candle>) : AbstractList<Candle>() {
+    override val size: Int get() = earlier.size + loaded.size
+    override fun get(index: Int): Candle {
+        if (index !in 0 until size) throw IndexOutOfBoundsException("Candle index: $index")
+        return if (index < earlier.size) earlier[index] else loaded[index - earlier.size]
     }
 }

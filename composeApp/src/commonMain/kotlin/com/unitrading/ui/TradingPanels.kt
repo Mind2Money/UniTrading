@@ -151,7 +151,7 @@ private class AccountFigures(account: AccountSnapshot, colors: TradingPalette) {
         Triple(if (account.equityEstimated) "净值 USD（估算）" else "净值 USD", if (account.equityKnown) money(account.equityMicros) else "—", Color.Unspecified),
     )
     val others = listOf(
-        Triple("浮动盈亏", if (floatingKnown) money(account.floatingPnlMicros, true) else "—", if (floatingKnown) colors.pnl(account.floatingPnlMicros) else Color.Unspecified),
+        Triple(if (account.equityEstimated) "浮动盈亏（估算）" else "浮动盈亏", if (floatingKnown) money(account.floatingPnlMicros, true) else "—", if (floatingKnown) colors.pnl(account.floatingPnlMicros) else Color.Unspecified),
         Triple("已用保证金", if (account.marginKnown) money(account.marginMicros) else "—", Color.Unspecified),
         Triple("可用保证金", if (account.equityKnown && account.marginKnown) money(account.freeMarginMicros) else "—", Color.Unspecified),
         Triple("保证金比例", level, Color.Unspecified),
@@ -160,12 +160,13 @@ private class AccountFigures(account: AccountSnapshot, colors: TradingPalette) {
 
 /** Desktop status bar: every account figure on one line, scrolling sideways only when the window is too narrow. */
 @Composable
-internal fun AccountStrip(account: AccountSnapshot, modifier: Modifier = Modifier, note: String? = null, connected: Boolean = true, compact: Boolean = false) {
+internal fun AccountStrip(account: AccountSnapshot, modifier: Modifier = Modifier, note: String? = null, connected: Boolean = true, compact: Boolean = false,
+    realizedOnly: Boolean = false) {
     val figures = AccountFigures(account, TradingColors)
     Row(modifier.fillMaxWidth().background(TradingColors.Surface).padding(horizontal = if (compact) 4.dp else 16.dp, vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (compact) 16.dp else 24.dp)) {
-            Metric("今日盈亏 USD（券商）", figures.daily, color = figures.dailyColor, valueTag = "daily-pnl-value")
+            Metric(if (realizedOnly) "今日已实现盈亏 USD（券商）" else "今日盈亏 USD（券商）", figures.daily, color = figures.dailyColor, valueTag = "daily-pnl-value")
             figures.funds.forEach { (label, value, color) -> Metric(label, value, color = color) }
             DrawdownStrip(account.drawdown, connected)
             if (!compact) figures.others.forEach { (label, value, color) -> Metric(label, value, color = color) }
@@ -184,7 +185,7 @@ internal fun AccountStrip(account: AccountSnapshot, modifier: Modifier = Modifie
 /** Account overview funds and drawdown, grouped for phone and desktop widths. */
 @Composable
 internal fun AccountSummary(
-    account: AccountSnapshot, modifier: Modifier = Modifier, connected: Boolean = true, currency: String = "USD",
+    account: AccountSnapshot, modifier: Modifier = Modifier, connected: Boolean = true, currency: String = "USD", realizedOnly: Boolean = false,
 ) {
     val figures = AccountFigures(account, TradingColors)
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -196,7 +197,7 @@ internal fun AccountSummary(
                     Metric("余额 $currency", figures.funds[0].second, Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Metric("今日盈亏（券商）", figures.daily, Modifier.weight(1f), figures.dailyColor, "daily-pnl-value")
+                    Metric(if (realizedOnly) "今日已实现盈亏（券商）" else "今日盈亏（券商）", figures.daily, Modifier.weight(1f), figures.dailyColor, "daily-pnl-value")
                     val floating = figures.others.first()
                     Metric(floating.first, floating.second, Modifier.weight(1f), floating.third)
                 }

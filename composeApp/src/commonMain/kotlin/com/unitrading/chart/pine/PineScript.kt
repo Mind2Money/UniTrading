@@ -106,11 +106,13 @@ internal val pineConstants: Map<String, Any> = buildMap {
 internal val pineTaVariables = setOf("ta.accdist", "ta.iii", "ta.nvi", "ta.obv", "ta.pvi", "ta.pvt",
     "ta.tr", "ta.vwap", "ta.wad", "ta.wvad")
 
+internal val pineQuoteNames = setOf("bid", "ask")
+
 internal val pineNumericMarketNames = setOf(
     "open", "high", "low", "close", "volume", "time", "time_close", "time_tradingday", "timenow", "hl2", "hlc3", "ohlc4", "hlcc4", "bar_index", "last_bar_index",
     "last_bar_time", "syminfo.mintick", "timeframe.multiplier",
     "syminfo.pointvalue", "syminfo.mincontract", "syminfo.minmove", "syminfo.pricescale",
-) + pineDateFields + pineTaVariables + pineChartViewportNames
+) + pineDateFields + pineTaVariables + pineChartViewportNames + pineQuoteNames
 
 internal val pineSeriesBooleanMarkets = setOf(
     "barstate.isfirst", "barstate.islast", "barstate.isnew", "barstate.ishistory", "barstate.isrealtime", "barstate.isconfirmed",
@@ -336,7 +338,8 @@ private class PineCompiler(private val program: PineProgram) {
     }
 
     private fun declare(name: String, line: Int, scope: Scope) {
-        if (name in pineMarketNames || name in pineConstants || name == "na" || !scope.locals.add(name)) {
+        if ((name in pineMarketNames && name !in pineQuoteNames) ||
+            name in pineConstants || name == "na" || !scope.locals.add(name)) {
             throw PineException("不能重复或重新声明 $name", line)
         }
         countVariable(line)
@@ -451,7 +454,7 @@ private class PineCompiler(private val program: PineProgram) {
                 optional = true
                 expression(parameter.default, scope)
                 if (staticInput(parameter.default) === DynamicInput &&
-                    (parameter.default as? PineExpr.Name)?.path !in pineMarketNames)
+                    (parameter.default as? PineExpr.Name)?.isMarket != true)
                     throw PineException("函数默认参数须为常量或内置序列", parameter.line)
             } else if (optional) throw PineException("必填参数须在默认参数之前", parameter.line)
             declare(parameter.name, parameter.line, local)
@@ -475,7 +478,7 @@ private class PineCompiler(private val program: PineProgram) {
 
     private fun isSeries(expr: PineExpr, scope: Scope): Boolean = when (expr) {
         is PineExpr.Literal, is PineExpr.ColorLiteral -> false
-        is PineExpr.Name -> scope.isSeries(expr.path) || expr.path in pineMarketNames &&
+        is PineExpr.Name -> scope.isSeries(expr.path) || expr.isMarket &&
             !expr.path.startsWith("syminfo.") && !expr.path.startsWith("timeframe.") && !expr.path.startsWith("chart.")
         is PineExpr.Field -> true
         is PineExpr.Unary -> isSeries(expr.value, scope)
@@ -716,6 +719,11 @@ private class PineCompiler(private val program: PineProgram) {
             is PineExpr.ColorLiteral -> Unit
             is PineExpr.Name -> {
                 val path = expr.path
+                // Keep existing user declarations of bid and ask bound to their own scopes.
+                if (path in pineQuoteNames && scope.contains(path)) {
+                    expr.isMarket = false
+                    expr.isNumericMarket = false
+                }
                 if (path in pineChartViewportNames) usesChartViewport = true
                 if (path in pineChartTypeNames) usesChartType = true
                 if (!readsArray || expr.parts != null) scope.arrayCall(path.substringBefore('.'))?.let(temporaryArrayCalls::remove)

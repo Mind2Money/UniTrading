@@ -90,6 +90,7 @@ private const val MAX_RUNTIME_SCOPES = 256
 private const val MAX_LONG_SCRIPT_SERIES = 1_536
 private const val MAX_LONG_SCRIPT_SCOPES = 768
 private const val MAX_RUNTIME_CALL_SITES = 2048
+private const val MAX_EXPANDED_RUNTIME_STATE = 8_192
 private const val MAX_HISTORICAL_BAR_WORK = 25_000
 private const val MAX_LONG_SCRIPT_BAR_WORK = 125_000
 private const val MAX_LAST_BAR_WORK = 500_000
@@ -145,6 +146,7 @@ internal class PineRuntime(
         fun enter() { entry++ }
         fun define(series: Series) { series.scopeEntry = entry }
         fun variable(name: String): Series? = variables[name]?.takeIf { it.scopeEntry == entry } ?: parent?.variable(name)
+        fun currentNumberOnly(name: String) = parent != null && name in numbers && name !in historyVariables
     }
 
     private enum class Builtin { INPUT, FUNCTION, TABLE, DRAWING, FOOTPRINT, COLLECTION, ARRAY, NEW_ARRAY, NEW_COLLECTION, VISUAL }
@@ -168,7 +170,7 @@ internal class PineRuntime(
     private data class CallBinding(val plan: CallPlan, var runtimeSite: Int = -1)
 
     private class Series(size: Int, val carry: Boolean, val intrabar: Boolean = false, var isBoolean: Boolean = false,
-        private val localOnly: Boolean = false, val numeric: Boolean = false) {
+        private val localOnly: Boolean = false, val numeric: Boolean = false, private val reservePage: () -> Unit) {
         private class Page(private var objects: Array<Any?>?, private var numbers: DoubleArray?,
             val stamps: IntArray?, var holdsArrays: Boolean = false) {
             constructor(numeric: Boolean, stamps: IntArray?) : this(
@@ -227,8 +229,9 @@ internal class PineRuntime(
 
         private val capacity = if (localOnly) 0 else minOf(size, MAX_PINE_HISTORY + 1)
         private val ring = size > capacity
-        private val pages = arrayOfNulls<Page>((capacity + PAGE_SIZE - 1) / PAGE_SIZE)
+        private val pages = arrayOfNulls<Page>(pageCount(capacity))
         private var localValue: Any? = null
+        private var localNumber = missingNumber
         var scopeEntry = -1
         var last = -1
             private set
@@ -237,7 +240,7 @@ internal class PineRuntime(
         private fun slot(position: Int): Int = if (ring) position % capacity else position
 
         fun get(index: Int): Any? {
-            if (localOnly) return if (index == last) localValue else null
+            if (localOnly) return if (index == last) localValue ?: boxedNumber(localNumber) else null
             val position = readablePosition(index)
             if (position < 0 || position > last) return null
             val slot = slot(position)
@@ -247,7 +250,7 @@ internal class PineRuntime(
         }
 
         fun getNumber(index: Int, line: Int): Double {
-            if (localOnly) return if (index == last) numberValue(localValue, line) else missingNumber
+            if (localOnly) return if (index == last) localValue?.let { numberValue(it, line) } ?: localNumber else missingNumber
             val position = readablePosition(index)
             if (position < 0 || position > last) return missingNumber
             val slot = slot(position)
@@ -259,7 +262,10 @@ internal class PineRuntime(
         private fun writable(pageIndex: Int): Page {
             val current = pages[pageIndex]
             if (current != null && !current.shared) return current
-            val next = current?.fork() ?: Page(numeric, if (ring) IntArray(PAGE_SIZE) { -1 } else null)
+            val next = current?.fork() ?: run {
+                reservePage()
+                Page(numeric, if (ring) IntArray(PAGE_SIZE) { -1 } else null)
+            }
             pages[pageIndex] = next
             return next
         }
@@ -292,13 +298,14 @@ internal class PineRuntime(
         }
 
         fun set(bar: Int, value: Any?, charge: (Int) -> Unit) {
-            if (localOnly) {
-                localValue = value
-                last = bar
-                return
-            }
             if (numeric && (value == null || value is Double)) {
                 setNumber(bar, value ?: missingNumber, charge)
+                return
+            }
+            if (localOnly) {
+                localValue = value
+                localNumber = missingNumber
+                last = bar
                 return
             }
             setBoxed(bar, value, charge)
@@ -321,6 +328,12 @@ internal class PineRuntime(
         }
 
         fun setNumber(bar: Int, value: Double, charge: (Int) -> Unit) {
+            if (localOnly) {
+                localNumber = value
+                localValue = null
+                last = bar
+                return
+            }
             if (carry && last >= 0 && bar > last + 1) {
                 if (pages[slot(last) / PAGE_SIZE]?.hasNumbers != true) {
                     setBoxed(bar, boxedNumber(value), charge)
@@ -338,9 +351,10 @@ internal class PineRuntime(
             last = bar
         }
 
-        fun checkpoint(size: Int, arrays: Map<PineArray, PineArray>): Series = Series(size, carry, intrabar, isBoolean, localOnly, numeric).also { copy ->
-            // Read-only local split arrays are initialized anew each time their block executes.
-            if (localOnly) return@also
+        fun checkpoint(size: Int, arrays: Map<PineArray, PineArray>, reservePage: () -> Unit): Series {
+            val copy = Series(size, carry, intrabar, isBoolean, localOnly, numeric, reservePage)
+            // Current-bar locals are initialized anew each time their block executes.
+            if (localOnly) return copy
             for (index in pages.indices) {
                 val page = pages[index] ?: continue
                 val needsStamps = copy.ring && !ring
@@ -364,10 +378,13 @@ internal class PineRuntime(
             }
             copy.scopeEntry = scopeEntry
             copy.last = last
+            return copy
         }
 
-        private companion object {
-            const val PAGE_SIZE = 128
+        companion object {
+            private const val PAGE_SIZE = 128
+
+            fun pageCount(size: Int) = (size + PAGE_SIZE - 1) / PAGE_SIZE
         }
     }
 
@@ -419,13 +436,26 @@ internal class PineRuntime(
     private var untilCancellationCheck = 512
     private var activeLine = 1
     private var seriesCount = 0
-    private val seriesLimit = if (script.hasManyDeclarations) MAX_LONG_SCRIPT_SERIES else MAX_RUNTIME_SERIES
-    private val scopeLimit = if (script.hasManyDeclarations) MAX_LONG_SCRIPT_SCOPES else MAX_RUNTIME_SCOPES
+    private val expandedStateLimit = if (script.hasManyDeclarations)
+        script.declarationCount.coerceAtMost(MAX_EXPANDED_RUNTIME_STATE) else 0
+    private val baselineSeries = if (script.hasManyDeclarations) MAX_LONG_SCRIPT_SERIES else MAX_RUNTIME_SERIES
+    private val seriesLimit = maxOf(baselineSeries, expandedStateLimit)
+    private val scopeLimit = if (script.hasManyDeclarations)
+        maxOf(MAX_LONG_SCRIPT_SCOPES, expandedStateLimit) else MAX_RUNTIME_SCOPES
+    private val callSiteLimit = maxOf(MAX_RUNTIME_CALL_SITES, expandedStateLimit)
+    // Call sites can hold sparse histories. Bound the pages they actually retain.
+    private val historyPageLimit = baselineSeries * Series.pageCount(MAX_PINE_HISTORY + 1)
+    private var historyPageCount = 0
+    private val reserveHistoryPage: () -> Unit = {
+        if (historyPageCount >= historyPageLimit) throw PineException("脚本历史序列存储超过限制", activeLine)
+        historyPageCount++
+    }
+
     private fun newSeries(carry: Boolean = false, intrabar: Boolean = false, isBoolean: Boolean = false,
         localOnly: Boolean = false, numeric: Boolean = false): Series {
         if (++seriesCount > seriesLimit) throw PineException("运行时序列数量超过限制", activeLine)
         if (intrabar) intrabarCount++
-        return Series(candles.size, carry, intrabar, isBoolean, localOnly, numeric)
+        return Series(candles.size, carry, intrabar, isBoolean, localOnly, numeric, reserveHistoryPage)
     }
 
     private fun createScope(parent: Scope?, key: String): Scope =
@@ -531,8 +561,12 @@ internal class PineRuntime(
         copy.collections = collections.checkpoint(copy.objects, references)
         fun cloneScope(original: Scope, target: Scope) {
             target.entry = original.entry
-            original.variables.forEach { (name, series) -> target.variables[name] = series.checkpoint(nextCandles.size, references) }
-            original.histories.forEach { (id, series) -> target.histories[id] = series.checkpoint(nextCandles.size, references) }
+            original.variables.forEach { (name, series) ->
+                target.variables[name] = series.checkpoint(nextCandles.size, references, copy.reserveHistoryPage)
+            }
+            original.histories.forEach { (id, series) ->
+                target.histories[id] = series.checkpoint(nextCandles.size, references, copy.reserveHistoryPage)
+            }
             original.calls.forEach { (id, binding) -> target.calls[id] = binding.copy() }
             original.children.forEach { (key, child) ->
                 // Function bodies belong to their calling scope for state but see global variables lexically.
@@ -543,7 +577,9 @@ internal class PineRuntime(
             }
         }
         cloneScope(scope, copy.scope)
-        volumeSeries.forEach { (name, series) -> copy.volumeSeries[name] = series.checkpoint(nextCandles.size, emptyMap()) }
+        volumeSeries.forEach { (name, series) ->
+            copy.volumeSeries[name] = series.checkpoint(nextCandles.size, emptyMap(), copy.reserveHistoryPage)
+        }
         copy.volumeTotals.putAll(volumeTotals)
         copy.latestVwapDay = latestVwapDay
         copy.latestVwapWeight = latestVwapWeight
@@ -552,6 +588,7 @@ internal class PineRuntime(
         copy.callSiteCount = callSiteCount
         copy.intrabarCount = intrabarCount
         copy.seriesCount = seriesCount
+        copy.historyPageCount = historyPageCount
         copy.tables = tables.checkpoint()
         copy.visuals = visuals.checkpoint(nextCandles)
         copy.states = states.checkpoint(nextCandles.size)
@@ -609,7 +646,8 @@ internal class PineRuntime(
                     val temporaryArray = initializer is PineExpr.Call && initializer.id in script.temporaryArrayCalls
                     val series = scope.variables.getOrPut(statement.name) {
                         newSeries(statement.persistent || statement.name in scope.historyVariables, statement.intrabar,
-                            statement.declaredType == "bool", localOnly = temporaryArray,
+                            statement.declaredType == "bool", localOnly = temporaryArray ||
+                                !statement.persistent && !statement.intrabar && scope.currentNumberOnly(statement.name),
                             numeric = statement.name in scope.numbers)
                     }
                     if (statement.intrabar && intrabarSeeds.isNotEmpty()) {
@@ -1022,6 +1060,7 @@ internal class PineRuntime(
             "high" -> candle.high / factor
             "low" -> candle.low / factor
             "close" -> candle.close / factor
+            "bid", "ask" -> missingNumber // Quote values require a 1T resolution, which is unavailable.
             "volume" -> candle.volume?.toDouble() ?: Double.NaN
             "time" -> (frameWindows?.getOrNull(index)?.start ?: candle.timeMs).toDouble()
             "time_close" -> chartTimeWindow(index).timeValue(close = true)
@@ -1416,7 +1455,7 @@ internal class PineRuntime(
             }
         }
         if (binding.runtimeSite < 0) {
-            if (callSiteCount >= MAX_RUNTIME_CALL_SITES) throw PineException("函数调用实例数量超过限制", call.line)
+            if (callSiteCount >= callSiteLimit) throw PineException("函数调用实例数量超过限制", call.line)
             binding.runtimeSite = callSiteCount++
         }
         val value = when (plan.builtin) {
@@ -1470,7 +1509,7 @@ internal class PineRuntime(
             validateParameter(parameter.name, parameter.type, value, line)
             val variable = local.variables.getOrPut(parameter.name) {
                 newSeries(carry = parameter.name in local.historyVariables, isBoolean = parameter.type == "bool",
-                    numeric = parameter.name in local.numbers)
+                    localOnly = local.currentNumberOnly(parameter.name), numeric = parameter.name in local.numbers)
             }
             variable.set(bar, value, charge)
             local.define(variable)

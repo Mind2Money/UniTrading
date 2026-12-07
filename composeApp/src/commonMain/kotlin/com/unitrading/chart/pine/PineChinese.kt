@@ -29,15 +29,7 @@ internal fun pineChineseDrawingText(text: String): String {
             }
             if (side == parts[1]) text else (if (parts[0] == "iFVG") "缺口反转" else "收回价位") + " $side$suffix"
         }
-        else -> if (parts.size == 2 && parts[1] == "FVG") {
-            val period = when {
-                parts[0].endsWith('m') -> parts[0].dropLast(1).toIntOrNull()?.let { "$it 分钟" }
-                parts[0].endsWith('h') -> parts[0].dropLast(1).toIntOrNull()?.let { "$it 小时" }
-                parts[0].endsWith('D') -> parts[0].dropLast(1).toIntOrNull()?.let { "$it 日" }
-                else -> null
-            }
-            period?.let { "$it 缺口" } ?: text
-        } else text
+        else -> text
     }
 }
 

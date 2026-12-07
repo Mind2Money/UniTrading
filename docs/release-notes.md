@@ -1,3 +1,25 @@
+# Unreleased
+
+## 简体中文
+
+- FVG 和 iFVG 的图表标签沿用脚本中的英文周期缩写，例如 `5m FVG`。
+- Pine 识别 `ask` 和 `bid`。时间周期图表按 Pine v6 的规则返回 `na`，脚本可继续使用自己的报价回退逻辑。
+- 长 Pine 脚本按已展开的函数调用分配运行状态。只在当前柱读取的数值局部变量无需保留历史，其他序列按实际占用的历史页计入存储预算。
+- 提供挂单辅助 V2.3 的 Pine 源码，脚本只在 1H 图表运行。
+- Tradovate 连续合约在登录后按上一完整交易日的收盘价和成交量匹配交易月份。后台最多复核五次，失败时保留原结果，手动刷新使用已收盘 K 线。
+- 回放推进时保留已加载的历史 K 线，重新开始时恢复初始数据和缩放。桌面端和受支持的平板可从本地 KXZ 档案加载，缺失区间由券商补齐。
+- 支持经 Hyperprop 连接 Traders Launch 账户，使用指定的 Tradovate 或 Rithmic 行情。可查看账户规则和订单记录，并按返回的合约额度校验下单数量。
+
+## English
+
+- Preserve English timeframe abbreviations in FVG and iFVG chart labels, such as `5m FVG`.
+- Recognize Pine's `ask` and `bid` series. They return `na` on time-based charts so scripts can apply their quote fallbacks.
+- Size runtime limits for long Pine scripts using their expanded declarations, avoid retaining history for current-bar numeric locals, and cap storage by allocated history pages.
+- Provide the Pine source for Order Assistant V2.3, which runs on 1H charts.
+- Match Tradovate continuous contracts at login using the previous completed trading day's close and volume. Review the match up to five times in the background and retain the prior result if review fails. Manual refresh uses closed candles.
+- Retain loaded replay candles as playback advances, and restore the initial data and zoom on restart. Desktop and supported tablets load local KXZ archives and fetch missing ranges from the broker.
+- Connect Traders Launch accounts through Hyperprop and select a Tradovate or Rithmic market feed. Show account rules and order history, and validate order size against the returned contract limit.
+
 # v1.9.0
 
 ## 简体中文

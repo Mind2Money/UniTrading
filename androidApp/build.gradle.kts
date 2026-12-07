@@ -52,6 +52,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures.compose = true
+    androidResources.noCompress += "kxz"
+    providers.gradleProperty("replayAssetsDir").orNull?.let { sourceSets.getByName("main").assets.srcDir(it) }
 }
 kotlin { compilerOptions.jvmTarget.set(JvmTarget.JVM_17) }
 

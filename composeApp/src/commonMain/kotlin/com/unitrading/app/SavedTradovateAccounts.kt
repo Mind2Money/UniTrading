@@ -26,13 +26,15 @@ interface CredentialStore {
 }
 
 @Serializable
-private class SavedConnections(
+private data class SavedConnections(
     val version: Int = 1,
     val sessions: List<TradovateSession> = emptyList(),
     val brokerId: String? = null,
     val accounts: Map<String, String> = emptyMap(),
     /** Rithmic logins the user asked to remember; the password is part of the encrypted payload. */
     val rithmic: List<RithmicCredentials> = emptyList(),
+    /** Stored only inside the platform-encrypted credential payload. */
+    val hyperpropKey: String? = null,
 )
 
 internal val TradovateSession.brokerId get() = "tradovate-${environment.wire}-$userId"
@@ -90,15 +92,16 @@ class SavedTradovateAccounts(
     fun saved(brokerId: String): Boolean =
         store != null && (state.sessions.any { it.brokerId == brokerId } || state.rithmic.any { it.brokerId == brokerId })
 
-    private suspend fun persist() {
-        savedCount.value = state.sessions.size + state.rithmic.size
+    private suspend fun persist(): Boolean {
+        savedCount.value = state.sessions.size + state.rithmic.size + if (state.hyperpropKey != null) 1 else 0
         try {
             store?.write(Json.encodeToString(state))
             if (saveFailed) message.value = null
             saveFailed = false
+            return true
         }
         catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { saveFailed = true; message.value = "登录状态保存失败，当前连接仍可使用。请检查设备存储后重试。" }
+        catch (_: Exception) { saveFailed = true; message.value = "登录状态保存失败，当前连接仍可使用。请检查设备存储后重试。"; return false }
     }
 
     private class RestoreTask(val brokerId: String, val label: String, val expiredMessage: String?, val establish: suspend ((String) -> Unit) -> BrokerPlugin)
@@ -124,7 +127,7 @@ class SavedTradovateAccounts(
                 }
             }
             storage.withLock { if (saveFailed) persist() }
-            savedCount.value = state.sessions.size + state.rithmic.size
+            savedCount.value = state.sessions.size + state.rithmic.size + if (state.hyperpropKey != null) 1 else 0
             val (tasks, preferredBrokerId) = storage.withLock {
                 val tradovate = state.sessions.map { session ->
                     RestoreTask(session.brokerId, "Tradovate ${session.environment.wire}",
@@ -177,8 +180,7 @@ class SavedTradovateAccounts(
             connect(session, { renewed ->
                 storage.withLock {
                     if (generations[session.brokerId] === generation && state.sessions.any { it.brokerId == renewed.brokerId }) {
-                        state = SavedConnections(sessions = state.sessions.filterNot { it.brokerId == renewed.brokerId } + renewed,
-                            brokerId = state.brokerId, accounts = state.accounts, rithmic = state.rithmic)
+                        state = state.copy(sessions = state.sessions.filterNot { it.brokerId == renewed.brokerId } + renewed)
                         persist()
                     }
                 }
@@ -202,8 +204,7 @@ class SavedTradovateAccounts(
         // Preserve a successful browser login even when account discovery is temporarily offline.
         storage.withLock {
             generations.remove(session.brokerId)
-            state = SavedConnections(sessions = state.sessions.filterNot { it.brokerId == session.brokerId } + session,
-                brokerId = session.brokerId, accounts = state.accounts, rithmic = state.rithmic)
+            state = state.copy(sessions = state.sessions.filterNot { it.brokerId == session.brokerId } + session, brokerId = session.brokerId)
             message.value = null
             unreadable = false
             initialized = true
@@ -220,8 +221,7 @@ class SavedTradovateAccounts(
         registry.register(broker)
         storage.withLock {
             val kept = state.rithmic.filterNot { it.brokerId == credentials.brokerId }
-            state = SavedConnections(sessions = state.sessions, brokerId = credentials.brokerId, accounts = state.accounts,
-                rithmic = if (remember) kept + credentials else kept)
+            state = state.copy(brokerId = credentials.brokerId, rithmic = if (remember) kept + credentials else kept)
             message.value = null
             if (remember || !unreadable) { unreadable = false; initialized = true; persist() }
         }
@@ -229,12 +229,33 @@ class SavedTradovateAccounts(
     }
 
     suspend fun select(brokerId: String, accountId: String? = null) = operations.withLock { storage.withLock {
-        state = SavedConnections(sessions = state.sessions, brokerId = brokerId,
-            accounts = if (accountId == null) state.accounts else state.accounts + (brokerId to accountId), rithmic = state.rithmic)
+        state = state.copy(brokerId = brokerId,
+            accounts = if (accountId == null) state.accounts else state.accounts + (brokerId to accountId))
         if (!unreadable && (loaded || state.sessions.isNotEmpty() || state.rithmic.isNotEmpty())) persist()
     } }
 
     suspend fun retry() { operations.withLock { loaded = false }; restore() }
+
+    /** The key never goes into UI state or an unencrypted settings file. */
+    internal suspend fun hyperpropKey(): String? {
+        restore()
+        return storage.withLock { if (unreadable) null else state.hyperpropKey }
+    }
+
+    /** Persist only a successfully verified key, preserving every existing saved login. */
+    internal suspend fun saveHyperpropKey(key: String?): Boolean {
+        restore()
+        return operations.withLock { storage.withLock {
+            if (store == null || unreadable) return@withLock false
+            val previous = state
+            state = state.copy(hyperpropKey = key)
+            if (persist()) true else {
+                state = previous
+                savedCount.value = state.sessions.size + state.rithmic.size + if (state.hyperpropKey != null) 1 else 0
+                false
+            }
+        } }
+    }
 
     suspend fun forgetAll(): Boolean = operations.withLock {
         storage.withLock clear@{
@@ -244,6 +265,7 @@ class SavedTradovateAccounts(
             generations.clear()
             state.sessions.forEach { session -> registry.unregister(session.brokerId) }
             state.rithmic.forEach { credentials -> registry.unregister(credentials.brokerId) }
+            if (state.hyperpropKey != null) registry.unregister(HYPERPROP_BROKER_ID)
             state = SavedConnections()
             savedCount.value = 0
             restoredBrokerId.value = null
