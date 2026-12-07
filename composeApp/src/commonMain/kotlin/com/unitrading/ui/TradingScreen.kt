@@ -57,6 +57,8 @@ import com.unitrading.chart.ChartToggle
 import com.unitrading.chart.ChartToolbar
 import com.unitrading.chart.ChartStyleMenu
 import com.unitrading.chart.ChartChrome
+import com.unitrading.chart.ChartPineState
+import com.unitrading.chart.LocalChartPineState
 import com.unitrading.chart.ChartPaneSynchronization
 import com.unitrading.chart.ChartSyncWorkspace
 import com.unitrading.chart.ChartOrderActions
@@ -93,6 +95,19 @@ private class CandleSnapshotKey(private val candles: List<Candle>) {
     override fun hashCode() = 0
 }
 private class SessionResult(val candles: List<Candle>, val notice: String?)
+private data class TabHistoryKey(val symbol: String, val timeframe: Timeframe, val regular: Boolean, val revision: Long)
+
+private class OpenChartData(val pine: ChartPineState) {
+    var history: Pair<TabHistoryKey, DesktopOlderHistory>? = null
+    val warmup = PineWarmupCache()
+
+    fun release() {
+        pine.clear()
+        warmup.clear()
+        history?.second?.dispose()
+        history = null
+    }
+}
 
 @Composable
 private fun displayedChartHistory(plugin: BrokerPlugin, symbol: String, timeframe: Timeframe, regular: Boolean, revision: Long): SessionResult {
@@ -590,6 +605,19 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val pineCrossRequests = remember(plugin) { mutableStateMapOf<String, Set<Pair<String, Timeframe>>>() }
         val pineWarmupLimits = remember(plugin) { mutableStateMapOf<String, Int>() }
         val pineFootprintCharts = remember(plugin) { mutableStateMapOf<String, Boolean>() }
+        val openChartData = remember(plugin) { mutableMapOf<String, OpenChartData>() }
+        val openChartIds = (listOf(MAIN_CHART) + chartOrder).flatMap(::splitIds).toSet()
+        LaunchedEffect(plugin, openChartIds) {
+            val closed = openChartData.keys.toSet() - openChartIds
+            closed.forEach { id ->
+                openChartData.remove(id)?.release()
+                pineSecurityRequests.remove(id)
+                pineCrossRequests.remove(id)
+                pineWarmupLimits.remove(id)
+                pineFootprintCharts.remove(id)
+            }
+        }
+        DisposableEffect(plugin) { onDispose { openChartData.values.forEach(OpenChartData::release) } }
         val timeCharts = watchedCharts.filter { rangeTicksFor(it.id) == null }
         val securityCharts = timeCharts.flatMap { slot ->
             pineSecurityRequests[slot.id].orEmpty().map { frame -> slot.copy(timeframe = frame) } +
@@ -1206,7 +1234,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 // the chart surface and never dims it, the dock measured alongside the chart, or a dialog.
                 val chartFirst = compact && mobileTab == 1 && !showOrderFlow
                 val unifiedChartBar = desktop || (tablet && chartFirst)
-                val orderLayout = tradingPreferences.orderPanelLayout
+                val orderLayout = tradingPreferences.orderPanelLayout.forScreen(phoneScreen)
+                val keyboardTrading = !phoneScreen && tradingPreferences.keyboardTrading
                 val useOrderPopup = orderLayout == OrderPanelLayout.POPUP
                 // Context-menu orders use the right-hand ticket even in a narrower desktop/tablet workspace.
                 var contextOrderSidebar by remember { mutableStateOf(false) }
@@ -1452,6 +1481,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val layerStates = remember(plugin) { mutableMapOf<String, ChartLayerState>() }
                 fun layersFor(id: String) = layerStates.getOrPut(id) { ChartLayerState(historyVisible) }
                 val chartView: @Composable (String, Modifier, Boolean) -> Unit = { chartId, m, shared ->
+                    val chartData = remember(openChartData, chartId) { openChartData.getOrPut(chartId) { OpenChartData(ChartPineState(scope)) } }
                     val active = chartId == workingChart
                     val chartWorkspace = workspaceOf(chartId)
                     val synchronization = if (shared && layoutOf(chartWorkspace).count > 1) {
@@ -1513,31 +1543,28 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val pineCrossFeeds = pineCrossRequests[chartId].orEmpty().associateWith { (symbol, frame) ->
                         key(symbol, frame) { displayedChartHistory(plugin, symbol, frame, regularSession, market.revision).candles }
                     }
-                    DisposableEffect(plugin, chartId) {
-                        onDispose {
-                            pineSecurityRequests.remove(chartId)
-                            pineCrossRequests.remove(chartId)
-                            pineWarmupLimits.remove(chartId)
-                            pineFootprintCharts.remove(chartId)
+                    val historyKey = TabHistoryKey(shownInstrument.symbol, shownTimeframe, regularSession, resetRevision)
+                    val olderHistory = if (rangeBars != null) null else remember(chartData, historyKey) {
+                        chartData.history?.takeIf { it.first == historyKey }?.second
+                            ?: DesktopOlderHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, scope,
+                                useCache = cacheProvider == CandleCacheProvider.TRADOVATE, writeCache = { span, bars, regular ->
+                                runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
+                                    plugin.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
+                                }
+                            })
+                    }
+                    SideEffect {
+                        if (chartData.history?.second !== olderHistory) {
+                            chartData.history?.second?.dispose()
+                            chartData.history = olderHistory?.let { historyKey to it }
                         }
+                        olderHistory?.retainDisplaced(sessionResult.candles)
                     }
-                    val olderHistory = if (rangeBars != null) null else remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession, resetRevision) {
-                        DesktopOlderHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, scope,
-                            useCache = cacheProvider == CandleCacheProvider.TRADOVATE, writeCache = { span, bars, regular ->
-                            runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
-                                plugin.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
-                            }
-                        })
-                    }
-                    if (olderHistory != null) {
-                        DisposableEffect(olderHistory) { onDispose { olderHistory.dispose() } }
-                        SideEffect { olderHistory.retainDisplaced(sessionResult.candles) }
-                    }
-                    val shownCandles = remember(sessionResult.candles, olderHistory?.older) {
+                    val shownCandles = remember(sessionResult.candles, olderHistory, olderHistory?.older) {
                         olderHistory?.displayed(sessionResult.candles) ?: sessionResult.candles
                     }
                     val pineWarmup = rememberPineWarmup(plugin.takeIf { market.connected }?.let { it to resetRevision },
-                        shownInstrument.symbol, shownTimeframe, regularSession, pineWarmupLimits[chartId] ?: 0, shownCandles) { frame, from, until ->
+                        shownInstrument.symbol, shownTimeframe, regularSession, pineWarmupLimits[chartId] ?: 0, shownCandles, chartData.warmup) { frame, from, until ->
                         plugin.historicalRange(shownInstrument.symbol, frame, from, until)
                     }
                     val pineTape = if (active && pineFootprintCharts[chartId] == true) plugin.orderFlow?.collectAsState()?.value else null
@@ -1599,7 +1626,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         onKeyboardEntryOrder = { side, kind, price -> onActive { orderFromChart(side, kind, price, fromKeys = true) } },
                         estimateStandalone = { order, price -> displayedSession?.previewOrderChange(order.id, price, order.request.lotsHundredths) ?: OrderPreview(null) },
                         onStandalone = { order, price -> onActive { changeAlone(order, price, order.request.lotsHundredths, fromChart = true) } },
-                        tradingKeys = tradingPreferences.tradingKeys.takeIf { tradingPreferences.keyboardTrading && OrderKind.MARKET in plugin.capabilities.orderKinds },
+                        tradingKeys = tradingPreferences.tradingKeys.takeIf { keyboardTrading && OrderKind.MARKET in plugin.capabilities.orderKinds },
                         instantOrders = skipConfirmation,
                         stopRequiredForSizing = sizeByRisk,
                         attachedProtection = listOfNotNull("SL".takeIf { brackets.controls(true) }, "TP".takeIf { brackets.controls(false) })
@@ -1626,6 +1653,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         else if (!tablet && (!chartCompact || drawings.toolbarOpen)) com.unitrading.chart.drawing.DrawingToolbar(drawings, chartIndicatorSettings.indicators.size,
                             { scope.launch { indicatorController.apply(com.unitrading.app.IndicatorSettings()) } })
                     }
+                    CompositionLocalProvider(LocalChartPineState provides chartData.pine) {
                     TradingChart("$brokerId/$displayedAccountId/${plugin.hashCode()}", shownInstrument, shownQuote, shownCandles, shownTimeframe, { frame -> selectTimeframe(chartId, frame) },
                         displayedAccount.positions.filter { it.symbol == shownExecution },
                         displayedAccount.trades.filter { it.symbol == shownExecution },
@@ -1659,7 +1687,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             desktopAxisStyle = desktopStyle, tabletCompactAxis = tablet,
                             showDrawingToolbarToggle = !workspaceFullscreen(chartWorkspace), showNavigation = !desktopStyle || tablet,
                             statusQuote = shownInstrument.priceSymbol?.let { market.quotes[it] },
-                            showWatermark = desktopStyle && chartPreferences.showChartWatermark,
+                            showWatermark = chartPreferences.showChartWatermark,
                             tradingDayDivider = chartPreferences.tradingDayDivider,
                             chartTimeZone = chartPreferences.chartTimeZone, sessionNotice = sessionResult.notice,
                             historyNotice = rangeNotice ?: olderHistory?.notice,
@@ -1667,6 +1695,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
                             regularSession = regularSession,
                             marketDataSource = plugin,
+                            pineHistoryRevision = resetRevision,
                             pineSecurityFeeds = pineSecurityFeeds,
                             pineLibraries = pineLibraries,
                             pineWarmup = pineWarmup,
@@ -1721,7 +1750,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onDeleteIndicator = { id -> scope.launch { indicatorController.update { items -> items.filterNot { it.id == id } } } },
                             objectLayers = runtime.objectLayersForChart(chartId),
                             onDrawingPositionOrder = { drawing -> onActive { orderFromPositionDrawing(drawing) } },
-                            keyboardTrading = tradingPreferences.keyboardTrading,
+                            keyboardTrading = keyboardTrading,
                             phoneContextMenu = phoneScreen,
                             compactContextMenu = tablet,
                             onOpenOrderAt = if (OrderKind.LIMIT !in plugin.capabilities.orderKinds) null else { price: Long -> onActive {
@@ -1743,6 +1772,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     phoneAccountRestore()
                                 }
                             }))
+                    }
 
                     }
                     if (!desktop && active && showDom) {
@@ -1826,18 +1856,20 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                         }, singleRow = singleLine)
-                    if (replaySetup) ReplaySetupDialog(plugin, runtime.replayHistory, catalog.instruments, selectedInstrument, chartPreferences.chartTimeZone,
+                    if (replaySetup) ReplaySetupDialog(plugin, runtime.replayHistory, catalog.instruments, selectedInstrument,
+                        chartPreferences.replayTimeZone ?: chartPreferences.chartTimeZone,
                         market.simulatedTimeMs, selectedFrame,
                         tablet = tablet, cacheAvailable = desktopStyle,
                         onGuideFinished = if (desktopStyle && (forceReplayGuide || InterfaceGuide.REPLAY_SETUP !in tradingPreferences.viewedGuides))
                             ({ finishGuide(InterfaceGuide.REPLAY_SETUP) }) else null,
+                        saveReplayTimeZone = runtime.chartPreferences::setReplayTimeZone,
                         onDismiss = { replaySetup = false; forceReplayGuide = false }, onReady = { ready ->
                             replaySetup = false
                             replayPrepared = ready
                             val chosen = ready.instruments.firstOrNull { it.symbol == selectedInstrument.symbol } ?: ready.instruments.first()
                             val replayRegular = chartPreferences.sessionForChart(target) == ChartSession.REGULAR
                             replayInput = ReplayInput(chosen, ready.initialFrame, replayRegular,
-                                chartPreferences.chartTimeZone, ready.windows.getValue(chosen.symbol).candles, indicatorSettings.indicators.toList(),
+                                ready.zone, ready.windows.getValue(chosen.symbol).candles, indicatorSettings.indicators.toList(),
                                 Timeframe.M1, ready.instruments, intervals, priceAxis, skipConfirmation, ready.riskConfig,
                                 minuteReplay = true, startTimeMs = ready.range.start,
                                 minuteWindows = ready.windows)
@@ -1847,6 +1879,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     if (ready != null && input != null) {
                         HistoricalReplayDialog(input, records = runtime.replayRecords, intervals = intervals, tablet = tablet, phone = phoneScreen,
                             indicatorLibrary = runtime.indicatorLibrary,
+                            saveReplayTimeZone = runtime.chartPreferences::setReplayTimeZone,
                             tradingDayDivider = chartPreferences.tradingDayDivider, drawingDefaults = runtime.drawingLibrary,
                             globalDrawings = runtime.globalDrawings, historyError = ready.warnings.takeIf { it.isNotEmpty() }?.joinToString("；"),
                             onGuideFinished = if (desktopStyle && (forceReplayGuide || InterfaceGuide.REPLAY_CONTROLS !in tradingPreferences.viewedGuides))
@@ -1883,13 +1916,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 ChartSplitWorkspace(layoutOf(workspace), selected, { id, cellModifier -> chartView(id, cellModifier, true) },
                                     Modifier.weight(1f).fillMaxHeight(), chartId = { id ->
                                         if (id == "main") workspace else cellId(workspace, id.removePrefix("split").toInt())
-                                    }, ratiosOverride = workspaceRatios[workspace], favoriteDrawings = currentDrawings)
+                                    }, ratiosOverride = workspaceRatios[workspace], favoriteDrawings = currentDrawings, showFrames = !phoneScreen)
                             }
                         }
                     }
                 }
                 val chart: @Composable (Modifier) -> Unit = { m ->
-                    if (!splitAvailable) chartView(MAIN_CHART, m, false)
+                    if (!splitAvailable) chartView(MAIN_CHART, if (phoneScreen) m else m.chartFrame(), false)
                     else workspaceView(if (chartWindowsShown) selectedWorkspace else MAIN_CHART, m, false)
                 }
                 // Notifications occupy overlay space, never alter chart/panel constraints, and do not dim the workspace.
@@ -1927,8 +1960,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     if (edit == null) IndicatorPickerDialog(controller, runtime.indicatorLibrary) { showIndicators = false }
                     else IndicatorSettingsDialog(controller, edit.first, edit.second, pineLibraries) { showIndicators = false; editingIndicator = null }
                 }
-                if (showOrder || popupVisible) {
-                    // The phone's popup closes the way the dock minimizes: by its close button, by back or by a tap beside
+                if (!phoneScreen && (showOrder || popupVisible)) {
+                    // The compact popup closes the way the dock minimizes: by its close button, by back or by a tap beside
                     // it, the draft stays on the chart and "下单" opens it again. Only "取消订单" drops it.
                     val dismissOrder: () -> Unit = { if (popupVisible) orderPanelState = MobileOrderPanelState.MINIMIZED else if (!busy) showOrder = false }
                     Dialog(onDismissRequest = dismissOrder) {
@@ -1937,14 +1970,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             OrderTicket(instrument, quote, plugin.capabilities, draft, ::changeDraft, preview, busy, {
                                 if (popupVisible) reviewMobileOrder()
                                 else request?.let { reviewTrade(Confirmation.Place(it)); showOrder = false }
-                            }, Modifier.widthIn(max = if (popupVisible && phoneScreen) 340.dp else 420.dp)
-                                .fillMaxHeight(if (popupVisible && phoneScreen) .78f else .94f).imePadding().testTag("order-popup"), environment = environment, capacity = capacity,
+                            }, Modifier.widthIn(max = 420.dp)
+                                .fillMaxHeight(.94f).imePadding().testTag("order-popup"), environment = environment, capacity = capacity,
                                 onRefreshCapacity = refreshCapacity, skipConfirmation = skipConfirmation, onClose = dismissOrder,
                                 brackets = brackets, bracketOrder = request,
                                 onChartAdjust = if (popupVisible) dismissOrder else null,
                                 orderNotice = if (popupVisible) orderNotice else ({}),
                                 onDiscard = if (popupVisible) ({ closeOrder() }) else null,
-                                accountName = accountName, compactFloating = popupVisible && phoneScreen, market = market, platformName = loginName)
+                                accountName = accountName, market = market, platformName = loginName)
                         }
                         if (popupVisible && desktopStyle) shownNotice()?.let { current ->
                             FloatingNoticeCard(current, "trade-notice", { dismissNotice(current) },
@@ -2818,7 +2851,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 onActivity = { showActivity = true }, onConnect = { showConnection = true }, onDisconnect = ::disconnectCurrent,
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
                                 modifier = Modifier.weight(1f).fillMaxWidth(), onConnectRithmic = connectRithmic, barActions = { barStatus() }, updates = updates,
-                                showOrderLayout = !nativeDesktop && !tablet, showChartSessionControls = !desktopStyle || !splitAvailable,
+                                showOrderLayout = !nativeDesktop && !tablet, phone = phoneScreen, showChartSessionControls = !desktopStyle || !splitAvailable,
                                 showDesktopExitSetting = nativeDesktop, showReplayCache = desktopStyle,
                                 onWorkspaceGuide = if (desktopStyle) ::reopenWorkspaceGuide else null,
                                 onReplayGuide = if (desktopStyle && splitAvailable) ::reopenReplayGuide else null)
@@ -2844,7 +2877,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 onActivity = { showActivity = true }, onConnect = { showConnection = true }, onDisconnect = ::disconnectCurrent,
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
                                 modifier = Modifier.fillMaxSize(), onClose = { showSettings = false }, onConnectRithmic = connectRithmic, updates = updates,
-                                showOrderLayout = !nativeDesktop && !tablet, showChartSessionControls = !desktopStyle || !splitAvailable,
+                                showOrderLayout = !nativeDesktop && !tablet, phone = phoneScreen, showChartSessionControls = !desktopStyle || !splitAvailable,
                                 showDesktopExitSetting = nativeDesktop, showReplayCache = desktopStyle,
                                 onWorkspaceGuide = if (desktopStyle) ::reopenWorkspaceGuide else null,
                                 onReplayGuide = if (desktopStyle && splitAvailable) ::reopenReplayGuide else null)

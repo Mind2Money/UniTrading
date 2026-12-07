@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 手机 K 线图使用无边框布局，可在「外观与图表」打开商品代码与周期水印。手机下单界面保留上滑面板和停靠下单栏，旧的独立弹窗设置会打开上滑面板。键盘下单设置继续用于桌面和平板。
+- 创建回放时可指定开始日期、小时和分钟。回放时区独立保存，播放中切换时区会更新回放时钟与图表时间轴。
+- 切换图表标签页时，保留各页的已加载 K 线、Pine 运行状态和跨周期订阅。行情短暂为空时继续显示该图表已加载的历史。
 - 在 Pine 指标页加入 66 个 TradingView 内置 v6 源码和随附的 FVG MTF v6，支持按名称或缩写搜索。已保存指标可从列表删除，点击名称仍可添加到图表。Pine 设置显示源码中的参数、分组、选项和说明。
 - 同一图表切换子账户时复用 Pine 的运行状态和历史计算。桌面右键与手机、平板长按菜单提供「一键推保本」，直接提交将现有止损改到持仓入场价。
 - 扩展 Pine v6 数组、矩阵和表格，支持统计、搜索、矩阵分解及单元格属性更新。读取图表类型和可见 K 线时间，校验 248 个内置 API 名称。
@@ -57,6 +60,9 @@
 
 ## English
 
+- Use a frameless chart on phones and show the symbol and interval watermark when enabled. The phone order editor offers the sheet and dock. Saved popup preferences open the sheet on phones. Keyboard trading stays available on desktops and tablets.
+- Choose a start date, hour, and minute when creating a replay. Save the replay time zone independently and apply a time-zone change to the replay clock and chart axis during playback.
+- Retain loaded candles, Pine interpreter state, and cross-timeframe subscriptions when switching chart tabs. Keep the displayed history while a feed briefly returns an empty snapshot.
 - Bundle 66 TradingView built-in v6 indicators and the supplied FVG MTF v6. Search by name or abbreviation, add scripts by clicking their name, and delete saved copies from the catalog. Pine settings display the source's parameter labels, groups, options, and help.
 - Keep Pine calculation state and historical results when switching subaccounts on the same chart. Use the break-even command in the desktop right-click or phone and tablet long-press menus to move an existing stop to the position's entry price.
 - Expand Pine v6 array, matrix, and table operations with statistics, searches, matrix factorizations, and cell setters. Expose the chart type and visible bar times and verify 248 built-in API names.

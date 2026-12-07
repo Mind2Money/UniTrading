@@ -117,9 +117,11 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     indicatorLibrary: IndicatorLibrary? = null,
     tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
     onGuideFinished: (() -> Unit)? = null,
+    saveReplayTimeZone: suspend (ChartTimeZone) -> Boolean = { true },
     onDismiss: () -> Unit) {
     var selected by remember(input) { mutableStateOf(input.instrument) }
     var fineSnapshot by remember(input) { mutableStateOf<List<Candle>?>(null) }
+    var displayZone by remember(input) { mutableStateOf(input.zone) }
     // Unsaved completed runs belong to this replay window, even after a restart or symbol change.
     val temporaryRecords = remember(input) { mutableStateListOf<ReplayRecord>() }
     val window = input.minuteWindows[selected.symbol]
@@ -170,6 +172,9 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
                         records = records, temporaryRecords = temporaryRecords, intervals = intervals, tablet = tablet, phone = phone,
                         indicatorLibrary = indicatorLibrary,
                         tradingDayDivider = tradingDayDivider,
+                        displayZone = displayZone, selectDisplayZone = { zone ->
+                            saveReplayTimeZone(zone).also { if (it) displayZone = zone }
+                        },
                         fullscreen = fullscreen, onFullscreenChange = { fullscreen = it }, onDismiss = onDismiss)
                 }
             }
@@ -186,6 +191,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     minutePage: ReplayMinuteLoader?,
     temporaryRecords: MutableList<ReplayRecord>, intervals: IntervalOptions, tablet: Boolean, phone: Boolean, indicatorLibrary: IndicatorLibrary?,
     tradingDayDivider: TradingDayDividerSettings,
+    displayZone: ChartTimeZone, selectDisplayZone: suspend (ChartTimeZone) -> Boolean,
     fullscreen: Boolean, onFullscreenChange: (Boolean) -> Unit, onDismiss: () -> Unit) {
     val initialMark = initialBars[(initialBars.size - 100).coerceIn(0, initialBars.lastIndex)].takeIf { input.startTimeMs == null }
     val series = remember(input, initialBars) {
@@ -306,6 +312,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     val beforeStart = playhead == null
     val replayTime = clockTime()
     val replayEnd = visibleUntil()
+    val replayZoneLabel = displayZone.labelAt(replayTime)
+    var chooseTimeZone by remember { mutableStateOf(false) }
+    val zoneChoices = remember { ChartTimeZone.entries.sortedBy { it.fixedOffsetHours != null } }
     val canStep = products.any { it.moreAhead || it.bars.last().timeMs >= (playhead?.plus(1) ?: startTime) } &&
         !risk.failed && !risk.targetReached
     // The shared minute clock always matches every selected product. A chart's RTH filter is display-only in split replay.
@@ -954,12 +963,33 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(start = 4.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AppLogo(24.dp, Modifier.testTag("replay-header-logo"))
-                    Text("历史回放 · 本地模拟", style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    Text(if (phone) "历史回放" else "历史回放 · 本地模拟", style = MaterialTheme.typography.titleMedium, maxLines = 1)
                     Text("${spec.symbol} · 图表 ${chartFrame.label} · 推进 ${selectedStep.label}", Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                    Text(chartBarDateTime(replayTime, sourceFrame, input.zone.zoneId),
-                        Modifier.guideAnchor(GuideTarget.REPLAY_CLOCK).testTag("replay-clock"),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(chartBarDateTime(replayTime, sourceFrame, displayZone.zoneId),
+                            Modifier.guideAnchor(GuideTarget.REPLAY_CLOCK).testTag("replay-clock"),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        Text(replayZoneLabel, style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    }
+                    Box {
+                        IconButton(onClick = { chooseTimeZone = true }, modifier = Modifier.size(36.dp).testTag("replay-clock-zone")) {
+                            Icon(AppIcons.Language, "回放时区", Modifier.size(18.dp))
+                        }
+                        DropdownMenu(chooseTimeZone, { chooseTimeZone = false }, Modifier.widthIn(min = 208.dp).heightIn(max = 352.dp)) {
+                            for (zone in zoneChoices) {
+                                if (zone == ChartTimeZone.UTC_MINUS_12) HorizontalDivider()
+                                DropdownMenuItem(text = { Text(zone.labelAt(replayTime)) },
+                                    leadingIcon = { RadioButton(zone == displayZone, onClick = null) },
+                                    modifier = Modifier.testTag("replay-timezone-${zone.name}"),
+                                    onClick = {
+                                        chooseTimeZone = false
+                                        scope.launch { if (!selectDisplayZone(zone)) message = "回放时区保存失败，请重试" }
+                                    })
+                            }
+                        }
+                    }
                     ActionIcon(AppIcons.Close, "关闭回放", "replay-close", modifier = Modifier.size(36.dp), iconSize = 18.dp) {
                         playing = false; if (started) confirmExit = true else onDismiss()
                     }
@@ -1248,7 +1278,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     pineCrossFeeds = pineCrossFeeds, pineCrossUnavailable = pineCrossUnavailable,
                                     pineReplayCrossPartialFrames = pineCrossPartial,
                                     onPineCrossRequests = { pineCrossRequests = it },
-                                    showNavigation = false, showWatermark = true, chartTimeZone = input.zone,
+                                    showNavigation = false, showWatermark = true, chartTimeZone = displayZone, chartTimeZoneLabel = replayZoneLabel,
                                     tradingDayDivider = tradingDayDivider, regularSession = cellRegular))
                             if (!useSource && visible.isEmpty()) Surface(Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.small,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -1265,7 +1295,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 Text("日线历史 · 仅显示已完成 K 线", Modifier.align(Alignment.BottomStart).padding(8.dp),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                         }
-                    }, Modifier.weight(1f).fillMaxHeight(), favoriteDrawings = drawings)
+                    }, Modifier.weight(1f).fillMaxHeight(), favoriteDrawings = drawings, showFrames = !phone)
                     }
 
                 }

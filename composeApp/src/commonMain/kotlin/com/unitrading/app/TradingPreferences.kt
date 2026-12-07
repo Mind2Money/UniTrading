@@ -26,7 +26,12 @@ enum class InterfaceGuide { WORKSPACE, SETTINGS, REPLAY_SETUP, REPLAY_CONTROLS }
 enum class OrderPanelLayout(val label: String, val summary: String) {
     SHEET("上滑面板", "从底部上滑，可拖动收起"),
     DOCKED("停靠下单栏", "停在图表下方或右侧，不遮挡 K 线"),
-    POPUP("独立弹窗", "在对话框中下单"),
+    POPUP("独立弹窗", "在对话框中下单");
+
+    internal fun availableOn(phone: Boolean): Boolean = !phone || this != POPUP
+
+    /** Saved popup preferences still work in desktop windows. Phones open the sheet in their place. */
+    internal fun forScreen(phone: Boolean): OrderPanelLayout = if (availableOn(phone)) this else SHEET
 }
 
 /**

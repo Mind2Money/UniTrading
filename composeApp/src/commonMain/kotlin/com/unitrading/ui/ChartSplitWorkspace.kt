@@ -169,21 +169,26 @@ internal fun ChartSplitWorkspace(
     chartId: (String) -> String = { it },
     ratiosOverride: MutableMap<String, Float>? = null,
     favoriteDrawings: ChartDrawings? = null,
+    showFrames: Boolean = true,
 ) {
-    val colors = MaterialTheme.colorScheme
     val defaultRatios = remember { mutableStateMapOf<String, Float>() }
     val ratios = ratiosOverride ?: defaultRatios
     Box(modifier.testTag("split-workspace")) {
         ChartSplitContent(layout, layout.panes, "", ratios) { path ->
             val id = chartId(layout.cellId(path))
-            Box(Modifier.fillMaxSize().border(1.dp,
-                if (id == activeChart && layout.count > 1) colors.primary else colors.outlineVariant)
-                .clipToBounds().testTag("split-cell-$id")) {
+            val frame = if (showFrames) Modifier.chartFrame(active = id == activeChart && layout.count > 1) else Modifier
+            Box(Modifier.fillMaxSize().then(frame).clipToBounds().testTag("split-cell-$id")) {
                 key(id) { chart(id, Modifier.fillMaxSize()) }
             }
         }
         favoriteDrawings?.let { WorkspaceFavoriteDrawingsBar(it) }
     }
+}
+
+@Composable
+internal fun Modifier.chartFrame(active: Boolean = false): Modifier {
+    val colors = MaterialTheme.colorScheme
+    return border(1.dp, if (active) colors.primary else colors.outlineVariant)
 }
 
 @Composable

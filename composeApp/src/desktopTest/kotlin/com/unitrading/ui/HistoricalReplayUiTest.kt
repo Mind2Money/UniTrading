@@ -186,6 +186,24 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("replay-next").assertIsNotEnabled()
     }
 
+    @Test fun changingTheReplayClockZoneKeepsTheCurrentBarAndNextStep() {
+        val market = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000)
+        val start = requireNotNull(com.unitrading.chart.parseChartTime("2026-07-06 14:30", "UTC"))
+        val bars = List(2) { Candle(start + it * Timeframe.M1.millis, 10_000, 10_025, 9_975, 10_000) }
+        compose.setContent { TradingTheme {
+            HistoricalReplayDialog(ReplayInput(market, Timeframe.M1, false, ChartTimeZone.SHANGHAI,
+                bars, emptyList(), startTimeMs = start)) {}
+        } }
+        awaitReplay()
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 22:30")
+        compose.onNodeWithTag("replay-next").performClick()
+        compose.onNodeWithTag("replay-clock-zone").performClick()
+        compose.onNodeWithTag("replay-timezone-CHICAGO").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 09:30")
+        compose.onNodeWithTag("replay-next").performClick()
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 09:31")
+    }
+
     @Test fun continuousHistoryNoticeIsHiddenButErrorsRemainVisible() {
         assertEquals(null, visibleReplayHistoryError("@MCL：券商连续历史的拼接或复权规则未确认"))
         assertEquals("读取历史失败", visibleReplayHistoryError("@MCL：券商连续历史的拼接或复权规则未确认；读取历史失败"))

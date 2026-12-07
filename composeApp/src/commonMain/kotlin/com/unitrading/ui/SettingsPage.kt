@@ -64,6 +64,7 @@ internal fun SettingsPage(
     barActions: @Composable RowScope.() -> Unit = {},
     updates: AppUpdates? = null,
     showOrderLayout: Boolean = true,
+    phone: Boolean = false,
     showChartSessionControls: Boolean = true,
     showDesktopExitSetting: Boolean = false,
     showReplayCache: Boolean = false,
@@ -102,6 +103,7 @@ internal fun SettingsPage(
     var accountsExpanded by rememberSaveable { mutableStateOf(false) }
     val scroll = rememberScrollState()
     var chooseOrderLayout by remember { mutableStateOf(false) }
+    val orderLayout = tradingPreferences.orderPanelLayout.forScreen(phone)
     var chooseChartTimeZone by remember { mutableStateOf(false) }
     var chooseChartSession by remember { mutableStateOf(false) }
     var editTradingDayDivider by remember { mutableStateOf(false) }
@@ -125,7 +127,7 @@ internal fun SettingsPage(
     val showRisk = riskUnreadable || tradingChild != null
     val settingsGuideSteps = if (showSettingsGuide) buildList {
         add(settingsGuideStep("账户与连接", "添加或重新连接 Tradovate、Rithmic，查看当前登录与子账户状态。", GuideTarget.SETTINGS_ACCOUNT))
-        add(settingsGuideStep("交易", "管理交易确认、键盘快捷键与成交音效。", GuideTarget.SETTINGS_TRADING))
+        add(settingsGuideStep("交易", if (phone) "管理交易确认与成交音效。" else "管理交易确认、键盘快捷键与成交音效。", GuideTarget.SETTINGS_TRADING))
         if (showRisk) add(settingsGuideStep("子账户风控", "查看并管理所选子账户的风控规则。", GuideTarget.SETTINGS_RISK))
         add(settingsGuideStep("外观与图表", "更改主题、图表时区、水印和交易日分割线。可管理 Tradovate 图表 K 线缓存。" +
             if (showReplayCache) "回放 K 线缓存有独立的保留和清理设置。" else "", GuideTarget.SETTINGS_APPEARANCE))
@@ -188,7 +190,7 @@ internal fun SettingsPage(
                 }
 
                 SettingsSection("交易", GuideTarget.SETTINGS_TRADING) {
-                    if (showOrderLayout) SettingsRow("下单界面", "手机和紧凑窗口 · ${tradingPreferences.orderPanelLayout.label}", AppIcons.ViewQuilt, "settings-order-layout",
+                    if (showOrderLayout) SettingsRow("下单界面", orderLayout.label, AppIcons.ViewQuilt, "settings-order-layout",
                         { chooseOrderLayout = true }, enabled = !busy)
                     if (showChartSessionControls) SettingsRow("图表交易时段", (if (mainRange) com.unitrading.app.ChartSession.ELECTRONIC else chartPreferences.sessionForChart("main")).label, AppIcons.History, "settings-chart-session",
                         { chooseChartSession = true }, navigates = true)
@@ -205,21 +207,23 @@ internal fun SettingsPage(
                             .testTag("settings-skip-confirmation"),
                         colors = settingsRowColors(),
                     )
-                    ListItem(
-                        headlineContent = { Text("键盘下单") },
-                        supportingContent = { Text(keyboardTradingSummary(tradingPreferences, brackets), Modifier.testTag("settings-keyboard-trading-summary")) },
-                        leadingContent = { Icon(AppIcons.Keyboard, contentDescription = null) },
-                        trailingContent = { Switch(tradingPreferences.keyboardTrading, onCheckedChange = null, enabled = !savingTradingPreferences) },
-                        modifier = Modifier.toggleable(tradingPreferences.keyboardTrading, enabled = !savingTradingPreferences, role = Role.Switch,
-                            onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setKeyboardTrading(enabled) } })
-                            .testTag("settings-keyboard-trading"),
-                        colors = settingsRowColors(),
-                    )
-                    // Only one pair of keys trades, so the other pair keeps what it does elsewhere on the chart.
-                    if (tradingPreferences.keyboardTrading) SegmentedChoice(TradingKeys.entries, tradingPreferences.tradingKeys,
-                        { "${it.buy} 买入 / ${it.sell} 卖出" }, { "settings-trading-keys-${it.name}" },
-                        { keys -> preferenceScope.launch { runtime.tradingPreferences.setTradingKeys(keys) } },
-                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp), enabled = !savingTradingPreferences)
+                    if (!phone) {
+                        ListItem(
+                            headlineContent = { Text("键盘下单") },
+                            supportingContent = { Text(keyboardTradingSummary(tradingPreferences, brackets), Modifier.testTag("settings-keyboard-trading-summary")) },
+                            leadingContent = { Icon(AppIcons.Keyboard, contentDescription = null) },
+                            trailingContent = { Switch(tradingPreferences.keyboardTrading, onCheckedChange = null, enabled = !savingTradingPreferences) },
+                            modifier = Modifier.toggleable(tradingPreferences.keyboardTrading, enabled = !savingTradingPreferences, role = Role.Switch,
+                                onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setKeyboardTrading(enabled) } })
+                                .testTag("settings-keyboard-trading"),
+                            colors = settingsRowColors(),
+                        )
+                        // Only one pair of keys trades, so the other pair keeps its usual chart action.
+                        if (tradingPreferences.keyboardTrading) SegmentedChoice(TradingKeys.entries, tradingPreferences.tradingKeys,
+                            { "${it.buy} 买入 / ${it.sell} 卖出" }, { "settings-trading-keys-${it.name}" },
+                            { keys -> preferenceScope.launch { runtime.tradingPreferences.setTradingKeys(keys) } },
+                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp), enabled = !savingTradingPreferences)
+                    }
                     ListItem(
                         headlineContent = { Text("成交音效") },
                         // The clips are a joke feature, and the row says so.
@@ -436,33 +440,17 @@ internal fun SettingsPage(
         } }, enabled = !clearingCandles, modifier = Modifier.testTag("candle-cache-confirm-delete")) { Text(if (clearingCandles) "正在清理…" else "确认清理") } },
         dismissButton = { TextButton(onClick = { confirmCleanCandles = false }) { Text("取消") } },
     )
-    if (chooseChartTimeZone) AlertDialog(
-        onDismissRequest = { chooseChartTimeZone = false },
-        title = { Text("图表时区") },
-        text = { Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
-            Text("整数 UTC 时区", style = MaterialTheme.typography.labelMedium, color = TradingColors.Muted)
-            com.unitrading.app.ChartTimeZone.entries.forEach { zone ->
-                if (zone == com.unitrading.app.ChartTimeZone.NEW_YORK) Text("地区时区（按当地规则）", style = MaterialTheme.typography.labelMedium, color = TradingColors.Muted)
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
-                    selected = zone == chartPreferences.chartTimeZone, role = Role.RadioButton,
-                    onClick = { preferenceScope.launch { if (runtime.chartPreferences.setChartTimeZone(zone)) chooseChartTimeZone = false } }
-                ).padding(horizontal = 8.dp).testTag("settings-timezone-${zone.name}"), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(zone == chartPreferences.chartTimeZone, onClick = null)
-                    Spacer(Modifier.width(12.dp)); Text(zone.labelAt(marketTime))
-                }
-            }
-        } },
-        confirmButton = { TextButton({ chooseChartTimeZone = false }) { Text("关闭") } },
+    if (chooseChartTimeZone) ChartTimeZoneDialog("图表时区", chartPreferences.chartTimeZone, marketTime, "settings-timezone",
+        onDismiss = { chooseChartTimeZone = false },
+        onSelect = runtime.chartPreferences::setChartTimeZone,
     )
     if (chooseOrderLayout) AlertDialog(
         onDismissRequest = { if (!savingTradingPreferences) chooseOrderLayout = false },
         title = { Text("下单界面") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("适用于手机和紧凑窗口。", Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall, color = colors.Muted)
-                // Three choices that each need a line of explanation: a list, where segmented buttons would cut the text.
-                OrderPanelLayout.entries.forEach { layout ->
-                    val selected = layout == tradingPreferences.orderPanelLayout
+                OrderPanelLayout.entries.filter { it.availableOn(phone) }.forEach { layout ->
+                    val selected = layout == orderLayout
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(MaterialTheme.shapes.small)
                         .selectable(selected, enabled = !savingTradingPreferences, role = Role.RadioButton) {
                             preferenceScope.launch {

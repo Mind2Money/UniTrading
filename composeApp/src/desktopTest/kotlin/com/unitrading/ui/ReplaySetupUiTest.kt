@@ -6,11 +6,14 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.graphics.toAwtImage
 import com.unitrading.app.ChartTimeZone
+import com.unitrading.app.ChartPreferencesController
+import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.ReplayHistoryCache
 import com.unitrading.app.plus
 import com.unitrading.broker.*
 import com.unitrading.chart.ReplayDailyLoss
 import com.unitrading.chart.ReplayDrawdown
+import com.unitrading.chart.parseChartTime
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
@@ -81,6 +84,49 @@ class ReplaySetupUiTest {
         assertTrue(from < to)
         assertFalse(opened)
     }
+
+    @Test fun startTimeAndReplayZoneSetTheExactMinuteAndKeepWarmupSeparate() {
+        val base = OfflineOrderBroker(replaySymbols = true)
+        val expectedStart = assertNotNull(parseChartTime("2026-12-02 15:30", "UTC"))
+        val bars = (-1L..1L).map { Candle(expectedStart + it * Timeframe.M1.millis, 550_000, 550_025, 549_975, 550_000) }
+        val broker = object : BrokerPlugin by base {
+            override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long) =
+                HistoricalRangeResult(bars.filter { it.timeMs in startMs until endMs })
+        }
+        val store = MemorySnapshotStore()
+        val preferences = ChartPreferencesController(store)
+        val ready = AtomicReference<ReplayPrepared?>(null)
+        compose.setContent { TradingTheme {
+            ReplaySetupDialog(broker, ReplayHistoryCache(archive = base.replayArchive) { base.time }, broker.instruments, base.spec,
+                ChartTimeZone.SHANGHAI, base.time, Timeframe.M1, saveReplayTimeZone = preferences::setReplayTimeZone,
+                onDismiss = {}, onReady = { ready.set(it) })
+        } }
+        compose.onNodeWithTag("replay-setup-timezone").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-timezone-CHICAGO").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-setup-timezone-value").assertTextContains("芝加哥", substring = true)
+        compose.onNodeWithTag("replay-range-start").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-calendar-next-month").performClick()
+        compose.onNodeWithTag("replay-calendar-2026-12-02").performClick()
+        compose.onNodeWithTag("replay-start-time").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-start-hour").performTextReplacement("24")
+        compose.onNodeWithTag("replay-start-time-apply").assertIsNotEnabled()
+        compose.onNodeWithTag("replay-start-hour").performTextReplacement("09")
+        compose.onNodeWithTag("replay-start-minute").performTextReplacement("30")
+        compose.onNodeWithTag("replay-start-time-apply").performClick()
+        compose.onNodeWithTag("replay-start-time-value").assertTextContains("09:30")
+        compose.onNodeWithTag("replay-begin").performScrollTo().performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { ready.get() != null }
+        val result = assertNotNull(ready.get())
+        assertEquals(ChartTimeZone.CHICAGO, result.zone)
+        assertEquals(expectedStart, result.range.start)
+        val window = result.windows.getValue(base.spec.symbol)
+        assertEquals(listOf(bars.first()), window.before.candles)
+        assertEquals(bars.drop(1), window.after.candles)
+        val restored = ChartPreferencesController(store).preferences.value
+        assertEquals(ChartTimeZone.CHICAGO, restored.replayTimeZone)
+        assertEquals(ChartTimeZone.SHANGHAI, restored.chartTimeZone)
+    }
+
     @Test fun setupOmitsOnlyTheRequestedExplanations() {
         val broker = OfflineOrderBroker(replaySymbols = true)
         compose.setContent { TradingTheme {

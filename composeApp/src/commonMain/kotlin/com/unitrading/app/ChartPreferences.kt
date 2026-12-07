@@ -133,6 +133,7 @@ data class ChartPreferences(
     val chartRangeTicks: Map<String, Int> = emptyMap(),
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
     val workspaceSync: Map<String, ChartSyncSettings> = emptyMap(),
+    val replayTimeZone: ChartTimeZone? = null,
 ) {
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession
     fun styleForChart(chartId: String): ChartStyle = chartStyles[chartId] ?: ChartStyle.CANDLES
@@ -326,6 +327,10 @@ class ChartPreferencesController(private val store: SnapshotStore) {
 
     suspend fun setChartTimeZone(zone: ChartTimeZone): Boolean = saveMutex.withLock {
         preferences.value.chartTimeZone == zone || persist(preferences.value.copy(chartTimeZone = zone))
+    }
+
+    suspend fun setReplayTimeZone(zone: ChartTimeZone): Boolean = saveMutex.withLock {
+        preferences.value.replayTimeZone == zone || persist(preferences.value.copy(replayTimeZone = zone))
     }
 
     suspend fun setChartWatermark(visible: Boolean): Boolean = saveMutex.withLock {

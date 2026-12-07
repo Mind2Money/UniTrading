@@ -11,6 +11,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -21,13 +23,18 @@ import com.unitrading.app.TradingRuntime
 import com.unitrading.app.ThemePreset
 import com.unitrading.app.ThemeSettings
 import com.unitrading.app.ChartStyle
+import com.unitrading.app.IndicatorSettings
 import com.unitrading.broker.BrokerCatalog
+import com.unitrading.broker.BrokerPlugin
 import com.unitrading.broker.Timeframe
+import com.unitrading.chart.IndicatorConfig
+import com.unitrading.chart.IndicatorKind
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
@@ -86,6 +93,73 @@ class TabletWorkspaceTabsUiTest {
 
     @Test fun androidTabletKeepsInactiveTabsLiveAcrossRestore() = verifyLiveBackgroundTabs(ChartPlatform.ANDROID)
     @Test fun ipadKeepsInactiveTabsLiveAcrossRestore() = verifyLiveBackgroundTabs(ChartPlatform.IOS)
+
+    @Test fun returningToAPineTabKeepsItsCandlesAndRealtimeStateDuringAFeedRefresh() =
+        runDesktopComposeUiTest(width = 1440, height = 900) {
+            val base = OfflineOrderBroker()
+            var temporarilyEmpty = false
+            val broker = object : BrokerPlugin by base {
+                override fun history(symbol: String, timeframe: Timeframe) =
+                    if (temporarilyEmpty && symbol == base.spec.symbol) emptyList() else base.history(symbol, timeframe)
+            }
+            val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+            runtime.marketWatch.update(broker.descriptor.id, listOf(base.spec.symbol, base.other.symbol))
+            val indicators = listOf(
+                IndicatorConfig("tab-counter", IndicatorKind.PINE, pineSource = """
+                    //@version=6
+                    indicator("Realtime updates", overlay=true, precision=0)
+                    varip int ticks = 0
+                    if barstate.isrealtime
+                        ticks += 1
+                    plot(ticks)
+                """.trimIndent()),
+                IndicatorConfig("tab-security", IndicatorKind.PINE, pineSource = """
+                    //@version=6
+                    indicator("Higher close", overlay=true)
+                    plot(request.security("", "15", close))
+                """.trimIndent()),
+            )
+            assertTrue(runtime.indicatorsForChart("main").apply(IndicatorSettings(indicators)))
+            setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.ANDROID) {
+                Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
+            } }
+            fun ticks(): Int? = onAllNodes(hasAnyAncestor(hasTestTag("indicator-row-tab-counter")), useUnmergedTree = true)
+                .fetchSemanticsNodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }
+                .firstNotNullOfOrNull { it.text.toIntOrNull() }
+            fun firstVisible() = onNodeWithTag("trading-chart").fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+                .substringAfter("windowStart:").substringBefore(';').toDouble()
+            val primary = base.spec.symbol to Timeframe.M5
+            val requested = base.spec.symbol to Timeframe.M15
+            waitUntil(conditionDescription = "The live indicator has a value", timeoutMillis = 15_000) { (ticks() ?: 0) > 0 }
+            waitUntil(conditionDescription = "The chart has subscribed to its Pine timeframe", timeoutMillis = 5_000) {
+                requested in base.watched.lastOrNull().orEmpty()
+            }
+            val initialTicks = assertNotNull(ticks())
+            runOnIdle { assertTrue(base.deliverBar(primary, 550_075)) }
+            waitUntil(timeoutMillis = 5_000) { ticks() == initialTicks + 1 }
+            val start = firstVisible()
+            assertTrue(start > 0)
+
+            onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+            waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithTag("chart-symbol").performClick()
+            onNodeWithTag("symbol-option-${base.other.symbol}").performClick()
+            waitUntil(timeoutMillis = 5_000) { base.watched.lastOrNull()?.firstOrNull()?.first == base.other.symbol }
+            assertTrue(requested in base.watched.last(), "An open tab keeps its Pine data subscriptions")
+            runOnIdle {
+                temporarilyEmpty = true
+                base.market.value = base.market.value.copy(revision = base.market.value.revision + 1)
+            }
+
+            onNodeWithTag("workspace-tab-main").performClick()
+            waitUntil(timeoutMillis = 5_000) { ticks() == initialTicks + 1 }
+            assertEquals(start, firstVisible())
+            runOnIdle {
+                temporarilyEmpty = false
+                assertTrue(base.deliverBar(primary, 550_100))
+            }
+            waitUntil(timeoutMillis = 5_000) { ticks() == initialTicks + 2 }
+        }
 
     private fun verifySeparatedTabletActions(platform: ChartPlatform, width: Int, height: Int) =
         runDesktopComposeUiTest(width = width, height = height) {

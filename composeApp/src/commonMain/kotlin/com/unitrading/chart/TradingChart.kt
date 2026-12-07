@@ -312,7 +312,7 @@ fun TradingChart(
     val pineClock = chrome.pineReplayTime ?: quote?.timeMs
     val pineConfirmed = pineLastBarConfirmed(candles.lastOrNull(), timeframe, pineClock, pineRealtime,
         instrument, chrome.regularSession, chrome.pineElectronicSession)
-    val pineFrame = if (rangeBars == null) rememberChartPine(marketDataSource, instrument, timeframe, configuredIndicators, activePineIds, candles,
+    val pineFrame = if (rangeBars == null) rememberChartPine(marketDataSource to chrome.pineHistoryRevision, instrument, timeframe, configuredIndicators, activePineIds, candles,
         colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed, pineRealtime, chrome.replayAxisSession,
         chrome.pineSecurityFeeds, chrome.regularSession, chrome.pineElectronicSession,
         pineClock, chrome.pineReplayPartialFrames, chrome.pineUnavailableFrames, chrome.onPineSecurityRequests,
@@ -320,7 +320,11 @@ fun TradingChart(
         chrome.pineWarmup, chrome.onPineWarmupRequest, chrome.pineFootprintTape, chrome.onPineFootprintRequest,
         chrome.pineLibraries, chrome.pineReplayCrossPartialFrames,
         PineChartContext(if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) PineChartType.HEIKIN_ASHI else PineChartType.STANDARD,
-            visible.firstOrNull()?.timeMs, visible.lastOrNull()?.timeMs)) else emptyMap()
+            visible.firstOrNull()?.timeMs, visible.lastOrNull()?.timeMs)) else {
+        val state = LocalChartPineState.current
+        SideEffect { state?.clear() }
+        emptyMap()
+    }
     val computedIndicators = remember(activeIndicators, builtin, pineFrame, candles) {
         mergeChartIndicators(activeIndicators, builtin, pineFrame, candles)
     }
@@ -1678,6 +1682,7 @@ class ChartChrome(
     val pineReplayCrossPartialFrames: Set<Pair<String, Timeframe>> = emptySet(),
     /** Order accounts can change while the chart uses the same market feed. */
     val marketDataSource: BrokerPlugin? = null,
+    val pineHistoryRevision: Long = 0,
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */
