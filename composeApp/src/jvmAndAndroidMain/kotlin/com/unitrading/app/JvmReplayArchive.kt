@@ -1,4 +1,3 @@
-Collapse Folders in Explorer
 package com.unitrading.app
 
 import java.io.EOFException
