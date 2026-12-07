@@ -2,7 +2,7 @@
 
 为避免授权后 Android 字节码校验失败，release 构建暂时关闭 R8 代码压缩与资源压缩。
 
-GitHub Actions 运行 Android release 编译、产物上传、签名和 Telegram 发布；`v*` 标签另外打包 Windows、创建 GitHub Release 并发送 Discord 公告。
+GitHub Actions 运行 Android release 编译、产物上传、签名和 Telegram 发布；`v*` 标签另外打包 Windows、macOS 和 iOS、创建 GitHub Release 并发送 Discord 公告。
 测试和 iOS 构建在本地完成。推送所有分支、PR 和手动运行仍会编译；
 只有 main/master 或 v* 标签的 push 会签名和发布。没有新增路径过滤或跳过 CI 标记。
 
@@ -146,7 +146,7 @@ token 通过 curl 标准输入传入，不写命令参数或日志；服务端�
 | `standard` | `UniTrading-<版本>-<提交>.apk` | 手机的 Android System WebView | 约 3.4 MB |
 | `gecko` | `UniTrading-<版本>-<提交>-webview.apk` | APK 自带的 GeckoView，只打 arm64-v8a | 约 95 MB |
 
-两个 APK 包名和签名相同，可以互相覆盖安装并保留数据，不能同时安装。应用内更新只更新到同一 flavor 的 APK。GitHub Release 附带两个 APK，Telegram 只推标准版。
+两个 APK 包名和签名相同，可以互相覆盖安装并保留数据，不能同时安装。应用内更新只更新到同一 flavor 的 APK。GitHub Release 和 Telegram 提供基础版 APK。内置浏览器版可通过本地 Gradle 任务构建。
 
 Gradle 任务名带 flavor，例如 `:androidApp:installStandardDebug`、`:androidApp:connectedStandardDebugAndroidTest`、`:androidApp:connectedGeckoDebugAndroidTest`。x86_64 模拟器运行内置浏览器版要加 `-PgeckoAbi=x86_64`；发布包不加这个参数。
 
@@ -157,7 +157,7 @@ GeckoView 的版本写在 `androidApp/build.gradle.kts`，内置内核不会随�
 ## 发布版本
 
 1. 把改动写进 [docs/release-notes.md](release-notes.md) 的 `# vX.Y.Z` 小节，`## 简体中文` 和 `## English` 都要有；没有小节时 Release job 失败。
-2. 同时修改 `androidApp/build.gradle.kts` 的 `versionName`、`versionCode`，`composeApp/build.gradle.kts` 的 `packageVersion`，以及 `RithmicSession.DEFAULT_APP_VERSION`。
+2. 同时修改 `androidApp/build.gradle.kts` 的 `versionName`、`versionCode`，`composeApp/build.gradle.kts` 的 `packageVersion`，以及 `RithmicSession.DEFAULT_APP_VERSION`。同步修改 iOS 主应用和小组件的 `Info.plist`。
 3. 本地回归。本机 `local-build.json` 默认会签名并发 Telegram，回归时关闭：
 
    ```powershell
@@ -170,7 +170,7 @@ GeckoView 的版本写在 `androidApp/build.gradle.kts`，内置内核不会随�
 4. 提交 `chore: release vX.Y.Z`，创建附注标签 `git tag -a vX.Y.Z -m vX.Y.Z`。
 5. 先推 `main`，确认 workflow 能解析、Android 构建通过，再推标签。两次 push 各自触发一次 CI，Telegram 会收到两条消息。
 
-标签 CI 构建并签名两个 APK、打包 Windows 和 macOS，全部成功后创建 GitHub Release，附带两个签名 APK、Windows zip、macOS zip、未签名的 iOS IPA ；当前 Android 包未启用 R8 压缩，因此没有 mapping 文件。iOS IPA 含主应用与小组件，需要使用有效的 Apple 证书和描述文件分别签名后才能安装；未经过真机验证。
+标签 CI 构建并签名 Android 基础版，打包 Windows、macOS 和 iOS。全部成功后创建 GitHub Release，附带基础版签名 APK、Windows zip、macOS zip 和未签名的 iOS IPA。当前 Android 包未启用 R8 压缩，因此没有 mapping 文件。iOS IPA 含主应用与小组件，需要使用有效的 Apple 证书和描述文件分别签名后才能安装；未经过真机验证。
 标签必须等于 `v<versionName>`，否则 Android 构建失败，不会创建 Release。重跑失败的 job 时，已有 Release 的正文和附件会被覆盖更新。
 
 `createDistributable` 只打包 `build/appResources/{common,windows,windows-x64}`。Tradovate 登录 host 放在 `appResources/windows/`，
