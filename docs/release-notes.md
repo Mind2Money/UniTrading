@@ -1,3 +1,13 @@
+# Unreleased
+
+## 简体中文
+
+- 修复 Android 登录 Tradovate 后，连续合约还在匹配月份、订单预览为空时返回图表可能闪退的问题。
+
+## English
+
+- Fixed an Android crash when returning from Tradovate sign-in to a chart whose continuous contract has no order preview while its execution month is being resolved.
+
 # v1.9.1
 
 ## 简体中文
