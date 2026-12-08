@@ -10,3 +10,8 @@ FVG MTF v6
 The supplied fvg-mtf-v6.pine is distributed under the CC BY-NC-SA 4.0 license stated
 in its source. The source retains its attribution and links.
 See https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+SMT Divergence
+
+The UniTrading smt-divergence.pine source is provided under the Mozilla Public
+License 2.0 (LICENSE-MPL-2.0.txt).

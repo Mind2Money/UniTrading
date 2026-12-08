@@ -599,5 +599,12 @@
     "shortTitle": "MTF FVG + iFVG (Independent v6)",
     "license": "CC-BY-NC-SA-4.0",
     "sha256": "4c79fc6b5ecbeeed8406b3aae10bce0a7071acfbc10729aaa018920f1b367717"
+  },
+  {
+    "id": "smt-divergence",
+    "title": "SMT Divergence",
+    "shortTitle": "SMT",
+    "license": "MPL-2.0",
+    "sha256": "44a553d41943754cd450b01610b52340836d6e616bfff083300afec95609d9a2"
   }
 ]

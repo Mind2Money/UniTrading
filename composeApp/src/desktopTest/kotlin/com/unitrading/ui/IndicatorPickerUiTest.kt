@@ -66,6 +66,10 @@ class IndicatorPickerUiTest {
             search.performTextReplacement("independent v6")
             onNodeWithTag("add-bundled-pine-fvg-mtf-v6").assertTextContains("FVG MTF v6").performClick()
             waitUntil(timeoutMillis = 5_000) { chart.settings.value.indicators.size == 4 }
+            search.performTextReplacement("smt")
+            onNodeWithTag("add-bundled-pine-smt-divergence").assertTextContains("SMT Divergence").performClick()
+            waitUntil(timeoutMillis = 5_000) { chart.settings.value.indicators.size == 5 }
+            assertTrue(chart.settings.value.indicators.last().pineSource.orEmpty().contains("CME_MINI:MNQ1!"))
             onNodeWithTag("indicator-section-favorites").performClick()
             search.performTextReplacement("supertrend")
             onNodeWithTag(supertrend).assertIsDisplayed()

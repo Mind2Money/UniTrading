@@ -16,11 +16,12 @@ class PineIndicatorPackTest {
     @Test fun everyPackagedIndicatorCompilesAndDrawsOnPriceFixtures() = runTest {
         val pack = PineIndicatorPack()
         val entries = pack.entries()
-        assertEquals(67, entries.map { it.id }.toSet().size)
+        assertEquals(68, entries.map { it.id }.toSet().size)
         val official = entries.filter { it.tradingViewId != null }
         assertEquals(66, official.size)
         assertTrue(official.all { it.version != null && it.license == "MPL-2.0" })
-        assertEquals("CC-BY-NC-SA-4.0", (entries - official.toSet()).single().license)
+        assertEquals(mapOf("fvg-mtf-v6" to "CC-BY-NC-SA-4.0", "smt-divergence" to "MPL-2.0"),
+            (entries - official.toSet()).associate { it.id to it.license })
 
         val instrument = Instrument("ES", "S&P 500 Futures", "Futures", 2, tickSize = 25, tickValueMicrosPerLot = 12_500_000)
         val timeframes = listOf(Timeframe.M1, Timeframe.M5, Timeframe.H1, Timeframe.D1)
@@ -32,12 +33,21 @@ class PineIndicatorPackTest {
                     minOf(open, close) - 50, close, 200L + (index * 147 % 3100))
             }
         }
+        val comparison = instrument.copy(symbol = "@MNQ", isContinuous = true)
+        val comparisonFeeds = feeds.map { (frame, candles) ->
+            (comparison.symbol to frame) to candles.mapIndexed { index, candle ->
+                val offset = 1_700_000L + (sin(index * 0.16) * 5_500).roundToLong()
+                candle.copy(open = candle.open + offset, high = candle.high + offset, low = candle.low + offset,
+                    close = candle.close + offset)
+            }
+        }.toMap()
         val libraryPack = PineLibraryPack()
         for (entry in entries) {
             val source = pack.source(entry)
             val script = compilePine(source, stagePineLibraries(source, emptyMap(), libraryPack::source))
             val results = timeframes.map { frame ->
-                runPine(script, feeds.getValue(frame), instrument, frame, security = PineSecurityContext(feeds, instruments = listOf(instrument)))
+                runPine(script, feeds.getValue(frame), instrument, frame,
+                    security = PineSecurityContext(feeds, instruments = listOf(instrument, comparison), crossFeeds = comparisonFeeds))
             }
             assertTrue(results.any { result ->
                 result.plots.any { it.values.any(Double::isFinite) } || result.drawings.isNotEmpty() ||
