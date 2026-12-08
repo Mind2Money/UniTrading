@@ -1,3 +1,4 @@
+
 package com.unitrading.ui
 
 import androidx.compose.animation.fadeIn
@@ -1867,7 +1868,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             indicatorSettings.indicators.any { it.visible }) { work { indicatorChartId = target; editingIndicator = null; showIndicators = true } },
                         modifier, compact = compact && !singleLine, trailing = { phoneAccountRestore() },
                         chartStyleControl = {
-                            ChartStyleMenu(chartPreferences.styleForChart(target)) { style ->
+                            ChartStyleMenu(chartPreferences.styleForChart(target), framed = !phoneScreen) { style ->
                                 scope.launch { runtime.chartPreferences.setChartStyleFor(target, style) }
                             }
                         },

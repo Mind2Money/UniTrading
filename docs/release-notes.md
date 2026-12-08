@@ -1,13 +1,3 @@
-# Unreleased
-
-## 简体中文
-
-- 修复 Android 登录 Tradovate 后，连续合约还在匹配月份、订单预览为空时返回图表可能闪退的问题。
-
-## English
-
-- Fixed an Android crash when returning from Tradovate sign-in to a chart whose continuous contract has no order preview while its execution month is being resolved.
-
 # v1.9.1
 
 ## 简体中文
@@ -34,7 +24,9 @@
 
 ### 下载
 
-- 提供 Android 基础版、Windows x64、macOS Apple Silicon 和未签名 iOS 安装包。Android 基础版使用系统 WebView。
+- 修复 Android 登录 Tradovate 后，连续合约还在匹配月份、订单预览为空时返回图表可能闪退的问题。
+- 手机图表工具栏的 K 线样式按钮使用无框图标。
+- 提供 Android 基础版、内置 GeckoView 版、Windows x64、macOS Apple Silicon 和未签名 iOS 安装包。Android 基础版使用系统 WebView。
 
 ## English
 
@@ -60,7 +52,9 @@ Cumulative changes since v1.8.6.
 
 ### Downloads
 
-- Available for Android Standard, Windows x64, macOS Apple Silicon, and iOS as an unsigned package. Android Standard uses the system WebView.
+- Fixed an Android crash when returning from Tradovate sign-in to a chart whose continuous contract has no order preview while its execution month is being resolved.
+- The chart style button appears as a frameless icon on phones.
+- Available for Android Standard, Android with bundled GeckoView, Windows x64, macOS Apple Silicon, and iOS as an unsigned package. Android Standard uses the system WebView.
 
 # v1.9.0
 
