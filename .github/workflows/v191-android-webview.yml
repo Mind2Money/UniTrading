@@ -1,0 +1,151 @@
+name: Publish v1.9.1 Android WebView
+
+on:
+  push:
+    branches: [release/v1.9.1-android-webview]
+    paths: [.github/workflows/v191-android-webview.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v1.9.1-android-webview
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: v1.9.1
+  RELEASE_COMMIT: 39e21bcfa1707de21911a44077c9cbbb4054cfd7
+  APK_NAME: UniTrading-1.9.1-39e21bcf-webview.apk
+  GRADLE_OPTS: -Dorg.gradle.daemon=false
+
+jobs:
+  build:
+    name: Build and sign GeckoView APK
+    if: github.repository == 'Mind2Money/UniTrading'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install "platforms;android-37.0" "platforms;android-37.2"
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+      - name: Build the release tag with its replay archives
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$RELEASE_TAG" python3 scripts/check-release-versions.py
+          python3 scripts/release-replay-data.py stage build/replay-assets/replay-data
+          ./gradlew :androidApp:assembleGeckoRelease "-PreplayAssetsDir=$GITHUB_WORKSPACE/build/replay-assets"
+      - name: Verify and sign the Android package
+        env:
+          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
+          KEY_ALIAS: ${{ secrets.ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          unsigned=androidApp/build/outputs/apk/gecko/release/androidApp-gecko-release-unsigned.apk
+          build_tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
+          badging="$("$build_tools/aapt2" dump badging "$unsigned")"
+          grep -q "^package: name='com.unitrading.demo' versionCode='26' versionName='1.9.1'" <<<"$badging"
+          contents="$(unzip -Z1 "$unsigned")"
+          grep -Fxq 'lib/arm64-v8a/libxul.so' <<<"$contents"
+          for environment in demo live; do
+            grep -Fxq "assets/tradovate-login/$environment/login.js" <<<"$contents"
+            grep -Fxq "assets/tradovate-login/$environment/manifest.json" <<<"$contents"
+          done
+          python3 scripts/release-replay-data.py verify "$unsigned" assets/replay-data build/replay-assets/replay-data --stored
+          test -n "$SIGNING_KEY_BASE64" && test -n "$KEY_ALIAS" && test -n "$KEY_STORE_PASSWORD"
+          umask 077
+          keystore="$(mktemp "$RUNNER_TEMP/unitrading-signing.XXXXXX")"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode --ignore-garbage > "$keystore"
+          mkdir -p dist
+          args=(sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEY_STORE_PASSWORD --v4-signing-enabled false)
+          if [ -n "$KEY_PASSWORD" ]; then args+=(--key-pass env:KEY_PASSWORD); fi
+          "$build_tools/zipalign" -c 4 "$unsigned"
+          "$build_tools/apksigner" "${args[@]}" --out "dist/$APK_NAME" "$unsigned"
+          verification="$("$build_tools/apksigner" verify --print-certs "dist/$APK_NAME")"
+          grep -iFq 'certificate SHA-256 digest: 4a917098769ddad03b449cee55a7a27bff92bb77ada578163dea229b4861d376' <<<"$verification"
+          sha256sum "dist/$APK_NAME"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: UniTrading-v1.9.1-webview-signed
+          path: dist/${{ env.APK_NAME }}
+          if-no-files-found: error
+
+  publish:
+    name: Add APK to the existing release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: UniTrading-v1.9.1-webview-signed
+      - name: Add the signed APK and list both Android editions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq '.sha')" = "$RELEASE_COMMIT"
+          endpoint="repos/$GH_REPO/releases/tags/$RELEASE_TAG"
+          gh api "$endpoint" > existing-release.json
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          release = json.loads(Path("existing-release.json").read_text())
+          assert release["tag_name"] == os.environ["RELEASE_TAG"]
+          assert not release["draft"] and not release["prerelease"]
+          expected = {
+              "UniTrading-1.9.1-39e21bcf.apk",
+              "UniTrading-1.9.1-windows-x64.zip",
+              "UniTrading-1.9.1-macos-arm64.zip",
+              "UniTrading-1.9.1-ios-unsigned.ipa",
+          }
+          assert expected <= {asset["name"] for asset in release["assets"] if asset["state"] == "uploaded"}
+          for asset in release["assets"]:
+              if asset["name"] == os.environ["APK_NAME"]:
+                  Path("existing-digest.txt").write_text(asset["digest"])
+          notes = release["body"]
+          additions = (
+              (
+                  "Android 基础版使用系统 WebView。",
+                  "Android 基础版使用系统 WebView。内置浏览器版（`-webview.apk`）随包提供 GeckoView。",
+              ),
+              (
+                  "Android Standard uses the system WebView.",
+                  "Android Standard uses the system WebView. The bundled-browser APK (`-webview.apk`) includes GeckoView.",
+              ),
+          )
+          updated = notes
+          for original, replacement in additions:
+              if replacement not in updated:
+                  updated = updated.replace(original, replacement, 1)
+          if updated != notes:
+              Path("release-notes.md").write_text(updated)
+          PY
+          actual="sha256:$(sha256sum "$APK_NAME" | cut -d' ' -f1)"
+          if [ -f existing-digest.txt ]; then
+            test "$(cat existing-digest.txt)" = "$actual"
+          else
+            gh release upload "$RELEASE_TAG" "$APK_NAME"
+          fi
+          published="$(gh api "$endpoint" --jq '.assets[] | select(.name == "UniTrading-1.9.1-39e21bcf-webview.apk" and .state == "uploaded") | .digest')"
+          test "$published" = "$actual"
+          if [ -f release-notes.md ]; then gh release edit "$RELEASE_TAG" --notes-file release-notes.md; fi
