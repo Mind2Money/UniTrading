@@ -1,3 +1,13 @@
+# Unreleased
+
+## 简体中文
+
+- 快速切换已打开的图表标签时复用 Tradovate 和 Rithmic 的订阅及历史数据。每张图表保存自己的缩放和位置，同品种、同周期的标签也各自恢复。
+
+## English
+
+- Reuse Tradovate and Rithmic subscriptions and history when switching open chart tabs. Each chart restores its own zoom and position, including tabs with the same symbol and interval.
+
 # v1.9.1
 
 ## 简体中文

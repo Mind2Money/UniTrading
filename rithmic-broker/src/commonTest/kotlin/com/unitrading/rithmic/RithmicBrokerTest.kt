@@ -2154,6 +2154,24 @@ class RithmicBrokerTest {
         assertTrue(removals.none { it.str(Rf.SYMBOL) == "MNQZ6" || it.str(Rf.SYMBOL) == "MESZ6" })
     }
 
+    @Test fun rapidlySwitchingAlreadyOpenTabsDoesNotRestartBarReplay() = runTest {
+        val server = FakeRithmicServer().apply { knownSymbols["MNQZ6"] = "CME" }
+        val five = "MESZ6" to Timeframe.M5
+        val one = "MNQZ6" to Timeframe.M1
+        val series = listOf(five, one)
+        val broker = verifiedCharts(server, series)
+        val replays = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
+        val history = series.map { (symbol, frame) -> broker.history(symbol, frame) }
+        assertTrue(history.all { it.isNotEmpty() })
+        repeat(12) { index ->
+            broker.watchAll(if (index % 2 == 0) series.asReversed() else series)
+            runCurrent()
+        }
+        assertEquals(replays, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size, "Changing focus requested new bar replay")
+        assertEquals(history, series.map { (symbol, frame) -> broker.history(symbol, frame) })
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun nativeRangeReplaysOnlyTheGapAndBridgesMoreThanTwoThousandBars() = runTest {
         val series = RangeSeries("MESZ6", 4)
         val nowSeconds = (FAKE_TIME / 1_000).toInt()

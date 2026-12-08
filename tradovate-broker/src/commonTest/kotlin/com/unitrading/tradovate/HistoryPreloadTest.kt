@@ -301,22 +301,22 @@ class HistoryPreloadTest {
         assertEquals(5_499_500_000L, broker.history("MESZ6", M5).last().close)
     }
 
-    /** The chart being worked on changes; the other chart keeps its subscription, and the old one's ends. */
+    /** Focusing either tab reuses both subscriptions. Closing a tab ends its own subscription. */
     @Test fun switchingTheWorkingChartLeavesTheOtherChartsLive() = runTest {
         val wire = Wire()
         val broker = ready(wire)
         broker.watchAll(listOf("MESZ6" to M5, "MESZ6" to H1)); runCurrent()
         val five = wire.of(M5).single { it.firstPage }
         val hour = wire.of(H1).single { it.firstPage }
-        // Activating the hour chart refreshes its subscription; the other chart remains live.
+        // Activating the hour chart keeps the existing chart IDs.
         broker.watchAll(listOf("MESZ6" to H1, "MESZ6" to M5)); runCurrent()
         assertTrue(five.ids.none { it in wire.cancelled })
-        val activeHour = wire.of(H1).last { it.range.long("asMuchAsElements") != null }
-        assertNotEquals(hour.realtimeId, activeHour.realtimeId)
+        assertTrue(hour.ids.none { it in wire.cancelled })
+        assertEquals(hour, wire.of(H1).single { it.firstPage })
         broker.watchAll(listOf("MESZ6" to H1)); runCurrent()
         assertTrue(five.ids.all { it in wire.cancelled })
-        assertTrue(activeHour.ids.none { it in wire.cancelled })
-        wire.live(activeHour.realtimeId, NOW, "5501.75"); runCurrent()
+        assertTrue(hour.ids.none { it in wire.cancelled })
+        wire.live(hour.realtimeId, NOW, "5501.75"); runCurrent()
         assertEquals(5_501_750_000L, broker.history("MESZ6", H1).last().close)
     }
 

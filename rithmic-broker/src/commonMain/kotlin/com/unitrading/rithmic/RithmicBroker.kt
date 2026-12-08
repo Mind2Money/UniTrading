@@ -195,6 +195,7 @@ class RithmicBroker(
     private val watching: Pair<String, Timeframe>? get() = watched.firstOrNull()
     private var quoteWatchSymbols = emptySet<String>()
     private val watchJobs = mutableMapOf<Pair<String, Timeframe>, Job>()
+    private val completedChartReplays = mutableSetOf<Pair<String, Timeframe>>()
     private var quoteWatchJob: Job? = null
     private var maintenance: Job? = null
     private var reconnectJob: Job? = null
@@ -1501,7 +1502,7 @@ class RithmicBroker(
                 next.filter { it in watched }.mapNotNull { preloadRunning[it] }
             }.forEach { it.cancel() }
         }
-        // A change of focus refreshes that chart, but an in-flight request is not restarted.
+        // The focused chart can retry a failed load; watches with completed replay already have their history.
         next.forEachIndexed { index, one -> if (index == 0 || one !in previous) startWatch(one) }
     }
 
@@ -1542,6 +1543,7 @@ class RithmicBroker(
 
     /** Caller holds the broker lock. Live coverage ends on a disconnect or unsubscribe. */
     private fun invalidateChartStream(series: Pair<String, Timeframe>) {
+        completedChartReplays.remove(series)
         joiningJobs.remove(series)?.cancel()
         joiningBars.remove(series)
         verifiedStreams.remove(series)
@@ -1655,6 +1657,12 @@ class RithmicBroker(
             try {
                 // Serialize subscription changes, not the potentially very long historical backfill.
                 val target = chartLock.withLock {
+                    val ready = lock.withLock {
+                        if (restart) completedChartReplays.remove(series)
+                        val contract = barSubscriptionContracts[series]
+                        marketReady && series in completedChartReplays && contract != null && contract == executionSymbol(symbol)
+                    }
+                    if (ready) return@launch
                     val trustedCache = if (candleCacheStore != null) candleCache.read(series, now()) else emptyList()
                     val cached = lock.withLock {
                         if (trustedCache.isNotEmpty()) trustedChartCache[series] = trustedCache
@@ -1743,6 +1751,7 @@ class RithmicBroker(
                     val verified = verifiedReplay(cached, closed).filterNot { it.timeMs in nativeClosedStarts[series].orEmpty() }
                     confirmHistory(series, verified)
                     updateTimeHistory(series, mergeBars(history[series].orEmpty(), verified))
+                    if (history[series]?.isNotEmpty() == true) completedChartReplays += series
                     regular.sourceChanged(series, history[series].orEmpty(), allowForming = series in verifiedStreams)
                     publish()
                     true

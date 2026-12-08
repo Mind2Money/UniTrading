@@ -471,18 +471,36 @@ class IncrementalChartTest {
         assertEquals(closed, broker.history(series[2].first, series[2].second))
     }
 
-    @Test fun activatingAlreadyWatchedIntervalRefreshesItsSubscription() = runTest {
+    @Test fun rapidlySwitchingTabsWithoutPineKeepsTheirHistoryRequestsAndSubscriptions() = runTest {
+        verifyRapidTabSwitches(emptyList())
+    }
+
+    @Test fun rapidlySwitchingTabsKeepsTheirPineRequestedSeries() = runTest {
+        verifyRapidTabSwitches(listOf("MESZ6" to Timeframe.M15))
+    }
+
+    private suspend fun TestScope.verifyRapidTabSwitches(pineSeries: List<Pair<String, Timeframe>>) {
         val wire = Wire()
         val broker = ready(wire)
         val five = "MESZ6" to Timeframe.M5
-        val one = "MESZ6" to Timeframe.M1
-        broker.watchAll(listOf(five, one)); runCurrent()
-        fun oneMinuteRequests() = wire.charts.count { it.getValue("chartDescription").jsonObject.long("elementSize") == 1L }
-        val before = oneMinuteRequests()
-        assertTrue(before > 0)
-        broker.watchAll(listOf(one, five)); runCurrent()
-        assertTrue(oneMinuteRequests() > before, "the newly active interval is resubscribed")
-        assertTrue(broker.history("MESZ6", Timeframe.M1).isNotEmpty())
+        val one = "MNQZ6" to Timeframe.M1
+        val series = listOf(five, one) + pineSeries
+        broker.watchAll(series); runCurrent()
+        val requests = wire.charts.size
+        val subscriptions = wire.liveSubscriptions.toList()
+        val cancellations = wire.cancelled.size
+        val history = series.map { (symbol, frame) -> broker.history(symbol, frame) }
+        assertTrue(history.all { it.isNotEmpty() })
+        repeat(12) { index ->
+            val ordered = if (index % 2 == 0) listOf(one, five) + pineSeries else series
+            broker.watchAll(ordered)
+            runCurrent()
+        }
+        assertEquals(requests, wire.charts.size, "Changing focus requested new chart history")
+        assertEquals(subscriptions, wire.liveSubscriptions)
+        assertEquals(cancellations, wire.cancelled.size)
+        assertEquals(history, series.map { (symbol, frame) -> broker.history(symbol, frame) })
+        broker.disconnect(); runCurrent()
     }
 
     @Test fun switchesBackWithOnlyTheMissingTailAndRefreshesTheOpenBar() = runTest {

@@ -1774,22 +1774,17 @@ class TradovateBroker(
     override fun watchAllWithExtendedHistory(series: List<Pair<String, Timeframe>>, extended: Set<Pair<String, Timeframe>>) {
         if (stopped) return
         val next = series.distinct()
+        val nextSeries = next.toSet()
         val previous = watched
-        val changedDepth = (extendedHistory - extended) + (extended - extendedHistory)
-        extendedHistory = extended.intersect(next.toSet())
+        val nextExtended = extended.intersect(nextSeries)
+        val changedDepth = (extendedHistory - nextExtended) + (nextExtended - extendedHistory)
+        extendedHistory = nextExtended
         if (previous.firstOrNull()?.first != next.firstOrNull()?.first) { continuousJob?.cancel(); continuousJob = null }
         watched = next
-        val previousFocus = previous.firstOrNull()?.takeIf { it != next.firstOrNull() && it in next }
-        if (previousFocus != null) {
-            // A queued older tab must not hold the chart lock in front of the newly selected tab.
-            watchJobs.remove(previousFocus)?.cancel()
-            chartBackfillJobs.remove(previousFocus)?.cancel()
-        }
-        (previous - next.toSet()).forEach(::stopWatch)
-        // The chart the user works on is asked for again on every call, as before; the others only when they are new.
+        (previous - nextSeries).forEach(::stopWatch)
+        // Focusing a tab can retry a missing stream. Existing streams and backfills stay attached to their series.
         next.forEachIndexed { index, one ->
-            if (index == 0 || one !in previous || one in changedDepth || one == previousFocus)
-                startWatch(one, forceRefresh = one in changedDepth || index == 0 && previous.isNotEmpty() && previous.first() != one)
+            if (index == 0 || one !in previous || one in changedDepth) startWatch(one, forceRefresh = one in changedDepth)
         }
     }
 

@@ -161,6 +161,60 @@ class TabletWorkspaceTabsUiTest {
             waitUntil(timeoutMillis = 5_000) { ticks() == initialTicks + 2 }
         }
 
+    @Test fun sameSeriesTabsWithoutPineKeepTheirOwnZoomDuringRapidSwitches() = verifySeparateTabViews(false)
+
+    @Test fun sameSeriesPineTabsKeepTheirOwnZoomAndSavedIndicatorsDuringRapidSwitches() = verifySeparateTabViews(true)
+
+    private fun verifySeparateTabViews(withPine: Boolean) = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val store = MemorySnapshotStore()
+        val broker = OfflineOrderBroker()
+        val runtime = TradingRuntime(store, listOf(broker)).apply { paused.value = true }
+        val primary = IndicatorConfig("main-pine", IndicatorKind.PINE, pineSource =
+            "//@version=6\nindicator(\"Main Pine\", overlay=true)\nplot(close)")
+        val secondary = primary.copy(id = "second-pine", pineSource =
+            "//@version=6\nindicator(\"Second Pine\", overlay=true)\nplot(open)")
+        val firstSettings = IndicatorSettings(listOf(primary).filter { withPine })
+        val secondSettings = IndicatorSettings(listOf(secondary).filter { withPine })
+        assertTrue(runtime.indicatorsForChart("main").apply(firstSettings))
+        setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.ANDROID) {
+            Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
+        } }
+
+        fun viewport(): Pair<Double, Double> {
+            val state = onNodeWithTag("trading-chart").fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+            return state.substringAfter("bars:").substringBefore(';').toDouble() to
+                state.substringAfter("windowStart:").substringBefore(';').toDouble()
+        }
+        fun zoomIn() = onNodeWithTag("trading-chart").performMouseInput {
+            moveTo(center)
+            scroll(-3f)
+        }
+        repeat(3) { zoomIn() }
+        val firstView = viewport()
+        onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+        waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("chart-view-c1").fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(runtime.indicatorsForChart("c1").apply(secondSettings))
+        repeat(2) { zoomIn() }
+        val secondView = viewport()
+        assertTrue(firstView.first != secondView.first)
+
+        val firstViews = mutableSetOf<Pair<Double, Double>>()
+        val secondViews = mutableSetOf<Pair<Double, Double>>()
+        repeat(8) {
+            onNodeWithTag("workspace-tab-main").performClick()
+            firstViews += viewport()
+            if (withPine) onNodeWithTag("indicator-row-main-pine").assertExists()
+            onNodeWithTag("workspace-tab-c1").performClick()
+            secondViews += viewport()
+            if (withPine) onNodeWithTag("indicator-row-second-pine").assertExists()
+        }
+        val restored = TradingRuntime(store, listOf(broker))
+        assertEquals(firstSettings, restored.indicatorsForChart("main").settings.value)
+        assertEquals(secondSettings, restored.indicatorsForChart("c1").settings.value)
+        assertEquals(setOf(firstView), firstViews, "The main chart must keep its viewport")
+        assertEquals(setOf(secondView), secondViews, "The second chart must keep its viewport")
+    }
+
     private fun verifySeparatedTabletActions(platform: ChartPlatform, width: Int, height: Int) =
         runDesktopComposeUiTest(width = width, height = height) {
             val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply {

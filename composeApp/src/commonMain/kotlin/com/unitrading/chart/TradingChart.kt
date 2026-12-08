@@ -126,8 +126,9 @@ fun TradingChart(
     val watermark = if (chrome.showWatermark) chartWatermarkText(instrument.symbol, timeframe, rangeTicks, chrome.replayAxisSession != null) else null
     val rangeSeries = chrome.rangeSeries
     val marketDataSource = chrome.marketDataSource ?: environment
-    val viewKey = if (rangeBars != null) "${instrument.symbol}|${environment.name}|${rangeSeries?.symbol.orEmpty()}|${rangeTicks}r"
+    val seriesViewKey = if (rangeBars != null) "${instrument.symbol}|${environment.name}|${rangeSeries?.symbol.orEmpty()}|${rangeTicks}r"
         else chartViewKey(instrument.symbol, timeframe)
+    val viewKey = chrome.chartViewId?.let { "$it/$seriesViewKey" } ?: seriesViewKey
     fun barDateTime(time: Long): String = if (rangeBars != null) rangeDateTime(time, chrome.chartTimeZone.zoneId)
         else chartBarDateTime(time, timeframe, chrome.chartTimeZone.zoneId)
     val replayRunKey = accountKey.takeIf { chrome.replayAxisSession != null }
@@ -137,7 +138,10 @@ fun TradingChart(
     }
     // A series shown before opens as it was left. A view of the past finds its right edge among the bars by time, so while
     // the bars are still on their way it waits for them in [restoring].
-    val savedView = remember(marketDataSource, viewKey, replayRunKey) { views?.view(viewKey) }
+    val savedView = remember(marketDataSource, viewKey, replayRunKey) {
+        val saved = views?.view(viewKey)
+        if (saved == null && viewKey != seriesViewKey) views?.view(seriesViewKey) else saved
+    }
     var restoring by remember(marketDataSource, viewKey, replayRunKey) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null && candles.isEmpty() }) }
     var viewport by remember(marketDataSource, viewKey, replayRunKey) { mutableStateOf(savedView?.viewport(candles, rangeBars) ?: ChartViewport(count = shownCount[0])) }
     // A price axis set by hand comes back only with a view of the past: a view on the newest bar opens on the automatic
@@ -1690,6 +1694,8 @@ class ChartChrome(
     /** Order accounts can change while the chart uses the same market feed. */
     val marketDataSource: BrokerPlugin? = null,
     val pineHistoryRevision: Long = 0,
+    /** Additional charts keep their viewport separate, even for the same instrument and interval. */
+    val chartViewId: String? = null,
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */
