@@ -612,6 +612,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             request?.let(session::preview)?.withCapacity(request, capacity)
                 ?: bracketError?.let { OrderPreview(null, errors = listOf(it)) }
         }
+        // Pass a Boolean to the mobile workspace. D8 miscompiled the nullable preview check inside its large lambda.
+        val canSubmitDraft = request != null && preview?.valid == true
         /**
          * The quantity limit [order] is checked against. The order panel's limit belongs to its own side; an order on the
          * other side, which only the chart's context menu creates, takes the last limit the server gave for that side, or none.
@@ -1865,7 +1867,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             indicatorSettings.indicators.any { it.visible }) { work { indicatorChartId = target; editingIndicator = null; showIndicators = true } },
                         modifier, compact = compact && !singleLine, trailing = { phoneAccountRestore() },
                         chartStyleControl = {
-                            ChartStyleMenu(chartPreferences.styleForChart(target)) { style ->
+                            ChartStyleMenu(chartPreferences.styleForChart(target), framed = !phoneScreen) { style ->
                                 scope.launch { runtime.chartPreferences.setChartStyleFor(target, style) }
                             }
                         },
@@ -2826,7 +2828,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     val dockHeight by animateDpAsState(if (orderActive) MobileOrderPeekHeight else idleDock,
                                         animationSpec = tween(250), label = "chart-order-dock")
                                     MobileOrderSheet(instrument, quote, plugin.capabilities, draft, ::changeDraft,
-                                        orderPanelState, { orderPanelState = it }, { closeOrder() }, ::reviewMobileOrder, preview?.valid == true && request != null,
+                                        orderPanelState, { orderPanelState = it }, { closeOrder() }, ::reviewMobileOrder, canSubmitDraft,
                                         Modifier.weight(1f).fillMaxWidth(), busy = busy, skipConfirmation = skipConfirmation,
                                         onHidden = {
                                             if (orderPanelState == MobileOrderPanelState.CLOSED)
@@ -2867,7 +2869,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         if (orderOnChart) {
                                             MobileOrderDock(instrument, quote, plugin.capabilities, accountName, draft, ::changeDraft,
                                                 orderPanelState, { orderPanelState = it }, { closeOrder() }, ::reviewMobileOrder,
-                                                preview?.valid == true && request != null, busy, skipConfirmation, keyboardOpen, brackets = brackets, calculatedLots = request?.lotsHundredths,
+                                                canSubmitDraft, busy, skipConfirmation, keyboardOpen, brackets = brackets, calculatedLots = request?.lotsHundredths,
                                                 reduction = reduction) {
                                                 OrderForm(instrument, quote, plugin.capabilities, draft, ::changeDraft, preview, busy,
                                                     ::reviewMobileOrder, Modifier.weight(1f),

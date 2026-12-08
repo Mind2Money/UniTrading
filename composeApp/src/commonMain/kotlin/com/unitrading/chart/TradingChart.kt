@@ -674,7 +674,11 @@ fun TradingChart(
     // Phones pin one toolbar row above the chart in every mode; wider layouts float the full toolbar over the plot.
     val toolbar: @Composable (Modifier) -> Unit = { m ->
         ChartToolbar(instrument, pickable, onSymbol, timeframe, onTimeframe, intervals, layers, indicatorToggle, m, compact, chrome.toolbarEnd,
-            chartStyleControl = { if (chrome.onChartStyle != null) ChartStyleMenu(chrome.chartStyle, chrome.onChartStyle) })
+            chartStyleControl = {
+                chrome.onChartStyle?.let { onStyle ->
+                    ChartStyleMenu(chrome.chartStyle, framed = !chrome.phoneContextMenu, onStyle = onStyle)
+                }
+            })
     }
 
     Column(modifier.background(colors.Surface)) {

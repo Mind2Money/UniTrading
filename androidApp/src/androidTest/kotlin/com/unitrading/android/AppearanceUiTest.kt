@@ -11,10 +11,12 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.DesktopPanel
+import com.unitrading.app.OrderPanelLayout
 import com.unitrading.app.ProductionLicenseKeys
 import com.unitrading.app.TradingRuntime
 import com.unitrading.app.ThemePreset
@@ -289,6 +291,37 @@ class AppearanceUiTest {
             SystemClock.sleep(16)
         }
         idle()
+    }
+
+    @Test fun returningFromTradovateLoginOpensTheChart() {
+        check(instrumentation.targetContext.packageName.endsWith(".credentialtest"))
+        prepareSyntheticLicense()
+        val runtime = TradingRuntime(MemorySnapshotStore())
+        assertTrue(runBlocking { runtime.tradingPreferences.setOrderPanelLayout(OrderPanelLayout.SHEET) })
+        val source = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).registry.plugins.first()
+        val contract = source.instruments.first()
+        // A continuous quote can already have candles while its orderable month is still being resolved.
+        val continuous = contract.copy(symbol = "@MES", isContinuous = true, tradeSymbol = null, quoteSymbol = null)
+        val fixture = object : BrokerPlugin by source {
+            override val descriptor = source.descriptor.copy(id = "tradovate-demo-42", name = "Tradovate",
+                environment = BrokerEnvironment.REMOTE_DEMO)
+            override val instruments = listOf(continuous)
+            override val catalog = MutableStateFlow(BrokerCatalog(instruments, source.accounts))
+            override fun history(symbol: String, timeframe: Timeframe) = source.history(contract.symbol, timeframe)
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { TradingScreen(runtime) } }
+            awaitText("登录交易账户")
+            // The browser covers MainActivity while the session is delivered to the account registry.
+            scenario.moveToState(Lifecycle.State.CREATED)
+            instrumentation.runOnMainSync { runtime.registry.register(fixture) }
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            awaitNode("拖动图表平移", description = true)
+            awaitNode("连接状态：已连接，点击查看详情", description = true)
+            tap("下单")
+            val review = generateSequence(awaitNode("检查并买入")) { it.parent }
+            assertTrue("Orders are disabled until the contract is resolved", review.any { !it.isEnabled })
+        }
     }
 
     @Test fun accountRiskScreensOnAndroid() {

@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.ChartStyle
@@ -23,12 +24,15 @@ import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
 
 @Composable
-internal fun ChartStyleMenu(style: ChartStyle, onStyle: (ChartStyle) -> Unit) {
+internal fun ChartStyleMenu(style: ChartStyle, framed: Boolean, onStyle: (ChartStyle) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         val scheme = MaterialTheme.colorScheme
-        Surface(shape = MaterialTheme.shapes.small, color = scheme.surfaceContainerHigh.copy(alpha = .94f),
-            border = BorderStroke(1.dp, scheme.outlineVariant)) {
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = if (framed) scheme.surfaceContainerHigh.copy(alpha = .94f) else Color.Transparent,
+            border = if (framed) BorderStroke(1.dp, scheme.outlineVariant) else null,
+        ) {
             ActionIcon(ChartStyleIcons[style], "图表类型：${style.label}", "chart-style-menu", Modifier.size(32.dp),
                 tint = scheme.onSurfaceVariant, iconSize = 20.dp) { open = true }
         }

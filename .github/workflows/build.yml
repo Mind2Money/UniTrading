@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 # Read-only: signing and the Telegram upload need secrets, not repository writes.
-# Only the v* tag jobs write: release publishes, notify-discord records its send.
+# Release jobs write assets, and notify-discord records its send.
 permissions:
   contents: read
 
@@ -24,6 +24,7 @@ env:
   # The daemon buys nothing on a runner that is thrown away afterwards.
   GRADLE_OPTS: -Dorg.gradle.daemon=false
   BUNDLE_REPLAY_DATA: ${{ github.repository == 'Mind2Money/UniTrading' && startsWith(github.ref, 'refs/tags/v') }}
+  ANDROID_191_REFRESH: ${{ github.event_name == 'push' && github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Publish UniTrading v1.9.1 Android refresh') }}
 
 jobs:
   # Tests and iOS builds run locally via scripts/build-local.ps1. Hosted runners
@@ -42,6 +43,7 @@ jobs:
       apk_name: ${{ steps.apk.outputs.name }}
       version_name: ${{ steps.apk.outputs.version_name }}
       version_code: ${{ steps.apk.outputs.version_code }}
+      android_191_refresh: ${{ steps.apk.outputs.android_191_refresh }}
       short_sha: ${{ steps.meta.outputs.short_sha }}
       commit_msg: ${{ steps.meta.outputs.commit_msg }}
       commit_count: ${{ steps.meta.outputs.commit_count }}
@@ -91,17 +93,21 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: 准备回放档案
-        if: env.BUNDLE_REPLAY_DATA == 'true'
+        if: env.BUNDLE_REPLAY_DATA == 'true' || env.ANDROID_191_REFRESH == 'true'
         run: python3 scripts/release-replay-data.py stage build/replay-assets/replay-data
 
       # The standard release uses the device WebView and omits R8 shrinking.
       - name: 编译 release APK
         run: |
           extra=()
-          if [ "$BUNDLE_REPLAY_DATA" = 'true' ]; then
+          if [ "$BUNDLE_REPLAY_DATA" = 'true' ] || [ "$ANDROID_191_REFRESH" = 'true' ]; then
             extra+=("-PreplayAssetsDir=$GITHUB_WORKSPACE/build/replay-assets")
           fi
-          ./gradlew :androidApp:assembleStandardRelease "${extra[@]}"
+          tasks=(:androidApp:assembleStandardRelease)
+          if [ "$ANDROID_191_REFRESH" = 'true' ]; then
+            tasks+=(:androidApp:assembleGeckoRelease)
+          fi
+          ./gradlew "${tasks[@]}" "${extra[@]}"
 
       - name: 检查并重命名 APK
         id: apk
@@ -128,14 +134,25 @@ jobs:
 
           name="UniTrading-${version_name}-${SHORT_SHA}"
           cp "$apk" "dist/${name}-unsigned.apk"
-          if [ "$BUNDLE_REPLAY_DATA" = 'true' ]; then
+          if [ "$BUNDLE_REPLAY_DATA" = 'true' ] || [ "$ANDROID_191_REFRESH" = 'true' ]; then
             python3 scripts/release-replay-data.py verify "$apk" assets/replay-data build/replay-assets/replay-data --stored
+          fi
+          if [ "$ANDROID_191_REFRESH" = 'true' ]; then
+            test "$version_name" = '1.9.1'
+            expected_package="package: name='com.unitrading.demo' versionCode='$version_code' versionName='$version_name'"
+            printf '%s\n' "$badging" | grep -F "$expected_package"
+            webview=androidApp/build/outputs/apk/gecko/release/androidApp-gecko-release-unsigned.apk
+            "$build_tools/aapt2" dump badging "$webview" | grep -F "$expected_package"
+            unzip -Z1 "$webview" | grep -Fx 'lib/arm64-v8a/libxul.so'
+            python3 scripts/release-replay-data.py verify "$webview" assets/replay-data build/replay-assets/replay-data --stored
+            cp "$webview" "dist/${name}-webview-unsigned.apk"
           fi
           ls -l dist
           {
             echo "name=$name"
             echo "version_name=$version_name"
             echo "version_code=$version_code"
+            echo "android_191_refresh=$ANDROID_191_REFRESH"
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -194,24 +211,74 @@ jobs:
           if [ -n "${KEY_PASSWORD:-}" ]; then
             args+=(--key-pass env:KEY_PASSWORD)
           fi
-          unsigned="unsigned/$APK_NAME-unsigned.apk"
-          test -f "$unsigned"
-          "$build_tools/zipalign" -c 4 "$unsigned"
-          "$build_tools/apksigner" "${args[@]}" --out "signed/$APK_NAME.apk" "$unsigned"
-          verification="$("$build_tools/apksigner" verify --print-certs "signed/$APK_NAME.apk")"
-          printf '%s\n' "$verification" | grep -i 'SHA-256'
-          if [ "$IS_184_REPLACEMENT" = 'true' ]; then
-
-            printf '%s\n' "$verification" | grep -iF 'certificate SHA-256 digest: 4a917098769ddad03b449cee55a7a27bff92bb77ada578163dea229b4861d376' >/dev/null || {
-              echo '::error::签名证书与已发布的 v1.8.4 不一致，停止替换'; exit 1;
-            }
+          suffixes=('')
+          if [ "$ANDROID_191_REFRESH" = 'true' ]; then
+            suffixes+=(-webview)
           fi
+          for suffix in "${suffixes[@]}"; do
+            unsigned="unsigned/$APK_NAME$suffix-unsigned.apk"
+            signed="signed/$APK_NAME$suffix.apk"
+            test -f "$unsigned"
+            "$build_tools/zipalign" -c 4 "$unsigned"
+            "$build_tools/apksigner" "${args[@]}" --out "$signed" "$unsigned"
+            verification="$("$build_tools/apksigner" verify --print-certs "$signed")"
+            printf '%s\n' "$verification" | grep -i 'SHA-256'
+            if [ "$IS_184_REPLACEMENT" = 'true' ] || [ "$ANDROID_191_REFRESH" = 'true' ]; then
+              if ! printf '%s\n' "$verification" | grep -iF 'certificate SHA-256 digest: 4a917098769ddad03b449cee55a7a27bff92bb77ada578163dea229b4861d376' >/dev/null; then
+                echo '::error::APK 签名证书与现有发布包不一致'
+                exit 1
+              fi
+            fi
+          done
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: UniTrading-apk-signed
-          path: signed/${{ needs.build-android.outputs.apk_name }}.apk
+          path: signed/*.apk
           if-no-files-found: error
+
+  release-android-191:
+    name: 更新 v1.9.1 Android 安装包
+    needs: [build-android, sign-android]
+    if: needs.build-android.outputs.android_191_refresh == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: UniTrading-apk-signed
+          path: dist
+
+      - name: 上传两个正式签名 APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APK_NAME: ${{ needs.build-android.outputs.apk_name }}
+        run: |
+          set -euo pipefail
+          tag=v1.9.1
+          standard="$APK_NAME.apk"
+          webview="$APK_NAME-webview.apk"
+          test -s "dist/$standard"
+          test -s "dist/$webview"
+          gh release view "$tag" --json isDraft --jq '.isDraft' | grep -Fx false
+          gh release upload "$tag" --clobber "dist/$standard" "dist/$webview"
+
+          gh release view "$tag" --json body --jq .body > release-body.md
+          if ! grep -Fxq '<!-- android-v1.9.1-refresh -->' release-body.md; then
+            cat >> release-body.md <<'NOTES'
+
+          <!-- android-v1.9.1-refresh -->
+          ### Android 安装包更新
+
+          修复 Tradovate 登录返回图表时可能闪退的问题。手机上的 K 线样式按钮现以无框图标显示。基础版使用系统 WebView，`-webview.apk` 内置 GeckoView。已安装 v1.9.1 的用户可下载对应 APK 覆盖安装。
+
+          The Android refresh fixes a crash when returning from Tradovate sign-in and removes the chart style button frame on phones. The standard APK uses the system WebView, and `-webview.apk` bundles GeckoView. Download the matching APK to install over v1.9.1.
+          NOTES
+            gh release edit "$tag" --notes-file release-body.md
+          fi
 
   # ─── Windows 桌面包（v* tag 与 v1.8.0 发布准备）────────────────────────────
   build-windows:
@@ -555,6 +622,7 @@ jobs:
     # Keep these merges and the v1.8.0 release silent; other pushes notify as usual.
     if: >-
       !cancelled() && github.event_name == 'push' &&
+      needs.build-android.outputs.android_191_refresh != 'true' &&
       (github.ref == 'refs/heads/main' ||
        github.ref == 'refs/heads/master' ||
        startsWith(github.ref, 'refs/tags/v')) &&
