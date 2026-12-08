@@ -135,6 +135,40 @@ plot(close, "Close")"""
         onNodeWithTag(countTag).performScrollTo().assertTextContains("6")
     }
 
+    @Test fun mixedInlineBooleanInputsUseCheckboxesAndRestoreSavedValues() = runDesktopComposeUiTest(width = 360, height = 600) {
+        val inputSource = """
+            //@version=6
+            indicator("Mixed inputs")
+            showBand = input.bool(true, "Show band", inline="band", tooltip="Show the upper band")
+            width = input.int(2, "Width", inline="band")
+            showLevels = input(false, "Show levels", inline="levels")
+            mode = input.string("false", "Mode", options=["false", "true"], inline="levels")
+            plot(showBand or showLevels ? close + width : na)
+        """.trimIndent()
+        val keys = compilePine(inputSource).inputs.associate { it.title to it.key }
+        fun tag(title: String) = "pine-input-0-${keys.getValue(title)}"
+        fun field(title: String) = onNodeWithTag(tag(title))
+        render(inputSource)
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(tag("Show band")).fetchSemanticsNodes().isNotEmpty() }
+        field("Show band").performScrollTo().assertIsOn().performTouchInput { click() }
+        field("Show band").assertIsOff()
+        field("Show levels").performScrollTo().assertIsOff().performClick().assertIsOn()
+        field("Width").performScrollTo().assertTextContains("2")
+        field("Mode").performScrollTo().assertTextContains("false")
+        onNodeWithTag("pine-help-${keys.getValue("Show band")}").performScrollTo().performClick()
+        onNodeWithText("Show the upper band").assertIsDisplayed()
+        onNodeWithText("关闭").performClick()
+        onNodeWithTag("indicators-save").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
+        val saved = IndicatorController(store).settings.value.indicators.single()
+        assertEquals(mapOf(keys.getValue("Show band") to "false", keys.getValue("Show levels") to "true"), saved.pineInputs)
+
+        openIndicators()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(tag("Show band")).fetchSemanticsNodes().isNotEmpty() }
+        field("Show band").performScrollTo().assertIsOff()
+        field("Show levels").performScrollTo().assertIsOn()
+    }
+
     @Test fun enumInputCanBeChangedAndRestored() = runDesktopComposeUiTest(width = 480, height = 650) {
         val inputSource = """
             //@version=6

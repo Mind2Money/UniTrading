@@ -65,8 +65,9 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         val toggle = row[0]
                         val session = row[1]
-                        IndicatorCheckbox(toggle.title, (inputs[toggle.key] ?: toggle.defaultValue) == "true", !saving,
-                            "pine-input-$index-${toggle.key}", Modifier.weight(1f)) { changeInput(toggle, it.toString()) }
+                        PineInputCheckbox(index, toggle, inputs[toggle.key] ?: toggle.defaultValue, !saving, Modifier.weight(1f)) {
+                            changeInput(toggle, it)
+                        }
                         PineSessionEditor(session, inputs[session.key] ?: session.defaultValue, "pine-input-$index-${session.key}", !saving,
                             Modifier.widthIn(max = 222.dp).weight(1.8f)) { changeInput(session, it) }
                         InputHelp(tip) { help = it }
@@ -74,8 +75,7 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
                 } else if (row.all { it.kind == PineInputKind.BOOL }) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                         for (spec in row) {
-                            IndicatorCheckbox(spec.title, (inputs[spec.key] ?: spec.defaultValue) == "true", !saving,
-                                "pine-input-$index-${spec.key}") { changeInput(spec, it.toString()) }
+                            PineInputCheckbox(index, spec, inputs[spec.key] ?: spec.defaultValue, !saving) { changeInput(spec, it) }
                         }
                         InputHelp(tip) { help = it }
                     }
@@ -126,8 +126,23 @@ private fun InputHelp(spec: PineInputSpec?, onClick: (PineInputSpec) -> Unit) {
 }
 
 @Composable
+private fun PineInputCheckbox(index: Int, spec: PineInputSpec, value: String, enabled: Boolean,
+    modifier: Modifier = Modifier, onChange: (String) -> Unit) {
+    IndicatorCheckbox(spec.title, spec.parse(value) == true, enabled, "pine-input-$index-${spec.key}", modifier) {
+        onChange(it.toString())
+    }
+}
+
+@Composable
 private fun PineInputRow(index: Int, spec: PineInputSpec, value: String, enabled: Boolean, onChange: (String) -> Unit,
     onPickColor: () -> Unit, onHelp: (PineInputSpec) -> Unit) {
+    if (spec.kind == PineInputKind.BOOL) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            PineInputCheckbox(index, spec, value, enabled, Modifier.weight(1f, fill = false), onChange)
+            InputHelp(spec, onHelp)
+        }
+        return
+    }
     val tag = "pine-input-$index-${spec.key}"
     if (spec.kind == PineInputKind.TEXT_AREA || spec.kind == PineInputKind.COLOR) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

@@ -6,6 +6,7 @@
 - 行情批量补入 K 线后，Pine 指标在实时更新时保留已收线柱的变量、历史序列和计算状态。
 - 新增 Pine 指标 SMT Divergence。MES 图表默认对比 MNQ 连续合约，标记摆点和 FVG 首次回踩背离。
 - 双击图表上的 Pine 绘图可打开所属指标的设置。对象树显示 Pine 脚本声明的指标名称。
+- Pine 设置中的布尔参数统一使用复选框，包括与数字或周期等字段放在同一组的参数。
 
 ## English
 
@@ -13,6 +14,7 @@
 - Preserve Pine variables, series history, and indicator state for completed candles during realtime updates after a batch of candles arrives.
 - Add the SMT Divergence Pine indicator for swing and first-touch FVG divergences. It compares MES charts with the front-month MNQ series by default.
 - Double-click a Pine drawing to open its indicator settings. The object tree displays each Pine script's indicator name.
+- Use checkboxes for Pine boolean inputs, including those grouped inline with numeric or timeframe fields.
 
 # v1.9.1
 
