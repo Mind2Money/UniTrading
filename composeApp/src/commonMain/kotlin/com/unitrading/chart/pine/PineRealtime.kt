@@ -156,13 +156,18 @@ internal class PineRealtimeSession(
             // A broker revised an already closed historical bar; reconstruct rather than keep stale state.
             return rebuild(sample, realtime, lastConfirmed, security, windows)
         }
-        val runtime = base.checkpoint(sample, security, windows)
+        var runtime = base.checkpoint(sample, security, windows)
         for (index in previous.size until sample.lastIndex) {
             checkCancelled()
             runtime.step(index, historicalPineBar, carriedSeeds)
             carriedSeeds = runtime.intrabarValues(carriedSeeds)
         }
         val isOpen = realtime && !lastConfirmed
+        if (isOpen && previous.size < sample.lastIndex) {
+            // The completed bars belong to the rollback baseline for the new open bar.
+            base = runtime
+            runtime = base.checkpoint(sample, security, windows)
+        }
         runtime.step(sample.lastIndex, PineBarState(realtime = realtime, new = true, confirmed = !isOpen, last = true,
             lastConfirmedHistory = !isOpen && !realtime), carriedSeeds)
         val nextSeeds = runtime.intrabarValues(carriedSeeds)

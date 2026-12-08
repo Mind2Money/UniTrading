@@ -3,10 +3,12 @@
 ## 简体中文
 
 - 快速切换已打开的图表标签时复用 Tradovate 和 Rithmic 的订阅及历史数据。每张图表保存自己的缩放和位置，同品种、同周期的标签也各自恢复。
+- 行情批量补入 K 线后，Pine 指标在实时更新时保留已收线柱的变量、历史序列和计算状态。
 
 ## English
 
 - Reuse Tradovate and Rithmic subscriptions and history when switching open chart tabs. Each chart restores its own zoom and position, including tabs with the same symbol and interval.
+- Preserve Pine variables, series history, and indicator state for completed candles during realtime updates after a batch of candles arrives.
 
 # v1.9.1
 
