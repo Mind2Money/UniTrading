@@ -12,7 +12,7 @@ import kotlin.math.ceil
 internal data class PineSettingsTarget(val id: String, val title: String)
 
 /** Uses pointer event times so a single tap can be dispatched immediately. */
-internal class PineTapSequence {
+internal class ChartTapSequence {
     private data class Tap(val point: Offset, val time: Long, val touch: Boolean)
 
     private var pressTime: Long? = null
@@ -29,19 +29,19 @@ internal class PineTapSequence {
         previous = null
     }
 
-    fun tap(point: Offset, timeout: Long, distance: Float, tolerance: Float): PineClickRequest? {
+    fun tap(point: Offset, timeout: Long, distance: Float): Offset? {
         val time = pressTime ?: return null
         val first = previous
         previous = Tap(point, time, touch)
         if (first == null || first.touch != touch || time - first.time !in 1L..timeout ||
             (first.point - point).getDistance() > distance) return null
         reset()
-        return PineClickRequest(first.point, point, tolerance)
+        return first.point
     }
 }
 
 /** The next paint resolves both taps using the displayed objects' actual order and clip. */
-internal class PineClickRequest(private val first: Offset, private val second: Offset, private val tolerance: Float) {
+internal class PineClickRequest(private val first: Offset, private val second: Offset, private val tolerance: Float, val onMiss: () -> Unit) {
     val result = CompletableDeferred<PineSettingsTarget?>()
     private var firstTarget: PineSettingsTarget? = null
     private var secondTarget: PineSettingsTarget? = null

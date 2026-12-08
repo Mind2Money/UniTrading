@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -20,6 +21,8 @@ import com.unitrading.broker.Instrument
 import com.unitrading.broker.OrderPreview
 import com.unitrading.broker.Quote
 import com.unitrading.broker.Timeframe
+import com.unitrading.ui.ChartPlatform
+import com.unitrading.ui.LocalChartPlatform
 import com.unitrading.ui.TradingTheme
 import java.io.File
 import javax.imageio.ImageIO
@@ -45,13 +48,15 @@ class PineChartUiTest {
     private val orderAccount = mutableStateOf("account-1")
 
     private fun display(axis: PriceAxisSettings = PriceAxisSettings(fitAllBars = true, showPlus = false), ordering: Boolean = false,
-        editIndicator: ((String, String) -> Unit)? = null) {
+        editIndicator: ((String, String) -> Unit)? = null, platform: ChartPlatform = ChartPlatform.DESKTOP,
+        paneFractions: Map<String, Float> = emptyMap()) {
         compose.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(1f)) {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform) {
                 TradingTheme {
                     TradingChart(orderAccount.value, instrument, quote.value, candles.value, currentFrame.value, {}, emptyList(), emptyList(), null, null, null, null,
                         emptyList(), actions, modifier = Modifier.size(720.dp, 460.dp), indicators = configs.value,
-                        chrome = ChartChrome(sharedToolbar = true, showNavigation = false, desktopAxisStyle = true, priceAxis = axis, ordering = ordering,
+                        indicatorPaneFractions = paneFractions,
+                        chrome = ChartChrome(sharedToolbar = true, showNavigation = false, desktopAxisStyle = platform == ChartPlatform.DESKTOP, priceAxis = axis, ordering = ordering,
                             onEditIndicator = editIndicator))
                 }
             }
@@ -143,11 +148,91 @@ class PineChartUiTest {
         compose.waitUntil(5_000) { edits.value == listOf("fvg" to "FVG") }
         chart.performTouchInput { doubleClick(guide) }
         compose.waitUntil(5_000) { edits.value == listOf("fvg" to "FVG", "ict" to "ICT") }
+        assertEquals("true", chartValue("pricePane"))
+        assertEquals("1", chartValue("panes"))
 
         compose.runOnIdle { configs.value = listOf(fvg.copy(visible = false), ict) }
         compose.waitUntil(5_000) { chartValue("overlays") == "0" }
         chart.performMouseInput { advanceEventTime(600); click(box); advanceEventTime(60); click(box) }
         compose.runOnIdle { assertEquals(2, edits.value.size) }
+    }
+
+    @Test fun doubleClickMaximizesEitherPaneAndRestoresTheSavedSplitOnDesktop() {
+        val price = IndicatorConfig("price", IndicatorKind.PINE,
+            pineSource = "indicator(\"Price guide\", overlay=true)\nhline(101, color=#FF00FF, linewidth=3)")
+        val detail = IndicatorConfig("detail", IndicatorKind.PINE,
+            pineSource = "indicator(\"Detail\")\nhline(30, color=#FFFF00, linewidth=3)")
+        configs.value = listOf(price, IndicatorConfig("rsi", IndicatorKind.RSI), detail)
+        val edits = mutableStateOf(0)
+        display(editIndicator = { _, _ -> edits.value++ }, paneFractions = mapOf("rsi" to .28f, "detail" to .21f))
+        compose.waitUntil(15_000) { chartValue("panes") == "2" && chartValue("overlays") == "1" }
+        val chart = compose.onNodeWithTag("trading-chart")
+        fun divider(id: String) = compose.onNodeWithTag("resize-indicator-$id").fetchSemanticsNode().boundsInRoot
+        val splitRsi = divider("rsi")
+        val splitDetail = divider("detail")
+        val splitPriceBottom = chartValue("plotBottom").toFloat()
+        val splitGuide = chart.captureToImage().toPixelMap().let { it.paintedPoint(Color.Yellow, 0 until it.height) }
+        val barsBefore = chartValue("bars")
+        val offsetBefore = chartValue("offset")
+        val x = chart.fetchSemanticsNode().size.width * .76f
+        val mainPoint = Offset(x, chartValue("plotTop").toFloat() + 14f)
+        fun doubleClick(point: Offset) = chart.performMouseInput {
+            advanceEventTime(600); click(point); advanceEventTime(60); click(point)
+        }
+
+        doubleClick(mainPoint)
+        compose.waitUntil(5_000) { chartValue("panes") == "0" }
+        assertTrue(chartValue("plotBottom").toFloat() > splitPriceBottom + 100f)
+        assertEquals("true", chartValue("pricePane"))
+        compose.onNodeWithTag("restore-chart-panes").assertDoesNotExist()
+        val priceOnly = chart.captureToImage().toPixelMap()
+        assertEquals(0, priceOnly.countColor(Color.Yellow, 0 until priceOnly.height))
+
+        doubleClick(mainPoint)
+        compose.waitUntil(5_000) { chartValue("panes") == "2" }
+        assertEquals(splitRsi, divider("rsi"))
+        assertEquals(splitDetail, divider("detail"))
+
+        val detailPoint = Offset(x, splitDetail.center.y - chart.fetchSemanticsNode().boundsInRoot.top + 14f)
+        chart.performTouchInput { doubleClick(detailPoint) }
+        compose.waitUntil(5_000) { chartValue("pricePane") == "false" && chartValue("panes") == "1" }
+        compose.onNodeWithTag("restore-chart-panes").assertDoesNotExist()
+        compose.onNodeWithTag("price-axis-menu-button").assertDoesNotExist()
+        val detailOnly = chart.captureToImage().toPixelMap()
+        assertEquals(0, detailOnly.countColor(Color.Magenta, 0 until detailOnly.height))
+        assertTrue(detailOnly.paintedPoint(Color.Yellow, 0 until detailOnly.height).y < splitGuide.y - 50f)
+        chart.performKeyInput { pressKey(Key.Escape) }
+        compose.waitUntil(5_000) { chartValue("pricePane") == "true" && chartValue("panes") == "2" }
+        assertEquals(splitRsi, divider("rsi"))
+        assertEquals(splitDetail, divider("detail"))
+        assertEquals(barsBefore, chartValue("bars"))
+        assertEquals(offsetBefore, chartValue("offset"))
+        compose.runOnIdle { assertEquals(0, edits.value) }
+    }
+
+    @Test fun touchOffersRestoreAndReturnsToTheChartIfTheFocusedPaneIsRemoved() {
+        val rsi = IndicatorConfig("rsi", IndicatorKind.RSI)
+        val macd = IndicatorConfig("macd", IndicatorKind.MACD)
+        configs.value = listOf(rsi, macd)
+        display(platform = ChartPlatform.ANDROID)
+        compose.waitUntil(5_000) { chartValue("panes") == "2" }
+        val chart = compose.onNodeWithTag("trading-chart")
+        fun focusMacd() {
+            val plot = chart.fetchSemanticsNode().boundsInRoot
+            val divider = compose.onNodeWithTag("resize-indicator-macd").fetchSemanticsNode().boundsInRoot
+            val at = Offset(plot.width * .76f, divider.center.y - plot.top + 20f)
+            chart.performTouchInput { doubleClick(at) }
+            compose.waitUntil(5_000) { chartValue("pricePane") == "false" && chartValue("panes") == "1" }
+        }
+
+        focusMacd()
+        compose.onNodeWithTag("restore-chart-panes").assertIsDisplayed().performClick()
+        compose.waitUntil(5_000) { chartValue("pricePane") == "true" && chartValue("panes") == "2" }
+        focusMacd()
+        compose.runOnIdle { configs.value = listOf(rsi) }
+        compose.waitUntil(5_000) { chartValue("pricePane") == "true" && chartValue("panes") == "1" }
+        compose.onNodeWithTag("restore-chart-panes").assertDoesNotExist()
+        compose.onNodeWithTag("resize-indicator-rsi").assertExists()
     }
 
     @Test fun scriptFailureLeavesOtherIndicatorsAndRemovingItClearsTheError() {
