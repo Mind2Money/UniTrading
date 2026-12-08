@@ -81,6 +81,49 @@ class PineRealtimeTest {
         assertEquals(listOf(1.0, 0.0, 0.0, 1.0), appended.plots[1].values.takeLast(4))
     }
 
+    @Test fun liveBatchAppendKeepsClosedBarsWhenTheLastBarUpdates() {
+        val body = """
+            var int n = 0
+            varip int ticks = 0
+            n += 1
+            if barstate.isnew
+                ticks := 0
+            ticks += 1
+            plot(n)
+            plot(n[1])
+            plot(ta.ema(close, 3))
+            plot(ticks)
+        """
+        val batched = session(body)
+        val sequential = session(body)
+        val bars = List(8) { candle(it, (it + 10) * 100L) }
+        val start = bars.take(5)
+        assertNotNull(batched.update(start, realtime = true, lastConfirmed = false))
+        assertNotNull(sequential.update(start, realtime = true, lastConfirmed = false))
+        for (size in start.size + 1 until bars.size) {
+            assertNotNull(sequential.update(bars.take(size), realtime = true, lastConfirmed = true))
+        }
+
+        fun checkUpdate(feed: List<Candle>, confirmed: Boolean, ticks: Double, stage: String) {
+            val reference = assertNotNull(sequential.update(feed, realtime = true, lastConfirmed = confirmed))
+            val result = assertNotNull(batched.update(feed, realtime = true, lastConfirmed = confirmed))
+            assertEquals(
+                reference.plots.take(3).map { it.values.toList() },
+                result.plots.take(3).map { it.values.toList() },
+                "$stage: var count, history and EMA",
+            )
+            assertEquals(ticks, reference.last(3), "$stage: sequential varip ticks")
+            assertEquals(ticks, result.last(3), "$stage: batched varip ticks")
+        }
+
+        checkUpdate(bars, confirmed = false, ticks = 1.0, stage = "append")
+        val tick = bars.dropLast(1) + bars.last().copy(high = 1800, close = 1800, volume = 2)
+        checkUpdate(tick, confirmed = false, ticks = 2.0, stage = "tick")
+        val closed = tick.dropLast(1) + tick.last().copy(low = 1650, close = 1650, volume = 3)
+        checkUpdate(closed, confirmed = true, ticks = 3.0, stage = "close")
+        checkUpdate(closed + candle(8, 1900), confirmed = false, ticks = 1.0, stage = "next bar")
+    }
+
     @Test fun sameContextForwardReplayReusesThePrefixAndReevaluatesTheFormerLastBar() {
         val code = compilePine("""
             //@version=6

@@ -1,3 +1,13 @@
+# Unreleased
+
+## 简体中文
+
+- 行情批量补入 K 线后，Pine 指标在实时更新时保留已收线柱的变量、历史序列和计算状态。
+
+## English
+
+- Preserve Pine variables, series history, and indicator state for completed candles during realtime updates after a batch of candles arrives.
+
 # v1.9.1
 
 ## 简体中文
