@@ -185,6 +185,8 @@ fun TradingChart(
     /** Where the mouse rests; the tag button under it lights up and names itself. */
     var hoverPoint by remember { mutableStateOf<Offset?>(null) }
     var pineTableTap by remember(accountKey, viewKey) { mutableStateOf<Offset?>(null) }
+    val pineTaps = remember(accountKey, viewKey, size) { PineTapSequence() }
+    var pineClickRequest by remember(accountKey, viewKey) { mutableStateOf<PineClickRequest?>(null) }
     var lastChartPressWasTouch by remember { mutableStateOf(false) }
     var lineMenu by remember(accountKey, instrument.symbol) { mutableStateOf<LineMenu?>(null) }
     var plotMenu by remember(accountKey, instrument.symbol) { mutableStateOf<PlotMenu?>(null) }
@@ -334,6 +336,17 @@ fun TradingChart(
     }
     val computedIndicators = remember(activeIndicators, builtin, pineFrame, candles) {
         mergeChartIndicators(activeIndicators, builtin, pineFrame, candles)
+    }
+    val canEditDrawnPine by rememberUpdatedState(chrome.onEditIndicator != null && computedIndicators.any { it.pine != null })
+    val currentEditIndicator by rememberUpdatedState(chrome.onEditIndicator)
+    val currentPineIds by rememberUpdatedState(activePineIds)
+    LaunchedEffect(pineClickRequest) {
+        val request = pineClickRequest ?: return@LaunchedEffect
+        val target = request.result.await()
+        if (pineClickRequest === request) {
+            pineClickRequest = null
+            if (target != null && target.id in currentPineIds) currentEditIndicator?.invoke(target.id, target.title)
+        }
     }
     val localObjectLayers = remember { ChartObjectLayers(MemorySnapshotStore()) }
     val objectLayers = chrome.objectLayers ?: localObjectLayers
@@ -876,12 +889,17 @@ fun TradingChart(
                                     val event = awaitPointerEvent()
                                     if (event.type == PointerEventType.Press) {
                                         lastChartPressWasTouch = event.changes.firstOrNull()?.type == PointerType.Touch
+                                        val down = event.changes.singleOrNull { it.pressed }
+                                        if (down != null && (down.type == PointerType.Touch || event.buttons.isPrimaryPressed))
+                                            pineTaps.press(down.uptimeMillis, down.type == PointerType.Touch)
+                                        else pineTaps.reset()
                                         pineTableTap = null
                                         if (lastChartPressWasTouch) hoverPoint = null
                                     }
-                                    else if (event.type == PointerEventType.Exit) { pointAt(null, null); hoverPoint = null }
+                                    else if (event.type == PointerEventType.Exit) { pointAt(null, null); hoverPoint = null; pineTaps.reset() }
                                     else if (event.type == PointerEventType.Scroll) {
                                         val change = event.changes.firstOrNull() ?: continue
+                                        pineTaps.reset()
                                         pineTableTap = null
                                         val point = change.position
                                         val ticks = change.scrollDelta
@@ -914,10 +932,20 @@ fun TradingChart(
                             detectTapGestures(onTap = { point ->
                                 val button = currentTags.buttonAt(point, if (compact) 8 * density.density else 0f)
                                 if (button != null) {
+                                    pineTaps.reset()
                                     if (button.cell.action == LineAction.EditDraftQuantity) quantityMenu = true
                                     else button.cell.action?.let(currentActions.onLineAction)
                                     return@detectTapGestures
                                 }
+                                if (canEditDrawnPine && point.x in left..right && point.y in top..<bottom &&
+                                    (point.y >= currentPlotBottom ||
+                                        lineAt(point, currentTags, currentLines, currentScale, 8 * density.density) == null)) {
+                                    val touch = lastChartPressWasTouch
+                                    val separation = (if (touch) 18 else 8).dp.toPx()
+                                    val tolerance = (if (touch) 12 else 5).dp.toPx()
+                                    pineTaps.tap(point, viewConfiguration.doubleTapTimeoutMillis, separation, tolerance)
+                                        ?.let { pineClickRequest = it }
+                                } else pineTaps.reset()
                                 val bars = currentVisible
                                 if (bars.isNotEmpty() && point.x in left..right && point.y < bottom) {
                                     if (lastChartPressWasTouch) pineTableTap = point
@@ -933,7 +961,10 @@ fun TradingChart(
                                         if (selectedExecution != null) selectedTrade = null
                                     }
                                 }
-                            }, onLongPress = { point -> pointAt(visibleIndex(point.x), point.y) })
+                            }, onLongPress = { point ->
+                                pineTaps.reset()
+                                pointAt(visibleIndex(point.x), point.y)
+                            })
                         }
                         .pointerInput(accountKey, viewKey, size, priceColumn, selectedPosition?.id, selectedPosition?.version, orderVersions, draft, panes.size, axis.left, axis.mode, axis.lockRatio, axis.fitAllBars) {
                             var mode = ChartDragMode.NONE
@@ -952,6 +983,7 @@ fun TradingChart(
                             detectDragGestures(
                                 orientationLock = null,
                                 onDragStart = { down, _, _ ->
+                                    pineTaps.reset()
                                     val point = down.position
                                     requestedAtLeftEdge = false
                                     pointAt(null, null)
@@ -1044,6 +1076,7 @@ fun TradingChart(
                     val barStart = plotViewport.start(candles.size)
                     val overlayTextBudget = PineTextBudget()
                     val paneTextBudget = PineTextBudget()
+                    val pineClick = pineClickRequest?.takeUnless { it.result.isCompleted }
                     val pineTooltip = hoverPoint?.takeIf { drag == null && hoveredButton == null }?.let(::PineTooltipHover)
                     val pineTableTooltip = pineTooltip ?: pineTableTap?.takeIf { drag == null }?.let(::PineTooltipHover)
                     fun barX(index: Double): Float = left + (index - barStart + .5).toFloat() * step
@@ -1130,11 +1163,13 @@ fun TradingChart(
                                 is PriceObject.Indicator -> {
                                     drawIndicatorOverlays(listOf(item.item), range, scale, colors) { index -> barX(index.toDouble()) }
                                     item.item.pine?.let { pane ->
+                                        val hit = pineClick?.probe(plotRect)
                                         drawPineVisuals(pane.result, pane.local(range), pane.local(slots), candles, periodMs,
                                             left, right, top, plotBottom, step, textMeasurer, priceFactor = priceFactor,
                                             barOrigin = pane.offset, textBudget = overlayTextBudget, geometryBudget = PineGeometryBudget(pineGeometryLimit),
                                             nonPositiveBaselineY = if (scale.logarithmic) scale.yOf(scale.low) else Float.NaN,
-                                            tooltip = pineTooltip, x = { barX(it + pane.offset) }, y = { scale.yOf(it * priceFactor) })
+                                            tooltip = pineTooltip, hit = hit, x = { barX(it + pane.offset) }, y = { scale.yOf(it * priceFactor) })
+                                        pineClick?.record(item.item.config.id, pane.title, hit)
                                     }
                                 }
                                 is PriceObject.Drawing -> if (drawingFrame != null) drawDrawingScene(item.scene, drawingFrame, plotRect, textMeasurer)
@@ -1228,8 +1263,12 @@ fun TradingChart(
                         }
                     }
                     paintPriceObjects(false)
-                    computedIndicators.mapNotNull { it.pine }.forEach { pane ->
-                        drawPineTables(pane.result.priceTables, left, right, top, plotBottom, textMeasurer, pineTableTooltip)
+                    computedIndicators.forEach { indicator ->
+                        val pane = indicator.pine ?: return@forEach
+                        if (pane.result.priceTables.isEmpty()) return@forEach
+                        val hit = pineClick?.probe(plotRect)
+                        drawPineTables(pane.result.priceTables, left, right, top, plotBottom, textMeasurer, pineTableTooltip, hit)
+                        pineClick?.record(indicator.config.id, pane.title, hit)
                     }
                     drawingFrame?.let { drawDrawingControls(it, plotRect, textMeasurer, colors.Chart) }
                     chartPrice?.let {
@@ -1306,7 +1345,7 @@ fun TradingChart(
                         drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) < paneRank }, plotRect, bounds.top, bounds.bottom) }
                         drawIndicatorPanes(listOf(pane), candles, range, range.first + readoutIndex, instrument, left, right, listOf(bounds), step,
                             textMeasurer, labelStyle, colors, axis.left, slots, periodMs, paneTextBudget, pineGeometryLimit,
-                            pineTooltip, pineTableTooltip, ::barX)
+                            pineTooltip, pineTableTooltip, pineClick, ::barX)
                         drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) >= paneRank } + listOfNotNull(frame.draft), plotRect, bounds.top, bounds.bottom) }
                     }
                     drawLine(colors.Border, Offset(if (axis.left) left else right, top), Offset(if (axis.left) left else right, bottom))
@@ -1368,6 +1407,7 @@ fun TradingChart(
                         drawRect(colors.Ink, Offset(tagLeft, y - lineHeight / 2), Size(tagWidth, lineHeight))
                         text(value, tagLeft + labelPadding, y - labelHeight / 2, colors.Surface)
                     }
+                    pineClick?.finish()
                     pineTableTooltip?.draw(this, textMeasurer, colors.Ink, colors.Surface)
                     hoveredButton?.let { button ->
                         val tip = textMeasurer.measure(button.cell.hint, labelStyle.copy(color = colors.Surface))
@@ -1565,7 +1605,8 @@ fun TradingChart(
                     onObjects = { showObjectTree = true }, onPositionOrder = chrome.onDrawingPositionOrder,
                     showToolbarToggle = (compact && !chrome.tabletCompactAxis) || (chrome.tabletCompactAxis && chrome.showDrawingToolbarToggle)) }
                 if (showObjectTree && chrome.drawings != null) ChartObjectsDialog(chrome.drawings, chrome.allIndicators ?: indicators,
-                    objectLayers, chrome.onIndicatorChanges, { showObjectTree = false }, phone = chrome.phoneContextMenu)
+                    objectLayers, chrome.onIndicatorChanges, { showObjectTree = false }, phone = chrome.phoneContextMenu,
+                    pineLibraries = chrome.pineLibraries)
                 if (showTemplates && chrome.templates != null && chrome.onApplyTemplate != null) ChartTemplatesDialog(chrome.templates,
                     chrome.allIndicators ?: indicators, axis, { template ->
                         chrome.onApplyTemplate.invoke(template)

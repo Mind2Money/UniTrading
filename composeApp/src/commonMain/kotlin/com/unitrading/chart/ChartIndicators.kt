@@ -1,6 +1,7 @@
 package com.unitrading.chart
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -130,6 +131,7 @@ internal fun DrawScope.drawIndicatorPanes(
     pineGeometryLimit: Int,
     pineTooltip: PineTooltipHover? = null,
     pineTableTooltip: PineTooltipHover? = pineTooltip,
+    pineClick: PineClickRequest? = null,
     x: (Double) -> Float,
 ) {
     val labelPadding = 3.dp.toPx()
@@ -154,14 +156,16 @@ internal fun DrawScope.drawIndicatorPanes(
             item.pine?.let { pine ->
                 val localX: (Double) -> Float = { x(it + pine.offset) }
                 val localRange = pine.local(range)
+                val hit = pineClick?.probe(Rect(left, valueTop, right, valueBottom))
                 drawPineBackground(pine.result, localRange, left, right, valueTop, valueBottom, step, localX)
                 clipRect(left, valueTop, right, paneBottom) {
                     drawPineVisuals(pine.result, localRange, pine.local(slots), candles, periodMs,
                         left, right, valueTop, valueBottom, step, textMeasurer,
                         barOrigin = pine.offset, textBudget = pineTextBudget, geometryBudget = PineGeometryBudget(pineGeometryLimit),
-                        tooltip = pineTooltip, x = localX, y = ::y)
+                        tooltip = pineTooltip, hit = hit, x = localX, y = ::y)
                 }
-                drawPineTables(pine.result.paneTables, left, right, valueTop, valueBottom, textMeasurer, pineTableTooltip)
+                drawPineTables(pine.result.paneTables, left, right, valueTop, valueBottom, textMeasurer, pineTableTooltip, hit)
+                pineClick?.record(item.config.id, pine.title, hit)
             }
             item.series.forEach { s ->
                 if (s.line.histogram) {

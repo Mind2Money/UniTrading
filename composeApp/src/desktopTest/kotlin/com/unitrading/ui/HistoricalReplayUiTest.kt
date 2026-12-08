@@ -309,6 +309,28 @@ class HistoricalReplayUiTest {
         compose.onNodeWithText("绘图 · 0").assertExists()
     }
 
+    @Test fun replayObjectTreeUsesParsedPineTitlesForVisibleAndHiddenIndicators() {
+        val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000)
+        val bars = (0..30).map { Candle(1_700_000_000_000L + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+        val indicators = listOf(
+            IndicatorConfig("fvg", IndicatorKind.PINE, pineSource = "indicator(\"FVG\", overlay=true)\nplot(close)"),
+            IndicatorConfig("ict", IndicatorKind.PINE, visible = false,
+                pineSource = "indicator(shorttitle=\"ICT\", title=\"ICT Structure\", overlay=true)\nplot(close)"),
+        )
+        compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
+            ChartTimeZone.SHANGHAI, bars, indicators)) {} } }
+        awaitReplay()
+        val chart = compose.onNodeWithTag("trading-chart")
+        val size = chart.fetchSemanticsNode().size
+        chart.performMouseInput { moveTo(Offset(size.width * .7f, size.height * .7f)); press(MouseButton.Secondary); release(MouseButton.Secondary) }
+        compose.onNodeWithTag("plot-objects").performScrollTo().performClick()
+        val fvg = hasText("FVG") and hasAnyAncestor(hasTestTag("object-indicator-fvg"))
+        val ict = hasText("ICT") and hasAnyAncestor(hasTestTag("object-indicator-ict"))
+        compose.waitUntil(5_000) { compose.onAllNodes(ict).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(fvg).assertExists()
+        compose.onNode(ict).assertExists()
+    }
+
     @Test fun disallowedOvernightClosesAtTheCutoff() {
         val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
             minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)

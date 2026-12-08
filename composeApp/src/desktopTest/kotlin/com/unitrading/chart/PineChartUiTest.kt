@@ -26,6 +26,7 @@ import javax.imageio.ImageIO
 import org.junit.Rule
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class PineChartUiTest {
@@ -43,13 +44,15 @@ class PineChartUiTest {
     private val quote = mutableStateOf<Quote?>(null)
     private val orderAccount = mutableStateOf("account-1")
 
-    private fun display(axis: PriceAxisSettings = PriceAxisSettings(fitAllBars = true, showPlus = false), ordering: Boolean = false) {
+    private fun display(axis: PriceAxisSettings = PriceAxisSettings(fitAllBars = true, showPlus = false), ordering: Boolean = false,
+        editIndicator: ((String, String) -> Unit)? = null) {
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f)) {
                 TradingTheme {
                     TradingChart(orderAccount.value, instrument, quote.value, candles.value, currentFrame.value, {}, emptyList(), emptyList(), null, null, null, null,
                         emptyList(), actions, modifier = Modifier.size(720.dp, 460.dp), indicators = configs.value,
-                        chrome = ChartChrome(sharedToolbar = true, showNavigation = false, desktopAxisStyle = true, priceAxis = axis, ordering = ordering))
+                        chrome = ChartChrome(sharedToolbar = true, showNavigation = false, desktopAxisStyle = true, priceAxis = axis, ordering = ordering,
+                            onEditIndicator = editIndicator))
                 }
             }
         }
@@ -109,6 +112,42 @@ class PineChartUiTest {
         val image = compose.onNodeWithTag("trading-chart").captureToImage().toPixelMap()
         assertTrue(image.countColor(Color(0xFFFD46A1), 0 until chartValue("plotBottom").toFloat().toInt()) > 120,
             "the baseline of an overlay column must be clipped to the positive price domain")
+    }
+
+    @Test fun doubleClickSelectsThePaintedPineInstanceOnPriceAndPane() {
+        val fvg = IndicatorConfig("fvg", IndicatorKind.PINE, pineSource = """
+            //@version=6
+            indicator("FVG", overlay=true)
+            if barstate.islast
+                box.new(bar_index - 48, 102.6, bar_index - 18, 101.9, border_color=na, bgcolor=#F00477)
+        """.trimIndent())
+        val ict = IndicatorConfig("ict", IndicatorKind.PINE, pineSource = """
+            //@version=6
+            indicator("ICT")
+            plot(20 + ta.rsi(close, 4), color=#4555FF)
+            hline(35, color=#FFFF00, linewidth=2)
+        """.trimIndent())
+        configs.value = listOf(fvg, ict)
+        val edits = mutableStateOf(emptyList<Pair<String, String>>())
+        display(editIndicator = { id, title -> edits.value += id to title })
+        compose.waitUntil(15_000) { chartValue("panes") == "1" && chartValue("overlays") == "1" }
+        val chart = compose.onNodeWithTag("trading-chart")
+        val plotBottom = chartValue("plotBottom").toFloat().toInt()
+        val image = chart.captureToImage().toPixelMap()
+        val box = image.paintedPoint(Color(0xFFF00477), 0 until plotBottom)
+        val guide = image.paintedPoint(Color.Yellow, plotBottom until image.height)
+
+        chart.performMouseInput { click(box) }
+        compose.runOnIdle { assertTrue(edits.value.isEmpty()) }
+        chart.performMouseInput { advanceEventTime(600); click(box); advanceEventTime(60); click(box) }
+        compose.waitUntil(5_000) { edits.value == listOf("fvg" to "FVG") }
+        chart.performTouchInput { doubleClick(guide) }
+        compose.waitUntil(5_000) { edits.value == listOf("fvg" to "FVG", "ict" to "ICT") }
+
+        compose.runOnIdle { configs.value = listOf(fvg.copy(visible = false), ict) }
+        compose.waitUntil(5_000) { chartValue("overlays") == "0" }
+        chart.performMouseInput { advanceEventTime(600); click(box); advanceEventTime(60); click(box) }
+        compose.runOnIdle { assertEquals(2, edits.value.size) }
     }
 
     @Test fun scriptFailureLeavesOtherIndicatorsAndRemovingItClearsTheError() {
@@ -241,6 +280,18 @@ class PineChartUiTest {
 
     private fun chartValue(key: String): String = compose.onNodeWithTag("trading-chart").fetchSemanticsNode()
         .config[SemanticsProperties.StateDescription].split(';').first { it.startsWith("$key:") }.substringAfter(':')
+
+    private fun PixelMap.paintedPoint(color: Color, rows: IntRange): Offset {
+        val matches = buildList {
+            for (y in rows) for (x in width / 2 until width - 100) {
+                val pixel = this@paintedPoint[x, y]
+                if (abs(pixel.red - color.red) < .04f && abs(pixel.green - color.green) < .04f && abs(pixel.blue - color.blue) < .04f)
+                    add(Offset(x.toFloat(), y.toFloat()))
+            }
+        }
+        assertTrue(matches.isNotEmpty(), "Expected color $color to be visible")
+        return matches[matches.size / 2]
+    }
 
     private fun PixelMap.countColor(color: Color, rows: IntRange): Int {
         var count = 0
