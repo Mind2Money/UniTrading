@@ -444,6 +444,42 @@ class PineSecurityTest {
         assertEquals(7.5, after.plots.single().values[5])
     }
 
+    @Test fun crossSymbolHigherBarUpdatesOnlyTheOpenChartBarAndStillRepairsHistory() {
+        val code = script("""
+            higher = request.security("AUX", "5", close)
+            plot(ta.ema(higher, 2))
+        """)
+        val chart = minutes.take(7)
+        val peer = instrument.copy(symbol = "AUX")
+        val cache = PineTargetCache()
+        val live = PineRealtimeSession(code, instrument, Timeframe.M1, 0, 0, emptyMap())
+        fun context(feed: List<Candle>, time: Long) = PineSecurityContext(emptyMap(), asOf = time,
+            instruments = listOf(peer), crossFeeds = mapOf((peer.symbol to Timeframe.M5) to feed), targetCache = cache)
+        fun evaluate(feed: List<Candle>, time: Long) = assertNotNull(live.update(chart, true, false, context(feed, time)))
+        val first = evaluate(five, 370_000L)
+        val revised = listOf(five.first(), five.last().copy(close = 740))
+        val meter = PineExecutionMetrics()
+        val increment = assertNotNull(live.update(chart, true, false, context(revised, 380_000L).apply {
+            executionMetrics = meter
+        }))
+        assertContentEquals(first.plots.single().values.dropLast(1).toDoubleArray(),
+            increment.plots.single().values.dropLast(1).toDoubleArray())
+        val cold = runPine(code, chart, instrument, Timeframe.M1, lastBarConfirmed = false, security = context(revised, 380_000L))
+        assertContentEquals(cold.plots.single().values, increment.plots.single().values)
+        assertEquals(1L, meter.chartBars)
+
+        val repaired = listOf(five.first().copy(close = 460), revised.last())
+        val corrected = context(repaired, 390_000L).apply { executionMetrics = meter }
+        val repairedResult = assertNotNull(live.update(chart, true, false, corrected))
+        assertEquals(1L + chart.size, meter.chartBars)
+        assertEquals(4.6, repairedResult.plots.single().values[4])
+
+        val lookahead = script("plot(request.security(\"AUX\", \"5\", close, lookahead=barmerge.lookahead_on))")
+        val repaints = PineRealtimeSession(lookahead, instrument, Timeframe.M1, 0, 0, emptyMap())
+        assertEquals(10.0, assertNotNull(repaints.update(chart, true, false, context(five, 370_000L))).plots.single().values[5])
+        assertEquals(7.4, assertNotNull(repaints.update(chart, true, false, context(revised, 380_000L))).plots.single().values[5])
+    }
+
     @Test fun revisedHigherBarPreservesVaripOnTheOpenChartBar() {
         val code = script("""
             varip int count = 0

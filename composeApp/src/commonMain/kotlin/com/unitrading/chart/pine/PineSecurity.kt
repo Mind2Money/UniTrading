@@ -97,7 +97,7 @@ internal class PineSecurityContext(
         targetRegular: Boolean = regular, alternateFeed: String? = null): Any? {
         usesMappedRequests = true
         val cross = origin.instrument.symbol != instrument.symbol
-        if (!cross && (lookahead == PineBarMerge.LOOKAHEAD_ON || target.aggregated || depth > 0))
+        if (lookahead == PineBarMerge.LOOKAHEAD_ON || target.aggregated || depth > 0 || alternateFeed != null)
             historyUsesDeveloping.add(target.sourceFrame)
         val (windows, values) = targetData(script, call, scopeKey, instrument, target, expression,
             foreground, background, inputs, checkCancelled, origin, depth, cross = cross,
