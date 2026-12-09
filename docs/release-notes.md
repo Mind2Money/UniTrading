@@ -1,26 +1,64 @@
-# Unreleased
+# v1.9.3
 
 ## 简体中文
 
-- 快速切换已打开的图表标签时复用 Tradovate 和 Rithmic 的订阅及历史数据。每张图表保存自己的缩放和位置，同品种、同周期的标签也各自恢复。
-- 行情批量补入 K 线后，Pine 指标在实时更新时保留已收线柱的变量、历史序列和计算状态。
-- 「内置指标」统一展示 66 个 TradingView 官方 Pine 指标。「Pine 指标」随附 FVG IFVG、按公开助推数排序的 15 个原生 v6 指标和 15 个由 v5 迁移到 v6 的开源指标。旧图表已保存的原生指标与 SMT 脚本仍可加载。
-- 双击图表上的 Pine 绘图可打开所属指标的设置。对象树显示 Pine 脚本声明的指标名称。
-- Pine 设置中的布尔参数统一使用复选框，包括与数字或周期等字段放在同一组的参数。
-- 双击 K 线主图或指标副图可以单独放大该面板，再次双击可恢复原布局。
-- 完善 Pine 集合和绘图参数校验，支持区域及间断台阶样式、Box 自动换行和普通输入添加前确认。
-- Tradovate 登录和手动更新都按上一完整交易日的收盘价与成交量匹配月份。其他候选缺日线时，仍可使用唯一完整吻合的月份。换月核对最近五根已收盘的 5 分钟 K 线，唯一候选至少三根吻合即可绑定。自选里的连续合约可以通过桌面右键或触屏长按选择未到期月份绑定。
+以下更新以 v1.9.1 为对比版本。
+
+### Pine v6 指标与兼容性
+
+- 指标目录从 67 个增至 97 个，增加 30 个（44.8%）。「内置指标」统一展示 66 个 TradingView 官方指标。「随附指标」保留 FVG IFVG，并加入 15 个原生 v6 和 15 个从 v5 迁移的开源指标。原生 v6 按公开助推数排序，同类只保留通过本地验证且助推最高的一项。
+- 双击 Pine 绘图可打开所属指标设置。对象树显示脚本声明的指标名称，布尔参数使用复选框，普通输入支持添加前确认。双击主图或副图可单独放大，再次双击恢复布局。
+- 改善类型限定符推断、用户函数默认参数的作用域、集合迭代及库全局常量检查。补充区域及间断台阶绘图、Box 自动换行，并改善表格、集合引用及跨周期对象的处理。
+- 批量补柱后保留已收线柱的变量、历史序列和绘图状态。实时更新改进了 `varip`、嵌套对象及共享引用的恢复。跨周期缓存会在历史修订后失效，回放按播放截止时间读取行情。
+- 在固定的 1,073 个非策略 API 审计范围内，本地编译验证覆盖 1,005 项（93.7%），执行验证覆盖 1,016 项（94.7%）。在 Phase 3D 到 3E 的同口径复测中，达到完整本地验证标准的 API 从 150 增至 197（增加 47 项，提升 31.3%）。本地独立参考计算覆盖 69 个 TA API、84 条声明和 113 个输出列。TradingView 实际 TA 数值对照仍待完成。
+
+### Pine 性能
+
+以下数据来自同一台 Linux x64 机器、相同行情输入和 JVM 设置下的 Phase 3D 与 3E 跨周期指标基准。P95 是 95% 的更新可在该时间内完成的延迟。
+
+| 已加载 K 线 | 未收线柱更新 P95 | 延迟降幅 |
+| ---: | --- | ---: |
+| 5,000 根 | 49.043 → 2.508 毫秒 | 94.9% |
+| 10,000 根 | 18.805 → 4.195 毫秒 | 77.7% |
+| 20,000 根 | 50.461 → 1.384 毫秒 | 97.3% |
+
+符合条件时，跨周期实时更新只重算受影响的末柱。目标柱收线、历史数据修订及其他需要重算历史的场景仍会重新评估。基准中的 10,000 根和 20,000 根全历史计算中位数较高，上表只反映未收线柱更新。
+
+### 行情、图表与回放
+
+- 快速切换图表标签时复用 Tradovate 和 Rithmic 的行情订阅与历史。各图表分别保存缩放和位置，包括同品种、同周期的标签。
+- Tradovate 在登录和手动刷新时统一按上一完整交易日的收盘价与成交量匹配月份。换月检查最近五根已收盘的 5 分钟 K 线，唯一候选匹配至少三根即可绑定。桌面右键或触屏长按可手动绑定未到期合约。
+- 改善 CME 会话日历、提前收市和跨周期回放边界，并修复回放结算界面等待图表空闲时可能卡住的问题。
 
 ## English
 
-- Reuse Tradovate and Rithmic subscriptions and history when switching open chart tabs. Each chart restores its own zoom and position, including tabs with the same symbol and interval.
-- Preserve Pine variables, series history, and indicator state for completed candles during realtime updates after a batch of candles arrives.
-- Built-in Indicators lists 66 TradingView Pine indicators. The Pine catalog includes FVG IFVG, 15 native v6 indicators ranked by public Boost counts, and 15 open-source indicators migrated from v5 to v6. Native indicators and SMT scripts saved on existing charts still load.
-- Double-click a Pine drawing to open its indicator settings. The object tree displays each Pine script's indicator name.
-- Use checkboxes for Pine boolean inputs, including those grouped inline with numeric or timeframe fields.
-- Validate Pine collection and drawing arguments and support area plots, step lines with breaks, wrapped box text, and confirming regular inputs before adding an indicator.
-- Double-click the price pane or an indicator pane to maximize it inside the chart. Double-click again to restore the split layout.
-- Tradovate uses the last completed trading day's close and volume for both initial and manual matching. A unique complete match can be used when other candidates lack daily bars. A unique rollover candidate must match at least three of the last five completed five-minute closes. Right-click or touch and hold a continuous contract in the watch list to bind a listed, unexpired month.
+Changes since v1.9.1.
+
+### Pine v6 indicators and compatibility
+
+- Expanded the catalog from 67 to 97 indicators, an increase of 30 (44.8%). The Built-in tab lists 66 TradingView indicators. The bundled catalog includes FVG IFVG, 15 native v6 community scripts and 15 open-source scripts migrated from v5. Native v6 scripts are ranked by public Boost counts, with one verified selection per category.
+- Double-click a Pine drawing to open its settings. The object tree shows the script's declared title. Boolean inputs use checkboxes, and regular inputs can ask for confirmation before the indicator is added. Double-click a chart pane to maximize it and again to restore the layout.
+- Improved type qualifiers, user-function default argument scope, collection iteration, and library constant validation. Added area and broken step styles and box text wrapping, and improved table, collection reference, and cross-timeframe object handling.
+- Preserve completed variables, history, and drawings when a batch of candles arrives. Improve realtime recovery of `varip`, nested objects, and shared references. Invalidate cross-timeframe caches after historical corrections and respect the replay cutoff.
+- Of 1,073 non-strategy APIs in the pinned inventory, 1,005 passed local compilation checks (93.7%) and 1,016 passed execution checks (94.7%). In the like-for-like Phase 3D-to-3E audit, fully verified local APIs rose from 150 to 197 (+47, or 31.3%). Independent local numeric reference tests cover 69 TA APIs, 84 declarations, and 113 output columns. Direct TradingView TA numeric comparisons are pending.
+
+### Pine performance
+
+The Phase 3D and 3E multi-timeframe benchmarks used the same Linux x64 machine, input data, and JVM settings. P95 is the latency within which 95% of updates completed.
+
+| Loaded candles | Open-candle update P95 | Lower latency |
+| ---: | --- | ---: |
+| 5,000 | 49.043 → 2.508 ms | 94.9% |
+| 10,000 | 18.805 → 4.195 ms | 77.7% |
+| 20,000 | 50.461 → 1.384 ms | 97.3% |
+
+Eligible realtime updates recompute only the affected open chart candle. Target closes, historical corrections, and other changes to confirmed results still trigger reevaluation. Median full-history evaluation was slower in the 10,000- and 20,000-candle benchmarks. The figures above measure open-candle updates.
+
+### Market data, charts, and replay
+
+- Switching chart tabs reuses Tradovate and Rithmic subscriptions and history. Every chart saves its own zoom and position, including tabs with the same symbol and timeframe.
+- Tradovate uses the last completed trading day's close and volume for matching after login and manual refresh. A rollover can bind a unique contract that matches at least three of the five latest closed five-minute candles. The watch list also supports manual binding to unexpired months.
+- Improved CME session calendars, early-close handling, and multi-timeframe replay boundaries. Fixed a replay settlement screen that could hang while waiting for the chart to become idle.
 
 # v1.9.1
 
