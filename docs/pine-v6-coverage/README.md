@@ -1,64 +1,80 @@
-# Pine v6 API Coverage Phase 2
+# Pine v6 Semantic Conformance Phase 3A
 
-基于 PR #36 的最终提交 `87e5c4ded1f217188218bcf8a1cbb91bd60a1439`。官方清单来自 2026 年 12 月 9 日的 Pine v6 Reference Manual 数据，原始模块地址和 SHA-256 记录在 `reference.json`。清单包含函数、构造器、方法、变量、常量、类型、字段、注解、关键字和运算符。同名函数、方法和变量各自计一项。同一项的各条官方声明各自计数。
+本目录记录完整的 Pine v6 官方范围。`reference.json` 保存版本、官方模块地址、源模块 SHA-256、提取时间和声明内容哈希。同名函数、方法、变量与常量按分类独立计数。策略条目保留在全手册统计中，指标口径单列。[TradingView Pine v6 Reference Manual](https://www.tradingview.com/pine-script-reference/v6/)
 
-- [Reference Manual](https://www.tradingview.com/pine-script-reference/v6/)
-- [覆盖率及专项审计](summary.md)
-- [逐 API 兼容性矩阵](matrix.csv)
-- [逐声明、命名参数及运行诊断](overloads.csv)
-- [待核实差异及缺失功能](differences.csv)
-- [UniTrading 扩展与注册别名](unitrading-only.csv)
-- [从编译器导出的注册表快照](registry.json)
-
-## 如何读矩阵
-
-| 字段或状态 | 统计口径 |
+| 文件 | 内容 |
 | --- | --- |
-| `registered` | `yes` 表示存在于编译器的函数、方法、类型或名称表。语法特性标记 `parser`，单看其编译与执行证据。 |
-| `compile`、`execute` | 独立记录本地探针结果。样例包含必填参数调用及可生成的完整命名调用。成功执行只说明运行时完成该样例。 |
-| `regression` | 归属到该 API 的独立行为测试全部通过时标为 `passed`。 |
-| `tradingview` | 读取显式提供的 TradingView 导出，逐 API 比较数值。通过要求每条输出有有限参考值且和解释器一致。资料缺失为 `no_reference`。已核对的日线、周线、已确认柱和盘中快照样本数记录在同一行。 |
-| `local_full` | 注册无已知参数缺口，全部声明通过可生成的完整本地探针，相关行为回归通过。这个状态的适用范围是本轮本地样例及其断言。 |
-| `local_smoke` | 已通过生成的本地样例，全部重载或独立行为仍待验证。 |
-| `partial` | 已知存在参数、行为或行情来源限制。 |
-| `unsupported` | 缺少解释器注册，或运行明确依赖暂不可用的数据。 |
-| `unverified` | 样例不足以作出结论。逐声明表保留失败诊断、无法生成的用例以及各阶段结果。 |
+| [summary.md](summary.md) | 覆盖率、命名空间与实际测试结果 |
+| [matrix.csv](matrix.csv) | 每个 API 的五个独立验证维度以及综合分类 |
+| [overloads.csv](overloads.csv) | 逐重载标识、原生候选、位置与必选差异、可省略项、类型及返回值证据 |
+| [probe-results.csv](probe-results.csv) | 每个探针的状态、实测类型、完整用例与源码的独立哈希、诊断 |
+| [differences.csv](differences.csv) | 实现差异、探针问题、外部数据缺口与待查条目 |
+| [registry.json](registry.json) | 从实际编译器注册表提取的原生绑定形状与稳定标识 |
+| [evidence.json](evidence.json) | 源码、测试、探针、参考数据和环境的证据清单 |
+| [phase3a-report.md](phase3a-report.md) | Phase 2 基线复跑、历史未验证条目与 Phase 3B 清单 |
 
-策略条目保留在全手册分母中，指标范围另计。注册率按命名空间所有条目计算。所有自动探针均使用本地构造的确定性 K 线。真实行情语义由券商数据路径和回归断言共同约束。
+## 判定口径
 
-## 行情范围
+- `registered` 记录实际表项。关键字、运算符和注解归语法层。同一官方重载按一个原生候选检查形参名称、位置、必选项及接收者。候选差异逐条保存。
+- `compilable` 和 `executable` 只看正向探针。负向探针先验证有效对照，再核对目标行的拒绝。`runtime.error()` 的指定异常可以成为执行通过和行为通过的证据。
+- `behavior_verified` 要求有数值、对象状态或异常断言，也可记录经过归属的独立回归样本。`tradingview_verified` 只代表实际通过的参考样本。
+- `local_full` 要求每个官方声明都通过已生成的正向编译、运行和行为断言。可检查的类型、返回值、接收者和可省略项要有证据。有默认参数的声明还需要默认值行为断言。`local_smoke` 表示已有正向运行证据。已确认或已声明的限制记为 `partial`，其余按证据分别记为 `unverified` 或 `unsupported`。
+- 官方模块提供必选和可省略的机器字段。`observed_omissions` 记录实际验证可省略的参数，`observed_defaults` 记录已验证的默认值。复杂泛型与不完整的官方类型合约仍可能需要专门探针。
+- 合成行情仅用于本地执行。缺少券商数据、无效探针与预期异常有各自分类。对照不足的诊断保留为 `needs_review`。
 
-- `ticker.new`、`ticker.modify` 和 `ticker.inherit` 解析券商可用的期货代码和对应时段。`ticker.standard` 移除品种修饰符。支持已识别合约的电子盘和美盘常规时段。在 CME 期货上，`session.regular` 对应电子盘，`us_regular` 对应美盘常规时段。回放请求使用已揭示的分钟数据。日线结算价切换、连续合约回溯调整和分红拆股序列缺少数据时明确报错。
-- `request.security` 和 `request.security_lower_tf` 依赖可用的品种、周期、预热和回放截止时间。货币转换、财务、经济数据及其他供应商序列的缺口列在专项审计中。
-- `request.footprint`、`footprint.*`、`volume_row.*` 优先使用覆盖对应时间段的成交记录。缺少成交记录时，现有回退路径使用已收线的低周期 K 线重建，参考数据不足时返回 `na`。精确成交方向、价位分配以及历史 TradingView 足迹数值有待实测。
-- `syminfo.*` 从券商合约规格和现有期货目录读取。交易所专用元数据仍有缺口。`session.*` 布尔值依赖 CME 周历及现有图表时段定义。逐合约节假日、特殊休市和股票盘前盘后缺少行情依据。
+## 重新运行与生成
 
-## 复现
-
-在仓库根目录执行。Compose 测试需要可用的桌面显示或虚拟显示。
+从干净的源码提交运行。需要 Python 3.10+、Gradle 配置所需的 JDK 21 和 Android SDK，以及桌面 Compose 测试需要的显示环境。
 
 ```bash
-mkdir -p build/pine-v6
-python3 scripts/pine-v6-coverage.py plan build/pine-v6/probe-plan.json
+python3 -m unittest discover -s scripts -p test_pine_coverage.py -v
+python3 scripts/pine-v6-coverage.py run build/pine-v6-audit
+python3 scripts/pine-v6-coverage.py report build/pine-v6-audit docs/pine-v6-coverage
+```
+
+`run` 要求一个新的输出路径。它会复跑测试并产生独立的 JUnit XML、探针计划及 JVM 结果。`report` 复核已提交的源码、测试和工具指纹以及结果文件哈希。以同一份证据重复生成的报告字节一致。仅提交生成报告时，仍可使用内容完全一致的被测源码证据。
+
+Math 从仓库内现有的 TradingView Pine Logs 读取参考数据。每列都要有至少一个有限值，JVM 用例通过后才计该 API 的参考样本通过。要加入 TA 的真实 TradingView 对照，请设置 `UNITRADING_TA_TRADINGVIEW_LOG` 和 `UNITRADING_TA_CHART_MINUTES` 后重跑。未提供 TA 参考时，JVM 参考测试跳过，矩阵记录 `no_reference`。[TA 参考导出](../pine-indicators.md#原生-ta-数值对照)
+
+## 复核官方快照
+
+```bash
+mkdir -p build/pine-v6-reference
+curl -fL https://static.tradingview.com/static/bundles/11967.d7098e74d419784b9397.js -o build/pine-v6-reference/reference.js
+for asset in en.41280.071aea14315cb3dea680.js en.67754.33ad39a47727e87feeb3.js \
+  en.66605.5fe19dfae863c7f72cf9.js en.77164.d7112bd48ab7709da68f.js; do
+  curl -fL "https://static.tradingview.com/static/bundles/$asset" -o "build/pine-v6-reference/$asset" || break
+done
+node scripts/extract-pine-v6-reference.mjs build/pine-v6-reference/reference.js build/pine-v6-reference/reference.json 2026-12-09T08:49:54.192Z
+cmp build/pine-v6-reference/reference.json docs/pine-v6-coverage/reference.json
+```
+
+提取器只接受固定哈希的官方模块。声明标识根据分类、名称和签名事实生成，保留官方重复声明的区分编号。一元及二元运算符按各自的语法生成证据。文档中的重载排序变化可以沿用原标识。
+
+英文说明用于核对可省略项和可直接解析的默认值。返回类型由独立声明决定，例如 `math.round()` 的带精度版本保留精度参数。四个最高、最低系列接口的一参数调用在手册备注中有独立说明，纳入逐重载统计。
+
+## 复现 Phase 2 对照
+
+在基线提交的独立检出中执行原有 Phase 2 脚本，再将其矩阵和 JUnit 目录作为 Phase 3A 报告的对照输入。
+
+```bash
+# 在 8138f7ca08ccf6397a1e9d952dce9bb9c2a25c20 的检出中执行
+mkdir -p build/pine-v6-baseline
+python3 scripts/pine-v6-coverage.py plan build/pine-v6-baseline/plan.json
 ./gradlew :composeApp:desktopTest --tests '*Pine*' \
-  --tests com.unitrading.ui.IndicatorPickerUiTest \
-  --tests com.unitrading.app.IndicatorSettingsTest
-./gradlew :composeApp:pineV6Coverage \
-  --args="build/pine-v6/probe-plan.json build/pine-v6/evidence"
-python3 scripts/pine-v6-coverage.py report build/pine-v6/probe-plan.json build/pine-v6/evidence \
-  composeApp/build/test-results/desktopTest docs/pine-v6-coverage
-cp build/pine-v6/evidence/registry.json docs/pine-v6-coverage/registry.json
+  --tests com.unitrading.ui.IndicatorPickerUiTest --tests com.unitrading.app.IndicatorSettingsTest
+./gradlew :composeApp:pineV6Coverage --args='build/pine-v6-baseline/plan.json build/pine-v6-baseline/evidence'
+python3 scripts/pine-v6-coverage.py report build/pine-v6-baseline/plan.json build/pine-v6-baseline/evidence \
+  composeApp/build/test-results/desktopTest build/pine-v6-baseline/report
 ```
 
-校验官方清单时，将 `reference.json` 所列模块下载到本地，再交给提取器。脚本只读固定 SHA-256 对应的模块，写入声明事实。
+回到 Phase 3A 将上一步的报告、测试目录和 SHA 同时传给 `report`。它会检查两版 API 范围一致并生成历史 75 项的对照。
 
 ```bash
-curl -fL https://static.tradingview.com/static/bundles/11967.d7098e74d419784b9397.js -o build/pine-v6/reference-module.js
-node scripts/extract-pine-v6-reference.mjs build/pine-v6/reference-module.js build/pine-v6/reference.json
-cmp build/pine-v6/reference.json docs/pine-v6-coverage/reference.json
+python3 scripts/pine-v6-coverage.py report build/pine-v6-audit docs/pine-v6-coverage \
+  --baseline ../phase2-baseline/build/pine-v6-baseline/report \
+  --baseline-junit ../phase2-baseline/composeApp/build/test-results/desktopTest \
+  --baseline-sha 8138f7ca08ccf6397a1e9d952dce9bb9c2a25c20
 ```
 
-使用真实平台导出时，在测试和导出覆盖率证据的进程中设置 `UNITRADING_TA_TRADINGVIEW_LOG`。用系统路径分隔符传入多个 CSV。日线默认 1440 分钟，盘中图可设 `UNITRADING_TA_CHART_MINUTES`。Gradle 证据记录每份参考文件的 SHA-256、运行模式、收线数、更新数及逐 API 的比较结果。未提供参考时 JVM 测试会显示跳过。
-
-- [TA 参考导出方法](../pine-indicators.md#原生-ta-数值对照)
-- [TradingView 命名时段](https://www.tradingview.com/pine-script-docs/concepts/sessions/)
+保留初次基线结果后重跑时，可同时传入 `--baseline-initial-junit`，记录初次实际结果及失败用例。
