@@ -75,6 +75,9 @@ _FOOTPRINT_LIVE = _pin_test("PineRoundFourFixtureTest", "realtimeFootprintUpdate
 LOCAL_TESTS = {
     **{("function", name): (_pin_test("PinePhaseTwoCoreTest", test),) for name, test in _CORE.items()},
     ("method", "map.put_all"): (_pin_test("PinePhaseTwoCoreTest", _CORE["map.put_all"]),),
+    **{("function", name): (
+        _pin_test("PineIndicatorSettingsUiTest", "confirmsSourceAndEnumBeforeAddingTheIndicator", "ui"),
+    ) for name in ("input.enum", "input.source")},
     ("function", "input.time"): _ANCHORS,
     ("function", "input.price"): _ANCHORS,
     ("function", "ticker.new"): (_TICKER_ROUTE, _TICKER_PRICE),

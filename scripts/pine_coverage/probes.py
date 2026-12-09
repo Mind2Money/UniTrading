@@ -177,7 +177,7 @@ def argument_value(entry, declaration, parameter, setup):
         sample = '"rank"'
     elif role == "initial_value" and "<type>" in name:
         sample = "1.0"
-    elif role == "initial_value" and spec and spec.kind in {"box", "label", "line", "linefill", "polyline"}:
+    elif role == "initial_value" and spec and spec.kind in {"box", "label", "line", "linefill", "polyline", "table"}:
         sample = f"{spec.kind}(na)"
     elif role == "id2":
         sample = "a"
@@ -400,7 +400,7 @@ def declaration_cases(entry, declaration):
             probes.append(probe)
             planned_sources.add(probe["source"])
     if not name_has_vararg:
-        explicit = parameters if name.startswith(STRICT_PREFIXES) or name in {"array.insert", "array.slice", "fill"} else required
+        explicit = parameters if name.startswith(STRICT_PREFIXES) or name in {"array.insert", "array.slice", "fill", "timeframe.change"} else required
         positive = build_call(entry, declaration, explicit, "positional") if explicit != required else sample
         probes += negative_cases(entry, declaration, entry["declarations"], required, positive, chosen=explicit)
     return probes
@@ -464,6 +464,19 @@ MUTATION_CASES = {
     "label.set_text": ('label.new(0, 550, "old")', '"next"', "", 'a.get_text() == "next" ? 1 : 0', 1),
     "label.set_y": ('label.new(0, 550)', "554.0", "", "a.get_y()", 554),
 }
+STRING_CASES = {
+    "str.length": (['"Pine"'], "4"),
+    "str.contains": (['"Alpha:Beta"', '"Beta"'], "true"),
+    "str.startswith": (['"Alpha:Beta"', '"Alpha"'], "true"),
+    "str.endswith": (['"Alpha:Beta"', '"Alpha"'], "false"),
+    "str.pos": (['"Alpha:Beta"', '"Beta"'], "6"),
+    "str.upper": (['"PiNe"'], '"PINE"'),
+    "str.lower": (['"PiNe"'], '"pine"'),
+    "str.trim": (['"  Alpha  "'], '"Alpha"'),
+}
+COLOR_CASES = {
+    "color.r": 18, "color.g": 52, "color.b": 86, "color.t": 100,
+}
 CAST_CASES = {
     "line": ("line.new(0, 550, 1, 551)", "alias.set_y2(560)", "original.get_y2()", 560),
     "box": ("box.new(0, 552, 1, 549)", "alias.set_bottom(545)", "original.get_bottom()", 545),
@@ -499,6 +512,15 @@ def collection_state_case(entry, declaration):
 def behavior_cases(entry, declaration):
     key = entry["kind"], entry["name"]
     results = []
+    if key[0] == "function" and (key[1] in STRING_CASES or key[1] in COLOR_CASES):
+        name = key[1]
+        samples, expected = STRING_CASES[name] if name in STRING_CASES else (["#12345600"], str(COLOR_CASES[name]))
+        typed = [qualify(sample, preferred_type(param, declaration))
+                 for sample, param in zip(samples, contract_parameters(declaration), strict=True)]
+        call = f"{name}({', '.join(typed)})"
+        results.append(record(entry, declaration, "value_assertion",
+                              SCRIPT + f"plot({call} == {expected} ? 1 : 0)\n", 3,
+                              trust="contract", assertion={"plot": 1}))
     mutation = collection_state_case(entry, declaration)
     if mutation:
         results.append(mutation)

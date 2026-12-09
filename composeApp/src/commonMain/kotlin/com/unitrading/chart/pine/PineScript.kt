@@ -654,7 +654,9 @@ private class PineCompiler(
             }
             else -> return
         }
-        val default = if (kind == PineInputKind.SOURCE) source else expressions["defval"]?.let(::staticInput)
+        val default = if (kind == PineInputKind.SOURCE) source else generic
+        if (default === DynamicInput && (kind == PineInputKind.TIME || kind == PineInputKind.PRICE))
+            throw PineException("${call.name} 的默认值需要常量", call.line)
         val display = when (kind) {
             PineInputKind.INT -> (default as? Double)?.takeIf { it.isFinite() && it % 1.0 == 0.0 && it in -1e15..1e15 }?.toLong()?.toString()
             PineInputKind.FLOAT, PineInputKind.PRICE -> (default as? Double)?.takeIf(Double::isFinite)?.toString()
