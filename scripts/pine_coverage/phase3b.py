@@ -67,8 +67,10 @@ def root_cause(before, category, changed_probe):
     if original == "compiler_defect" and category == "expected_compile_rejection":
         return ("The original negative control admitted an invalid call. The revised fixture now demonstrates a rejection."
                 if changed_probe else "The same negative call is now rejected after its positive control compiles.")
+    if original == "compiler_defect" and category in PASS:
+        return "The baseline rejected a documented positive form. The current positive form compiles."
     if original == "compiler_defect":
-        return "The baseline accepted a controlled negative call. Its final outcome needs review."
+        return "A controlled baseline mismatch remains unresolved. Inspect the original call intent and final evidence."
     if original == "probe_defect":
         return ("The baseline probe had an invalid or mismatched fixture or diagnostic. Source or control changed."
                 if changed_probe else "The baseline fixture or diagnostic was mismatched. Compare the two observed results.")
@@ -125,6 +127,10 @@ def trace_differences(baseline, final, stages=()):
             "phase3b_source_sha256": probe.get("source_sha256", ""),
             "phase3a_case_sha256": original.get("probe_sha256", ""),
             "phase3b_case_sha256": probe.get("probe_sha256", ""),
+            "phase3a_mode": original.get("mode", ""),
+            "phase3b_mode": probe.get("mode", ""),
+            "phase3a_intent": original.get("intent", ""),
+            "phase3b_intent": probe.get("intent", ""),
             "phase3a_compile": original.get("compile", ""),
             "phase3b_compile": probe.get("compile", evidence["compilable"]),
             "phase3b_execute": probe.get("execute", evidence["executable"]),
