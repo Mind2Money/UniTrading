@@ -20,6 +20,7 @@ import com.unitrading.chart.pine.MAX_PINE_BARS
 import com.unitrading.chart.pine.PineChartContext
 import com.unitrading.chart.pine.PineException
 import com.unitrading.chart.pine.PinePlot
+import com.unitrading.chart.pine.PinePriceScale
 import com.unitrading.chart.pine.PineResult
 import com.unitrading.chart.pine.PineRealtimeSession
 import com.unitrading.chart.pine.PineSecurityContext
@@ -243,11 +244,21 @@ internal fun pineSampleOffset(sample: List<Candle>, current: List<Candle>): Int?
 
 internal class ChartPinePanel(val result: PineResult, val offset: Int) {
     val title: String get() = result.title
+    val independentScale: Boolean get() = result.priceScale == PinePriceScale.NONE
+
+    fun independentY(bounds: ClosedFloatingPointRange<Double>?, top: Float, bottom: Float): (Double) -> Float {
+        if (bounds == null) return { Float.NaN }
+        val low = bounds.start / 2
+        val span = bounds.endInclusive / 2 - low
+        val pad = (bottom - top) * .05f
+        return if (span > 0) { value -> bottom - pad - ((value / 2 - low) / span).toFloat() * (bottom - top - 2 * pad) }
+            else { value -> if (value.isFinite()) (top + bottom) / 2 else Float.NaN }
+    }
     fun local(range: IntRange): IntRange = if (range.isEmpty()) IntRange.EMPTY else (range.first - offset)..(range.last - offset)
     fun readout(index: Int, instrument: Instrument): IndicatorReadout {
         fun hex(color: Int?) = color?.takeIf { it ushr 24 != 0 }
             ?.let { "#" + (it and 0xFFFFFF).toString(16).padStart(6, '0') }.orEmpty()
-        val lines = result.plots.asSequence().filter { it.displayed || it.dataWindow }.map { plot ->
+        val lines = result.plots.asSequence().filter { it.statusLine }.map { plot ->
             val dataIndex = index - offset - plot.offset
             val value = plot.values.getOrNull(dataIndex) ?: Double.NaN
             formatPineResultValue(value, result, instrument, plot) to hex(plot.colors.getOrNull(dataIndex))
@@ -280,6 +291,7 @@ internal fun pineOverlayScaleValues(
     val allowed = maxOf(1.0, low - extension)..minOf(high + extension, (Long.MAX_VALUE / 4).toDouble())
     return buildList {
         for (panel in panels) {
+            if (panel.independentScale) continue
             val bounds = panel.bounds(range, slots, candles, periodMs) ?: continue
             for (value in listOf(bounds.start, bounds.endInclusive)) {
                 pinePriceUnits(value, factor)?.takeIf { it.toDouble() in allowed }?.let(::add)

@@ -517,7 +517,7 @@ internal class PineRuntime(
     fun result(): PineResult {
         checkCancelled()
         return visuals.result(script.title, objects.snapshot()).copy(priceTables = tables.snapshot(true), paneTables = tables.snapshot(false), valueFormat = script.valueFormat, precision = script.precision,
-            explicitPlotZorder = script.explicitPlotZorder, behindChart = script.behindChart, logs = logs.snapshot())
+            explicitPlotZorder = script.explicitPlotZorder, behindChart = script.behindChart, logs = logs.snapshot(), priceScale = script.priceScale)
     }
 
     private val targetScopes = mutableMapOf<String, Scope>()

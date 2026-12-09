@@ -15,6 +15,9 @@ import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
 import com.unitrading.chart.pine.compilePine
 import com.unitrading.chart.pine.runPine
+import com.unitrading.chart.pine.PineException
+import com.unitrading.chart.pine.PinePriceScale
+import kotlin.test.assertFailsWith
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -50,6 +53,76 @@ class PineVisualBitmapTest {
         assertEquals(94, ink(30))
         assertTrue(ink(60) in 20..80)
         assertTrue(ink(90) in 10 until ink(60))
+    }
+
+    @Test fun areaStepMarkersAndTrackPriceDrawTheirDistinctGeometry() {
+        val candles = List(4) { Candle(it * 60_000L, 100, 100, 100, 100) }
+        val x = { index: Double -> 14f + index.toFloat() * 30f }
+        val y = { value: Double -> value.toFloat() }
+        fun plot(body: String) = paint("//@version=6\nindicator(\"Styles\")\n$body", candles, x, y)
+        fun IntArray.ink(a: Int, b: Int) = this[b * 120 + a] != 0xFFFFFFFF.toInt()
+        val line = "bar_index == 1 ? na : 20 + bar_index * 6"
+        val area = plot("plot($line, style=plot.style_area, color=color.new(color.blue, 50), histbase=82)")
+        val areaBreak = plot("plot($line, style=plot.style_areabr, color=color.new(color.blue, 50), histbase=82)")
+        assertTrue(area.ink(44, 58))
+        assertTrue(!areaBreak.ink(44, 58))
+        assertTrue(areaBreak.ink(87, 58))
+        val areaInk = area[58 * 120 + 44]
+        assertTrue((areaInk ushr 16 and 255) in 40..254)
+
+        val step = plot("plot($line, style=plot.style_stepline, color=color.red, linewidth=2)")
+        val stepBreak = plot("plot($line, style=plot.style_steplinebr, color=color.red, linewidth=2)")
+        val diamonds = plot("plot(20 + bar_index * 6, style=plot.style_stepline_diamond, color=color.red, linewidth=4)")
+        val plain = plot("plot(20 + bar_index * 6, style=plot.style_stepline, color=color.red, linewidth=4)")
+        assertTrue(step.ink(44, 26) && !stepBreak.ink(44, 26))
+        assertTrue(diamonds.ink(74, 36) && !plain.ink(74, 36))
+
+        val joined = plot("plot(44, style=plot.style_circles, join=true, color=color.red, linewidth=2)")
+        val points = plot("plot(44, style=plot.style_circles, color=color.red, linewidth=2)")
+        assertTrue(joined.ink(60, 44) && !points.ink(60, 44))
+        val tracked = plot("plot(65, offset=-99999, show_last=1, trackprice=true)")
+        assertTrue((5..114).count { tracked.ink(it, 65) } in 10..100)
+    }
+
+    @Test fun boxWrappingContainsTextAndOutlineDrawsBothInks() {
+        val candles = List(3) { Candle(it * 60_000L, 100, 100, 100, 100) }
+        fun box(mode: String) = paint("""
+            //@version=6
+            indicator("Box layout")
+            if barstate.islast
+                box.new(0, 8, 1, 90, text="One Two Three Four", text_size=12, text_halign=text.align_left,
+                        text_valign=text.align_top, border_color=na, bgcolor=na, text_wrap=$mode)
+        """.trimIndent(), candles, { 10f + it.toFloat() * 35f }, { it.toFloat() })
+        val wrap = box("text.wrap_auto")
+        val noWrap = box("text.wrap_none")
+        fun IntArray.transparency(x: Int, y: Int) = (this[y * 120 + x] ushr 16 and 255) < 235
+        assertTrue((45..113).any { x -> (10..33).any { y -> noWrap.transparency(x, y) } })
+        assertTrue((45..113).none { x -> (10..89).any { y -> wrap.transparency(x, y) } })
+        assertTrue((14..42).any { x -> (29..82).any { y -> wrap.transparency(x, y) } })
+
+        val outline = paint("""
+            //@version=6
+            indicator("Outline")
+            if barstate.islast
+                label.new(1, 50, "Pine", style=label.style_text_outline, color=color.red, textcolor=color.blue, size=24)
+        """.trimIndent(), candles, { 15f + it.toFloat() * 35f }, { it.toFloat() })
+        assertTrue(outline.any { pixel -> (pixel ushr 16 and 255) > 200 && (pixel and 255) < 120 })
+        assertTrue(outline.any { pixel -> (pixel ushr 16 and 255) < 65 && (pixel and 255) > 230 })
+    }
+
+    @Test fun independentOverlayScaleDoesNotAlterMainChartBounds() {
+        val candles = List(3) { Candle(it * 60_000L, 100, 100, 100, 100) }
+        val source = "//@version=6\nindicator(\"Independent\", overlay=true, scale=scale.none)\nplot(3000 + bar_index)"
+        val result = runPine(compilePine(source), candles, instrument, Timeframe.M1)
+        val pane = ChartPinePanel(result, 0)
+        val y = pane.independentY(pane.bounds(candles.indices, candles.indices, candles, 60_000L), 0f, 100f)
+        assertEquals(95f, y(3_000.0))
+        assertEquals(5f, y(3_002.0))
+        assertTrue(pineOverlayScaleValues(listOf(pane), candles.indices, candles.indices, candles, 60_000L, 100.0).isEmpty())
+        assertFailsWith<PineException> { compilePine(source.replace("overlay=true, ", "")) }
+        assertFailsWith<PineException> { compilePine(source.replace("scale.none", "scale.left")) }
+        assertEquals(PinePriceScale.LEFT, compilePine(source.replace("overlay=true, scale=scale.none", "scale=scale.left")).priceScale)
+        assertEquals(PinePriceScale.RIGHT, compilePine(source.replace("overlay=true, scale=scale.none", "scale=scale.right")).priceScale)
     }
 
     @Test fun arrowHeadsPaintAtObjectEndpointsAndNotAtViewClips() {

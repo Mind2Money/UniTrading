@@ -2,6 +2,10 @@
 
 PARTIAL = {
     "str.match": "Engine regex dialect and work bounds are local. TradingView regex edge cases remain unverified.",
+    "indicator": "Explicit right and left scales work in a separate pane. scale.none uses independent overlay scaling. Extra visible axes on an existing pane are unavailable.",
+    "plotchar": "Explicit formatting and display feed the chart's value readout. TradingView Data Window and inherited marker readout are incomplete.",
+    "plotshape": "Explicit formatting and display feed the chart's value readout. TradingView Data Window and inherited marker readout are incomplete.",
+    "plotcandle": "Supports explicit formatting in the chart readout. TradingView Data Window and inherited OHLC readout are incomplete.",
     "plotbar": "OHLC rendering and drawing visibility work. Full TradingView style editor and Data Window parity are unverified.",
     "plotarrow": "Relative scaling uses the available bar series. Pixel-level TradingView normalization and style editing are unverified.",
     "input.time": "Chart picking and editable timestamps work. Complex active expressions and TradingView-specific point management are limited.",

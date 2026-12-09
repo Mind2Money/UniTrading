@@ -1269,11 +1269,14 @@ fun TradingChart(
                                     drawIndicatorOverlays(listOf(item.item), range, scale, colors) { index -> barX(index.toDouble()) }
                                     item.item.pine?.let { pane ->
                                         val hit = pineClick?.probe(plotRect)
+                                        val pineY = if (pane.independentScale) {
+                                            pane.independentY(pane.bounds(range, slots, candles, periodMs), top, plotBottom)
+                                        } else { value: Double -> scale.yOf(value * priceFactor) }
                                         drawPineVisuals(pane.result, pane.local(range), pane.local(slots), candles, periodMs,
                                             left, right, top, plotBottom, step, textMeasurer, priceFactor = priceFactor,
                                             barOrigin = pane.offset, textBudget = overlayTextBudget, geometryBudget = PineGeometryBudget(pineGeometryLimit),
-                                            nonPositiveBaselineY = if (scale.logarithmic) scale.yOf(scale.low) else Float.NaN,
-                                            tooltip = pineTooltip, hit = hit, x = { barX(it + pane.offset) }, y = { scale.yOf(it * priceFactor) })
+                                            nonPositiveBaselineY = if (!pane.independentScale && scale.logarithmic) scale.yOf(scale.low) else Float.NaN,
+                                            tooltip = pineTooltip, hit = hit, x = { barX(it + pane.offset) }, y = pineY)
                                         pineClick?.record(item.item.config.id, pane.title, hit)
                                     }
                                 }

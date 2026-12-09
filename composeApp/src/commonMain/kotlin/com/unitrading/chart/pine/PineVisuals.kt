@@ -4,7 +4,7 @@ import com.unitrading.broker.Candle
 import kotlin.math.abs
 
 private const val MAX_PINE_MARKS = 10_000
-private const val MAX_PINE_OFFSET = 500
+private const val MAX_PINE_OFFSET = 100_000
 
 private data class VisualRef(val id: Int, val level: Boolean, val onPrice: Boolean)
 
@@ -128,7 +128,9 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
                 args.enum("style", PinePlotStyle.LINE), args.integer("linewidth", 1, 1, 20).toFloat(), args.offset(),
                 args.number("histbase", 0.0), args.onPrice(), args.displayed(), PineDisplayFlag.DATA_WINDOW in args.display(),
                 args.stroke("linestyle"), format.takeUnless { it == "inherit" },
-                if (args.has("precision")) args.integer("precision", 0, 0, 16) else null)
+                if (args.has("precision")) args.integer("precision", 0, 0, 16) else null,
+                trackPrice = args.bool("trackprice"), join = args.bool("join"),
+                statusLine = PineDisplayFlag.STATUS_LINE in args.display())
         }
         if (args.showsBar(bar)) {
             item.values[bar] = args.number("series")
@@ -170,10 +172,12 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
             fun data() = DoubleArray(candles.size) { Double.NaN }
             PineCandlePlot(id, args.text("title", if (ohlcBar) "Bar" else "Candle"), data(), data(), data(), data(), arrayOfNulls(candles.size),
                 arrayOfNulls(candles.size), arrayOfNulls(candles.size), args.onPrice(), args.displayed(), ohlcBar,
-                statusLine = ohlcBar && PineDisplayFlag.STATUS_LINE in args.display(), valueFormat = args.valueFormat(),
-                precision = if (args.has("precision")) args.integer("precision", 0, 0, 16) else null)
+                statusLine = (ohlcBar || args.has("format") || args.has("precision") || args.has("display")) &&
+                    PineDisplayFlag.STATUS_LINE in args.display(), valueFormat = args.valueFormat(),
+                precision = if (args.has("precision")) args.integer("precision", 0, 0, 16) else null,
+                dataWindow = PineDisplayFlag.DATA_WINDOW in args.display())
         }
-        if ((!item.displayed && !item.statusLine) || !args.showsBar(bar)) return
+        if ((!item.displayed && !item.statusLine && !item.dataWindow) || !args.showsBar(bar)) return
         val open = args.number("open"); val high = args.number("high"); val low = args.number("low"); val close = args.number("close")
         if (listOf(open, high, low, close).any { !it.isFinite() }) return
         item.opens[bar] = open; item.closes[bar] = close
@@ -202,8 +206,9 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
         if (PineDisplayFlag.STATUS_LINE in display || PineDisplayFlag.DATA_WINDOW in display) {
             val values = plots.getOrPut(id) {
                 PinePlot(id, args.text("title", "Arrow"), DoubleArray(candles.size) { Double.NaN }, arrayOfNulls(candles.size),
-                    PinePlotStyle.LINE, 1f, offset, 0.0, onPrice, displayed = false, dataWindow = true,
-                    valueFormat = args.valueFormat(), precision = if (args.has("precision")) args.integer("precision", 0, 0, 16) else null)
+                    PinePlotStyle.LINE, 1f, offset, 0.0, onPrice, displayed = false, dataWindow = PineDisplayFlag.DATA_WINDOW in display,
+                    valueFormat = args.valueFormat(), precision = if (args.has("precision")) args.integer("precision", 0, 0, 16) else null,
+                    statusLine = PineDisplayFlag.STATUS_LINE in display)
             }
             if (args.showsBar(bar)) { values.values[bar] = strength; values.colors[bar] = color }
         } else {
@@ -229,9 +234,33 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
 
     private fun mark(name: String, id: Int, args: PineArgs, bar: Int) {
         if (args.has("show_last")) markWindows[id] = args.integer("show_last", candles.size, 1, 100_000)
-        if (!args.displayed() || !args.showsBar(bar)) return
-        val target = bar + args.offset()
         val onPrice = args.onPrice()
+        val offset = args.offset()
+        if (args.has("format") || args.has("precision") || args.has("display")) {
+            val display = args.display()
+            val format = args.valueFormat()
+            val precision = if (args.has("precision")) args.integer("precision", 0, 0, 16) else null
+            val dataWindow = PineDisplayFlag.DATA_WINDOW in display
+            val statusLine = PineDisplayFlag.STATUS_LINE in display
+            if (dataWindow || statusLine) {
+                markWindows[id]?.let { plotWindows[id] = it }
+                val values = plots.getOrPut(id) {
+                    PinePlot(id, args.text("title", if (name == "plotchar") "Character" else "Shape"),
+                        DoubleArray(candles.size) { Double.NaN }, arrayOfNulls(candles.size), PinePlotStyle.LINE, 1f, offset,
+                        0.0, onPrice, displayed = false, dataWindow = dataWindow, valueFormat = format,
+                        precision = precision, statusLine = statusLine)
+                }
+                if (args.showsBar(bar)) {
+                    values.values[bar] = when (val value = args["series"]) {
+                        is Boolean -> if (value) 1.0 else 0.0
+                        else -> args.number("series")
+                    }
+                    values.colors[bar] = args.color("color", PINE_BLUE)
+                }
+            }
+        }
+        if (!args.displayed() || !args.showsBar(bar)) return
+        val target = bar + offset
         val location = args.enum("location", PineLocation.ABOVE_BAR)
         val value = if (location == PineLocation.ABSOLUTE) args.number("series").also { if (!it.isFinite()) return } else {
             if (!pineTruth(args["series"], args.line)) return

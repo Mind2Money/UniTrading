@@ -437,6 +437,7 @@ internal class PineTypeChecker(
         if (path in setOf("chart.bg_color", "chart.fg_color")) return type("color", Qualifier.INPUT)
         if (path.startsWith("color.")) return type("color")
         if (path.startsWith("display.")) return type("display")
+        if (path.startsWith("scale.")) return type("scale_type")
         if (path.startsWith("text.format_")) return type("text_format")
         if (path.startsWith("position.") || path.startsWith("text.") || path.startsWith("size.") || path.startsWith("settlement_as_close.") ||
             path.startsWith("adjustment.") || path.startsWith("backadjustment.") ||

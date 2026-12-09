@@ -65,6 +65,12 @@ private val fillArguments = buildMap {
     parameters(contract("display", limit = Qualifier.INPUT), "display")
 }
 
+private val plotFormattingArguments = buildMap {
+    parameters(contract("bool", limit = Qualifier.INPUT), "trackprice join")
+    parameters(contract("string", "enum", limit = Qualifier.INPUT), "format")
+    parameters(contract("int", limit = Qualifier.INPUT), "precision")
+}
+
 private val requestCurrency = contract("string")
 private val collectionReceivers = mapOf("array" to contract("array<>"), "matrix" to contract("matrix<>"),
     "map" to contract("map<>"))
@@ -78,6 +84,7 @@ internal fun pineBuiltinArgumentContract(call: String, parameter: String): PineA
     call == "barcolor" || call == "bgcolor" -> colorArguments[parameter]
     call == "hline" -> horizontalLineArguments[parameter]
     call == "fill" -> fillArguments[parameter]
+    call in setOf("plot", "plotcandle", "plotbar", "plotshape", "plotchar", "plotarrow") -> plotFormattingArguments[parameter]
     call in pineRequestSignatures && parameter == "currency" -> requestCurrency
     call == "str.tostring" && parameter == "format" -> stringFormatArgument
     call in pineFinancialRequests -> financialArguments[parameter]

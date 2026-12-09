@@ -93,6 +93,46 @@ class PineSignatureConformanceTest {
         assertContentEquals(doubleArrayOf(9.0, 9.0), result.plots[1].values)
     }
 
+    @Test fun boxWrapRespectsBothSetterFormsAndRealtimeRollback() {
+        val code = compile("""
+            var b = box.new(0, 3, 1, 1, text="Long box text", text_wrap=text.wrap_none)
+            if barstate.isfirst
+                box.set_text_wrap(id=b, text_wrap=text.wrap_auto)
+            if close > 1.5
+                b.set_text_wrap(text.wrap_none)
+        """)
+        val session = PineRealtimeSession(code, instrument, Timeframe.M5, 0, 0, emptyMap())
+        val changed = assertNotNull(session.update(bars, realtime=true, lastConfirmed=false)).drawings.single() as PineDrawing.Box
+        assertEquals(false, changed.wrapText)
+        val correctedBars = listOf(bars.first(), bars.last().copy(close = 150))
+        val restored = assertNotNull(session.update(correctedBars, realtime=true, lastConfirmed=false)).drawings.single() as PineDrawing.Box
+        assertTrue(restored.wrapText)
+        assertEquals(changed.text, restored.text)
+        assertFailsWith<PineException> { compile("box.new(0, 3, 1, 1, text_wrap=true)") }
+    }
+
+    @Test fun formattedMarkersAndCandlesExposeDataWithoutDrawingWhenHidden() {
+        val result = runPine(compile("""
+            plotcandle(open, high, low, close, format=format.price, precision=3, display=display.status_line)
+            plotchar(barstate.isfirst, format=format.price, precision=2, display=display.status_line)
+            plotshape(close, format=format.percent, precision=1, display=display.data_window)
+        """), bars, instrument, Timeframe.M5)
+        val candle = result.candlePlots.single()
+        assertEquals(false, candle.displayed)
+        assertTrue(candle.statusLine)
+        assertEquals(3, candle.precision)
+        assertContentEquals(doubleArrayOf(1.5, 2.0), candle.closes)
+        val (character, shape) = result.plots
+        assertEquals("price", character.valueFormat)
+        assertEquals("percent", shape.valueFormat)
+        assertEquals(2, character.precision)
+        assertEquals(1, shape.precision)
+        assertTrue(character.statusLine && !character.dataWindow && !shape.statusLine && shape.dataWindow)
+        assertContentEquals(doubleArrayOf(1.0, 0.0), character.values)
+        assertContentEquals(doubleArrayOf(1.5, 2.0), shape.values)
+        assertTrue(result.marks.isEmpty())
+    }
+
     @Test fun requestsCheckCurrencyBeforeReturningAnySeries() {
         val original = runPine(compile("""plot(request.security(syminfo.tickerid, "", close, currency="NONE"))"""),
             bars, instrument, Timeframe.M5)

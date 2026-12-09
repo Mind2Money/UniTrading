@@ -20,6 +20,7 @@ import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.ui.TradingColors
 import com.unitrading.ui.TradingPalette
+import com.unitrading.chart.pine.PinePriceScale
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -180,9 +181,16 @@ internal fun DrawScope.drawIndicatorPanes(
                 } else drawSeriesLine(s.values, range, parseHexColor(s.color) ?: palette.Ink, item.config.lineStyle(s.line.name), { x(it.toDouble()) }, ::y)
             }
         }
+        val paneAxisLeft = when (item.pine?.result?.priceScale) {
+            PinePriceScale.LEFT -> true
+            PinePriceScale.RIGHT -> false
+            else -> axisLeft
+        }
         fun axisText(text: String, center: Float) {
             val layout = textMeasurer.measure(text, labelStyle)
-            drawText(layout, topLeft = Offset(if (axisLeft) (left - layout.size.width - 8f).coerceAtLeast(0f) else right + 8f, (center - layout.size.height / 2).coerceIn(paneTop, maxOf(paneTop, paneBottom - layout.size.height))))
+            val labelX = if (paneAxisLeft) maxOf(0f, left - layout.size.width - 8f)
+                else minOf(right + 8f, size.width - layout.size.width)
+            drawText(layout, topLeft = Offset(labelX, (center - layout.size.height / 2).coerceIn(paneTop, maxOf(paneTop, paneBottom - layout.size.height))))
         }
         axisText(item.formatPaneValue(bounds.endInclusive, instrument), valueTop)
         axisText(item.formatPaneValue(bounds.start, instrument), valueBottom)

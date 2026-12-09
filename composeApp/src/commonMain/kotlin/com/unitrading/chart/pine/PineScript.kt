@@ -48,6 +48,7 @@ private val pineCurrencyCodes = """
 
 internal val pineConstants: Map<String, Any> = buildMap {
     for (code in pineCurrencyCodes) put("currency.$code", code)
+    for (scale in PinePriceScale.entries) if (scale != PinePriceScale.DEFAULT) put("scale.${scale.name.lowercase()}", scale)
     put("session.regular", "regular")
     put("session.extended", "extended")
     mapOf(
@@ -65,6 +66,8 @@ internal val pineConstants: Map<String, Any> = buildMap {
         val style = "arrow_" + arrows.name.lowercase()
         put("line.style_$style", style)
     }
+    put("text.wrap_none", "none")
+    put("text.wrap_auto", "auto")
     put("text.format_none", PineTextFormatting(0))
     put("text.format_bold", PineTextFormatting(1))
     put("text.format_italic", PineTextFormatting(2))
@@ -80,10 +83,7 @@ internal val pineConstants: Map<String, Any> = buildMap {
     put("yloc.abovebar", PineLocation.ABOVE_BAR)
     put("yloc.belowbar", PineLocation.BELOW_BAR)
     PineLocation.entries.forEach { put("location.${it.name.lowercase().replace("_", "")}", it) }
-    PinePlotStyle.entries.forEach {
-        val style = if (it == PinePlotStyle.LINE_BREAK) "linebr" else it.name.lowercase()
-        put("plot.style_$style", it)
-    }
+    PinePlotStyle.entries.forEach { put("plot.style_${it.pineName}", it) }
     put("math.pi", kotlin.math.PI)
     put("math.e", kotlin.math.E)
     put("math.phi", 1.618033988749895)
@@ -148,8 +148,7 @@ internal val pineMarketNames = pineNumericMarketNames + pineSeriesBooleanMarkets
     pineSimpleStringMarkets + setOf("chart.fg_color", "chart.bg_color", "syminfo.expiration_date")
 
 internal val indicatorSignature = visual(1,
-    "title shorttitle overlay format precision scale max_bars_back timeframe timeframe_gaps explicit_plot_zorder max_lines_count max_labels_count max_boxes_count calc_bars_count max_polylines_count dynamic_requests behind_chart",
-    "scale")
+    "title shorttitle overlay format precision scale max_bars_back timeframe timeframe_gaps explicit_plot_zorder max_lines_count max_labels_count max_boxes_count calc_bars_count max_polylines_count dynamic_requests behind_chart")
 
 internal val pineRequestSignatures = mapOf(
     "request.security" to visual(3, "symbol timeframe expression gaps lookahead ignore_invalid_symbol currency calc_bars_count"),
@@ -157,18 +156,15 @@ internal val pineRequestSignatures = mapOf(
 )
 
 internal val visualSignatures = mapOf(
-    "plot" to visual(1, "series title color linewidth style trackprice histbase offset join editable show_last display format precision force_overlay linestyle",
-        "trackprice join"),
+    "plot" to visual(1, "series title color linewidth style trackprice histbase offset join editable show_last display format precision force_overlay linestyle"),
     "hline" to visual(1, "price title color linestyle linewidth editable display"),
     "fill" to visual(3, "plot1 plot2 color title editable show_last fillgaps display"),
-    "plotcandle" to visual(4, "open high low close title color wickcolor editable show_last bordercolor display format precision force_overlay", "format precision"),
+    "plotcandle" to visual(4, "open high low close title color wickcolor editable show_last bordercolor display format precision force_overlay"),
     "plotbar" to visual(4, "open high low close title color editable show_last display format precision force_overlay"),
     "plotarrow" to visual(1, "series title colorup colordown offset minheight maxheight editable show_last display format precision force_overlay"),
     "alertcondition" to visual(1, "condition title message"),
-    "plotshape" to visual(1, "series title style location color offset text textcolor editable size show_last display format precision force_overlay",
-        "format precision"),
-    "plotchar" to visual(1, "series title char location color offset text textcolor editable size show_last display format precision force_overlay",
-        "format precision"),
+    "plotshape" to visual(1, "series title style location color offset text textcolor editable size show_last display format precision force_overlay"),
+    "plotchar" to visual(1, "series title char location color offset text textcolor editable size show_last display format precision force_overlay"),
     "bgcolor" to visual(1, "color offset editable show_last title display force_overlay"),
     "barcolor" to visual(1, "color offset editable show_last title display"),
 )
@@ -243,6 +239,7 @@ internal data class PineScript(
     val taCalls: Map<String, PineTaCallOptions> = emptyMap(),
     val usesChartViewport: Boolean = false,
     val usesChartType: Boolean = false,
+    val priceScale: PinePriceScale = PinePriceScale.DEFAULT,
 ) {
     val hasManyDeclarations get() = declarationCount > 512
     fun chartContext(context: PineChartContext): PineChartContext {
@@ -328,6 +325,12 @@ private class PineCompiler(
         val valueFormat = args.text("format", "inherit")
         if (valueFormat !in setOf("inherit", "price", "percent", "volume")) args.error("indicator 的 format 无效")
         val precision = if (args.has("precision")) args.integer("precision", 0, 0, 16) else null
+        val overlay = args.bool("overlay")
+        val priceScale = if (args.has("scale")) args["scale"] as? PinePriceScale
+            ?: args.error("scale 需要 scale.left、scale.right 或 scale.none") else PinePriceScale.DEFAULT
+        if (priceScale == PinePriceScale.NONE && !overlay) args.error("scale.none 需要 overlay=true")
+        if (overlay && priceScale in setOf(PinePriceScale.LEFT, PinePriceScale.RIGHT))
+            args.error("主图暂不支持为同一窗格的指标增加独立价格轴，请使用 scale.none 或单独窗格")
         val explicitPlotZorder = args.bool("explicit_plot_zorder")
         val behindChart = args.bool("behind_chart", true)
         val calculatedBars = args.integer("calc_bars_count", 0, 0, Int.MAX_VALUE)
@@ -336,7 +339,7 @@ private class PineCompiler(
                 calculatedBars.toString(), min = 0.0, max = Int.MAX_VALUE.toDouble(), step = 1.0, line = first.line,
                 tooltip = pineCalculationHelp, group = "Calculation"))
         }
-        return PineScript(program, args.text("shorttitle").trim().ifEmpty { title }.take(96), args.bool("overlay"),
+        return PineScript(program, args.text("shorttitle").trim().ifEmpty { title }.take(96), overlay,
             args.integer("max_lines_count", 50, 1, 500), args.integer("max_labels_count", 50, 1, 500),
             args.integer("max_boxes_count", 50, 1, 500), args.integer("max_polylines_count", 50, 1, 100),
             arguments.toMap(), booleanIfLines.toSet(), inputs.toList(),
@@ -349,7 +352,7 @@ private class PineCompiler(
             integerPlotOffsets = typeAnalysis.integerPlotOffsets, tupleTypes = typeAnalysis.tupleTypes,
             numericVariables = typeAnalysis.numericVariables, localHistoryVariables = typeAnalysis.localHistoryVariables,
             dynamicRequests = dynamicRequests, staticRequestCaptures = typeAnalysis.staticRequestCaptures,
-            taCalls = typeAnalysis.taCalls, usesChartViewport = usesChartViewport, usesChartType = usesChartType)
+            taCalls = typeAnalysis.taCalls, usesChartViewport = usesChartViewport, usesChartType = usesChartType, priceScale = priceScale)
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
