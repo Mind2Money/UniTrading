@@ -88,6 +88,8 @@ class PineCoverageToolTest(unittest.TestCase):
         self.assertFalse(observed_type(["series float"], "series int", result=True))
         self.assertTrue(observed_type(["array<int/float>"], "series array<float>"))
         self.assertFalse(observed_type(["array<int>"], "series array<float>"))
+        self.assertTrue(observed_type(["series int/float/array<int/float>/matrix<int/float>"], "series array<float>"))
+        self.assertFalse(observed_type(["series int/float/array<int/float>/matrix<int/float>"], "series array<string>"))
 
     def test_generic_map_checks_key_value_and_receiver_independently(self):
         entry = api("method", "map.put", [param("key", kind="series <type of the map's elements>"),

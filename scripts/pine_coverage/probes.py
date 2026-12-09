@@ -34,7 +34,9 @@ def preferred_type(parameter, declaration):
     expected = parse_types(parameter["type"])
     results = [t for text in declaration.get("returns", []) for t in parse_types(text)]
     if not expected:
-        return None
+        expected = [t for text in parameter["allowed"] for t in parse_types(text)]
+        if not expected:
+            return None
     # Overloads such as math.abs have a float result when a float input selects the variant.
     if len(results) == 1:
         chosen = next((t for t in expected if t.kind == results[0].kind), None)
@@ -58,6 +60,7 @@ def value_for_kind(kind):
         "string": '"Sample"', "int": "1", "float": "1.0", "bool": "true", "color": "color.red",
         "display": "display.all", "text_format": "text.format_none", "chart.point": "chart.point.from_index(1, close)",
         "footprint": "a", "volume_row": "a", "line": "a", "label": "a", "box": "a", "table": "a",
+        "linefill": "a", "enum": "AuditMode.one",
     }.get(kind)
 
 
@@ -110,6 +113,8 @@ def argument_value(entry, declaration, parameter, setup):
         sample = SPECIAL[name][role]
     elif role == "defval" and name == "input.enum":
         sample = "AuditMode.one"
+    elif role == "defval" and name == "input" and spec and spec.qualifier == "series":
+        sample = "close"
     elif role == "options":
         sample = {"input.int": "[1, 2]", "input.float": "[1.0, 2.0]", "input.string": '["Sample", "Other"]',
                   "input.enum": "[AuditMode.one, AuditMode.two]"}.get(name)
@@ -125,6 +130,10 @@ def argument_value(entry, declaration, parameter, setup):
         sample = "a"
     elif role == "id2" and name == "map.put_all":
         sample = "other"
+    elif role == "key" and family == "map":
+        sample = '"key"'
+    elif role == "var" and name == "max_bars_back":
+        sample = "close"
     elif role in {"line1", "line2"} and name == "linefill.new":
         sample = "l1" if role == "line1" else "l2"
     elif role in {"array_id", "new_row", "new_col"}:
@@ -171,13 +180,15 @@ def build_call(entry, declaration, chosen, style, overrides=None, extra=()):
     kind, name = entry["kind"], entry["name"]
     family = namespace(name)
     setup = receiver_setup(entry, declaration, any(p["name"] == "sort_field" for p in chosen))
+    if name == "linefill":
+        setup = FIXTURES["linefill"] + "\n"
     if kind == "constructor" and name != "linefill.new" and name != "chart.point.copy":
         setup = ""
     if kind == "method" and family not in FIXTURES:
         return None
     if name == "map.put_all":
         setup += 'other = map.new<string, float>()\nother.put("next", 2.0)\n'
-    if name == "input.enum":
+    if name == "input.enum" or name == "str.tostring" and "const string" in declaration.get("returns", []):
         setup = "enum AuditMode\n    one\n    two\n" + setup
     if name == "fill":
         levels = any(p["name"] == "hline1" for p in chosen)
@@ -195,7 +206,7 @@ def build_call(entry, declaration, chosen, style, overrides=None, extra=()):
         values.append(f"{role}={value}" if style == "named" else value)
     values.extend(extra)
     assignment = "var t = " if name == "table.new" else ""
-    if name.startswith("input."):
+    if name == "input" or name.startswith("input."):
         assignment = "auditInput = "
     return Call(setup, f"{callee}({', '.join(values)})", assignment, name in DELETIONS)
 

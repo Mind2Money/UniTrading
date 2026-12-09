@@ -173,16 +173,17 @@ def parse_types(description):
         return [TypeSpec(body[4:-5] + "<>", qualifier)] if body[4:-5] in {"array", "map", "matrix"} else []
     if body.startswith("tuple ") or body.startswith("<"):
         return []
-    if not re.fullmatch(r"[\w.]+(?:[</,][\w./,]*)?>?", body):
+    tokens = re.findall(r"[\w.]+(?:<[\w./, ]*>)?", body)
+    if "/".join(tokens) != body:
         return []
-    if "<" in body:
-        generic, _, parts = body.partition("<")
-        if not parts.endswith(">"):
-            return []
-        if "/" in parts and "," not in parts:
-            return [TypeSpec(f"{generic}<{t}>", qualifier) for t in parts[:-1].split("/")]
-        return [TypeSpec(body, qualifier)]
-    return [TypeSpec(TYPE_ALIASES.get(item, item), qualifier) for item in body.split("/")]
+    types = []
+    for token in tokens:
+        generic, sep, parts = token.partition("<")
+        if sep and "/" in parts and "," not in parts:
+            types.extend(TypeSpec(f"{generic}<{t}>", qualifier) for t in parts[:-1].split("/"))
+        else:
+            types.append(TypeSpec(TYPE_ALIASES.get(token, token).replace(", ", ","), qualifier))
+    return types
 
 
 def accepts(expected, actual, exact_qualifier=False, promote=True):

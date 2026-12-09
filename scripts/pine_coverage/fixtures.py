@@ -9,6 +9,7 @@ SYNTAX = {
     "for": "for i = 0 to 2\n    x = i + 1", "to": "for i = 0 to 2\n    x = i + 1",
     "by": "for i = 0 to 4 by 2\n    x = i + 1", "while": "int i = 0\nwhile i < 2\n    i += 1",
     "for...in": "for x in array.from(1, 2)\n    y = x + 1", "in": "for x in array.from(1, 2)\n    y = x + 1",
+    "once": "int n = 0\nonce bar_index > 1\n    n := 1",
     "break": "for i = 0 to 2\n    break", "continue": "for i = 0 to 2\n    continue",
     "var": "var int x = 0\nx += 1", "varip": "varip int x = 0\nx += 1",
     "enum": "enum Mode\n    first\nvalue = Mode.first",
