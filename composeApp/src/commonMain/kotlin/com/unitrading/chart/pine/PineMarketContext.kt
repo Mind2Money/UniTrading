@@ -73,11 +73,13 @@ internal fun pineResolveSymbol(symbol: String, current: Instrument, available: L
     if (':' in id) {
         val exchange = id.substringBefore(':')
         val ticker = id.substringAfter(':')
+        val requestedProduct = cmeFuturesProduct(id)
         fun matches(candidate: Instrument): Boolean {
             if (!candidate.symbol.substringAfter(':').equals(ticker, ignoreCase = true)) return false
             val product = cmeFuturesProduct(candidate)
             return exchange.equals(candidate.symbol.substringBefore(':', ""), true) ||
-                exchange.equals(product?.feedPrefix, true) || exchange.equals(candidate.futures?.exchange, true)
+                exchange.equals(product?.feedPrefix, true) || exchange.equals(candidate.futures?.exchange, true) ||
+                requestedProduct != null && requestedProduct == product
         }
         current.takeIf(::matches)?.let { return it }
         available.firstOrNull(::matches)?.let { return it }

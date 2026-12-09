@@ -25,6 +25,7 @@ internal class PineTimeClock(
 ) {
     private val weekdaysOnly = regular || electronic
     private val zone = if (weekdaysOnly) TimeZone.of("America/Chicago") else TimeZone.UTC
+    private val holiday = pineCmeHoliday(symbol).takeIf { electronic && !regular }
     private data class CalendarWindow(val bucket: PineCalendarBucket, val window: PineSecurityWindow)
     private val recentCalendarWindows = mutableMapOf<PineResolution, CalendarWindow>()
 
@@ -45,7 +46,11 @@ internal class PineTimeClock(
         val session = exchangeSession(time) ?: return null
         return pineShiftSessionBar(session, time, frame.millis, shift) { interval, direction ->
             charge(1)
-            dailySession(shiftTradingDate(localDate(interval.end - 1), direction))
+            holiday?.adjacentSession(interval, direction) ?: run {
+                val date = holiday?.tradeDateAt(interval.start) ?: localDate(interval.end - 1)
+                val next = shiftTradingDate(date, direction)
+                if (holiday != null && next == holiday.tradeDate) holiday.firstOrLastSession(direction) else dailySession(next)
+            }
         }
     }
 
@@ -55,7 +60,7 @@ internal class PineTimeClock(
 
     private fun tradingDate(time: Long): LocalDate? = when {
         regular -> localDate(time).takeIf { it.dayOfWeek.ordinal < 5 && regularChartBucket(symbol, Timeframe.D1, time) != null }
-        electronic -> electronicSessionAt(time)?.let { localDate(it.closeMs) }
+        electronic -> holiday?.tradeDateAt(time) ?: electronicSessionAt(time)?.let { localDate(it.closeMs) }
         else -> localDate(time)
     }
 
@@ -72,26 +77,42 @@ internal class PineTimeClock(
             PineSecurityWindow(start, regularBucketEnd(start, Timeframe.D1))
         }
         electronic -> {
-            val session = checkNotNull(cmeElectronicSessionAt(moment(date, 12)))
-            PineSecurityWindow(session.openMs, session.closeMs)
+            if (holiday != null && holiday.tradeDate == date) holiday.daily else {
+                val session = checkNotNull(cmeElectronicSessionAt(moment(date, 12)))
+                PineSecurityWindow(session.openMs, session.closeMs)
+            }
         }
         else -> PineSecurityWindow(moment(date, 0), moment(date.plus(1, DateTimeUnit.DAY), 0))
     }
 
-    private fun firstTradingDate(date: LocalDate): LocalDate =
-        if (weekdaysOnly && date.dayOfWeek.ordinal >= 5) date.plus(7 - date.dayOfWeek.ordinal, DateTimeUnit.DAY) else date
+    private fun firstTradingDate(date: LocalDate): LocalDate = when {
+        holiday != null && date == holiday.skippedDate -> holiday.tradeDate
+        weekdaysOnly && date.dayOfWeek.ordinal >= 5 -> date.plus(7 - date.dayOfWeek.ordinal, DateTimeUnit.DAY)
+        else -> date
+    }
 
     /** [date] is already a trading date. Each full trading week skips two dates for exchange sessions. */
     private fun shiftTradingDate(date: LocalDate, shift: Int): LocalDate {
-        val days = if (weekdaysOnly) shift + 2 * (date.dayOfWeek.ordinal + shift).floorDiv(5) else shift
-        return date.plus(days, DateTimeUnit.DAY)
+        fun shiftWeekdays(count: Int): LocalDate {
+            val days = if (weekdaysOnly) count + 2 * (date.dayOfWeek.ordinal + count).floorDiv(5) else count
+            return date.plus(days, DateTimeUnit.DAY)
+        }
+        val nominal = shiftWeekdays(shift)
+        val skipped = holiday?.skippedDate ?: return nominal
+        return when {
+            shift > 0 && date < skipped && skipped <= nominal -> shiftWeekdays(shift + 1)
+            shift < 0 && nominal <= skipped && skipped < date -> shiftWeekdays(shift - 1)
+            else -> nominal
+        }
     }
 
     private fun calendarBucket(date: LocalDate, period: PineResolution): PineCalendarBucket {
         if (period.unit != PineResolutionUnit.DAY) return pineCalendarBucket(date, period)
         val yearStart = firstTradingDate(LocalDate(date.year, 1, 1))
         val days = (date.toEpochDays() - yearStart.toEpochDays()).toInt()
-        val tradingDays = if (weekdaysOnly) days - 2 * ((days + yearStart.dayOfWeek.ordinal) / 7) else days
+        val weekdays = if (weekdaysOnly) days - 2 * ((days + yearStart.dayOfWeek.ordinal) / 7) else days
+        val skipped = holiday?.skippedDate
+        val tradingDays = if (skipped != null && skipped >= yearStart && skipped < date) weekdays - 1 else weekdays
         val start = shiftTradingDate(yearStart, (tradingDays / period.count) * period.count)
         val end = minOf(shiftTradingDate(start, period.count), LocalDate(date.year + 1, 1, 1))
         return PineCalendarBucket(start, end, date.year)

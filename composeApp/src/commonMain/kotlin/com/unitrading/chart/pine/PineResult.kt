@@ -23,6 +23,7 @@ internal data class PineResult(
     val paneTables: List<PineTable> = emptyList(),
     val logs: List<PineLogEntry> = emptyList(),
     val priceScale: PinePriceScale = PinePriceScale.DEFAULT,
+    val footprintSources: Set<PineFootprintSource> = emptySet(),
 )
 
 internal data class PinePlot(

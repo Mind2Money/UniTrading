@@ -34,10 +34,12 @@ internal fun pineSecurityValueCost(value: Any?): Long = when (value) {
 private fun pineSecurityScalar(value: Any?): Boolean =
     value == null || value is Double || value is Boolean || value is String || value is PineColor || value is PineEnumValue
 
-internal class PineSecurityExporter(private val runtime: PineRuntime, private val line: Int) {
-    private var remaining = MAX_SECURITY_SNAPSHOT_CELLS
+internal class PineSecurityExporter(private val line: Int, retained: List<Any?> = emptyList()) {
+    private var remaining = MAX_SECURITY_SNAPSHOT_CELLS - retained.sumOf { value ->
+        if (value is PineSecurityObject || value is PineTuple) 2 * pineSecurityValueCost(value) else 0L
+    }
 
-    fun snapshot(value: Any?, allowCollection: Boolean = true): Any? {
+    fun snapshot(runtime: PineRuntime, value: Any?, allowCollection: Boolean = true): Any? {
         if (pineSecurityScalar(value) || value is PineTuple && value.values.all(::pineSecurityScalar)) return value
         val copied = mutableMapOf<Any, PineSecurityObject>()
         val visiting = mutableSetOf<Any>()

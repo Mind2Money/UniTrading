@@ -102,6 +102,50 @@ class PineSecurityTest {
         assertEquals(listOf(4.0, 4.0, 4.0), replay(240_000L))
     }
 
+    @Test fun liveRequestedContextsKeepTheirOwnTickStateAndRollbackOrdinaryFields() {
+        val code = script("""
+            type QuoteState
+                float price
+                int candles = 0
+                varip int updates = 0
+            measure() =>
+                var QuoteState seen = QuoteState.new()
+                if barstate.isnew
+                    seen.updates := 0
+                seen.price := close
+                seen.candles += 1
+                seen.updates += 1
+                seen
+            a = request.security("", "5", measure())
+            b = request.security("AUX", "5", measure())
+            plot(na(a) ? na : a.price)
+            plot(na(a) ? na : a.candles)
+            plot(na(a) ? na : a.updates)
+            plot(na(b) ? na : b.updates)
+        """)
+        val other = instrument.copy(symbol = "AUX")
+        val cache = PineTargetCache()
+        val auxiliary = five.map { it.copy(open = it.open + 10_000, high = it.high + 10_000,
+            low = it.low + 10_000, close = it.close + 10_000) }
+        fun feed(price: Long) = five.take(1) + five.last().copy(close = price, high = maxOf(five.last().open, price))
+        fun evaluate(updated: List<Candle>, time: Long, chart: List<Candle>): List<List<Double>> {
+            val security = PineSecurityContext(mapOf(Timeframe.M5 to updated), asOf = time,
+                instruments = listOf(other), crossFeeds = mapOf((other.symbol to Timeframe.M5) to auxiliary), targetCache = cache)
+            return runPine(code, chart, instrument, Timeframe.M1, lastBarConfirmed = false,
+                security = security).plots.map { it.values.toList() }
+        }
+        val openChart = minutes.take(6)
+        assertEquals(listOf(6.0, 2.0, 1.0, 1.0), evaluate(feed(600), 320_000L, openChart).map { it.last() })
+        assertEquals(listOf(7.0, 2.0, 2.0, 1.0), evaluate(feed(700), 340_000L, openChart).map { it.last() })
+        assertEquals(listOf(6.5, 2.0, 1.0, 1.0), evaluate(feed(650), 325_000L, openChart).map { it.last() })
+        val closed = feed(800)
+        assertEquals(listOf(8.0, 2.0, 3.0, 2.0), evaluate(closed, 600_000L, minutes).map { it.last() })
+        val next = Candle(600_000L, 900, 900, 900, 900, 1)
+        val appended = evaluate(closed + next, 635_000L, minutes + next)
+        assertEquals(listOf(8.0, 2.0, 3.0, 2.0), appended.map { it[9] })
+        assertEquals(listOf(9.0, 3.0, 1.0, 2.0), appended.map { it.last() })
+    }
+
     @Test fun lookaheadAndHistoryReferenceAreEvaluatedOnRequestedBars() {
         val result = run("""
             plot(request.security(syminfo.tickerid, "5", close, lookahead=barmerge.lookahead_on))

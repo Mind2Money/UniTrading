@@ -1197,7 +1197,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 replayChartBars(revealed, revealed.lastIndex, sourceFrame, frame, instrument.symbol, cellRegular, electronic)
                             }.getOrElse { emptyList() }
                             else {
-                                val completed = replayCompletedBrokerBars(brokerBars, brokerFrame, replayEnd, electronic)
+                                val completed = replayCompletedBrokerBars(brokerBars, brokerFrame, replayEnd, electronic, instrument.symbol)
                                 if (cellRegular && frame.seconds <= Timeframe.DAY)
                                     runCatching { chartSessionCandles(completed, instrument.symbol, frame, true).first }.getOrElse { emptyList() }
                                 else completed

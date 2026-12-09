@@ -126,6 +126,32 @@ class PinePhaseTwoMarketTest {
         assertFailsWith<PineException> { compile("ticker.modify(tickerid=\"MESZ6\", session=1)") }
     }
 
+    @Test fun liveRequestRetainsTheTargetSessionOnTheElectronicChart() {
+        val script = compile("""
+            measure() =>
+                varip int updates = 0
+                if barstate.isnew
+                    updates := 0
+                updates += 1
+                syminfo.session == "us_regular" ? updates : -updates
+            plot(request.security(ticker.modify("MESZ6", "us_regular"), "5", measure()))
+        """)
+        val cache = PineTargetCache()
+        val key = pineSessionFeedKey(mes.symbol, true) to Timeframe.M5
+        val session = PineRealtimeSession(script, mes, frame, 0, 0, emptyMap())
+        fun update(price: Long, offset: Long): List<Double> {
+            val security = PineSecurityContext(emptyMap(), electronic = true, asOf = chart.last().timeMs + offset,
+                crossFeeds = mapOf(key to listOf(candle(anchor, 550_000), candle(anchor + Timeframe.M5.millis, price))),
+                targetCache = cache)
+            return assertNotNull(session.update(chart, realtime = true, lastConfirmed = false, security)).plots.single().values.toList()
+        }
+        val first = update(550_125, 10_000)
+        val second = update(550_300, 25_000)
+        assertEquals(1.0, first.last())
+        assertEquals(2.0, second.last())
+        assertEquals(first.dropLast(1), second.dropLast(1))
+    }
+
     @Test fun unavailablePriceModifiersDoNotReadUnmodifiedDailyBars() {
         val target = Timeframe.D1
         val data = PineSecurityContext(mapOf(target to listOf(candle(anchor, 549_900))))

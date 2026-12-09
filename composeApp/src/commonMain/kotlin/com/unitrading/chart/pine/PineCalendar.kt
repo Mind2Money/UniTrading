@@ -2,6 +2,7 @@ package com.unitrading.chart.pine
 
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.CmeElectronicSession
 import com.unitrading.broker.cmeElectronicSessionAt
 import com.unitrading.broker.usesCmeElectronicSession
 import kotlinx.datetime.DateTimeUnit
@@ -48,10 +49,11 @@ internal fun pineCalendarBucket(date: LocalDate, period: PineResolution): PineCa
     else -> error("Not a calendar bucket")
 }
 
-private fun expectedCalendarClose(end: LocalDate, cme: Boolean, regular: Boolean): Long {
+private fun expectedCalendarClose(end: LocalDate, cme: Boolean, regular: Boolean, holiday: PineCmeHoliday?): Long {
     var last = end.minus(1, DateTimeUnit.DAY)
     if (cme || regular) {
         while (last.dayOfWeek.ordinal >= 5) last = last.minus(1, DateTimeUnit.DAY)
+        if (!regular && holiday != null && holiday.tradeDate == last) return holiday.daily.end
         val close = if (regular) LocalTime(15, 15) else LocalTime(16, 0)
         return LocalDateTime(last, close).toInstant(chicago).toEpochMilliseconds()
     }
@@ -65,6 +67,8 @@ internal fun pineAggregateCalendar(
 ): List<PineCalendarBar> {
     require(period.aggregated)
     if (daily.isEmpty()) return emptyList()
+    val holiday = pineCmeHoliday(symbol).takeIf { cme && !regular }
+    fun sessionAt(time: Long): CmeElectronicSession? = if (holiday == null) cmeElectronicSessionAt(time) else holiday.sessionAt(time)
     data class Group(val bars: MutableList<Candle>, val end: LocalDate?, val year: Int)
     val groups = mutableListOf<Group>()
     val firstDate = dailyDate(daily.first(), regular)
@@ -108,15 +112,15 @@ internal fun pineAggregateCalendar(
             val n = bar.volume
             volume = if (volume == null || n == null || n < 0 || n > Long.MAX_VALUE - volume) null else volume + n
         }
-        val open = pineSecurityWindow(first, Timeframe.D1, regular, false, cme, ::cmeElectronicSessionAt).start
-        val lastClose = pineSecurityWindow(last, Timeframe.D1, regular, false, cme, ::cmeElectronicSessionAt).end
+        val open = pineSecurityWindow(first, Timeframe.D1, regular, false, cme, holiday, ::sessionAt).start
+        val lastClose = pineSecurityWindow(last, Timeframe.D1, regular, false, cme, holiday, ::sessionAt).end
         val end = when {
             index != groups.lastIndex -> lastClose
             period.unit == PineResolutionUnit.DAY && bars.size >= period.count -> lastClose
             period.unit == PineResolutionUnit.DAY && asOf != null &&
                 Instant.fromEpochMilliseconds(asOf).toLocalDateTime(if (regular) chicago else TimeZone.UTC).year > group.year -> lastClose
             period.unit == PineResolutionUnit.DAY -> Long.MAX_VALUE
-            else -> maxOf(lastClose, expectedCalendarClose(requireNotNull(group.end), cme, regular))
+            else -> maxOf(lastClose, expectedCalendarClose(requireNotNull(group.end), cme, regular, holiday))
         }
         PineCalendarBar(Candle(first.timeMs, first.open, bars.maxOf { it.high }, bars.minOf { it.low }, last.close, volume),
             PineSecurityWindow(open, end))

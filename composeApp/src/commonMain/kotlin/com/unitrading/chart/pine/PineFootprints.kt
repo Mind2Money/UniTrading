@@ -41,8 +41,15 @@ internal class PineVolumeRow(
 
 internal class PineFootprint(
     val rows: List<PineVolumeRow>, val poc: Int, val valIndex: Int, val vahIndex: Int,
-    val buy: Double, val sell: Double, val total: Double,
+    val buy: Double, val sell: Double, val total: Double, val source: PineFootprintSource,
 )
+
+internal enum class PineFootprintSource(val label: String) {
+    CLASSIFIED_TAPE("逐笔成交与券商方向"),
+    PARTIALLY_CLASSIFIED_TAPE("逐笔成交含未知方向"),
+    OHLCV_ESTIMATE("低周期 OHLCV 估算"),
+    UNAVAILABLE("部分柱无可用数据"),
+}
 
 internal fun pineFootprintValue(name: String, args: PineArgs, arrays: PineArrays, charge: (Int) -> Unit): Any? {
     val ref = args["id"]
@@ -122,7 +129,8 @@ internal class PineFootprints(
         val preferred = pineFootprintFrame(frame)
         if (preferred.seconds < frame.seconds) source.requested.add(preferred)
 
-        val trades = liveTrades(window.start, end, total)
+        val reported = liveTrades(window.start, end, total)
+        val trades = reported
             ?: lowerFeeds.firstNotNullOfOrNull { (tf, bars) -> intrabarTrades(bars, tf, window.start, end, total, charge) }
             ?: return null
         if (trades.size > 20_000 || instrument.tickSize <= 0 || instrument.tickSize > Long.MAX_VALUE / settings.ticks) return null
@@ -163,7 +171,13 @@ internal class PineFootprints(
                 imbalance(level.buyVolume, occupied.getOrNull(row - 1)?.sellVolume),
                 imbalance(level.sellVolume, occupied.getOrNull(row + 1)?.buyVolume))
         }
-        return PineFootprint(rows, poc, lower, upper, profile.totalBuy.toDouble(), profile.totalSell.toDouble(), profile.totalVolume.toDouble())
+        val provenance = when {
+            reported == null -> PineFootprintSource.OHLCV_ESTIMATE
+            profile.totalUnknown > 0 -> PineFootprintSource.PARTIALLY_CLASSIFIED_TAPE
+            else -> PineFootprintSource.CLASSIFIED_TAPE
+        }
+        return PineFootprint(rows, poc, lower, upper, profile.totalBuy.toDouble(), profile.totalSell.toDouble(),
+            profile.totalVolume.toDouble(), provenance)
     }
 
     private fun liveTrades(start: Long, end: Long, total: Long?): List<MarketTrade>? {
@@ -181,7 +195,7 @@ internal class PineFootprints(
         if (first >= until || total == null && bars.first().timeMs > start) return null
         if (until - first > 20_000) return null
         charge(until - first)
-        var side = Side.BUY
+        var side: Side? = null
         fun direction(index: Int): Side? {
             val bar = bars[index]
             val direct = bar.close.compareTo(bar.open)

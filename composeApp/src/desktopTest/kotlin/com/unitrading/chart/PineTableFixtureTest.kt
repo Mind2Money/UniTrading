@@ -141,7 +141,9 @@ class PineTableFixtureTest {
         assertEquals("5m", timeframe.text)
         assertTrue(title.tooltip.contains("CVD accumulates over the session"))
         assertEquals(title.tooltip, timeframe.tooltip)
-        assertEquals(listOf("24", "19", "5", "+14"), listOf(7, 10, 13, 16).map { cells.getValue(it).text })
+        // This script displays classified volume as buy + sell. The initial flat minute's
+        // five contracts have unknown direction but remain in footprint.total_volume().
+        assertEquals(listOf("19", "14", "5", "+9"), listOf(7, 10, 13, 16).map { cells.getValue(it).text })
 
         val withoutFootprint = runPine(script, bars, instrument, frame).priceTables.single().cells
         assertEquals(title.tooltip, withoutFootprint.getValue(3).tooltip)

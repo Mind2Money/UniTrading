@@ -4,7 +4,6 @@ import com.unitrading.broker.Candle
 import com.unitrading.broker.CmeElectronicSession
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
-import com.unitrading.broker.cmeElectronicSessionAt
 import com.unitrading.broker.regularChartBucket
 import com.unitrading.broker.regularBucketEnd
 import com.unitrading.broker.usesCmeElectronicSession
@@ -419,6 +418,7 @@ internal class PineRuntime(
     private var textFormats: PineTextFormats? = null
     private var collections = PineCollections(objects)
     private val footprints by lazy { PineFootprints(security, instrument, timeframe) }
+    private val footprintSources by lazy { mutableSetOf<PineFootprintSource>() }
     private val localSecurity by lazy { PineSecurityContext(emptyMap()) }
     private val parsedInputs = buildMap<Int, Any> {
         for (spec in script.inputs) {
@@ -533,8 +533,16 @@ internal class PineRuntime(
 
     fun result(): PineResult {
         checkCancelled()
+        val sources = if (script.usesFootprint) footprintSources.toSet() else emptySet()
+        val messages = logs.snapshot()
+        val note = if (sources.isEmpty()) messages else messages + PineLogEntry(
+            if (sources == setOf(PineFootprintSource.CLASSIFIED_TAPE)) PineLogLevel.INFO else PineLogLevel.WARNING,
+            candles.last().timeMs, "Footprint 数据来源 · " + PineFootprintSource.entries.filter { it in sources }.joinToString("、") { it.label },
+            states[candles.lastIndex].realtime,
+        )
         return visuals.result(script.title, objects.snapshot()).copy(priceTables = tables.snapshot(true), paneTables = tables.snapshot(false), valueFormat = script.valueFormat, precision = script.precision,
-            explicitPlotZorder = script.explicitPlotZorder, behindChart = script.behindChart, logs = logs.snapshot(), priceScale = script.priceScale)
+            explicitPlotZorder = script.explicitPlotZorder, behindChart = script.behindChart, logs = note, priceScale = script.priceScale,
+            footprintSources = sources)
     }
 
     private val targetScopes = mutableMapOf<String, Scope>()
@@ -566,7 +574,7 @@ internal class PineRuntime(
         require(nextCandles.size >= candles.size)
         val copy = PineRuntime(script, nextCandles, instrument, timeframe, chartForeground, chartBackground,
             lastBarConfirmed, inputOverrides, checkCancelled, nextSecurity, frameResolution, nextFrameWindows,
-            nextSecurity?.regular ?: sessionRegular, requestOrigin, requestDepth, chartContext)
+            if (requestDepth > 0) sessionRegular else nextSecurity?.regular ?: sessionRegular, requestOrigin, requestDepth, chartContext)
         copy.functions = functions.checkpoint()
         copy.textFormats = textFormats
         copy.logs = logs
@@ -599,10 +607,17 @@ internal class PineRuntime(
             }
         }
         cloneScope(scope, copy.scope)
+        for ((key, original) in targetScopes) {
+            val parent = if (original.parent === scope) copy.scope else copy.targetScopes.getValue(requireNotNull(original.parent).key)
+            val target = copy.createScope(parent, key)
+            copy.targetScopes[key] = target
+            cloneScope(original, target)
+        }
         volumeSeries.forEach { (name, series) ->
             copy.volumeSeries[name] = series.checkpoint(nextCandles.size, emptyMap(), copy.reserveHistoryPage)
         }
         copy.volumeTotals.putAll(volumeTotals)
+        if (script.usesFootprint) copy.footprintSources.addAll(footprintSources)
         copy.latestVwapDay = latestVwapDay
         copy.latestVwapWeight = latestVwapWeight
         copy.latestVwapMean = latestVwapMean
@@ -858,6 +873,7 @@ internal class PineRuntime(
                 local.children.values.forEach(::collect)
             }
             collect(scope)
+            targetScopes.values.forEach(::collect)
             // The skipped scope has no write this tick, but mutations through an
             // alias remain visible in any reference restored at the start.
             for ((key, saved) in previous.variables) {
@@ -1506,6 +1522,7 @@ internal class PineRuntime(
         val candle = candles[index]
         if (cmeSession && timeframe == Timeframe.D1 && !sessionRegular)
             return Instant.fromEpochMilliseconds(candle.timeMs).toLocalDateTime(TimeZone.UTC).date
+        if (cmeSession && !sessionRegular) cmeHoliday?.tradeDateAt(candle.timeMs)?.let { return it }
         val moment = if (cmeSession && !sessionRegular && timeframe.seconds < Timeframe.DAY)
             electronicSession(candle.timeMs)?.closeMs ?: candle.timeMs else candle.timeMs
         return Instant.fromEpochMilliseconds(moment).toLocalDateTime(exchangeTimeZone).date
@@ -1521,12 +1538,13 @@ internal class PineRuntime(
     }
 
     private val cmeSession = usesCmeElectronicSession(instrument)
+    private val cmeHoliday = pineCmeHoliday(instrument.symbol).takeIf { cmeSession }
     private val exchangeTimeZone = if (cmeSession)
         TimeZone.of("America/Chicago") else TimeZone.UTC
     private var knownElectronicSession: CmeElectronicSession? = null
     private fun electronicSession(timeMs: Long) = if (!cmeSession) null else
         knownElectronicSession?.takeIf { it.contains(timeMs) }
-            ?: cmeElectronicSessionAt(timeMs).also { knownElectronicSession = it }
+            ?: pineCmeSessionAt(instrument.symbol, timeMs).also { knownElectronicSession = it }
     private val sessions = mutableMapOf<String, PineSession>()
     private val currentResolution = frameResolution ?: PineResolution.fromChart(timeframe)
     private val currentPeriod = currentResolution.period
@@ -1555,7 +1573,7 @@ internal class PineRuntime(
         frameWindows?.getOrNull(index)?.let { return it }
         val slot = index % recentWindows.size
         if (recentWindowIndices[slot] == index) return recentWindows[slot]
-        val window = pineSecurityWindow(candle, timeframe, sessionRegular, cmeSession, cmeSession, ::electronicSession)
+        val window = pineSecurityWindow(candle, timeframe, sessionRegular, cmeSession, cmeSession, cmeHoliday, ::electronicSession)
         recentWindowIndices[slot] = index
         recentWindows[slot] = window
         return window
@@ -1682,7 +1700,9 @@ internal class PineRuntime(
         when (name) {
             "alert" -> return null // Indicator imports have no alert dispatcher.
             in pineChartPointSignatures -> return records.point(name, args, marketNumber("time", bar), bar, marketNumber("close", bar))
-            "request.footprint" -> return footprints.request(bar, candle, states[bar], args, charge)
+            "request.footprint" -> return footprints.request(bar, candle, states[bar], args, charge).also {
+                footprintSources.add(it?.source ?: PineFootprintSource.UNAVAILABLE)
+            }
             "max_bars_back" -> {
                 // This interpreter already retains up to 5,000 prior values for every series.
                 args.integer("num", MAX_PINE_HISTORY, 0, MAX_PINE_HISTORY)

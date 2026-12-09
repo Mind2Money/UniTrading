@@ -177,7 +177,7 @@ class PineRoundFourFixtureTest {
         val feed = mapOf(m1 to minutes)
         val context = PineSecurityContext(feed, replay = true, asOf = start + m5.millis)
         val histogram = runPine(fixture("volume-delta-histogram"), bar, mes, m5, security = context)
-        assertEquals(14.0, histogram.plots.single { it.title == "Delta" }.values.single())
+        assertEquals(9.0, histogram.plots.single { it.title == "Delta" }.values.single())
         assertEquals(setOf(m1), context.requested)
         val compiled = script("""
             fp = request.footprint(1)
@@ -191,13 +191,16 @@ class PineRoundFourFixtureTest {
             plot(not na(fp) and fp.rows().last().has_buy_imbalance() ? 1 : 0)
         """)
         val result = runPine(compiled, bar, mes, m5, security = context)
-        assertEquals(listOf(19.0, 5.0, 24.0, 100.0, 100.50, 100.0, 4.0, 1.0), result.plots.map { it.values.single() })
+        assertEquals(listOf(14.0, 5.0, 24.0, 100.0, 100.50, 100.0, 4.0, 1.0), result.plots.map { it.values.single() })
+        assertEquals(setOf(PineFootprintSource.OHLCV_ESTIMATE), result.footprintSources)
+        assertTrue(result.logs.last().message.contains("OHLCV 估算"))
         val partial = runPine(compiled, bar, mes, m5, lastBarConfirmed = false,
             security = PineSecurityContext(feed, replay = true, asOf = start + 150_000))
         assertEquals(9.0, partial.plots[2].values.single())
         val missing = runPine(compiled, bar, mes, m5,
             security = PineSecurityContext(mapOf(m1 to minutes.dropLast(1)), replay = true, asOf = start + m5.millis))
         assertTrue(missing.plots[2].values.single().isNaN())
+        assertEquals(setOf(PineFootprintSource.UNAVAILABLE), missing.footprintSources)
     }
 
     @Test fun realtimeFootprintUpdatesFromTradesWithoutAChangedCandle() {
@@ -213,9 +216,12 @@ class PineRoundFourFixtureTest {
         val second = assertNotNull(session.update(bar, realtime = true, lastConfirmed = false, security = context(listOf(buy, sell, unknown))))
         assertEquals(listOf(7.0, 7.0), first.plots.map { it.values.single() })
         assertEquals(listOf(4.0, 12.0), second.plots.map { it.values.single() })
+        assertEquals(setOf(PineFootprintSource.CLASSIFIED_TAPE), first.footprintSources)
+        assertEquals(setOf(PineFootprintSource.PARTIALLY_CLASSIFIED_TAPE), second.footprintSources)
         val replay = runPine(compiled, bar, mes, m1, lastBarConfirmed = false,
             security = context(listOf(buy), replay = true))
         assertTrue(replay.plots[0].values.single().isNaN())
+        assertEquals(setOf(PineFootprintSource.UNAVAILABLE), replay.footprintSources)
     }
 
     @Test fun originalSessionPulseUsesTwentyCompletedSessionsForItsBaseline() {
