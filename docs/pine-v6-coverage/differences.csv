@@ -52,12 +52,6 @@ needs_review,function,(global),fill,indicator,function/fill/cb2564ed08e717e66173
 binding_shape_gap,function,(global),fill,indicator,function/fill/54496a499afcc65debc4,,Missing — | Required locally bottom_color; bottom_value; top_color; top_value | Position — | Receiver False | Variadic False
 binding_shape_gap,function,(global),fill,indicator,function/fill/5256f1ad724d3e3e32ff,,Missing — | Required locally color | Position — | Receiver False | Variadic False
 binding_shape_gap,function,(global),fill,indicator,function/fill/cb2564ed08e717e66173,,Missing — | Required locally color | Position — | Receiver False | Variadic False
-needs_review,function,(global),indicator,indicator,function/indicator/e5bfd484e84ffe0f54b3,function/indicator/e5bfd484e84ffe0f54b3/omit_overlay,scale.none 需要 overlay=true
-needs_review,function,(global),indicator,indicator,function/indicator/e5bfd484e84ffe0f54b3,function/indicator/e5bfd484e84ffe0f54b3/omit_timeframe,timeframe_gaps 需要同时声明 timeframe
-needs_review,function,math,math.random,indicator,function/math.random/4477eb0d58750d33e7f2,function/math.random/4477eb0d58750d33e7f2/all_positional,math.random 的 seed 需要 simple 或更弱限定符，实际为 series
-needs_review,function,math,math.random,indicator,function/math.random/4477eb0d58750d33e7f2,function/math.random/4477eb0d58750d33e7f2/all_named,math.random 的 seed 需要 simple 或更弱限定符，实际为 series
-needs_review,function,math,math.random,indicator,function/math.random/4477eb0d58750d33e7f2,function/math.random/4477eb0d58750d33e7f2/omit_min,math.random 的 seed 需要 simple 或更弱限定符，实际为 series
-needs_review,function,math,math.random,indicator,function/math.random/4477eb0d58750d33e7f2,function/math.random/4477eb0d58750d33e7f2/omit_max,math.random 的 seed 需要 simple 或更弱限定符，实际为 series
 missing_data,function,request,request.currency_rate,indicator,,,No foreign-exchange conversion feed.
 missing_data,function,request,request.dividends,indicator,function/request.dividends/76da546d57ce10e284b8,function/request.dividends/76da546d57ce10e284b8/minimum_positional,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
 missing_data,function,request,request.dividends,indicator,function/request.dividends/76da546d57ce10e284b8,function/request.dividends/76da546d57ce10e284b8/minimum_named,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
@@ -139,7 +133,6 @@ strategy_out_of_scope,function,strategy,strategy.risk.max_drawdown,strategy,,,
 strategy_out_of_scope,function,strategy,strategy.risk.max_intraday_filled_orders,strategy,,,
 strategy_out_of_scope,function,strategy,strategy.risk.max_intraday_loss,strategy,,,
 strategy_out_of_scope,function,strategy,strategy.risk.max_position_size,strategy,,,
-needs_review,function,ta,ta.vwap,indicator,function/ta.vwap/029079f6e86bd825f4f2,function/ta.vwap/029079f6e86bd825f4f2/omit_anchor,ta.vwap 使用 stdev_mult 时需要 anchor
 needs_review,function,table,table.cell_set_bgcolor,indicator,function/table.cell_set_bgcolor/a7b5f4b8e7f7e85d8c14,function/table.cell_set_bgcolor/a7b5f4b8e7f7e85d8c14/minimum_positional,table.cell_set_bgcolor 缺少参数 bgcolor
 needs_review,function,table,table.cell_set_bgcolor,indicator,function/table.cell_set_bgcolor/a7b5f4b8e7f7e85d8c14,function/table.cell_set_bgcolor/a7b5f4b8e7f7e85d8c14/minimum_named,table.cell_set_bgcolor 缺少参数 bgcolor
 binding_shape_gap,function,table,table.cell_set_bgcolor,indicator,function/table.cell_set_bgcolor/a7b5f4b8e7f7e85d8c14,,Missing — | Required locally bgcolor | Position — | Receiver False | Variadic False
@@ -155,9 +148,6 @@ binding_shape_gap,function,table,table.cell_set_text_color,indicator,function/ta
 needs_review,function,table,table.cell_set_text_halign,indicator,function/table.cell_set_text_halign/7cae2217dc740cf6f938,function/table.cell_set_text_halign/7cae2217dc740cf6f938/minimum_positional,table.cell_set_text_halign 缺少参数 text_halign
 needs_review,function,table,table.cell_set_text_halign,indicator,function/table.cell_set_text_halign/7cae2217dc740cf6f938,function/table.cell_set_text_halign/7cae2217dc740cf6f938/minimum_named,table.cell_set_text_halign 缺少参数 text_halign
 binding_shape_gap,function,table,table.cell_set_text_halign,indicator,function/table.cell_set_text_halign/7cae2217dc740cf6f938,,Missing — | Required locally text_halign | Position — | Receiver False | Variadic False
-needs_review,function,table,table.cell_set_text_size,indicator,function/table.cell_set_text_size/89f448e6cdc6c91bde01,function/table.cell_set_text_size/89f448e6cdc6c91bde01/minimum_positional,table.cell_set_text_size 缺少参数 text_size
-needs_review,function,table,table.cell_set_text_size,indicator,function/table.cell_set_text_size/89f448e6cdc6c91bde01,function/table.cell_set_text_size/89f448e6cdc6c91bde01/minimum_named,table.cell_set_text_size 缺少参数 text_size
-binding_shape_gap,function,table,table.cell_set_text_size,indicator,function/table.cell_set_text_size/89f448e6cdc6c91bde01,,Missing — | Required locally text_size | Position — | Receiver False | Variadic False
 needs_review,function,table,table.cell_set_text_valign,indicator,function/table.cell_set_text_valign/cd3d5c9ede657a85e87b,function/table.cell_set_text_valign/cd3d5c9ede657a85e87b/minimum_positional,table.cell_set_text_valign 缺少参数 text_valign
 needs_review,function,table,table.cell_set_text_valign,indicator,function/table.cell_set_text_valign/cd3d5c9ede657a85e87b,function/table.cell_set_text_valign/cd3d5c9ede657a85e87b/minimum_named,table.cell_set_text_valign 缺少参数 text_valign
 binding_shape_gap,function,table,table.cell_set_text_valign,indicator,function/table.cell_set_text_valign/cd3d5c9ede657a85e87b,,Missing — | Required locally text_valign | Position — | Receiver False | Variadic False
@@ -174,7 +164,6 @@ unimplemented,function,ticker,ticker.pointfigure,indicator,,,
 unimplemented,function,ticker,ticker.renko,indicator,,,
 needs_review,function,timeframe,timeframe.change,indicator,function/timeframe.change/68919d8be1d96e51482c,function/timeframe.change/68919d8be1d96e51482c/minimum_positional,timeframe.change 缺少参数 timeframe
 binding_shape_gap,function,timeframe,timeframe.change,indicator,function/timeframe.change/68919d8be1d96e51482c,,Missing — | Required locally timeframe | Position — | Receiver False | Variadic False
-needs_review,keyword,(global),once,indicator,keyword/once/12cc97cf6aa25a19e340,keyword/once/12cc97cf6aa25a19e340/syntax,不支持类型标注 'once'
 needs_review,method,array,array.insert,indicator,method/array.insert/95bfbc75412933b91dc1,method/array.insert/95bfbc75412933b91dc1/minimum_positional,array<float> 没有匹配的方法 insert
 needs_review,method,array,array.insert,indicator,method/array.insert/95bfbc75412933b91dc1,method/array.insert/95bfbc75412933b91dc1/minimum_named,array<float> 没有匹配的方法 insert
 binding_shape_gap,method,array,array.insert,indicator,method/array.insert/95bfbc75412933b91dc1,,Missing — | Required locally index | Position — | Receiver False | Variadic False
@@ -197,9 +186,6 @@ binding_shape_gap,method,table,table.cell_set_text_color,indicator,method/table.
 needs_review,method,table,table.cell_set_text_halign,indicator,method/table.cell_set_text_halign/1028bbeecbbb3abf0c5d,method/table.cell_set_text_halign/1028bbeecbbb3abf0c5d/minimum_positional,table 没有匹配的方法 cell_set_text_halign
 needs_review,method,table,table.cell_set_text_halign,indicator,method/table.cell_set_text_halign/1028bbeecbbb3abf0c5d,method/table.cell_set_text_halign/1028bbeecbbb3abf0c5d/minimum_named,table 没有匹配的方法 cell_set_text_halign
 binding_shape_gap,method,table,table.cell_set_text_halign,indicator,method/table.cell_set_text_halign/1028bbeecbbb3abf0c5d,,Missing — | Required locally text_halign | Position — | Receiver False | Variadic False
-needs_review,method,table,table.cell_set_text_size,indicator,method/table.cell_set_text_size/e31f46fe092a369fce46,method/table.cell_set_text_size/e31f46fe092a369fce46/minimum_positional,table 没有匹配的方法 cell_set_text_size
-needs_review,method,table,table.cell_set_text_size,indicator,method/table.cell_set_text_size/e31f46fe092a369fce46,method/table.cell_set_text_size/e31f46fe092a369fce46/minimum_named,table 没有匹配的方法 cell_set_text_size
-binding_shape_gap,method,table,table.cell_set_text_size,indicator,method/table.cell_set_text_size/e31f46fe092a369fce46,,Missing — | Required locally text_size | Position — | Receiver False | Variadic False
 needs_review,method,table,table.cell_set_text_valign,indicator,method/table.cell_set_text_valign/98aadb1013728c3bd9fb,method/table.cell_set_text_valign/98aadb1013728c3bd9fb/minimum_positional,table 没有匹配的方法 cell_set_text_valign
 needs_review,method,table,table.cell_set_text_valign,indicator,method/table.cell_set_text_valign/98aadb1013728c3bd9fb,method/table.cell_set_text_valign/98aadb1013728c3bd9fb/minimum_named,table 没有匹配的方法 cell_set_text_valign
 binding_shape_gap,method,table,table.cell_set_text_valign,indicator,method/table.cell_set_text_valign/98aadb1013728c3bd9fb,,Missing — | Required locally text_valign | Position — | Receiver False | Variadic False

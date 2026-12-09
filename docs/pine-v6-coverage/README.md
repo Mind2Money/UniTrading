@@ -1,4 +1,4 @@
-# Pine v6 Semantic Conformance Phase 3B
+# Pine v6 Semantic Conformance Phase 3C
 
 本目录记录完整的 Pine v6 官方范围。`reference.json` 保存版本、官方模块地址、源模块 SHA-256、提取时间和声明内容哈希。同名函数、方法、变量与常量按分类独立计数。策略条目保留在全手册统计中，指标口径单列。[TradingView Pine v6 Reference Manual](https://www.tradingview.com/pine-script-reference/v6/)
 
@@ -18,7 +18,15 @@
 | [builtin-binding-conformance.md](builtin-binding-conformance.md) | 参数绑定和重载的验证范围 |
 | [api-completeness.md](api-completeness.md) | 新增能力和市场数据来源 |
 | [probe-conformance.md](probe-conformance.md) | 探针设计及证据分类 |
-| [phase3c-backlog.md](phase3c-backlog.md) | 下一阶段语言语义待办 |
+| [phase3c-backlog.md](phase3c-backlog.md) | Phase 3B 报告交接时的历史待办 |
+| [phase3c-report.md](phase3c-report.md) | 本地验收、分阶段提交和剩余限制 |
+| [phase3c-difference-ledger.csv](phase3c-difference-ledger.csv) | 3B 剩余差异、9 项待验证条目及 677 个历史修复用例 |
+| [type-system-conformance.md](type-system-conformance.md) | 类型限定符和参数约束 |
+| [language-conformance.md](language-conformance.md) | 语言、作用域和函数回归 |
+| [reference-semantics.md](reference-semantics.md) | UDT、集合及对象浅复制 |
+| [runtime-conformance.md](runtime-conformance.md) | 实时回滚、并发运行与券商补柱 |
+| [library-conformance.md](library-conformance.md) | 版本、导出和全局变量限制 |
+| [phase3d-backlog.md](phase3d-backlog.md) | 后续 TA、MTF、市场上下文和残余差异清单 |
 
 ## 判定口径
 
@@ -59,6 +67,19 @@ cmp build/pine-v6-reference/reference.json docs/pine-v6-coverage/reference.json
 提取器只接受固定哈希的官方模块。声明标识根据分类、名称和签名事实生成，保留官方重复声明的区分编号。一元及二元运算符按各自的语法生成证据。文档中的重载排序变化可以沿用原标识。
 
 英文说明用于核对可省略项和可直接解析的默认值。返回类型由独立声明决定，例如 `math.round()` 的带精度版本保留精度参数。四个最高、最低系列接口的一参数调用在手册备注中有独立说明，纳入逐重载统计。
+
+## 复现 Phase 3C 差分
+
+使用 `63b6fcd98e4501882ac96c5d2b38921629f176cc` 的独立检出运行审计，保留 `report` 生成的完整目录。再针对本阶段被测源码运行审计，并把两个报告作为以下命令的输入。
+
+```bash
+PYTHONPATH=scripts python3 -m pine_coverage.phase3c \
+  ../phase3c-base/build/pine-v6-report docs/pine-v6-coverage \
+  --history docs/pine-v6-coverage/phase3b-difference-ledger.csv \
+  --ledger docs/pine-v6-coverage/phase3c-difference-ledger.csv
+```
+
+`phase3c-difference-ledger.csv` 通过稳定的 API、重载和用例 ID 关联前后证据，保留两个版本的用例和源码指纹。历史用例仍须有实际重跑结果。平台不可观察的注解证据与文档未明确的省略行为有单独归因。
 
 ## 复现 Phase 3B 差分
 
