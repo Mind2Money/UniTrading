@@ -10,6 +10,7 @@ import unittest
 from pine_coverage.evidence import (RUN_FILES, assert_same_inputs, hash_file, read_json, read_junit, validate_artifacts,
                                     validate_references, validate_results)
 from pine_coverage.known import LOCAL_TESTS
+from pine_coverage.phase3b import disposition, read_audit, trace_differences
 from pine_coverage.probes import make_plan
 from pine_coverage.registry import compare_signatures, index_reference, index_native, observed_type
 from pine_coverage.report import check_arguments, classify_probe, combine, platform_evidence, test_status
@@ -214,6 +215,43 @@ class PineCoverageToolTest(unittest.TestCase):
         rounded = entries[("function", "math.round")]["declarations"]
         self.assertEqual(4, sum(len(declaration["parameters"]) == 1 for declaration in rounded))
         self.assertTrue(all(d["parameters"][1]["required"] for d in rounded if len(d["parameters"]) == 2))
+
+    def test_currency_and_annotation_probes_do_not_share_evidence_levels(self):
+        entries = read_json(ROOT / "docs/pine-v6-coverage/reference.json")["entries"]
+        relevant = [row for row in entries if row["name"].startswith("currency.") or
+                    row["kind"] == "annotation" and row["name"] != "@version="]
+        probes = make_plan(relevant)
+        currencies = [probe for probe in probes if probe["mode"] == "currency_value"]
+        self.assertEqual(56, len(currencies))
+        self.assertEqual(56, len({probe["overload_id"] for probe in currencies}))
+        for probe in currencies:
+            self.assertEqual({"plot": 1.0}, probe["assertion"])
+            self.assertIn(f'const string value = {probe["name"]}', probe["source"])
+        documentation = [probe for probe in probes if probe["mode"] == "documentation_attachment"]
+        self.assertEqual(8, len(documentation))
+        self.assertTrue(all("unobservable" in probe["expectation"] and not probe.get("assertion")
+                            for probe in documentation))
+
+    def test_disappearing_negative_does_not_resolve_a_historical_compiler_defect(self):
+        from pine_coverage.report import render
+
+        with TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            snap, plan, registry, result, receipt, captures = fixture()
+            plan["identity"] = receipt["identity"]
+            row = next(sample for sample in plan["probes"] if sample["name"] == "math.abs" and sample["intent"] == "negative")
+            result[row["id"]].update(status="failed", compile="passed", category="invalid_call_accepted")
+            render(directory, snap, plan, registry, result, receipt, captures)
+            baseline = read_audit(directory)
+            self.assertEqual("compiler_defect", next(x["classification"] for x in baseline["differences"]
+                                                     if x["case_id"] == row["id"]))
+            final = {**baseline, "probes": {key: item for key, item in baseline["probes"].items() if key != row["id"]}}
+            transition = next(x for x in trace_differences(baseline, final) if x["case_id"] == row["id"])
+            self.assertEqual("unpaired", transition["phase3b_classification"])
+            self.assertEqual("", transition["phase3b_first_reproduced_commit"])
+            self.assertNotEqual("", transition["phase3a_case_sha256"])
+            self.assertIn("No resolution", transition["remaining"])
+            self.assertEqual("unpaired", disposition(transition, final)[0])
 
     def test_same_inputs_generate_byte_identical_reports(self):
         with TemporaryDirectory() as scratch:

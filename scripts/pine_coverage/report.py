@@ -435,6 +435,7 @@ def render(destination, snapshot, plan, registry, results, receipt, captures):
     by_id = index_native(registry)
     write_json(destination / "registry.json", {**registry, "source": receipt["identity"], "official_source": snapshot.get("source"),
                                                 "native_index": [s for rows in by_id.values() for s in rows]})
+    write_json(destination / "plan.json", plan)
     write_json(destination / "evidence.json", {**receipt, "platform": captures})
     (destination / "summary.md").write_text(summary_text(matrix, probes, receipt, captures), encoding="utf-8", newline="\n")
     return totals_for(matrix, True)
