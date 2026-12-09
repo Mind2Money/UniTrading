@@ -192,7 +192,11 @@ def classify_probe(entry, declaration, row, result, native, minimum_omission_sup
     if category in {"assertion_mismatch", "missing_expected_exception", "runtime_exception"} and trusted:
         return "runtime_defect", detail or category, type_status, receiver_status, return_status
     if category in {"compile_rejection", "compiler_exception"}:
+        omitted = [p for p in contract_parameters(declaration) if not p["required"] and p["name"] not in row["arguments"]]
+        documented_omission = bool(omitted) and all(p.get("optional_in_prose") or p.get("default_literal") is not None
+                                                   for p in omitted)
         if (trusted and result.get("failure_line") == row["target_line"] and minimum_omission_supported and
+                documented_omission and
                 ("缺少参数" in detail or "没有匹配的方法" in detail) and "positional" not in row["mode"]):
             return "compiler_defect", detail, type_status, receiver_status, return_status
         return "needs_review", detail, type_status, receiver_status, return_status
@@ -257,14 +261,19 @@ def overload_summary(entry, number, declaration, native, aliases, observations):
         required_overload_checks = bool(behavior_evidence)
     full = (bool(behavior_evidence) and required_overload_checks
             and positive_compiled == positive_executed == "passed" and not defects and not shape_gap)
+    signature = " / ".join("\n".join(line.rstrip() for line in statement.splitlines())
+                           for statement in declaration.get("syntax", []))
     return {
         "kind": entry["kind"], "namespace": namespace(entry["name"]), "api": entry["name"], "scope": entry["scope"],
         "declaration": number, "overload_id": declaration["id"],
-        "signature": " / ".join(declaration.get("syntax", [])), "official_type_or_return": (
+        "signature": signature, "official_type_or_return": (
             declaration.get("type", "") or " | ".join(return_contract(declaration, None))),
         "official_receiver": " | ".join(declaration.get("receiver", [])),
         "official_parameters": semicolon(f"{p['name']} {p['type']}{'' if p['required'] else ' (optional)'}"
                                         for p in declaration.get("parameters", [])),
+        "documented_defaults": semicolon(f"{p['name']}={p['default_literal']}" for p in declaration.get("parameters", [])
+                                         if not p["required"] and p.get("default_literal") is not None),
+        "implicit_parameters": json.dumps(declaration.get("from_remarks", {}), sort_keys=True),
         "native_candidates": semicolon(c["id"] for c in shapes), "candidate_differences": json.dumps(shapes, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
         "missing_parameters": semicolon(best.get("missing", [])) if shape_gap else "",
         "required_locally": semicolon(best.get("required_locally", [])) if shape_gap else "",

@@ -193,11 +193,27 @@ class PineCoverageToolTest(unittest.TestCase):
         snapshot = read_json(ROOT / "docs/pine-v6-coverage/reference.json")
         entries, declarations = index_reference(snapshot)
         self.assertEqual(1171, len(entries))
-        self.assertEqual(1455, len(declarations))
+        self.assertEqual(1459, len(declarations))
+        self.assertEqual(4, snapshot["source"]["prose_overloads"])
         cases = make_plan([entries[("operator", name)] for name in ("+", "-")])
         self.assertEqual(4, len({row["overload_id"] for row in cases}))
         self.assertEqual({-2, 1, 2, 5}, {row["assertion"]["plot"] for row in cases})
         self.assertEqual(4, len({row["source"] for row in cases}))
+
+    def test_official_prose_reconciles_omissions_without_collapsing_distinct_returns(self):
+        reference = read_json(ROOT / "docs/pine-v6-coverage/reference.json")
+        entries, _ = index_reference(reference)
+        alma = entries[("function", "ta.alma")]["declarations"][0]
+        self.assertEqual(("floor", True, False, "false"), tuple(alma["parameters"][-1][key] for key in
+                         ("name", "required_in_bundle", "required", "default_literal")))
+        highest = entries[("function", "ta.highestbars")]["declarations"]
+        explicit, implicit = highest
+        self.assertNotEqual(explicit["id"], implicit["id"])
+        self.assertEqual(["length"], [p["name"] for p in implicit["parameters"]])
+        self.assertEqual("high", implicit["from_remarks"]["source"])
+        rounded = entries[("function", "math.round")]["declarations"]
+        self.assertEqual(4, sum(len(declaration["parameters"]) == 1 for declaration in rounded))
+        self.assertTrue(all(d["parameters"][1]["required"] for d in rounded if len(d["parameters"]) == 2))
 
     def test_same_inputs_generate_byte_identical_reports(self):
         with TemporaryDirectory() as scratch:

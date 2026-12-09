@@ -155,6 +155,8 @@ def argument_value(entry, declaration, parameter, setup):
         sample = '"rank"'
     elif role == "initial_value" and "<type>" in name:
         sample = "1.0"
+    elif role == "initial_value" and spec and spec.kind in {"box", "label", "line", "linefill", "polyline"}:
+        sample = f"{spec.kind}(na)"
     elif role == "id2":
         sample = "a"
     elif role in {"minval", "maxval", "step"} and name in {"input.int", "input.float"}:
@@ -418,6 +420,16 @@ def behavior_cases(entry, declaration):
                               SCRIPT + f"if barstate.islast\n    line.new({args})\nplot(0)\n",
                               4, trust="contract", defaults=["xloc", "extend"],
                               assertion={"line_by_time": False, "line_extend": "NONE", "line_x2": "1.0"}))
+    if key[1] in {"array.max", "array.min"} and any(p.get("default_literal") == "0" for p in contract_parameters(declaration)):
+        elements = "1.0, 2.0, 3.0" if any("float" in r for r in declaration["returns"]) else "1, 2, 3"
+        call = f"a.{key[1].split('.')[1]}()" if key[0] == "method" else f"{key[1]}(a)"
+        results.append(record(entry, declaration, "default_nth", SCRIPT + f"a = array.from({elements})\nplot({call})\n",
+                              4, trust="contract", defaults=["nth"], assertion={"plot": 3 if key[1] == "array.max" else 1}))
+    if key[1] == "str.substring" and any(p.get("optional_in_prose") for p in contract_parameters(declaration)):
+        target = next(spec for result in declaration["returns"] for spec in parse_types(result))
+        source = qualify('"ABC"', target)
+        results.append(record(entry, declaration, "default_end", SCRIPT + f'plot(str.substring({source}, 1) == "BC" ? 1 : 0)\n',
+                              3, trust="contract", defaults=["end_pos"], assertion={"plot": 1.0}))
     generic_slots = {
         "array.push": {"value": "a = array.from(1.0)", "actual": "2.0"},
         "matrix.set": {"value": "a = matrix.new<float>(1, 1, 1.0)", "actual": "2.0"},
