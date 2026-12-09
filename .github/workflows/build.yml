@@ -23,8 +23,10 @@ concurrency:
 env:
   # The daemon buys nothing on a runner that is thrown away afterwards.
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  MOBILE_192_VERIFICATION: ${{ github.repository == 'Mind2Money/UniTrading' && github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Merge PR #36 for v1.9.2 mobile verification') }}
-  BUNDLE_REPLAY_DATA: ${{ github.repository == 'Mind2Money/UniTrading' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Merge PR #36 for v1.9.2 mobile verification'))) }}
+  MOBILE_192_VERIFICATION: >-
+    ${{ github.repository == 'Mind2Money/UniTrading' && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'for v1.9.2 mobile verification') }}
+  BUNDLE_REPLAY_DATA: >-
+    ${{ github.repository == 'Mind2Money/UniTrading' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'for v1.9.2 mobile verification'))) }}
   ANDROID_191_REFRESH: ${{ github.event_name == 'push' && github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Publish UniTrading v1.9.1 Android refresh') }}
 
 jobs:
