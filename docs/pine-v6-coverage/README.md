@@ -36,12 +36,22 @@
 | [phase3d-binding-trace.csv](phase3d-binding-trace.csv) | 24 条绑定差异和 56 条待复核记录的逐项对照 |
 | [phase3d-golden-tests.md](phase3d-golden-tests.md) | TA CSV 捕获、平台对照脚本和 CME 存档复跑 |
 | [phase3e-backlog.md](phase3e-backlog.md) | 后续平台、券商和长时运行的验收清单 |
+| [phase3e-report.md](phase3e-report.md) | 最终源码、缺陷修复、测试与覆盖率 |
+| [phase3-final-report.md](phase3-final-report.md) | Phase 3 总验收与发布条件 |
+| [production-validation.md](production-validation.md) | 回放、真实指标、CME、券商和 Footprint 证据 |
+| [performance-baseline.md](performance-baseline.md) | 固定数据的性能与检查点测量 |
+| [tradingview-conformance.md](tradingview-conformance.md) | 真实 Pine Logs 捕获及证据状态 |
+| [platform-validation.md](platform-validation.md) | 各操作系统的构建和设备验收 |
+| [known-limitations.md](known-limitations.md) | 当前可验证的兼容性范围 |
+| [phase3e-difference-ledger.csv](phase3e-difference-ledger.csv) | 用稳定 ID 跟踪 Phase 3D 的剩余差异 |
+| [phase4-backlog.md](phase4-backlog.md) | 后续平台、数据和长时验证顺序 |
 
 ## 判定口径
 
 - `registered` 记录实际表项。关键字、运算符和注解归语法层。同一官方重载按一个原生候选检查形参名称、位置、必选项及接收者。候选差异逐条保存。
 - `compilable` 和 `executable` 只看正向探针。负向探针先验证有效对照，再核对目标行的拒绝。`runtime.error()` 的指定异常可以成为执行通过和行为通过的证据。
 - `behavior_verified` 要求有数值、对象状态或异常断言，也可记录经过归属的独立回归样本。`tradingview_verified` 只代表实际通过的参考样本。
+- 每条可归属的 TA 声明还记录 `local_numeric_status`、输出列和本地测试。数值通过只提供行为证据。完整本地等级仍要求各重载的签名、类型、拒绝及边界满足相应标准。
 - `local_full` 要求每个官方声明都通过已生成的正向编译、运行和行为断言。可检查的类型、返回值、接收者和可省略项要有证据。有默认参数的声明还需要默认值行为断言。`local_smoke` 表示已有正向运行证据。已确认或已声明的限制记为 `partial`，其余按证据分别记为 `unverified` 或 `unsupported`。
 - 官方模块提供必选和可省略的机器字段。`observed_omissions` 记录实际验证可省略的参数，`observed_defaults` 记录已验证的默认值。复杂泛型与不完整的官方类型合约仍可能需要专门探针。
 - 合成行情仅用于本地执行。缺少券商数据、无效探针与预期异常有各自分类。对照不足的诊断保留为 `needs_review`。
