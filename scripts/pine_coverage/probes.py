@@ -201,7 +201,7 @@ def build_call(entry, declaration, chosen, style, overrides=None, extra=()):
 
 
 def record(entry, declaration, mode, source, target_line, *, intent="positive", arguments=(), expectation=None,
-           trust="generated", control=None, libraries=None, assertion=None):
+           trust="generated", control=None, libraries=None, assertion=None, defaults=()):
     row = {
         "id": f"{declaration['id']}/{mode}", "overload_id": declaration["id"], "kind": entry["kind"],
         "name": entry["name"], "mode": mode, "intent": intent, "source": source, "target_line": target_line,
@@ -211,6 +211,8 @@ def record(entry, declaration, mode, source, target_line, *, intent="positive", 
         row["expectation"] = expectation
     if assertion is not None:
         row["assertion"] = assertion
+    if defaults:
+        row["defaults"] = list(defaults)
     if control is not None:
         row["control"] = control
     if libraries is not None:
@@ -262,6 +264,11 @@ def negative_cases(entry, declaration, candidates, required, positive):
 
     add("unknown_named", build_call(entry, declaration, required, "named", extra=("zz_audit_argument=1",)),
         required, "unknown_parameter")
+    if entry["kind"] == "method":
+        wrong_receiver = Call(positive.setup + "int wrongReceiver = 1\n",
+                              positive.expression.replace("a.", "wrongReceiver.", 1),
+                              positive.assigned_to, positive.last_bar)
+        add("wrong_receiver", wrong_receiver, required, "wrong_receiver")
     minimum = min(sum(p["required"] for p in contract_parameters(other)) for other in candidates)
     if minimum > 0:
         reduced = required[:minimum - 1]
@@ -272,7 +279,7 @@ def negative_cases(entry, declaration, candidates, required, positive):
             parameters, "too_many_parameters")
     for p in required:
         contracts = [q for other in candidates for q in contract_parameters(other) if q["name"] == p["name"]]
-        if contracts and all(observed_type([q["type"]], "const bool") is False for q in contracts):
+        if contracts and all(observed_type([q["type"], *q["allowed"]], "const bool") is False for q in contracts):
             add("wrong_argument_type", build_call(entry, declaration, required, "named", {p["name"]: "true"}),
                 required, "wrong_type", p["name"])
             break
@@ -294,11 +301,15 @@ def negative_cases(entry, declaration, candidates, required, positive):
 
 def declaration_cases(entry, declaration):
     name, kind = entry["name"], entry["kind"]
-    if entry["scope"] == "strategy":
-        return []
     if name in {"library", "as", "import", "export"}:
         return [record(entry, declaration, "library_link", LIBRARY_SOURCE, 4, libraries=LIBRARY, trust="contract",
                        assertion={"plot": 3.0})]
+    if kind == "operator" and name in {"+", "-"}:
+        unary = any(syntax.startswith(f"{name} ") for syntax in declaration.get("syntax", []))
+        expression = f"{name}2" if unary else f"3 {name} 2"
+        expected = (2 if name == "+" else -2) if unary else (5 if name == "+" else 1)
+        return [record(entry, declaration, "operator_assertion", SCRIPT + f"plot({expression})\n",
+                       3, trust="contract", assertion={"plot": expected})]
     if kind not in CALLABLE:
         syntax = syntax_probe(entry)
         return ([record(entry, declaration, "syntax", SCRIPT + syntax + "\nplot(0)\n", 3)] if syntax else [])
@@ -377,8 +388,25 @@ def behavior_cases(entry, declaration):
         results.append(record(entry, declaration, "state_assertion", SCRIPT + body + "\n" + check + "\n",
                               len((SCRIPT + body).splitlines()), trust="contract", assertion={"plot": expected}))
     if key == ("constructor", "array.new<type>"):
-        results.append(record(entry, declaration, "default_assertion", SCRIPT + "a = array.new<float>()\nplot(a.size())\n",
-                              3, trust="contract", assertion={"plot": 0.0}))
+        results.append(record(entry, declaration, "default_size", SCRIPT + "a = array.new<float>()\nplot(a.size())\n",
+                              3, trust="contract", defaults=["size"], assertion={"plot": 0.0}))
+        results.append(record(entry, declaration, "default_initial_value",
+                              SCRIPT + "a = array.new<float>(1)\nplot(na(a.get(0)) ? 1 : 0)\n",
+                              3, trust="contract", defaults=["initial_value"], assertion={"plot": 1.0}))
+    if key == ("constructor", "matrix.new<type>"):
+        results.append(record(entry, declaration, "default_dimensions",
+                              SCRIPT + "a = matrix.new<float>()\nplot(a.rows() * 10 + a.columns())\n",
+                              3, trust="contract", defaults=["rows", "columns"], assertion={"plot": 0.0}))
+        results.append(record(entry, declaration, "default_initial_value",
+                              SCRIPT + "a = matrix.new<float>(1, 1)\nplot(na(a.get(0,0)) ? 1 : 0)\n",
+                              3, trust="contract", defaults=["initial_value"], assertion={"plot": 1.0}))
+    if key == ("constructor", "line.new"):
+        by_point = any(p["name"] == "first_point" for p in contract_parameters(declaration))
+        args = "chart.point.from_index(0, 550), chart.point.from_index(1, 551)" if by_point else "0, 550, 1, 551"
+        results.append(record(entry, declaration, "default_coordinates",
+                              SCRIPT + f"if barstate.islast\n    line.new({args})\nplot(0)\n",
+                              4, trust="contract", defaults=["xloc", "extend"],
+                              assertion={"line_by_time": False, "line_extend": "NONE", "line_x2": "1.0"}))
     generic_slots = {
         "array.push": {"value": "a = array.from(1.0)", "actual": "2.0"},
         "matrix.set": {"value": "a = matrix.new<float>(1, 1, 1.0)", "actual": "2.0"},
@@ -398,6 +426,14 @@ def behavior_cases(entry, declaration):
 
         results.append(record(entry, declaration, "generic_element_type", expression("true"), 4, trust="contract",
                               intent="negative", control=expression(config["actual"]), expectation={"diagnostic": "wrong_type"}))
+    if key[1] == "map.put_all":
+        setup = SCRIPT + "a = map.new<string,float>()\n"
+        merge = "a.put_all(b)" if key[0] == "method" else "map.put_all(a,b)"
+        tail = f"\n{merge}\nplot(0)\n"
+        results.append(record(entry, declaration, "generic_collection_type",
+                              setup + "b = map.new<string,bool>()" + tail, 5, trust="contract",
+                              intent="negative", control=setup + "b = map.new<string,float>()" + tail,
+                              expectation={"diagnostic": "wrong_type"}))
     if key[1] in {"table.cell_set_text", "table.cell_set_bgcolor"}:
         role = "text" if key[1].endswith("_text") else "bgcolor"
         value = '"changed"' if role == "text" else "color.red"
@@ -408,9 +444,10 @@ def behavior_cases(entry, declaration):
     boundaries = {
         ("function", "array.get"): ("a = array.from(1.0)", "array.get(a, 2)", "超出范围"),
         ("method", "array.get"): ("a = array.from(1.0)", "a.get(2)", "超出范围"),
-        ("function", "matrix.get"): ("a = matrix.new<float>(1, 1, 1.0)", "matrix.get(a, 2, 0)", "超出"),
-        ("method", "matrix.get"): ("a = matrix.new<float>(1, 1, 1.0)", "a.get(2, 0)", "超出"),
-        ("function", "table.cell"): (FIXTURES["table"], 'table.cell(a, 5, 0, "invalid")', "超出"),
+        ("function", "matrix.get"): ("a = matrix.new<float>(1, 1, 1.0)", "matrix.get(a, 2, 0)", "参数 row 必须是 0–0"),
+        ("method", "matrix.get"): ("a = matrix.new<float>(1, 1, 1.0)", "a.get(2, 0)", "参数 row 必须是 0–0"),
+        ("function", "table.cell"): (FIXTURES["table"], 'table.cell(a, 5, 0, "invalid")', "参数 column 必须是 0–1"),
+        ("method", "table.cell"): (FIXTURES["table"], 'a.cell(5, 0, "invalid")', "参数 column 必须是 0–1"),
     }
     if key in boundaries:
         setup, call, message = boundaries[key]
@@ -423,6 +460,8 @@ def behavior_cases(entry, declaration):
 def make_plan(entries):
     output = []
     for entry in entries:
+        if entry["scope"] == "strategy":
+            continue
         for declaration in entry["declarations"]:
             output.extend(declaration_cases(entry, declaration))
             output.extend(behavior_cases(entry, declaration))

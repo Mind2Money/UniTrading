@@ -30,14 +30,14 @@ internal data class PineCallType(
     val argumentTypes: List<String>, val resultType: String,
 )
 
-internal fun pineBuiltinMethodSignature(namespace: String, name: String): PineSignature? = when (namespace) {
+internal fun pineBuiltinMethodSignature(namespace: String, name: String, userCopy: Boolean = false): PineSignature? = when (namespace) {
     "array" -> pineArraySignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
     "map", "matrix" -> pineCollectionSignatures[name]
     "line", "box", "label", "polyline", "linefill" -> pineObjectSignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
     "chart.point" -> pineChartPointSignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
     "table" -> pineTableSignatures[name]?.takeIf { it.parameters.firstOrNull() == "table_id" }
     "footprint", "volume_row" -> pineFootprintSignatures[name]
-    else -> null
+    else -> if (userCopy) pineSignature(1, "id") else null
 }
 
 /** Static checking for the value and reference types that the runtime can execute. */
@@ -565,8 +565,7 @@ internal class PineTypeChecker(
         selectOverload(call, visible, values)?.let { return it }
         val namespace = receiver.kind.substringBefore('<')
         val name = "$namespace.$method"
-        val signature = pineBuiltinMethodSignature(namespace, name)
-            ?: if (namespace in userTypes && method == "copy") pineSignature(1, "id") else null
+        val signature = pineBuiltinMethodSignature(namespace, name, userCopy = method == "copy" && namespace in userTypes)
         if (signature != null) {
             val arguments = tryBind(call.copy(name = name), signature)
             if (arguments != null) return PineResolvedCall(name, arguments)

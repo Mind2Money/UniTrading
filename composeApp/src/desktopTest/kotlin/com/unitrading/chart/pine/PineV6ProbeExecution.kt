@@ -131,18 +131,23 @@ internal class PineV6ProbeExecution {
             "too_many_parameters" -> detail.contains("参数过多")
             "wrong_type" -> detail.contains("类型") || detail.contains("需要数值") || detail.contains("需要整数")
             "wrong_qualifier" -> detail.contains("限定符") || detail.contains("需要常量") || detail.contains("必须是常量")
+            "wrong_receiver" -> detail.contains("int 没有匹配的方法")
             else -> error("Unknown expected compiler diagnostic: $expectation")
         }
     }
 
     private fun checkAssertion(assertions: JsonObject, result: PineResult): String? {
         val cell = (result.paneTables + result.priceTables).singleOrNull()?.cells?.get(0)
+        val line = result.drawings.filterIsInstance<PineDrawing.Line>().singleOrNull()
         for ((property, value) in assertions) {
             val expected = value.jsonPrimitive.content
             val actual = when (property) {
                 "plot" -> result.plots.lastOrNull()?.values?.lastOrNull()?.toString()
                 "table_text" -> cell?.text
                 "table_background" -> cell?.background?.toString()
+                "line_by_time" -> line?.byTime?.toString()
+                "line_extend" -> line?.extend?.name
+                "line_x2" -> line?.x2?.toString()
                 else -> error("Unknown audit assertion: $property")
             }
             val close = if (property == "plot") actual?.toDoubleOrNull()?.let { abs(it - expected.toDouble()) < 1e-9 } == true

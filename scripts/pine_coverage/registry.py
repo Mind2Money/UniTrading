@@ -59,7 +59,7 @@ def index_native(registry):
             if signature not in signatures[(kind, row["name"])]:
                 signatures[(kind, row["name"])].append(signature)
     for kind in ("variable", "constant", "type", "field"):
-        for name in set(registry[f"{kind}s"]):
+        for name in sorted(set(registry[f"{kind}s"])):
             signatures[(kind, name)].append({"id": f"native/{kind}/{name}", "kind": kind, "name": name})
     return dict(signatures)
 
@@ -70,6 +70,52 @@ def variadic(parameter):
 
 def contract_parameters(declaration):
     return [parameter for parameter in declaration.get("parameters", []) if not variadic(parameter)]
+
+
+def collection_type(value):
+    parsed = parse_types(value)
+    if len(parsed) != 1:
+        return None
+    return re.fullmatch(r"(array|matrix|map)<([^<>]+)>", parsed[0].kind)
+
+
+def generic_arguments(entry, observed):
+    """Resolve an explicitly chosen template, or the collection argument at slot one."""
+    is_constructor = entry["kind"] == "constructor"
+    first = observed["name"] if is_constructor else next(iter(observed["arguments"]), "")
+    collection = collection_type(first.replace(".new<", "<") if is_constructor else first)
+    if collection and receiver_family(entry["name"]).split(".", 1)[0] == collection[1]:
+        return collection[1], collection[2].split(",")
+    return None
+
+
+def resolve_generic(description, name, generic):
+    if generic is None:
+        return description
+    family, types = generic
+    if len(types) == 1:
+        for role in (f"<{family}_type>", f"<type of the {family}'s elements>"):
+            description = description.replace(role, types[0])
+        # For array.get etc. the return is the element; array.copy returns the collection.
+        description = description.replace(f"{family}<type>", f"{family}<{types[0]}>")
+        return description.replace("<type>", types[0])
+    if family == "map" and len(types) == 2:
+        key, value = types
+        return (description.replace("<value_type>", value).replace("<key_type>", key)
+                .replace("<type of the map's elements>", key if name == "key" else value)
+                .replace("map<keyType, valueType>", f"map<{key},{value}>"))
+    return description
+
+
+def return_contract(declaration, generic):
+    statements = declaration.get("syntax", [])
+    selected = [syntax.rsplit(" → ", 1)[-1] for syntax in statements if " → " in syntax]
+    declared = declaration.get("returns", [])
+    if generic and selected:
+        resolved = [resolve_generic(value, None, generic) for value in selected]
+        if resolved != selected:
+            return resolved
+    return declared or selected
 
 
 def compare_signatures(declaration, native, aliases):

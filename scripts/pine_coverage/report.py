@@ -8,7 +8,8 @@ import json
 from .evidence import read_json, write_json
 from .known import PARTIAL, UNAVAILABLE
 from .registry import (CALLABLE, PARSER_KINDS, compare_signatures, contract_parameters, index_native,
-                       index_reference, namespace, native_key, observed_type)
+                       fingerprint, generic_arguments, index_reference, namespace, native_key, observed_type,
+                       resolve_generic, return_contract)
 
 
 STATES = ("local_full", "local_smoke", "partial", "unverified", "unsupported")
@@ -89,31 +90,36 @@ def check_arguments(entry, declaration, row, observed):
     if method != observed["method"]:
         return False, False, "wrong call form"
     actual = observed["arguments"]
+    receiver = None
     if method:
         supported_receivers = declaration.get("receiver", [])
         if not actual:
             return False, False, "missing observed receiver"
-        check = observed_type(supported_receivers, actual[0])
-        if check is False:
+        receiver = observed_type(supported_receivers, actual[0])
+        if receiver is False:
             return False, False, "receiver type " + actual[0]
         actual = actual[1:]
     arguments = row["arguments"]
     if len(arguments) != len(actual):
         return None, None, ""
     params = {parameter["name"]: parameter for parameter in contract_parameters(declaration)}
+    generic = generic_arguments(entry, observed)
     constraints = []
     for name, value in zip(arguments, actual, strict=True):
         if name not in params:
             return None, None, ""
         param = params[name]
         # Displayed types describe the overload discriminator; the allowed IDs include weaker qualifiers.
-        match = observed_type([param["type"]], value)
+        display = resolve_generic(param["type"], name, generic)
+        if entry["name"] == "map.put_all" and name == "id2" and generic:
+            display = f"series map<{','.join(generic[1])}>"
+        match = observed_type([display], value)
         if match is False:
             allowed = observed_type(param.get("allowed", []), value)
-            if allowed is not True:
-                return False, False, f"{name} expects {param['type']}, fixture was {value}"
+            if allowed is not True or display != param["type"]:
+                return False, receiver, f"{name} expects {display}, fixture was {value}"
         constraints.append(match)
-    return (True if all(c is True for c in constraints) else None), True, ""
+    return (True if all(c is True for c in constraints) else None), receiver, ""
 
 
 def alternative_result(entry, declaration, row, observed):
@@ -125,7 +131,8 @@ def alternative_result(entry, declaration, row, observed):
                 p["required"] and p["name"] not in row["arguments"] for p in names.values()):
             continue
         parameters_ok, _, _ = check_arguments(entry, alternate, row, observed)
-        if parameters_ok and observed_type(alternate.get("returns", []), observed["result"], result=True) is True:
+        returns = return_contract(alternate, generic_arguments(entry, observed))
+        if parameters_ok and observed_type(returns, observed["result"], result=True) is True:
             return True
     return False
 
@@ -137,14 +144,14 @@ def classify_probe(entry, declaration, row, result, native, minimum_omission_sup
     detail = result.get("detail", "")
     trusted = row["trust"] == "contract"
     type_status = receiver_status = return_status = "not_verified"
-    if observed and row["intent"] == "positive" and row["mode"] not in {"state_assertion", "boundary"}:
+    if observed and row["intent"] == "positive" and row["mode"] not in {"state_assertion", "boundary"} and not row.get("defaults"):
         good_arguments, good_receiver, note = check_arguments(entry, declaration, row, observed)
         receiver_status = "passed" if good_receiver and entry["kind"] == "method" else "not_verified"
         if good_arguments is False:
             return "probe_defect", note + (f" | {detail}" if detail else ""), "fixture_mismatch", receiver_status, return_status
         if good_arguments:
             type_status = "passed"
-            returns = declaration.get("returns", [])
+            returns = return_contract(declaration, generic_arguments(entry, observed))
             matches = observed_type(returns, observed["result"], result=True)
             if matches is True:
                 return_status = "passed"
@@ -166,14 +173,21 @@ def classify_probe(entry, declaration, row, result, native, minimum_omission_sup
         return "probe_defect", detail, type_status, receiver_status, return_status
     if category == "invalid_call_accepted":
         expectation = row.get("expectation", {})
-        if expectation.get("diagnostic") in {"wrong_type", "wrong_qualifier"} and observed:
+        if expectation.get("diagnostic") in {"wrong_type", "wrong_qualifier"}:
             parameter = expectation.get("argument")
             if parameter in row["arguments"]:
+                if observed is None:
+                    return "needs_review", "The accepted call has no type trace", type_status, receiver_status, return_status
                 index = row["arguments"].index(parameter) + int(observed["method"])
+                if index >= len(observed["arguments"]):
+                    return "needs_review", "The accepted argument is missing from the type trace", type_status, receiver_status, return_status
                 actual = observed["arguments"][index]
                 specs = [p["type"] for p in contract_parameters(declaration) if p["name"] == parameter]
-                if specs and observed_type(specs, actual) is not False:
+                constraint = observed_type(specs, actual)
+                if constraint is True:
                     return "probe_defect", f"The negative fixture supplied compatible {actual}", type_status, receiver_status, return_status
+                if constraint is None:
+                    return "needs_review", f"The official type constraint could not be resolved for {actual}", type_status, receiver_status, return_status
         return "compiler_defect", f"Accepted {row['mode']} after its valid compile control passed", type_status, receiver_status, return_status
     if category in {"assertion_mismatch", "missing_expected_exception", "runtime_exception"} and trusted:
         return "runtime_defect", detail or category, type_status, receiver_status, return_status
@@ -191,6 +205,9 @@ def overload_summary(entry, number, declaration, native, aliases, observations):
     observed_all_named = any(row["mode"] in {"all_named", "minimum_named"} and result["compile"] == "passed"
                              and set(row["arguments"]) == {p["name"] for p in contract_parameters(declaration)}
                              for row, result in observations)
+    observed_all_positional = any(row["mode"] in {"all_positional", "minimum_positional"} and result["compile"] == "passed"
+                                  and row["arguments"] == [p["name"] for p in contract_parameters(declaration)]
+                                  for row, result in observations)
     declared_default_gap = bool(best.get("required_locally")) and observed_all_named
     cases = []
     for row, result in observations:
@@ -202,7 +219,8 @@ def overload_summary(entry, number, declaration, native, aliases, observations):
             "classification": verdict, "parameters": types, "receiver": receiver, "return_type": returns,
             "observed_inputs": semicolon(result.get("observed_call", {}).get("arguments", [])),
             "observed_result": result.get("observed_call", {}).get("result", ""),
-            "detail": detail, "probe_sha256": sha256(row["source"].encode()).hexdigest(),
+            "detail": detail, "source_sha256": sha256(row["source"].encode()).hexdigest(),
+            "probe_sha256": fingerprint(row),
         })
     positive = [c for c in cases if c["intent"] == "positive" and c["classification"] != "probe_defect"]
     behavior_evidence = [c["case_id"] for c in positive if c["behavior"] == "passed" and c["classification"] in {
@@ -212,19 +230,27 @@ def overload_summary(entry, number, declaration, native, aliases, observations):
     required_names = {p["name"] for p in contract_parameters(declaration) if p["required"]}
     optional_names = {p["name"] for p in contract_parameters(declaration) if not p["required"]}
     verified_omissions = set()
+    verified_defaults = set()
     for row, verdict in zip((row for row, _ in observations), cases, strict=True):
-        if verdict in positive and verdict["compile"] == "passed" and row["mode"] not in {"state_assertion", "boundary"}:
+        if verdict["intent"] != "positive" or verdict["classification"] == "probe_defect":
+            continue
+        if verdict["classification"] == "behavior":
+            verified_defaults.update(row.get("defaults", []))
+        if verdict["compile"] == "passed" and row["mode"] not in {"state_assertion", "boundary"} and not row.get("defaults"):
             names = set(row["arguments"])
             if required_names <= names:
                 verified_omissions.update(optional_names - names)
-    shape_gap = (bool(best.get("missing") or best.get("required_locally") or best.get("receiver_mismatch")) and
-                 not (observed_all_named and verified_omissions == optional_names))
+    shape_gap = (bool(best.get("receiver_mismatch"))
+                 or bool(best.get("variadic_mismatch"))
+                 or bool(best.get("position_mismatch")) and not observed_all_positional
+                 or bool(best.get("missing") or best.get("required_locally"))
+                 and not (observed_all_named and verified_omissions == optional_names))
     positive_compiled = positive_stage((c["compile"] for c in positive), True)
     positive_executed = positive_stage((c["execute"] for c in positive), False)
     required_overload_checks = any(c["parameters"] == c["return_type"] == "passed" for c in positive)
     if optional_names:
         required_overload_checks &= (observed_all_named and verified_omissions == optional_names and
-                                     any(c["mode"] == "default_assertion" and c["behavior"] == "passed" for c in positive))
+                                     verified_defaults == optional_names)
     if entry["kind"] == "method":
         required_overload_checks &= any(c["receiver"] == "passed" for c in positive)
     if entry["kind"] not in CALLABLE:
@@ -235,14 +261,18 @@ def overload_summary(entry, number, declaration, native, aliases, observations):
         "kind": entry["kind"], "namespace": namespace(entry["name"]), "api": entry["name"], "scope": entry["scope"],
         "declaration": number, "overload_id": declaration["id"],
         "signature": " / ".join(declaration.get("syntax", [])), "official_type_or_return": (
-            declaration.get("type", "") or " | ".join(declaration.get("returns", []))),
+            declaration.get("type", "") or " | ".join(return_contract(declaration, None))),
         "official_receiver": " | ".join(declaration.get("receiver", [])),
         "official_parameters": semicolon(f"{p['name']} {p['type']}{'' if p['required'] else ' (optional)'}"
                                         for p in declaration.get("parameters", [])),
         "native_candidates": semicolon(c["id"] for c in shapes), "candidate_differences": json.dumps(shapes, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
         "missing_parameters": semicolon(best.get("missing", [])) if shape_gap else "",
         "required_locally": semicolon(best.get("required_locally", [])) if shape_gap else "",
+        "position_mismatch": semicolon(best.get("position_mismatch", [])) if shape_gap else "",
+        "receiver_mismatch": bool(best.get("receiver_mismatch")),
+        "variadic_mismatch": bool(best.get("variadic_mismatch")),
         "observed_omissions": semicolon(sorted(verified_omissions)),
+        "observed_defaults": semicolon(sorted(verified_defaults)),
         "compilable": positive_compiled, "executable": positive_executed,
         "argument_types": "passed" if any(c["parameters"] == "passed" for c in positive) else "not_verified",
         "receiver_types": "passed" if any(c["receiver"] == "passed" for c in positive) else "not_verified",
@@ -294,7 +324,9 @@ def combine(snapshot, plan, registry, results, receipt, captures):
             differences.append({
                 "classification": "binding_shape_gap", "kind": kind, "namespace": namespace(name), "api": name,
                 "scope": entry["scope"], "overload_id": d["overload_id"], "case_id": "",
-                "detail": f"Missing {d['missing_parameters'] or '—'} | Required locally {d['required_locally'] or '—'}",
+                "detail": (f"Missing {d['missing_parameters'] or '—'} | Required locally {d['required_locally'] or '—'}"
+                           f" | Position {d['position_mismatch'] or '—'} | Receiver {d['receiver_mismatch']}"
+                           f" | Variadic {d['variadic_mismatch']}"),
             })
         compiled = positive_stage([d["compilable"] for d in details], True)
         executed = positive_stage([d["executable"] for d in details], False)
@@ -304,7 +336,7 @@ def combine(snapshot, plan, registry, results, receipt, captures):
                     if kind in {"function", "variable"} and ta_key in registry["taProbes"] else [])
         regression = test_status(receipt["test_cases"], ta_cases)
         behavior = any(d["behavior_verified"] == "passed" for d in details) or regression == "passed" or verified_status == "passed"
-        unimplemented = (not native and kind not in PARSER_KINDS and compiled != "passed")
+        unimplemented = (not native and kind not in PARSER_KINDS and compiled not in {"passed", "mixed"})
         if entry["scope"] == "strategy" or name in UNAVAILABLE or unimplemented:
             status = "unsupported"
         elif weak or missing or category_counts["compiler_defect"] or category_counts["runtime_defect"]:
@@ -313,7 +345,7 @@ def combine(snapshot, plan, registry, results, receipt, captures):
             status = "partial"
         elif all(d["behavior_full"] for d in details):
             status = "local_full"
-        elif any(c["execute"] in {"passed", "expected_exception"} and c["intent"] == "positive" for c in cases):
+        elif executed in {"passed", "mixed"}:
             status = "local_smoke"
         else:
             status = "unverified"

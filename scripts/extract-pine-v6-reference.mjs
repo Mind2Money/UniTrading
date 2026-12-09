@@ -79,7 +79,7 @@ for (const [section, kind] of Object.entries(sections)) {
                 allowed: parameter.allowedTypeIDs ?? [],
             }));
         }
-        if ((kind === "function" || kind === "method") && item.syntax) detail.syntax = item.syntax;
+        if (item.syntax) detail.syntax = item.syntax;
         record(constructor ? "constructor" : kind, name, detail);
         for (const field of item.fields ?? []) record("field", name + "." + field.name, { type: field.type });
     }

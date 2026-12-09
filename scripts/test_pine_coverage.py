@@ -2,12 +2,18 @@
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import os
+import subprocess
+import sys
 import unittest
 
-from pine_coverage.evidence import assert_same_inputs, validate_references, validate_results
+from pine_coverage.evidence import RUN_FILES, assert_same_inputs, hash_file, read_json, validate_artifacts, validate_references, validate_results
 from pine_coverage.probes import make_plan
 from pine_coverage.registry import compare_signatures, index_reference, index_native, observed_type
-from pine_coverage.report import classify_probe, combine, render
+from pine_coverage.report import check_arguments, classify_probe, combine
+
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def param(name, required=True, kind="series int"):
@@ -33,7 +39,8 @@ def fixture():
     plan = {"probes": make_plan(snapshot["entries"])}
     registry = {
         "signatures": [native("math.abs", ["number"])], "methods": [],
-        "variables": [], "constants": ["math.pi"], "types": [], "fields": [], "argumentAliases": {}, "taProbes": [],
+        "variables": [], "constants": ["math.pi", "math.e", "color.blue", "color.green"],
+        "types": [], "fields": [], "argumentAliases": {}, "taProbes": [],
     }
     results = {}
     for q in plan["probes"]:
@@ -81,6 +88,20 @@ class PineCoverageToolTest(unittest.TestCase):
         self.assertTrue(observed_type(["array<int/float>"], "series array<float>"))
         self.assertFalse(observed_type(["array<int>"], "series array<float>"))
 
+    def test_generic_map_checks_key_value_and_receiver_independently(self):
+        entry = api("method", "map.put", [param("key", kind="series <type of the map's elements>"),
+                                          param("value", kind="series <type of the map's elements>")])
+        declaration = entry["declarations"][0]
+        declaration["receiver"] = ["map<>"]
+        row = {"arguments": ["key", "value"]}
+        call = {"method": True, "name": "map.put", "arguments": ["series map<string,float>", "const string", "series float"]}
+        self.assertEqual((True, True, ""), check_arguments(entry, declaration, row, call))
+        for actual in (["series map<string,float>", "const string", "series bool"],
+                       ["series map<string,float>", "const int", "series float"],
+                       ["series array<float>", "const string", "series float"]):
+            with self.subTest(arguments=actual):
+                self.assertFalse(check_arguments(entry, declaration, row, {**call, "arguments": actual})[0])
+
     def test_smoke_and_missing_registration_do_not_report_full_support(self):
         matrix, *_ = combine(*fixture())
         by_name = {row["api"]: row for row in matrix}
@@ -121,11 +142,40 @@ class PineCoverageToolTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "capture hash"):
             validate_references({"math_sha256": None, "ta": [{"availability": "unreadable"}]}, references)
 
+    def test_receipt_rejects_modified_data_and_incomplete_artifact_list(self):
+        with TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            for name in RUN_FILES:
+                path = directory / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"sealed")
+            junit = {"junit/TEST-test.xml": "same"}
+            sealed = {name: hash_file(directory / name) for name in RUN_FILES} | junit
+            validate_artifacts(directory, sealed, junit)
+            with self.assertRaisesRegex(ValueError, "complete artifact set"):
+                validate_artifacts(directory, {name: digest for name, digest in sealed.items() if name != "plan.json"}, junit)
+            (directory / "jvm" / "probes.json").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "jvm/probes.json"):
+                validate_artifacts(directory, sealed, junit)
+
+    def test_pinned_inventory_preserves_count_and_separate_unary_binary_operators(self):
+        snapshot = read_json(ROOT / "docs/pine-v6-coverage/reference.json")
+        entries, declarations = index_reference(snapshot)
+        self.assertEqual(1171, len(entries))
+        self.assertEqual(1455, len(declarations))
+        cases = make_plan([entries[("operator", name)] for name in ("+", "-")])
+        self.assertEqual(4, len({row["overload_id"] for row in cases}))
+        self.assertEqual({-2, 1, 2, 5}, {row["assertion"]["plot"] for row in cases})
+        self.assertEqual(4, len({row["source"] for row in cases}))
+
     def test_same_inputs_generate_byte_identical_reports(self):
         with TemporaryDirectory() as scratch:
             first, second = Path(scratch) / "first", Path(scratch) / "second"
-            render(first, *fixture())
-            render(second, *fixture())
+            script = ("from pathlib import Path; import sys; from test_pine_coverage import fixture; "
+                      "from pine_coverage.report import render; render(Path(sys.argv[1]), *fixture())")
+            for seed, directory in (("1", first), ("2", second)):
+                subprocess.run((sys.executable, "-c", script, str(directory)), cwd=ROOT / "scripts",
+                               env={**os.environ, "PYTHONHASHSEED": seed}, check=True)
             self.assertEqual({p.name: p.read_bytes() for p in first.iterdir()},
                              {p.name: p.read_bytes() for p in second.iterdir()})
 

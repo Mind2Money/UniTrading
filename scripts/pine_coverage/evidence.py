@@ -185,20 +185,27 @@ def validate_references(inputs, reference_results):
             raise ValueError("TradingView capture hash does not match the comparison input.")
 
 
+def validate_artifacts(directory, sealed, junit_files):
+    if set(sealed) != set(RUN_FILES) | junit_files.keys():
+        raise ValueError("Evidence manifest does not enumerate its complete artifact set.")
+    for name, digest in sealed.items():
+        path = directory / name
+        actual = junit_files.get(name) if name in junit_files else hash_file(path) if path.is_file() else None
+        if actual is None or actual != digest:
+            raise ValueError(f"Evidence file changed or is missing: {name}")
+
+
 def load_evidence(root, directory):
     receipt = read_json(directory / "manifest.json")
     if receipt.get("schema") != SCHEMA:
         raise ValueError("Unsupported evidence schema. Run the current audit.")
     assert_same_inputs(receipt["identity"], source_identity(root))
-    for name, digest in receipt["artifacts"].items():
-        path = directory / name
-        if not path.is_file() or hash_file(path) != digest:
-            raise ValueError(f"Evidence file changed or is missing: {name}")
+    cases, tests, junit_files = read_junit(directory / "junit")
+    validate_artifacts(directory, receipt["artifacts"], junit_files)
     plan = read_json(directory / "plan.json")
     run = read_json(directory / "jvm/run.json")
     if plan["identity"] != receipt["identity"] or run["plan_sha256"] != hash_file(directory / "plan.json"):
         raise ValueError("Evidence and probe-plan identities disagree.")
-    cases, tests, _ = read_junit(directory / "junit")
     if cases != receipt["test_cases"] or tests != receipt["tests"]:
         raise ValueError("Recorded regression outcomes differ from their JUnit evidence.")
     probes = validate_results(plan, read_json(directory / "jvm/probes.json"))
