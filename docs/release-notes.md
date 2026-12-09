@@ -29,6 +29,7 @@
 - 快速切换图表标签时复用 Tradovate 和 Rithmic 的行情订阅与历史。各图表分别保存缩放和位置，包括同品种、同周期的标签。
 - Tradovate 在登录和手动刷新时统一按上一完整交易日的收盘价与成交量匹配月份。换月检查最近五根已收盘的 5 分钟 K 线，唯一候选匹配至少三根即可绑定。桌面右键或触屏长按可手动绑定未到期合约。
 - 改善 CME 会话日历、提前收市和跨周期回放边界，并修复回放结算界面等待图表空闲时可能卡住的问题。
+- 安装包内含 ES、NQ、GC、CL、MES、MNQ、MGC 和 MCL 的 1 分钟及日线回放档案，共 16 份。
 
 ## English
 
@@ -59,6 +60,7 @@ Eligible realtime updates recompute only the affected open chart candle. Target 
 - Switching chart tabs reuses Tradovate and Rithmic subscriptions and history. Every chart saves its own zoom and position, including tabs with the same symbol and timeframe.
 - Tradovate uses the last completed trading day's close and volume for matching after login and manual refresh. A rollover can bind a unique contract that matches at least three of the five latest closed five-minute candles. The watch list also supports manual binding to unexpired months.
 - Improved CME session calendars, early-close handling, and multi-timeframe replay boundaries. Fixed a replay settlement screen that could hang while waiting for the chart to become idle.
+- Packages include 16 replay archives with 1-minute and daily candles for ES, NQ, GC, CL, MES, MNQ, MGC, and MCL.
 
 # v1.9.1
 

@@ -23,7 +23,7 @@ concurrency:
 env:
   # The daemon buys nothing on a runner that is thrown away afterwards.
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  BUNDLE_REPLAY_DATA: ${{ github.repository == 'Mind2Money/UniTrading' && startsWith(github.ref, 'refs/tags/v') }}
+  BUNDLE_REPLAY_DATA: ${{ github.repository == 'Mind2Money/UniTrading' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Merge PR #36 for v1.9.3 mobile verification'))) }}
   ANDROID_191_REFRESH: ${{ github.event_name == 'push' && github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Publish UniTrading v1.9.1 Android refresh') }}
 
 jobs:
@@ -550,7 +550,7 @@ jobs:
           VERSION_NAME: ${{ needs.build-android.outputs.version_name }}
         run: |
           set -euo pipefail
-          if [ "$TAG" = "v1.8.4" ] || [ "$TAG" = "v1.8.5" ] || [ "$TAG" = "v1.9.1" ]; then
+          if [ "$TAG" = "v1.8.4" ] || [ "$TAG" = "v1.8.5" ] || [ "$TAG" = "v1.9.1" ] || [ "$TAG" = "v1.9.3" ]; then
             python3 scripts/release-notes.py "$TAG" > release-notes.md
           else
             python3 scripts/release-notes.py "$TAG" --commits > release-notes.md
