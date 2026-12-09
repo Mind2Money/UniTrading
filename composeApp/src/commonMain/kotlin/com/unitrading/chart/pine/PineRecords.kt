@@ -28,6 +28,7 @@ internal class PineRecords {
     private val records = mutableListOf<Record?>()
     private val points = mutableListOf<Point?>()
     private val intrabarReferences = mutableListOf<PineRecordRef>()
+    val size: Int get() = records.size
 
     fun create(type: PineStmt.TypeDef, fields: MutableMap<String, Any?>, line: Int): PineRecordRef =
         add(type.name, Fields(fields), type.intrabarFields, line)

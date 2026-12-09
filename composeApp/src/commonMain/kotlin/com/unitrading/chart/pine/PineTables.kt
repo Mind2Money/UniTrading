@@ -84,6 +84,8 @@ internal class PineTables(private val overlay: Boolean) {
 
     fun ids(): List<PineTableRef> = entries.keys.map(::PineTableRef)
 
+    fun hasReference(ref: PineTableRef): Boolean = ref.id in entries
+
     fun checkpoint() = PineTables(overlay).also { copy ->
         copy.nextId = nextId
         entries.forEach { (id, entry) ->
