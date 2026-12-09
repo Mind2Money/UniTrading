@@ -1,0 +1,147 @@
+"""Regression tests for the evidence and classification rules of the Pine audit."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from pine_coverage.evidence import assert_same_inputs, validate_references, validate_results
+from pine_coverage.probes import make_plan
+from pine_coverage.registry import compare_signatures, index_reference, index_native, observed_type
+from pine_coverage.report import classify_probe, combine, render
+
+
+def param(name, required=True, kind="series int"):
+    return {"name": name, "required": required, "type": kind, "allowed": []}
+
+
+def api(kind, name, parameters=(), returns=("series int",)):
+    return {
+        "kind": kind, "name": name, "scope": "indicator",
+        "declarations": [{"id": f"{kind}/{name}/signature", "parameters": list(parameters), "returns": list(returns)}],
+    }
+
+
+def native(name, parameters, required=1, **extra):
+    return {"name": name, "parameters": parameters, "required": required, "unsupported": [], **extra}
+
+
+def fixture():
+    abs_api = api("function", "math.abs", [param("number")])
+    smoke_only = api("constant", "math.pi", returns=("const float",))
+    missing_api = api("function", "default_missing", [param("x")])
+    snapshot = {"entries": [abs_api, smoke_only, missing_api]}
+    plan = {"probes": make_plan(snapshot["entries"])}
+    registry = {
+        "signatures": [native("math.abs", ["number"])], "methods": [],
+        "variables": [], "constants": ["math.pi"], "types": [], "fields": [], "argumentAliases": {}, "taProbes": [],
+    }
+    results = {}
+    for q in plan["probes"]:
+        status = "passed"
+        if q["intent"] == "negative":
+            category, compiled, executed = "expected_compile_rejection", "rejected_as_expected", "not_run"
+        elif q["name"] == "default_missing":
+            category, compiled, executed, status = "compile_rejection", "failed", "not_run", "failed"
+        else:
+            category, compiled, executed = "smoke", "passed", "passed"
+        results[q["id"]] = {"id": q["id"], "status": status, "category": category,
+                            "compile": compiled, "execute": executed, "behavior": "not_run"}
+    captures = {"math": {"availability": "no_reference", "expressions": ["math.pi"], "test": "Golden#math"},
+                "ta": {"availability": "no_reference", "captures": []}}
+    receipt = {
+        "identity": {"tested_commit": "contract-test"}, "tests": {"passed": 1, "failed": 0, "skipped": 1},
+        "test_cases": {"Golden#math": "passed"}, "probes": {"passed": 1},
+    }
+    return snapshot, plan, registry, results, receipt, captures
+
+
+class PineCoverageToolTest(unittest.TestCase):
+    def test_overload_candidates_cannot_borrow_parameters_from_each_other(self):
+        declaration = {"parameters": [param("x"), param("y"), param("z", required=False)]}
+        primary = native("sample", ["x", "y"], required=2, id="primary")
+        alternate = native("sample", ["x", "z"], required=1, id="alternate")
+        matches = compare_signatures(declaration, [primary, alternate], {})
+        self.assertEqual({("z",), ("y",)}, {tuple(row["missing"]) for row in matches})
+        self.assertEqual("primary", matches[0]["id"])
+
+    def test_missing_optional_parameters_and_required_locally_are_reported(self):
+        declaration = {"parameters": [param("x"), param("limit", required=False), param("extra", required=False)]}
+        found = native("sample", ["x", "limit"], required=2, id="only")
+        row, = compare_signatures(declaration, [found], {})
+        self.assertEqual(["extra"], row["missing"])
+        self.assertEqual(["limit"], row["required_locally"])
+        self.assertEqual(1, row["reference_min"])
+        self.assertEqual(2, row["native_min"])
+
+    def test_types_qualifiers_and_generic_receiver_members_are_checked(self):
+        self.assertFalse(observed_type(["simple int"], "series int"))
+        self.assertFalse(observed_type(["const float"], "const bool"))
+        self.assertTrue(observed_type(["simple float"], "input int"))
+        self.assertFalse(observed_type(["series float"], "series int", result=True))
+        self.assertTrue(observed_type(["array<int/float>"], "series array<float>"))
+        self.assertFalse(observed_type(["array<int>"], "series array<float>"))
+
+    def test_smoke_and_missing_registration_do_not_report_full_support(self):
+        matrix, *_ = combine(*fixture())
+        by_name = {row["api"]: row for row in matrix}
+        self.assertEqual("local_smoke", by_name["math.abs"]["status"])
+        self.assertEqual("not_verified", by_name["math.pi"]["behavior_verified"])
+        self.assertEqual("no_reference", by_name["math.pi"]["tradingview_verified"])
+        self.assertEqual("unsupported", by_name["default_missing"]["status"])
+
+    def test_expected_runtime_exception_is_valid_behavior_not_failure(self):
+        entry = api("function", "runtime.error", [param("message", kind="series string")], returns=("void",))
+        declaration = entry["declarations"][0]
+        probe = next(row for row in make_plan([entry]) if row["mode"] == "expected_runtime_exception")
+        result = {"status": "passed", "category": "expected_runtime_exception", "compile": "passed",
+                  "execute": "expected_exception", "behavior": "passed",
+                  "observed_call": {"method": False, "arguments": ["const string"], "result": "const void"}}
+        self.assertEqual("expected_runtime_exception", classify_probe(entry, declaration, probe, result, [{}], False)[0])
+
+    def test_wrong_fixture_types_are_distinct_from_a_type_check_defect(self):
+        entry = api("function", "sample", [param("number")])
+        declaration = entry["declarations"][0]
+        case = {"intent": "positive", "mode": "minimum_positional", "arguments": ["number"], "trust": "generated"}
+        result = {"status": "passed", "category": "smoke", "execute": "passed",
+                  "observed_call": {"method": False, "arguments": ["series bool"], "result": "series int"}}
+        self.assertEqual("probe_defect", classify_probe(entry, declaration, case, result, [{}], False)[0])
+
+    def test_stale_inputs_and_stale_case_lists_are_rejected(self):
+        stamp = {"source_sha256": "source", "tests_sha256": "tests", "tools_sha256": "tools", "reference_sha256": "ref"}
+        assert_same_inputs(stamp, {**stamp, "tested_commit": "report-only"})
+        for key in stamp:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "Stale"):
+                assert_same_inputs(stamp, {**stamp, key: "changed"})
+        snapshot, plan, registry, evidence, *_ = fixture()
+        with self.assertRaisesRegex(ValueError, "case IDs"):
+            validate_results(plan, list(evidence.values())[:-1])
+
+    def test_missing_reference_cannot_be_a_platform_pass(self):
+        references = {"math": {"availability": "no_reference"}, "ta": {"captures": [{"status": "passed"}]}}
+        with self.assertRaisesRegex(ValueError, "capture hash"):
+            validate_references({"math_sha256": None, "ta": [{"availability": "unreadable"}]}, references)
+
+    def test_same_inputs_generate_byte_identical_reports(self):
+        with TemporaryDirectory() as scratch:
+            first, second = Path(scratch) / "first", Path(scratch) / "second"
+            render(first, *fixture())
+            render(second, *fixture())
+            self.assertEqual({p.name: p.read_bytes() for p in first.iterdir()},
+                             {p.name: p.read_bytes() for p in second.iterdir()})
+
+    def test_same_name_function_method_and_constant_keep_separate_identities(self):
+        snapshot = {"entries": [api(kind, "same") for kind in ("function", "method", "constant")]}
+        entries, overloads = index_reference(snapshot)
+        self.assertEqual(3, len(entries))
+        self.assertEqual(3, len(overloads))
+        with self.assertRaisesRegex(ValueError, "Duplicate API"):
+            index_reference({"entries": snapshot["entries"] + snapshot["entries"][:1]})
+        binding = native("same", [])
+        reg = {"signatures": [binding, binding], "methods": [binding], "variables": [], "types": [], "fields": [],
+               "constants": ["same", "same"]}
+        self.assertEqual({("function", "same"), ("method", "same"), ("constant", "same")}, set(index_native(reg)))
+        self.assertTrue(all(len(rows) == 1 for rows in index_native(reg).values()))
+
+
+if __name__ == "__main__":
+    unittest.main()

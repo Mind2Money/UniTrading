@@ -1,9 +1,6 @@
 package com.unitrading.chart.pine
 
-import com.unitrading.broker.Candle
-import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
-import com.unitrading.broker.aggregateCmeElectronicBars
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -16,8 +13,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
-import java.security.MessageDigest
-import kotlin.time.Instant
+import java.nio.charset.StandardCharsets.UTF_8
 
 /** Export the registries the compiler actually consumes, and run reference-derived calls with local fixtures. */
 internal object PineV6CoverageAudit {
@@ -56,34 +52,31 @@ internal object PineV6CoverageAudit {
         put("name", name)
         put("source", source)
         put("required", (signature.required - if (method) 1 else 0).coerceAtLeast(0))
-        put("parameters", strings(if (method) signature.parameters.drop(1) else signature.parameters))
+        val parameters = if (method) signature.parameters.drop(1) else signature.parameters
+        put("parameters", strings(parameters))
+        put("required_names", strings(parameters.take((signature.required - if (method) 1 else 0).coerceAtLeast(0))))
         put("unsupported", strings(signature.unsupported))
+        if (method) put("receiver", name.substringBeforeLast('.'))
         signature.positionalVararg?.let { put("vararg", it) }
     }
 
-    private fun methodNamespace(name: String) = name.substringBeforeLast('.')
-
-    private fun registeredMethod(name: String, signature: PineSignature): Boolean = when (methodNamespace(name)) {
-        "array", "line", "box", "label", "polyline", "linefill", "chart.point" -> signature.parameters.firstOrNull() == "id"
-        "table" -> signature.parameters.firstOrNull() == "table_id"
-        "map", "matrix", "footprint", "volume_row" -> signature.parameters.firstOrNull() == "id"
-        else -> false
-    }
-
     private fun registry() = buildJsonObject {
+        put("schema", 3)
+        put("signature_contract", "Declared binding shapes. Type and qualifier evidence comes from compiler observations.")
         put("signatures", buildJsonArray {
             for ((source, table) in registrySources) for ((name, signature) in table) add(signature(name, source, signature))
             for ((name, variants) in alternates) for (variant in variants) add(signature(name, "overload", variant))
         })
         put("methods", buildJsonArray {
             for ((source, table) in registrySources) for ((name, signature) in table) {
-                if (registeredMethod(name, signature)) add(signature(name, source, signature, method = true))
+                if (pineBuiltinMethodSignature(name.substringBeforeLast('.'), name) === signature)
+                    add(signature(name, source, signature, method = true))
             }
         })
         put("variables", strings((pineMarketNames + pineDrawingEnumerations + "na").sorted()))
         put("constants", strings((pineConstants.keys + listOf("true", "false")).sorted()))
         put("types", strings((declarationTypes + listOf("array", "map", "matrix", "const", "simple", "series")).sorted()))
-        put("fields", strings(listOf("chart.point.index", "chart.point.time", "chart.point.price")))
+        put("fields", strings(pineChartPointFields.map { "chart.point.${it.name}" }))
         put("argumentAliases", buildJsonObject {
             for ((api, aliases) in pineArgumentAliases) put(api, buildJsonObject {
                 for ((official, native) in aliases) put(official, native)
@@ -92,72 +85,66 @@ internal object PineV6CoverageAudit {
         put("taProbes", strings(pineTaProbes.map { it.api }))
     }
 
-    private val instrument = Instrument("MESZ6", "Synthetic MES fixture", "Futures", 2, 25, 1)
-    private val beginning = Instant.parse("2026-12-01T15:00:00Z").toEpochMilliseconds()
-    private fun candles(frame: Timeframe, count: Int = 72) = List(count) { index ->
-        val open = 550_000L + ((index * 11) % 53) * 25
-        val close = open + ((index * 19) % 17 - 8) * 25
-        Candle(beginning + index * frame.millis, open, maxOf(open, close) + 100, minOf(open, close) - 100, close, 50L + index)
-    }
-
-    private fun auditProbes(plan: JsonArray): JsonArray = buildJsonArray {
-        val minutes = candles(Timeframe.M1, 360)
-        val bars = aggregateCmeElectronicBars(minutes, Timeframe.M5, beginning)
-        val data = mapOf(Timeframe.M1 to minutes, Timeframe.M5 to bars,
-            Timeframe.M15 to aggregateCmeElectronicBars(minutes, Timeframe.M15, beginning), Timeframe.D1 to candles(Timeframe.D1))
-        for (query in plan) {
-            val row = query.jsonObject
-            fun read(name: String) = row.getValue(name).jsonPrimitive.content
-            fun error(phase: String, failure: Exception): JsonObject = buildJsonObject {
-                put("id", read("id"))
-                put("compile", if (phase == "compile") "failed" else "passed")
-                put("execute", if (phase == "compile") "not_run" else if (failure is PineSecurityPending) "data_unavailable" else "failed")
-                put("detail", (failure.message ?: failure.javaClass.simpleName).take(280))
-            }
-            val script = try {
-                compilePine(read("source"))
-            } catch (failure: Exception) {
-                add(error("compile", failure))
-                continue
-            }
-            try {
-                runPine(script, bars, instrument, Timeframe.M5, security = PineSecurityContext(data))
-                add(buildJsonObject { put("id", read("id")); put("compile", "passed"); put("execute", "passed") })
-            } catch (failure: Exception) {
-                add(error("execute", failure))
-            }
-        }
-    }
-
     @JvmStatic
     fun main(args: Array<String>) {
         require(args.size == 2) { "pineV6Coverage <probe plan JSON> <output directory>" }
-        val plan = Json.parseToJsonElement(File(args[0]).readText()).jsonArray
+        val planBytes = File(args[0]).readBytes()
+        val plan = Json.parseToJsonElement(planBytes.toString(UTF_8)).jsonObject
+        require(plan.getValue("schema").jsonPrimitive.content == "3")
         val output = File(args[1]).also { it.mkdirs() }
         fun save(name: String, json: JsonElement) { File(output, name).writeText(json.toString() + "\n") }
+        val runner = PineV6ProbeExecution()
         save("registry.json", registry())
-        save("probes.json", auditProbes(plan))
+        save("probes.json", buildJsonArray {
+            for (probe in plan.getValue("probes").jsonArray) add(runner.execute(probe.jsonObject))
+        })
+        save("run.json", buildJsonObject {
+            put("schema", 3)
+            put("plan_sha256", pineAuditHash(planBytes))
+            put("fixture_sha256", runner.fixtureHash)
+            put("environment", buildJsonObject {
+                for (property in listOf("os.name", "os.arch", "os.version", "java.version", "java.vendor"))
+                    put(property, System.getProperty(property))
+                put("kotlin.version", KotlinVersion.CURRENT.toString())
+            })
+        })
         val captures = System.getenv("UNITRADING_TA_TRADINGVIEW_LOG").orEmpty()
             .split(File.pathSeparator).map(String::trim).filter(String::isNotEmpty)
         val frame = Timeframe.ofMinutes(System.getenv("UNITRADING_TA_CHART_MINUTES")?.toInt() ?: 1_440)
-        save("tradingview.json", buildJsonArray {
-            for (path in captures) {
-                val file = File(path)
-                val capture = PineTaTradingViewAudit.compare(file, frame)
-                val hash = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
-                add(buildJsonObject {
-                    put("sha256", hash)
-                    put("mode", capture.mode)
-                    put("confirmed", capture.confirmed)
-                    put("intrabar", capture.intrabar)
-                    put("apis", buildJsonObject {
-                        for (probe in pineTaProbes) {
-                            val errors = capture.failures[probe.api]
-                            put(probe.api, strings(errors.orEmpty()))
-                        }
-                    })
+        save("tradingview.json", buildJsonObject {
+            val math = javaClass.getResourceAsStream(pineMathGoldenResource)?.use { it.readBytes() }
+            put("math", buildJsonObject {
+                put("reference", pineMathGoldenResource)
+                put("availability", if (math == null) "no_reference" else "available")
+                math?.let { put("sha256", pineAuditHash(it)) }
+                put("expressions", strings(pineMathGoldenExpressions))
+                put("test", "com.unitrading.chart.pine.PineMathConformanceTest#allMathBuiltinsMatchTradingViewPineLogs")
+            })
+            put("ta", buildJsonObject {
+                put("availability", if (captures.isEmpty()) "no_reference" else "provided")
+                put("captures", buildJsonArray {
+                    for (path in captures) add(taEvidence(File(path), frame))
                 })
-            }
+            })
         })
+    }
+
+    private fun taEvidence(file: File, frame: Timeframe) = buildJsonObject {
+        try {
+            val hash = pineAuditHash(file.readBytes())
+            put("sha256", hash)
+            val capture = PineTaTradingViewAudit.compare(file, frame)
+            check(hash == pineAuditHash(file.readBytes())) { "Reference changed during the comparison" }
+            put("status", if (capture.failures.isEmpty()) "passed" else "failed")
+            put("mode", capture.mode)
+            put("confirmed", capture.confirmed)
+            put("intrabar", capture.intrabar)
+            put("apis", buildJsonObject {
+                for (probe in pineTaProbes) put(probe.api, strings(capture.failures[probe.api].orEmpty()))
+            })
+        } catch (error: Exception) {
+            put("status", "failed")
+            put("diagnostic", error.message?.replace(file.path, file.name)?.take(280) ?: error.javaClass.simpleName)
+        }
     }
 }

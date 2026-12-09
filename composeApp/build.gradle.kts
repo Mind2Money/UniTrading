@@ -107,6 +107,11 @@ val stageTradovateLoginHost = tasks.register<Copy>("stageTradovateLoginHost") {
     into(desktopAppResources.map { it.dir("tradovate-login/1.1.1") })
 }
 val desktopTestCompilation = kotlin.targets.getByName("desktop").compilations.getByName("test")
+providers.gradleProperty("pineAuditJunitDir").orNull?.let { destination ->
+    tasks.withType<Test>().configureEach {
+        if (name == "desktopTest") reports.junitXml.outputLocation.set(file(destination))
+    }
+}
 tasks.register<JavaExec>("pineV6Coverage") {
     group = "verification"
     description = "Extract native Pine signatures and execute local API coverage probes"
