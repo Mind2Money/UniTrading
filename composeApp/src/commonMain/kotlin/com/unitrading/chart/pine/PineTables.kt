@@ -63,7 +63,7 @@ internal val pineTableSignatures = mapOf(
     "table.cell_set_text_color" to pineSignature(4, "table_id", "column", "row", "text_color"),
     "table.cell_set_text_halign" to pineSignature(4, "table_id", "column", "row", "text_halign"),
     "table.cell_set_text_valign" to pineSignature(4, "table_id", "column", "row", "text_valign"),
-    "table.cell_set_text_size" to pineSignature(4, "table_id", "column", "row", "text_size"),
+    "table.cell_set_text_size" to pineSignature(3, "table_id", "column", "row", "text_size"),
     "table.clear" to pineSignature(3, "table_id", "start_column", "start_row", "end_column", "end_row"),
     "table.merge_cells" to pineSignature(5, "table_id", "start_column", "start_row", "end_column", "end_row"),
     "table.delete" to pineSignature(1, "table_id"),

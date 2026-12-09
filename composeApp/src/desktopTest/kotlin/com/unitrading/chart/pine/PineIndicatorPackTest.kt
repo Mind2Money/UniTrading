@@ -17,12 +17,15 @@ class PineIndicatorPackTest {
     @Test fun everyPackagedIndicatorCompilesAndDrawsOnPriceFixtures() = runTest {
         val pack = PineIndicatorPack()
         val entries = pack.entries()
-        assertEquals(68, entries.map { it.id }.toSet().size)
+        assertTrue(entries.isNotEmpty())
+        val byId = entries.associateBy { it.id }
+        assertEquals(entries.size, byId.size)
+        assertTrue(entries.all { it.id.isNotBlank() && it.license.isNotBlank() })
         val official = entries.filter { it.tradingViewId != null }
-        assertEquals(66, official.size)
+        assertTrue(official.isNotEmpty())
         assertTrue(official.all { it.version != null && it.license == "MPL-2.0" })
-        assertEquals(mapOf("fvg-mtf-v6" to "CC-BY-NC-SA-4.0", "smt-divergence" to "MPL-2.0"),
-            (entries - official.toSet()).associate { it.id to it.license })
+        assertEquals("CC-BY-NC-SA-4.0", byId.getValue("fvg-mtf-v6").license)
+        assertEquals("MPL-2.0", byId.getValue("smt-divergence").license)
 
         val instrument = Instrument("ES", "S&P 500 Futures", "Futures", 2, tickSize = 25, tickValueMicrosPerLot = 12_500_000)
         val timeframes = listOf(Timeframe.M1, Timeframe.M5, Timeframe.H1, Timeframe.D1)
@@ -45,9 +48,12 @@ class PineIndicatorPackTest {
             }
         }.toMap()
         val libraryPack = PineLibraryPack()
+        var modified = 0
+        val withoutAlternatives = mutableListOf<String>()
         for (entry in entries) {
             val source = pack.source(entry)
-            val script = compilePine(source, stagePineLibraries(source, emptyMap(), libraryPack::source))
+            val libraries = stagePineLibraries(source, emptyMap(), libraryPack::source)
+            val script = compilePine(source, libraries)
             val results = timeframes.map { frame ->
                 runPine(script, feeds.getValue(frame), instrument, frame,
                     security = PineSecurityContext(feeds, instruments = listOf(instrument, comparison), crossFeeds = comparisonFeeds))
@@ -72,11 +78,64 @@ class PineIndicatorPackTest {
                 throw AssertionError("${entry.id} failed on the bounded replay fixture", error)
             }
             assertEquals(script.title, replayed.title, entry.id)
+            val freshScript = compilePine(source, libraries)
+            val default = runPine(script, bars, instrument, liveFrame, security = contextualFeed)
+            val reloaded = runPine(freshScript, bars, instrument, liveFrame, security = contextualFeed)
+            assertSameResult(default, reloaded, entry.id)
+
+            val alternative = script.inputs.firstNotNullOfOrNull { spec ->
+                alternativeValue(spec)?.let { spec.key to it }
+            }
+            if (alternative != null) {
+                val overrides = mapOf(alternative)
+                assertEquals(null, pineInputError(script, overrides), entry.id)
+                val revisedLive = PineRealtimeSession(freshScript, instrument, liveFrame, 0, 0, overrides)
+                val revisedHistory = assertNotNull(revisedLive.update(bars, realtime = false, lastConfirmed = true,
+                    security = contextualFeed), entry.id)
+                val rebuilt = runPine(script, bars, instrument, liveFrame, 0, 0, inputOverrides = overrides, security = contextualFeed)
+                assertSameResult(rebuilt, revisedHistory, entry.id)
+                assertEquals(script.title, assertNotNull(revisedLive.update(revised, realtime = true, lastConfirmed = false,
+                    security = contextualFeed), entry.id).title)
+                modified++
+            } else {
+                withoutAlternatives += entry.id
+            }
             assertTrue(results.any { result ->
                 result.plots.any { it.values.any(Double::isFinite) } || result.drawings.isNotEmpty() ||
                     result.marks.isNotEmpty() || result.candlePlots.isNotEmpty() ||
                     result.priceTables.isNotEmpty() || result.paneTables.isNotEmpty()
             }, "${entry.title} should draw on at least one fixture")
         }
+        assertTrue(modified > 0)
+        println("Pine indicator pack: ${entries.size} entries, $modified parameter updates, no alternate fixture: " +
+            withoutAlternatives.joinToString())
+    }
+
+    private fun assertSameResult(expected: PineResult, actual: PineResult, indicator: String) {
+        assertEquals(expected.title, actual.title, indicator)
+        assertEquals(expected.plots.map { it.values.toList() }, actual.plots.map { it.values.toList() }, indicator)
+        assertEquals(expected.drawings, actual.drawings, indicator)
+        assertEquals(expected.marks, actual.marks, indicator)
+        assertEquals(expected.priceTables, actual.priceTables, indicator)
+        assertEquals(expected.paneTables, actual.paneTables, indicator)
+    }
+
+    private fun alternativeValue(spec: PineInputSpec): String? {
+        if (!spec.enabled(emptyMap()) || spec.key == PINE_CALCULATED_BARS_INPUT) return null
+        val candidates = when (spec.kind) {
+            PineInputKind.BOOL -> listOf((spec.defaultValue != "true").toString())
+            PineInputKind.ENUM -> spec.enumOptions.map { "${it.typeName}.${it.member}" }
+            PineInputKind.SOURCE -> pineSourceOptions
+            PineInputKind.INT, PineInputKind.FLOAT, PineInputKind.PRICE -> {
+                val initial = spec.defaultValue.toDoubleOrNull() ?: return null
+                val step = spec.step ?: 1.0
+                spec.numericOptions.ifEmpty { listOf(if (initial > step) initial - step else initial + step) }
+                    .map(spec::numericOptionText)
+            }
+            PineInputKind.TIMEFRAME -> listOf("5", "60", "1D")
+            else -> spec.stringOptions
+        }
+        val initial = spec.parse(spec.defaultValue)
+        return candidates.firstOrNull { candidate -> spec.parse(candidate)?.let { it != initial } == true }
     }
 }

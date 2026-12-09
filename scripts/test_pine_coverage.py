@@ -216,6 +216,22 @@ class PineCoverageToolTest(unittest.TestCase):
         self.assertEqual(4, sum(len(declaration["parameters"]) == 1 for declaration in rounded))
         self.assertTrue(all(d["parameters"][1]["required"] for d in rounded if len(d["parameters"]) == 2))
 
+    def test_omission_controls_preserve_conditional_official_arguments(self):
+        reference = read_json(ROOT / "docs/pine-v6-coverage/reference.json")
+        entries = [entry for entry in reference["entries"] if entry["name"] in {"indicator", "ta.vwap"}]
+        probes = {(item["name"], item["mode"]): item for item in make_plan(entries)}
+        overlay = probes["indicator", "omit_overlay"]
+        self.assertNotIn("overlay", overlay["arguments"])
+        self.assertIn("scale=scale.right", overlay["source"])
+        timeframe = probes["indicator", "omit_timeframe"]
+        self.assertNotIn("timeframe", timeframe["arguments"])
+        self.assertNotIn("timeframe_gaps", timeframe["arguments"])
+        anchored = probes["ta.vwap", "omit_anchor"]
+        self.assertEqual("negative", anchored["intent"])
+        self.assertIn("anchor=", anchored["control"])
+        self.assertNotIn("anchor", anchored["arguments"])
+        self.assertIn("stdev_mult", anchored["arguments"])
+
     def test_currency_and_annotation_probes_do_not_share_evidence_levels(self):
         entries = read_json(ROOT / "docs/pine-v6-coverage/reference.json")["entries"]
         relevant = [row for row in entries if row["name"].startswith("currency.") or

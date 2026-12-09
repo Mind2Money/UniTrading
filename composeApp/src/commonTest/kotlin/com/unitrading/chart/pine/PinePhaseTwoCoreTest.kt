@@ -123,6 +123,24 @@ class PinePhaseTwoCoreTest {
         }
     }
 
+    @Test fun tableTextSizeDefaultsToNormalInBothCallFormsAndRollsBack() {
+        val code = """
+            var t = table.new(position.top_left, 2, 1)
+            if barstate.isfirst
+                table.cell(t, 0, 0, "left", text_size=size.large)
+                table.cell(t, 1, 0, "right", text_size=size.huge)
+            if close > 10
+                table.cell_set_text_size(t, 0, 0)
+                t.cell_set_text_size(row=0, column=1)
+        """
+        fun PineResult.sizes() = priceTables.single().cells.entries.sortedBy { it.key }.map { it.value.size }
+        assertEquals(listOf(14, 14), run(code, bars(1_000, 1_100)).sizes())
+        val session = realtime(code)
+        assertEquals(listOf(14, 14), assertNotNull(session.update(bars(1_000, 1_100), true, false)).sizes())
+        assertEquals(listOf(20, 36), assertNotNull(session.update(bars(1_000, 900), true, false)).sizes())
+        assertFailsWith<PineException> { compile("var t = table.new(position.top_left, 1, 1)\nt.cell_set_text_size(0)") }
+    }
+
     @Test fun visualBarsAndArrowsHandleClippingDisplayAndRealtimeRollback() {
         val source = """
             plotbar(open=open, high=high, low=low, close=close, show_last=2, color=color.red, format=format.price, precision=2)

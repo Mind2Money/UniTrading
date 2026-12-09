@@ -392,10 +392,26 @@ def declaration_cases(entry, declaration):
                   for p in parameters if not p["required"])
     name_has_vararg = any(variadic(p) for other in entry["declarations"] for p in other.get("parameters", []))
     for mode, chosen, style in shapes:
-        call = build_call(entry, declaration, chosen, style)
+        overrides = {}
+        if name == "indicator" and mode == "omit_overlay":
+            # scale.none is only legal with explicit overlay=true.
+            overrides["scale"] = "scale.right"
+        if name == "indicator" and mode == "omit_timeframe":
+            # timeframe_gaps is legal only when timeframe is present.
+            chosen = [p for p in chosen if p["name"] != "timeframe_gaps"]
+        call = build_call(entry, declaration, chosen, style, overrides)
         if not call:
             continue
-        probe = ordinary_record(entry, declaration, mode, call, [p["name"] for p in chosen], trust=trust)
+        evidence = {"trust": trust}
+        if vwap_with_bands and mode == "omit_anchor":
+            # The scalar default form does not permit stdev_mult. Keep this
+            # case ID and require the same call with its anchor to compile.
+            control = build_call(entry, declaration, parameters, "named")
+            if control is None:
+                raise ValueError("Missing control for ta.vwap with bands")
+            evidence = {"trust": "contract", "intent": "negative", "control": control.source()[0],
+                        "expectation": {"diagnostic": "missing_parameter", "argument": "anchor"}}
+        probe = ordinary_record(entry, declaration, mode, call, [p["name"] for p in chosen], **evidence)
         if probe["source"] not in planned_sources:
             probes.append(probe)
             planned_sources.add(probe["source"])
@@ -427,6 +443,7 @@ STATE_CASES = {
     ("method", "map.put_all"): ('a = map.new<string, int>()\nb = map.new<string, int>()\nb.put("k", 8)\na.put_all(b)', 'plot(a.get("k"))', 8),
     ("function", "line.set_y2"): ("a = line.new(0, 550, 1, 551)\nline.set_y2(a, 558.0)", "plot(a.get_y2())", 558),
     ("method", "line.set_y2"): ("a = line.new(0, 550, 1, 551)\na.set_y2(558.0)", "plot(a.get_y2())", 558),
+    ("keyword", "once"): ("var int count = 0\nonce bar_index > 1\n    count += 1", "plot(count)", 1),
     ("keyword", "type"): ("type AuditPoint\n    int price\na = AuditPoint.new(5)\nb = a.copy()\nb.price := 8",
                           "plot(a.price * 10 + b.price)", 58),
 }
@@ -611,6 +628,11 @@ def behavior_cases(entry, declaration):
                               setup + "b = map.new<string,bool>()" + tail, 5, trust="contract",
                               intent="negative", control=setup + "b = map.new<string,float>()" + tail,
                               expectation={"diagnostic": "wrong_type"}))
+    if key[1] == "table.cell_set_text_size":
+        prefix = SCRIPT + 'var a = table.new(position.top_left, 1, 1)\ntable.cell(a, 0, 0, "Sample", text_size=36)\n'
+        call = "a.cell_set_text_size(0, 0)" if key[0] == "method" else "table.cell_set_text_size(a, 0, 0)"
+        results.append(record(entry, declaration, "default_text_size", prefix + call + "\nplot(0)\n",
+                              5, trust="contract", defaults=["text_size"], assertion={"table_size": 14}))
     if key[1] in {"table.cell_set_text", "table.cell_set_bgcolor"}:
         role = "text" if key[1].endswith("_text") else "bgcolor"
         value = '"changed"' if role == "text" else "color.red"
@@ -618,6 +640,21 @@ def behavior_cases(entry, declaration):
         field = {"table_text": "changed"} if role == "text" else {"table_background": -903611}
         results.append(record(entry, declaration, "state_assertion", SCRIPT + FIXTURES["table"] + "\n" + statement + "\nplot(0)\n",
                               5, trust="contract", assertion=field))
+    table_setters = {
+        "table.cell_set_text_color": ("color.red", {"table_color": -903611}),
+        "table.cell_set_text_halign": ("text.align_left", {"table_horizontal": "LEFT"}),
+        "table.cell_set_text_valign": ("text.align_top", {"table_vertical": "TOP"}),
+        "table.cell_set_width": ("23", {"table_width": "23.0"}),
+        "table.cell_set_height": ("17", {"table_height": "17.0"}),
+        "table.cell_set_tooltip": ('"Session open"', {"table_tooltip": "Session open"}),
+    }
+    if key[1] in table_setters:
+        value, expected = table_setters[key[1]]
+        method = key[1].split(".")[1]
+        call = f"a.{method}(0, 0, {value})" if key[0] == "method" else f"{key[1]}(a, 0, 0, {value})"
+        results.append(record(entry, declaration, "state_assertion",
+                              SCRIPT + FIXTURES["table"] + "\n" + call + "\nplot(0)\n", 5,
+                              trust="contract", assertion=expected))
     boundaries = {
         ("function", "array.get"): ("a = array.from(1.0)", "array.get(a, 2)", "超出范围"),
         ("method", "array.get"): ("a = array.from(1.0)", "a.get(2)", "超出范围"),

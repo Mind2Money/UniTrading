@@ -133,7 +133,8 @@ internal class PineV6ProbeExecution {
         if (detail.contains("没有匹配的方法") && expectation in setOf("unknown_parameter", "missing_parameter", "too_many_parameters")) return true
         return when (expectation) {
             "unknown_parameter" -> detail.contains("不支持参数") || detail.contains("未知参数")
-            "missing_parameter" -> detail.contains("缺少参数") || detail.contains("至少需要")
+            "missing_parameter" -> detail.contains("缺少参数") || detail.contains("至少需要") ||
+                api == "ta.vwap" && argument == "anchor" && detail == "ta.vwap 使用 stdev_mult 时需要 anchor"
             "too_many_parameters" -> detail.contains("参数过多")
             "wrong_type" -> detail.contains("类型") || detail.contains("需要数值") || detail.contains("需要整数") ||
                 detail.contains("bool 不支持") || argument == "defval" && api in setOf("input.price", "input.time") &&
@@ -152,7 +153,14 @@ internal class PineV6ProbeExecution {
             val actual = when (property) {
                 "plot" -> result.plots.lastOrNull()?.values?.lastOrNull()?.toString()
                 "table_text" -> cell?.text
+                "table_size" -> cell?.size?.toString()
                 "table_background" -> cell?.background?.toString()
+                "table_color" -> cell?.color?.toString()
+                "table_horizontal" -> cell?.horizontal?.name
+                "table_vertical" -> cell?.vertical?.name
+                "table_width" -> cell?.width?.toString()
+                "table_height" -> cell?.height?.toString()
+                "table_tooltip" -> cell?.tooltip
                 "line_by_time" -> line?.byTime?.toString()
                 "line_extend" -> line?.extend?.name
                 "line_x2" -> line?.x2?.toString()
