@@ -7,10 +7,11 @@ import subprocess
 import sys
 import unittest
 
-from pine_coverage.evidence import RUN_FILES, assert_same_inputs, hash_file, read_json, validate_artifacts, validate_references, validate_results
+from pine_coverage.evidence import (RUN_FILES, assert_same_inputs, hash_file, read_json, read_junit, validate_artifacts,
+                                    validate_references, validate_results)
 from pine_coverage.probes import make_plan
 from pine_coverage.registry import compare_signatures, index_reference, index_native, observed_type
-from pine_coverage.report import check_arguments, classify_probe, combine
+from pine_coverage.report import check_arguments, classify_probe, combine, platform_evidence
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -141,6 +142,26 @@ class PineCoverageToolTest(unittest.TestCase):
         references = {"math": {"availability": "no_reference"}, "ta": {"captures": [{"status": "passed"}]}}
         with self.assertRaisesRegex(ValueError, "capture hash"):
             validate_references({"math_sha256": None, "ta": [{"availability": "unreadable"}]}, references)
+
+    def test_platform_checks_need_a_passing_junit_case_and_reference_hash(self):
+        with TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            (directory / "TEST-Goldens.xml").write_text(
+                '<testsuite><testcase classname="Goldens" name="math()[desktop]"/>'
+                '<testcase classname="Goldens" name="ta"><skipped/></testcase></testsuite>',
+                encoding="utf-8",
+            )
+            tests, totals, _ = read_junit(directory)
+            self.assertEqual({"passed": 1, "failed": 0, "skipped": 1}, totals)
+            math = {"availability": "available", "sha256": "reference", "expressions": ["math.abs(-2)"], "test": "Goldens#math"}
+            capture = {"math": math, "ta": {"availability": "no_reference", "captures": []}}
+            result = platform_evidence(capture, tests)
+            self.assertEqual("passed", result[("function", "math.abs")][0])
+            self.assertEqual({("function", "math.abs")}, set(result))
+            math["test"] = "Goldens#ta"
+            self.assertEqual("skipped", platform_evidence(capture, tests)[("function", "math.abs")][0])
+            del math["sha256"]
+            self.assertEqual("no_reference", platform_evidence(capture, tests)[("function", "math.abs")][0])
 
     def test_receipt_rejects_modified_data_and_incomplete_artifact_list(self):
         with TemporaryDirectory() as scratch:

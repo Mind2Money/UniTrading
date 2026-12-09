@@ -96,7 +96,7 @@ def read_junit(directory):
     artifacts = {}
     for report in sorted(directory.glob("TEST-*.xml")):
         for test in ElementTree.parse(report).getroot().iter("testcase"):
-            base = test.attrib["name"].split("[", 1)[0]
+            base = test.attrib["name"].split("[", 1)[0].removesuffix("()")
             key = f"{test.attrib['classname']}#{base}"
             status = ("failed" if test.find("failure") is not None or test.find("error") is not None
                       else "skipped" if test.find("skipped") is not None else "passed")

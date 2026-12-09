@@ -5,7 +5,7 @@ import csv
 from hashlib import sha256
 import json
 
-from .evidence import read_json, write_json
+from .evidence import write_json
 from .known import PARTIAL, UNAVAILABLE
 from .registry import (CALLABLE, PARSER_KINDS, compare_signatures, contract_parameters, index_native,
                        fingerprint, generic_arguments, index_reference, namespace, native_key, observed_type,
@@ -421,7 +421,7 @@ def render(destination, snapshot, plan, registry, results, receipt, captures):
     ):
         write_csv(destination / file, rows, fields)
     by_id = index_native(registry)
-    write_json(destination / "registry.json", {**registry, "source": receipt["identity"],
+    write_json(destination / "registry.json", {**registry, "source": receipt["identity"], "official_source": snapshot.get("source"),
                                                 "native_index": [s for rows in by_id.values() for s in rows]})
     write_json(destination / "evidence.json", {**receipt, "platform": captures})
     (destination / "summary.md").write_text(summary_text(matrix, probes, receipt, captures), encoding="utf-8", newline="\n")
