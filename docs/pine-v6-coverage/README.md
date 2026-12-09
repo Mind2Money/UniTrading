@@ -1,4 +1,4 @@
-# Pine v6 Semantic Conformance Phase 3C
+# Pine v6 Semantic Conformance
 
 本目录记录完整的 Pine v6 官方范围。`reference.json` 保存版本、官方模块地址、源模块 SHA-256、提取时间和声明内容哈希。同名函数、方法、变量与常量按分类独立计数。策略条目保留在全手册统计中，指标口径单列。[TradingView Pine v6 Reference Manual](https://www.tradingview.com/pine-script-reference/v6/)
 
@@ -30,6 +30,12 @@
 | [runtime-conformance.md](runtime-conformance.md) | 实时回滚、并发运行与券商补柱 |
 | [library-conformance.md](library-conformance.md) | 版本、导出和全局变量限制 |
 | [phase3d-backlog.md](phase3d-backlog.md) | 后续 TA、MTF、市场上下文和残余差异清单 |
+| [phase3d-report.md](phase3d-report.md) | TA 数值、MTF 状态及市场数据验收 |
+| [phase3d-ta-declarations.csv](phase3d-ta-declarations.csv) | 84 条官方 TA 声明与本地参考列、执行结果的对应关系 |
+| [phase3d-platform-scripts.csv](phase3d-platform-scripts.csv) | 95 份原始平台脚本的哈希、本地结果及 TradingView 状态 |
+| [phase3d-binding-trace.csv](phase3d-binding-trace.csv) | 24 条绑定差异和 56 条待复核记录的逐项对照 |
+| [phase3d-golden-tests.md](phase3d-golden-tests.md) | TA CSV 捕获、平台对照脚本和 CME 存档复跑 |
+| [phase3e-backlog.md](phase3e-backlog.md) | 后续平台、券商和长时运行的验收清单 |
 
 ## 判定口径
 
@@ -52,7 +58,7 @@ python3 scripts/pine-v6-coverage.py report build/pine-v6-audit docs/pine-v6-cove
 
 `run` 要求一个新的输出路径。它会复跑测试并产生独立的 JUnit XML、探针计划及 JVM 结果。`report` 复核已提交的源码、测试和工具指纹以及结果文件哈希。以同一份证据重复生成的报告字节一致。仅提交生成报告时，仍可使用内容完全一致的被测源码证据。
 
-Math 从仓库内现有的 TradingView Pine Logs 读取参考数据。每列都要有至少一个有限值，JVM 用例通过后才计该 API 的参考样本通过。要加入 TA 的真实 TradingView 对照，请设置 `UNITRADING_TA_TRADINGVIEW_LOG` 和 `UNITRADING_TA_CHART_MINUTES` 后重跑。未提供 TA 参考时，JVM 参考测试跳过，矩阵记录 `no_reference`。[TA 参考导出](../pine-indicators.md#原生-ta-数值对照)
+Math 从仓库内现有的 TradingView Pine Logs 读取参考数据。每列都要有至少一个有限值，JVM 用例通过后才计该 API 的参考样本通过。TA 对照需要真实的 TradingView CSV。未提供 TA 参考时，JVM 参考测试跳过，矩阵记录 `no_reference`。[TA 参考捕获及复跑](phase3d-golden-tests.md)
 
 ## 复核官方快照
 

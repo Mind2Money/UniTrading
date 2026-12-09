@@ -1,0 +1,85 @@
+﻿overload_id,api,signature,selector,columns,expressions,historical,ties_zero_volume,higher_timeframe,intrabar_and_commit,tradingview_status
+function/ta.alma/f833673921fa0336ef6c,ta.alma(),"ta.alma(series, length, offset, sigma, floor) → series float",single,0 1,"ta.alma(x, lens, 0.73, 4.0) | ta.alma(x, 6, 0.73, 4.0, true)",passed,passed,passed,passed,pending_reference
+function/ta.atr/cde3bf235216391e7d8e,ta.atr(),ta.atr(length) → series float,single,2,ta.atr(5),passed,passed,passed,passed,pending_reference
+function/ta.barssince/2310ea13aa68a8003ea9,ta.barssince(),ta.barssince(condition) → series int,single,3,ta.barssince(flag),passed,passed,passed,passed,pending_reference
+function/ta.bb/39483c0de0c9aeeec57b,ta.bb(),"ta.bb(series, length, mult) → [series float, series float, series float]",single,4 5 6,middle | upper | lower,passed,passed,passed,passed,pending_reference
+function/ta.bbw/b3030bb5afdb6e5b528c,ta.bbw(),"ta.bbw(series, length, mult) → series float",single,7,"ta.bbw(x, lens, 1.5)",passed,passed,passed,passed,pending_reference
+function/ta.cci/90004a584011208b8853,ta.cci(),"ta.cci(source, length) → series float",single,8,"ta.cci(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.change/3dc2dc1621def1fc5351,ta.change(),"ta.change(source, length) → series float",result:float,9,ta.change(x),passed,passed,passed,passed,pending_reference
+function/ta.change/24d724ac7bfb37bc9d2f,ta.change(),"ta.change(source, length) → series bool",result:bool,11,ta.change(flag) ? 1 : 0,passed,passed,passed,passed,pending_reference
+function/ta.change/7ab4e90c8ac7503dbbde,ta.change(),"ta.change(source, length) → series int",result:int,10,"ta.change(n, 2)",passed,passed,passed,passed,pending_reference
+function/ta.cmo/108ce5485c211c9a4af7,ta.cmo(),"ta.cmo(series, length) → series float",single,12,"ta.cmo(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.cog/3828b013537c57aedfd5,ta.cog(),"ta.cog(source, length) → series float",single,13,"ta.cog(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.correlation/6728513b4000080cb391,ta.correlation(),"ta.correlation(source1, source2, length) → series float",single,14,"ta.correlation(x, y, lens)",passed,passed,passed,passed,pending_reference
+function/ta.cross/7f0f8be3868542a8965e,ta.cross(),"ta.cross(source1, source2) → series bool",single,15,"ta.cross(x, y) ? 1 : 0",passed,passed,passed,passed,pending_reference
+function/ta.crossover/0d46d448298f7861c059,ta.crossover(),"ta.crossover(source1, source2) → series bool",single,16,"ta.crossover(x, y) ? 1 : 0",passed,passed,passed,passed,pending_reference
+function/ta.crossunder/da04406520fb92322d12,ta.crossunder(),"ta.crossunder(source1, source2) → series bool",single,17,"ta.crossunder(x, y) ? 1 : 0",passed,passed,passed,passed,pending_reference
+function/ta.cum/e48573b92482ad04ae8e,ta.cum(),ta.cum(source) → series float,single,18,ta.cum(x),passed,passed,passed,passed,pending_reference
+function/ta.dev/b937ac27679eedb3612f,ta.dev(),"ta.dev(source, length) → series float",single,19,"ta.dev(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.dmi/8b355e2a001eb523eccc,ta.dmi(),"ta.dmi(diLength, adxSmoothing) → [series float, series float, series float]",single,20 21 22,plus | minus | adx,passed,passed,passed,passed,pending_reference
+function/ta.ema/031a710bc4350ef3946f,ta.ema(),"ta.ema(source, length) → series float",single,23,"ta.ema(x, 5)",passed,passed,passed,passed,pending_reference
+function/ta.falling/e0124e153a1bee85e822,ta.falling(),"ta.falling(source, length) → series bool",single,24,"ta.falling(x, lens) ? 1 : 0",passed,passed,passed,passed,pending_reference
+function/ta.highest/26be2c64cc37bde2b701,ta.highest(),"ta.highest(source, length) → series float",arity:2,25,"ta.highest(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.highest/21469b107cbb239620a7,ta.highest(),ta.highest(length) → series float,arity:1,26,ta.highest(length = 5),passed,passed,passed,passed,pending_reference
+function/ta.highestbars/8b4ba870f27915586758,ta.highestbars(),"ta.highestbars(source, length) → series int",arity:2,27,"ta.highestbars(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.highestbars/301e66f835c705d95d8b,ta.highestbars(),ta.highestbars(length) → series int,arity:1,28,ta.highestbars(5),passed,passed,passed,passed,pending_reference
+function/ta.hma/1b7b4ea07472a16182a7,ta.hma(),"ta.hma(source, length) → series float",single,29,"ta.hma(x, 9)",passed,passed,passed,passed,pending_reference
+function/ta.kc/77653eb67818a4fd53f8,ta.kc(),"ta.kc(series, length, mult, useTrueRange) → [series float, series float, series float]",single,30 31 32 33 34,middle | upper | lower | rawUpper | rawLower,passed,passed,passed,passed,pending_reference
+function/ta.kcw/459de8ecfd174481250c,ta.kcw(),"ta.kcw(series, length, mult, useTrueRange) → series float",single,35 36,"ta.kcw(x, 5, 1.5, false) | ta.kcw(x, 5, 1.5)",passed,passed,passed,passed,pending_reference
+function/ta.linreg/919747e35d4453da4f90,ta.linreg(),"ta.linreg(source, length, offset) → series float",single,37,"ta.linreg(x, lens, 2)",passed,passed,passed,passed,pending_reference
+function/ta.lowest/d0c9095c341b68bc0457,ta.lowest(),"ta.lowest(source, length) → series float",arity:2,38,"ta.lowest(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.lowest/0525c0275bc0009d09bc,ta.lowest(),ta.lowest(length) → series float,arity:1,39,ta.lowest(length = 5),passed,passed,passed,passed,pending_reference
+function/ta.lowestbars/d4c15c1ace436736ba5a,ta.lowestbars(),"ta.lowestbars(source, length) → series int",arity:2,40,"ta.lowestbars(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.lowestbars/7f4fb987b170d1695f3a,ta.lowestbars(),ta.lowestbars(length) → series int,arity:1,41,ta.lowestbars(5),passed,passed,passed,passed,pending_reference
+function/ta.macd/777dab92111427754cf7,ta.macd(),"ta.macd(source, fastlen, slowlen, siglen) → [series float, series float, series float]",single,42 43 44,macd | signal | hist,passed,passed,passed,passed,pending_reference
+function/ta.max/cb6e9750ed84361b4e96,ta.max(),ta.max(source) → series float,single,45,ta.max(x),passed,passed,passed,passed,pending_reference
+function/ta.median/6e9d0facec0aebaed494,ta.median(),"ta.median(source, length) → series float",result:float,46,"ta.median(x, 4)",passed,passed,passed,passed,pending_reference
+function/ta.median/458e44fbba632bf13d41,ta.median(),"ta.median(source, length) → series int",result:int,47,"ta.median(integers, 4)",passed,passed,passed,passed,pending_reference
+function/ta.mfi/02d50c0702c8b3d6b849,ta.mfi(),"ta.mfi(series, length) → series float",single,48,"ta.mfi(series = x, length = lens)",passed,passed,passed,passed,pending_reference
+function/ta.min/6649812ff7f6910615b3,ta.min(),ta.min(source) → series float,single,49,ta.min(x),passed,passed,passed,passed,pending_reference
+function/ta.mode/7b2722b2d04c8d72d9e4,ta.mode(),"ta.mode(source, length) → series float",result:float,50,"ta.mode(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.mode/53aa310edc42adc18e80,ta.mode(),"ta.mode(source, length) → series int",result:int,51,"ta.mode(integers, 6)",passed,passed,passed,passed,pending_reference
+function/ta.mom/1ede7ff6da3a8fbb9597,ta.mom(),"ta.mom(source, length) → series float",single,52,"ta.mom(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.percentile_linear_interpolation/4b49d5be017766b16e1d,ta.percentile_linear_interpolation(),"ta.percentile_linear_interpolation(source, length, percentage) → series float",single,53,"ta.percentile_linear_interpolation(x, lens, 37.0)",passed,passed,passed,passed,pending_reference
+function/ta.percentile_nearest_rank/e8fa317d48b789b9655b,ta.percentile_nearest_rank(),"ta.percentile_nearest_rank(source, length, percentage) → series float",single,54,"ta.percentile_nearest_rank(x, lens, 37.0)",passed,passed,passed,passed,pending_reference
+function/ta.percentrank/4ec09ffcc2ac3081cbfc,ta.percentrank(),"ta.percentrank(source, length) → series float",single,55,"ta.percentrank(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.pivot_point_levels/4c1c0431c3519c7aeca2,ta.pivot_point_levels(),"ta.pivot_point_levels(type, anchor, developing) → array<float>",single,56 57 58 59 60 61 62 63 64 65 66,"array.get(levels, 0) | array.get(levels, 1) | array.get(levels, 2) | array.get(levels, 3) | array.get(levels, 4) | array.get(levels, 5) | array.get(levels, 6) | array.get(levels, 7) | array.get(levels, 8) | array.get(levels, 9) | array.get(levels, 10)",passed,passed,passed,passed,pending_reference
+function/ta.pivothigh/7c08641b39709f003872,ta.pivothigh(),"ta.pivothigh(leftbars, rightbars) → series float",arity:2,68,"ta.pivothigh(2, 2)",passed,passed,passed,passed,pending_reference
+function/ta.pivothigh/658410847cc0fb5cc64d,ta.pivothigh(),"ta.pivothigh(source, leftbars, rightbars) → series float",arity:3,67,"ta.pivothigh(x, 2.0, 2.0)",passed,passed,passed,passed,pending_reference
+function/ta.pivotlow/231295b3a23683fd8c32,ta.pivotlow(),"ta.pivotlow(leftbars, rightbars) → series float",arity:2,70,"ta.pivotlow(leftbars = 2, rightbars = 2)",passed,passed,passed,passed,pending_reference
+function/ta.pivotlow/9d4639ce7e0c4afab0f4,ta.pivotlow(),"ta.pivotlow(source, leftbars, rightbars) → series float",arity:3,69,"ta.pivotlow(x, 2, 2)",passed,passed,passed,passed,pending_reference
+function/ta.range/8977b0efde0f8e39c327,ta.range(),"ta.range(source, length) → series float",result:float,71,"ta.range(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.range/79517951a578f0a3ca99,ta.range(),"ta.range(source, length) → series int",result:int,72,"ta.range(integers, 4)",passed,passed,passed,passed,pending_reference
+function/ta.rci/4ec5fb892ae2983d51ea,ta.rci(),"ta.rci(source, length) → series float",single,73,"ta.rci(x, 5)",passed,passed,passed,passed,pending_reference
+function/ta.rising/7c542652cee0357a8c64,ta.rising(),"ta.rising(source, length) → series bool",single,74,"ta.rising(x, lens) ? 1 : 0",passed,passed,passed,passed,pending_reference
+function/ta.rma/62a549629ea654135cb8,ta.rma(),"ta.rma(source, length) → series float",single,75,"ta.rma(x, 5)",passed,passed,passed,passed,pending_reference
+function/ta.roc/038abb9a9bcb104f5cc2,ta.roc(),"ta.roc(source, length) → series float",single,76,"ta.roc(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.rsi/a14b85b45b9ac82ddacd,ta.rsi(),"ta.rsi(source, length) → series float",single,77,"ta.rsi(x, 5)",passed,passed,passed,passed,pending_reference
+function/ta.sar/eab594117564bdd12480,ta.sar(),"ta.sar(start, inc, max) → series float",single,78,"ta.sar(0.02, 0.02, 0.2)",passed,passed,passed,passed,pending_reference
+function/ta.sma/da2b0e3e0177a8964dbe,ta.sma(),"ta.sma(source, length) → series float",single,79,"ta.sma(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.stdev/db6f9e454051e61de766,ta.stdev(),"ta.stdev(source, length, biased) → series float",single,80 81,"ta.stdev(x, lens) | ta.stdev(x, lens, false)",passed,passed,passed,passed,pending_reference
+function/ta.stoch/96a273ed63098bc08cd3,ta.stoch(),"ta.stoch(source, high, low, length) → series float",single,82,"ta.stoch(source = x, high = high, low = low, length = lens)",passed,passed,passed,passed,pending_reference
+function/ta.supertrend/57226e37cb7f24e9787a,ta.supertrend(),"ta.supertrend(factor, atrPeriod) → [series float, series float]",single,83 84,trend | direction,passed,passed,passed,passed,pending_reference
+function/ta.swma/5352c1e4a5ce409c8676,ta.swma(),ta.swma(source) → series float,single,85,ta.swma(x),passed,passed,passed,passed,pending_reference
+function/ta.tr/b5dc05fe3b1ccb19b574,ta.tr(),ta.tr(handle_na) → series float,single,86 87,ta.tr(false) | ta.tr(handle_na = true),passed,passed,passed,passed,pending_reference
+function/ta.tsi/4526d30b0a804bcdc32d,ta.tsi(),"ta.tsi(source, short_length, long_length) → series float",single,88,"ta.tsi(x, 3, 5)",passed,passed,passed,passed,pending_reference
+function/ta.valuewhen/37966cf401e0216bdd19,ta.valuewhen(),"ta.valuewhen(condition, source, occurrence) → series float",result:float,89,"ta.valuewhen(flag, x, 1)",passed,passed,passed,passed,pending_reference
+function/ta.valuewhen/c150d7d088045347b3d7,ta.valuewhen(),"ta.valuewhen(condition, source, occurrence) → series int",result:int,90,"ta.valuewhen(flag, n, 0)",passed,passed,passed,passed,pending_reference
+function/ta.valuewhen/676fba206575e8a5caae,ta.valuewhen(),"ta.valuewhen(condition, source, occurrence) → series bool",result:bool,91,"ta.valuewhen(flag, n % 8 == 2, 1) ? 1 : 0",passed,passed,passed,passed,pending_reference
+function/ta.valuewhen/00b657a1f16e3597b603,ta.valuewhen(),"ta.valuewhen(condition, source, occurrence) → series color",result:color,92,"color.r(ta.valuewhen(flag, color.rgb(n % 255, 5, 0), 1))",passed,passed,passed,passed,pending_reference
+function/ta.variance/e50121fe785ab348559a,ta.variance(),"ta.variance(source, length, biased) → series float",single,93 94,"ta.variance(x, lens) | ta.variance(x, lens, n % 3 != 0)",passed,passed,passed,passed,pending_reference
+function/ta.vwap/3434425f84ca8535b51b,ta.vwap(),"ta.vwap(source, anchor) → series float",arity:2,95 96,"ta.vwap(x) | ta.vwap(x, anchor)",passed,passed,passed,passed,pending_reference
+function/ta.vwap/029079f6e86bd825f4f2,ta.vwap(),"ta.vwap(source, anchor, stdev_mult) → [series float, series float, series float]",arity:3,97 98 99,value | upper | lower,passed,passed,passed,passed,pending_reference
+function/ta.vwma/b1ac99877e713135dc9f,ta.vwma(),"ta.vwma(source, length) → series float",single,100,"ta.vwma(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.wma/29c626a08f5c7ea5e7b3,ta.wma(),"ta.wma(source, length) → series float",single,101,"ta.wma(x, lens)",passed,passed,passed,passed,pending_reference
+function/ta.wpr/3bdb150b5bd3d6af2e41,ta.wpr(),ta.wpr(length) → series float,single,102,ta.wpr(lens),passed,passed,passed,passed,pending_reference
+variable/ta.accdist/6db189c033f6e0511c97,ta.accdist,,single,103,ta.accdist,passed,passed,passed,passed,pending_reference
+variable/ta.iii/6db189c033f6e0511c97,ta.iii,,single,104,ta.iii,passed,passed,passed,passed,pending_reference
+variable/ta.nvi/6db189c033f6e0511c97,ta.nvi,,single,105,ta.nvi,passed,passed,passed,passed,pending_reference
+variable/ta.obv/6db189c033f6e0511c97,ta.obv,,single,106,ta.obv,passed,passed,passed,passed,pending_reference
+variable/ta.pvi/6db189c033f6e0511c97,ta.pvi,,single,107,ta.pvi,passed,passed,passed,passed,pending_reference
+variable/ta.pvt/6db189c033f6e0511c97,ta.pvt,,single,108,ta.pvt,passed,passed,passed,passed,pending_reference
+variable/ta.tr/6db189c033f6e0511c97,ta.tr,,single,109,ta.tr,passed,passed,passed,passed,pending_reference
+variable/ta.vwap/6db189c033f6e0511c97,ta.vwap,,single,110,ta.vwap,passed,passed,passed,passed,pending_reference
+variable/ta.wad/6db189c033f6e0511c97,ta.wad,,single,111,ta.wad,passed,passed,passed,passed,pending_reference
+variable/ta.wvad/6db189c033f6e0511c97,ta.wvad,,single,112,ta.wvad,passed,passed,passed,passed,pending_reference
