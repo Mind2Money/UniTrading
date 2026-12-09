@@ -20,6 +20,10 @@ private data class Qualification(
 internal fun isPineReferenceType(kind: String, userTypes: Map<String, PineStmt.TypeDef>): Boolean =
     kind.substringBefore('<') in pineReferenceTypes || kind in userTypes
 
+private val pineCollectionReferenceElements = setOf(
+    "line", "box", "label", "polyline", "linefill", "chart.point", "table", "footprint", "volume_row",
+)
+
 private val pineReferenceTypes = setOf(
     "array", "map", "matrix", "line", "box", "label", "polyline", "linefill", "chart.point",
     "table", "footprint", "volume_row", "plot", "hline",
@@ -203,6 +207,22 @@ internal class PineTypeChecker(
     private fun type(name: String, q: Qualifier = Qualifier.CONST): ValueType = type(name, Qualification(q))
     private fun type(name: String, qualification: Qualification): ValueType =
         ValueType(name, if (isPineReferenceType(name, userTypes)) Qualification(Qualifier.SERIES) else inferred(qualification))
+    private fun collectionValueType(kind: String): Boolean = kind in pineIntrabarScalarTypes ||
+        kind in pineCollectionReferenceElements || kind in userTypes || enumValues.values.any { it.typeName == kind }
+
+    private fun requireCollectionType(kind: String, line: Int) {
+        val namespace = kind.substringBefore('<')
+        if (namespace !in setOf("array", "matrix", "map") || '<' !in kind) return
+        val parts = kind.substringAfter('<').dropLast(1).split(',')
+        if (namespace == "map") {
+            val key = parts.first()
+            if (key !in pineIntrabarScalarTypes && enumValues.values.none { it.typeName == key })
+                report("map 的键需要基本类型或枚举，实际为 $key", line)
+        }
+        val element = parts.last()
+        if (!collectionValueType(element)) report("$namespace 的集合元素不能使用 $element 类型", line)
+    }
+
     private fun resultType(value: ValueType): PineSecurityType = when (value.kind) {
         "bool" -> PineSecurityType.BooleanValue
         "tuple" -> PineSecurityType.Tuple(value.items.map(::resultType))
@@ -246,7 +266,10 @@ internal class PineTypeChecker(
                 }
                 if (specified == null && initial.kind == "na") report("以 na 初始化时必须声明变量类型", statement.line)
                 if (initial.kind == "void") report("无返回值的调用不能赋给变量", statement.line)
-                if (specified != null) requireType(initial, specified, statement.line, "变量 ${statement.name}")
+                if (specified != null) {
+                    requireCollectionType(specified, statement.line)
+                    requireType(initial, specified, statement.line, "变量 ${statement.name}")
+                }
                 if (limit != null) {
                     val value = if (reference) initial.with(Qualifier.SERIES) else initial
                     requireQualifier(value, limit, statement.line, "变量 ${statement.name}")
@@ -314,6 +337,7 @@ internal class PineTypeChecker(
             is PineStmt.Function -> {
                 val local = Scope(scope.global(), scope.global(), "${scope.path}/definition:${statement.line}")
                 for (parameter in statement.parameters) {
+                    parameter.type?.let { requireCollectionType(it, parameter.line) }
                     if (statement.exported) parameter.type?.let { requirePublicLibraryType(it, parameter.line) }
                     val value = parameterType(parameter, type("unknown"))
                     if (parameter.qualifier == "simple")
@@ -327,10 +351,15 @@ internal class PineTypeChecker(
             is PineStmt.Enum -> ValueType("void")
             is PineStmt.TypeDef -> {
                 for (field in statement.fields) {
+                    requireCollectionType(field.type, field.line)
                     if (statement.name.startsWith('@') && statement.name !in program.libraryPrivateTypes)
                         requirePublicLibraryType(field.type, field.line)
                     if (field.intrabar) requireIntrabarType(field.type, field.line)
                     field.default?.let {
+                        val literal = it is PineExpr.Literal || it is PineExpr.ColorLiteral ||
+                            it is PineExpr.Unary && it.operator in setOf("-", "+") && it.value is PineExpr.Literal
+                        val builtin = it is PineExpr.Name && (it.path in pineMarketNames || it.path in pineConstants || it.path == "na")
+                        if (!literal && !builtin) report("字段 ${field.name} 的默认值需要字面量或内置变量", field.line)
                         requireType(expression(it, scope, flow), field.type, field.line, "字段 ${field.name}")
                     }
                 }
@@ -354,12 +383,27 @@ internal class PineTypeChecker(
             }
             is PineStmt.ForEach -> {
                 val collection = expression(statement.collection, scope, flow)
-                if (!collection.kind.startsWith("array<") && collection.kind != "unknown") report("for … in 需要数组", statement.line)
-                val body = scope.child("foreach:${statement.line}")
-                val element = collection.kind.removePrefix("array<").removeSuffix(">").let { if (collection.kind == "unknown") "unknown" else it }
-                body.variables[statement.variable] = TypeVariable(statement.variable, "${body.path}:${statement.variable}", type(element, Qualifier.SERIES), null, false)
-                statement.indexVariable?.takeIf { it != "_" }?.let {
-                    body.variables[it] = TypeVariable(it, "${body.path}:$it", type("int", Qualifier.SERIES), null, false)
+                val template = collection.kind.substringAfter('<').removeSuffix(">")
+                val namespace = collection.kind.substringBefore('<')
+                val (index, element) = when (namespace) {
+                    "array" -> "int" to template
+                    "matrix" -> {
+                        if (checking && !scope.path.contains("/definition:")) usesMatrixRows = true
+                        "int" to "array<$template>"
+                    }
+                    "map" -> {
+                        if (statement.indexVariable == null) report("for … in 映射时需要写出 [键, 值]", statement.line)
+                        template.substringBefore(',') to template.substringAfter(',')
+                    }
+                    else -> {
+                        if (namespace != "unknown") report("for … in 需要数组、矩阵或映射", statement.line)
+                        "unknown" to "unknown"
+                    }
+                }
+                val body = scope.child(statement.scopeKey)
+                for ((name, kind) in listOf(statement.variable to element, statement.indexVariable to index)) {
+                    if (name != null && name != "_")
+                        body.variables[name] = TypeVariable(name, "${body.path}:$name", type(kind, Qualifier.SERIES), null, false)
                 }
                 analyze(statement.body, body, flow.with(collection.qualification), resultUsed = used).with(collection.qualification)
             }
@@ -421,6 +465,9 @@ internal class PineTypeChecker(
             else { requireNumeric(value, expr.line, "一元运算"); value }
         }
         is PineExpr.Binary -> {
+            if (expr.operator in setOf("==", "!=", "<", "<=", ">", ">=") &&
+                listOf(expr.left, expr.right).any { it is PineExpr.Name && it.path == "na" })
+                report("不能直接比较 na，请使用 na() 判断缺失值", expr.line)
             val left = expression(expr.left, scope, flow); val right = expression(expr.right, scope, flow)
             if (checking && "/definition:" !in scope.path && expr.operator != "and" && expr.operator != "or") {
                 expr.numericOperands = expr.numericOperands != false && left.numericOrNa && right.numericOrNa
@@ -876,6 +923,7 @@ internal class PineTypeChecker(
             for (value in args.values) item = item?.let { merged(it, value, call.line) } ?: value
             val element = item?.kind ?: "unknown"
             if (element in setOf("na", "void", "tuple")) report("无法推断 array.from 的元素类型", call.line)
+            else if (element != "unknown") requireCollectionType("array<$element>", call.line)
             if (element != "unknown" && checking) arrayTypes["${scope.path}:${call.id}"] = element
             return type("array<$element>")
         }
@@ -886,24 +934,28 @@ internal class PineTypeChecker(
         }
         if (call.name.startsWith("array.new<")) {
             integer("size"); val element = call.name.substringAfter('<').substringBefore('>')
+            requireCollectionType("array<$element>", call.line)
             args["initial_value"]?.let { requireType(it, element, call.line, "数组初值") }
             return type("array<$element>")
         }
         if (call.name.startsWith("map.new<")) {
-            val types = call.name.substringAfter('<').substringBefore('>').split(',')
-            val key = types.firstOrNull() ?: "unknown"
-            if (key !in setOf("int", "float", "bool", "string", "color") && enumValues.values.none { it.typeName == key })
-                report("map 的键需要基本类型或枚举", call.line)
-            return type("map<${types.joinToString(",")}>")
+            val kind = call.name.removePrefix("map.new").let { "map$it" }
+            requireCollectionType(kind, call.line)
+            return type(kind)
         }
         if (call.name.startsWith("matrix.new<")) {
             integer("rows"); integer("columns")
             val element = call.name.substringAfter('<').substringBefore('>')
+            requireCollectionType("matrix<$element>", call.line)
             args["initial_value"]?.let { requireType(it, element, call.line, "矩阵初值") }
             return type("matrix<$element>")
         }
         val collection = arg("id")
-        if ((call.name.startsWith("map.") || call.name.startsWith("array.")) && collection.kind.startsWith("map<")) {
+        if (call.name.startsWith("map.")) {
+            if (!collection.kind.startsWith("map<")) {
+                if (collection.kind != "unknown") report("${call.name} 的 id 需要映射，实际为 ${collection.kind}", call.line)
+                return type("unknown", Qualifier.SERIES)
+            }
             val types = collection.kind.substringAfter('<').substringBefore('>').split(',')
             val key = types.getOrElse(0) { "unknown" }; val value = types.getOrElse(1) { "unknown" }
             val operation = call.name.substringAfter('.')
@@ -922,7 +974,11 @@ internal class PineTypeChecker(
                 else -> type("void")
             }
         }
-        if ((call.name.startsWith("matrix.") || call.name.startsWith("array.")) && collection.kind.startsWith("matrix<")) {
+        if (call.name.startsWith("matrix.")) {
+            if (!collection.kind.startsWith("matrix<")) {
+                if (collection.kind != "unknown") report("${call.name} 的 id 需要矩阵，实际为 ${collection.kind}", call.line)
+                return type("unknown", Qualifier.SERIES)
+            }
             val element = collection.kind.substringAfter('<').substringBefore('>')
             val operation = call.name.substringAfter('.')
             if ("matrix.$operation" !in pineCollectionSignatures)
@@ -964,7 +1020,6 @@ internal class PineTypeChecker(
         }
         if (call.name.startsWith("array.")) {
             val arr = arg("id"); val element = if (arr.kind.startsWith("array<")) arr.kind.substringAfter('<').substringBefore('>') else "unknown"
-            if (call.name == "array.copy" && arr.kind in userTypes) return arr
             if (!arr.kind.startsWith("array<") && arr.kind != "unknown")
                 report("${call.name} 的 id 需要数组类型，实际为 ${arr.kind}", call.line)
             if ("column" in args) report("数组操作参数过多，不接受 column", call.line)

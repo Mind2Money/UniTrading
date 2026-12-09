@@ -92,6 +92,20 @@ internal class PineCollections(private val objects: PineObjects) {
     private var nextId = 0
     private var elements = 0
 
+    fun loopRows(ref: PineMatrixRef, line: Int): Int =
+        matrices[ref]?.rows ?: throw PineException("矩阵不存在", line)
+
+    fun loopKeys(ref: PineMapRef, line: Int, charge: (Int) -> Unit): List<Any> {
+        val data = maps[ref] ?: throw PineException("映射不存在", line)
+        charge(data.size)
+        return data.keys.toList()
+    }
+
+    fun loopValue(ref: PineMapRef, key: Any, line: Int): Any? {
+        val data = maps[ref] ?: throw PineException("映射不存在", line)
+        return data[key] ?: if (ref.valueType == "bool") false else null
+    }
+
     fun text(ref: PineMatrixRef, args: PineArgs, charge: (Int) -> Unit): String {
         val matrix = matrices[ref] ?: args.error("矩阵不存在")
         return pineCollectionText(matrix.values, matrix.columns, args, charge)

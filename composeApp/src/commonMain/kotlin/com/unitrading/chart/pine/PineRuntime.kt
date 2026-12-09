@@ -848,7 +848,13 @@ internal class PineRuntime(
     }
 
     private fun loop(statement: PineStmt.ForEach, parent: Scope, oneIteration: Boolean = false): Any? {
-        val array = arrays.requireArray(eval(statement.collection, parent, temporaryArray = true), statement.line)
+        val collection = eval(statement.collection, parent, temporaryArray = true)
+        val array = collection as? PineArray
+        val matrix = collection as? PineMatrixRef
+        val map = collection as? PineMapRef
+        if (array == null && matrix == null && map == null)
+            throw PineException("for … in 需要有效的数组、矩阵或映射", statement.line)
+        val keys = map?.let { collections.loopKeys(it, statement.line, charge) }
         val scope = childScope(parent, statement.scopeKey)
         val variable = scope.variables.getOrPut(statement.variable) { newSeries(carry = statement.variable in scope.historyVariables) }
         val indexVariable = statement.indexVariable?.takeIf { it != "_" }?.let {
@@ -856,12 +862,19 @@ internal class PineRuntime(
         }
         var index = 0
         var result: Any? = NoBranch
-        // Pine rechecks the live size after every iteration, including when the body removes entries.
-        while (index < array.values.size) {
+        // Arrays and matrices can change size inside the loop.
+        while (index < (array?.values?.size ?: matrix?.let { collections.loopRows(it, statement.line) } ?: keys!!.size)) {
             activeLine = statement.line
             chargeWork(1)
-            variable.set(bar, array.values[index], charge)
-            indexVariable?.set(bar, index.toDouble(), charge)
+            val key = keys?.get(index)
+            val element = when {
+                array != null -> array.values[index]
+                matrix != null -> collections.call("matrix.row", PineArgs(statement.line,
+                    mapOf("id" to matrix, "row" to index.toDouble())), arrays, records, charge)
+                else -> collections.loopValue(checkNotNull(map), checkNotNull(key), statement.line)
+            }
+            variable.set(bar, element, charge)
+            indexVariable?.set(bar, key ?: index.toDouble(), charge)
             scope.enter()
             scope.define(variable)
             if (indexVariable != null) scope.define(indexVariable)
