@@ -591,6 +591,10 @@ private class PineSecurityDependencies(private val script: PineScript) {
                 visitBlock(stmt.thenBranch, "$scopeKey/${stmt.thenKey}", locals)
                 visitBlock(stmt.elseBranch, "$scopeKey/${stmt.elseKey}", locals)
             }
+            is PineStmt.Once -> {
+                stmt.condition?.let { visit(it, scopeKey, locals) }
+                visitBlock(stmt.body, "$scopeKey/${stmt.scopeKey}", locals)
+            }
             is PineStmt.Switch -> {
                 stmt.subject?.let { visit(it, scopeKey, locals) }
                 for ((index, case) in stmt.cases.withIndex()) {
@@ -627,6 +631,7 @@ private class PineSecurityDependencies(private val script: PineScript) {
             is PineStmt.FieldAssign -> reassigned.add(stmt.path.substringBefore('.'))
             is PineStmt.If -> { stmt.thenBranch.forEach(::mutations); stmt.elseBranch.forEach(::mutations) }
             is PineStmt.Switch -> stmt.cases.forEach { it.body.forEach(::mutations) }
+            is PineStmt.Once -> stmt.body.forEach(::mutations)
             is PineStmt.For -> stmt.body.forEach(::mutations)
             is PineStmt.ForEach -> stmt.body.forEach(::mutations)
             is PineStmt.While -> stmt.body.forEach(::mutations)

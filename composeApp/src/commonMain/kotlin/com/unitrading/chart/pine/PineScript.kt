@@ -447,6 +447,10 @@ private class PineCompiler(
                 }
                 is PineStmt.If -> conditional(statement, scope)
                 is PineStmt.Switch -> conditional(statement, scope)
+                is PineStmt.Once -> {
+                    statement.condition?.let { expression(it, scope) }
+                    block(statement.body, Scope(scope))
+                }
                 is PineStmt.For -> {
                     expression(statement.from, scope)
                     expression(statement.to, scope)
@@ -755,7 +759,8 @@ private class PineCompiler(
             is PineStmt.ForEach -> returnsBoolean(statement.body, local)
             is PineStmt.While -> returnsBoolean(statement.body, local)
             is PineStmt.FieldAssign -> isBoolean(statement.value, local)
-            is PineStmt.TupleDeclare, is PineStmt.Function, is PineStmt.Enum, is PineStmt.TypeDef, is PineStmt.Break, is PineStmt.Continue -> false
+            is PineStmt.TupleDeclare, is PineStmt.Function, is PineStmt.Enum, is PineStmt.TypeDef,
+            is PineStmt.Once, is PineStmt.Break, is PineStmt.Continue -> false
         }
         return result
     }

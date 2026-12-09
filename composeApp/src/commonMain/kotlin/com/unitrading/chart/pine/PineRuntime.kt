@@ -144,6 +144,7 @@ internal class PineRuntime(
         val histories = mutableMapOf<Int, Series>()
         val calls = mutableMapOf<Int, CallBinding>()
         var entry = 0
+        var onceFired = false
 
         fun enter() { entry++ }
         fun define(series: Series) { series.scopeEntry = entry }
@@ -565,6 +566,7 @@ internal class PineRuntime(
         copy.collections = collections.checkpoint(copy.objects, references)
         fun cloneScope(original: Scope, target: Scope) {
             target.entry = original.entry
+            target.onceFired = original.onceFired
             original.variables.forEach { (name, series) ->
                 target.variables[name] = series.checkpoint(nextCandles.size, references, copy.reserveHistoryPage)
             }
@@ -734,6 +736,10 @@ internal class PineRuntime(
                 is PineStmt.TypeDef -> NoBranch
                 is PineStmt.If -> conditional(statement, scope)
                 is PineStmt.Switch -> conditional(statement, scope)
+                is PineStmt.Once -> {
+                    once(statement, scope)
+                    NoBranch
+                }
                 is PineStmt.For -> loop(statement, scope)
                 is PineStmt.ForEach -> loop(statement, scope)
                 is PineStmt.While -> loop(statement, scope)
@@ -754,6 +760,16 @@ internal class PineRuntime(
         val branch = if (yes) statement.thenBranch else statement.elseBranch
         return if (branch.isEmpty()) NoBranch else
             block(branch, childScope(parent, if (yes) statement.thenKey else statement.elseKey))
+    }
+
+    private fun once(statement: PineStmt.Once, parent: Scope) {
+        if (parent.children[statement.scopeKey]?.onceFired == true) return
+        val eligible = statement.condition?.let { condition(eval(it, parent), statement.line) } ?: true
+        if (!eligible) return
+        val local = childScope(parent, statement.scopeKey)
+        // An unconfirmed candidate is forked from the last closed runtime on the next tick.
+        local.onceFired = true
+        block(statement.body, local)
     }
 
     private fun conditional(statement: PineStmt.Switch, parent: Scope): Any? {
@@ -1528,7 +1544,7 @@ internal class PineRuntime(
         local.enter()
         for (parameter in fn.parameters) {
             val value = if (args.has(parameter.name)) args[parameter.name]
-                else eval(parameter.default ?: throw PineException("缺少参数 ${parameter.name}", line), scope)
+                else eval(parameter.default ?: throw PineException("缺少参数 ${parameter.name}", line), this.scope)
             validateParameter(parameter.name, parameter.type, value, line)
             val variable = local.variables.getOrPut(parameter.name) {
                 newSeries(carry = parameter.name in local.historyVariables, isBoolean = parameter.type == "bool",

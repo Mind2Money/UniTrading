@@ -320,6 +320,7 @@ private class PineNamespace(
             fields = stmt.fields.map { it.copy(type = type(it.type, it.line), default = it.default?.let { value -> expression(value, locals) }) })
         is PineStmt.If -> ifStatement(stmt, locals)
         is PineStmt.Switch -> switchStatement(stmt, locals)
+        is PineStmt.Once -> stmt.copy(condition = stmt.condition?.let { expression(it, locals) }, body = block(stmt.body, locals))
         is PineStmt.For -> stmt.copy(from = expression(stmt.from, locals), to = expression(stmt.to, locals),
             step = stmt.step?.let { expression(it, locals) }, body = block(stmt.body, locals + stmt.variable))
         is PineStmt.ForEach -> stmt.copy(collection = expression(stmt.collection, locals),

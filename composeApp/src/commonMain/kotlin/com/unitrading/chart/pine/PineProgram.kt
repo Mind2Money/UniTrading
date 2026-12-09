@@ -80,6 +80,10 @@ internal sealed interface PineStmt {
         val elseKey = "if:$line:false"
     }
 
+    data class Once(val condition: PineExpr?, val body: List<PineStmt>, override val line: Int) : PineStmt {
+        val scopeKey = "once:$line"
+    }
+
     data class SwitchCase(val condition: PineExpr?, val body: List<PineStmt>, val line: Int)
     data class Switch(val subject: PineExpr?, val cases: List<SwitchCase>, override val line: Int) : PineStmt {
         val scopeKeys = cases.indices.map { "switch:$line:$it" }
@@ -396,7 +400,7 @@ internal val pineCallNamespaces = setOf(
     "polyline", "request", "runtime", "str", "ta", "table", "ticker", "timeframe", "footprint", "volume_row",
 )
 private val unsupportedWords = setOf("import", "export")
-private val syntaxWords = setOf("if", "else", "switch", "for", "while", "break", "continue", "to", "by", "in", "var", "varip", "const", "simple", "series", "enum", "method", "not", "and", "or", "true", "false")
+private val syntaxWords = setOf("if", "else", "switch", "once", "for", "while", "break", "continue", "to", "by", "in", "var", "varip", "const", "simple", "series", "enum", "method", "not", "and", "or", "true", "false")
 internal fun Token.isIdentifier(): Boolean = kind == Kind.WORD && text !in syntaxWords && text !in unsupportedWords
 
 internal class PineParseIds(var call: Int = 0, var history: Int = 0)
@@ -449,6 +453,11 @@ internal class PineParser(
             start.kind == Kind.INDENT -> start.fail("这里不应缩进；只有 if、else 和 for 后可开启代码块")
             match("if") -> conditional(start, depth)
             match("switch") -> switch(start, depth)
+            match("once") -> {
+                checkControlDepth(start, depth)
+                val condition = if (current.kind == Kind.NEWLINE) null else expression().node
+                PineStmt.Once(condition, block(start, depth + 1), start.line)
+            }
             match("for") -> loop(start, depth)
             match("while") -> whileLoop(start, depth)
             match("break") -> { expect(Kind.NEWLINE, "break 后应结束语句"); PineStmt.Break(start.line) }
@@ -473,6 +482,7 @@ internal class PineParser(
         var blockValue = false
         fun initializer(): PineExpr {
             return when {
+                current.isSyntax("once") -> current.fail("once 语句没有可赋值的返回值")
                 current.isSyntax("if") -> {
                     val token = advance()
                     blockValue = true

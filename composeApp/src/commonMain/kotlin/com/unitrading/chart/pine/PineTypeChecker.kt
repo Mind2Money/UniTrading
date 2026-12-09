@@ -338,6 +338,12 @@ internal class PineTypeChecker(
             }
             is PineStmt.If -> conditional(statement, scope, flow, used)
             is PineStmt.Switch -> conditional(statement, scope, flow, used)
+            is PineStmt.Once -> {
+                val condition = statement.condition?.let { expression(it, scope, flow) } ?: type("bool")
+                requireType(condition, "bool", statement.line, "once 条件")
+                analyze(statement.body, scope.child(statement.scopeKey), flow.with(condition.qualification), resultUsed = false)
+                type("void")
+            }
             is PineStmt.For -> {
                 val start = expression(statement.from, scope, flow); val end = expression(statement.to, scope, flow)
                 requireType(start, "int", statement.line, "for 起点"); requireType(end, "int", statement.line, "for 终点")
@@ -839,14 +845,17 @@ internal class PineTypeChecker(
             if (++calls > 4096) { report("函数调用类型推断超过限制", call.line); return type("unknown", q) }
             val local = Scope(scope.global(), scope.global(), "${scope.path}/call:${call.id}", scope.insideStructure)
             for (parameter in fn.parameters) {
-                val actual = args[parameter.name] ?: parameter.default?.let { expression(it, scope, flow) } ?: type("unknown")
+                val argument = call.arguments.getOrNull(names.indexOf(parameter.name))?.value
+                val argumentScope = if (argument == null) scope.global() else scope
+                val actual = args[parameter.name]
+                    ?: parameter.default?.let { expression(it, argumentScope, Qualification()) } ?: type("unknown")
                 parameter.type?.let { requireType(actual, it, call.line, "参数 ${parameter.name}") }
                 val limit = parameterLimit(parameter)
                 requireQualifier(actual, limit, call.line, "${call.name} 的参数 ${parameter.name}")
-                val expression = call.arguments.getOrNull(names.indexOf(parameter.name))?.value ?: parameter.default
+                val expression = argument ?: parameter.default
                 local.variables[parameter.name] = TypeVariable(parameter.name, "${local.path}:${parameter.name}",
                     parameterType(parameter, actual), limit, true,
-                    source = expression?.let { ValueSource(it, scope) }, exportedParameter = fn.exported)
+                    source = expression?.let { ValueSource(it, argumentScope) }, exportedParameter = fn.exported)
             }
             val result = analyzeFunction(fn, local, flow, resultUsed, call.line)
             if (checking && result.kind == "bool") booleanCalls.add("${scope.path}:${call.id}")
