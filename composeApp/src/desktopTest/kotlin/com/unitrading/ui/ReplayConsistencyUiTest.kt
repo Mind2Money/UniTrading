@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.graphics.toAwtImage
@@ -26,23 +27,25 @@ class ReplayConsistencyUiTest {
     private fun chartButtons() = compose.onNodeWithTag("trading-chart").fetchSemanticsNode().config[OrderTagButtons]
     private fun closePositionOnChart() {
         val at = chartButtons().entries.first { it.key.startsWith("平仓 ") }.value.center
-        compose.onNodeWithTag("trading-chart").performMouseInput { click(at) }
+        renderAfter { compose.onNodeWithTag("trading-chart").performMouseInput { click(at) } }
     }
 
-    private fun confirmSettlement(tag: String, check: () -> Unit = {}) {
-        // The local write is synchronous. One frame applies the new dialog state;
-        // waiting for global idleness can keep advancing the live chart render loop.
-        compose.mainClock.autoAdvance = false
-        try {
-            compose.onNodeWithTag(tag).performClick()
-            compose.mainClock.advanceTimeByFrame()
-            compose.onNodeWithTag("replay-success").assertDoesNotExist()
-            compose.runOnUiThread(check)
-            compose.mainClock.advanceTimeByFrame()
-        } finally {
-            compose.mainClock.autoAdvance = true
-        }
+    private fun renderAfter(action: () -> Unit) {
+        action()
+        compose.mainClock.advanceTimeByFrame()
+        compose.mainClock.advanceTimeByFrame()
     }
+
+    private fun click(tag: String) = renderAfter { compose.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick) }
+
+    private fun scrollReportTo(index: Int) = renderAfter { compose.onNodeWithTag("replay-dashboard").performScrollToIndex(index) }
+
+    private fun confirmSettlement(tag: String, check: () -> Unit = {}) {
+        click(tag)
+        compose.onNodeWithTag("replay-success").assertDoesNotExist()
+        renderAfter { compose.runOnUiThread(check) }
+    }
+
     private val instrument = Instrument("MES", "MES future", "期货", 2, tickSize = 25,
         tickValueMicrosPerLot = 1_250_000, minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
     private val start = Instant.parse("2026-11-23T22:57:00Z").toEpochMilli()
@@ -56,6 +59,9 @@ class ReplayConsistencyUiTest {
                 bars, emptyList(), skipConfirmation = true, riskConfig = config), records = records) { exited.set(true); visible.value = false }
         } }
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("review-order").fetchSemanticsNodes().isNotEmpty() }
+        // Keep chart and overlay frames under the test clock after initial composition.
+        // Automatic idle waiting also runs during semantics lookup, even after settlement.
+        compose.mainClock.autoAdvance = false
         return visible
     }
 
@@ -67,14 +73,14 @@ class ReplayConsistencyUiTest {
         val folder = File(System.getenv("GITHUB_WORKSPACE") ?: ".", "composeApp/build/replay-consistency-ui").also { it.mkdirs() }
         ImageIO.write(compose.onNodeWithTag("historical-replay").captureToImage().toAwtImage(), "png", File(folder, "replay.png"))
         compose.onNodeWithTag("order-estimates-toggle").assertDoesNotExist()
-        compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithTag("replay-next").performClick()
+        click("review-order")
+        click("replay-next")
         compose.onNodeWithTag("replay-realized").assertTextContains("+20.00", substring = true)
         compose.onNodeWithTag("replay-consistency-status").assertTextContains("已触及", substring = true)
         compose.onNodeWithTag("replay-trade-count").assertTextContains("成交 1 笔", substring = true)
         assertFalse(chartButtons().keys.any { it.startsWith("平仓 ") })
         compose.onNodeWithTag("review-order").assertIsNotEnabled()
-        compose.onNodeWithTag("replay-next").performClick()
+        click("replay-next")
         compose.onNodeWithTag("review-order").assertIsEnabled()
         compose.onNodeWithTag("replay-consistency-status").assertTextContains("每日", substring = true)
     }
@@ -85,8 +91,8 @@ class ReplayConsistencyUiTest {
         val records = ReplayRecords(MemorySnapshotStore())
         val exited = AtomicBoolean()
         open(bars, config(5_000_000), records, exited)
-        compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithTag("replay-next").performClick()
+        click("review-order")
+        click("replay-next")
         compose.onNodeWithTag("replay-success").assertIsDisplayed()
         val folder = File(System.getenv("GITHUB_WORKSPACE") ?: ".", "composeApp/build/replay-consistency-ui").also { it.mkdirs() }
         ImageIO.write(compose.onNodeWithTag("replay-success").captureToImage().toAwtImage(), "png", File(folder, "success.png"))
@@ -101,16 +107,16 @@ class ReplayConsistencyUiTest {
             assertEquals(50_005_000_000L, record.finalEquityMicros)
         }
         compose.onNodeWithTag("replay-restart-completed").assertDoesNotExist()
-        compose.onNodeWithTag("replay-tab-1").performClick()
-        compose.onNodeWithTag("replay-current-report").performClick()
-        compose.onNodeWithTag("replay-dashboard").performScrollToNode(hasTestTag("replay-report-trade-count"))
+        click("replay-tab-1")
+        click("replay-current-report")
+        scrollReportTo(4)
         compose.onNodeWithTag("replay-report-trade-count").assertTextContains("1 笔", substring = true)
-        compose.onNodeWithTag("replay-report-close").performClick()
-        compose.onNodeWithTag("replay-reset").performScrollTo().performClick()
-        compose.onNodeWithTag("replay-confirm-reset").performClick()
-        compose.onNodeWithTag("replay-restart-finished").performClick()
+        click("replay-report-close")
+        click("replay-reset")
+        click("replay-confirm-reset")
+        click("replay-restart-finished")
         compose.onNodeWithTag("replay-next").assertIsEnabled()
-        compose.onNodeWithTag("replay-close").performClick()
+        click("replay-close")
         compose.runOnUiThread { assertTrue(exited.get()); assertEquals("已达成", records.list().single().status) }
     }
 
@@ -120,8 +126,8 @@ class ReplayConsistencyUiTest {
         val records = ReplayRecords(MemorySnapshotStore())
         val exited = AtomicBoolean()
         val visible = open(bars, config(5_000_000).copy(maxDailyLossMicros = 1_000_000), records, exited)
-        compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithTag("replay-next").performClick()
+        click("review-order")
+        click("replay-next")
         compose.onNodeWithTag("replay-success").assertIsDisplayed()
         confirmSettlement("replay-success-save") {
             assertFalse(exited.get())
@@ -136,11 +142,11 @@ class ReplayConsistencyUiTest {
         val records = ReplayRecords(MemorySnapshotStore())
         val exited = AtomicBoolean()
         open(bars, config(5_000_000), records, exited)
-        compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithTag("replay-next").performClick()
+        click("review-order")
+        click("replay-next")
         confirmSettlement("replay-success-save")
-        compose.onNodeWithTag("replay-close").performClick()
-        compose.onNodeWithText("关闭回放").performClick()
+        click("replay-close")
+        renderAfter { compose.onNodeWithText("关闭回放").performSemanticsAction(SemanticsActions.OnClick) }
         compose.runOnUiThread { assertTrue(exited.get()); assertEquals("已达成", records.list().single().status) }
     }
 
@@ -151,42 +157,48 @@ class ReplayConsistencyUiTest {
         val records = ReplayRecords(MemorySnapshotStore())
         val exited = AtomicBoolean()
         val visible = open(bars, config(10_000_000), records, exited)
-        compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithTag("replay-next").performClick()
+        click("review-order")
+        click("replay-next")
         closePositionOnChart()
         compose.waitUntil(5_000) { records.list().isNotEmpty() }
         val recordId = compose.runOnUiThread { records.list().single().also { assertEquals(1, it.trades.size) }.id }
-        compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithTag("replay-next").performClick()
+        click("review-order")
+        click("replay-next")
         compose.onNodeWithTag("replay-success").assertIsDisplayed()
         confirmSettlement("replay-success-discard") { assertFalse(exited.get()); assertTrue(records.list().isEmpty()) }
-        compose.onNodeWithTag("replay-tab-1").performClick()
-        compose.onNodeWithTag("replay-current-report").performClick()
-        compose.onNodeWithTag("replay-dashboard").performScrollToNode(hasTestTag("replay-report-trade-count"))
+        click("replay-tab-1")
+        click("replay-current-report")
+        scrollReportTo(4)
         compose.onNodeWithTag("replay-report-trade-count").assertTextContains("2 笔", substring = true)
-        compose.onNodeWithTag("replay-dashboard").performScrollToNode(hasTestTag("replay-description-edit"))
-        compose.onNodeWithTag("replay-description-edit").performClick()
-        compose.onNodeWithTag("replay-description").performTextInput("临时备注")
-        compose.onNodeWithTag("replay-description-edit").performClick()
+        scrollReportTo(0)
+        click("replay-description-edit")
+        renderAfter { compose.onNodeWithTag("replay-description").performTextInput("临时备注") }
+        click("replay-description-edit")
         compose.runOnUiThread { assertTrue(records.list().isEmpty()) }
-        compose.onNodeWithTag("replay-report-close").performClick()
-        compose.onNodeWithTag("replay-reset").performScrollTo().performClick()
-        compose.onNodeWithTag("replay-confirm-reset").performClick()
-        compose.onNodeWithTag("replay-restart-finished").performClick()
+        click("replay-report-close")
+        click("replay-reset")
+        click("replay-confirm-reset")
+        click("replay-restart-finished")
         compose.onNodeWithTag("replay-next").assertIsEnabled()
-        compose.onNodeWithTag("replay-records-picker").performClick()
+        click("replay-records-picker")
         compose.onNodeWithText("临时记录将在关闭回放后清除").assertExists()
-        compose.onNodeWithTag("replay-record-$recordId").performClick()
+        click("replay-record-$recordId")
         compose.onNodeWithTag("replay-description-edit").assertExists()
         compose.onNodeWithText("临时备注").assertExists()
-        compose.onNodeWithTag("replay-dashboard").performScrollToNode(hasTestTag("replay-report-trade-count"))
+        scrollReportTo(4)
         compose.onNodeWithTag("replay-report-trade-count").assertTextContains("2 笔", substring = true)
-        compose.onNodeWithTag("replay-report-close").performClick()
-        compose.onNodeWithTag("replay-close").performClick()
-        compose.runOnUiThread { assertTrue(exited.get()); assertTrue(records.list().isEmpty()); visible.value = true }
+        click("replay-report-close")
+        click("replay-close")
+        renderAfter {
+            compose.runOnUiThread {
+                assertTrue(exited.get())
+                assertTrue(records.list().isEmpty())
+                visible.value = true
+            }
+        }
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("replay-tab-1").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("replay-tab-1").performClick()
-        compose.onNodeWithTag("replay-records-picker").performClick()
+        click("replay-tab-1")
+        click("replay-records-picker")
         compose.onNodeWithText("暂无已保存的回放记录").assertExists()
         compose.onNodeWithTag("replay-record-$recordId").assertDoesNotExist()
     }
@@ -200,9 +212,9 @@ class ReplayConsistencyUiTest {
             Candle(start + 60_000, 10_000, 10_100, 10_000, 10_000))
         val exited = AtomicBoolean()
         open(bars, config(5_000_000), ReplayRecords(store), exited)
-        compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithTag("replay-next").performClick()
-        compose.onNodeWithTag("replay-success-save").performClick()
+        click("review-order")
+        click("replay-next")
+        click("replay-success-save")
         compose.onNodeWithTag("replay-success-error").assertTextContains("回放记录保存失败", substring = true)
         compose.onNodeWithTag("replay-success").assertExists()
         assertFalse(exited.get())
@@ -224,14 +236,14 @@ class ReplayConsistencyUiTest {
         val records = ReplayRecords(store)
         val exited = AtomicBoolean()
         open(bars, config(10_000_000), records, exited)
-        compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithTag("replay-next").performClick()
+        click("review-order")
+        click("replay-next")
         closePositionOnChart()
         compose.waitUntil(5_000) { records.list().isNotEmpty() }
-        compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithTag("replay-next").performClick()
+        click("review-order")
+        click("replay-next")
         compose.runOnUiThread { store.failWrites = true }
-        compose.onNodeWithTag("replay-success-discard").performClick()
+        click("replay-success-discard")
         compose.onNodeWithTag("replay-success-error").assertTextContains("回放记录删除失败", substring = true)
         compose.onNodeWithTag("replay-success").assertExists()
         compose.runOnUiThread { assertEquals(1, records.list().size); store.failWrites = false }
@@ -247,17 +259,17 @@ class ReplayConsistencyUiTest {
             Candle(start + 60_000, 10_000, 10_100, 10_000, 10_000))
         val exited = AtomicBoolean()
         open(bars, config(5_000_000), ReplayRecords(store), exited)
-        compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithTag("replay-next").performClick()
+        click("review-order")
+        click("replay-next")
         confirmSettlement("replay-success-discard")
-        compose.onNodeWithTag("replay-tab-1").performClick()
-        compose.onNodeWithTag("replay-current-report").performClick()
-        compose.onNodeWithTag("replay-dashboard").performScrollToNode(hasTestTag("replay-report-trade-count"))
+        click("replay-tab-1")
+        click("replay-current-report")
+        scrollReportTo(4)
         compose.onNodeWithTag("replay-report-trade-count").assertTextContains("1 笔", substring = true)
         assertFalse(exited.get())
-        compose.onNodeWithTag("replay-report-close").performClick()
-        compose.onNodeWithTag("replay-close").performClick()
-        compose.onNodeWithText("关闭回放").performClick()
+        click("replay-report-close")
+        click("replay-close")
+        renderAfter { compose.onNodeWithText("关闭回放").performSemanticsAction(SemanticsActions.OnClick) }
         assertTrue(exited.get())
     }
 }
