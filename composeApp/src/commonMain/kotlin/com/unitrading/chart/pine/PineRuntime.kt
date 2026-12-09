@@ -435,6 +435,7 @@ internal class PineRuntime(
     private val restoredArrays = mutableMapOf<Any, PineArray>()
     private val intrabarInitialObjects = mutableMapOf<Any, PineIntrabarValue>()
     private var intrabarRecordBoundary = 0
+    private var hasIntrabarReferenceCollections = false
     private var bar = 0
     private var functionPriceBar = -1
     private var functionOpen = Double.NaN
@@ -518,6 +519,7 @@ internal class PineRuntime(
         intrabarInitialObjects.clear()
         if (state.realtime && !state.confirmed) intrabarInitialObjects.putAll(seeds.initialObjects)
         intrabarRecordBoundary = records.size
+        hasIntrabarReferenceCollections = false
         try {
             restoreIntrabarObjects(seeds)
             if (seeds.fields.isNotEmpty()) records.restoreIntrabar(seeds.fields, ::restoreIntrabarValue)
@@ -626,47 +628,133 @@ internal class PineRuntime(
     }
 
     private fun captureIntrabarValue(value: Any?, line: Int): PineIntrabarValue {
-        if (value is PineArray && (value.type !in pineIntrabarScalarTypes || value.readOnly))
-            throw PineException("varip 暂只支持可修改的基本类型数组", line)
+        val collectionType = when (value) {
+            is PineArray -> "array<${value.type}>"
+            is PineMapRef -> value.typeName
+            is PineMatrixRef -> value.typeName
+            else -> null
+        }
+        if (collectionType != null && (value is PineArray && value.readOnly ||
+                !pineIntrabarCollectionType(collectionType, script.userTypes)))
+            throw PineException("varip 集合 $collectionType 的元素不可盘中保留", line)
         return snapshotIntrabarReference(value, line) ?: when (value) {
-        null, is Double, is Boolean, is String, is PineColor, is PineEnumValue,
+            null, is Double, is Boolean, is String, is PineColor, is PineEnumValue,
             is PineFootprint, is PineVolumeRow -> PineIntrabarValue.Scalar(value)
             else -> throw PineException("varip 暂不支持这种对象类型", line)
         }
     }
 
+    private fun intrabarIdentity(value: Any?): Any? = when (value) {
+        is PineArray -> value.identity
+        is PineRecordRef, is PineMapRef, is PineMatrixRef -> value
+        is PineIntrabarValue.ArrayValue -> value.identity
+        is PineIntrabarValue.MapValue -> value.reference
+        is PineIntrabarValue.MatrixValue -> value.reference
+        is PineIntrabarValue.PointValue -> value.reference
+        is PineIntrabarValue.RecordValue -> value.reference
+        else -> null
+    }
+
+    private fun carriesMutableReferences(value: Any?): Boolean {
+        val element = when (value) {
+            is PineArray -> value.type
+            is PineMapRef -> value.valueType
+            is PineMatrixRef -> value.elementType
+            is PineIntrabarValue.ArrayValue -> value.type
+            is PineIntrabarValue.MapValue -> value.reference.valueType
+            is PineIntrabarValue.MatrixValue -> value.reference.elementType
+            else -> return false
+        }
+        return element == "chart.point" || element in script.userTypes
+    }
+
+    private fun usesIntrabarBacking(value: Any?): Boolean =
+        value is PineRecordRef || (value as? PineArray)?.sliceState != null || carriesMutableReferences(value)
+
+    private fun needsIntrabarSeeds(): Boolean = states[bar].realtime && !states[bar].confirmed
+
+    private fun intrabarChildren(snapshot: PineIntrabarValue): Collection<Any?> = when (snapshot) {
+        is PineIntrabarValue.RecordValue -> snapshot.initialFields.values
+        is PineIntrabarValue.ArrayValue -> {
+            val values = if (carriesMutableReferences(snapshot)) snapshot.values else emptyList()
+            snapshot.slice?.let { values + it.parent } ?: values
+        }
+        is PineIntrabarValue.MapValue -> if (carriesMutableReferences(snapshot)) snapshot.values.values else emptyList()
+        is PineIntrabarValue.MatrixValue -> if (carriesMutableReferences(snapshot)) snapshot.values else emptyList()
+        else -> emptyList()
+    }
+
     private fun rememberIntrabarBacking(value: Any?, line: Int) {
-        if (!states[bar].realtime || states[bar].confirmed) return
-        if (value !is PineRecordRef && (value as? PineArray)?.sliceState == null) return
+        if (!needsIntrabarSeeds() || !usesIntrabarBacking(value)) return
+        if (carriesMutableReferences(value)) hasIntrabarReferenceCollections = true
         val pending = ArrayDeque<Any?>()
         pending.add(value)
         while (pending.isNotEmpty()) {
             val item = pending.removeFirst()
-            val identity = when (item) {
-                is PineArray -> item.identity
-                is PineRecordRef -> {
-                    // A committed record's ordinary fields already exist in the rollback snapshot.
-                    if (item.typeName != "chart.point" && item.id < intrabarRecordBoundary) continue
-                    item
-                }
-                is PineMapRef, is PineMatrixRef -> item
-                else -> continue
-            }
+            // A committed record's ordinary fields already exist in the rollback snapshot.
+            if (item is PineRecordRef && item.typeName != "chart.point" && item.id < intrabarRecordBoundary) continue
+            val identity = intrabarIdentity(item) ?: continue
             if (identity in intrabarInitialObjects) continue
             val snapshot = snapshotIntrabarReference(item, line) ?: continue
             intrabarInitialObjects[identity] = snapshot
-            chargeWork(1)
-            when (snapshot) {
-                is PineIntrabarValue.RecordValue -> pending.addAll(snapshot.initialFields.values)
-                is PineIntrabarValue.ArrayValue -> {
-                    snapshot.slice?.let { pending.add(it.parent) }
-                    pending.addAll(snapshot.values)
-                }
-                is PineIntrabarValue.MapValue -> pending.addAll(snapshot.values.values)
-                is PineIntrabarValue.MatrixValue -> pending.addAll(snapshot.values)
-                else -> Unit
-            }
+            val children = intrabarChildren(snapshot)
+            chargeWork(1 + children.size)
+            pending.addAll(children)
         }
+    }
+
+    private fun hasRetainedBacking(slice: PineArraySlice?, persisted: Set<Any>): Boolean {
+        var parent = slice?.parent
+        while (parent != null) {
+            if (parent.identity in persisted) return true
+            parent = parent.sliceState?.parent
+        }
+        return false
+    }
+
+    private fun closeIntrabarReferences(variables: Collection<PineIntrabarValue>,
+        fields: MutableMap<PineRecordRef, Map<String, PineIntrabarValue>>): Map<Any, PineIntrabarValue> {
+        val pending = ArrayDeque<Any?>()
+        pending.addAll(variables)
+        for (values in fields.values) pending.addAll(values.values)
+        val retained = mutableMapOf<Any, PineIntrabarValue>()
+        val initial = mutableMapOf<Any, PineIntrabarValue>()
+        while (pending.isNotEmpty()) {
+            val value = pending.removeFirst()
+            val key = intrabarIdentity(value) ?: continue
+            val snapshot = if (value is PineIntrabarValue) {
+                if (retained.put(key, value) != null) continue
+                intrabarInitialObjects[key]?.let { initial[key] = it }
+                value
+            } else {
+                if (key in initial || key in retained) continue
+                if (value is PineRecordRef && value.typeName != "chart.point" && value.id < intrabarRecordBoundary) continue
+                val saved = intrabarInitialObjects[key] ?: snapshotIntrabarReference(value, activeLine) ?: continue
+                initial[key] = saved
+                saved
+            }
+            if (snapshot is PineIntrabarValue.RecordValue && snapshot.intrabarFields.isNotEmpty() &&
+                snapshot.reference !in fields) {
+                val values = records.recordIntrabarValues(snapshot.reference, ::captureIntrabarValue)
+                fields[snapshot.reference] = values
+                pending.addAll(values.values)
+            }
+            val children = intrabarChildren(snapshot)
+            chargeWork(1 + children.size)
+            pending.addAll(children)
+        }
+        val independentSlices = retained.values.filterIsInstance<PineIntrabarValue.ArrayValue>()
+            .mapNotNull { value -> value.slice?.takeUnless { hasRetainedBacking(it, retained.keys) }?.let { it to value } }
+        for (group in independentSlices.groupBy { (slice, _) -> slice.parent.backingIdentity }.values) {
+            if (group.size < 2) continue
+            val changed = group.firstOrNull { (slice, snapshot) ->
+                val start = initial[snapshot.identity] as? PineIntrabarValue.ArrayValue
+                start != null && (start.slice?.length != slice.length || start.values.size != snapshot.values.size)
+            }
+            if (changed != null)
+                throw PineException("同一源数组的多个 varip 切片暂不支持独立修改长度，请保留源数组引用", changed.first.line)
+        }
+        return initial
     }
 
     private fun restoreIntrabarValue(value: PineIntrabarValue, line: Int): Any? = when (value) {
@@ -686,13 +774,12 @@ internal class PineRuntime(
         val persisted = mutableMapOf<Any, PineIntrabarValue>()
         fun include(values: Collection<PineIntrabarValue>) {
             for (value in values) {
-                val identity = when (value) {
-                    is PineIntrabarValue.ArrayValue -> value.identity
-                    is PineIntrabarValue.MapValue -> value.reference
-                    is PineIntrabarValue.MatrixValue -> value.reference
-                    is PineIntrabarValue.PointValue -> value.reference
-                    is PineIntrabarValue.RecordValue -> value.reference
-                    is PineIntrabarValue.Scalar -> continue
+                val identity = intrabarIdentity(value) ?: continue
+                if (value is PineIntrabarValue.ArrayValue && needsIntrabarSeeds() &&
+                    value.slice != null && identity !in intrabarInitialObjects) {
+                    arrays.findByIdentity(identity)?.let { existing ->
+                        snapshotIntrabarReference(existing, value.slice.line)?.let { intrabarInitialObjects[identity] = it }
+                    }
                 }
                 persisted[identity] = value
             }
@@ -708,16 +795,25 @@ internal class PineRuntime(
                     ?: throw PineException("无法恢复 varip 数组切片的源数组", 1)
             }
             val initialLength = (seeds.initialObjects[value.identity] as? PineIntrabarValue.ArrayValue)?.slice?.length
-            val restoreValues = value.identity in persisted && parent?.identity !in persisted
-            arrays.restoreIntrabar(value, parent, initialLength, restoreValues, 1)
+            val restoreValues = value.identity in persisted && !hasRetainedBacking(value.slice, persisted.keys)
+            arrays.restoreIntrabar(value, parent, initialLength, restoreValues, 1).also { restored ->
+                if (value.identity in persisted) {
+                    value.slice?.let { restored.restoreSliceLength(it.length) }
+                    if (carriesMutableReferences(restored)) hasIntrabarReferenceCollections = true
+                }
+            }
         }
 
         for ((identity, value) in backing) when (value) {
             is PineIntrabarValue.ArrayValue -> restoreArray(value)
-            is PineIntrabarValue.MapValue -> if (identity in persisted || !collections.hasReference(identity))
-                collections.restoreIntrabar(value, 1)
-            is PineIntrabarValue.MatrixValue -> if (identity in persisted || !collections.hasReference(identity))
-                collections.restoreIntrabar(value, 1)
+            is PineIntrabarValue.MapValue -> {
+                if (identity in persisted || !collections.hasReference(identity)) collections.restoreIntrabar(value, 1)
+                if (identity in persisted && carriesMutableReferences(value.reference)) hasIntrabarReferenceCollections = true
+            }
+            is PineIntrabarValue.MatrixValue -> {
+                if (identity in persisted || !collections.hasReference(identity)) collections.restoreIntrabar(value, 1)
+                if (identity in persisted && carriesMutableReferences(value.reference)) hasIntrabarReferenceCollections = true
+            }
             is PineIntrabarValue.PointValue -> if (identity in persisted || !records.hasReference(value.reference))
                 records.restoreIntrabar(value, 1)
             else -> Unit
@@ -754,8 +850,9 @@ internal class PineRuntime(
                 if (key !in this) put(key, captureIntrabarValue(restoreIntrabarValue(saved, activeLine), activeLine))
             }
         }
-        return PineIntrabarState(variables, records.intrabarValues(::captureIntrabarValue), functions.randomSnapshot(),
-            intrabarInitialObjects.toMap())
+        val fields = records.intrabarValues(::captureIntrabarValue, if (needsIntrabarSeeds()) intrabarRecordBoundary else records.size)
+        val initial = if (needsIntrabarSeeds()) closeIntrabarReferences(variables.values, fields) else emptyMap()
+        return PineIntrabarState(variables, fields, functions.randomSnapshot(), initial)
     }
 
     private fun block(statements: List<PineStmt>, scope: Scope): Any? {
@@ -1629,9 +1726,13 @@ internal class PineRuntime(
                         if (field.intrabar) rememberIntrabarBacking(value, call.line)
                         fields[field.name] = value
                     }
-                    return records.create(definition, fields, call.line)
+                    return records.create(definition, fields, call.line).also {
+                        if (hasIntrabarReferenceCollections) rememberIntrabarBacking(it, call.line)
+                    }
                 }
-                plan.copyRecord -> return records.copy(args["id"], call.line)
+                plan.copyRecord -> return records.copy(args["id"], call.line).also {
+                    if (hasIntrabarReferenceCollections) rememberIntrabarBacking(it, call.line)
+                }
             }
         }
         if (binding.runtimeSite < 0) {
@@ -1657,6 +1758,9 @@ internal class PineRuntime(
         }
         return when (value) {
             is PinePivotValues -> arrays.create("float", value.levels, call.line, charge, requested = true)
+            is PineRecordRef -> value.also {
+                if (hasIntrabarReferenceCollections) rememberIntrabarBacking(it, call.line)
+            }
             is Double -> value.finiteOrNaN()
             is String -> value.take(MAX_PINE_STRING)
             else -> value

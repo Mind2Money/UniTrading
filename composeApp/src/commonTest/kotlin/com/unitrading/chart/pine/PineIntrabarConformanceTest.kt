@@ -175,4 +175,143 @@ class PineIntrabarConformanceTest {
         assertEquals(listOf(3.0), live.tick(2, 103).current())
         assertEquals(listOf(4.0), live.tick(2, 104, confirmed = true).current())
     }
+
+    @Test fun shallowCopiesKeepTheSameNewMapAndMatrixDuringRollback() {
+        val live = session("""
+            type Book
+                map<string, int> bids
+                matrix<int> sizes
+            type PairOfBooks
+                Book firstBook
+                Book secondBook
+            varip PairOfBooks pair = na
+            int bid = 0
+            int size = 0
+            if barstate.isrealtime
+                if na(pair)
+                    bids = map.new<string, int>()
+                    bids.put("active", 10)
+                    sizes = matrix.new<int>(1, 1, 20)
+                    book = Book.new(bids, sizes)
+                    pair := PairOfBooks.new(book, book.copy())
+                Book mainBook = pair.firstBook
+                Book shadow = pair.secondBook
+                mainBook.bids.put("active", mainBook.bids.get("active") + 1)
+                mainBook.sizes.set(0, 0, mainBook.sizes.get(0, 0) + 1)
+                bid := shadow.bids.get("active")
+                size := shadow.sizes.get(0, 0)
+            plot(bid)
+            plot(size)
+        """)
+        assertEquals(listOf(11.0, 21.0), live.tick(2, 102).current())
+        assertEquals(listOf(11.0, 21.0), live.tick(2, 103).current())
+        assertEquals(listOf(11.0, 21.0), live.tick(2, 104, confirmed = true).current())
+        val next = assertNotNull(live.update(history + bar(2, 104) + bar(3, 105), realtime = true, lastConfirmed = false))
+        assertEquals(listOf(12.0, 22.0), next.current())
+    }
+
+    @Test fun eligibleReferenceCollectionsRetainCycleAndIndependentOrdinaryFields() {
+        val live = session("""
+            type Node
+                array<int> weights
+                int ordinary = 0
+                varip int ticks = 0
+                varip Node peer
+            varip array<Node> kept = array.new<Node>()
+            varip map<string, Node> byKey = map.new<string, Node>()
+            varip matrix<Node> byCell = matrix.new<Node>(1, 1)
+            int arrayValue = 0
+            int mapValue = 0
+            int matrixValue = 0
+            int ordinaryValue = 0
+            int weight = 0
+            if barstate.isrealtime
+                if kept.size() == 0
+                    item = Node.new(array.from(7))
+                    peer = Node.new()
+                    item.peer := peer
+                    peer.peer := item
+                    kept.push(item)
+                    byKey.put("root", item)
+                    byCell.set(0, 0, item)
+                item = kept.first()
+                peer = item.peer
+                peer.peer.ticks += 1
+                item.ordinary += 1
+                item.weights.set(0, item.weights.get(0) + 1)
+                spare = Node.new()
+                spare.ticks := 99
+                arrayValue := item.ticks
+                mapValue := byKey.get("root").ticks
+                matrixValue := byCell.get(0, 0).ticks
+                ordinaryValue := item.ordinary
+                weight := item.weights.get(0)
+            plot(arrayValue)
+            plot(mapValue)
+            plot(matrixValue)
+            plot(ordinaryValue)
+            plot(weight)
+        """)
+        assertEquals(listOf(1.0, 1.0, 1.0, 1.0, 8.0), live.tick(2, 102).current())
+        assertEquals(listOf(2.0, 2.0, 2.0, 1.0, 8.0), live.tick(2, 103).current())
+        assertEquals(listOf(3.0, 3.0, 3.0, 1.0, 8.0), live.tick(2, 104, confirmed = true).current())
+        val next = assertNotNull(live.update(history + bar(2, 104) + bar(3, 105), realtime = true, lastConfirmed = false))
+        assertEquals(listOf(4.0, 4.0, 4.0, 2.0, 9.0), next.current())
+    }
+
+    @Test fun collectionEligibilityDistinguishesPointAndMarketRowsFromDrawings() {
+        val live = session("""
+            varip array<chart.point> points = array.new<chart.point>()
+            varip map<string, footprint> footprints = map.new<string, footprint>()
+            varip matrix<volume_row> rows = matrix.new<volume_row>(1, 1)
+            float price = 0.0
+            if barstate.isrealtime
+                if points.size() == 0
+                    points.push(chart.point.from_index(bar_index, close))
+                price := points.first().price
+            plot(price)
+            plot(footprints.size() + rows.rows())
+        """)
+        assertEquals(listOf(102.0, 1.0), live.tick(2, 102).current())
+        assertEquals(listOf(102.0, 1.0), live.tick(2, 103).current())
+        assertEquals(listOf(102.0, 1.0), live.tick(2, 104, confirmed = true).current())
+
+        val bad = assertFailsWith<PineException> { compile("""
+            type DrawingHolder
+                array<box> boxes
+            varip map<string, DrawingHolder> bad = map.new<string, DrawingHolder>()
+            plot(0)
+        """) }
+        assertTrue(bad.detail.contains("varip") && bad.detail.contains("DrawingHolder"))
+        compile("""
+            type DrawingHolder
+                array<box> boxes
+            varip DrawingHolder direct = na
+            plot(na(direct) ? 1 : 0)
+        """)
+    }
+
+    @Test fun structuralSliceEditsUseARetainedBackingOrExplainTheRestriction() {
+        val source = """
+            var array<int> sourceArray = array.from(1, 2, 3, 4)
+            varip array<int> firstSlice = na
+            varip array<int> secondSlice = na
+            int shared = 0
+            if barstate.isrealtime
+                if na(firstSlice)
+                    firstSlice := sourceArray.slice(0, 2)
+                    secondSlice := sourceArray.slice(1, 3)
+                firstSlice.push(9)
+                shared := secondSlice.get(1)
+            plot(sourceArray.size())
+            plot(shared)
+        """
+        val unsupported = assertFailsWith<PineException> { session(source).tick(2, 102) }
+        assertTrue(unsupported.detail.contains("同一源数组") && unsupported.detail.contains("修改长度"))
+
+        val live = session(source.replace("var array<int> sourceArray", "varip array<int> sourceArray"))
+        assertEquals(listOf(5.0, 9.0), live.tick(2, 102).current())
+        assertEquals(listOf(6.0, 9.0), live.tick(2, 103).current())
+        assertEquals(listOf(7.0, 9.0), live.tick(2, 104, confirmed = true).current())
+    }
 }

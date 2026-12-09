@@ -20,6 +20,29 @@ private data class Qualification(
 internal fun isPineReferenceType(kind: String, userTypes: Map<String, PineStmt.TypeDef>): Boolean =
     kind.substringBefore('<') in pineReferenceTypes || kind in userTypes
 
+internal val pineIntrabarReferenceTypes = setOf("chart.point", "footprint", "volume_row")
+
+internal fun pineIntrabarCollectionType(kind: String, userTypes: Map<String, PineStmt.TypeDef>): Boolean {
+    val visited = mutableSetOf<String>()
+    fun supported(type: String, allowCollection: Boolean): Boolean {
+        if (type in pineIntrabarScalarTypes || type in pineIntrabarReferenceTypes) return true
+        val definition = userTypes[type]
+        if (definition != null) {
+            return !visited.add(type) || definition.fields.all { supported(it.type, allowCollection = true) }
+        }
+        if (!allowCollection || '<' !in type) return false
+        val namespace = type.substringBefore('<')
+        val template = type.substringAfter('<').removeSuffix(">")
+        return when (namespace) {
+            "array", "matrix" -> supported(template, allowCollection = false)
+            "map" -> template.substringBefore(',') in pineIntrabarScalarTypes &&
+                supported(template.substringAfter(',', ""), allowCollection = false)
+            else -> false
+        }
+    }
+    return supported(kind, allowCollection = true)
+}
+
 private val pineCollectionReferenceElements = setOf(
     "line", "box", "label", "polyline", "linefill", "chart.point", "table", "footprint", "volume_row",
 )
@@ -529,16 +552,13 @@ internal class PineTypeChecker(
     }
 
     private fun requireIntrabarType(kind: String, line: Int) {
-        val namespace = kind.substringBefore('<')
-        val template = kind.substringAfter('<').removeSuffix(">")
-        val supported = when (namespace) {
-            "array", "matrix" -> template in pineIntrabarScalarTypes
-            "map" -> template.substringBefore(',') in pineIntrabarScalarTypes &&
-                template.substringAfter(',') in pineIntrabarScalarTypes
-            else -> kind in pineIntrabarScalarTypes || kind == "unknown" || kind in userTypes ||
-                kind in setOf("chart.point", "footprint", "volume_row") || enumValues.values.any { it.typeName == kind }
+        val supported = if (kind.substringBefore('<') in setOf("array", "matrix", "map")) {
+            pineIntrabarCollectionType(kind, userTypes)
+        } else {
+            kind in pineIntrabarScalarTypes || kind == "unknown" || kind in userTypes ||
+                kind in pineIntrabarReferenceTypes || enumValues.values.any { it.typeName == kind }
         }
-        if (!supported) report("varip 当前不支持 $kind", line)
+        if (!supported) report("varip 类型 $kind 的集合元素或对象字段包含不允许盘中保留的类型", line)
     }
 
     private fun name(path: String, scope: Scope, line: Int): ValueType {

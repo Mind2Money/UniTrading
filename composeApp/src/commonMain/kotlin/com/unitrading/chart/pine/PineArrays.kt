@@ -84,6 +84,7 @@ internal class PineArray(val type: String, internal val values: MutableList<Any?
     private val window get() = values as? Window
     private val depth: Int = (window?.parent?.depth ?: -1) + 1
     val sourceSize: Int get() = window?.parent?.sourceSize ?: values.size
+    val backingIdentity: Any get() = window?.parent?.backingIdentity ?: identity
     val sliceState: PineArraySlice? get() = window?.let { PineArraySlice(it.parent, it.start, it.length, it.line) }
 
     fun slice(from: Int, to: Int, line: Int, identity: Any = Any()): PineArray {
@@ -144,8 +145,6 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             target.values.clear()
             target.values.addAll(snapshot.values)
         }
-        if (slice != null && (restoreValues || existing == null || initialLength == null))
-            target.restoreSliceLength(slice.length)
         return target
     }
 

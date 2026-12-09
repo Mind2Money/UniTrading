@@ -9,10 +9,10 @@ private const val MAX_COLLECTION_ELEMENTS = 500_000
 private const val MAX_MATRIX_ELEMENTS = 100_000
 private const val MAX_COLLECTIONS = 10_000
 
-internal data class PineMapRef(val keyType: String, val valueType: String, val id: Int) {
+internal class PineMapRef(val keyType: String, val valueType: String, val id: Int) {
     val typeName get() = "map<$keyType,$valueType>"
 }
-internal data class PineMatrixRef(val elementType: String, val id: Int) {
+internal class PineMatrixRef(val elementType: String, val id: Int) {
     val typeName get() = "matrix<$elementType>"
 }
 
