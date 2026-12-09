@@ -10,6 +10,7 @@ import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PineIndicatorPackTest {
@@ -49,6 +50,21 @@ class PineIndicatorPackTest {
                 runPine(script, feeds.getValue(frame), instrument, frame,
                     security = PineSecurityContext(feeds, instruments = listOf(instrument, comparison), crossFeeds = comparisonFeeds))
             }
+            val liveFrame = Timeframe.M5
+            val bars = feeds.getValue(liveFrame)
+            val closeTime = bars.last().timeMs + liveFrame.millis
+            val contextualFeed = PineSecurityContext(feeds, asOf = closeTime, instruments = listOf(instrument, comparison),
+                crossFeeds = comparisonFeeds)
+            val live = PineRealtimeSession(script, instrument, liveFrame, 0, 0, emptyMap())
+            assertEquals(script.title, assertNotNull(live.update(bars, realtime = true, lastConfirmed = false,
+                security = contextualFeed), entry.id).title)
+            val revised = bars.dropLast(1) + bars.last().copy(close = bars.last().open)
+            assertEquals(script.title, assertNotNull(live.update(revised, realtime = true, lastConfirmed = false,
+                security = contextualFeed), entry.id).title)
+            val instant = bars.last().timeMs
+            val replay = PineSecurityContext(feeds, replay = true, asOf = instant, instruments = listOf(instrument, comparison),
+                crossFeeds = comparisonFeeds)
+            assertEquals(script.title, runPine(script, bars.dropLast(1), instrument, liveFrame, security = replay).title, entry.id)
             assertTrue(results.any { result ->
                 result.plots.any { it.values.any(Double::isFinite) } || result.drawings.isNotEmpty() ||
                     result.marks.isNotEmpty() || result.candlePlots.isNotEmpty() ||
