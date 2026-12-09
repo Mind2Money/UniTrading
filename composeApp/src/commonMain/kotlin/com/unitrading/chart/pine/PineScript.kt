@@ -44,7 +44,7 @@ private val pineCurrencyCodes = """
     AED ARS AUD BDT BHD BRL BTC CAD CHF CLP CNY COP CZK DKK EGP ETH EUR GBP HKD HUF IDR ILS INR ISK
     JPY KES KRW KWD LKR MAD MXN MYR NGN NOK NONE NZD PEN PHP PKR PLN QAR RON RSD RUB SAR SEK SGD THB
     TND TRY TWD USD USDT VES VND ZAR
-""".trimIndent().split(Regex("\s+"))
+""".trimIndent().split(Regex("""\s+"""))
 
 internal val pineConstants: Map<String, Any> = buildMap {
     for (code in pineCurrencyCodes) put("currency.$code", code)
