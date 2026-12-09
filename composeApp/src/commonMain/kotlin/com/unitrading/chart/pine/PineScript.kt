@@ -12,7 +12,7 @@ plot(basis - deviation, "下轨", color=color.blue)"""
 internal const val MAX_PINE_BARS = 5_000
 internal const val MAX_PINE_EXTENDED_BARS = 20_000
 internal const val MAX_PINE_HISTORY = 5_000
-internal const val PINE_BLUE = 0xFF2962FF.toInt()
+internal const val PINE_BLUE = 0xFF2196F3.toInt()
 internal const val PINE_WHITE = 0xFFFFFFFF.toInt()
 private const val MAX_PINE_VARIABLES = 1_024
 private const val MAX_PINE_VISUAL_CALLS = 64
@@ -52,7 +52,7 @@ internal val pineConstants: Map<String, Any> = buildMap {
     put("session.regular", "regular")
     put("session.extended", "extended")
     mapOf(
-        "aqua" to 0x00BCD4, "black" to 0x363A45, "blue" to 0x2962FF, "fuchsia" to 0xE040FB,
+        "aqua" to 0x00BCD4, "black" to 0x363A45, "blue" to (PINE_BLUE and 0xFFFFFF), "fuchsia" to 0xE040FB,
         "gray" to 0x787B86, "green" to 0x4CAF50, "lime" to 0x00E676, "maroon" to 0x880E4F,
         "navy" to 0x311B92, "olive" to 0x808000, "orange" to 0xFF9800, "purple" to 0x9C27B0,
         "red" to 0xF23645, "silver" to 0xB2B5BE, "teal" to 0x089981, "white" to 0xFFFFFF, "yellow" to 0xFDD835,

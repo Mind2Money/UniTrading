@@ -110,6 +110,21 @@ class PineOfficialBuiltinsTest {
         assertEquals(PineTextAlign.LEFT, table.cells.getValue(0).horizontal)
     }
 
+    @Test fun builtInBlueReachesTableSettersAndDefaultPlots() {
+        val result = run("""
+            var table t = table.new(position.top_right, 2, 1)
+            if barstate.islast
+                t.cell(0, 0, "Function")
+                t.cell(1, 0, "Method")
+                table.cell_set_bgcolor(t, 0, 0, color.blue)
+                t.cell_set_bgcolor(1, 0, color.blue)
+            plot(close)
+        """)
+        val blue = 0xFF2196F3.toInt()
+        assertEquals(listOf(blue, blue), result.paneTables.single().cells.values.map { it.background })
+        assertEquals(blue, result.plots.single().colors.last())
+    }
+
     @Test fun longPearsonMasksAndCenteredLabelsRenderNormalValues() {
         val result = run("""
             if barstate.islast
