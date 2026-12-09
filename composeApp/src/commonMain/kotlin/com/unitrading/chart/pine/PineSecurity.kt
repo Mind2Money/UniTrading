@@ -35,6 +35,13 @@ internal data class PineRequestOrigin(
     val intervals: List<PineSecurityWindow>?,
 )
 
+internal class PineExecutionMetrics {
+    var chartBars = 0L
+    var targetBars = 0L
+    var checkpoints = 0L
+    var targetEvaluations = 0L
+}
+
 /** A single chart update owns the snapshots and all computed target expressions. No data is written to disk. */
 internal class PineSecurityContext(
     val feeds: Map<Timeframe, List<Candle>>,
@@ -70,6 +77,8 @@ internal class PineSecurityContext(
     private val staticResults = mutableMapOf<Pair<String, Int>, PineTargetSeries>()
     private val staticRequestStack = mutableSetOf<Pair<String, Int>>()
     private val preparedFeeds = mutableListOf<PreparedFeed>()
+    val targetWarnings = linkedSetOf<String>()
+    var executionMetrics: PineExecutionMetrics? = null
     private val historyUsesDeveloping = mutableSetOf<Timeframe>()
     private var resultScript: PineScript? = null
     private var chartWindows: PineChartWindows? = null
@@ -328,11 +337,17 @@ internal class PineSecurityContext(
                 val signature = PineTargetSignature(origin.script, instrument, targetRegular, electronic, confirmed,
                     foreground, background, inputs, replay,
                     mainTickerId = origin.instrument.symbol, mainPeriod = origin.resolution.period)
-                targetCache.series(site, signature, data.candles, asOf) { previous ->
+                targetCache.series(site, signature, data.candles, asOf, checkpointLost = {
+                    targetWarnings.add("跨周期盘中状态超过缓存预算或已淘汰，后续更新会从可用历史重建 varip 状态。")
+                }) { previous ->
                     evaluate(previous, retainTicks = plan.intrabar && !replay && asOf != null)
                 }
             }
-            else -> evaluate().series
+            else -> {
+                if (plan.intrabar && !replay && asOf != null) targetWarnings.add(
+                    "此跨周期请求使用完整重算。嵌套、周月聚合、墙钟表达式或未缓存的数据源无法保留目标 varip 的盘中连续性。")
+                evaluate().series
+            }
         }
         results[site] = TargetResult(localSource, series)
         return series
@@ -343,6 +358,7 @@ internal class PineSecurityContext(
         source: PreparedBars, barsCount: Int, alreadyAggregated: Boolean, origin: PineRequestOrigin, depth: Int, targetRegular: Boolean,
         prior: PineTargetEvaluation?, retainTicks: Boolean,
     ): PineTargetEvaluation {
+        executionMetrics?.let { it.targetEvaluations++ }
         val bars: List<Candle>
         val intervals: List<PineSecurityWindow>
         if (target.aggregated && !alreadyAggregated) {
@@ -358,14 +374,14 @@ internal class PineSecurityContext(
         if ((1 until intervals.size).any { i -> intervals[i - 1].start > intervals[i].start || intervals[i - 1].end > intervals[i].end })
             throw PineException("跨周期 K 线时间顺序无效", call.line)
         val first = if (barsCount == 0) 0 else maxOf(0, bars.size - barsCount)
-        val sample = bars.subList(first, bars.size)
-        val windows = intervals.subList(first, intervals.size)
+        val sample = bars.subList(first, bars.size).let { if (retainTicks) it.toList() else it }
+        val windows = intervals.subList(first, intervals.size).let { if (retainTicks) it.toList() else it }
         val checkpoint = prior?.checkpoint
         val resume = checkpoint?.nextBar ?: 0
         val oldSize = prior?.series?.first?.size ?: 0
         val data = ArrayList<Any?>(sample.size)
         prior?.series?.second?.subList(0, resume)?.let(data::addAll)
-        val runtime = checkpoint?.runtime?.checkpoint(sample, this, windows)
+        val runtime = checkpoint?.runtime?.checkpoint(sample, this, windows, origin)
             ?: PineRuntime(script, sample, instrument, target.nominalFrame, foreground, background, false, inputs,
                 checkCancelled, this, frameResolution = target, frameWindows = windows, sessionRegular = targetRegular,
                 requestOrigin = origin, requestDepth = depth + 1)
@@ -385,7 +401,8 @@ internal class PineSecurityContext(
             if (retainTicks && (realtime || seeds !== PineIntrabarState.Empty)) seeds = active.intrabarValues(seeds)
             if (confirmed) committedBars = index + 1
         }
-        val saved = if (retainTicks) PineTargetCheckpoint(runtime, committedBars, seeds, requireNotNull(asOf)) else null
+        val saved = if (retainTicks) PineTargetCheckpoint(runtime, committedBars, seeds,
+            runtime.parkTargetState() + seeds.checkpointBytes()) else null
         return PineTargetEvaluation(windows to data, saved)
     }
 
@@ -448,13 +465,13 @@ private class PineChartWindows(
 
 private class PineSecurityWindows(instrument: Instrument, private val regular: Boolean, private val electronic: Boolean) {
     private val cme = usesCmeElectronicSession(instrument)
-    private val holiday = pineCmeHoliday(instrument.symbol).takeIf { cme && !regular }
+    private val schedule = pineCmeSchedule(instrument.symbol, regular).takeIf { cme }
     private var session: CmeElectronicSession? = null
 
     fun window(bar: Candle, frame: Timeframe): PineSecurityWindow =
-        pineSecurityWindow(bar, frame, regular, electronic, cme, holiday) { time ->
-            session?.takeIf { it.contains(time) } ?: (if (holiday == null) cmeElectronicSessionAt(time)
-                else holiday.sessionAt(time)).also { session = it }
+        pineSecurityWindow(bar, frame, regular, electronic, cme, schedule) { time ->
+            session?.takeIf { it.contains(time) } ?: (if (schedule == null) cmeElectronicSessionAt(time)
+                else schedule.electronicSessionAt(time)).also { session = it }
         }
 }
 
@@ -477,28 +494,31 @@ internal data class PineSecurityWindow(val start: Long, val end: Long)
 
 /** Daily CME broker bars are stamped with the UTC trading date, not the electronic session opening time. */
 internal fun pineSecurityWindow(bar: Candle, frame: Timeframe, symbol: String, regular: Boolean, electronic: Boolean): PineSecurityWindow =
-    pineSecurityWindow(bar, frame, regular, electronic, usesCmeElectronicSession(symbol), pineCmeHoliday(symbol)) {
+    pineSecurityWindow(bar, frame, regular, electronic, usesCmeElectronicSession(symbol), pineCmeSchedule(symbol, regular)) {
         pineCmeSessionAt(symbol, it)
     }
 
 internal fun pineSecurityWindow(bar: Candle, frame: Timeframe, instrument: Instrument, regular: Boolean, electronic: Boolean): PineSecurityWindow =
-    pineSecurityWindow(bar, frame, regular, electronic, usesCmeElectronicSession(instrument), pineCmeHoliday(instrument.symbol)) {
+    pineSecurityWindow(bar, frame, regular, electronic, usesCmeElectronicSession(instrument), pineCmeSchedule(instrument.symbol, regular)) {
         pineCmeSessionAt(instrument.symbol, it)
     }
 
 private val pineChicago = TimeZone.of("America/Chicago")
 
 internal inline fun pineSecurityWindow(bar: Candle, frame: Timeframe, regular: Boolean, electronic: Boolean,
-    cme: Boolean, holiday: PineCmeHoliday? = null, sessionAt: (Long) -> CmeElectronicSession?): PineSecurityWindow {
+    cme: Boolean, schedule: PineCmeSchedule? = null, sessionAt: (Long) -> CmeElectronicSession?): PineSecurityWindow {
     if (frame == Timeframe.D1 && !regular && cme) {
         val date = utcPineTradingDate(bar.timeMs)
-        if (holiday != null && holiday.tradeDate == date) return holiday.daily
+        schedule?.date(date)?.let { return it.daily }
         val noon = LocalDateTime(date, LocalTime(12, 0)).toInstant(pineChicago).toEpochMilliseconds()
         sessionAt(noon)?.let { return PineSecurityWindow(it.openMs, it.closeMs) }
     }
     val start = bar.timeMs
-    val end = if (regular && frame.seconds <= Timeframe.DAY) regularBucketEnd(start, frame)
-        else if ((electronic || holiday?.tradeDateAt(start) != null) && frame.seconds < Timeframe.DAY && cme)
+    val override = schedule?.affectedAt(start)
+    val end = if (regular && frame.seconds <= Timeframe.DAY) {
+        val normal = regularBucketEnd(start, frame)
+        minOf(normal, override?.sessionAt(start)?.closeMs ?: normal)
+    } else if ((electronic || override?.sessionAt(start) != null) && frame.seconds < Timeframe.DAY && cme)
             sessionAt(start)?.bucketEnd(start, frame) ?: start + frame.millis
         else start + frame.millis
     return PineSecurityWindow(start, end)

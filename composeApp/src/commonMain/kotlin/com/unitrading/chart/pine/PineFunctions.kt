@@ -163,6 +163,11 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
     private val sites = mutableMapOf<Int, Site>()
     private val randomStates = mutableMapOf<String, Long>()
 
+    // Stateful TA sites can hold several primitive histories. Charge a conservative
+    // allowance per site, independent of whether its current length is simple or series.
+    fun checkpointBytes(history: Int): Long = sites.size * (1024L + minOf(history, MAX_PINE_HISTORY + 1) * 128L) +
+        randomStates.size * 128L
+
     /** A realtime execution must start from the last closed bar's function state. */
     fun checkpoint(): PineFunctions = PineFunctions(minimumTick, tickDecimals).also { copy ->
         sites.forEach { (id, site) -> copy.sites[id] = site.checkpoint() }

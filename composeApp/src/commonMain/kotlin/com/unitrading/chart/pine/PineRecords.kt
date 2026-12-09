@@ -31,6 +31,10 @@ internal class PineRecords {
     private val intrabarReferences = mutableListOf<PineRecordRef>()
     val size: Int get() = records.size
 
+    fun checkpointBytes(): Long = points.size * 112L + records.sumOf { record ->
+        if (record == null) 8L else 192L + (record.fields.values.size + record.initialFields.values.size) * 64L
+    }
+
     fun create(type: PineStmt.TypeDef, fields: MutableMap<String, Any?>, line: Int): PineRecordRef =
         add(type.name, Fields(fields), type.intrabarFields, line)
 

@@ -5,7 +5,7 @@ import com.unitrading.broker.Timeframe
 import com.unitrading.broker.aggregateCmeElectronicBars
 import com.unitrading.broker.aggregateRegularMinutes
 import com.unitrading.broker.cmeElectronicSessionAt
-import com.unitrading.chart.pine.pineCmeHoliday
+import com.unitrading.chart.pine.pineCmeSchedule
 import com.unitrading.chart.pine.pineCmeSessionAt
 import com.unitrading.chart.pine.pineSecurityWindow
 import kotlinx.datetime.LocalDateTime
@@ -63,7 +63,7 @@ internal fun replayCompletedBrokerBars(bars: List<Candle>, frame: Timeframe, rep
 internal fun replaySecurityDailyBars(native: List<Candle>, revealed: List<Candle>, symbol: String, replayEnd: Long): List<Candle>? {
     val completed = native.filter { pineSecurityWindow(it, Timeframe.D1, symbol, false, false).end <= replayEnd }
     val session = pineCmeSessionAt(symbol, replayEnd - 1) ?: return completed
-    val holiday = pineCmeHoliday(symbol)?.takeIf { it.tradeDateAt(replayEnd - 1) != null }
+    val holiday = pineCmeSchedule(symbol)?.affectedAt(replayEnd - 1)
     val openMs = holiday?.daily?.start ?: session.openMs
     val closeMs = holiday?.daily?.end ?: session.closeMs
     if (replayEnd >= closeMs) return completed

@@ -1,0 +1,7 @@
+schema	1
+revision	2026-12-09.1
+updated	2026-12-09
+source	https://www.cmegroup.com/trading-hours
+source	https://www.paragonglobalmarkets.com/wp-content/uploads/2026/11/PGM_Thanksgiving-Holiday-Schedule_2026.pdf
+# products  session  zone  trading date  skipped dates  affected start  affected end  actual session windows
+ES,MES,NQ,MNQ	ETH	America/Chicago	2026-11-27	2026-11-26	2026-11-25T17:00	2026-11-27T16:00	2026-11-25T17:00/2026-11-26T12:00;2026-11-26T17:00/2026-11-27T12:15

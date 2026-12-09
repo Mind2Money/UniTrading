@@ -224,6 +224,36 @@ class PineRoundFourFixtureTest {
         assertEquals(setOf(PineFootprintSource.UNAVAILABLE), replay.footprintSources)
     }
 
+    @Test fun classifiedTapeConservesUnknownVolumeAndReportsPriceRowsAndValueArea() {
+        val code = script("""
+            f = request.footprint(1, 75, 200)
+            plot(f.total_volume())
+            plot(f.buy_volume())
+            plot(f.sell_volume())
+            plot(f.total_volume() - f.buy_volume() - f.sell_volume())
+            plot(f.delta())
+            plot(f.poc().down_price())
+            plot(f.vah().up_price())
+            plot(f.val().down_price())
+            plot(f.get_row_by_price(100.25).total_volume())
+            plot(f.get_row_by_price(100.25).has_buy_imbalance() ? 1 : 0)
+            plot(f.get_row_by_price(100.25).has_sell_imbalance() ? 1 : 0)
+        """)
+        // Direction is test input. In particular, the first row's three unknown contracts
+        // contribute to its total and the value area, but never to delta or classified volume.
+        val trades = listOf(MarketTrade(start, 10_000, 1, Side.BUY),
+            MarketTrade(start + 1_000, 10_000, 2, Side.SELL), MarketTrade(start + 2_000, 10_000, 3),
+            MarketTrade(start + 3_000, 10_025, 6, Side.BUY), MarketTrade(start + 4_000, 10_025, 1, Side.SELL),
+            MarketTrade(start + 5_000, 10_050, 2, Side.BUY), MarketTrade(start + 6_000, 10_050, 3, Side.SELL))
+        val table = PineSecurityContext(emptyMap(), asOf = start + m1.millis,
+            footprintTape = OrderFlowSnapshot(mes.symbol, trades, connected = true, startedAtMs = start))
+        val bar = candle(0).copy(high = 10_050, low = 10_000, volume = 18)
+        val result = runPine(code, listOf(bar), mes, m1, security = table)
+        assertEquals(listOf(18.0, 9.0, 6.0, 3.0, 3.0, 100.25, 100.50, 100.0, 7.0, 1.0, 0.0),
+            result.plots.map { it.values.single() })
+        assertEquals(setOf(PineFootprintSource.PARTIALLY_CLASSIFIED_TAPE), result.footprintSources)
+    }
+
     @Test fun originalSessionPulseUsesTwentyCompletedSessionsForItsBaseline() {
         val compiled = fixture("session-pulse")
         val weekdays = generateSequence(LocalDate.of(2026, 9, 28)) { it.plusDays(1) }

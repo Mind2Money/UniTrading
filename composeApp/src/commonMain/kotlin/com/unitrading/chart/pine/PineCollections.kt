@@ -92,6 +92,8 @@ internal class PineCollections(private val objects: PineObjects) {
     private var nextId = 0
     private var elements = 0
 
+    fun checkpointBytes(): Long = (maps.size + matrices.size) * 128L + elements * 96L
+
     fun loopRows(ref: PineMatrixRef, line: Int): Int =
         matrices[ref]?.rows ?: throw PineException("矩阵不存在", line)
 

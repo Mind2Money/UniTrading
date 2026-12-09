@@ -110,6 +110,8 @@ internal class PineArrays(private val objects: PineObjects, private val version:
     private val allocated = mutableListOf<PineArray>()
     private val localSplits = mutableMapOf<Pair<String, String>, PineArray>()
 
+    fun checkpointBytes(): Long = allocations * 128L + elements * 32L + localSplits.values.sumOf { it.values.size * 32L }
+
     /** Preserve aliases while separating mutable array contents across realtime forks. */
     fun checkpoint(newObjects: PineObjects): Pair<PineArrays, Map<PineArray, PineArray>> {
         val copy = PineArrays(newObjects, version, types)

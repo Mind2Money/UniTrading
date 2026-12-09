@@ -14,6 +14,27 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PineIndicatorPackTest {
+    @Test fun packagedVwapRestartsBySessionAndKeepsWeeklyBandsAcrossTheDailyBoundary() = runTest {
+        val pack = PineIndicatorPack()
+        val entry = pack.entries().single { it.id == "volume-weighted-average-price" }
+        val script = compilePine(pack.source(entry))
+        val monday = 1_796_601_600_000L // 2026-12-07 UTC
+        val offsets = listOf(0L, 60_000L, Timeframe.D1.millis, Timeframe.D1.millis + 60_000L)
+        val values = listOf(10_000L, 11_000L, 12_000L, 13_000L)
+        val volumes = listOf(1L, 3L, 2L, 2L)
+        val bars = values.indices.map { i -> Candle(monday + offsets[i], values[i], values[i], values[i], values[i], volumes[i]) }
+        val instrument = Instrument("VWAP_FIXTURE", "VWAP", "Stock", 2, tickValueMicrosPerLot = 1)
+        val session = runPine(script, bars, instrument, Timeframe.M1)
+        assertEquals(listOf(100.0, 107.5, 120.0, 125.0), session.plots.single { it.title == "VWAP" }.values.toList())
+
+        val overrides = mapOf(script.inputs.single { it.title == "Anchor Period" }.key to "Week",
+            script.inputs.single { it.title == "Bands Calculation Mode" }.key to "Percentage")
+        val weekly = runPine(script, bars, instrument, Timeframe.M1, inputOverrides = overrides)
+        assertEquals(116.25, weekly.plots.single { it.title == "VWAP" }.values.last(), 1e-10)
+        assertEquals(117.4125, weekly.plots.single { it.title == "Upper Band #1" }.values.last(), 1e-10)
+        assertEquals(115.0875, weekly.plots.single { it.title == "Lower Band #1" }.values.last(), 1e-10)
+    }
+
     @Test fun everyPackagedIndicatorCompilesAndDrawsOnPriceFixtures() = runTest {
         val pack = PineIndicatorPack()
         val entries = pack.entries()

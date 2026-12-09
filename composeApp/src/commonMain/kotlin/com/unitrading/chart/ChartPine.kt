@@ -136,6 +136,7 @@ internal class ChartPineState(private val scope: CoroutineScope) {
         publish(worker)
         feed.map { it.copy(chart = session.chartContext(it.chart)) }.distinctUntilChanged().collect { input ->
             val next = pineWorkers.execute {
+                if (input.bars.isEmpty()) targetCache.clear()
                 val history = if (limit <= MAX_PINE_BARS) input.bars else pineChartWarmupSample(input.bars, input.warmup, limit)
                 pineWorkers.withHistoryBudget(maxOf(minOf(history.size, limit), session.evaluatedBars.size), session.hasManyDeclarations) {
                     val security = PineSecurityContext(input.feeds, context.regular, context.electronic, context.replay != null, input.clock,

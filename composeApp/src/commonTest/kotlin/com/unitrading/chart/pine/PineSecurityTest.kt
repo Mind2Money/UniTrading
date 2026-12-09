@@ -146,6 +146,59 @@ class PineSecurityTest {
         assertEquals(listOf(9.0, 3.0, 1.0, 2.0), appended.map { it.last() })
     }
 
+    @Test fun duplicateFeedAdvancesTheCacheClockEvenWhenTheCheckpointExceedsItsBudget() {
+        val code = script("""
+            state() =>
+                varip int updates = 0
+                updates += 1
+                close
+            plot(request.security("", "5", state()))
+        """)
+        val cache = PineTargetCache(checkpointBudgetBytes = 1)
+        fun update(price: Long, clock: Long): PineResult {
+            val feed = five.dropLast(1) + five.last().copy(close = price)
+            return runPine(code, minutes.take(6), instrument, Timeframe.M1, lastBarConfirmed = false,
+                security = PineSecurityContext(mapOf(Timeframe.M5 to feed), asOf = clock, targetCache = cache))
+        }
+        val first = update(800, 320_000)
+        assertEquals(8.0, first.plots.single().values.last())
+        assertTrue(first.logs.any { it.message.contains("缓存预算") })
+        assertEquals(0L, cache.checkpointBytes)
+        assertEquals(8.0, update(800, 345_000).plots.single().values.last())
+        assertEquals(1L, cache.hits)
+        assertEquals(7.0, update(700, 330_000).plots.single().values.last())
+        assertEquals(8.0, update(800, 350_000).plots.single().values.last())
+        assertEquals(2L, cache.hits)
+    }
+
+    @Test fun checkpointBudgetEvictsIndependentSitesAndCanBeReleased() {
+        val code = script("plot(close)")
+        val cache = PineTargetCache(checkpointBudgetBytes = 900)
+        val resolution = PineResolution.fromChart(Timeframe.M5)
+        val signature = PineTargetSignature(code, instrument, false, false, false, 0, 0, emptyMap(), false,
+            instrument.symbol, "1")
+        val bars = five.take(1)
+        val windows = listOf(PineSecurityWindow(0, 300_000))
+        var dropped = 0
+        fun evaluate(call: Int) = cache.series(PineTargetSite("root", call, resolution, false, instrument.symbol),
+            signature, bars, 220_000, checkpointLost = { dropped++ }) { previous ->
+            assertNull(previous)
+            val runtime = PineRuntime(code, bars, instrument, Timeframe.M5, 0, 0, false, emptyMap(), {}, requestDepth = 1)
+            PineTargetEvaluation(windows to listOf(call), PineTargetCheckpoint(runtime, 0, PineIntrabarState.Empty, 512))
+        }
+        assertEquals(listOf(11), evaluate(11).second)
+        assertEquals(listOf(12), evaluate(12).second)
+        assertEquals(listOf(12), evaluate(12).second)
+        assertEquals(1L, cache.hits)
+        assertEquals(1L, cache.evictions)
+        assertEquals(1, dropped)
+        assertEquals(512L, cache.checkpointBytes)
+        cache.clear()
+        assertEquals(0L, cache.checkpointBytes)
+        assertEquals(listOf(12), evaluate(12).second)
+        assertEquals(1L, cache.hits)
+    }
+
     @Test fun lookaheadAndHistoryReferenceAreEvaluatedOnRequestedBars() {
         val result = run("""
             plot(request.security(syminfo.tickerid, "5", close, lookahead=barmerge.lookahead_on))

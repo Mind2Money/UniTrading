@@ -132,11 +132,11 @@ internal class PineRuntime(
     private val lastBarConfirmed: Boolean,
     private val inputOverrides: Map<String, String>,
     private val checkCancelled: () -> Unit,
-    private val security: PineSecurityContext? = null,
+    private var security: PineSecurityContext? = null,
     private val frameResolution: PineResolution? = null,
     private val frameWindows: List<PineSecurityWindow>? = null,
     private val sessionRegular: Boolean = security?.regular == true,
-    private val requestOrigin: PineRequestOrigin? = null,
+    private var requestOrigin: PineRequestOrigin? = null,
     private val requestDepth: Int = 0,
     private val chartContext: PineChartContext = PineChartContext.wholeFeed(candles),
 ) {
@@ -503,6 +503,7 @@ internal class PineRuntime(
     }
 
     fun step(index: Int, state: PineBarState, seeds: PineIntrabarState = PineIntrabarState.Empty) {
+        security?.executionMetrics?.let { if (requestDepth == 0) it.chartBars++ else it.targetBars++ }
         bar = index
         functionPriceBar = -1
         states[index] = state
@@ -534,7 +535,12 @@ internal class PineRuntime(
     fun result(): PineResult {
         checkCancelled()
         val sources = if (script.usesFootprint) footprintSources.toSet() else emptySet()
-        val messages = logs.snapshot()
+        val warnings = security?.targetWarnings.orEmpty()
+        val messages = logs.snapshot().let { original ->
+            if (warnings.isEmpty() || candles.isEmpty()) original else original + warnings.map {
+                PineLogEntry(PineLogLevel.WARNING, candles.last().timeMs, it, states[candles.lastIndex].realtime)
+            }
+        }
         val note = if (sources.isEmpty()) messages else messages + PineLogEntry(
             if (sources == setOf(PineFootprintSource.CLASSIFIED_TAPE)) PineLogLevel.INFO else PineLogLevel.WARNING,
             candles.last().timeMs, "Footprint 数据来源 · " + PineFootprintSource.entries.filter { it in sources }.joinToString("、") { it.label },
@@ -546,6 +552,17 @@ internal class PineRuntime(
     }
 
     private val targetScopes = mutableMapOf<String, Scope>()
+
+    /** A parked non-nested request never needs the old chart feeds or other request results. */
+    fun parkTargetState(): Long {
+        require(requestDepth > 0)
+        security = null
+        requestOrigin = requestOrigin?.copy(candles = emptyList(), intervals = null)
+        return 4096L + candles.size * 80L + historyPageCount * 4608L +
+            seriesCount * (192L + 8 * Series.pageCount(minOf(candles.size, MAX_PINE_HISTORY + 1))) +
+            (scopeCount + callSiteCount) * 384L + arrays.checkpointBytes() + collections.checkpointBytes() +
+            records.checkpointBytes() + functions.checkpointBytes(candles.size)
+    }
 
     internal fun evaluateSecurityExpression(expression: PineExpr, scopeKey: String, capture: PineSecurityCapturePlan?): Any? {
         fun find(key: String): Scope = if (key == scope.key) scope else requireNotNull(targetScopes[key])
@@ -570,11 +587,12 @@ internal class PineRuntime(
 
     /** Fork the last committed execution. Series share pages until a write; mutable Pine arrays are remapped. */
     fun checkpoint(nextCandles: List<Candle>, nextSecurity: PineSecurityContext? = security,
-        nextFrameWindows: List<PineSecurityWindow>? = frameWindows): PineRuntime {
+        nextFrameWindows: List<PineSecurityWindow>? = frameWindows, nextRequestOrigin: PineRequestOrigin? = requestOrigin): PineRuntime {
         require(nextCandles.size >= candles.size)
+        nextSecurity?.executionMetrics?.let { it.checkpoints++ }
         val copy = PineRuntime(script, nextCandles, instrument, timeframe, chartForeground, chartBackground,
             lastBarConfirmed, inputOverrides, checkCancelled, nextSecurity, frameResolution, nextFrameWindows,
-            if (requestDepth > 0) sessionRegular else nextSecurity?.regular ?: sessionRegular, requestOrigin, requestDepth, chartContext)
+            if (requestDepth > 0) sessionRegular else nextSecurity?.regular ?: sessionRegular, nextRequestOrigin, requestDepth, chartContext)
         copy.functions = functions.checkpoint()
         copy.textFormats = textFormats
         copy.logs = logs
@@ -1522,7 +1540,7 @@ internal class PineRuntime(
         val candle = candles[index]
         if (cmeSession && timeframe == Timeframe.D1 && !sessionRegular)
             return Instant.fromEpochMilliseconds(candle.timeMs).toLocalDateTime(TimeZone.UTC).date
-        if (cmeSession && !sessionRegular) cmeHoliday?.tradeDateAt(candle.timeMs)?.let { return it }
+        if (cmeSession && !sessionRegular) cmeSchedule?.tradeDateAt(candle.timeMs)?.let { return it }
         val moment = if (cmeSession && !sessionRegular && timeframe.seconds < Timeframe.DAY)
             electronicSession(candle.timeMs)?.closeMs ?: candle.timeMs else candle.timeMs
         return Instant.fromEpochMilliseconds(moment).toLocalDateTime(exchangeTimeZone).date
@@ -1538,7 +1556,7 @@ internal class PineRuntime(
     }
 
     private val cmeSession = usesCmeElectronicSession(instrument)
-    private val cmeHoliday = pineCmeHoliday(instrument.symbol).takeIf { cmeSession }
+    private val cmeSchedule = pineCmeSchedule(instrument.symbol, sessionRegular).takeIf { cmeSession }
     private val exchangeTimeZone = if (cmeSession)
         TimeZone.of("America/Chicago") else TimeZone.UTC
     private var knownElectronicSession: CmeElectronicSession? = null
@@ -1573,7 +1591,7 @@ internal class PineRuntime(
         frameWindows?.getOrNull(index)?.let { return it }
         val slot = index % recentWindows.size
         if (recentWindowIndices[slot] == index) return recentWindows[slot]
-        val window = pineSecurityWindow(candle, timeframe, sessionRegular, cmeSession, cmeSession, cmeHoliday, ::electronicSession)
+        val window = pineSecurityWindow(candle, timeframe, sessionRegular, cmeSession, cmeSession, cmeSchedule, ::electronicSession)
         recentWindowIndices[slot] = index
         recentWindows[slot] = window
         return window
