@@ -24,6 +24,22 @@ internal data class PineResolvedCall(
     val name: String, val arguments: List<String>, val function: PineStmt.Function? = null,
 )
 
+/** Optional compiler observations for the desktop conformance audit. */
+internal data class PineCallType(
+    val id: Int, val line: Int, val name: String, val method: Boolean,
+    val argumentTypes: List<String>, val resultType: String,
+)
+
+internal fun pineBuiltinMethodSignature(namespace: String, name: String): PineSignature? = when (namespace) {
+    "array" -> pineArraySignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
+    "map", "matrix" -> pineCollectionSignatures[name]
+    "line", "box", "label", "polyline", "linefill" -> pineObjectSignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
+    "chart.point" -> pineChartPointSignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
+    "table" -> pineTableSignatures[name]?.takeIf { it.parameters.firstOrNull() == "table_id" }
+    "footprint", "volume_row" -> pineFootprintSignatures[name]
+    else -> null
+}
+
 /** Static checking for the value and reference types that the runtime can execute. */
 internal class PineTypeChecker(
     private val program: PineProgram,
@@ -33,6 +49,7 @@ internal class PineTypeChecker(
     private val enumValues: Map<String, PineEnumValue>,
     private val userTypes: Map<String, PineStmt.TypeDef>,
     private val dynamicRequests: Boolean,
+    private val observeCallType: ((PineCallType) -> Unit)? = null,
 ) {
     private val learned = mutableMapOf<String, Qualifier>()
     private val assigned = mutableSetOf<String>()
@@ -548,16 +565,8 @@ internal class PineTypeChecker(
         selectOverload(call, visible, values)?.let { return it }
         val namespace = receiver.kind.substringBefore('<')
         val name = "$namespace.$method"
-        val signature = when (namespace) {
-            "array" -> pineArraySignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
-            "map", "matrix" -> pineCollectionSignatures[name]
-            "line", "box", "label", "polyline", "linefill" -> pineObjectSignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
-            "chart.point" -> pineChartPointSignatures[name]?.takeIf { it.parameters.firstOrNull() == "id" }
-            "table" -> pineTableSignatures[name]?.takeIf { it.parameters.firstOrNull() == "table_id" }
-            "footprint", "volume_row" -> pineFootprintSignatures[name]
-            in userTypes -> if (method == "copy") pineSignature(1, "id") else null
-            else -> null
-        }
+        val signature = pineBuiltinMethodSignature(namespace, name)
+            ?: if (namespace in userTypes && method == "copy") pineSignature(1, "id") else null
         if (signature != null) {
             val arguments = tryBind(call.copy(name = name), signature)
             if (arguments != null) return PineResolvedCall(name, arguments)
@@ -568,6 +577,20 @@ internal class PineTypeChecker(
 
     private fun call(source: PineExpr.Call, scope: Scope, flow: Qualifier, resultUsed: Boolean = true): ValueType {
         val values = source.arguments.map { expression(it.value, scope, flow) }
+        val result = classifyCall(source, scope, flow, resultUsed, values)
+        if (checking && observeCallType != null && !scope.path.contains("/definition:")) {
+            fun ValueType.describe(): String = if (items.isEmpty()) "${qualifier.name.lowercase()} $kind"
+                else items.joinToString(", ", "[", "]") { it.describe() }
+            val resolved = callBindings["${scope.path}:${source.id}"]
+            observeCallType(PineCallType(source.id, source.line, resolved?.name ?: source.name, source.isMethod,
+                values.map { it.describe() }, result.describe()))
+        }
+        return result
+    }
+
+    private fun classifyCall(
+        source: PineExpr.Call, scope: Scope, flow: Qualifier, resultUsed: Boolean, values: List<ValueType>,
+    ): ValueType {
         val candidates = functionCandidates[source.id]
         val resolved = when {
             source.isMethod -> resolveMethod(source, values) ?: return type("unknown", Qualifier.SERIES)

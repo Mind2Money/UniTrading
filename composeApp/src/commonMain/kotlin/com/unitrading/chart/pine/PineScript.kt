@@ -247,12 +247,20 @@ internal suspend fun pineScriptError(source: String, overrides: Map<String, Stri
     error.message
 }
 
-internal fun compilePine(source: String, libraries: Map<String, String> = emptyMap()): PineScript {
+internal fun compilePine(source: String, libraries: Map<String, String> = emptyMap()): PineScript =
+    compilePine(source, libraries, null)
+
+internal fun compilePine(
+    source: String, libraries: Map<String, String>, observeCallType: ((PineCallType) -> Unit)?,
+): PineScript {
     val program = parsePine(source, libraries)
-    return try { PineCompiler(program).compile() } catch (error: PineException) { throw program.locate(error) }
+    return try { PineCompiler(program, observeCallType).compile() } catch (error: PineException) { throw program.locate(error) }
 }
 
-private class PineCompiler(private val program: PineProgram) {
+private class PineCompiler(
+    private val program: PineProgram,
+    private val observeCallType: ((PineCallType) -> Unit)?,
+) {
     private val arguments = mutableMapOf<Int, List<String>>()
     private var usesChartViewport = false
     private var usesChartType = false
@@ -290,7 +298,7 @@ private class PineCompiler(private val program: PineProgram) {
         val args = PineArgs(first.line, values)
         val dynamicRequests = args.bool("dynamic_requests", true)
         val typeAnalysis = PineTypeChecker(program, arguments, functionCandidates, userMethods, enumValues, userTypes,
-            dynamicRequests).check()
+            dynamicRequests, observeCallType).check()
         val title = args.text("title").trim()
         if (title.isEmpty()) args.error("指标名称不能为空")
         args.integer("max_bars_back", MAX_PINE_HISTORY, 0, MAX_PINE_HISTORY)
