@@ -1,10 +1,11 @@
 """Phase 3A deliverable layered on the reproducible coverage tables."""
 
 from collections import Counter, defaultdict
+import csv
+from io import StringIO
 import json
-from pathlib import Path
 
-from .evidence import hash_file, read_junit, write_json
+from .evidence import git, hash_file, read_junit, write_json
 from .report import STATES, read_csv, totals_for
 
 
@@ -38,20 +39,27 @@ def tables_for_phase3b(differences):
     return sorted(grouped.items(), key=lambda item: (priorities.index(item[0]) if item[0] in priorities else len(priorities), item[0]))
 
 
-def render_comparison(directory, baseline, baseline_junit, baseline_sha, receipt):
+def render_comparison(root, directory, baseline, baseline_junit, baseline_sha, receipt):
     prior = read_csv(baseline / "matrix.csv")
+    snapshot = git(root, "show", f"{baseline_sha}:docs/pine-v6-coverage/matrix.csv")
+    historical = list(csv.DictReader(StringIO(snapshot.decode("utf-8-sig"))))
     present = read_csv(directory / "matrix.csv")
     new = {api_key(row): row for row in present}
-    if len(new) != len(present) or {api_key(row): row["scope"] for row in prior} != {
-            api_key(row): row["scope"] for row in present}:
+    prior_by_key = {api_key(row): row for row in prior}
+    universe = {api_key(row): row["scope"] for row in present}
+    if len(new) != len(present) or any(
+            {api_key(row): row["scope"] for row in rows} != universe for rows in (prior, historical)):
         raise ValueError("Comparison changed the API universe or indicator/strategy scope.")
-    _, base_tests, _ = read_junit(baseline_junit)
+    base_cases, base_tests, base_artifacts = read_junit(baseline_junit)
     old_stats, new_stats = totals_for(prior, True), totals_for(present, True)
     diffs = read_csv(directory / "differences.csv")
-    all_old_unverified = [row for row in prior if row["status"] == "unverified"]
+    all_old_unverified = [row for row in historical if row["status"] == "unverified"]
     counts = Counter(historical_class(new[api_key(row)], api_key(row)) for row in all_old_unverified)
     tests = receipt["tests"]
     own = receipt.get("audit_tests", {})
+    failed_statuses = {"failed", "mixed"}
+    new_failures = sorted(name for name, status in receipt["test_cases"].items()
+                          if status in failed_statuses and base_cases.get(name) not in failed_statuses)
     lines = [
         "# Pine v6 Semantic Conformance Phase 3A", "",
         "## 基线与验证版本", "",
@@ -63,10 +71,12 @@ def render_comparison(directory, baseline, baseline_junit, baseline_sha, receipt
         f"- Python 审计工具测试 {own.get('passed', 0)} 通过、{own.get('failed', 0)} 失败、{own.get('skipped', 0)} 跳过。",
         f"- JVM 环境 {receipt['environment']['os.name']} {receipt['environment']['os.arch']}，"
         f"Java {receipt['environment']['java.version']}。",
+        f"- 相对于重跑基线，新增 JVM 失败 {len(new_failures)} 项。",
         "",
         "## 审计规则与覆盖率", "",
         "- 保留官方分类和完整分母。重载使用内容标识。方法接收者由实际解析器记录，函数与方法分别比较。",
         "- 逐原生签名记录形参、可省略项、位置、参数名及接收者。探针核对编译器返回的类型和限定符。",
+        "- 对有明确默认值的代表性形参记录行为断言。手册数据仅列出可省略项时，保留默认值待验证状态。",
         "- 正向运行、受控拒绝、参数边界与对象状态断言分别记录。正常的预期异常计入通过。",
         "- 注册、编译、执行、行为证据和 TradingView 对照单独报告。只有指定重载完整通过必要检查且有行为断言才计本地完整。",
         "- Math Golden 仅覆盖已有参考样本。TA 在缺少参考输入时显式跳过。可核验的哈希与证据见 [evidence.json](evidence.json)。",
@@ -95,15 +105,28 @@ def render_comparison(directory, baseline, baseline_junit, baseline_sha, receipt
         "类型不匹配、无效正向对照和无法归因的诊断留在差异清单。以下数量以探针计。",
         "", "| 分类 | 探针数量 |", "| --- | ---: |",
     ]
-    classified = Counter(row["classification"] for row in diffs if row["case_id"])
-    for category in ("probe_defect", "missing_data", "needs_review"):
+    classified = Counter(row["classification"] for row in diffs)
+    for category in ("probe_defect", "missing_data", "needs_review", "binding_shape_gap"):
         lines.append(f"| {category} | {classified[category]} |")
+    fixture_notes = defaultdict(list)
+    for row in diffs:
+        if row["classification"] == "probe_defect":
+            short_mode = row["case_id"].rsplit("/", 1)[-1]
+            examples = fixture_notes[short_mode]
+            name = f"`{row['api']}`（{row['kind']}）"
+            if len(examples) < 3 and name not in examples:
+                examples.append(name)
+    lines += ["", "绑定差异以上述官方重载为单位，其他行按差异记录计数。",
+              "", "| 探针类型 | 待修正或复测的示例 |", "| --- | --- |"]
+    for mode, examples in sorted(fixture_notes.items()):
+        if not mode.startswith("omit_"):
+            lines.append(f"| `{mode}` | {'、'.join(examples)} |")
     lines += [
         "", "## Phase 2 历史未验证条目", "",
-        f"实际基线共 {len(all_old_unverified)} 项。"
+        f"Phase 2 已提交矩阵共 {len(all_old_unverified)} 项，实际重跑仍有 {old_stats['unverified']} 项。"
         + "，".join(f"{key} {value} 项" for key, value in sorted(counts.items())) + "。",
         "",
-        "| 分类 | API | Phase 3A 状态 | 实测证据 |", "| --- | --- | --- | --- |",
+        "| 分类 | API | 重跑基线 | Phase 3A 状态 | 实测证据 |", "| --- | --- | --- | --- | --- |",
     ]
     for row in all_old_unverified:
         key = api_key(row)
@@ -111,9 +134,13 @@ def render_comparison(directory, baseline, baseline_junit, baseline_sha, receipt
         outcome = historical_class(updated, key)
         status = updated["status"]
         evidence = f"编译 {updated['compilable']}，执行 {updated['executable']}，{updated['probe_count']} 个探针"
-        lines.append(f"| {outcome} | `{row['api'].replace('|', '&#124;')}`（{row['kind']}） | {status} | {evidence} |")
+        lines.append(f"| {outcome} | `{row['api'].replace('|', '&#124;')}`（{row['kind']}） | "
+                     f"{prior_by_key[key]['status']} | {status} | {evidence} |")
+    if new_failures:
+        lines += ["", "## 新增 JVM 失败", ""] + [f"- `{name}`" for name in new_failures]
     (directory / "phase3a-report.md").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     write_json(directory / "phase3a-baseline.json", {
         "revision": baseline_sha, "matrix_sha256": hash_file(baseline / "matrix.csv"), "tests": base_tests,
+        "junit_sha256": base_artifacts,
         "indicator_totals": old_stats, "historical_unverified": [list(api_key(row)) for row in all_old_unverified],
     })

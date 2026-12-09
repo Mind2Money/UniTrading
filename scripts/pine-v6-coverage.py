@@ -44,7 +44,7 @@ def main():
             manifest, plan, registry, results, captures = load_evidence(ROOT, args.evidence)
             totals = render(args.output, snapshot, plan, registry, results, manifest, captures)
             if args.baseline:
-                render_comparison(args.output, *baseline_args, manifest)
+                render_comparison(ROOT, args.output, *baseline_args, manifest)
             print(totals)
     except (OSError, ValueError, KeyError) as error:
         print(f"Pine audit: {error}", file=sys.stderr)
