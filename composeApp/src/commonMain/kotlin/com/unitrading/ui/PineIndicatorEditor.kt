@@ -18,6 +18,7 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.unitrading.chart.parseHexColor
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
 import com.unitrading.chart.pine.MAX_PINE_STRING
 import com.unitrading.chart.pine.PineException
