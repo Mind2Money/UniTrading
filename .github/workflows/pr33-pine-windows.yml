@@ -3,25 +3,54 @@ name: Pine Windows portable preview
 on:
   pull_request:
     branches: [main]
+    paths:
+      - '.github/workflows/pr33-pine-windows.yml'
+      - '**/build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - 'gradlew*'
+      - 'native-auth/**'
+      - 'scripts/check-release-versions.py'
+      - 'broker-api/**'
+      - 'tradovate-broker/**'
+      - 'rithmic-broker/**'
+      - 'composeApp/src/**/com/unitrading/chart/**'
+      - 'composeApp/src/**/com/unitrading/app/*Indicator*.kt'
+      - 'composeApp/src/**/com/unitrading/ui/*Indicator*.kt'
+      - 'composeApp/src/**/com/unitrading/ui/TradingScreen.kt'
+      - 'composeApp/src/**/com/unitrading/ui/HistoricalReplay*.kt'
+      - 'composeApp/src/**/com/unitrading/**/*Pine*.kt'
+      - 'composeApp/src/**/files/pine-*/**'
+      - 'composeApp/src/**/resources/pine-*/**'
+      - 'composeApp/icons/**'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: pine-windows-preview-${{ github.event.pull_request.number }}
+  group: pine-windows-preview-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   windows:
     name: Test Pine and package Windows x64
-    if: github.head_ref == 'feature/pine-conditional-support' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
+      - name: Verify the source revision
+        shell: pwsh
+        run: |
+          $revision = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -ne $env:SOURCE_SHA) { throw 'Unexpected source checkout' }
+          "Source revision: $revision"
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with:
           distribution: temurin
@@ -33,38 +62,43 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
-      - name: Test Pine and build the desktop distribution
+      - name: Run Pine JVM, broker recovery and chart interaction tests
         run: >-
           ./gradlew.bat :composeApp:desktopTest
-          --tests com.unitrading.chart.pine.PineParserTest
-          --tests com.unitrading.chart.pine.PineRuntimeTest
-          --tests com.unitrading.chart.pine.PineRealtimeTest
-          --tests com.unitrading.chart.pine.PineV6FunctionsTest
-          --tests com.unitrading.chart.pine.PineMathConformanceTest
-          --tests com.unitrading.chart.pine.PineBuiltinCoverageTest
-          --tests com.unitrading.chart.pine.PineV6TypesBuiltinsTest
-          --tests com.unitrading.chart.pine.PineSecurityTest
-          --tests com.unitrading.chart.pine.PineCalendarSecurityTest
-          --tests com.unitrading.chart.pine.PineReportedIndicatorsTest
-          --tests com.unitrading.chart.pine.PineIndicatorsNineToThirteenTest
-          --tests com.unitrading.chart.ReplayPineSecurityTest
-          --tests com.unitrading.chart.PineChartDrawingTest
-          --tests com.unitrading.chart.ChartPineTest
-          --tests com.unitrading.chart.PineVisualBitmapTest
-          --tests com.unitrading.chart.pine.PineTableFixtureTest
-          --tests com.unitrading.chart.pine.PineRoundTwoFixtureTest
-          --tests com.unitrading.chart.pine.PineRoundThreeFixtureTest
-          --tests com.unitrading.chart.pine.PineRoundFourFixtureTest
+          --tests '*Pine*'
+          --tests com.unitrading.ui.IndicatorPickerUiTest
           --tests com.unitrading.app.IndicatorSettingsTest
-          :composeApp:createDistributable --no-daemon
+          --no-daemon
+      - name: Record Pine test counts
+        if: always()
+        shell: pwsh
+        run: |
+          @'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          reports = list(Path('composeApp/build/test-results/desktopTest').glob('TEST-*.xml'))
+          suites = [ElementTree.parse(report).getroot() for report in reports]
+          counts = {key: sum(int(suite.get(key, 0)) for suite in suites) for key in ('tests', 'failures', 'errors', 'skipped')}
+          summary = f"Windows automated tests at `{os.environ['SOURCE_SHA']}`\n\n"
+          if suites:
+              passed = counts['tests'] - counts['failures'] - counts['errors'] - counts['skipped']
+              summary += f"{counts['tests']} total, {passed} passed, {counts['failures']} failed, {counts['errors']} errors, {counts['skipped']} skipped.\n"
+          else:
+              summary += 'No test reports were produced.\n'
+          print(summary)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as out:
+              out.write(summary)
+          '@ | python -
+      - name: Build the Windows desktop distribution
+        run: ./gradlew.bat :composeApp:createDistributable --no-daemon
       - name: Include and verify the published replay data
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v1.8.6 --repo $env:GITHUB_REPOSITORY --pattern 'UniTrading-1.8.6-windows-x64.zip' --dir "$env:RUNNER_TEMP/replay-source"
+          $zip = Join-Path $env:RUNNER_TEMP 'UniTrading-1.8.6-windows-x64.zip'
+          curl.exe --fail --location --retry 3 --output $zip 'https://github.com/Mind2Money/UniTrading/releases/download/v1.8.6/UniTrading-1.8.6-windows-x64.zip'
           if ($LASTEXITCODE -ne 0) { throw 'Could not download the published replay archive' }
-          $zip = "$env:RUNNER_TEMP/replay-source/UniTrading-1.8.6-windows-x64.zip"
           if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne 'E5111D2848FCA175B70D9140E6B1F72C074B17777D6125C1444B04F5E4625ADE') { throw 'Published replay source checksum differs' }
           $env:REPLAY_SOURCE = $zip
           $env:REPLAY_DEST = 'composeApp/build/compose/binaries/main/app/UniTrading/replay-data'
@@ -88,12 +122,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Replay archive verification failed' }
       - name: Verify and archive the portable application
         shell: pwsh
-        env:
-          PR_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          $revision = git rev-parse HEAD
-          if ($LASTEXITCODE -ne 0 -or $revision -ne $env:PR_SOURCE_SHA) { throw 'Unexpected pull request checkout' }
           $source = git rev-parse --short=7 HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the source revision' }
           $versionCheck = python scripts/check-release-versions.py
           if ($LASTEXITCODE -ne 0 -or $versionCheck -notmatch '^Release versions match: ([0-9]+\.[0-9]+\.[0-9]+)$') { throw 'Application version check failed' }
           $version = $Matches[1]
@@ -101,14 +132,14 @@ jobs:
           if ((Get-Item "$app/UniTrading.exe").VersionInfo.ProductVersion -ne $version) { throw 'Unexpected launcher version' }
           if (!(Test-Path -LiteralPath "$app/runtime/bin/server/jvm.dll" -PathType Leaf)) { throw 'Missing Windows runtime' }
           New-Item -ItemType Directory -Force dist | Out-Null
-          $preview = "dist/UniTrading-$version-PR33-Pine-$source-Windows-x64-Portable.zip"
+          $preview = "dist/UniTrading-$version-Pine-$source-Windows-x64-Portable.zip"
           Compress-Archive -Path $app -DestinationPath $preview
           python -m zipfile -t $preview
           if ($LASTEXITCODE -ne 0) { throw 'Invalid portable archive' }
           Get-FileHash -Algorithm SHA256 $preview | Format-List
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: UniTrading-PR33-Pine-Windows-x64-Portable
+          name: UniTrading-Pine-Windows-x64-Portable
           path: dist/*-Windows-x64-Portable.zip
           compression-level: 0
           if-no-files-found: error
