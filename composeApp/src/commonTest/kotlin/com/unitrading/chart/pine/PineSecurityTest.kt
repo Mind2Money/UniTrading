@@ -472,12 +472,13 @@ class PineSecurityTest {
         val corrected = context(repaired, 390_000L).apply { executionMetrics = meter }
         val repairedResult = assertNotNull(live.update(chart, true, false, corrected))
         assertEquals(1L + chart.size, meter.chartBars)
-        assertEquals(4.6, repairedResult.plots.single().values[4])
+        assertTrue(repairedResult.plots.single().values[4].isNaN()) // EMA(2) still needs a second value.
+        assertEquals(4.6, repairedResult.plots.single().values[5], 1e-12)
 
         val lookahead = script("plot(request.security(\"AUX\", \"5\", close, lookahead=barmerge.lookahead_on))")
         val repaints = PineRealtimeSession(lookahead, instrument, Timeframe.M1, 0, 0, emptyMap())
         assertEquals(10.0, assertNotNull(repaints.update(chart, true, false, context(five, 370_000L))).plots.single().values[5])
-        assertEquals(7.4, assertNotNull(repaints.update(chart, true, false, context(revised, 380_000L))).plots.single().values[5])
+        assertEquals(7.4, assertNotNull(repaints.update(chart, true, false, context(revised, 380_000L))).plots.single().values[5], 1e-12)
     }
 
     @Test fun revisedHigherBarPreservesVaripOnTheOpenChartBar() {
