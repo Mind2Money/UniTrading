@@ -11,6 +11,7 @@ from pine_coverage.evidence import (RUN_FILES, assert_same_inputs, hash_file, re
                                     validate_references, validate_results)
 from pine_coverage.known import LOCAL_TESTS
 from pine_coverage.phase3b import disposition, read_audit, trace_differences
+from pine_coverage.phase3d import ta_declarations
 from pine_coverage.probes import make_plan
 from pine_coverage.registry import compare_signatures, index_reference, index_native, observed_type
 from pine_coverage.report import check_arguments, classify_probe, combine, platform_evidence, test_status
@@ -268,6 +269,25 @@ class PineCoverageToolTest(unittest.TestCase):
             self.assertNotEqual("", transition["phase3a_case_sha256"])
             self.assertIn("No resolution", transition["remaining"])
             self.assertEqual("unpaired", disposition(transition, final)[0])
+
+    def test_ta_trace_requires_each_official_declaration_and_output_column_once(self):
+        official = [{"namespace": "ta", "kind": "function", "api": f"ta.test{i}",
+                     "signature": f"ta.test{i}(series float source) → series float", "overload_id": f"test{i}/single"}
+                    for i in range(69)]
+        probes = [{"api": f"ta.test{i}()", "outputs": [f"ta.test{i}(close)"], "variants": {"single": [0]},
+                   "output_offset": i} for i in range(69)]
+        for i in range(15):
+            official.append({**official[i], "overload_id": f"test{i}/two",
+                             "signature": f"ta.test{i}(series float source, simple int length) → series float"})
+            probes[i]["outputs"].append(f"ta.test{i}(close, 5)")
+            probes[i]["variants"] = {"arity:1": [0], "arity:2": [1]}
+        manifest = {"probes": probes}
+        self.assertEqual(84, len(ta_declarations(official, manifest)))
+        with self.assertRaisesRegex(ValueError, "Missing or duplicate reference for"):
+            ta_declarations(official + [official[-1]], manifest)
+        probes[0]["variants"]["arity:2"] = [0]
+        with self.assertRaisesRegex(ValueError, "Missing or duplicate reference columns"):
+            ta_declarations(official, manifest)
 
     def test_same_inputs_generate_byte_identical_reports(self):
         with TemporaryDirectory() as scratch:

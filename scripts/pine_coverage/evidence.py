@@ -74,6 +74,8 @@ def source_identity(root):
 
 def capture_inputs(root):
     paths = [Path(path.strip()) for path in os.environ.get("UNITRADING_TA_TRADINGVIEW_LOG", "").split(os.pathsep) if path.strip()]
+    archive_name = os.environ.get("UNITRADING_PINE_CME_ARCHIVE", "").strip()
+    archive = root / archive_name if archive_name else None
     return {
         "math_sha256": hash_file(root / MATH_PATH) if (root / MATH_PATH).is_file() else None,
         "ta": [
@@ -82,6 +84,8 @@ def capture_inputs(root):
             for path in paths
         ],
         "ta_chart_minutes": os.environ.get("UNITRADING_TA_CHART_MINUTES", "1440"),
+        "cme_archive": {"sha256": hash_file(archive)} if archive is not None and archive.is_file()
+        else {"availability": "unreadable" if archive is not None else "no_reference"},
     }
 
 
