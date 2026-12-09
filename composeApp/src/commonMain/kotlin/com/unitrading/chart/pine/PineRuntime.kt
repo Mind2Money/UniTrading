@@ -1025,6 +1025,12 @@ internal class PineRuntime(
         "syminfo.root" -> marketContext.root.take(MAX_PINE_TEXT)
         "syminfo.prefix" -> marketContext.prefix.take(MAX_PINE_TEXT)
         "syminfo.type" -> marketContext.type
+        "syminfo.description" -> marketContext.description.take(MAX_PINE_TEXT)
+        "syminfo.current_contract" -> marketContext.currentContract
+        "syminfo.expiration_date" -> marketContext.expirationDate?.toDouble() ?: Double.NaN
+        "syminfo.volumetype" -> "n/a"
+        "syminfo.basecurrency" -> marketContext.baseCurrency
+        "syminfo.country" -> marketContext.country
         "syminfo.session" -> pineNamedSession()
         "session.ismarket" -> pineSessionMarket(index)
         "session.ispremarket", "session.ispostmarket" -> false
@@ -1441,6 +1447,12 @@ internal class PineRuntime(
                 logs.add(pineLogLevels.getValue(name), if (state.realtime) security?.asOf ?: candle.timeMs else candle.timeMs,
                     message, state.realtime)
                 return null
+            }
+            "string", "table" -> return args["x"]
+            "syminfo.prefix", "syminfo.ticker" -> {
+                val symbol = pineTicker(args["symbol"] as? String ?: return null).symbol
+                return if (name == "syminfo.ticker") symbol.substringAfter(':')
+                    else symbol.substringBefore(':', "").ifEmpty { marketContext.prefix.takeIf { symbol == instrument.symbol }.orEmpty() }
             }
             in pineTickerFunctions -> {
                 val prefix = marketContext.prefix

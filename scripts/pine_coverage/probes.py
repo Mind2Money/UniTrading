@@ -333,6 +333,10 @@ def declaration_cases(entry, declaration):
         expected = (2 if name == "+" else -2) if unary else (5 if name == "+" else 1)
         return [record(entry, declaration, "operator_assertion", SCRIPT + f"plot({expression})\n",
                        3, trust="contract", assertion={"plot": expected})]
+    if kind == "constant" and name.startswith("currency."):
+        currency_code = name.split(".", 1)[1]
+        return [record(entry, declaration, "currency_value", SCRIPT + f'const string value = {name}\nplot(value == "{currency_code}" ? 1 : 0)\n',
+                       3, trust="contract", assertion={"plot": 1.0})]
     if kind not in CALLABLE:
         syntax = syntax_probe(entry)
         return ([record(entry, declaration, "syntax", SCRIPT + syntax + "\nplot(0)\n", 3)] if syntax else [])

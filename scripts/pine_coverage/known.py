@@ -17,6 +17,11 @@ PARTIAL = {
     "session.ispostmarket": "CME futures model. This flag returns false, without equity postmarket session data.",
     "session.islastbar": "Requires a bar that reaches the known session end. Calendar and missing-last-bar behavior depend on the feed.",
     "session.islastbar_regular": "Requires a bar that reaches the known regular session end. Holidays and shortened sessions depend on the feed.",
+    "syminfo.basecurrency": "Known non-currency CME contracts and equities return the documented empty value. Base currencies for other derivatives and pairs require provider metadata.",
+    "syminfo.country": "Mapped US CME Group venues only. Unknown venue country is missing.",
+    "syminfo.current_contract": "Uses the broker-confirmed dated trade symbol. An unconfirmed quote substitute is excluded.",
+    "syminfo.expiration_date": "Dated contracts use the broker-reported day and a known exchange timezone. Continuous or unmapped contracts return na.",
+    "syminfo.volumetype": "Uses the documented n/a fallback because the broker interface does not declare TradingView volume units.",
     "syminfo.mincontract": "Uses broker futures specifications when available. Unknown product metadata returns na.",
     "syminfo.pointvalue": "Uses broker futures specifications when available. Unknown product metadata returns na.",
     "syminfo.prefix": "Uses the broker exchange and configured futures catalog.",
@@ -76,6 +81,10 @@ LOCAL_TESTS = {
     ("function", "request.security_lower_tf"): (_pin_test("PineSecurityTest", "sameFrameIntrabarsUseTheAppendedChartSourceAfterImplicitClose"),),
     ("function", "request.footprint"): (_FOOTPRINT_HISTORY, _FOOTPRINT_LIVE),
     ("method", "footprint.delta"): (_FOOTPRINT_LIVE,),
+    **{("variable", "syminfo." + name): (_pin_test("PineMarketContextTest", "expirationAndResolvedUnderlyingComeFromTheBrokerContext"),)
+       for name in ("description", "volumetype", "basecurrency", "country", "current_contract", "expiration_date")},
+    **{("function", name): (_pin_test("PineMarketContextTest", "currencyConstantsStringTableAndSymbolOverloadsRetainTheirType"),)
+       for name in ("string", "table", "syminfo.prefix", "syminfo.ticker")},
     ("variable", "syminfo.session"): (_pin_test("PineMarketContextTest", "prefixedRthContractKeepsTheSubsessionAndItsShortFinalHour"),),
     ("variable", "syminfo.main_tickerid"): (_pin_test("PineMarketContextTest", "mainContextRemainsStableInCrossSymbolRequests"),),
     **{("variable", "syminfo." + name): (_MARKET_METADATA,) for name in (

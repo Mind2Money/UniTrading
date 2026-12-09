@@ -40,7 +40,14 @@ internal data class PineTextFormatting(val bits: Int)
 internal enum class PineOrder { ASCENDING, DESCENDING }
 internal enum class PineBarMerge { GAPS_ON, GAPS_OFF, LOOKAHEAD_ON, LOOKAHEAD_OFF }
 
+private val pineCurrencyCodes = """
+    AED ARS AUD BDT BHD BRL BTC CAD CHF CLP CNY COP CZK DKK EGP ETH EUR GBP HKD HUF IDR ILS INR ISK
+    JPY KES KRW KWD LKR MAD MXN MYR NGN NOK NONE NZD PEN PHP PKR PLN QAR RON RSD RUB SAR SEK SGD THB
+    TND TRY TWD USD USDT VES VND ZAR
+""".trimIndent().split(Regex("\s+"))
+
 internal val pineConstants: Map<String, Any> = buildMap {
+    for (code in pineCurrencyCodes) put("currency.$code", code)
     put("session.regular", "regular")
     put("session.extended", "extended")
     mapOf(
@@ -131,12 +138,14 @@ internal val pineSimpleBooleanMarkets = setOf(
     "timeframe.isdaily", "timeframe.isweekly", "timeframe.ismonthly", "timeframe.isdwm",
 ) + pineChartTypeNames
 
-internal val pineMarketNames = pineNumericMarketNames + pineSeriesBooleanMarkets + pineSimpleBooleanMarkets + setOf(
+internal val pineSimpleStringMarkets = setOf(
     "syminfo.ticker", "syminfo.tickerid", "syminfo.currency", "syminfo.timezone",
     "syminfo.main_tickerid", "syminfo.root", "syminfo.prefix", "syminfo.type", "syminfo.session",
-    "timeframe.period", "timeframe.main_period",
-    "chart.fg_color", "chart.bg_color",
+    "timeframe.period", "timeframe.main_period", "syminfo.description", "syminfo.current_contract", "syminfo.volumetype",
+    "syminfo.basecurrency", "syminfo.country",
 )
+internal val pineMarketNames = pineNumericMarketNames + pineSeriesBooleanMarkets + pineSimpleBooleanMarkets +
+    pineSimpleStringMarkets + setOf("chart.fg_color", "chart.bg_color", "syminfo.expiration_date")
 
 internal val indicatorSignature = visual(1,
     "title shorttitle overlay format precision scale max_bars_back timeframe timeframe_gaps explicit_plot_zorder max_lines_count max_labels_count max_boxes_count calc_bars_count max_polylines_count dynamic_requests behind_chart",

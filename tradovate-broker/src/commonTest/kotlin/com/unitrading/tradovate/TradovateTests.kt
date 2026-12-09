@@ -384,6 +384,15 @@ class TradovateTests {
         assertTrue(wire.requests.none { it.path.startsWith("order/") })
         assertFalse(broker.capabilities.hedging)
     }
+    @Test fun contractMappingKeepsTheExchangeCalendarDateWhenProvided() {
+        val contract = obj("""{"name":"MESZ6"}""")
+        val product = obj("""{"name":"MES","productType":"Futures","tickSize":0.25,"valuePerPoint":5}""")
+        val maturity = obj("""{"expirationDate":"2026-12-18T14:30:00Z"}""")
+        assertEquals(kotlinx.datetime.LocalDate(2026, 12, 18), mapInstrument(contract, maturity, product, "USD")?.futures?.expirationDate)
+        assertNull(mapInstrument(contract, obj("""{"expirationMonth":"202612","expirationDate":"unknown"}"""),
+            product, "USD")?.futures?.expirationDate)
+    }
+
     @Test fun remotePreviewUsesIntegerContractsAndUnknownFeesMargin() = runTest {
         val (broker, _) = ready()
         val account = broker.openSession("100")

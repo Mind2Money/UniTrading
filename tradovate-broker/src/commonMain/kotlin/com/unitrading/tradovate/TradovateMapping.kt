@@ -1,6 +1,7 @@
 package com.unitrading.tradovate
 
 import com.unitrading.broker.*
+import kotlinx.datetime.LocalDate
 import kotlinx.serialization.json.*
 
 /** Read numeric JSON lexemes without a Double round-trip. Average prices use six decimals. */
@@ -98,7 +99,8 @@ internal fun mapInstrument(contract: JsonObject, maturity: JsonObject, product: 
         minStopTicks = 1, currency = currency, quantityUnit = "张", quantityDecimals = 0,
         displayPriceDecimals = digits, estimatesIncludeFees = false,
         futures = FuturesContractSpec(product.str("name")?.trim()?.takeIf { it.isNotEmpty() }, null,
-            point.toDouble() / MICROS_PER_USD))
+            point.toDouble() / MICROS_PER_USD,
+            maturity.str("expirationDate")?.substringBefore('T')?.let { runCatching { LocalDate.parse(it) }.getOrNull() }))
 }.getOrNull()
 
 internal fun activeOrder(order: JsonObject) = order.str("ordStatus") in setOf("Working", "Suspended", "PendingNew", "PendingReplace", "PendingCancel")
