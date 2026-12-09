@@ -27,10 +27,12 @@ class PineIndicatorPackTest {
         val instrument = Instrument("ES", "S&P 500 Futures", "Futures", 2, tickSize = 25, tickValueMicrosPerLot = 12_500_000)
         val timeframes = listOf(Timeframe.M1, Timeframe.M5, Timeframe.H1, Timeframe.D1)
         val feeds = timeframes.associateWith { frame ->
+            // Replay must have the beginning of the daily calendar buckets it will aggregate.
+            val firstBar = if (frame == Timeframe.D1) 1_735_689_600_000L else 1_754_307_600_000L
             List(450) { index ->
                 val open = 520_000L + (sin(index * 0.091) * 4_000 + 12 * index).roundToLong()
                 val close = open + (sin(index * 1.62) * 225).roundToLong()
-                Candle(1_754_307_600_000L + index * frame.millis, open, maxOf(open, close) + 25 + index % 5 * 25,
+                Candle(firstBar + index * frame.millis, open, maxOf(open, close) + 25 + index % 5 * 25,
                     minOf(open, close) - 50, close, 200L + (index * 147 % 3100))
             }
         }
@@ -64,7 +66,12 @@ class PineIndicatorPackTest {
             val instant = bars.last().timeMs
             val replay = PineSecurityContext(feeds, replay = true, asOf = instant, instruments = listOf(instrument, comparison),
                 crossFeeds = comparisonFeeds)
-            assertEquals(script.title, runPine(script, bars.dropLast(1), instrument, liveFrame, security = replay).title, entry.id)
+            val replayed = try {
+                runPine(script, bars.dropLast(1), instrument, liveFrame, security = replay)
+            } catch (error: PineException) {
+                throw AssertionError("${entry.id} failed on the bounded replay fixture", error)
+            }
+            assertEquals(script.title, replayed.title, entry.id)
             assertTrue(results.any { result ->
                 result.plots.any { it.values.any(Double::isFinite) } || result.drawings.isNotEmpty() ||
                     result.marks.isNotEmpty() || result.candlePlots.isNotEmpty() ||
