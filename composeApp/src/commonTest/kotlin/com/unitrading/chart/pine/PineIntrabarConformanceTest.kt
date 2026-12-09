@@ -314,4 +314,63 @@ class PineIntrabarConformanceTest {
         assertEquals(listOf(6.0, 9.0), live.tick(2, 103).current())
         assertEquals(listOf(7.0, 9.0), live.tick(2, 104, confirmed = true).current())
     }
+
+    @Test fun nestedVaripSliceRetainsSharedIntermediateWindowSize() {
+        val live = session("""
+            varip array<int> backing = array.from(1, 2, 3, 4)
+            var array<int> middle = backing.slice(1, 3)
+            varip array<int> child = na
+            int shared = 0
+            if barstate.isrealtime
+                if na(child)
+                    child := middle.slice(1, 2)
+                if child.size() > 1
+                    shared := middle.get(2)
+                child.push(9)
+            plot(backing.size())
+            plot(middle.size())
+            plot(na(child) ? 0 : child.size())
+            plot(shared)
+        """)
+        assertEquals(listOf(5.0, 3.0, 2.0, 0.0), live.tick(2, 102).current())
+        assertEquals(listOf(6.0, 4.0, 3.0, 9.0), live.tick(2, 103).current())
+        assertEquals(listOf(7.0, 5.0, 4.0, 9.0), live.tick(2, 104, confirmed = true).current())
+        val next = assertNotNull(live.update(history + bar(2, 104) + bar(3, 105), realtime = true, lastConfirmed = false))
+        assertEquals(listOf(8.0, 6.0, 5.0, 9.0), next.current())
+    }
+
+    @Test fun historicalVaripCollectionRestoresNewElementsOnTheFirstOpenBar() {
+        assertFirstOpenBarCollectionRollback("varip array<Node> kept = array.new<Node>()", "kept")
+    }
+
+    @Test fun historicalVaripFieldCollectionRestoresNewElementsOnTheFirstOpenBar() {
+        assertFirstOpenBarCollectionRollback("""
+            type Holder
+                varip array<Node> elements
+            var Holder holder = Holder.new(array.new<Node>())
+        """.trimIndent(), "holder.elements")
+    }
+
+    private fun assertFirstOpenBarCollectionRollback(declaration: String, retained: String) {
+        val script = """
+            type Node
+                array<int> weights
+            @declaration@
+            int weight = 0
+            if barstate.isrealtime
+                if @retained@.size() == 0
+                    node = Node.new(array.from(7))
+                    @retained@.push(node)
+                node = @retained@.first()
+                node.weights.set(0, node.weights.get(0) + 1)
+                weight := node.weights.get(0)
+            plot(weight)
+        """.trimIndent().replace("@declaration@", declaration).replace("@retained@", retained)
+        val live = session(script)
+        assertEquals(listOf(8.0), live.tick(2, 102).current())
+        assertEquals(listOf(8.0), live.tick(2, 103).current())
+        assertEquals(listOf(8.0), live.tick(2, 104, confirmed = true).current())
+        val next = assertNotNull(live.update(history + bar(2, 104) + bar(3, 105), realtime = true, lastConfirmed = false))
+        assertEquals(listOf(9.0), next.current())
+    }
 }

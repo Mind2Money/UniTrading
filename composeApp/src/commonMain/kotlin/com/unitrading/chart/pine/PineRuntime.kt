@@ -519,7 +519,8 @@ internal class PineRuntime(
         intrabarInitialObjects.clear()
         if (state.realtime && !state.confirmed) intrabarInitialObjects.putAll(seeds.initialObjects)
         intrabarRecordBoundary = records.size
-        hasIntrabarReferenceCollections = false
+        hasIntrabarReferenceCollections = state.realtime && !state.confirmed && seeds.fields.isEmpty() &&
+            records.hasIntrabarFieldValue(::carriesMutableReferences)
         try {
             restoreIntrabarObjects(seeds)
             if (seeds.fields.isNotEmpty()) records.restoreIntrabar(seeds.fields, ::restoreIntrabarValue)
@@ -787,6 +788,21 @@ internal class PineRuntime(
         include(seeds.variables.values)
         for (fields in seeds.fields.values) include(fields.values)
         val backing = seeds.initialObjects + persisted
+        val sliceLengths = mutableMapOf<Any, Int>()
+        for (value in persisted.values) {
+            if (value !is PineIntrabarValue.ArrayValue) continue
+            val slice = value.slice ?: continue
+            sliceLengths[value.identity] = slice.length
+            if (!hasRetainedBacking(slice, persisted.keys)) continue
+            // The retained ancestor supplies the elements. Preserve the intermediate
+            // windows that were resized by edits through this retained descendant.
+            var parent = slice.parent
+            while (parent.identity !in persisted) {
+                val window = parent.sliceState ?: break
+                sliceLengths[parent.identity] = window.length
+                parent = window.parent
+            }
+        }
 
         fun restoreArray(value: PineIntrabarValue.ArrayValue): PineArray = restoredArrays.getOrPut(value.identity) {
             val parent = value.slice?.parent?.let { source ->
@@ -797,10 +813,8 @@ internal class PineRuntime(
             val initialLength = (seeds.initialObjects[value.identity] as? PineIntrabarValue.ArrayValue)?.slice?.length
             val restoreValues = value.identity in persisted && !hasRetainedBacking(value.slice, persisted.keys)
             arrays.restoreIntrabar(value, parent, initialLength, restoreValues, 1).also { restored ->
-                if (value.identity in persisted) {
-                    value.slice?.let { restored.restoreSliceLength(it.length) }
-                    if (carriesMutableReferences(restored)) hasIntrabarReferenceCollections = true
-                }
+                sliceLengths[value.identity]?.let(restored::restoreSliceLength)
+                if (value.identity in persisted && carriesMutableReferences(restored)) hasIntrabarReferenceCollections = true
             }
         }
 
@@ -894,6 +908,10 @@ internal class PineRuntime(
                             if (series.intrabar) rememberIntrabarBacking(value, statement.line)
                             series.set(bar, if (value === NoBranch) null else value, charge)
                         }
+                    }
+                    if (statement.intrabar && !series.numeric && !hasIntrabarReferenceCollections && needsIntrabarSeeds()) {
+                        // A fresh realtime session starts without seeds for historical varip bindings.
+                        hasIntrabarReferenceCollections = carriesMutableReferences(series.get(bar))
                     }
                     scope.define(series)
                     if (returnsValue) series.get(bar) else NoBranch

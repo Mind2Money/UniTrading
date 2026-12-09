@@ -187,6 +187,11 @@ internal class PineRecords {
         }
     }
 
+    fun hasIntrabarFieldValue(predicate: (Any?) -> Boolean): Boolean = intrabarReferences.any { ref ->
+        val data = record(ref, 1)
+        data.intrabar.any { field -> predicate(data.fields.values[field.name]) }
+    }
+
     fun intrabarValues(
         capture: (Any?, Int) -> PineIntrabarValue,
         before: Int,
