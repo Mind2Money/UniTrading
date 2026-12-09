@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.pow
@@ -60,7 +61,7 @@ internal class ChartPineState(private val scope: CoroutineScope) {
     data class Context(val source: Any, val instrument: Instrument, val frame: Timeframe, val foreground: Int,
         val background: Int, val replay: String?, val regular: Boolean, val electronic: Boolean)
     data class Script(val id: String, val source: String, val inputs: Map<String, String>, val libraries: Map<String, String>)
-    data class Worker(val historyLimit: Int = 0, val footprint: Boolean = false, val run: ChartPineRun? = null)
+    data class Worker(val historyLimit: Int = 0, val footprint: Boolean = false, val run: ChartPineRun? = null, val owner: Job? = null)
     data class Snapshot(val context: Context? = null, val workers: Map<Script, Worker> = emptyMap())
 
     private val jobs = mutableMapOf<Script, Job>()
@@ -91,7 +92,7 @@ internal class ChartPineState(private val scope: CoroutineScope) {
             val removed = jobs.keys - scripts.toSet()
             if (removed.isNotEmpty()) {
                 removed.forEach { jobs.remove(it)?.cancel() }
-                current.value = current.value.copy(workers = current.value.workers - removed)
+                current.update { it.copy(workers = it.workers - removed) }
             }
             currentScripts = scripts
         }
@@ -106,14 +107,18 @@ internal class ChartPineState(private val scope: CoroutineScope) {
             if (script.id !in active || script in jobs) continue
             val job = scope.launch(start = CoroutineStart.LAZY) { run(context, script, feed, coroutineContext[Job]!!) }
             jobs[script] = job
+            current.update { it.copy(workers = it.workers + (script to Worker(owner = job))) }
             job.start()
         }
     }
 
     private suspend fun run(context: Context, definition: Script, feed: MutableStateFlow<ChartPineInput>, job: Job) {
         fun publish(worker: Worker) {
-            if (jobs[definition] === job)
-                current.value = current.value.copy(workers = current.value.workers + (definition to worker))
+            // Workers can finish together. Update their entries without replacing each other's results.
+            current.update { snapshot ->
+                if (snapshot.workers[definition]?.owner !== job) snapshot
+                else snapshot.copy(workers = snapshot.workers + (definition to worker.copy(owner = job)))
+            }
         }
         val session = try {
             pineWorkers.execute {
