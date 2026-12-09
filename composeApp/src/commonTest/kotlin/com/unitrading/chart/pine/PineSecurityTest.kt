@@ -222,7 +222,11 @@ class PineSecurityTest {
         val lower = PineSecurityContext(emptyMap())
         assertFailsWith<PineSecurityPending> { run("plot(request.security(syminfo.tickerid, \"30S\", close))", context = lower) }
         assertEquals(setOf(Timeframe.ofSeconds(30)), lower.requested)
-        assertFailsWith<PineException> { script("plot(request.security(syminfo.tickerid, \"5\", close, currency=\"USD\"))") }
+        val unavailableCurrency = assertFailsWith<PineException> {
+            run("plot(request.security(syminfo.tickerid, \"5\", close, currency=\"JPY\"))", context = context)
+        }
+        assertTrue(unavailableCurrency.message.orEmpty().contains("货币转换"))
+        assertEquals(setOf(Timeframe.M5), context.requested)
     }
 
     @Test fun developingFeedUpdatesWithoutUsingAClosedBarFromTheFuture() {
