@@ -20,6 +20,18 @@ class PineV6TypesBuiltinsTest {
     private fun compile(body: String) = compilePine("//@version=6\nindicator(\"Test\", overlay=true)\n${body.trimIndent()}")
     private fun run(body: String) = runPine(compile(body), candles, instrument, Timeframe.M1)
 
+    @Test fun anExplicitEmptyTimeframeChangeUsesTheCurrentTimeframe() {
+        val result = run("""
+            plot(timeframe.change(timeframe="") ? 1 : 0)
+            plot(timeframe.change(timeframe.period) ? 1 : 0)
+            plot(timeframe.change("3") ? 1 : 0)
+        """)
+        assertContentEquals(doubleArrayOf(0.0, 1.0, 1.0, 1.0, 1.0), result.plots[0].values)
+        assertContentEquals(result.plots[0].values, result.plots[1].values)
+        assertContentEquals(doubleArrayOf(0.0, 0.0, 0.0, 1.0, 0.0), result.plots[2].values)
+        assertFailsWith<PineException> { run("plot(timeframe.change(\"1H\") ? 1 : 0)") }
+    }
+
     @Test fun arrayAggregatesSkipMissingValuesInsideSlices() {
         val plots = run("""
             var array<float> values = array.from(100.0, na, -2.0, 5.0, 200.0)

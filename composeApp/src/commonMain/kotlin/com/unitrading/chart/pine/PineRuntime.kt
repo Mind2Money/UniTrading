@@ -1627,7 +1627,8 @@ internal class PineRuntime(
     }
 
     private fun timeframeChanged(periodText: String, line: Int): Boolean {
-        val period = parseResolution(periodText) ?: throw PineException("timeframe.change 的周期无效：$periodText", line)
+        val period = if (periodText.isEmpty()) currentResolution else parseResolution(periodText)
+            ?: throw PineException("timeframe.change 的周期无效：$periodText", line)
         if (period.unit == PineResolutionUnit.DAY && period.count != 1 || period.unit == PineResolutionUnit.WEEK && period.count != 1 ||
             period.unit == PineResolutionUnit.MONTH && 12 % period.count != 0)
             throw PineException("timeframe.change 暂不支持此多日历周期：$periodText", line)
