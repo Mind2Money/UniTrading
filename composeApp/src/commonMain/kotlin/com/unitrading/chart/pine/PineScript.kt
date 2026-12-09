@@ -404,14 +404,9 @@ private class PineCompiler(
                         scope.arrayCalls[statement.name] = array.id
                         temporaryArrayCalls.add(array.id)
                     }
-                    val reference = statement.declaredType?.let { it.startsWith("array<") || it.startsWith("matrix<") || it.startsWith("map<") } == true ||
-                        statement.declaredType in setOf("line", "label", "box", "polyline", "linefill", "chart.point") ||
-                        statement.declaredType in userTypes
+                    val reference = statement.declaredType?.let { isPineReferenceType(it, userTypes) } == true
                     val constantValue = if (reference) DynamicInput else staticInput(statement.initializer)
-                    if (statement.qualifier == "const") {
-                        scope.readOnly.add(statement.name)
-                        if (!reference && constantValue === DynamicInput) throw PineException("const 变量需要编译期常量", statement.line)
-                    }
+                    if (statement.qualifier == "const") scope.readOnly.add(statement.name)
                     if (scope.parent == null && constantValue !== DynamicInput) globalConstants[statement.name] = constantValue
                     if (boolean) scope.booleans.add(statement.name)
                     if (statement.qualifier == "series" || isSeries(statement.initializer, scope)) scope.series.add(statement.name)
