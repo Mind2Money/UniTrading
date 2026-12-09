@@ -48,7 +48,7 @@ internal val pineArraySignatures: Map<String, PineSignature> = buildMap {
         put("array.$name", pineSignature(2, "id", "percentage"))
     put("array.percentrank", pineSignature(2, "id", "index"))
     put("array.covariance", pineSignature(2, "id", "id2", "biased"))
-    put("str.split", pineSignature(2, "source", "separator"))
+    put("str.split", pineSignature(2, "string", "separator"))
 }
 
 internal val pineArrayReaders = setOf(
@@ -174,7 +174,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
     fun call(name: String, args: PineArgs, charge: (Int) -> Unit, records: PineRecords, elementType: String? = null,
         temporary: Boolean = false): Any? {
         if (name == "str.split") {
-            val source = args.text("source")
+            val source = args.text("string")
             val separator = args.text("separator")
             charge(source.length)
             val key = if (temporary && source.length + separator.length <= MAX_CACHED_SPLIT_LENGTH) source to separator else null

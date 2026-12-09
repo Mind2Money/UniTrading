@@ -26,6 +26,7 @@ import com.unitrading.broker.parseFixed
 import com.unitrading.chart.*
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.PineInputSpec
+import com.unitrading.chart.pine.PineInputAnchor
 import com.unitrading.chart.pine.pineChineseSetting
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
@@ -89,7 +90,9 @@ private enum class IndicatorSettingsTab(val label: String) { INPUTS("输入"), S
 
 @Composable
 internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String, title: String,
-    pineLibraries: Map<String, String> = emptyMap(), onDismiss: () -> Unit) {
+    pineLibraries: Map<String, String> = emptyMap(), pickingAnchor: Boolean = false,
+    initialAnchors: List<PineInputAnchor> = emptyList(),
+    onPickAnchor: ((PineInputAnchor, (Map<String, String>?) -> Unit) -> Unit)? = null, onDismiss: () -> Unit) {
     val current by controller.settings.collectAsState()
     val config = current.indicators.firstOrNull { it.id == id }
     if (config == null) {
@@ -108,6 +111,7 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
     var editingPineColor by remember(id) { mutableStateOf<PineInputSpec?>(null) }
     val candidate = remember(draft) { draft.toConfig() }
     val saving = savePhase != null
+    var nextAnchor by remember(id, initialAnchors) { mutableIntStateOf(0) }
 
     fun update(next: IndicatorDraft) {
         if (!saving && next != draft) {
@@ -138,6 +142,17 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
             onDismiss()
         }
     }
+    LaunchedEffect(id, initialAnchors, nextAnchor, pickingAnchor) {
+        if (!pickingAnchor && nextAnchor < initialAnchors.size) onPickAnchor?.invoke(initialAnchors[nextAnchor]) { values ->
+            if (values == null) nextAnchor = initialAnchors.size
+            else {
+                update(draft.copy(pineInputs = draft.pineInputs + values))
+                nextAnchor++
+            }
+        }
+    }
+    // Keep the modal closed across the whole initial picking sequence.
+    if (pickingAnchor || onPickAnchor != null && nextAnchor < initialAnchors.size) return
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         BoxWithConstraints(Modifier.fillMaxSize().imePadding().padding(8.dp), contentAlignment = Alignment.Center) {
             val side = if (maxWidth < 520.dp) 14.dp else 24.dp
@@ -169,7 +184,10 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
                                 styleOnly = tab == IndicatorSettingsTab.STYLE,
                                 onSource = { update(draft.copy(pineSource = it, pineInputs = emptyMap())) },
                                 onInputs = { update(draft.copy(pineInputs = it)) },
-                                onPickColor = { if (!saving) editingPineColor = it })
+                                onPickColor = { if (!saving) editingPineColor = it },
+                                onPickAnchor = onPickAnchor?.let { choose -> { anchor ->
+                                    choose(anchor) { values -> if (values != null) update(draft.copy(pineInputs = draft.pineInputs + values)) }
+                                } })
                         } else {
                             IndicatorEditor(index, draft, tab, ::update, onPickColor = { if (!saving) editingColor = it },
                                 onPickReferenceColor = { if (!saving) editingReferenceColor = it })

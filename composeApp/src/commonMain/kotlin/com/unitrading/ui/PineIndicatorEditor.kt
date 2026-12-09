@@ -23,20 +23,28 @@ import com.unitrading.chart.pine.MAX_PINE_STRING
 import com.unitrading.chart.pine.PineException
 import com.unitrading.chart.pine.PineInputKind
 import com.unitrading.chart.pine.PineInputSpec
+import com.unitrading.chart.pine.PineInputAnchor
 import com.unitrading.chart.pine.PINE_CALCULATED_BARS_INPUT
 import com.unitrading.chart.pine.PineScript
 import com.unitrading.chart.pine.parsePineSession
+import com.unitrading.chart.pine.pineInputAnchors
 import com.unitrading.chart.pine.pineSourceOptions
 import com.unitrading.chart.pine.settingsInputs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
+internal data class PineInputPick(val chartId: String, val anchor: PineInputAnchor, val apply: (Map<String, String>?) -> Unit) {
+    fun select(timeMs: Long, price: Double) = apply(anchor.values(timeMs, price))
+    fun cancel() = apply(null)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String, String>, error: String?, saving: Boolean, styleOnly: Boolean,
     onSource: (String) -> Unit, onInputs: (Map<String, String>) -> Unit, onPickColor: (PineInputSpec) -> Unit,
-    libraries: Map<String, String>, compile: suspend (String, Map<String, String>) -> PineScript) {
+    libraries: Map<String, String>, compile: suspend (String, Map<String, String>) -> PineScript,
+    onPickAnchor: ((PineInputAnchor) -> Unit)? = null) {
     var specs by remember(source, libraries) { mutableStateOf<List<PineInputSpec>?>(null) }
     var overLimit by remember { mutableStateOf(false) }
     var showSource by remember { mutableStateOf<Boolean?>(null) }
@@ -50,6 +58,7 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
         }
     }
     val shown = specs.orEmpty().filter { (it.kind == PineInputKind.COLOR) == styleOnly }
+    val anchors = remember(specs) { pineInputAnchors(specs.orEmpty()) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((group, members) in shown.groupBy { it.group }) {
             if (group.isNotBlank()) Text(group, Modifier.padding(top = 7.dp, bottom = 2.dp),
@@ -81,8 +90,12 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
                     }
                 } else {
                     // Keep controls readable on small displays when a script groups several long fields.
-                    for (spec in row) PineInputRow(index, spec, inputs[spec.key] ?: spec.defaultValue, !saving,
+                    for (spec in row) PineInputRow(index, spec, inputs[spec.key] ?: spec.defaultValue, !saving && spec.enabled(inputs),
                         onChange = { changeInput(spec, it) }, onPickColor = { onPickColor(spec) }, onHelp = { help = it })
+                    if (onPickAnchor != null) for (anchor in anchors.filter { anchor -> row.any { it.key == anchor.key } }) {
+                        TextButton({ onPickAnchor(anchor) }, Modifier.testTag("pine-anchor-pick-$index-${anchor.key}"),
+                            enabled = anchor.enabled(inputs) && !saving) { Text("在图表选取 ${anchor.title}") }
+                    }
                 }
             }
         }
@@ -175,9 +188,13 @@ private fun PineInputRow(index: Int, spec: PineInputSpec, value: String, enabled
             if (choices.isEmpty()) IndicatorValueField(value, onChange, spec.title, field.testTag(tag), enabled,
                 invalid = spec.parse(value) == null, keyboardType = when (spec.kind) {
                     PineInputKind.INT -> KeyboardType.Number
-                    PineInputKind.FLOAT -> KeyboardType.Decimal
+                    PineInputKind.FLOAT, PineInputKind.PRICE -> KeyboardType.Decimal
                     else -> KeyboardType.Text
-                }, placeholder = if (spec.kind == PineInputKind.TIMEFRAME) "Chart timeframe" else null)
+                }, placeholder = when (spec.kind) {
+                    PineInputKind.TIMEFRAME -> "Chart timeframe"
+                    PineInputKind.TIME -> "YYYY-MM-DD HH:mm UTC"
+                    else -> null
+                })
             else {
                 var open by remember(spec.key) { mutableStateOf(false) }
                 Box(field) {

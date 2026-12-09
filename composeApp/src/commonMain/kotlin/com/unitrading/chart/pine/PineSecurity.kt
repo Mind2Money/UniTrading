@@ -65,7 +65,7 @@ internal class PineSecurityContext(
     }
 
     private class PreparedFeed(val input: List<Candle>, val frame: Timeframe, val instrument: Instrument,
-        val acceptPartial: Boolean, val limit: Int, val bars: PreparedBars)
+        val regular: Boolean, val acceptPartial: Boolean, val limit: Int, val bars: PreparedBars)
 
     private val results = mutableMapOf<PineTargetSite, TargetResult>()
     private val plans = mutableMapOf<Pair<String, Int>, PineTargetPlan>()
@@ -86,16 +86,18 @@ internal class PineSecurityContext(
         chartBars: List<Candle>, chartBar: Int, state: PineBarState, target: PineResolution, expression: PineExpr,
         gaps: PineBarMerge, lookahead: PineBarMerge, foreground: Int, background: Int, inputs: Map<String, String>,
         checkCancelled: () -> Unit, origin: PineRequestOrigin, depth: Int, chartInstrument: Instrument = instrument,
-        barsCount: Int = 0, chartSource: List<Candle>? = null, chartIntervals: List<PineSecurityWindow>? = null): Any? {
+        barsCount: Int = 0, chartSource: List<Candle>? = null, chartIntervals: List<PineSecurityWindow>? = null,
+        targetRegular: Boolean = regular, alternateFeed: String? = null): Any? {
         usesMappedRequests = true
         val cross = origin.instrument.symbol != instrument.symbol
         if (!cross && (lookahead == PineBarMerge.LOOKAHEAD_ON || target.aggregated || depth > 0))
             historyUsesDeveloping.add(target.sourceFrame)
         val (windows, values) = targetData(script, call, scopeKey, instrument, target, expression,
             foreground, background, inputs, checkCancelled, origin, depth, cross = cross,
-            barsCount = barsCount, chartSource = chartSource, sourceIntervals = chartIntervals.takeIf { chartSource != null })
+            barsCount = barsCount, chartSource = chartSource, sourceIntervals = chartIntervals.takeIf { chartSource != null },
+            targetRegular = targetRegular, alternateFeed = alternateFeed)
         fun missing() = script.securityTypes["$scopeKey:${call.id}"].pineMissingValue()
-        if (windows.isEmpty()) throw PineSecurityPending(target.sourceFrame, instrument.symbol.takeIf { cross })
+        if (windows.isEmpty()) throw PineSecurityPending(target.sourceFrame, alternateFeed ?: instrument.symbol.takeIf { cross })
         val baseWindow = chartIntervals?.get(chartBar) ?: chartWindow(chartBars, chartBar, chartFrame, chartInstrument)
         val previous = if (chartBar > 0)
             chartIntervals?.get(chartBar - 1) ?: chartWindow(chartBars, chartBar - 1, chartFrame, chartInstrument) else null
@@ -160,13 +162,13 @@ internal class PineSecurityContext(
         chartBars: List<Candle>, chartBar: Int, state: PineBarState, target: PineResolution, expression: PineExpr,
         foreground: Int, background: Int, inputs: Map<String, String>, checkCancelled: () -> Unit,
         origin: PineRequestOrigin, depth: Int, chartInstrument: Instrument = instrument, sameContext: Boolean = false, barsCount: Int = 0,
-        chartIntervals: List<PineSecurityWindow>? = null,
+        chartIntervals: List<PineSecurityWindow>? = null, targetRegular: Boolean = regular, alternateFeed: String? = null,
     ): List<Any?> {
         usesMappedRequests = true
         val (windows, values) = targetData(script, call, scopeKey, instrument, target, expression, foreground, background,
             inputs, checkCancelled, origin, depth, completeOnly = true, chartSource = chartBars.takeIf { sameContext },
             cross = origin.instrument.symbol != instrument.symbol, barsCount = barsCount,
-            sourceIntervals = chartIntervals.takeIf { sameContext })
+            sourceIntervals = chartIntervals.takeIf { sameContext }, targetRegular = targetRegular, alternateFeed = alternateFeed)
         val base = chartIntervals?.get(chartBar) ?: chartWindow(chartBars, chartBar, chartFrame, chartInstrument)
         // Replay uses only completed intrabars, even when a feed contains the finished future candle.
         val now = when {
@@ -271,6 +273,7 @@ internal class PineSecurityContext(
         checkCancelled: () -> Unit, origin: PineRequestOrigin, depth: Int,
         completeOnly: Boolean = false, chartSource: List<Candle>? = null, cross: Boolean = false,
         barsCount: Int = 0, sourceIntervals: List<PineSecurityWindow>? = null,
+        targetRegular: Boolean = regular, alternateFeed: String? = null,
     ): PineTargetSeries {
         if (replay && asOf == null) throw PineException("回放时间尚不可用，无法安全读取跨周期数据", call.line)
         if (resultScript !== origin.script) {
@@ -279,17 +282,19 @@ internal class PineSecurityContext(
             staticResults.clear()
             resultScript = origin.script
         }
-        val useOrigin = depth > 0 && !cross && target == origin.resolution
+        val useOrigin = depth > 0 && !cross && alternateFeed == null && target == origin.resolution
         if (useOrigin) nestedRequestsUseChartSource = true
         val localSource = chartSource ?: origin.candles.takeIf { useOrigin }
         val localIntervals = sourceIntervals ?: origin.intervals.takeIf { chartSource == null && useOrigin }
-        val site = PineTargetSite(scopeKey, call.id, target, completeOnly, instrument.symbol, barsCount)
+        val feedSymbol = alternateFeed ?: instrument.symbol
+        val routed = cross || alternateFeed != null
+        val site = PineTargetSite(scopeKey, call.id, target, completeOnly, feedSymbol, barsCount)
         val cached = results[site]
         if (cached != null && cached.chartSource === localSource) return cached.series
         val source = target.sourceFrame
-        val input = localSource ?: requireFeed(source, instrument.symbol, cross, call.line)
+        val input = localSource ?: requireFeed(source, feedSymbol, routed, call.line)
         if (cached == null && results.size >= 32) throw PineException("跨周期表达式上下文超过限制", call.line)
-        val reconstructed = if (cross) (instrument.symbol to source) in replayCrossPartialFrames else source in replayPartialFrames
+        val reconstructed = if (routed) (feedSymbol to source) in replayCrossPartialFrames else source in replayPartialFrames
         val acceptPartial = replay && !completeOnly && (localSource != null || reconstructed)
         val limit = maxOf(MAX_PINE_BARS, minOf(barsCount, MAX_PINE_EXTENDED_BARS))
         val supplied = localIntervals?.let { intervals ->
@@ -301,9 +306,10 @@ internal class PineSecurityContext(
             PreparedBars(input.subList(start, end), { intervals[end - 1] }) { intervals.subList(start, end) }
         }
         val data = supplied ?: preparedFeeds.firstOrNull {
-            it.input === input && it.frame == source && it.instrument == instrument && it.acceptPartial == acceptPartial && it.limit == limit
-        }?.bars ?: prepareBars(input, source, instrument, acceptPartial, checkCancelled, limit).also {
-            if (preparedFeeds.size < 32) preparedFeeds.add(PreparedFeed(input, source, instrument, acceptPartial, limit, it))
+            it.input === input && it.frame == source && it.instrument == instrument && it.regular == targetRegular &&
+                it.acceptPartial == acceptPartial && it.limit == limit
+        }?.bars ?: prepareBars(input, source, instrument, acceptPartial, checkCancelled, limit, targetRegular).also {
+            if (preparedFeeds.size < 32) preparedFeeds.add(PreparedFeed(input, source, instrument, targetRegular, acceptPartial, limit, it))
         }
         val expressionSite = scopeKey to call.id
         fun createPlan() = pineSecurityScript(origin.script, expression, scopeKey, call)
@@ -312,15 +318,15 @@ internal class PineSecurityContext(
         }
         if (plan.nested) usesNestedRequests = true
         fun evaluate() = evaluateTarget(plan.script, call, scopeKey, instrument, target, expression, foreground,
-            background, inputs, checkCancelled, data, barsCount, supplied != null, origin, depth)
+            background, inputs, checkCancelled, data, barsCount, supplied != null, origin, depth, targetRegular)
         val series = when {
             data.candles.isEmpty() -> {
-                if (!completeOnly) throw PineSecurityPending(source, instrument.symbol.takeIf { cross })
+                if (!completeOnly) throw PineSecurityPending(source, feedSymbol.takeIf { routed })
                 emptyList<PineSecurityWindow>() to emptyList()
             }
             targetCache != null && !target.aggregated && !script.usesWallClock && !plan.nested && supplied == null -> {
                 val confirmed = asOf == null || data.lastInterval.end <= asOf
-                val signature = PineTargetSignature(origin.script, instrument, regular, electronic, confirmed,
+                val signature = PineTargetSignature(origin.script, instrument, targetRegular, electronic, confirmed,
                     foreground, background, inputs, replay,
                     mainTickerId = origin.instrument.symbol, mainPeriod = origin.resolution.period)
                 targetCache.series(site, signature, data.candles, ::evaluate)
@@ -333,12 +339,12 @@ internal class PineSecurityContext(
 
     private fun evaluateTarget(script: PineScript, call: PineExpr.Call, scopeKey: String, instrument: Instrument, target: PineResolution,
         expression: PineExpr, foreground: Int, background: Int, inputs: Map<String, String>, checkCancelled: () -> Unit,
-        source: PreparedBars, barsCount: Int, alreadyAggregated: Boolean, origin: PineRequestOrigin, depth: Int,
+        source: PreparedBars, barsCount: Int, alreadyAggregated: Boolean, origin: PineRequestOrigin, depth: Int, targetRegular: Boolean,
     ): PineTargetSeries {
         val bars: List<Candle>
         val intervals: List<PineSecurityWindow>
         if (target.aggregated && !alreadyAggregated) {
-            val entries = pineAggregateCalendar(source.candles, target, instrument.symbol, regular, asOf, call.line,
+            val entries = pineAggregateCalendar(source.candles, target, instrument.symbol, targetRegular, asOf, call.line,
                 usesCmeElectronicSession(instrument))
             bars = entries.map { it.candle }
             intervals = entries.map { it.window }
@@ -353,7 +359,7 @@ internal class PineSecurityContext(
         val sample = bars.subList(first, bars.size)
         val windows = intervals.subList(first, intervals.size)
         val runtime = PineRuntime(script, sample, instrument, target.nominalFrame, foreground, background, false, inputs,
-            checkCancelled, this, frameResolution = target, frameWindows = windows, sessionRegular = regular,
+            checkCancelled, this, frameResolution = target, frameWindows = windows, sessionRegular = targetRegular,
             requestOrigin = origin, requestDepth = depth + 1)
         val exporter = PineSecurityExporter(runtime, call.line)
         val data = sample.indices.map { index ->
@@ -368,10 +374,10 @@ internal class PineSecurityContext(
     }
 
     private fun prepareBars(input: List<Candle>, source: Timeframe, instrument: Instrument, acceptPartial: Boolean,
-        checkCancelled: () -> Unit, limit: Int): PreparedBars {
+        checkCancelled: () -> Unit, limit: Int, targetRegular: Boolean = regular): PreparedBars {
         val ordered = if ((1 until input.size).any { input[it - 1].timeMs >= input[it].timeMs })
             input.sortedBy { it.timeMs }.distinctBy { it.timeMs } else input
-        val cursor = PineSecurityWindows(instrument, regular, electronic)
+        val cursor = PineSecurityWindows(instrument, targetRegular, electronic)
         if (!replay || asOf == null) {
             val bars = pineReplaySample(ordered, limit)
             return PreparedBars(bars, { cursor.window(bars.last(), source) }) { bars.map { cursor.window(it, source) } }

@@ -40,6 +40,10 @@ lower = hline(30, "Lower", linestyle=hline.style_dashed)
 fill(upper, lower, color.new(color.blue, 90))
 ```
 
+## 时间和价格锚点
+
+在指标设置中可输入具体价格和时间，也可以点「在图表选取」后点击主图。时间支持 Unix 毫秒时间戳和带时区的日期时间。相同 `group` 与 `inline` 下的一对 `input.time()`、`input.price()` 使用同一次点击。首次添加带 `confirm=true` 的指标时，图表按输入顺序提示选点。保存后，新参数会持久化并触发指标重算。
+
 ## 导入 Pine 库
 
 添加、导入、编辑或恢复指标时，应用会读取指标及各个库的 `import`，从本地和随应用提供的库包解析精确版本，再校验脚本和输入。库包中的 `PineCoders/ConditionalAverages/1` 可离线安装，原始导入路径仍为 `/1`。添加时，编译成功的指标源码和新增库会一起保存到本机目录。编辑、恢复和撤销在校验成功后提交图表配置。缺少的版本会和引用位置一起显示。
@@ -159,10 +163,12 @@ UNITRADING_TA_TRADINGVIEW_LOG="/path/to/tradingview-logs.csv" \
 
 日线和周线优先用 `-clean.pine` 核对完整行情。缺值版会报告两种分位数和 `ta.rci()` 在部分缺值窗口的差异。日志比较携带本次输入 OHLCV，记录平台输出和对应柱号，也单独核对同一批盘中快照的增量计算与重新计算。
 
+每条输出序列必须有至少一个有限的 TradingView 参考值。缺少参考 CSV 时，JVM 测试会明确标记跳过。完整 API 清单、状态和复现命令见 [Pine v6 API Coverage Phase 2](pine-v6-coverage/README.md)。
+
 ## 品种与会话信息
 
 - `syminfo.pointvalue` 和 `syminfo.mincontract` 读取券商期货规格。已保存的美元期货旧规格可由每跳价值、价格刻度及最小张数恢复。缺少可靠规格时返回 `na`。品种类型和交易所共同决定是否使用 CME 会话模板。
 - `syminfo.minmove / syminfo.pricescale` 等于 `syminfo.mintick`。分子和分母使用券商价格编码。相同最小跳动的两套行情可能使用不同的整数对。
 - `syminfo.ticker` 和 `syminfo.tickerid` 沿用券商品种标识。用 `syminfo.root` 和 `syminfo.prefix` 分别读取根代码和前缀。跨品种请求也能解析已识别的首月连续合约别名，例如 `@ES`、`ES1!` 和 `CME_MINI:ES1!`。`syminfo.main_tickerid` 和 `timeframe.main_period` 在跨周期和嵌套请求中保持脚本主上下文。
 - 对使用 CME 模板的期货，`syminfo.session` 在电子盘返回 `regular`，在图表日内常规时段返回 `us_regular`。会话首尾柱和截短柱使用图表时段边界。回放停在时段中间时，当前最右柱仍按会话边界判断。会话布尔值在历史缺值处返回 `false`。
-- 会话边界目前采用芝加哥时区的标准周历和图表 RTH 模板。逐品种节假日、提前收市、股票盘前盘后以及按命名会话请求行情仍属兼容范围之外。`timeframe.isticks` 在现有时间柱上返回 `false`。
+- 会话边界目前采用芝加哥时区的标准周历和图表 RTH 模板。已识别的 CME 期货可通过 `ticker.new()`、`ticker.modify()` 或 `ticker.inherit()` 请求电子盘和美盘常规时段。逐品种节假日、提前收市和股票盘前盘后仍依赖可用的券商行情。`timeframe.isticks` 在现有时间柱上返回 `false`。

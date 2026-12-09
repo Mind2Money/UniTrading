@@ -348,6 +348,7 @@ fun TradingChart(
     val canEditDrawnPine by rememberUpdatedState(chrome.onEditIndicator != null && computedIndicators.any { it.pine != null })
     val currentEditIndicator by rememberUpdatedState(chrome.onEditIndicator)
     val currentPineIds by rememberUpdatedState(activePineIds)
+    val inputAnchorPick by rememberUpdatedState(chrome.onPineInputAnchor)
     val localObjectLayers = remember { ChartObjectLayers(MemorySnapshotStore()) }
     val objectLayers = chrome.objectLayers ?: localObjectLayers
     val objectRanks = objectLayers.forSymbol(instrument.symbol)
@@ -373,6 +374,9 @@ fun TradingChart(
     LaunchedEffect(maximizedPane, focusedPane) {
         if (focusedPane == null) maximizedPane = null
     }
+    LaunchedEffect(chrome.onPineInputAnchor != null) {
+        if (chrome.onPineInputAnchor != null && maximizedPane is ChartPaneTarget.Indicator) maximizedPane = null
+    }
     val showPricePane = focusedPane !is ChartPaneTarget.Indicator
     val panes = when (focusedPane) {
         null -> splitPanes
@@ -385,6 +389,8 @@ fun TradingChart(
     val pineErrors = remember(pineFrame, activeIndicators) {
         activeIndicators.mapIndexedNotNull { index, config -> pineFrame[config.id]?.error?.let { "Pine ${index + 1} · $it" } }
     }
+    val hasPineLogs = pineFrame.values.any { it.result?.logs?.isNotEmpty() == true }
+    var showPineLogs by remember { mutableStateOf(false) }
     val pineScaleValues = remember(pineOverlays, range, slots, candles, periodMs, priceFactor, axis.chartOnly) {
         if (axis.chartOnly) emptyList() else pineOverlayScaleValues(pineOverlays, range, slots, candles, periodMs, priceFactor)
     }
@@ -760,6 +766,34 @@ fun TradingChart(
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2,
                 overflow = TextOverflow.Ellipsis)
         }
+        chrome.pineInputAnchorTitle?.let { title ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("点击图表设置 $title", Modifier.weight(1f).testTag("pine-anchor-prompt"),
+                    style = MaterialTheme.typography.labelMedium)
+                TextButton({ chrome.onCancelPineInputAnchor?.invoke() }, Modifier.testTag("pine-anchor-cancel")) { Text("取消") }
+            }
+        }
+        if (hasPineLogs && chrome.onPineInputAnchor == null) {
+            TextButton({ showPineLogs = true }, Modifier.testTag("chart-pine-logs")) { Text("Pine 日志") }
+        }
+        if (showPineLogs && hasPineLogs) {
+            val entries = remember(pineFrame) {
+                pineFrame.values.asSequence().mapNotNull { it.result }.flatMap { result ->
+                    result.logs.asReversed().asSequence().map { result.title to it }
+                }.take(200).toList().sortedByDescending { it.second.timeMs }
+            }
+            AlertDialog(onDismissRequest = { showPineLogs = false }, title = { Text("Pine 日志") },
+                text = {
+                    LazyColumn(Modifier.heightIn(max = 420.dp).testTag("chart-pine-log-entries")) {
+                        itemsIndexed(entries) { _, (title, entry) ->
+                            Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                                Text("$title · ${entry.level.name} · ${barDateTime(entry.timeMs)}", style = MaterialTheme.typography.labelSmall)
+                                Text(entry.message, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }, confirmButton = { TextButton({ showPineLogs = false }) { Text("关闭") } })
+        }
         if (chrome.chartStyle == ChartStyle.VOLUME_CANDLES && candles.isNotEmpty() && candles.any { it.volume == null }) {
             Text("部分 K 线没有成交量，按默认宽度显示", Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                 .testTag("chart-volume-unavailable"), style = MaterialTheme.typography.labelSmall, color = colors.Muted)
@@ -853,7 +887,7 @@ fun TradingChart(
                                 }
                             }
                         }
-                        .then(drawingLayer?.let { Modifier.drawingCursor(it).drawingInput(it) } ?: Modifier)
+                        .then(drawingLayer?.takeIf { chrome.onPineInputAnchor == null }?.let { Modifier.drawingCursor(it).drawingInput(it) } ?: Modifier)
                         .semantics {
                             contentDescription = "${instrument.name}K线。双指张合缩放，双指移动平移；拖动图表平移；" + (if (locked) "图表已锁定，滚轮前后移动图表；" else "滚轮缩放时间，在右侧价格轴上滚动缩放价格；") + "上下滑动右侧价格轴缩放价格，左右滑动底部时间轴缩放时间。拖动指标窗口上沿调整高度。订单线可拖动预览，线上按钮可平仓或撤单，右键或长按打开同样的操作，从 TP、SL 按钮拖动到目标价设置止盈止损。在空白处点右键或长按可选择订单并打开下单栏。" +
                                 (actions.tradingKeys?.let {
@@ -871,7 +905,7 @@ fun TradingChart(
                         .pointerInput(accountKey, viewKey, size, priceColumn, axis.left, axis.mode, axis.lockRatio) {
                             /** The menu of the order line at [point], or else the plot's own; whether one opened. */
                             fun openChartMenu(point: Offset, touch: Boolean): Boolean {
-                                if (!currentShowPricePane) return false
+                                if (!currentShowPricePane || inputAnchorPick != null) return false
                                 if ((if (axis.left) point.x < left else point.x > right) && point.y in top..currentPlotBottom) { axisPage = 0; axisMenu = true; return true }
                                 if (point.x !in left..right || point.y !in top..currentPlotBottom) return false
                                 val line = lineAt(point, currentTags, currentLines, currentScale, (if (touch) 14 else 8) * density.density)
@@ -897,7 +931,7 @@ fun TradingChart(
                             awaitPointerEventScope {
                                 while (true) {
                                     val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    if (event.type != PointerEventType.Press) continue
+                                    if (event.type != PointerEventType.Press || inputAnchorPick != null) continue
                                     // The drawing layer saw the press first: it opened a drawing's menu, cancelled a placement, or
                                     // took a press on a drawing it holds, whose menu it opens itself when the finger stays.
                                     if (event.changes.any { it.isConsumed }) continue
@@ -982,6 +1016,14 @@ fun TradingChart(
                         }
                         .pointerInput(accountKey, viewKey, size, priceColumn, showHistory, panes.size, axis.left, axis.mode, axis.lockRatio) {
                             detectTapGestures(onTap = { point ->
+                                inputAnchorPick?.let { choose ->
+                                    if (currentShowPricePane && point.x in left..right && point.y in top..currentPlotBottom) {
+                                        val candle = currentVisible.getOrNull(visibleIndex(point.x))
+                                        if (candle != null) choose(candle.timeMs, currentScale.price(point.y, instrument.tickSize) / priceFactor)
+                                    }
+                                    chartTaps.reset()
+                                    return@detectTapGestures
+                                }
                                 val button = currentTags.buttonAt(point, if (compact) 8 * density.density else 0f)
                                 if (button != null) {
                                     chartTaps.reset()
@@ -1057,7 +1099,8 @@ fun TradingChart(
                                         else -> ChartDragMode.NONE
                                     }
                                     val s = currentScale
-                                    val grab = if (mode == ChartDragMode.PLOT) grabAt(point, currentTags, currentLines, s, 22 * density.density, if (compact) 8 * density.density else 0f) else null
+                                    val grab = if (mode == ChartDragMode.PLOT && inputAnchorPick == null)
+                                        grabAt(point, currentTags, currentLines, s, 22 * density.density, if (compact) 8 * density.density else 0f) else null
                                     if (grab != null) {
                                         labelDragOffset = if (grab.onTag) point.y - s.y(grab.line.price) else 0f
                                         drag = LineDrag(grab.line, s, grab.line.price)
@@ -1749,6 +1792,9 @@ class ChartChrome(
     val onIndicatorListCollapsed: ((Boolean) -> Unit)? = null,
     val onIndicatorVisibility: ((String) -> Unit)? = null,
     val onEditIndicator: ((String, String) -> Unit)? = null,
+    val pineInputAnchorTitle: String? = null,
+    val onPineInputAnchor: ((Long, Double) -> Unit)? = null,
+    val onCancelPineInputAnchor: (() -> Unit)? = null,
     val onDeleteIndicator: ((String) -> Unit)? = null,
     val onOpenOrderAt: ((Long) -> Unit)? = null,
     val onDrawingPositionOrder: ((com.unitrading.chart.drawing.Drawing) -> Unit)? = null,

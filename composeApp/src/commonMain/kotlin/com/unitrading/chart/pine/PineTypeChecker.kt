@@ -410,6 +410,7 @@ internal class PineTypeChecker(
         if (path.startsWith("display.")) return type("display")
         if (path.startsWith("text.format_")) return type("text_format")
         if (path.startsWith("position.") || path.startsWith("text.") || path.startsWith("size.") || path.startsWith("settlement_as_close.") ||
+            path.startsWith("adjustment.") || path.startsWith("backadjustment.") ||
             path.startsWith("line.style_") || path.startsWith("label.style_") || path.startsWith("font.family_") ||
             path.startsWith("alert.freq_")) return type("string")
         if (path.startsWith("barmerge.") || path.startsWith("earnings.") || path.startsWith("dividends.") || path.startsWith("splits.") || path.startsWith("order.") || path.startsWith("format.") || path.startsWith("display.") || path.startsWith("extend.") ||
@@ -719,7 +720,7 @@ internal class PineTypeChecker(
             return type("array<$element>")
         }
         if (call.name == "str.split") {
-            requireType(arg("source"), "string", call.line, "str.split 的 source")
+            requireType(arg("string"), "string", call.line, "str.split 的 string")
             requireType(arg("separator"), "string", call.line, "str.split 的 separator")
             return type("array<string>")
         }
@@ -746,10 +747,11 @@ internal class PineTypeChecker(
             val types = collection.kind.substringAfter('<').substringBefore('>').split(',')
             val key = types.getOrElse(0) { "unknown" }; val value = types.getOrElse(1) { "unknown" }
             val operation = call.name.substringAfter('.')
-            if (operation !in setOf("put", "get", "remove", "contains", "size", "clear", "copy", "keys", "values"))
+            if (operation !in setOf("put", "put_all", "get", "remove", "contains", "size", "clear", "copy", "keys", "values"))
                 report("不支持映射方法 $operation", call.line)
             (args["key"] ?: args["index"])?.let { requireType(it, key, call.line, "映射键") }
             if (operation == "put") args["value"]?.let { requireType(it, value, call.line, "映射值") }
+            if (operation == "put_all") requireType(arg("id2"), collection.kind, call.line, "map.put_all 的 id2")
             return when (operation) {
                 "get", "put", "remove" -> type(value, Qualifier.SERIES)
                 "contains" -> type("bool", Qualifier.SERIES)
@@ -841,17 +843,28 @@ internal class PineTypeChecker(
             }
         }
         if (call.name.startsWith("input")) {
-            val kind = when (call.name) { "input.int" -> "int"; "input.float", "input.source" -> "float"; "input.bool" -> "bool"; "input.color" -> "color"; "input.string", "input.text_area", "input.timeframe", "input.session", "input.symbol" -> "string"; else -> arg("defval").kind }
+            val kind = when (call.name) { "input.int", "input.time" -> "int"; "input.float", "input.source", "input.price" -> "float"; "input.bool" -> "bool"; "input.color" -> "color"; "input.string", "input.text_area", "input.timeframe", "input.session", "input.symbol" -> "string"; else -> arg("defval").kind }
             if (call.name == "input.enum" && kind != "unknown" && enumValues.values.none { it.typeName == kind })
                 report("input.enum 需要枚举类型的默认值", call.line)
             val sourceInput = call.name == "input.source" || call.name == "input" && arg("defval").qualifier == Qualifier.SERIES
             args["defval"]?.let { if (kind != "unknown") requireType(it, kind, call.line, "输入默认值"); if (!sourceInput) requireQualifier(it, Qualifier.CONST, call.line, "输入默认值") }
+            if (call.name == "input.time" || call.name == "input.price") {
+                for (name in listOf("title", "tooltip", "inline", "group")) args[name]?.let {
+                    requireType(it, "string", call.line, name)
+                    requireQualifier(it, Qualifier.CONST, call.line, name)
+                }
+                args["confirm"]?.let { requireType(it, "bool", call.line, "confirm"); requireQualifier(it, Qualifier.CONST, call.line, "confirm") }
+                args["active"]?.let { requireType(it, "bool", call.line, "active"); requireQualifier(it, Qualifier.INPUT, call.line, "active") }
+                args["display"]?.let { requireType(it, "display", call.line, "display"); requireQualifier(it, Qualifier.CONST, call.line, "display") }
+            }
             return type(kind, if (sourceInput) Qualifier.SERIES else Qualifier.INPUT)
         }
-        if (call.name == "ticker.modify") {
-            requireType(arg("tickerid"), "string", call.line, "tickerid")
-            args["settlement_as_close"]?.let { requireType(it, "string", call.line, "settlement_as_close") }
-            return type("string", q)
+        if (call.name in pineTickerFunctions) {
+            for ((name, value) in args) {
+                requireType(value, "string", call.line, name)
+                if (name == "backadjustment" || name == "settlement_as_close") requireQualifier(value, Qualifier.SIMPLE, call.line, name)
+            }
+            return type("string", maxOf(q, Qualifier.SIMPLE))
         }
         if (call.name == "ta.pivot_point_levels") {
             requireType(arg("type"), "string", call.line, "type")
@@ -972,6 +985,15 @@ internal class PineTypeChecker(
         if (call.name == "timeframe.change") { requireType(arg("timeframe"), "string", call.line, "timeframe.change 的 timeframe"); return type("bool", Qualifier.SERIES) }
         if (call.name.startsWith("request.")) return type("float", Qualifier.SERIES)
         if (call.name == "runtime.error") { requireType(arg("message"), "string", call.line, "runtime.error 的 message"); return type("void") }
+        if (call.name in pineLogLevels) {
+            val template = if ("formatString" in args) "formatString" else "message"
+            requireType(arg(template), "string", call.line, "${call.name} 的 $template")
+            for ((name, value) in args) if (name.startsWith("arg") &&
+                value.kind !in setOf("int", "float", "bool", "string", "na", "unknown",
+                    "array<int>", "array<float>", "array<bool>", "array<string>"))
+                report("${call.name} 的格式参数需要数值、布尔、字符串或对应的数组", call.line)
+            return type("void")
+        }
         if (call.name in setOf("float", "int")) { numeric("x"); return type(call.name, q) }
         if (call.name == "bool") {
             if (arg("x").kind !in setOf("int", "float", "bool", "na", "unknown")) report("bool() 需要数值或布尔值", call.line)
@@ -1015,12 +1037,13 @@ internal class PineTypeChecker(
             return type("string", q)
         }
         if (call.name.startsWith("str.")) {
-            for (name in listOf("source", "str", "string", "target", "replacement", "separator")) args[name]?.let { requireType(it, "string", call.line, "${call.name} 的 $name") }
+            for (name in listOf("source", "str", "string", "target", "replacement", "separator", "regex")) args[name]?.let { requireType(it, "string", call.line, "${call.name} 的 $name") }
             for (name in listOf("begin_pos", "end_pos", "occurrence", "repeat")) integer(name)
             return when (call.name) {
             "str.contains", "str.startswith", "str.endswith" -> type("bool", q)
             "str.length", "str.pos" -> type("int", q)
             "str.tonumber" -> type("float", q)
+            "str.match" -> type("string", if (q == Qualifier.SERIES) q else Qualifier.SIMPLE)
             else -> type("string", q)
             }
         }
@@ -1051,8 +1074,24 @@ internal class PineTypeChecker(
             args["linestyle"]?.let { requireType(it, "enum", call.line, "plot 的 linestyle") }
             return type("plot", Qualifier.SERIES)
         }
-        if (call.name == "plotcandle") {
+        if (call.name == "plotcandle" || call.name == "plotbar") {
             for (name in listOf("open", "high", "low", "close")) numeric(name)
+            if (call.name == "plotbar") {
+                args["color"]?.let { requireType(it, "color", call.line, "color") }
+                args["title"]?.let { requireType(it, "string", call.line, "title"); requireQualifier(it, Qualifier.CONST, call.line, "title") }
+                args["force_overlay"]?.let { requireType(it, "bool", call.line, "force_overlay"); requireQualifier(it, Qualifier.CONST, call.line, "force_overlay") }
+                integer("precision", Qualifier.INPUT)
+                integer("show_last", Qualifier.INPUT)
+            }
+            return type("void")
+        }
+        if (call.name == "plotarrow") {
+            numeric("series")
+            integer("offset", Qualifier.SIMPLE)
+            for (name in listOf("minheight", "maxheight", "show_last", "precision")) integer(name, Qualifier.INPUT)
+            for (name in listOf("colorup", "colordown")) args[name]?.let { requireType(it, "color", call.line, name) }
+            args["title"]?.let { requireType(it, "string", call.line, "title"); requireQualifier(it, Qualifier.CONST, call.line, "title") }
+            args["force_overlay"]?.let { requireType(it, "bool", call.line, "force_overlay"); requireQualifier(it, Qualifier.CONST, call.line, "force_overlay") }
             return type("void")
         }
         if (call.name == "alertcondition") {

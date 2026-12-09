@@ -54,6 +54,18 @@ internal fun pineResolveSymbol(symbol: String, current: Instrument, available: L
     val id = symbol.trim()
     if (id.isEmpty() || id.equals(current.symbol, ignoreCase = true)) return current
     available.firstOrNull { it.symbol.equals(id, ignoreCase = true) }?.let { return it }
+    if (':' in id) {
+        val exchange = id.substringBefore(':')
+        val ticker = id.substringAfter(':')
+        fun matches(candidate: Instrument): Boolean {
+            if (!candidate.symbol.substringAfter(':').equals(ticker, ignoreCase = true)) return false
+            val product = cmeFuturesProduct(candidate)
+            return exchange.equals(candidate.symbol.substringBefore(':', ""), true) ||
+                exchange.equals(product?.feedPrefix, true) || exchange.equals(candidate.futures?.exchange, true)
+        }
+        current.takeIf(::matches)?.let { return it }
+        available.firstOrNull(::matches)?.let { return it }
+    }
     val product = cmeFuturesProduct(id)?.takeIf { id.isFrontAlias(it.code) } ?: return null
     fun matches(candidate: Instrument): Boolean = candidate.isContinuous &&
         candidate.symbol.isFrontAlias(product.code) && cmeFuturesProduct(candidate) == product

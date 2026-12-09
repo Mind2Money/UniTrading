@@ -69,6 +69,7 @@ internal class PineTextFormats {
                 pineNa(value) -> "NaN"
                 value is Double -> number(value, "", args, charge)
                 value is String || value is Boolean -> value.toString()
+                value is PineArray -> pineCollectionText(value.values, value.values.size, args, charge)
                 value is PineEnumValue -> value.title
                 value is PineColor -> "#" + value.argb.toUInt().rotateLeft(8).toString(16).padStart(8, '0').uppercase()
                 else -> args.error("str.format 暂只支持数值、布尔值、文字、枚举和颜色")

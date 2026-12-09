@@ -1,0 +1,394 @@
+﻿kind,namespace,api,scope,official_declarations,probed_declarations,registered,native_signatures,compile,execute,regression,tradingview,status,missing_parameters,required_locally,regression_evidence,tradingview_evidence,tradingview_diagnostic,notes,probe_count
+annotation,(global),@description,indicator,1,0,parser,0,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+annotation,(global),@enum,indicator,1,0,parser,0,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+annotation,(global),@field,indicator,1,0,parser,0,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+annotation,(global),@function,indicator,1,0,parser,0,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+annotation,(global),@param,indicator,1,0,parser,0,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+annotation,(global),@returns,indicator,1,0,parser,0,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+annotation,(global),@strategy_alert_message,strategy,1,0,parser,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+annotation,(global),@type,indicator,1,0,parser,0,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+annotation,(global),@variable,indicator,1,0,parser,0,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+constant,aggressor,aggressor.buy,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,aggressor,aggressor.sell,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.AED,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.ARS,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.AUD,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.BDT,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.BHD,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.BRL,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.BTC,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.CAD,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.CHF,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.CLP,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.CNY,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.COP,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.CZK,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.DKK,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.EGP,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.ETH,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.EUR,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.GBP,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.HKD,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.HUF,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.IDR,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.ILS,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.INR,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.ISK,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.JPY,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.KES,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.KRW,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.KWD,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.LKR,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.MAD,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.MXN,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.MYR,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.NGN,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.NOK,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.NONE,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.NZD,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.PEN,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.PHP,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.PKR,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.PLN,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.QAR,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.RON,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.RSD,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.RUB,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.SAR,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.SEK,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.SGD,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.THB,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.TND,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.TRY,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.TWD,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.USD,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.USDT,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.VES,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.VND,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,currency,currency.ZAR,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,display,display.pine_screener,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,dividends,dividends.net,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,earnings,earnings.estimate,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,label,label.style_text_outline,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,plot,plot.style_area,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,plot,plot.style_areabr,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,plot,plot.style_stepline_diamond,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,plot,plot.style_steplinebr,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,runtime,runtime.calculation.mode.alert,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,runtime,runtime.calculation.mode.chart,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,scale,scale.left,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,scale,scale.none,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,scale,scale.right,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,strategy,strategy.cash,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+constant,strategy,strategy.commission.cash_per_contract,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+constant,strategy,strategy.commission.cash_per_order,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+constant,strategy,strategy.commission.percent,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+constant,strategy,strategy.direction.all,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+constant,strategy,strategy.direction.long,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+constant,strategy,strategy.direction.short,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+constant,strategy,strategy.fixed,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+constant,strategy,strategy.long,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+constant,strategy,strategy.oca.cancel,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+constant,strategy,strategy.oca.none,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+constant,strategy,strategy.oca.reduce,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+constant,strategy,strategy.percent_of_equity,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+constant,strategy,strategy.short,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+constant,text,text.wrap_auto,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constant,text,text.wrap_none,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+constructor,box,box.new,indicator,2,0,yes,2,mixed,mixed,not_attributed,no_reference,partial,text_wrap,,,,,,4
+constructor,chart.point,chart.point.now,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,price,,,,,2
+constructor,linefill,linefill.new,indicator,1,0,yes,1,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+constructor,ticker,ticker.new,indicator,2,2,yes,1,passed,passed,passed,no_reference,partial,,,tickerRoutesMatchTheSessionAndKeepReplayCutoffs; unavailablePriceModifiersDoNotReadUnmodifiedDailyBars,,,"Supported broker sessions for known futures. Corporate actions, daily settlement toggles and continuous adjustments depend on data.",4
+function,(global),alert,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,The local runtime validates the call and has no alert dispatcher.,2
+function,array,array.binary_search,indicator,2,1,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,3
+function,array,array.binary_search_leftmost,indicator,2,1,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,3
+function,array,array.binary_search_rightmost,indicator,2,1,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,3
+function,array,array.concat,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,partial,id1; id2,,,,,,1
+function,array,array.fill,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,2
+function,array,array.includes,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+function,array,array.indexof,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+function,array,array.insert,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,partial,,index,,,,,2
+function,array,array.lastindexof,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+function,array,array.push,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+function,array,array.set,indicator,1,0,yes,2,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+function,array,array.slice,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,index_from,,,,,2
+function,array,array.sort,indicator,2,1,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,4
+function,array,array.sort_indices,indicator,2,1,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,4
+function,array,array.unshift,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+function,(global),bgcolor,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,display,,,,,,2
+function,(global),box,indicator,1,0,yes,1,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+function,box,box.set_text_wrap,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+function,(global),fill,indicator,3,0,yes,2,mixed,mixed,not_attributed,no_reference,partial,,color,,,,,6
+function,footprint,footprint.buy_volume,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,footprint,footprint.delta,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,realtimeFootprintUpdatesFromTradesWithoutAChangedCandle,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,footprint,footprint.get_row_by_price,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,footprint,footprint.poc,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,footprint,footprint.rows,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,footprint,footprint.sell_volume,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,footprint,footprint.total_volume,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,footprint,footprint.vah,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,footprint,footprint.val,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,(global),indicator,indicator,1,0,yes,1,passed,passed,not_attributed,no_reference,partial,scale,,,,,,1
+function,input,input.enum,indicator,1,0,yes,1,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+function,input,input.price,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,timeAndPriceInputsPairAndReloadAcrossAnAnchorEdit; selectingFromTheChartPersistsBothAnchorsAndUpdatesTheChart; importingAnIndicatorPromptsForItsConfirmedAnchorsInOrder,,,Chart picking and floating-point overrides work. Complex active expressions and TradingView-specific point management are limited.,2
+function,input,input.session,indicator,1,0,yes,1,passed,passed,not_attributed,no_reference,partial,options,,,,,,1
+function,input,input.source,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,confirm,,,,,,2
+function,input,input.time,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,timeAndPriceInputsPairAndReloadAcrossAnAnchorEdit; selectingFromTheChartPersistsBothAnchorsAndUpdatesTheChart; importingAnIndicatorPromptsForItsConfirmedAnchorsInOrder,,,Chart picking and editable timestamps work. Complex active expressions and TradingView-specific point management are limited.,2
+function,(global),label,indicator,1,0,yes,1,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+function,(global),library,indicator,1,0,yes,1,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+function,(global),line,indicator,1,0,yes,1,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+function,(global),linefill,indicator,1,0,yes,1,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+function,log,log.error,indicator,2,2,yes,2,passed,passed,passed,no_reference,partial,,,logsKeepSeverityFormattingAndSpeculativeUpdates,,,"Bounded chart logs across local live updates. TradingView log panel, nested request logging and retention differ.",2
+function,log,log.info,indicator,2,2,yes,2,passed,passed,passed,no_reference,partial,,,logsKeepSeverityFormattingAndSpeculativeUpdates,,,"Bounded chart logs across local live updates. TradingView log panel, nested request logging and retention differ.",2
+function,log,log.warning,indicator,2,2,yes,2,passed,passed,passed,no_reference,partial,,,logsKeepSeverityFormattingAndSpeculativeUpdates,,,"Bounded chart logs across local live updates. TradingView log panel, nested request logging and retention differ.",2
+function,map,map.put,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+function,matrix,matrix.add_col,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,2
+function,matrix,matrix.add_row,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,2
+function,matrix,matrix.fill,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,2
+function,matrix,matrix.set,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+function,matrix,matrix.sort,indicator,2,1,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,4
+function,(global),nz,indicator,6,0,yes,1,passed,failed,not_attributed,no_reference,unverified,,,,,,,6
+function,(global),plot,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,join; trackprice,,,,,,2
+function,(global),plotarrow,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,visualBarsAndArrowsHandleClippingDisplayAndRealtimeRollback,,,Relative scaling uses the available bar series. Pixel-level TradingView normalization and style editing are unverified.,2
+function,(global),plotbar,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,visualBarsAndArrowsHandleClippingDisplayAndRealtimeRollback,,,OHLC rendering and drawing visibility work. Full TradingView style editor and Data Window parity are unverified.,2
+function,(global),plotcandle,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,format; precision,,,,,,2
+function,(global),plotchar,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,format; precision,,,,,,2
+function,(global),plotshape,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,format; precision,,,,,,2
+function,request,request.currency_rate,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,No foreign-exchange conversion feed.,2
+function,request,request.dividends,indicator,1,0,yes,1,mixed,failed,not_attributed,no_reference,unsupported,,field,,,,Registered signature. Runtime rejects it because brokers do not supply the data.,2
+function,request,request.earnings,indicator,1,0,yes,1,mixed,failed,not_attributed,no_reference,unsupported,,field,,,,Registered signature. Runtime rejects it because brokers do not supply the data.,2
+function,request,request.economic,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,No economic data feed.,2
+function,request,request.financial,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,No financial statements feed.,2
+function,request,request.footprint,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume; realtimeFootprintUpdatesFromTradesWithoutAChangedCandle,,,"Real live trades when coverage permits, lower-period reconstruction otherwise. Historical TradingView footprint parity is unverified.",2
+function,request,request.quandl,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,No Nasdaq Data Link feed.,2
+function,request,request.security,indicator,1,0,yes,1,mixed,mixed,passed,no_reference,partial,currency,,confirmedHistoryAndGapsAlignAtHigherBarClose,,,"Supported timeframes, instruments and broker histories only. Currency conversion and unsupported target data are rejected.",2
+function,request,request.security_lower_tf,indicator,1,0,yes,1,mixed,mixed,passed,no_reference,partial,currency,,sameFrameIntrabarsUseTheAppendedChartSourceAfterImplicitClose,,,Requires lower-period data and supported instrument contexts. Currency conversion is unavailable.,2
+function,request,request.seed,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,No Pine Seeds data feed.,2
+function,request,request.splits,indicator,1,0,yes,1,passed,failed,not_attributed,no_reference,unsupported,,,,,,Registered signature. Runtime rejects it because brokers do not supply the data.,2
+function,runtime,runtime.error,indicator,1,0,yes,1,passed,failed,not_attributed,no_reference,unverified,,,,,,,1
+function,str,str.match,indicator,2,2,yes,1,passed,passed,passed,no_reference,partial,,,matchReturnsFirstMatchOrEmptyAndRejectsInvalidPatterns,,,Engine regex dialect and work bounds are local. TradingView regex edge cases remain unverified.,2
+function,(global),strategy,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.cancel,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.cancel_all,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.close,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.close_all,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.commission,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.entry_bar_index,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.entry_comment,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.entry_id,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.entry_price,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.entry_time,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.exit_bar_index,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.exit_comment,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.exit_id,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.exit_price,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.exit_time,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.max_drawdown,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.max_drawdown_percent,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.max_runup,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.max_runup_percent,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.profit,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.profit_percent,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.closedtrades.size,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.convert_to_account,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.convert_to_symbol,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.default_entry_qty,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.entry,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.exit,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.opentrades.commission,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.opentrades.entry_bar_index,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.opentrades.entry_comment,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.opentrades.entry_id,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.opentrades.entry_price,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.opentrades.entry_time,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.opentrades.max_drawdown,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.opentrades.max_drawdown_percent,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.opentrades.max_runup,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.opentrades.max_runup_percent,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.opentrades.profit,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.opentrades.profit_percent,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.opentrades.size,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.order,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.risk.allow_entry_in,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.risk.max_cons_loss_days,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.risk.max_drawdown,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.risk.max_intraday_filled_orders,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.risk.max_intraday_loss,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,strategy,strategy.risk.max_position_size,strategy,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,0
+function,(global),string,indicator,4,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,4
+function,syminfo,syminfo.prefix,indicator,2,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,2
+function,syminfo,syminfo.ticker,indicator,2,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,2
+function,(global),table,indicator,1,0,no,0,not_run,not_run,not_attributed,no_reference,unsupported,,,,,,,0
+function,table,table.cell_set_bgcolor,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,bgcolor,,,,,2
+function,table,table.cell_set_height,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,height,,,,,2
+function,table,table.cell_set_text,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,text,,,,,2
+function,table,table.cell_set_text_color,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,text_color,,,,,2
+function,table,table.cell_set_text_halign,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,text_halign,,,,,2
+function,table,table.cell_set_text_size,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,text_size,,,,,2
+function,table,table.cell_set_text_valign,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,text_valign,,,,,2
+function,table,table.cell_set_tooltip,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,tooltip,,,,,2
+function,table,table.cell_set_width,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,width,,,,,2
+function,table,table.delete,indicator,1,0,yes,1,passed,failed,not_attributed,no_reference,unverified,,,,,,,1
+function,table,table.set_bgcolor,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,bgcolor,,,,,2
+function,table,table.set_border_color,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,border_color,,,,,2
+function,table,table.set_border_width,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,border_width,,,,,2
+function,table,table.set_frame_color,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,frame_color,,,,,2
+function,table,table.set_frame_width,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,frame_width,,,,,2
+function,ticker,ticker.heikinashi,indicator,2,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,2
+function,ticker,ticker.inherit,indicator,2,2,yes,1,passed,passed,passed,no_reference,partial,,,tickerRoutesMatchTheSessionAndKeepReplayCutoffs,,,Preserves supported session and pricing modifiers. No non-standard chart feed or cross-currency conversion.,2
+function,ticker,ticker.kagi,indicator,4,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,4
+function,ticker,ticker.linebreak,indicator,2,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,2
+function,ticker,ticker.modify,indicator,2,2,yes,1,passed,passed,passed,no_reference,partial,,,tickerRoutesMatchTheSessionAndKeepReplayCutoffs; unavailablePriceModifiersDoNotReadUnmodifiedDailyBars,,,Selects real supported broker sessions. Unavailable adjustment and daily settlement series are rejected.,4
+function,ticker,ticker.pointfigure,indicator,2,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,2
+function,ticker,ticker.renko,indicator,2,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,4
+function,ticker,ticker.standard,indicator,2,2,yes,1,passed,passed,passed,no_reference,partial,,,tickerRoutesMatchTheSessionAndKeepReplayCutoffs,,,Strips UniTrading ticker modifiers. Non-standard TradingView chart data is outside this engine.,3
+function,timeframe,timeframe.change,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,partial,,timeframe,,,,,2
+function,volume_row,volume_row.buy_volume,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,volume_row,volume_row.delta,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,volume_row,volume_row.down_price,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,volume_row,volume_row.has_buy_imbalance,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,volume_row,volume_row.has_sell_imbalance,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,volume_row,volume_row.sell_volume,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,volume_row,volume_row.total_volume,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+function,volume_row,volume_row.up_price,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+keyword,(global),as,indicator,1,0,parser,0,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+keyword,(global),export,indicator,1,0,parser,0,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+keyword,(global),import,indicator,1,0,parser,0,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+keyword,(global),once,indicator,1,0,parser,0,not_run,not_run,not_attributed,no_reference,unverified,,,,,,,0
+method,array,array.binary_search,indicator,2,1,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,3
+method,array,array.binary_search_leftmost,indicator,2,1,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,3
+method,array,array.binary_search_rightmost,indicator,2,1,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,3
+method,array,array.concat,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,partial,id2,,,,,,1
+method,array,array.fill,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,2
+method,array,array.includes,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+method,array,array.indexof,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+method,array,array.insert,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,2
+method,array,array.lastindexof,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+method,array,array.push,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+method,array,array.set,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+method,array,array.slice,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,array,array.sort,indicator,2,1,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,4
+method,array,array.sort_indices,indicator,2,1,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,4
+method,array,array.unshift,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+method,box,box.set_text_wrap,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+method,footprint,footprint.buy_volume,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,footprint,footprint.delta,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,realtimeFootprintUpdatesFromTradesWithoutAChangedCandle,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,footprint,footprint.get_row_by_price,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,footprint,footprint.poc,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,footprint,footprint.rows,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,footprint,footprint.sell_volume,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,footprint,footprint.total_volume,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,footprint,footprint.vah,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,footprint,footprint.val,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,map,map.put,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+method,matrix,matrix.add_col,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,2
+method,matrix,matrix.add_row,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,2
+method,matrix,matrix.fill,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,2
+method,matrix,matrix.set,indicator,1,0,yes,1,failed,not_run,not_attributed,no_reference,unverified,,,,,,,1
+method,matrix,matrix.sort,indicator,2,1,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,4
+method,table,table.cell_set_bgcolor,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,table,table.cell_set_height,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,table,table.cell_set_text,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,table,table.cell_set_text_color,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,table,table.cell_set_text_halign,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,table,table.cell_set_text_size,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,table,table.cell_set_text_valign,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,table,table.cell_set_tooltip,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,table,table.cell_set_width,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,table,table.delete,indicator,1,0,yes,1,passed,failed,not_attributed,no_reference,unverified,,,,,,,1
+method,table,table.set_bgcolor,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,table,table.set_border_color,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,table,table.set_border_width,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,table,table.set_frame_color,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,table,table.set_frame_width,indicator,1,0,yes,1,mixed,mixed,not_attributed,no_reference,unverified,,,,,,,2
+method,volume_row,volume_row.buy_volume,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,volume_row,volume_row.delta,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,volume_row,volume_row.down_price,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,volume_row,volume_row.has_buy_imbalance,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,volume_row,volume_row.has_sell_imbalance,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,volume_row,volume_row.sell_volume,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,volume_row,volume_row.total_volume,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+method,volume_row,volume_row.up_price,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume,,,Depends on available live trades or lower-period reconstruction. TradingView values are unverified.,1
+variable,(global),aggressor_side,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,(global),ask,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,"Requires a TradingView 1T chart, which is unavailable here.",1
+variable,(global),bid,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,"Requires a TradingView 1T chart, which is unavailable here.",1
+variable,dividends,dividends.future_amount,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,dividends,dividends.future_ex_date,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,dividends,dividends.future_pay_date,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,earnings,earnings.future_eps,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,earnings,earnings.future_period_end_time,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,earnings,earnings.future_revenue,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,earnings,earnings.future_time,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,runtime,runtime.calculation.mode,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,session,session.islastbar,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,Requires a bar that reaches the known session end. Calendar and missing-last-bar behavior depend on the feed.,1
+variable,session,session.islastbar_regular,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,Requires a bar that reaches the known regular session end. Holidays and shortened sessions depend on the feed.,1
+variable,session,session.ispostmarket,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,"CME futures model. This flag returns false, without equity postmarket session data.",1
+variable,session,session.ispremarket,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,"CME futures model. This flag returns false, without equity premarket session data.",1
+variable,strategy,strategy.account_currency,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.avg_losing_trade,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.avg_losing_trade_percent,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.avg_trade,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.avg_trade_percent,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.avg_winning_trade,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.avg_winning_trade_percent,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.closedtrades,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.closedtrades.first_index,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.equity,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.eventrades,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.grossloss,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.grossloss_percent,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.grossprofit,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.grossprofit_percent,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.initial_capital,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.losstrades,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.margin_liquidation_price,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.max_contracts_held_all,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.max_contracts_held_long,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.max_contracts_held_short,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.max_drawdown,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.max_drawdown_percent,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.max_runup,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.max_runup_percent,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.netprofit,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.netprofit_percent,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.openprofit,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.openprofit_percent,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.opentrades,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.opentrades.capital_held,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.position_avg_price,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.position_entry_name,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.position_size,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,strategy,strategy.wintrades,strategy,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,Strategy engine outside scope.,1
+variable,syminfo,syminfo.basecurrency,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.country,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.current_contract,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.description,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.employees,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.expiration_date,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.industry,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.isin,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.main_tickerid,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,mainContextRemainsStableInCrossSymbolRequests,,,"Uses the original UniTrading chart symbol, without all TradingView feed modifiers.",1
+variable,syminfo,syminfo.mincontract,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,futuresMetadataAndQualifiers,,,Uses broker futures specifications when available. Unknown product metadata returns na.,1
+variable,syminfo,syminfo.pointvalue,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,futuresMetadataAndQualifiers,,,Uses broker futures specifications when available. Unknown product metadata returns na.,1
+variable,syminfo,syminfo.prefix,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,futuresMetadataAndQualifiers,,,Uses the broker exchange and configured futures catalog.,1
+variable,syminfo,syminfo.recommendations_buy,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.recommendations_buy_strong,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.recommendations_date,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.recommendations_hold,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.recommendations_sell,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.recommendations_sell_strong,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.recommendations_total,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.sector,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.session,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,prefixedRthContractKeepsTheSubsessionAndItsShortFinalHour,,,CME regular and us_regular mapped. Other exchange-specific sessions depend on the feed.,1
+variable,syminfo,syminfo.shareholders,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.shares_outstanding_float,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.shares_outstanding_total,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.target_price_average,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.target_price_date,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.target_price_estimates,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.target_price_high,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.target_price_low,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.target_price_median,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1
+variable,syminfo,syminfo.tickerid,indicator,1,1,yes,1,passed,passed,passed,no_reference,partial,,,futuresMetadataAndQualifiers,,,"Uses the active UniTrading broker symbol, without all TradingView feed modifiers.",1
+variable,syminfo,syminfo.timezone,indicator,1,1,yes,1,passed,passed,not_attributed,no_reference,partial,,,,,,Exchange zone is available for recognized contracts. Other products depend on mapped metadata.,1
+variable,syminfo,syminfo.volumetype,indicator,1,0,no,0,failed,not_run,not_attributed,no_reference,unsupported,,,,,,,1

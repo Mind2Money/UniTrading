@@ -386,12 +386,12 @@ internal class PineLexer(private val source: String) {
     private fun fail(message: String): Nothing = throw PineException(message, line)
 }
 
-private val declarationTypes = setOf("int", "float", "bool", "string", "color", "line", "label", "box", "table",
+internal val declarationTypes = setOf("int", "float", "bool", "string", "color", "line", "label", "box", "table",
     "footprint", "volume_row", "chart.point", "polyline", "linefill")
 private val reassignmentOperators = setOf(":=", "+=", "-=", "*=", "/=", "%=")
 private val arithmeticOperators = setOf("+", "-", "*", "/", "%")
 internal val pineCallNamespaces = setOf(
-    "array", "box", "chart", "color", "input", "label", "line", "linefill", "map", "math", "matrix",
+    "array", "box", "chart", "color", "input", "label", "line", "linefill", "log", "map", "math", "matrix",
     "polyline", "request", "runtime", "str", "ta", "table", "ticker", "timeframe", "footprint", "volume_row",
 )
 private val unsupportedWords = setOf("import", "export")

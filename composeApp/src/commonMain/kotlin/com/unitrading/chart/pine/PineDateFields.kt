@@ -43,15 +43,34 @@ internal fun pineIsoWeek(date: LocalDateTime): Int {
 }
 
 internal val pineTimestampFields = listOf("year", "month", "day", "hour", "minute", "second")
+private val pineWrittenDate = Regex("""(?i)^(\d{1,2})\s+([a-z]{3})\s+(\d{4})(?:\s+(\d{1,2}):(\d\d)(?::(\d\d))?)?(?:\s+(.+))?$""")
+private val pineIsoDateTime = Regex("""^(\d{4}-\d{2}-\d{2})[ T](\d{1,2}):(\d\d)(?::(\d\d))?(?:\s*(.+))?$""")
+private val pineOffsetSuffix = Regex("""^([+-]\d\d)(\d\d)$""")
+private val pineShortMonths = "jan feb mar apr may jun jul aug sep oct nov dec".split(' ')
+
+internal fun pineTimestampText(text: String): Long? {
+    val source = text.trim()
+    return runCatching { Instant.parse(source).toEpochMilliseconds() }.getOrNull()
+        ?: runCatching { LocalDate.parse(source).atMidnight().toInstant(TimeZone.UTC).toEpochMilliseconds() }.getOrNull()
+        ?: runCatching {
+            val written = pineWrittenDate.matchEntire(source)
+            val iso = if (written == null) pineIsoDateTime.matchEntire(source) ?: return null else null
+            val date = if (written == null) LocalDate.parse(iso!!.groupValues[1]) else {
+                val month = pineShortMonths.indexOf(written.groupValues[2].lowercase()) + 1
+                LocalDate(written.groupValues[3].toInt(), month, written.groupValues[1].toInt())
+            }
+            val time = (written?.groupValues?.drop(4) ?: iso!!.groupValues.drop(2))
+            val zone = time[3].ifEmpty { "UTC" }.replace(pineOffsetSuffix, "$1:$2")
+            LocalDateTime(date.year, date.month, date.day, time[0].toIntOrNull() ?: 0, time[1].toIntOrNull() ?: 0, time[2].toIntOrNull() ?: 0)
+                .toInstant(pineTimeZone(zone, TimeZone.UTC, PineArgs())).toEpochMilliseconds()
+        }.getOrNull()
+}
 
 internal fun pineTimestamp(args: PineArgs, defaultZone: TimeZone): Double {
     val prefix = args["component0"] as? String
     if (args.has("dateString") || prefix != null && !args.has("component1")) {
         val text = args.text("dateString", prefix.orEmpty())
-        return runCatching { Instant.parse(text).toEpochMilliseconds() }.getOrElse {
-            runCatching { LocalDate.parse(text).atMidnight().toInstant(TimeZone.UTC).toEpochMilliseconds() }
-                .getOrElse { args.error("timestamp 的日期字符串须使用 ISO 格式") }
-        }.toDouble()
+        return pineTimestampText(text)?.toDouble() ?: args.error("timestamp 的日期字符串无效")
     }
     val zone = pineTimeZone(args.text("timezone", prefix.orEmpty()), defaultZone, args)
     val components = pineTimestampFields.mapIndexed { index, field ->

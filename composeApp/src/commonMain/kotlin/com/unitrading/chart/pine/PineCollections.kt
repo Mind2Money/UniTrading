@@ -25,6 +25,7 @@ internal val pineMatrixNumerical = setOf("det", "inv", "pinv", "pow", "rank", "e
 
 internal val pineCollectionSignatures: Map<String, PineSignature> = mapOf(
     "map.put" to pineSignature(3, "id", "key", "value"),
+    "map.put_all" to pineSignature(2, "id", "id2"),
     "map.get" to pineSignature(2, "id", "key"),
     "map.remove" to pineSignature(2, "id", "key"),
     "map.contains" to pineSignature(2, "id", "key"),
@@ -147,6 +148,19 @@ internal class PineCollections(private val objects: PineObjects) {
                         }
                         val previous = data.put(key!!, args["value"])
                         previous ?: if (ref.valueType == "bool") false else null
+                    }
+                    "put_all" -> {
+                        val sourceRef = args["id2"] as? PineMapRef ?: args.error("map.put_all 需要有效的源映射")
+                        if (sourceRef.typeName != ref.typeName) args.error("map.put_all 的映射类型必须相同")
+                        if (sourceRef == ref) return null
+                        val source = maps[sourceRef] ?: args.error("源映射不存在")
+                        charge(source.size * 2)
+                        val added = source.keys.count { it !in data }
+                        if (data.size + added > MAX_MAP_SIZE || elements + added > MAX_COLLECTION_ELEMENTS)
+                            args.error("映射容量超过限制")
+                        data.putAll(source)
+                        elements += added
+                        null
                     }
                     "remove" -> {
                         val exists = data.containsKey(key); val previous = data.remove(key)

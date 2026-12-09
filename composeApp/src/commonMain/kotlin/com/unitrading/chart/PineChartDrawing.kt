@@ -648,9 +648,16 @@ internal fun DrawScope.drawPineVisuals(
                 val wick = plot.wickColors.getOrNull(index).visibleColor()
                 val border = plot.borderColors.getOrNull(index).visibleColor()
                 if (fill == null && wick == null && border == null) continue
-                if (!geometryBudget.take(6)) break
+                if (!geometryBudget.take(if (plot.ohlcBar) 3 else 6)) break
                 val px = x(index.toDouble()); val openY = y(open); val closeY = y(close)
                 if (!px.isFinite() || !openY.isFinite() || !closeY.isFinite()) continue
+                if (plot.ohlcBar) {
+                    val color = Color(fill ?: continue)
+                    segment(px, y(high), px, y(low), color, width)
+                    segment(px - half, openY, px, openY, color, width)
+                    segment(px, closeY, px + half, closeY, color, width)
+                    continue
+                }
                 wick?.let { segment(px, y(high), px, y(low), Color(it), width) }
                 val a = minOf(openY, closeY); val b = maxOf(maxOf(openY, closeY), a + 1f)
                 fill?.let { rect(Color(it), px - half, a, px + half, b) }
@@ -699,6 +706,24 @@ internal fun DrawScope.drawPineVisuals(
             for (i in firstMark..visibleMarks.last) {
                 val mark = result.marks[i]
                 if (site != null && mark.siteId != site) continue
+                if (mark.arrow != null) {
+                    val ink = mark.color.visibleColor()?.let(::Color) ?: continue
+                    val px = x(mark.index.toDouble())
+                    val up = mark.shape == PineShape.ARROW_UP
+                    val direction = if (up) 1f else -1f
+                    val height = mark.size
+                    val gap = 2.dp.toPx()
+                    val tip = if (mark.onPrice) y(mark.value) + direction * gap
+                        else if (up) bottom - height - gap else top + height + gap
+                    if (!inMarkerWindow(px, tip, height + gap)) continue
+                    val stem = tip + direction * height
+                    val head = minOf(8f, height * .6f)
+                    val shoulder = tip + direction * head
+                    segment(px, tip, px, stem, ink, 1.5f)
+                    segment(px, tip, px - head * .55f, shoulder, ink, 1.5f)
+                    segment(px, tip, px + head * .55f, shoulder, ink, 1.5f)
+                    continue
+                }
                 drawMarkerIn(this@drawPineVisuals, x(mark.index.toDouble()), mark.value, mark.location, mark.shape,
                     mark.color, mark.size, mark.onPrice, markLayouts[i], y, hitBounds)
             }

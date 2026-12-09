@@ -1,6 +1,7 @@
 package com.unitrading.chart.pine
 
 private const val MAX_LINKED_LIBRARIES = 64
+internal val pineLibrarySignature = pineSignature(1, "title", "overlay", "dynamic_requests")
 private const val MAX_LINKED_LIBRARY_SOURCE = 8 * MAX_PINE_SOURCE_LENGTH
 internal const val MAX_LOCAL_LIBRARY_SOURCE = 24 * MAX_PINE_SOURCE_LENGTH
 
@@ -193,7 +194,7 @@ private class PineLibraryLinker(private val libraries: Map<String, String>, sour
                 .filter { it.name in setOf("library", "indicator", "strategy") && !it.isMethod }
             val header = declarations.singleOrNull()?.takeIf { it.name == "library" && sourceStatements.firstOrNull()?.line == it.line }
                 ?: throw PineException("库源码须以 library(…) 声明开始", offset + 1)
-            val arguments = bindPineArguments(header, pineSignature(1, "title", "overlay", "dynamic_requests"))
+            val arguments = bindPineArguments(header, pineLibrarySignature)
                 .zip(header.arguments.map { it.value }).toMap()
             val title = (arguments["title"] as? PineExpr.Literal)?.value
             if (title != path.split('/')[1]) throw PineException("library 的名称须与导入路径中的库名一致", header.line)

@@ -135,6 +135,8 @@ internal class PineRuntime(
     private val chartContext: PineChartContext = PineChartContext.wholeFeed(candles),
 ) {
     private val executionTime = security?.asOf ?: Clock.System.now().toEpochMilliseconds()
+    private var logs = PineLogs()
+    private var regex: PineRegex? = null
     private object NoBranch
     private class Scope(val parent: Scope?, val key: String, val numbers: Set<String>, val historyVariables: Set<String>) {
         val variables = mutableMapOf<String, Series>()
@@ -515,7 +517,7 @@ internal class PineRuntime(
     fun result(): PineResult {
         checkCancelled()
         return visuals.result(script.title, objects.snapshot()).copy(priceTables = tables.snapshot(true), paneTables = tables.snapshot(false), valueFormat = script.valueFormat, precision = script.precision,
-            explicitPlotZorder = script.explicitPlotZorder, behindChart = script.behindChart)
+            explicitPlotZorder = script.explicitPlotZorder, behindChart = script.behindChart, logs = logs.snapshot())
     }
 
     private val targetScopes = mutableMapOf<String, Scope>()
@@ -550,6 +552,8 @@ internal class PineRuntime(
             nextSecurity?.regular ?: sessionRegular, requestOrigin, requestDepth, chartContext)
         copy.functions = functions.checkpoint()
         copy.textFormats = textFormats
+        copy.logs = logs
+        copy.regex = regex
         copy.objects = objects.checkpoint()
         val (newArrays, references) = arrays.checkpoint(copy.objects)
         copy.arrays = newArrays
@@ -1416,6 +1420,7 @@ internal class PineRuntime(
             }
             "timestamp" -> return pineTimestamp(args, exchangeTimeZone)
             "str.format" -> return formatting().format(args, charge)
+            "str.match" -> return (regex ?: PineRegex().also { regex = it }).match(args, charge)
             "str.tostring" -> when (val value = args["value"]) {
                 is PineArray -> return pineCollectionText(value.values, value.values.size, args, charge)
                 is PineMatrixRef -> return collections.text(value, args, charge)
@@ -1430,11 +1435,17 @@ internal class PineRuntime(
             "timeframe.from_seconds" -> return pineFrameFromSeconds(args.integer("seconds", 1, Int.MIN_VALUE, Int.MAX_VALUE))
             "timeframe.change" -> return timeframeChanged(args.text("timeframe"), call.line)
             "runtime.error" -> throw PineException(args.text("message"), call.line)
-            "ticker.modify" -> {
-                val settlement = args.text("settlement_as_close", "default")
-                if (settlement !in setOf("default", "on")) args.error("当前行情源不提供独立的结算价与收盘价切换")
-                // Daily requests use the close stored by the active market data provider.
-                return args.text("tickerid")
+            in pineLogLevels -> {
+                val state = states[bar]
+                val message = if (args.has("formatString")) formatting().format(args, charge) else args.text("message")
+                logs.add(pineLogLevels.getValue(name), if (state.realtime) security?.asOf ?: candle.timeMs else candle.timeMs,
+                    message, state.realtime)
+                return null
+            }
+            in pineTickerFunctions -> {
+                val prefix = marketContext.prefix
+                val standard = if (prefix.isEmpty() || ':' in instrument.symbol) instrument.symbol else "$prefix:${instrument.symbol}"
+                return pineTickerCall(name, args, instrument.symbol, pineNamedSession(), standard)
             }
             "request.earnings", "request.dividends", "request.splits" ->
                 throw PineException("当前行情源不提供财报、分红或拆股数据，无法使用此锚点", call.line)
@@ -1529,8 +1540,10 @@ internal class PineRuntime(
         val lower = call.name == "request.security_lower_tf"
         val names = script.arguments.getValue(call.id)
         fun argument(name: String) = call.arguments.getOrNull(names.indexOf(name))?.value
-        val symbol = eval(requireNotNull(argument("symbol")), scope) as? String
+        val tickerId = eval(requireNotNull(argument("symbol")), scope) as? String
             ?: throw PineException("request.security 的品种必须是字符串", call.line)
+        val ticker = pineTicker(tickerId)
+        val symbol = ticker.symbol
         val text = eval(requireNotNull(argument("timeframe")), scope) as? String
             ?: throw PineException("request.security 的周期必须是字符串", call.line)
         val target = if (text.isBlank()) currentResolution else parseResolution(text)
@@ -1551,12 +1564,17 @@ internal class PineRuntime(
             return if (lower) intrabarArrays(call, scope, emptyList(), invalid = true)
                 else script.securityTypes["${scope.key}:${call.id}"].pineMissingValue()
         }
+        ticker.validatePrices(requestedInstrument, target, call.line)
+        val inheritedRegular = sessionRegular && (':' !in symbol || symbol == instrument.symbol)
+        val targetRegular = ticker.regular(requestedInstrument, inheritedRegular, call.line)
+        val alternateFeed = if (targetRegular != (security?.regular ?: sessionRegular))
+            pineSessionFeedKey(requestedInstrument.symbol, targetRegular) else null
         val gaps = argument("gaps")?.let { eval(it, scope) } ?: PineBarMerge.GAPS_OFF
         val lookahead = argument("lookahead")?.let { eval(it, scope) } ?: PineBarMerge.LOOKAHEAD_OFF
         if ((gaps != PineBarMerge.GAPS_ON && gaps != PineBarMerge.GAPS_OFF) ||
             (lookahead != PineBarMerge.LOOKAHEAD_ON && lookahead != PineBarMerge.LOOKAHEAD_OFF))
             throw PineException("request.security 的 gaps 或 lookahead 参数无效", call.line)
-        val same = requestedInstrument.symbol == instrument.symbol &&
+        val same = requestedInstrument.symbol == instrument.symbol && targetRegular == sessionRegular &&
             (target == currentResolution || frameResolution == null && !target.aggregated && target.nominalFrame == timeframe)
         if (script.dynamicRequests && !lower && same && barsCount == 0) return eval(expression, scope)
         if (requestDepth >= MAX_PINE_REQUEST_DEPTH) throw PineException("跨周期请求嵌套层数超过限制", call.line)
@@ -1572,17 +1590,19 @@ internal class PineRuntime(
             }
             if (unsupported) throw PineException("跨周期表达式暂不支持引用可变或循环局部变量", call.line)
         }
-        val data = security ?: if (same) localSecurity else throw PineSecurityPending(target.sourceFrame)
+        val data = security ?: if (same) localSecurity else throw PineSecurityPending(target.sourceFrame, alternateFeed)
         val origin = requestOrigin ?: localRequestOrigin
         if (lower) {
             val rows = data.intrabars(script, call, scope.key, requestedInstrument, timeframe, candles, bar, states[bar],
                 target, expression, chartForeground, chartBackground, inputOverrides, checkCancelled, origin, requestDepth, chartInstrument = instrument,
-                sameContext = same, barsCount = barsCount, chartIntervals = frameWindows)
+                sameContext = same, barsCount = barsCount, chartIntervals = frameWindows,
+                targetRegular = targetRegular, alternateFeed = alternateFeed)
             return intrabarArrays(call, scope, rows)
         }
         val result = data.value(script, call, scope.key, requestedInstrument, timeframe, candles, bar, states[bar], target, expression,
             gaps as PineBarMerge, lookahead as PineBarMerge, chartForeground, chartBackground, inputOverrides, checkCancelled, origin, requestDepth,
-            chartInstrument = instrument, barsCount = barsCount, chartSource = candles.takeIf { same }, chartIntervals = frameWindows)
+            chartInstrument = instrument, barsCount = barsCount, chartSource = candles.takeIf { same }, chartIntervals = frameWindows,
+            targetRegular = targetRegular, alternateFeed = alternateFeed)
         return receiveSecurityValue(result, call.line)
     }
 
@@ -1663,6 +1683,8 @@ internal class PineRuntime(
             }
             "color" -> args.color("defval")?.let(::PineColor)
             "enum" -> args["defval"] as? PineEnumValue ?: args.error("input.enum 需要枚举默认值")
+            "time" -> args.number("defval").also { if (pineInputTimeMillis(it) == null) args.error("input.time 需要有效的时间戳") }
+            "price" -> args.number("defval").also { if (!it.isFinite()) args.error("input.price 需要有限数值") }
             "int", "float", "source" -> {
                 val value = args.number("defval")
                 if (kind == "int" && value.isFinite() && value % 1.0 != 0.0) args.error("input.int 需要整数默认值")

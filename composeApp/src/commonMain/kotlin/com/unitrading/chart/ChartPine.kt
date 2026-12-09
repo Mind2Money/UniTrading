@@ -141,7 +141,7 @@ internal class ChartPineState(private val scope: CoroutineScope) {
                     try {
                         outcome(session.update(history, input.live, input.confirmed, security, chart = input.chart))
                     } catch (pending: PineSecurityPending) {
-                        val symbol = pending.symbol?.let { "$it " }.orEmpty()
+                        val symbol = pending.symbol?.let { "${com.unitrading.chart.pine.pineSessionFeed(it)?.symbol ?: it} " }.orEmpty()
                         outcome(message = "正在读取 $symbol${pending.frame.label} 跨周期数据")
                     } catch (failure: PineException) {
                         outcome(message = failure.message)
@@ -244,14 +244,24 @@ internal fun pineSampleOffset(sample: List<Candle>, current: List<Candle>): Int?
 internal class ChartPinePanel(val result: PineResult, val offset: Int) {
     val title: String get() = result.title
     fun local(range: IntRange): IntRange = if (range.isEmpty()) IntRange.EMPTY else (range.first - offset)..(range.last - offset)
-    fun readout(index: Int, instrument: Instrument): IndicatorReadout = IndicatorReadout(title, result.plots.asSequence()
-        .filter { it.displayed || it.dataWindow }.take(6).map { plot ->
+    fun readout(index: Int, instrument: Instrument): IndicatorReadout {
+        fun hex(color: Int?) = color?.takeIf { it ushr 24 != 0 }
+            ?.let { "#" + (it and 0xFFFFFF).toString(16).padStart(6, '0') }.orEmpty()
+        val lines = result.plots.asSequence().filter { it.displayed || it.dataWindow }.map { plot ->
             val dataIndex = index - offset - plot.offset
             val value = plot.values.getOrNull(dataIndex) ?: Double.NaN
-            val color = plot.colors.getOrNull(dataIndex)
-            val hex = color?.takeIf { it ushr 24 != 0 }?.let { "#" + (it and 0xFFFFFF).toString(16).padStart(6, '0') }
-            formatPineResultValue(value, result, instrument, plot) to hex.orEmpty()
-        }.toList())
+            formatPineResultValue(value, result, instrument, plot) to hex(plot.colors.getOrNull(dataIndex))
+        }
+        val bars = result.candlePlots.asSequence().filter { it.statusLine }.flatMap { bar ->
+            val dataIndex = index - offset
+            sequenceOf(bar.opens, bar.highs, bar.lows, bar.closes).map { values ->
+                val value = values.getOrNull(dataIndex) ?: Double.NaN
+                formatPineResultValue(value, result, instrument, valueFormat = bar.valueFormat, valuePrecision = bar.precision) to
+                    hex(bar.colors.getOrNull(dataIndex))
+            }
+        }
+        return IndicatorReadout(title, (lines + bars).take(6).toList())
+    }
 
     fun candleColor(index: Int): Color? = result.barColors.getOrNull(index - offset)?.takeIf { it ushr 24 != 0 }?.let(::Color)
 
@@ -322,10 +332,11 @@ internal fun formatPineNumber(value: Double): String = when {
 private fun formatPinePrice(value: Double, instrument: Instrument): String =
     pinePriceUnits(value, pinePriceFactor(instrument))?.let(instrument::formatPrice) ?: "—"
 
-internal fun formatPineResultValue(value: Double, result: PineResult, instrument: Instrument, plot: PinePlot? = null): String {
+internal fun formatPineResultValue(value: Double, result: PineResult, instrument: Instrument, plot: PinePlot? = null,
+    valueFormat: String? = plot?.valueFormat, valuePrecision: Int? = plot?.precision): String {
     if (!value.isFinite()) return "—"
-    val format = plot?.valueFormat ?: result.valueFormat
-    val precision = plot?.precision ?: result.precision
+    val format = valueFormat ?: result.valueFormat
+    val precision = valuePrecision ?: result.precision
     fun fixed(number: Double, digits: Int): String {
         val factor = 10.0.pow(digits.toDouble())
         val scaled = number * factor

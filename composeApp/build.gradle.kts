@@ -107,6 +107,14 @@ val stageTradovateLoginHost = tasks.register<Copy>("stageTradovateLoginHost") {
     into(desktopAppResources.map { it.dir("tradovate-login/1.1.1") })
 }
 val desktopTestCompilation = kotlin.targets.getByName("desktop").compilations.getByName("test")
+tasks.register<JavaExec>("pineV6Coverage") {
+    group = "verification"
+    description = "Extract native Pine signatures and execute local API coverage probes"
+    dependsOn("desktopTestClasses")
+    classpath = files(desktopTestCompilation.output.allOutputs, desktopTestCompilation.runtimeDependencyFiles)
+    mainClass.set("com.unitrading.chart.pine.PineV6CoverageAudit")
+    workingDir(rootDir)
+}
 tasks.register<JavaExec>("tradovateReadOnlyLoginProbe") {
     group = "verification"
     description = "Explicit Demo-only browser login diagnostic; all order routes are blocked."

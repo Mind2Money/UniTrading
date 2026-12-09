@@ -3,6 +3,7 @@ package com.unitrading.chart.pine
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Timeframe
 import java.io.File
+import org.junit.Assume.assumeTrue
 import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
@@ -73,6 +74,7 @@ private class CaptureComparison(private val probe: PineTaProbe, private val offs
         private set
     private val differences = List(probe.values.size) { mutableListOf<String>() }
     private val mismatchCounts = IntArray(probe.values.size)
+    private val finiteReferences = IntArray(probe.values.size)
 
     fun compare(rows: List<TaCapture>): List<String> {
         val script = compilePine(probe.source(includeMissing = !rows.first().kind.endsWith("-clean")))
@@ -99,8 +101,11 @@ private class CaptureComparison(private val probe: PineTaProbe, private val offs
             }
         }
         return probe.values.mapIndexedNotNull { column, expression ->
-            if (mismatchCounts[column] == 0) null
-            else "${probe.api} $expression ${mismatchCounts[column]} mismatches. ${differences[column].joinToString(" | ")}"
+            when {
+                mismatchCounts[column] != 0 -> "${probe.api} $expression ${mismatchCounts[column]} mismatches. ${differences[column].joinToString(" | ")}"
+                finiteReferences[column] == 0 -> "${probe.api} $expression has no finite TradingView reference observation in this capture"
+                else -> null
+            }
         }
     }
 
@@ -109,6 +114,7 @@ private class CaptureComparison(private val probe: PineTaProbe, private val offs
             val expected = row.outputs[offset + column]
             val actual = result.plots[column].values[index]
             observations++
+            if (expected.isFinite()) finiteReferences[column]++
             if (!taValueMatches(expected, actual, absoluteTolerance = absoluteTolerance(row, column))) {
                 mismatchCounts[column]++
                 mismatches++
@@ -138,6 +144,13 @@ private class CaptureComparison(private val probe: PineTaProbe, private val offs
     }
 }
 
+internal data class PineTaPlatformCapture(
+    val mode: String,
+    val confirmed: Int,
+    val intrabar: Int,
+    val failures: Map<String, List<String>>,
+)
+
 internal object PineTaTradingViewAudit {
     fun export(destination: File) {
         destination.mkdirs()
@@ -147,19 +160,20 @@ internal object PineTaTradingViewAudit {
         File(destination, "ta69-request-weekly-clean.pine").writeText(pineTaTradingViewProbe(weekly = true, includeMissing = false))
     }
 
-    fun compare(file: File, frame: Timeframe): List<String> {
+    fun compare(file: File, frame: Timeframe): PineTaPlatformCapture {
         val rows = file.useLines { readTaCapture(it) }
-        require(rows.count(TaCapture::confirmed) >= 60) { "Export at least 60 contiguous confirmed candles" }
+        val confirmed = rows.count(TaCapture::confirmed)
+        require(confirmed >= 60) { "Export at least 60 contiguous confirmed candles" }
         val actualFrame = if (rows.first().kind.startsWith("weekly")) Timeframe.ofMinutes(10_080) else frame
         var offset = 0
         var observations = 0
         var mismatches = 0
         var realtimeMismatches = 0
         var rollbackComparisons = 0
-        val errors = mutableListOf<String>()
+        val errors = linkedMapOf<String, List<String>>()
         for (probe in pineTaProbes) {
             val comparison = CaptureComparison(probe, offset, actualFrame)
-            errors += comparison.compare(rows)
+            comparison.compare(rows).takeIf { it.isNotEmpty() }?.let { errors[probe.api] = it }
             offset += probe.values.size
             observations += comparison.observations
             mismatches += comparison.mismatches
@@ -170,7 +184,7 @@ internal object PineTaTradingViewAudit {
             "${rows.count(TaCapture::confirmed)} closes, ${rows.count { !it.confirmed }} intrabar updates, " +
             "$observations comparisons, $mismatches mismatches ($realtimeMismatches on open-bar updates), " +
             "$rollbackComparisons incremental versus rebuild comparisons")
-        return errors
+        return PineTaPlatformCapture(rows.first().kind, confirmed, rows.size - confirmed, errors)
     }
 
     @JvmStatic
@@ -180,7 +194,7 @@ internal object PineTaTradingViewAudit {
             "compare" -> {
                 require(args.size >= 3) { "compare <chart minutes> <CSV>..." }
                 val frame = Timeframe.ofMinutes(args[1].toInt())
-                val errors = args.drop(2).flatMap { compare(File(it), frame) }
+                val errors = args.drop(2).flatMap { compare(File(it), frame).failures.values.flatten() }
                 check(errors.isEmpty()) { errors.joinToString("\n") }
             }
             else -> error("Use export <directory> or compare <chart minutes> <CSV>...")
@@ -206,11 +220,21 @@ class PineTaTradingViewTest {
     }
 
     @Test
+    fun missingNumericalOutputsDoNotPassThePlatformComparison() {
+        val row = TaCapture("daily", true, 0, Candle(0, 100, 100, 100, 100), 60_000, doubleArrayOf(Double.NaN))
+        val reference = CaptureComparison(PineTaProbe("reference-fixture", "", listOf("na")), 0, Timeframe.M1)
+        assertTrue(reference.compare(listOf(row)).single().contains("no finite TradingView reference observation"))
+    }
+
+    @Test
     fun comparesTradingViewExportsWhenProvided() {
         System.getenv("UNITRADING_TA_EXPORT_DIR")?.takeIf(String::isNotBlank)?.let { PineTaTradingViewAudit.export(File(it)) }
-        val export = System.getenv("UNITRADING_TA_TRADINGVIEW_LOG")?.takeIf(String::isNotBlank) ?: return
+        val export = System.getenv("UNITRADING_TA_TRADINGVIEW_LOG").orEmpty().trim()
+        assumeTrue("An exported TradingView CSV is required for platform validation", export.isNotEmpty())
         val frame = Timeframe.ofMinutes(System.getenv("UNITRADING_TA_CHART_MINUTES")?.toInt() ?: 1_440)
-        val failures = export.split(File.pathSeparator).flatMap { PineTaTradingViewAudit.compare(File(it), frame) }
+        val failures = export.split(File.pathSeparator).flatMap {
+            PineTaTradingViewAudit.compare(File(it), frame).failures.values.flatten()
+        }
         assertTrue(failures.isEmpty(), failures.joinToString("\n"))
     }
 }
