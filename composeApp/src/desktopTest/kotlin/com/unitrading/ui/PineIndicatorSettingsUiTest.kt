@@ -103,6 +103,44 @@ plot(close, "Close")"""
         waitUntil(conditionDescription = "Recalculated indicator value", timeoutMillis = 5_000) { readoutIs(readout) }
     }
 
+    @Test fun confirmsSourceAndEnumBeforeAddingTheIndicator() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val broker = OfflineOrderBroker()
+        val runtime = TradingRuntime(store, listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        val source = """
+            //@version=6
+            indicator("Confirmed settings", overlay=true, precision=0)
+            enum Mode
+                fast = "Fast mode"
+                slow = "Slow mode"
+                hidden = "Hidden mode"
+            price = input.source(close, "Price source", confirm=true)
+            mode = input.enum(Mode.fast, "Speed", options=[Mode.fast, Mode.slow], group="Signals", confirm=true)
+            plot(price == high and mode == Mode.slow ? 42 : 7)
+        """.trimIndent()
+        val (price, mode) = compilePine(source).inputs
+        val controller = runtime.indicatorsForChart("main")
+        setContent { TradingTheme { CompositionLocalProvider(LocalChartPlatform provides ChartPlatform.DESKTOP) { TradingScreen(runtime) } } }
+        onNodeWithTag("chart-indicators").performClick()
+        onNodeWithTag("indicator-section-pine").performClick()
+        onNodeWithTag("indicator-pine-add-source").performTextInput(source)
+        onNodeWithTag("indicator-pine-add").performClick()
+        waitUntilExactlyOneExists(hasTestTag("pine-input-confirmation"), timeoutMillis = 10_000)
+        assertTrue(controller.settings.value.indicators.isEmpty())
+        onNodeWithTag("pine-input-0-${price.key}").performClick()
+        onNodeWithText("high", substring = false).performClick()
+        onNodeWithTag("pine-input-0-${mode.key}").performClick()
+        onNodeWithText("Hidden mode").assertDoesNotExist()
+        onNodeWithText("Slow mode").performClick()
+        onNodeWithTag("pine-input-confirm").performClick()
+        waitUntil(timeoutMillis = 5_000) { controller.settings.value.indicators.size == 1 }
+        val persisted = controller.settings.value.indicators.single()
+        assertEquals(mapOf(price.key to "high", mode.key to "Mode.slow"), persisted.pineInputs)
+        onNodeWithTag("close-indicator-picker").performClick()
+        waitUntilAtLeastOneExists(hasAnyAncestor(hasTestTag("indicator-row-${persisted.id}")) and hasText("42"), timeoutMillis = 8_000)
+        val restored = TradingRuntime(store, listOf(broker), includeDemoBrokers = false).indicatorsForChart("main")
+        assertEquals(persisted.pineInputs, restored.settings.value.indicators.single().pineInputs)
+    }
+
     @Test fun importingAnIndicatorPromptsForItsConfirmedAnchorsInOrder() = runDesktopComposeUiTest(width = 1440, height = 900) {
         val broker = OfflineOrderBroker()
         val runtime = TradingRuntime(store, listOf(broker), includeDemoBrokers = false).apply { paused.value = true }

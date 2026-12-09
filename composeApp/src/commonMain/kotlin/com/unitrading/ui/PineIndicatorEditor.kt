@@ -75,17 +75,17 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         val toggle = row[0]
                         val session = row[1]
-                        PineInputCheckbox(index, toggle, inputs[toggle.key] ?: toggle.defaultValue, !saving, Modifier.weight(1f)) {
+                        PineInputCheckbox(index, toggle, inputs[toggle.key] ?: toggle.defaultValue, !saving && toggle.enabled(inputs), Modifier.weight(1f)) {
                             changeInput(toggle, it)
                         }
-                        PineSessionEditor(session, inputs[session.key] ?: session.defaultValue, "pine-input-$index-${session.key}", !saving,
+                        PineSessionEditor(session, inputs[session.key] ?: session.defaultValue, "pine-input-$index-${session.key}", !saving && session.enabled(inputs),
                             Modifier.widthIn(max = 222.dp).weight(1.8f)) { changeInput(session, it) }
                         InputHelp(tip) { help = it }
                     }
                 } else if (row.all { it.kind == PineInputKind.BOOL }) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                         for (spec in row) {
-                            PineInputCheckbox(index, spec, inputs[spec.key] ?: spec.defaultValue, !saving) { changeInput(spec, it) }
+                            PineInputCheckbox(index, spec, inputs[spec.key] ?: spec.defaultValue, !saving && spec.enabled(inputs)) { changeInput(spec, it) }
                         }
                         InputHelp(tip) { help = it }
                     }
@@ -130,6 +130,43 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
         AlertDialog(onDismissRequest = { help = null }, title = { Text(spec.title) },
             text = { Text(spec.tooltip, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
             confirmButton = { TextButton({ help = null }) { Text("关闭") } })
+    }
+}
+
+@Composable
+internal fun PineInputConfirmationDialog(title: String, inputs: List<PineInputSpec>,
+    onCancel: () -> Unit, onApply: (Map<String, String>) -> Unit) {
+    var values by remember { mutableStateOf(emptyMap<String, String>()) }
+    var help by remember { mutableStateOf<PineInputSpec?>(null) }
+    var color by remember { mutableStateOf<PineInputSpec?>(null) }
+    val valid = inputs.all { it.parse(values[it.key] ?: it.defaultValue) != null }
+    AlertDialog(onDismissRequest = onCancel, modifier = Modifier.testTag("pine-input-confirmation"),
+        title = { Text(title) },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((group, fields) in inputs.groupBy { it.group }) {
+                    if (group.isNotBlank()) Text(group, style = MaterialTheme.typography.labelMedium)
+                    for (spec in fields) PineInputRow(0, spec, values[spec.key] ?: spec.defaultValue, spec.enabled(values),
+                        onChange = { values = values + (spec.key to it.take(if (spec.kind == PineInputKind.TEXT_AREA) MAX_PINE_STRING else 64)) },
+                        onPickColor = { color = spec }, onHelp = { help = it })
+                }
+            }
+        },
+        confirmButton = { TextButton({ onApply(values) }, Modifier.testTag("pine-input-confirm"), enabled = valid) { Text("添加到图表") } },
+        dismissButton = { TextButton(onCancel) { Text("取消") } })
+    help?.let { spec ->
+        AlertDialog(onDismissRequest = { help = null }, title = { Text(spec.title) },
+            text = { Text(spec.tooltip, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton({ help = null }) { Text("关闭") } })
+    }
+    color?.let { spec ->
+        val old = values[spec.key] ?: spec.defaultValue
+        ColorPicker(spec.title, parseHexColor(old.take(7)) ?: TradingColors.Accent, { color = null }) { value ->
+            val alpha = if (old.matches(Regex("#[0-9a-fA-F]{8}"))) old.takeLast(2) else ""
+            values = values + (spec.key to (colorHex(value) + alpha))
+            color = null
+        }
     }
 }
 

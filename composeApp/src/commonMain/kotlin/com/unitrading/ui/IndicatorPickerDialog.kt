@@ -39,6 +39,8 @@ import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
 import com.unitrading.chart.pine.PineException
 import com.unitrading.chart.pine.PineInputAnchor
+import com.unitrading.chart.pine.PineInputKind
+import com.unitrading.chart.pine.PineInputSpec
 import com.unitrading.chart.pine.pineInputAnchors
 import kotlinx.coroutines.launch
 
@@ -47,6 +49,9 @@ private enum class IndicatorSection(val label: String, val tag: String) {
 }
 
 private data class IndicatorFeedback(val text: String, val isError: Boolean)
+private data class PineInputConfirmation(
+    val title: String, val inputs: List<PineInputSpec>, val apply: (Map<String, String>) -> Unit,
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -65,6 +70,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
     var working by remember { mutableStateOf(false) }
     var sorting by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<IndicatorFeedback?>(null) }
+    var confirmation by remember { mutableStateOf<PineInputConfirmation?>(null) }
     val bundledCatalog by produceState<Result<List<PineIndicatorPack.Entry>>?>(null, library) {
         value = try {
             Result.success(library.bundledPineIndicators())
@@ -97,24 +103,45 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
         scope.launch {
             try {
                 val error = action()
-                feedback = if (error != null) IndicatorFeedback(error, true) else success?.let { IndicatorFeedback(it, false) }
+                if (error != null) feedback = IndicatorFeedback(error, true)
+                else if (success != null) feedback = IndicatorFeedback(success, false)
             } finally {
                 working = false
             }
         }
     }
-    fun addPine(success: String, action: suspend () -> String?) = perform(success) {
-        val before = controller.settings.value.indicators.mapTo(mutableSetOf()) { it.id }
-        val failure = action()
-        if (failure == null && onConfirmPine != null) {
-            val added = controller.settings.value.indicators.firstOrNull { it.id !in before && it.pineSource != null }
-            if (added != null) {
-                val compiled = library.compileDraft(requireNotNull(added.pineSource), library.settings.value.pineLibraries)
+    fun addPine(success: String, source: suspend () -> String,
+        action: suspend (String, Map<String, String>) -> String?) = perform {
+        val text: String
+        val compiled = try {
+            text = source()
+            library.compileDraft(text, library.settings.value.pineLibraries)
+        } catch (error: PineException) {
+            return@perform error.message ?: "Pine 编译失败。"
+        }
+        suspend fun save(inputs: Map<String, String>): String? {
+            val before = controller.settings.value.indicators.mapTo(mutableSetOf()) { it.id }
+            val failure = action(text, inputs)
+            if (failure != null) return failure
+            val added = controller.settings.value.indicators.firstOrNull { it.id !in before && it.pineSource == text }
+            if (added != null && onConfirmPine != null) {
                 val anchors = pineInputAnchors(compiled.inputs).filter { it.confirm && it.enabled(added.pineInputs) }
                 if (anchors.isNotEmpty()) onConfirmPine(added, anchors)
             }
+            feedback = IndicatorFeedback(success, false)
+            return null
         }
-        failure
+        val fields = compiled.inputs.filter { it.confirm && it.kind !in setOf(PineInputKind.TIME, PineInputKind.PRICE) }
+        if (fields.none { it.enabled(emptyMap()) }) return@perform save(emptyMap())
+        confirmation = PineInputConfirmation(compiled.title, fields) { values ->
+            confirmation = null
+            perform { save(values) }
+        }
+        null
+    }
+
+    confirmation?.let { pending ->
+        PineInputConfirmationDialog(pending.title, pending.inputs, onCancel = { confirmation = null }, onApply = pending.apply)
     }
 
     Dialog({ if (!working) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false)) {
@@ -216,8 +243,8 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                 } else {
                                                     Button({
                                                         val input = source
-                                                        addPine("已添加到图表并保存源码。") {
-                                                            library.addPine(controller, input).also { if (it == null) source = "" }
+                                                        addPine("已添加到图表并保存源码。", { input }) { text, values ->
+                                                            library.addPine(controller, text, values).also { if (it == null) source = "" }
                                                         }
                                                     }, Modifier.testTag("indicator-pine-add"), enabled = !working && !chartFull && source.isNotBlank()) {
                                                         Text(if (working) "检查依赖并编译…" else "添加到图表")
@@ -261,7 +288,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                         IndicatorPickerRow(title, script.favorite, "favorite-pine-${script.id}", "add-saved-pine-${script.id}",
                                             canAdd = !working && !chartFull, canFavorite = !working,
                                             onFavorite = { perform { if (library.toggleFavorite(script.id)) null else "收藏保存失败，请重试。" } },
-                                            onAdd = { addPine("已添加 $title。") { library.addPine(controller, script.source) } },
+                                            onAdd = { addPine("已添加 $title。", { script.source }) { text, values -> library.addPine(controller, text, values) } },
                                             showAddIcon = false, deleteTag = "delete-saved-pine-${script.id}",
                                             onDelete = {
                                                 perform("已删除保存的 $title。") {
@@ -279,7 +306,9 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                             IndicatorPickerRow(title, entry.id in shelf.bundledPineFavorites, "favorite-bundled-pine-${entry.id}",
                                                 "add-bundled-pine-${entry.id}", canAdd = !working && !chartFull, canFavorite = !working,
                                                 onFavorite = { perform { if (library.toggleBundledPineFavorite(entry.id)) null else "收藏保存失败，请重试。" } },
-                                                onAdd = { addPine("已添加 $title。") { library.addBundledPine(controller, entry) } },
+                                                onAdd = { addPine("已添加 $title。", { library.bundledPineSource(entry) }) { _, values ->
+                                                    library.addBundledPine(controller, entry, values)
+                                                } },
                                                 showAddIcon = false)
                                         }
                                     }
