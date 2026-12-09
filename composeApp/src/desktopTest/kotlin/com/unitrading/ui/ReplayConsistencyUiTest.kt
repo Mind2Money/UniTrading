@@ -2,7 +2,7 @@ package com.unitrading.ui
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.graphics.toAwtImage
 import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.MemorySnapshotStore
@@ -106,14 +106,25 @@ class ReplayConsistencyUiTest {
             Candle(start + 60_000, 10_100, 10_100, 9_900, 9_975))
         val records = ReplayRecords(MemorySnapshotStore())
         val exited = AtomicBoolean()
-        open(bars, config(5_000_000).copy(maxDailyLossMicros = 1_000_000), records, exited)
+        val visible = open(bars, config(5_000_000).copy(maxDailyLossMicros = 1_000_000), records, exited)
         compose.onNodeWithTag("review-order").performClick()
         compose.onNodeWithTag("replay-next").performClick()
         compose.onNodeWithTag("replay-success").assertIsDisplayed()
-        compose.onNodeWithTag("replay-success-save").performClick()
-        compose.runOnIdle {
-            assertFalse(exited.get())
-            assertEquals(5_000_000L, records.list().single().trades.single().netPnlMicros)
+        // Saving updates the local store synchronously. Waiting for the whole scene
+        // to become idle advances the desktop render loop even after the save commits.
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithTag("replay-success-save").performClick()
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithTag("replay-success").assertDoesNotExist()
+            compose.runOnUiThread {
+                assertFalse(exited.get())
+                assertEquals(5_000_000L, records.list().single().trades.single().netPnlMicros)
+                visible.value = false
+            }
+            compose.mainClock.advanceTimeByFrame()
+        } finally {
+            compose.mainClock.autoAdvance = true
         }
     }
 
