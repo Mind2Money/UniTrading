@@ -42,6 +42,7 @@ internal object PineV6CoverageAudit {
         "input.float" to listOf(numericInputOptionsSignature),
         "time" to listOf(pineTimeOffsetSignature, pineTimeSessionOffsetSignature),
         "time_close" to listOf(pineTimeOffsetSignature, pineTimeSessionOffsetSignature),
+        "timestamp" to pineTimestampSignatures.filter { it !== pineTimestampCalendar },
         "array.get" to listOf(pineArrayGetMatrixSignature),
         "array.set" to listOf(pineArraySetMatrixSignature),
     ) + pinePointDrawingSignatures.mapValues { listOf(it.value) } + pineLogLevels.keys.associateWith { listOf(pineLogFormatSignature) }

@@ -101,7 +101,7 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     for (name in pineTimeFunctions)
         put(name, pineSignature(1, "timeframe", "session", "timezone", "bars_back", "timeframe_bars_back"))
     for (name in pineDateFields) put(name, pineSignature(1, "time", "timezone"))
-    put("timestamp", PineSignature(0, List(7) { "component$it" } + pineTimestampFields + listOf("timezone", "dateString")))
+    put("timestamp", pineTimestampCalendar)
     put("timeframe.in_seconds", pineSignature(0, "timeframe"))
     put("timeframe.from_seconds", pineSignature(1, "seconds"))
     put("timeframe.change", pineSignature(1, "timeframe"))

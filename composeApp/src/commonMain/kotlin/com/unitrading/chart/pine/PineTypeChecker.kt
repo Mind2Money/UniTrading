@@ -1,7 +1,7 @@
 package com.unitrading.chart.pine
 
 /** Qualifier strength follows Pine's const < input < simple < series hierarchy. */
-private enum class Qualifier { CONST, INPUT, SIMPLE, SERIES }
+internal enum class Qualifier { CONST, INPUT, SIMPLE, SERIES }
 private data class ValueType(val kind: String, val qualifier: Qualifier = Qualifier.CONST, val items: List<ValueType> = emptyList()) {
     fun with(q: Qualifier) = copy(qualifier = maxOf(qualifier, q))
     val numeric get() = kind == "int" || kind == "float"
@@ -122,6 +122,19 @@ internal class PineTypeChecker(
     }
     private fun requireQualifier(actual: ValueType, limit: Qualifier, line: Int, label: String) {
         if (actual.kind != "unknown" && actual.qualifier > limit) report("$label 需要 ${limit.name.lowercase()} 或更弱限定符，实际为 ${actual.qualifier.name.lowercase()}", line)
+    }
+
+    private fun acceptsBuiltin(actual: ValueType, expected: PineArgumentContract): Boolean =
+        expected.kinds.any { kind -> accepts(kind, actual) || kind.endsWith("<>") && actual.kind.startsWith(kind.dropLast(1)) }
+
+    private fun requireBuiltinArguments(name: String, args: Map<String, ValueType>, line: Int) {
+        for ((parameter, actual) in args) {
+            val contract = pineBuiltinArgumentContract(name, parameter) ?: continue
+            val label = "$name 的 $parameter"
+            if (!acceptsBuiltin(actual, contract))
+                report("$label 需要 ${contract.kinds.joinToString(" 或 ")} 类型，实际为 ${actual.kind}", line)
+            requireQualifier(actual, contract.limit, line, label)
+        }
     }
     private fun type(name: String, q: Qualifier = Qualifier.CONST): ValueType =
         ValueType(name, if (listOf("array<", "map<", "matrix<").any { name.startsWith(it) } ||
@@ -621,6 +634,18 @@ internal class PineTypeChecker(
                 if (checking) callBindings["${scope.path}:${source.id}"] = PineResolvedCall(call.name, names)
             }
         }
+        if (call.name == "timestamp") {
+            val typed = pineTimestampSignatures.asSequence().mapNotNull { tryBind(call, it) }
+                .firstOrNull { parameters ->
+                    parameters.zip(values).all { (parameter, actual) ->
+                        accepts(if (parameter in pineTimestampFields) "int" else "string", actual)
+                    }
+                }
+            if (typed != null) {
+                names = typed
+                if (checking) callBindings["${scope.path}:${source.id}"] = PineResolvedCall(call.name, names)
+            }
+        }
         val args = names.zip(values).toMap()
         fun arg(name: String) = args[name] ?: type("unknown")
         fun numeric(name: String) { args[name]?.let { requireNumeric(it, call.line, "${call.name} 的 $name") } }
@@ -724,6 +749,7 @@ internal class PineTypeChecker(
             if (checking && result.kind == "bool") booleanCalls.add("${scope.path}:${call.id}")
             return result
         }
+        requireBuiltinArguments(call.name, args, call.line)
         userTypes[call.name.substringBeforeLast('.', "")]?.let { definition ->
             when (call.name.substringAfterLast('.')) {
                 "new" -> {
@@ -994,7 +1020,7 @@ internal class PineTypeChecker(
         if (call.name == "timestamp") {
             pineTimestampFields.forEach { integer(it) }
             for (name in listOf("timezone", "dateString")) args[name]?.let { requireType(it, "string", call.line, name) }
-            return type("int", if (args.containsKey("dateString") || args.size == 1) q else maxOf(q, Qualifier.SIMPLE))
+            return type("int", if (args.containsKey("dateString")) q else maxOf(q, Qualifier.SIMPLE))
         }
         if (call.name == "timeframe.in_seconds") {
             args["timeframe"]?.let { requireType(it, "string", call.line, "timeframe") }
@@ -1125,7 +1151,7 @@ internal class PineTypeChecker(
             args["freq"]?.let { requireType(it, "string", call.line, "alert 的 freq") }
             return type("void")
         }
-        if (call.name == "hline") { numeric("price"); return type("hline") }
+        if (call.name == "hline") return type("hline")
         if (call.name in pineChartPointSignatures) {
             integer("time")
             integer("index")
@@ -1154,13 +1180,6 @@ internal class PineTypeChecker(
                 "linefill.get_line1", "linefill.get_line2" -> type("line", Qualifier.SERIES)
                 else -> type("void")
             }
-        }
-        if (call.name in pineObjectSignatures) {
-            for (name in listOf("point", "first_point", "second_point", "top_left", "bottom_right"))
-                args[name]?.let { requireType(it, "chart.point", call.line, name) }
-            if (call.name == "polyline.delete") requireType(arg("id"), "polyline", call.line, "要删除的多点线")
-            args["text_font_family"]?.let { requireType(it, "string", call.line, "text_font_family") }
-            args["text_formatting"]?.let { requireType(it, "text_format", call.line, "text_formatting") }
         }
         if (call.name in setOf("line.new", "box.new", "label.new", "line.copy", "box.copy", "label.copy"))
             return type(call.name.substringBefore('.'))

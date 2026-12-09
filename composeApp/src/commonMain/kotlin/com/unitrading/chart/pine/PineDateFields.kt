@@ -43,6 +43,9 @@ internal fun pineIsoWeek(date: LocalDateTime): Int {
 }
 
 internal val pineTimestampFields = listOf("year", "month", "day", "hour", "minute", "second")
+internal val pineTimestampCalendar = PineSignature(3, pineTimestampFields)
+internal val pineTimestampSignatures = listOf(pineSignature(1, "dateString"), pineTimestampCalendar,
+    PineSignature(4, listOf("timezone") + pineTimestampFields))
 private val pineWrittenDate = Regex("""(?i)^(\d{1,2})\s+([a-z]{3})\s+(\d{4})(?:\s+(\d{1,2}):(\d\d)(?::(\d\d))?)?(?:\s+(.+))?$""")
 private val pineIsoDateTime = Regex("""^(\d{4}-\d{2}-\d{2})[ T](\d{1,2}):(\d\d)(?::(\d\d))?(?:\s*(.+))?$""")
 private val pineOffsetSuffix = Regex("""^([+-]\d\d)(\d\d)$""")
@@ -67,19 +70,15 @@ internal fun pineTimestampText(text: String): Long? {
 }
 
 internal fun pineTimestamp(args: PineArgs, defaultZone: TimeZone): Double {
-    val prefix = args["component0"] as? String
-    if (args.has("dateString") || prefix != null && !args.has("component1")) {
-        val text = args.text("dateString", prefix.orEmpty())
+    if (args.has("dateString")) {
+        val text = args.text("dateString")
         return pineTimestampText(text)?.toDouble() ?: args.error("timestamp 的日期字符串无效")
     }
-    val zone = pineTimeZone(args.text("timezone", prefix.orEmpty()), defaultZone, args)
-    val components = pineTimestampFields.mapIndexed { index, field ->
-        val position = "component${index + if (prefix == null) 0 else 1}"
-        val argument = if (args.has(position)) position else field
-        if (index < 3 && !args.has(argument)) args.error("timestamp 缺少参数 $field")
-        val value = args.number(argument, 0.0)
+    val zone = pineTimeZone(args.text("timezone"), defaultZone, args)
+    val components = pineTimestampFields.map { field ->
+        val value = args.number(field, 0.0)
         if (!value.isFinite()) return Double.NaN
-        args.integer(argument, 0, -100_000, 100_000)
+        args.integer(field, 0, -100_000, 100_000)
     }
     val (year, month, day, hour, minute) = components
     val second = components.last()

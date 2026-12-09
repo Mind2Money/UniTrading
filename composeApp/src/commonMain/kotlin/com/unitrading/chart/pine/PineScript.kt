@@ -826,7 +826,8 @@ private class PineCompiler(
                     } }
                     ?: throw PineException("不支持的函数 ${expr.name}", expr.line)
                 }
-                val names = pinePointDrawingSignatures[expr.name]?.let { alternate ->
+                val names = if (expr.name == "timestamp") bindPineOverloads(expr, pineTimestampSignatures)
+                else pinePointDrawingSignatures[expr.name]?.let { alternate ->
                     try { bindPineArguments(expr, signature) } catch (numeric: PineException) {
                         try { bindPineArguments(expr, alternate) } catch (_: PineException) { throw numeric }
                     }
@@ -925,6 +926,22 @@ internal fun bindPineArguments(call: PineExpr.Call, signature: PineSignature): L
     return names
 }
 
+internal fun bindPineOverloads(call: PineExpr.Call, signatures: List<PineSignature>): List<String> {
+    fun priority(error: PineException): Int = when {
+        error.detail.contains("重复") || error.detail.contains("位置参数") -> 3
+        error.detail.contains("缺少参数") -> 2
+        else -> 1
+    }
+    var failure: PineException? = null
+    for (signature in signatures) {
+        try {
+            return bindPineArguments(call, signature)
+        } catch (error: PineException) {
+            if (failure == null || priority(error) > priority(failure)) failure = error
+        }
+    }
+    throw checkNotNull(failure)
+}
 
 internal class PineArgumentLayout(val names: List<String>) {
     private val slots = if (names.size > 8) names.withIndex().associate { it.value to it.index } else null
