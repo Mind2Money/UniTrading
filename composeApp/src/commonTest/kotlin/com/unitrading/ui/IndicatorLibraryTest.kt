@@ -26,7 +26,7 @@ class IndicatorLibraryTest {
     private val source = "//@version=6\nindicator(\"中文指标\", overlay=true)\nplot(close)"
 
     @Test fun addsOnlyCompiledSourcesAndKeepsThemAvailableAfterRemoval() = runTest {
-        val store = MemorySnapshotStore()
+        val store = MemorySnapshotStore().apply { write("indicator-library-v1", """{"favorites":["MACD"]}""") }
         val library = IndicatorLibrary(store)
         val chart = IndicatorController(store)
         assertTrue(library.addPine(chart, source.replace("plot(close)", "plot("))?.contains("第 3 行") == true)
@@ -39,7 +39,6 @@ class IndicatorLibraryTest {
         val saved = library.settings.value.scripts.single()
         assertEquals("中文指标", saved.title)
         assertTrue(library.toggleFavorite(saved.id))
-        assertTrue(library.toggleFavorite(IndicatorKind.MACD))
         assertTrue(chart.update { emptyList() })
         val restored = IndicatorLibrary(store)
         assertEquals(saved.copy(favorite = true), restored.settings.value.scripts.single())

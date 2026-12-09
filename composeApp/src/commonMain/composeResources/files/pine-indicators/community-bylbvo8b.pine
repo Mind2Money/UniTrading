@@ -1,0 +1,39 @@
+// UniTrading's Pine v6 adaptation of the published v5 source.
+// https://www.tradingview.com/script/BYlBVO8b-MA-Ribbon/
+// Source published by ramenlife on TradingView under the default Mozilla Public License 2.0.
+// https://mozilla.org/MPL/2.0/
+// https://www.tradingview.com/script/BYlBVO8b-MA-Ribbon/
+//@version=6
+
+// This indicator draws a ribbon of moving averages.
+// GitHub: https://github.com/chingc/TradingView
+// X: https://x.com/NeonNoodle22
+
+indicator(title='Moving Average Ribbon', shorttitle='Ribbon', overlay=true)
+
+// user settings
+src = input.source(defval=close, title='Source')
+exp = input.bool(defval=true, title='Exponential')
+show100 = input.bool(defval=true, title='MA 100')
+show200 = input.bool(defval=true, title='MA 200')
+
+// return a moving average of the given length
+ma(length) =>
+    exp ? ta.ema(src, length) : ta.sma(src, length)
+
+// draw moving averages
+plot(series=ma(20), title='MA 20', color=#FFFF0080)
+plot(series=ma(25), title='MA 25', color=#FFDF0080)
+plot(series=ma(30), title='MA 30', color=#FFBF0080)
+plot(series=ma(35), title='MA 35', color=#FF9F0080)
+plot(series=ma(40), title='MA 40', color=#FF7F0080)
+plot(series=ma(45), title='MA 45', color=#FF5F0080)
+plot(series=ma(50), title='MA 50', color=#FF3F0080)
+
+ma100 = show100 ? ma(100) : na
+ma200 = show200 ? ma(200) : na
+p100 = plot(series=ma100, title='MA 100', color=#FF0000FF)
+p200 = plot(series=ma200, title='MA 200', color=#800000FF)
+
+// fill the area between ma100 and ma200
+fill(plot1=p100, plot2=p200, color=ma100 > ma200 ? #4CAF5033 : #FF525233, title='MA Fill')

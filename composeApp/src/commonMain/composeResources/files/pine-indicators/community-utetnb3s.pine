@@ -1,0 +1,21 @@
+// UniTrading's Pine v6 adaptation of the published v5 source.
+// https://www.tradingview.com/script/uTetNB3s-ATR-Bands/
+// Source published by AlexanderTeaH on TradingView under the default Mozilla Public License 2.0.
+// https://mozilla.org/MPL/2.0/
+// https://www.tradingview.com/script/uTetNB3s-ATR-Bands/
+//@version=6
+indicator("ATR Bands", overlay = true)
+
+// Inputs
+atrPeriod = input.int(title = "ATR Period", defval = 14, minval = 1)
+srcUpper = input.source(title = "Source Upper", defval = close)
+srcLower = input.source(title = "Source Lower", defval = close)
+atrMultiplierUpper = input.float(title = "ATR Multiplier Upper", defval = 1.0)
+atrMultiplierLower = input.float(title = "ATR Multiplier Lower", defval = 1.0)
+
+// ATR
+atr = ta.atr(atrPeriod)
+
+// Plotting
+plot(srcUpper + atr * atrMultiplierUpper, color = color.green)
+plot(srcLower - atr * atrMultiplierLower, color = color.red)

@@ -19,6 +19,9 @@ import androidx.compose.ui.unit.Density
 import com.unitrading.app.IndicatorController
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
+import com.unitrading.chart.IndicatorConfig
+import com.unitrading.chart.IndicatorKind
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -44,13 +47,11 @@ class IndicatorUiTest {
         compose.onNodeWithTag("indicator-picker").assertExists()
     }
 
-    private fun addIndicator(kind: String) {
-        val size = runtime.indicators.settings.value.indicators.size
-        compose.onNodeWithTag("add-indicator-$kind").performClick()
-        compose.waitUntil(5_000) { runtime.indicators.settings.value.indicators.size == size + 1 }
+    private fun restoreNativeIndicators(vararg kinds: IndicatorKind) {
+        runBlocking {
+            assertTrue(runtime.indicators.update { kinds.mapIndexed { index, kind -> IndicatorConfig("legacy-$index", kind) } })
+        }
     }
-
-    private fun closePicker() = compose.onNodeWithTag("close-indicator-picker").performClick()
 
     private fun openSettings(index: Int) {
         val id = runtime.indicators.settings.value.indicators[index].id
@@ -66,10 +67,8 @@ class IndicatorUiTest {
     }
 
     @Test fun independentLineWidthsAndPatternsSurviveSavingAndReopening() {
+        restoreNativeIndicators(IndicatorKind.BOLL)
         render()
-        openIndicators()
-        addIndicator("BOLL")
-        closePicker()
         openSettings(0)
         openStyle()
         compose.onNodeWithTag("indicator-width-0-上轨").performScrollTo().performClick()
@@ -129,23 +128,19 @@ class IndicatorUiTest {
         return bestRow
     }
 
-    @Test fun volumeAndVwapCanBeAddedAndSaved() {
+    @Test fun legacyVolumeAndVwapAreRestoredOnExistingCharts() {
+        restoreNativeIndicators(IndicatorKind.VOLUME, IndicatorKind.VWAP)
         render()
-        openIndicators()
-        addIndicator("VOLUME")
-        addIndicator("VWAP")
-        closePicker()
-        assertEquals(listOf(com.unitrading.chart.IndicatorKind.VOLUME, com.unitrading.chart.IndicatorKind.VWAP),
-            runtime.indicators.settings.value.indicators.map { it.kind })
+        assertEquals(listOf(IndicatorKind.VOLUME, IndicatorKind.VWAP),
+            IndicatorController(store).settings.value.indicators.map { it.kind })
         assertEquals("1", chartState()["panes"])
         assertEquals("1", chartState()["overlays"])
     }
 
     @Test fun draggingACardReordersTheIndicatorsAndSavingKeepsTheOrder() {
+        restoreNativeIndicators(IndicatorKind.EXPMA, IndicatorKind.RSI)
         render()
         openIndicators()
-        addIndicator("EXPMA")
-        addIndicator("RSI")
         compose.onNodeWithTag("indicator-sort").performClick()
         val distance = compose.onNodeWithTag("indicator-order-row-1").fetchSemanticsNode().boundsInRoot.top -
             compose.onNodeWithTag("indicator-order-row-0").fetchSemanticsNode().boundsInRoot.top
@@ -154,18 +149,12 @@ class IndicatorUiTest {
         }
         compose.onNodeWithTag("indicator-order-save").assertIsEnabled().performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("indicator-order").fetchSemanticsNodes().isEmpty() }
-        assertEquals(listOf(com.unitrading.chart.IndicatorKind.RSI, com.unitrading.chart.IndicatorKind.EXPMA), runtime.indicators.settings.value.indicators.map { it.kind })
+        assertEquals(listOf(IndicatorKind.RSI, IndicatorKind.EXPMA), runtime.indicators.settings.value.indicators.map { it.kind })
     }
 
-    @Test fun indicatorsAreAddedCustomisedPersistedAndDrawn() {
+    @Test fun legacyIndicatorsCanStillBeCustomisedPersistedAndDrawn() {
+        restoreNativeIndicators(IndicatorKind.EXPMA, IndicatorKind.BOLL, IndicatorKind.RSI)
         render()
-        assertEquals("0", chartState()["panes"])
-        assertEquals("0", chartState()["overlays"])
-        openIndicators()
-        addIndicator("EXPMA")
-        addIndicator("BOLL")
-        addIndicator("RSI")
-        closePicker()
         openSettings(0)
         compose.onNodeWithTag("indicator-param-0-period").performScrollTo().performTextReplacement("30")
         openStyle()
@@ -257,10 +246,8 @@ class IndicatorUiTest {
     }
 
     @Test fun clearingRsiReferenceLevelsKeepsTheIndicatorAndSurvivesReopening() {
+        restoreNativeIndicators(IndicatorKind.RSI)
         render()
-        openIndicators()
-        addIndicator("RSI")
-        closePicker()
         openSettings(0)
         openStyle()
         compose.onNodeWithTag("indicator-reference-color-0-1").performScrollTo().performTextReplacement("#112233")

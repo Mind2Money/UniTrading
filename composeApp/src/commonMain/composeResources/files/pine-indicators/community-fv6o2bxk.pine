@@ -1,0 +1,60 @@
+// Source published by darshakssc on TradingView under the default Mozilla Public License 2.0.
+// https://mozilla.org/MPL/2.0/
+// https://www.tradingview.com/script/FV6O2BXK-Price-Action-ZigZag-Impulses-Corrections/
+//@version=6
+indicator("Price Action ZigZag (Impulses & Corrections)", overlay=true, max_lines_count=200, max_labels_count=50)
+
+// === SETTINGS ===
+pivotLen       = input.int(8, "Swing (Pivot) Length", minval=2)
+showLabels     = input.bool(true, "Label Impulses and Corrections")
+colorImpulse   = input.color(color.teal, "Impulse Line Color")
+colorCorrect   = input.color(color.gray, "Correction Line Color")
+
+// === ARRAYS FOR SWINGS ===
+var array<int>   swingBars = array.new<int>()
+var array<float> swingVals = array.new<float>()
+var array<bool>  isHigh    = array.new<bool>()  // true: swingHigh, false: swingLow
+
+// === DETECT CONFIRMED SWINGS ===
+sh = ta.pivothigh(high, pivotLen, pivotLen)
+sl = ta.pivotlow(low, pivotLen, pivotLen)
+
+if not na(sh)
+    array.unshift(swingBars, bar_index[pivotLen])
+    array.unshift(swingVals, sh)
+    array.unshift(isHigh, true)
+if not na(sl)
+    array.unshift(swingBars, bar_index[pivotLen])
+    array.unshift(swingVals, sl)
+    array.unshift(isHigh, false)
+
+// Prune arrays (keep most recent)
+while array.size(swingBars) > 40
+    array.pop(swingBars), array.pop(swingVals), array.pop(isHigh)
+
+// === DRAW ZIGZAG LINES AND LABEL IMPULSE/CORRECTION ===
+if array.size(swingBars) >= 2
+    for i = 0 to array.size(swingBars) - 2
+        b1 = array.get(swingBars, i)
+        b2 = array.get(swingBars, i+1)
+        v1 = array.get(swingVals, i)
+        v2 = array.get(swingVals, i+1)
+        h1 = array.get(isHigh, i)
+        h2 = array.get(isHigh, i+1)
+        // Only connect alternating highs/lows
+        if h1 != h2
+            bool isImpulse = (h1 and v2 < v1) or (not h1 and v2 > v1)
+            zzColor = isImpulse ? colorImpulse : colorCorrect
+            line.new(b1, v1, b2, v2, color=zzColor, width=2)
+            if showLabels
+                labelText  = isImpulse ? "Impulse" : "Correction"
+                labelColor = isImpulse ? colorImpulse : colorCorrect
+                labelStyle = h2 ? label.style_label_down : label.style_label_up
+                labelPrice = v2 + (h2 ? ta.atr(14)*0.3 : -ta.atr(14)*0.3)
+                label.new(b2, labelPrice, labelText, style=labelStyle, color=labelColor, textcolor=color.white, size=size.tiny)
+
+// Highlight most recent swings for clarity (optional)
+if array.size(swingBars) > 0
+    label.new(array.get(swingBars, 0), array.get(swingVals, 0), "●", style=label.style_label_left, color=color.yellow, size=size.small)
+    if array.size(swingBars) > 1
+        label.new(array.get(swingBars, 1), array.get(swingVals, 1), "●", style=label.style_label_left, color=color.yellow, size=size.tiny)

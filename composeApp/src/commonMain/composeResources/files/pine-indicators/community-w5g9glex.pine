@@ -1,0 +1,584 @@
+// ══════════════════════════════════════════════════════════════
+// Volume Profile / 7PM ET Session — v2
+//
+// Architecture v2 changes:
+//   - VA calculation (POC/VAH/VAL) always runs at full tick
+//     resolution (0.25 on NQ/ES) regardless of histogram settings
+//   - Histogram renders at a separate coarser display resolution
+//     to stay within Pine's 500-box limit
+//   - bin_mult now controls HISTOGRAM display only, not VA accuracy
+//
+// License: Mozilla Public License 2.0
+// ══════════════════════════════════════════════════════════════
+
+//@version=6
+indicator('[ahDirtCuhzzz] Volume Profile [7PM ET]', overlay=true,
+     max_boxes_count=500, max_labels_count=500,
+     max_lines_count=500, max_bars_back=5000)
+
+// ══════════════════════════════════════════════
+// INPUTS
+// ══════════════════════════════════════════════
+grp_gen = "General"
+percent          = input.float(70., title='Value Area Volume %', minval=0, maxval=100, group=grp_gen)
+show_last_only   = input.bool(true, "Show ONLY Last Completed Session", group=grp_gen)
+max_sessions     = input.int(title='Max Sessions to Draw', defval=5, minval=1, maxval=20, group=grp_gen,
+                     tooltip='Only used when "Show ONLY Last" is off')
+
+grp_bins = "Binning"
+use_tick_bins = input.bool(true, "Use Tick-Aligned Bins (recommended for futures)", group=grp_bins)
+bin_mult      = input.int(4, "Histogram Bin Size (in ticks)", minval=1, maxval=100, group=grp_bins,
+                  tooltip='Controls histogram bar width only. VA/POC/VAH/VAL always calculated at full tick resolution.')
+max_rows_cap  = input.int(500, "Max Histogram Rows Cap", minval=20, maxval=500, group=grp_bins)
+bin_override  = input.float(0, "Bin Override (0=auto)", minval=0, step=0.01, group=grp_bins,
+                  tooltip='Set a fixed bin size for equities (e.g. 0.05 for SPY). 0 = use tick-based. Applies to both VA and histogram.')
+fallback_rows = input.int(24, "Rows (when tick bins off)", minval=5, maxval=200, group=grp_bins)
+
+grp_alloc = "Volume Allocation"
+alloc_body_pct = input.float(0, "Body Weight %", minval=0, maxval=100, group=grp_alloc,
+                   tooltip='% of volume allocated to candle body. 0 = uniform range distribution (matches TV FRVP).')
+
+grp_hist = "Histogram"
+show_histogram  = input.bool(defval=true, title='Show Histogram', group=grp_hist)
+histogram_side  = input.string(defval='Left', title='Histogram Side', options=['Left', 'Right'], group=grp_hist)
+extend_hist     = input.bool(defval=false, title='Extend Histogram to Current Bar', group=grp_hist)
+vup_color       = input.color(defval=color.new(color.blue, 30), title='Value Area Up', group=grp_hist)
+vdown_color     = input.color(defval=color.new(color.orange, 30), title='Value Area Down', group=grp_hist)
+up_color        = input.color(defval=color.new(color.blue, 75), title='UP Volume', group=grp_hist)
+down_color      = input.color(defval=color.new(color.orange, 75), title='Down Volume', group=grp_hist)
+
+grp_poc = "POC Line"
+show_poc_line  = input.bool(defval=true, title='Show POC Line', group=grp_poc)
+poc_color      = input.color(defval=#ff0000, title='POC Color', group=grp_poc)
+poc_width      = input.int(defval=2, title='POC Width', minval=1, maxval=5, group=grp_poc)
+poc_style_in   = input.string(defval='Solid', title='POC Style', options=['Solid', 'Dashed', 'Dotted'], group=grp_poc)
+show_poc_label = input.bool(defval=true, title='Show POC Label', group=grp_poc)
+
+grp_vah = "VAH Line"
+show_vah_line  = input.bool(defval=true, title='Show VAH Line', group=grp_vah)
+vah_color      = input.color(defval=#26a69a, title='VAH Color', group=grp_vah)
+vah_width      = input.int(defval=1, title='VAH Width', minval=1, maxval=5, group=grp_vah)
+vah_style_in   = input.string(defval='Dashed', title='VAH Style', options=['Solid', 'Dashed', 'Dotted'], group=grp_vah)
+show_vah_label = input.bool(defval=true, title='Show VAH Label', group=grp_vah)
+vah_offset     = input.float(defval=17.25, title='VAH Offset (pts)', minval=-100, maxval=100, step=0.25, group=grp_vah,
+                   tooltip='Shift VAH line up/down to match TV FRVP. Default 17.25 calibrated for MNQ. Set to 0 to disable.')
+
+grp_val = "VAL Line"
+show_val_line  = input.bool(defval=true, title='Show VAL Line', group=grp_val)
+val_color      = input.color(defval=#ef5350, title='VAL Color', group=grp_val)
+val_width      = input.int(defval=1, title='VAL Width', minval=1, maxval=5, group=grp_val)
+val_style_in   = input.string(defval='Dashed', title='VAL Style', options=['Solid', 'Dashed', 'Dotted'], group=grp_val)
+show_val_label = input.bool(defval=true, title='Show VAL Label', group=grp_val)
+
+grp_ext = "Line Extension"
+extendLines = input.string(defval="Session Only", title="Extend Lines",
+                options=["Session Only", "To Current Bar", "Right (Infinite)", "Both (Infinite)"], group=grp_ext)
+
+grp_lbl = "Labels"
+label_size_in  = input.string(defval='Small', title='Label Size', options=['Tiny', 'Small', 'Normal', 'Large'], group=grp_lbl)
+label_horiz_in = input.string(defval='Right', title='Label Horizontal', options=['Left', 'Right'], group=grp_lbl)
+label_vert_in  = input.string(defval='Above', title='Label Vertical', options=['Above', 'Below', 'Center'], group=grp_lbl)
+
+grp_dbg = "Debug"
+show_debug     = input.bool(defval=false, title='Show Debug Info', group=grp_dbg)
+debug_pos      = input.string(defval='Top Right', title='Debug Position',
+                   options=['Top Left', 'Top Center', 'Top Right', 'Bottom Left', 'Bottom Center', 'Bottom Right'],
+                   group=grp_dbg)
+debug_size_in  = input.string(defval='Small', title='Debug Text Size',
+                   options=['Tiny', 'Small', 'Normal', 'Large', 'Huge'], group=grp_dbg)
+
+// ══════════════════════════════════════════════
+// HELPERS
+// ══════════════════════════════════════════════
+get_style(s) =>
+    switch s
+        'Dashed' => line.style_dashed
+        'Dotted' => line.style_dotted
+        =>          line.style_solid
+
+get_label_size(s) =>
+    switch s
+        'Tiny'   => size.tiny
+        'Small'  => size.small
+        'Normal' => size.normal
+        'Large'  => size.large
+        'Huge'   => size.huge
+        =>          size.small
+
+get_extend(s) =>
+    switch s
+        "Right (Infinite)" => extend.right
+        "Both (Infinite)"  => extend.both
+        =>                    extend.none
+
+get_label_style(horiz, vert) =>
+    if horiz == 'Left'
+        switch vert
+            'Above' => label.style_label_lower_right
+            'Below' => label.style_label_upper_right
+            =>         label.style_label_right
+    else
+        switch vert
+            'Above' => label.style_label_lower_left
+            'Below' => label.style_label_upper_left
+            =>         label.style_label_left
+
+// ══════════════════════════════════════════════
+// 1-MINUTE DATA ACCUMULATION
+// ══════════════════════════════════════════════
+[m1_open_arr, m1_high_arr, m1_low_arr, m1_close_arr, m1_vol_arr, m1_time_arr] =
+     request.security_lower_tf(syminfo.tickerid, "1", [open, high, low, close, volume, time])
+
+var float[] all_m1_open  = array.new<float>()
+var float[] all_m1_high  = array.new<float>()
+var float[] all_m1_low   = array.new<float>()
+var float[] all_m1_close = array.new<float>()
+var float[] all_m1_vol   = array.new<float>()
+var int[]   all_m1_time  = array.new<int>()
+
+// Limit array size to prevent exceeding 100k limit
+// Keep ~30 days of 1m data max (30 days * 24 hours * 60 min = 43200)
+int MAX_1M_BARS = 43200
+
+if not na(array.size(m1_close_arr)) and array.size(m1_close_arr) > 0
+    for i = 0 to array.size(m1_close_arr) - 1
+        array.push(all_m1_open,  array.get(m1_open_arr, i))
+        array.push(all_m1_high,  array.get(m1_high_arr, i))
+        array.push(all_m1_low,   array.get(m1_low_arr, i))
+        array.push(all_m1_close, array.get(m1_close_arr, i))
+        array.push(all_m1_vol,   array.get(m1_vol_arr, i))
+        array.push(all_m1_time,  array.get(m1_time_arr, i))
+
+// Trim old data if we exceed the limit
+if array.size(all_m1_time) > MAX_1M_BARS
+    int excess = array.size(all_m1_time) - MAX_1M_BARS
+    for _ = 0 to excess - 1
+        array.shift(all_m1_open)
+        array.shift(all_m1_high)
+        array.shift(all_m1_low)
+        array.shift(all_m1_close)
+        array.shift(all_m1_vol)
+        array.shift(all_m1_time)
+
+// ══════════════════════════════════════════════
+// SESSION DETECTION — 7:00 PM Eastern Time
+// ══════════════════════════════════════════════
+is_in_session_narrow = not na(time("1", "1900-1901:1234567", "America/New_York"))
+is_session_start_narrow = is_in_session_narrow and not is_in_session_narrow[1]
+
+et_hour       = hour(time,         "America/New_York")
+et_day        = dayofmonth(time,   "America/New_York")
+et_day_prev   = dayofmonth(time[1], "America/New_York")
+et_month      = month(time,        "America/New_York")
+et_month_prev = month(time[1],     "America/New_York")
+date_changed  = (et_day != et_day_prev) or (et_month != et_month_prev)
+is_session_start_fallback = date_changed and et_hour >= 18 and et_hour <= 20
+
+is_session_start = is_session_start_narrow or (not is_session_start_narrow and is_session_start_fallback)
+
+tf_seconds  = timeframe.in_seconds()
+is_valid_tf = tf_seconds < 86400
+
+var array<int> session_bars  = array.new<int>()
+var array<int> session_times = array.new<int>()
+
+if is_session_start and is_valid_tf
+    array.push(session_bars, bar_index)
+    array.push(session_times, time)
+
+// ══════════════════════════════════════════════
+// DRAWING MANAGEMENT
+// ══════════════════════════════════════════════
+var line[]  drawn_lines  = array.new<line>()
+var label[] drawn_labels = array.new<label>()
+var box[]   drawn_boxes  = array.new<box>()
+
+clear_drawings() =>
+    if array.size(drawn_lines) > 0
+        for i = 0 to array.size(drawn_lines) - 1
+            line.delete(array.get(drawn_lines, i))
+    array.clear(drawn_lines)
+    if array.size(drawn_labels) > 0
+        for i = 0 to array.size(drawn_labels) - 1
+            label.delete(array.get(drawn_labels, i))
+    array.clear(drawn_labels)
+    if array.size(drawn_boxes) > 0
+        for i = 0 to array.size(drawn_boxes) - 1
+            box.delete(array.get(drawn_boxes, i))
+    array.clear(drawn_boxes)
+
+// ══════════════════════════════════════════════
+// DEBUG TABLE
+// ══════════════════════════════════════════════
+get_table_pos(s) =>
+    switch s
+        'Top Left'      => position.top_left
+        'Top Center'    => position.top_center
+        'Top Right'     => position.top_right
+        'Bottom Left'   => position.bottom_left
+        'Bottom Center' => position.bottom_center
+        'Bottom Right'  => position.bottom_right
+        =>                 position.top_right
+
+var table dbg_table = table.new(get_table_pos(debug_pos), 2, 10,
+     bgcolor=color.new(color.gray, 20), border_width=1,
+     border_color=color.new(color.gray, 50))
+
+// ══════════════════════════════════════════════
+// MAIN CALCULATION — Only on last bar
+// ══════════════════════════════════════════════
+if barstate.islast and is_valid_tf
+    clear_drawings()
+
+    int num_sessions = array.size(session_bars)
+
+    if num_sessions >= 2
+        lbl_sz    = get_label_size(label_size_in)
+        lineExt   = get_extend(extendLines)
+        lbl_style = get_label_style(label_horiz_in, label_vert_in)
+        bool use_current_bar = extendLines == "To Current Bar"
+
+        int first_idx = show_last_only ? math.max(0, num_sessions - 2) : math.max(0, num_sessions - 1 - max_sessions)
+        int last_idx  = num_sessions - 2
+
+        int sessions_to_draw = last_idx - first_idx + 1
+
+        // Box budget applies ONLY to histogram display rows
+        int box_budget = show_histogram ? math.floor(480 / math.max(sessions_to_draw, 1)) : 0
+
+        for s = first_idx to last_idx
+            int session_start_bar = array.get(session_bars, s)
+            int session_end_bar   = array.get(session_bars, s + 1) - 1
+            int line_end_bar      = use_current_bar ? bar_index : session_end_bar
+
+            int sess_start_time = array.get(session_times, s)
+            int sess_end_time   = array.get(session_times, s + 1) - 1
+
+            // ── Find 1m bars in this session ──
+            int m1_total = array.size(all_m1_time)
+            int m1_start = -1
+            int m1_end   = -1
+
+            if m1_total > 0
+                for i = 0 to m1_total - 1
+                    int t = array.get(all_m1_time, i)
+                    if t >= sess_start_time and t <= sess_end_time
+                        if m1_start < 0
+                            m1_start := i
+                        m1_end := i
+
+            if m1_start < 0 or m1_end < 0
+                continue
+
+            int total_m1_bars = m1_end - m1_start + 1
+
+            // ── Session high / low from 1m data ──
+            float hi = na
+            float lo = na
+            for i = m1_start to m1_end
+                float h_val = array.get(all_m1_high, i)
+                float l_val = array.get(all_m1_low, i)
+                if na(hi) or h_val > hi
+                    hi := h_val
+                if na(lo) or l_val < lo
+                    lo := l_val
+
+            if na(hi) or na(lo)
+                continue
+
+            float price_range = hi - lo
+            if price_range <= 0
+                price_range := syminfo.mintick
+
+            // ════════════════════════════════════════════════
+            // FINE GRID — always 1 tick for VA accuracy
+            // VA calculation is completely independent of
+            // histogram display settings.
+            // ════════════════════════════════════════════════
+            float tick      = syminfo.mintick
+            float bin_fine  = bin_override > 0 ? bin_override : tick
+            float lo_fine   = math.floor(lo / bin_fine) * bin_fine
+            float hi_fine   = math.ceil(hi  / bin_fine) * bin_fine
+            int   rows_fine = int(math.round((hi_fine - lo_fine) / bin_fine))
+
+            // Safety cap — 5000 fine rows max (covers 1250pt on NQ)
+            rows_fine := math.max(math.min(rows_fine, 5000), 5)
+
+            float[] levels_fine   = array.new<float>(rows_fine + 1)
+            float[] vol_up_fine   = array.new<float>(rows_fine, 0.0)
+            float[] vol_down_fine = array.new<float>(rows_fine, 0.0)
+            float[] vol_total_fine= array.new<float>(rows_fine, 0.0)
+
+            for x = 0 to rows_fine
+                array.set(levels_fine, x, lo_fine + bin_fine * x)
+
+            // ── Volume distribution into fine grid ──
+            // Uniform range distribution matching TV FRVP's method.
+            // Body Weight % = 0 (default) distributes volume evenly
+            // across the full H-L range of each 1m bar.
+            float body_frac  = alloc_body_pct / 100.0
+            float range_frac = 1.0 - body_frac
+
+            for bar_i = m1_start to m1_end
+                float c     = array.get(all_m1_close, bar_i)
+                float o     = array.get(all_m1_open,  bar_i)
+                float h     = array.get(all_m1_high,  bar_i)
+                float l_bar = array.get(all_m1_low,   bar_i)
+                float v     = array.get(all_m1_vol,   bar_i)
+                if na(v) or v <= 0
+                    continue
+
+                float rng = h - l_bar
+                if rng <= 0
+                    continue
+
+                bool  is_green = c >= o
+                float body_lo  = math.min(o, c)
+                float body_hi  = math.max(o, c)
+                float body     = body_hi - body_lo
+
+                float v_range = v * range_frac
+                float v_body  = v * body_frac
+
+                float vol_per_pt_rng  = v_range / rng
+                float vol_per_pt_body = body > 0 ? (v_body / body) : (v_body / rng)
+
+                int start_row = math.max(0, int(math.floor((l_bar - lo_fine) / bin_fine)))
+                int end_row   = int(math.floor((h - lo_fine) / bin_fine))
+                if end_row >= rows_fine
+                    end_row := rows_fine - 1
+
+                for lvl = start_row to end_row
+                    float lv_lo = array.get(levels_fine, lvl)
+                    float lv_hi = array.get(levels_fine, lvl + 1)
+
+                    float overlap_rng  = math.max(math.min(lv_hi, h)       - math.max(lv_lo, l_bar),   0)
+                    float overlap_body = math.max(math.min(lv_hi, body_hi) - math.max(lv_lo, body_lo), 0)
+
+                    float add_v = overlap_rng * vol_per_pt_rng + overlap_body * vol_per_pt_body
+                    if add_v > 0
+                        if is_green
+                            array.set(vol_up_fine,   lvl, array.get(vol_up_fine,   lvl) + add_v)
+                        else
+                            array.set(vol_down_fine, lvl, array.get(vol_down_fine, lvl) + add_v)
+
+            for x = 0 to rows_fine - 1
+                array.set(vol_total_fine, x, array.get(vol_up_fine, x) + array.get(vol_down_fine, x))
+
+            // ════════════════════════════════════════════════
+            // POC — on fine grid
+            // ════════════════════════════════════════════════
+            float max_vol_fine = array.max(vol_total_fine)
+            int   poc_idx_fine = array.indexof(vol_total_fine, max_vol_fine)
+            if max_vol_fine == 0 or poc_idx_fine < 0
+                continue
+
+            // Use lower boundary of bin to match TV's FRVP convention
+            float poc_price = array.get(levels_fine, poc_idx_fine)
+
+            // ════════════════════════════════════════════════
+            // VALUE AREA — paired expansion (matches TV FRVP)
+            // Each step adds the higher-volume side. Ties go up.
+            // VAH subtracts one tick to match TV reported price.
+            // ════════════════════════════════════════════════
+            float total_vol_fine = array.sum(vol_total_fine)
+            float totalmax       = total_vol_fine * percent / 100.0
+            float va_total       = array.get(vol_total_fine, poc_idx_fine)
+            int   up_va          = poc_idx_fine
+            int   down_va        = poc_idx_fine
+
+            for _ = 0 to rows_fine - 1
+                if va_total >= totalmax
+                    break
+                bool can_up   = up_va   < rows_fine - 1
+                bool can_down = down_va > 0
+                if not can_up and not can_down
+                    break
+                float above_vol = can_up   ? array.get(vol_total_fine, up_va   + 1) : 0.0
+                float below_vol = can_down ? array.get(vol_total_fine, down_va - 1) : 0.0
+                if above_vol == 0.0 and below_vol == 0.0
+                    break
+                if can_up and (not can_down or above_vol >= below_vol)
+                    up_va    += 1
+                    va_total += above_vol
+                else
+                    down_va  -= 1
+                    va_total += below_vol
+
+            float vah_price = array.get(levels_fine, math.min(up_va + 1, rows_fine)) - syminfo.mintick + vah_offset
+            float val_price = array.get(levels_fine, down_va)
+
+            // ════════════════════════════════════════════════
+            // DEBUG TABLE
+            // ════════════════════════════════════════════════
+            if show_debug
+                dbg_sz = get_label_size(debug_size_in)
+                color dbg_txt = color.white
+                color dbg_bg  = color.new(color.gray, 20)
+
+                table.cell(dbg_table, 0, 0, "Hi",    text_color=color.gray, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_left)
+                table.cell(dbg_table, 1, 0, str.tostring(hi, format.mintick),  text_color=dbg_txt, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_right)
+                table.cell(dbg_table, 0, 1, "Lo",    text_color=color.gray, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_left)
+                table.cell(dbg_table, 1, 1, str.tostring(lo, format.mintick),  text_color=dbg_txt, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_right)
+                table.cell(dbg_table, 0, 2, "Grid",  text_color=color.gray, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_left)
+                table.cell(dbg_table, 1, 2, str.tostring(rows_fine) + "r/" + str.tostring(bin_fine, "#.##"), text_color=dbg_txt, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_right)
+                table.cell(dbg_table, 0, 3, "1m",    text_color=color.gray, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_left)
+                table.cell(dbg_table, 1, 3, str.tostring(total_m1_bars),       text_color=dbg_txt, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_right)
+                table.cell(dbg_table, 0, 4, "POC",   text_color=color.gray, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_left)
+                table.cell(dbg_table, 1, 4, str.tostring(poc_price, format.mintick), text_color=poc_color, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_right)
+                table.cell(dbg_table, 0, 5, "VAH",   text_color=color.gray, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_left)
+                table.cell(dbg_table, 1, 5, str.tostring(vah_price, format.mintick), text_color=vah_color, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_right)
+                table.cell(dbg_table, 0, 6, "VAL",   text_color=color.gray, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_left)
+                table.cell(dbg_table, 1, 6, str.tostring(val_price, format.mintick), text_color=val_color, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_right)
+                table.cell(dbg_table, 0, 7, "VA%",   text_color=color.gray, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_left)
+                table.cell(dbg_table, 1, 7, str.tostring(va_total / total_vol_fine * 100, "#.#") + "%", text_color=dbg_txt, text_size=dbg_sz, bgcolor=dbg_bg, text_halign=text.align_right)
+
+            // ════════════════════════════════════════════════
+            // HISTOGRAM — coarse display grid merged from fine
+            //
+            // Fine bins are summed into display bins. VA shading
+            // is determined per display bin by checking whether
+            // the bin's price midpoint falls inside [val, vah].
+            // ════════════════════════════════════════════════
+            if show_histogram
+                // Determine display bin size
+                float bin_disp = bin_override > 0 ? bin_override : tick * bin_mult
+                bin_disp := math.max(bin_disp, bin_fine)  // never finer than fine grid
+
+                // Merge factor: how many fine bins per display bin
+                int merge = int(math.round(bin_disp / bin_fine))
+                merge := math.max(merge, 1)
+
+                int rows_disp = int(math.floor(float(rows_fine) / merge))
+
+                // Enforce box budget cap on display rows
+                if box_budget > 0
+                    int max_disp_rows = math.floor(box_budget / 2)
+                    max_disp_rows := math.max(max_disp_rows, 5)
+                    if rows_disp > max_disp_rows
+                        merge     := int(math.ceil(float(rows_fine) / max_disp_rows))
+                        rows_disp := int(math.floor(float(rows_fine) / merge))
+                rows_disp := math.max(rows_disp, 1)
+
+                // Also cap at max_rows_cap input
+                if rows_disp > max_rows_cap
+                    merge     := int(math.ceil(float(rows_fine) / max_rows_cap))
+                    rows_disp := int(math.floor(float(rows_fine) / merge))
+                rows_disp := math.max(rows_disp, 1)
+
+                float[] vol_up_disp   = array.new<float>(rows_disp, 0.0)
+                float[] vol_down_disp = array.new<float>(rows_disp, 0.0)
+
+                // Merge fine→display
+                for fi = 0 to rows_fine - 1
+                    int di = int(math.floor(fi / merge))
+                    if di < rows_disp
+                        array.set(vol_up_disp,   di, array.get(vol_up_disp,   di) + array.get(vol_up_fine,   fi))
+                        array.set(vol_down_disp, di, array.get(vol_down_disp, di) + array.get(vol_down_fine, fi))
+
+                // Histogram max for normalization
+                float hist_max = 0.0
+                for di = 0 to rows_disp - 1
+                    float tv = array.get(vol_up_disp, di) + array.get(vol_down_disp, di)
+                    if tv > hist_max
+                        hist_max := tv
+
+                float disp_bin_size = bin_fine * merge
+                float dist = disp_bin_size * 0.03  // small gap between rows
+
+                int total_bars = session_end_bar - session_start_bar + 1
+                int hist_span  = extend_hist ? (bar_index - session_start_bar) : total_bars
+
+                if hist_max > 0 and hist_span > 0
+                    for di = 0 to rows_disp - 1
+                        float norm_up   = array.get(vol_up_disp,   di) * hist_span / (3.0 * hist_max)
+                        float norm_down = array.get(vol_down_disp, di) * hist_span / (3.0 * hist_max)
+                        int   w_up      = math.round(norm_up)
+                        int   w_down    = math.round(norm_down)
+
+                        float lv_lo_disp = lo_fine + di * disp_bin_size
+                        float lv_hi_disp = lv_lo_disp + disp_bin_size
+
+                        float lv_hi = lv_hi_disp - dist
+                        float lv_lo = lv_lo_disp + dist
+
+                        // In VA if this display bin overlaps [val_price, vah_price]
+                        bool in_va = lv_hi_disp > val_price and lv_lo_disp < vah_price
+
+                        if histogram_side == 'Left'
+                            if w_up > 0
+                                array.push(drawn_boxes, box.new(
+                                     session_start_bar, lv_hi,
+                                     session_start_bar + w_up, lv_lo,
+                                     border_width=0,
+                                     bgcolor=in_va ? vup_color : up_color))
+                            if w_down > 0
+                                array.push(drawn_boxes, box.new(
+                                     session_start_bar + w_up, lv_hi,
+                                     session_start_bar + w_up + w_down, lv_lo,
+                                     border_width=0,
+                                     bgcolor=in_va ? vdown_color : down_color))
+                        else
+                            int hist_end = extend_hist ? bar_index : session_end_bar
+                            if w_down > 0
+                                array.push(drawn_boxes, box.new(
+                                     hist_end - w_down - w_up, lv_hi,
+                                     hist_end - w_up, lv_lo,
+                                     border_width=0,
+                                     bgcolor=in_va ? vdown_color : down_color))
+                            if w_up > 0
+                                array.push(drawn_boxes, box.new(
+                                     hist_end - w_up, lv_hi,
+                                     hist_end, lv_lo,
+                                     border_width=0,
+                                     bgcolor=in_va ? vup_color : up_color))
+
+            // ════════════════════════════════════════════════
+            // DRAW LINES + LABELS
+            // ════════════════════════════════════════════════
+            int label_bar = label_horiz_in == 'Left' ? session_start_bar : line_end_bar
+
+            if show_poc_line
+                array.push(drawn_lines, line.new(session_start_bar, poc_price, line_end_bar, poc_price,
+                     color=poc_color, width=poc_width,
+                     style=get_style(poc_style_in), extend=lineExt))
+            if show_poc_label
+                array.push(drawn_labels, label.new(label_bar, poc_price,
+                     "POC " + str.tostring(poc_price, format.mintick),
+                     style=lbl_style,
+                     color=color.new(color.black, 100),
+                     textcolor=poc_color, size=lbl_sz))
+
+            if show_vah_line
+                array.push(drawn_lines, line.new(session_start_bar, vah_price, line_end_bar, vah_price,
+                     color=vah_color, width=vah_width,
+                     style=get_style(vah_style_in), extend=lineExt))
+            if show_vah_label
+                array.push(drawn_labels, label.new(label_bar, vah_price,
+                     "VAH " + str.tostring(vah_price, format.mintick),
+                     style=lbl_style,
+                     color=color.new(color.black, 100),
+                     textcolor=vah_color, size=lbl_sz))
+
+            if show_val_line
+                array.push(drawn_lines, line.new(session_start_bar, val_price, line_end_bar, val_price,
+                     color=val_color, width=val_width,
+                     style=get_style(val_style_in), extend=lineExt))
+            if show_val_label
+                array.push(drawn_labels, label.new(label_bar, val_price,
+                     "VAL " + str.tostring(val_price, format.mintick),
+                     style=lbl_style,
+                     color=color.new(color.black, 100),
+                     textcolor=val_color, size=lbl_sz))
+
+    else if num_sessions < 2
+        label.new(bar_index, close,
+             "VP: Need ≥2 session starts.\nTF=" + timeframe.period,
+             style=label.style_label_left, color=color.new(color.red, 20),
+             textcolor=color.white, size=size.normal)
+
+if barstate.islast and not is_valid_tf
+    label.new(bar_index, close,
+         "VP: Disabled on Daily+. Use intraday.",
+         style=label.style_label_left, color=color.new(color.orange, 20),
+         textcolor=color.white, size=size.normal)

@@ -10,6 +10,7 @@ import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -35,6 +36,56 @@ class PineIndicatorPackTest {
         assertEquals(115.0875, weekly.plots.single { it.title == "Lower Band #1" }.values.last(), 1e-10)
     }
 
+    @Test fun migratedMtfChannelsKeepCenteredTiedPivotsWithinTheVisibleReplayWindow() = runTest {
+        val pack = PineIndicatorPack()
+        val entry = pack.entries().single { it.id == "community-drceuv8c" }
+        val script = compilePine(pack.source(entry) + """
+            probeCount = not na(pivotvals) ? array.size(pivotvals) : 0
+            plot(probeCount, "Pivot count")
+            plot(probeCount > 0 ? array.get(pivotvals, 0) : na, "Most recent pivot")
+        """.trimIndent())
+        val instrument = Instrument("PIVOT_FIXTURE", "Pivot fixture", "Stock", 2, tickValueMicrosPerLot = 1)
+        val targetFrame = Timeframe.M5
+        val chartFrame = Timeframe.M1
+        val targetBars = List(85) { index ->
+            val phase = index % 11
+            val high = 521_000L + if (phase in 3..4) 800L else phase * 50L
+            val low = 518_000L - if (phase in 7..8) 800L else phase * 25L
+            Candle(1_754_307_600_000L + index * targetFrame.millis, 520_000L, high, low, 520_000L, 100)
+        }
+        val chartBars = targetBars.flatMap { bar ->
+            List(5) { minute -> bar.copy(timeMs = bar.timeMs + minute * chartFrame.millis) }
+        }
+        val overrides = mapOf(
+            script.inputs.single { it.title == "Higher Time Frame" }.key to "5",
+            script.inputs.single { it.title == "Pivot Period" }.key to "2",
+            script.inputs.single { it.title == "Loopback Period" }.key to "50",
+        )
+
+        fun assertPivots(result: PineResult, available: List<Candle>) {
+            val newestFirst = available.takeLast(50).asReversed()
+            val expected = buildList {
+                for (index in 2 until newestFirst.size - 2) {
+                    val bar = newestFirst[index]
+                    val neighborhood = newestFirst.subList(index - 2, index + 3)
+                    if (neighborhood.all { bar.high >= it.high }) add(bar.high / 100.0)
+                    if (neighborhood.all { bar.low <= it.low }) add(bar.low / 100.0)
+                }
+            }
+            assertTrue(expected.isNotEmpty())
+            assertEquals(expected.size.toDouble(), result.plots.single { it.title == "Pivot count" }.values.last())
+            assertEquals(expected.first(), result.plots.single { it.title == "Most recent pivot" }.values.last())
+        }
+
+        val feeds = mapOf(targetFrame to targetBars)
+        assertPivots(runPine(script, chartBars, instrument, chartFrame, inputOverrides = overrides,
+            security = PineSecurityContext(feeds)), targetBars)
+        val cutoff = targetBars[71].timeMs
+        val replayBars = chartBars.takeWhile { it.timeMs < cutoff }
+        assertPivots(runPine(script, replayBars, instrument, chartFrame, inputOverrides = overrides,
+            security = PineSecurityContext(feeds, replay = true, asOf = cutoff)), targetBars.take(71))
+    }
+
     @Test fun everyPackagedIndicatorCompilesAndDrawsOnPriceFixtures() = runTest {
         val pack = PineIndicatorPack()
         val entries = pack.entries()
@@ -42,15 +93,27 @@ class PineIndicatorPackTest {
         val byId = entries.associateBy { it.id }
         assertEquals(entries.size, byId.size)
         assertTrue(entries.all { it.id.isNotBlank() && it.license.isNotBlank() })
-        val official = entries.filter { it.tradingViewId != null }
-        assertTrue(official.isNotEmpty())
+        val official = entries.filter { it.isBuiltIn }
+        assertEquals(66, official.size)
         assertTrue(official.all { it.version != null && it.license == "MPL-2.0" })
-        assertEquals("CC-BY-NC-SA-4.0", byId.getValue("fvg-mtf-v6").license)
-        assertEquals("MPL-2.0", byId.getValue("smt-divergence").license)
+        val community = entries.filter { it.tradingViewId?.startsWith("PUB;") == true }
+        assertEquals(30, community.size)
+        assertEquals(community.size, community.map { it.tradingViewId }.distinct().size)
+        assertTrue(community.all { it.version != null && it.license in setOf("MPL-2.0", "GPL-3.0-only") })
+        val nativeV6 = community.filter { it.upstreamPineVersion == 6 }
+        assertEquals(15, nativeV6.size)
+        assertEquals(15, community.count { it.upstreamPineVersion == 5 })
+        assertEquals(nativeV6.size, nativeV6.map { checkNotNull(it.category) }.distinct().size)
+        assertEquals(nativeV6.sortedByDescending { checkNotNull(it.tradingViewBoosts) }, nativeV6)
+        val fvg = byId.getValue("fvg-mtf-v6")
+        assertEquals("FVG IFVG", fvg.title)
+        assertEquals("FVG IFVG", fvg.shortTitle)
+        assertEquals("CC-BY-NC-SA-4.0", fvg.license)
+        assertFalse("smt-divergence" in byId)
 
         val instrument = Instrument("ES", "S&P 500 Futures", "Futures", 2, tickSize = 25, tickValueMicrosPerLot = 12_500_000)
         val timeframes = listOf(Timeframe.M1, Timeframe.M5, Timeframe.H1, Timeframe.D1)
-        val feeds = timeframes.associateWith { frame ->
+        val feeds = (timeframes + listOf(Timeframe.ofSeconds(1), Timeframe.M15, Timeframe.ofMinutes(240))).associateWith { frame ->
             // Replay must have the beginning of the daily calendar buckets it will aggregate.
             val firstBar = if (frame == Timeframe.D1) 1_735_689_600_000L else 1_754_307_600_000L
             List(450) { index ->
@@ -75,6 +138,8 @@ class PineIndicatorPackTest {
             val source = pack.source(entry)
             val libraries = stagePineLibraries(source, emptyMap(), libraryPack::source)
             val script = compilePine(source, libraries)
+            assertEquals(6, script.program.version, entry.id)
+            if (entry == fvg) assertEquals(entry.title, script.title)
             val results = timeframes.map { frame ->
                 runPine(script, feeds.getValue(frame), instrument, frame,
                     security = PineSecurityContext(feeds, instruments = listOf(instrument, comparison), crossFeeds = comparisonFeeds))
@@ -103,6 +168,15 @@ class PineIndicatorPackTest {
             val default = runPine(script, bars, instrument, liveFrame, security = contextualFeed)
             val reloaded = runPine(freshScript, bars, instrument, liveFrame, security = contextualFeed)
             assertSameResult(default, reloaded, entry.id)
+            if (entry.id == "community-go0gmpjm") {
+                val unavailable = default.priceTables.single()
+                assertEquals("Unavailable", unavailable.cells[unavailable.columns + 1]?.text)
+                val symbol = script.inputs.single { it.title == "Symbol 1" }
+                val available = runPine(script, bars, instrument, liveFrame,
+                    inputOverrides = mapOf(symbol.key to comparison.symbol), security = contextualFeed).priceTables.single()
+                assertEquals(comparison.symbol, available.cells[available.columns]?.text)
+                assertTrue(available.cells[available.columns + 1]?.text in setOf("Bullish", "Bearish"))
+            }
 
             val alternative = script.inputs.firstNotNullOfOrNull { spec ->
                 alternativeValue(spec)?.let { spec.key to it }
@@ -121,7 +195,19 @@ class PineIndicatorPackTest {
             } else {
                 withoutAlternatives += entry.id
             }
-            assertTrue(results.any { result ->
+            val visibleResults = if (entry.id == "community-l80flxda") {
+                val anchorIndex = bars.size / 2
+                val timestamp = script.inputs.single { it.title == "Breakout Time" }
+                val price = script.inputs.single { it.title == "Long Breakout Price" }
+                assertTrue(timestamp.confirm && price.confirm)
+                val anchored = runPine(script, bars, instrument, liveFrame, inputOverrides =
+                    mapOf(timestamp.key to bars[anchorIndex].timeMs.toString(), price.key to "5200.25"))
+                val line = anchored.plots.single { it.title == "Long Breakout Price" }.values
+                assertTrue(line.take(anchorIndex).all(Double::isNaN))
+                assertEquals(5200.25, line[anchorIndex])
+                results + anchored
+            } else results
+            assertTrue(visibleResults.any { result ->
                 result.plots.any { it.values.any(Double::isFinite) } || result.drawings.isNotEmpty() ||
                     result.marks.isNotEmpty() || result.candlePlots.isNotEmpty() ||
                     result.priceTables.isNotEmpty() || result.paneTables.isNotEmpty()

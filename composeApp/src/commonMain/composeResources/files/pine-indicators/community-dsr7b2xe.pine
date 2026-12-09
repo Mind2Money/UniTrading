@@ -1,0 +1,130 @@
+// Source published by dgtrd on TradingView under the default Mozilla Public License 2.0.
+// https://mozilla.org/MPL/2.0/
+// https://www.tradingview.com/script/Dsr7B2xE-Squeeze-Momentum-Indicator-LazyBear-vX-by-DGT/
+//@version=6
+// ══════════════════════════════════════════════════════════════════════════════════════════════════ //
+//# * ══════════════════════════════════════════════════════════════════════════════════════════════
+//# *
+//# * Study       : Squeeze Momentum Indicator [LazyBear] vX
+//# * Author      : © dgtrd
+//# *
+//# * Revision History
+//# *  Release    : Jun 24, 2020  : Introduced regime-aware volatility + pressure framework inspired by LazyBear
+//# *  Update     : Aug 27, 2020  : Enhancements and corrections of the original code
+//# *  Update     : Jun 06, 2021  : Made components of Squeeze indicator optionally visible
+//# *  Update     : Sep 13, 2022  : Added Squeeze release alert and migrated to Pine v5
+//# *  Update     : Jan 27, 2026  : Migrated to Pine v6, cleaned code structure, improved comments and formatting
+//# *
+//# * ══════════════════════════════════════════════════════════════════════════════════════════════
+// ══════════════════════════════════════════════════════════════════════════════════════════════════ //
+
+
+indicator('Squeeze Momentum Indicator [LazyBear] vX by DGT', 'SQZ ☼☾', true)//, timeframe = '', timeframe_gaps = false)
+
+display = display.all - display.status_line
+
+tooltip_sqz =
+     'This study functions as a volatility regime and expansion bias framework.\n\n' +
+     '• Compression Regime:\n' +
+     '  Bollinger Bands inside Keltner Channels signal volatility contraction and stored energy, shown by neutral diamond markers.\n\n' +
+     '• Expansion (Release):\n' +
+     '  When Bollinger Bands break outside Keltner Channels, volatility expands and price movement accelerates, shown by triangle markers.\n\n' +
+     '• Expansion Bias (Pressure Engine):\n' +
+     '  Measures how strongly price is pushing away from its recent balance area once expansion begins.\n' +
+     '  Positive pressure favors upward expansion, while negative pressure favors downward expansion.\n\n' +
+     'The focus is on identifying volatility shifts and directional pressure, not predicting direction in advance.'
+
+
+components = input.bool(false, 'Show Squeeze Components', tooltip=tooltip_sqz)
+
+
+tooltip_regime =
+     'Displays volatility regime markers at the top of the chart.\n\n' +
+     '• Diamonds indicate compression or neutral volatility, where energy is building.\n' +
+     '• Triangles appear only after volatility expands, colored by expansion pressure.\n\n' +
+     'These markers describe market state and bias.'
+
+showRegime = input.bool(true, 'Show Squeeze Regime', tooltip=tooltip_regime)
+
+
+tooltip_pressure =
+     'Displays expansion pressure arrows.\n\n' +
+     'Arrow direction shows whether pressure favors upward or downward expansion.\n' +
+     'Color intensity reflects pressure strength relative to recent conditions.\n\n' +
+     'Faded arrows indicate weak or fading pressure.\n' +
+     'Stronger colors indicate accelerating expansion pressure.'
+
+showPressure = input.bool(true, 'Show Expansion Pressure', tooltip=tooltip_pressure)
+
+
+setGR = 'Settings'
+
+source = input.source(close, 'Source', group = setGR, display = display)
+bbLength = input.int(20, 'Bollinger Bands Length', minval=1, group = setGR, display = display)
+bbMult = input.float(2, 'Bollinger Bands Width', step=0.25, group = setGR, display = display)
+kcLength = input.int(20, 'Keltner Channel Length', group = setGR, display = display)
+kcMult = input.float(1.25, 'Keltner Channel Width', step=0.25, group = setGR, display = display)
+useTrueRangeS = input.string('On', 'Keltner Channel Use TrueRange',
+      options=['On', 'Off'], group=setGR, tooltip='Enable TrueRange for Keltner Channel calculation', display = display)
+useTrueRange = useTrueRangeS == 'On'
+
+tooltip_momentum =
+     'Controls how expansion pressure is smoothed.\n\n' +
+     'Lower values respond faster to short-term moves.\n' +
+     'Higher values emphasize sustained expansion and reduce noise.\n\n' +
+     'Used to assess whether volatility expansion is strengthening or fading.'
+
+signalLength = input.int(5, 'Momentum Smoothing', tooltip=tooltip_momentum, group = setGR, display = display)
+
+v_show_last = input(500, 'Plotting Length', group = setGR, display = display)
+
+groupStyle = 'Style'
+
+bbColor = input.color(color.new(#4fc3f7, 30), 'Components : BB Color', group=groupStyle, inline='rLevel13')
+kcColor = input.color(color.new(#ffb74d, 45), 'KC Color', group=groupStyle, inline='rLevel13')
+
+upColor = input.color(color.new(#26a69a, 0), 'Squeeze Regime: Up', group=groupStyle, inline='rLe')
+dnColor = input.color(color.new(#ffb74d, 0), 'Down', group=groupStyle, inline='rLe')
+nColor  = input.color(color.new(#90a4ae, 25), 'Flat', group=groupStyle, inline='rLe')
+
+uppColor = input.color(#2bbbad, 'Expansion Pressure: Upward', group=groupStyle, inline='rLe3')
+dnnColor = input.color(#ffb74d, 'Downward', group=groupStyle, inline='rLe3')
+
+// -Calculations ================================================================================ //
+
+[_, bbUpper, bbLower] = ta.bb(source, bbLength, bbMult)
+[_, kcUpper, kcLower] = ta.kc(source, kcLength, kcMult, useTrueRange)
+
+sqzOn  = bbLower > kcLower and bbUpper < kcUpper
+sqzOff = bbLower < kcLower and bbUpper > kcUpper
+noSqz = not sqzOn and not sqzOff
+
+osc = ta.linreg(source - math.avg(math.avg(ta.highest(high, kcLength), ta.lowest(low, kcLength)), ta.sma(source, kcLength)), kcLength, 0)
+signal = ta.sma(osc, signalLength)
+dir = osc - signal
+
+// -Plotting ==================================================================================== //
+
+plotshape(showRegime and (sqzOn or noSqz), 'Compression (In Squeeze)', shape.diamond, location.top, nColor, show_last = v_show_last, display = display)
+plotshape(showRegime and sqzOff and dir >= 0, 'Expansion · Upward Pressure', shape.triangleup, location.top, upColor, show_last = v_show_last, display = display)
+plotshape(showRegime and sqzOff and dir < 0 , 'Expansion · Downward Pressure', shape.triangledown, location.top, dnColor, show_last = v_show_last, display = display)
+
+alertcondition(sqzOff and not sqzOff[1], 'Squeeze Release', 'Squeeze Release\n{{exchange}}:{{ticker}}\nPrice: {{close}}\nTime: {{time}}')
+
+stDevDir = ta.stdev(dir, 50)
+strength = stDevDir != 0 ? math.min(1.0, math.abs(dir) / stDevDir) : 0.0
+bullSoft = color.from_gradient(strength, 0, 1,color.new(chart.fg_color, 90),color.new(uppColor, 75))
+bearSoft = color.from_gradient(strength, 0, 1,color.new(chart.fg_color, 90),color.new(dnnColor, 75))
+//bullSoft := sqzOn ? color.new(bullSoft, 18) : bullSoft
+//bearSoft := sqzOn ? color.new(bearSoft, 18) : bearSoft
+
+plotarrow(showPressure ? dir : na, 'Expansion Pressure', bullSoft, bearSoft, show_last = v_show_last, display = display)
+
+plot(components ? bbUpper : na, 'Bollinger Band Upper', bbColor, show_last = v_show_last, display = display)
+plot(components ? bbLower : na, 'Bollinger Band Lower', bbColor, show_last = v_show_last, display = display)
+plot(components ? kcUpper : na, 'Keltner Channel Upper', kcColor, show_last = v_show_last, display = display)
+plot(components ? kcLower : na, 'Keltner Channel Lower', kcColor, show_last = v_show_last, display = display)
+
+var table logo = table.new(position.bottom_right, 1, 1)
+if barstate.islast
+    table.cell(logo, 0, 0, '☼☾  ', text_size=size.normal, text_color=color.teal, tooltip = 'SoleMare Analytics')

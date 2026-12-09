@@ -7,7 +7,7 @@
 // https://www.tradingview.com/script/G8b8t2er-FVG-Nephew-Sam/
 // https://www.tradingview.com/script/jWY4Uiez-Fair-Value-Gap-LuxAlgo/
 
-indicator("MTF FVG + iFVG (Independent v6)", "FVG MTF v6", overlay = true, max_boxes_count = 500, dynamic_requests = true)
+indicator("FVG IFVG", "FVG IFVG", overlay = true, max_boxes_count = 500, dynamic_requests = true)
 
 // ============================================================================
 // SETTINGS

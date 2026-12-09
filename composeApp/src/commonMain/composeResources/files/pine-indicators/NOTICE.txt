@@ -1,17 +1,166 @@
 TradingView built-in Pine Script v6 indicators
 
-The TradingView entries are public built-in indicator sources. Their upstream IDs and
-versions are listed in index.json. The corresponding Pine sources are included in this
-directory under the Mozilla Public License 2.0 (LICENSE-MPL-2.0.txt).
+The TradingView built-in entries are public built-in indicator sources. Their upstream
+IDs and versions are listed in index.json. The Pine sources are included under the
+Mozilla Public License 2.0 (LICENSE-MPL-2.0.txt).
 See https://www.tradingview.com/pine-script-docs/writing/publishing/
 
-FVG MTF v6
+FVG IFVG
 
 The supplied fvg-mtf-v6.pine is distributed under the CC BY-NC-SA 4.0 license stated
 in its source. The source retains its attribution and links.
 See https://creativecommons.org/licenses/by-nc-sa/4.0/
 
-SMT Divergence
+Community Pine Script indicators
 
-The UniTrading smt-divergence.pine source is provided under the Mozilla Public
-License 2.0 (LICENSE-MPL-2.0.txt).
+The following files are independent Pine sources. They retain their authors' notices
+and are distributed under the license listed for each script. License texts are provided
+in LICENSE-MPL-2.0.txt and LICENSE-GPL-3.0.txt. The catalog uses LF line endings.
+The native v6 selection uses a 2026-12-10 snapshot of public TradingView Boost counts.
+ICT and Price Action All In One use the supplied copies. Their Boost counts and links
+refer to the original publications. Breakout Indicator uses the canonical v6 annotation.
+
+Native Pine Script v6
+
+Chandelier Exit [everget]
+  community-aqxxns7j.pine | everget | GPL-3.0-only | TradingView revision 8.0
+  https://www.tradingview.com/script/AqXxNS7j-Chandelier-Exit-everget/
+
+QQE MOD
+  community-tpuw4muw.pine | Mihkel00 | MPL-2.0 | TradingView revision 2.0
+  https://www.tradingview.com/script/TpUW4muw-QQE-MOD/
+
+SuperTrend [everget]
+  community-vlwvv7th.pine | everget | GPL-3.0-only | TradingView revision 10.0
+  https://www.tradingview.com/script/VLWVV7tH-SuperTrend-everget/
+
+ICT - GAPS, Volume & Price Imbalances
+  community-mdxlrsro.pine | Vulnerable_human_x | MPL-2.0 | user-supplied source linked to the original publication
+  https://www.tradingview.com/script/MDxlrsRo-ICT-GAPs-and-Volume-Imbalance/
+
+Breakout Indicator
+  community-l80flxda.pine | ZenAndTheArtOfTrading | MPL-2.0 | TradingView revision 11.0
+  https://www.tradingview.com/script/L80FlxDA-Breakout-Indicator/
+
+Squeeze Momentum Indicator [LazyBear] vX by DGT
+  community-dsr7b2xe.pine | dgtrd | MPL-2.0 | TradingView revision 7.0
+  https://www.tradingview.com/script/Dsr7B2xE-Squeeze-Momentum-Indicator-LazyBear-vX-by-DGT/
+
+Price Action All In One
+  community-n78qyp0g.pine | fengyangsi | MPL-2.0 | user-supplied source linked to the original publication
+  https://www.tradingview.com/script/n78QYp0G-Price-Action-All-In-One/
+
+Anchored VWAP Trade Planner
+  community-zuv3orll.pine | ShigemiQuant | MPL-2.0 | TradingView revision 4.0
+  https://www.tradingview.com/script/Zuv3oRLl-Anchored-VWAP-Trade-Planner/
+
+Price Action ZigZag (Impulses & Corrections)
+  community-fv6o2bxk.pine | darshakssc | MPL-2.0 | TradingView revision 1.0
+  https://www.tradingview.com/script/FV6O2BXK-Price-Action-ZigZag-Impulses-Corrections/
+
+Range Detector
+  community-ey7xp9fg.pine | Alpha_Wizard | MPL-2.0 | TradingView revision 1.0
+  https://www.tradingview.com/script/eY7Xp9fg-Range-Detector/
+
+Volume Profile / Fixed Range [ahDirtCuhzzz.Enhanced]
+  community-w5g9glex.pine | souk92 | MPL-2.0 | TradingView revision 8.0
+  https://www.tradingview.com/script/w5G9gleX-Volume-Profile-Fixed-Range-ahDirtCuhzzz-Enhanced/
+
+Quantitative Linear Regression Channel [Dual Fill + MTF]
+  community-g7ey5xsj.pine | datapro | MPL-2.0 | TradingView revision 3.0
+  https://www.tradingview.com/script/G7EY5xsj-Quantitative-Linear-Regression-Channel-Dual-Fill-MTF/
+
+Solstice Fibonacci Engine [JOAT]
+  community-riok8jxe.pine | officialjackofalltrades | MPL-2.0 | TradingView revision 1.0
+  https://www.tradingview.com/script/riok8JxE-Solstice-Fibonacci-Engine-JOAT/
+
+CQ_(A)_Larry Williams Vix Fix V4 - Tops & Bottoms + Histogram
+  community-bbcjdnfn.pine | CQuevedo345 | MPL-2.0 | TradingView revision 2.0
+  https://www.tradingview.com/script/bBCjDnFN-CQ-A-Larry-Williams-Vix-Fix-V4-Tops-Bottoms-Histogram/
+
+Prior Day Range Box
+  community-za8sypva.pine | tgregg75 | MPL-2.0 | TradingView revision 7.0
+  https://www.tradingview.com/script/ZA8sYPVa-Prior-Day-Range-Box/
+
+Pine Script v5 sources adapted to v6
+
+Market Structure Break & Order Block by EmreKb
+  community-dke7unid.pine | EmreKb | MPL-2.0 | TradingView revision 9.0
+  https://www.tradingview.com/script/DkE7UniD/
+  Version annotation updated.
+
+Range Filter Buy and Sell 5min - guikroth version
+  community-j8gzfgfd.pine | PHVNTOM_TRADER | MPL-2.0 | TradingView revision 2.0
+  https://www.tradingview.com/script/J8GzFGfD-Range-Filter-Buy-and-Sell-5min-guikroth-version/
+  Version annotation updated.
+
+Support Resistance Channels/Zones Multi Time Frame
+  community-drceuv8c.pine | LonesomeTheBlue | MPL-2.0 | TradingView revision 2.0
+  https://www.tradingview.com/script/DrcEUv8C-Support-Resistance-Channels-Zones-Multi-Time-Frame/
+  Calculate centered pivots in the requested timeframe and return a bounded pivot window. Track the visible window by bar index.
+
+Volume Analysis - Heatmap and Volume Profile
+  community-lper4qca.pine | LonesomeTheBlue | MPL-2.0 | TradingView revision 3.0
+  https://www.tradingview.com/script/lPEr4QCA-Volume-Analysis-Heatmap-and-Volume-Profile/
+  Use integer timestamp arrays, handle an empty daily lower-timeframe result, and call the corresponding box and line deletion functions directly.
+
+Williams Vix Fix Bottoms and Tops
+  community-wybpyvtv.pine | theehoganator | MPL-2.0 | TradingView revision 5.0
+  https://www.tradingview.com/script/wYbPyvTV-Williams-Vix-Fix-Bottoms-and-Tops/
+  Make the numeric-to-boolean bar-color condition explicit.
+
+Nadaraya-Watson: Rational Quadratic Kernel (Non-Repainting)
+  community-awnvbprm.pine | jdehorty | MPL-2.0 | TradingView revision 5.0
+  https://www.tradingview.com/script/AWNvbPRM-Nadaraya-Watson-Rational-Quadratic-Kernel-Non-Repainting/
+  Version annotation updated.
+
+WaveTrend 3D
+  community-cluzc70g.pine | jdehorty | MPL-2.0 | TradingView revision 5.0
+  https://www.tradingview.com/script/clUzC70G-WaveTrend-3D/
+  Rename a parameter used as a type qualifier in v6, bound color transparency and line widths, and use the bundled KernelFunctions/2 source.
+
+Nadaraya-Watson: Envelope (Non-Repainting)
+  community-welssfxl.pine | jdehorty | MPL-2.0 | TradingView revision 1.0
+  https://www.tradingview.com/script/WeLssFxl-Nadaraya-Watson-Envelope-Non-Repainting/
+  Use the bundled KernelFunctions/2 source.
+
+NSDT Auto Support / Resistance Levels
+  community-wz0psy4m.pine | NorthStarDayTrading | MPL-2.0 | TradingView revision 5.0
+  https://www.tradingview.com/script/Wz0psY4M-NSDT-Auto-Support-Resistance-Levels/
+  Make numeric pivot conditions explicit booleans.
+
+Smart QQE Mod
+  community-x72v8xjh.pine | traderharikrishna | MPL-2.0 | TradingView revision 2.0
+  https://www.tradingview.com/script/X72V8xjH-Smart-QQE-Mod/
+  Make numeric alert conditions explicit booleans.
+
+MA Ribbon
+  community-bylbvo8b.pine | ramenlife | MPL-2.0 | TradingView revision 6.0
+  https://www.tradingview.com/script/BYlBVO8b-MA-Ribbon/
+  Version annotation updated.
+
+ATR Bands
+  community-utetnb3s.pine | AlexanderTeaH | MPL-2.0 | TradingView revision 4.0
+  https://www.tradingview.com/script/uTetNB3s-ATR-Bands/
+  Version annotation updated.
+
+Linear Regression Channel Screener [Daveatt]
+  community-go0gmpjm.pine | Daveatt | MPL-2.0 | TradingView revision 1.0
+  https://www.tradingview.com/script/go0gMpJm-Linear-Regression-Channel-Screener-Daveatt/
+  Keep the chart channel while reporting unavailable screener symbols. Use direct color selection during warm-up and accept unprefixed symbols.
+
+Trend Gradient Moving Average
+  community-wckrjgde.pine | FractalTrade_ | MPL-2.0 | TradingView revision 2.0
+  https://www.tradingview.com/script/wcKRjgDe-Trend-Gradient-Moving-Average/
+  Version annotation updated.
+
+RSI Trend Line
+  community-6pr1kbes.pine | chrism665 | MPL-2.0 | TradingView revision 3.0
+  https://www.tradingview.com/script/6pr1kBeS-RSI-Trend-Line/
+  Request the benchmark only when selected and leave it blank when the symbol is unavailable.
+
+KernelFunctions version 2
+
+The independent Pine module pine-libraries/jdehorty/KernelFunctions/2.pine retains
+jdehorty's original copyright and MPL 2.0 notice. Only the Pine v6 annotation and
+indentation have changed. See https://www.tradingview.com/script/e0Ek9x99-KernelFunctions/

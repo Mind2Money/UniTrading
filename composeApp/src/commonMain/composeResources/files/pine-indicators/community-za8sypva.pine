@@ -1,0 +1,197 @@
+// Source published by tgregg75 on TradingView under the default Mozilla Public License 2.0.
+// https://mozilla.org/MPL/2.0/
+// https://www.tradingview.com/script/ZA8sYPVa-Prior-Day-Range-Box/
+//@version=6
+indicator('Prior Day Range', overlay = true, max_boxes_count = 50, max_lines_count = 200)
+
+//============================
+// Inputs
+//============================
+showLevel1 = input.bool(false, 'Show Internal Level 1')
+level1Value = input.float(0.2, 'Level 1 Value', minval = 0.0, maxval = 1.0, step = 0.01)
+
+showLevel2 = input.bool(false, 'Show Internal Level 2')
+level2Value = input.float(0.8, 'Level 2 Value', minval = 0.0, maxval = 1.0, step = 0.01)
+
+boxFill = input.color(color.new(color.orange, 85), 'Box Fill Color')
+boxBorder = input.color(color.orange, 'Box Border Color')
+highLineColor = input.color(color.green, 'PDH Line Color')
+lowLineColor = input.color(color.red, 'PDL Line Color')
+midLineColor = input.color(color.black, 'Midline Color')
+levelLineColor = input.color(color.red, 'Internal Level Color')
+
+lineWidth = input.int(1, 'Line Width', minval = 1, maxval = 5)
+midLineStyleInput = input.string('Dashed', 'Midline Style', options = ['Solid', 'Dashed', 'Dotted'])
+levelLineStyleInput = input.string('Dashed', 'Internal Level Style', options = ['Solid', 'Dashed', 'Dotted'])
+
+//============================
+// Style Mapping
+//============================
+midLineStyle = midLineStyleInput == 'Solid' ? line.style_solid : midLineStyleInput == 'Dotted' ? line.style_dotted : line.style_dashed
+
+levelLineStyle = levelLineStyleInput == 'Solid' ? line.style_solid : levelLineStyleInput == 'Dotted' ? line.style_dotted : line.style_dashed
+
+//============================
+// RTH Prior Day Values
+//============================
+regularTicker = ticker.new(syminfo.prefix, syminfo.ticker, session.regular)
+
+pdh = request.security(regularTicker, 'D', high[1], gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on)
+pdl = request.security(regularTicker, 'D', low[1], gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on)
+pdm = (pdh + pdl) / 2.0
+
+//============================
+// New Day Detection
+//============================
+newDay = timeframe.change('1D')
+
+var int currentDayStart = na
+
+if newDay
+    currentDayStart := time
+    currentDayStart
+
+if barstate.isfirst and na(currentDayStart)
+    currentDayStart := time
+    currentDayStart
+
+//============================
+// Objects
+//============================
+var box pdrBox = na
+var line pdhLine = na
+var line pdlLine = na
+var line pdmLine = na
+var line lvl1Line = na
+var line lvl2Line = na
+
+//============================
+// Helpers
+//============================
+f_is_valid_level(_lvl) =>
+    not na(_lvl) and _lvl > 0 and _lvl < 1
+
+f_level_price(_pdh, _pdl, _lvl) =>
+    _pdl + (_pdh - _pdl) * _lvl
+
+f_delete_all() =>
+    if not na(pdrBox)
+        box.delete(pdrBox)
+    if not na(pdhLine)
+        line.delete(pdhLine)
+    if not na(pdlLine)
+        line.delete(pdlLine)
+    if not na(pdmLine)
+        line.delete(pdmLine)
+    if not na(lvl1Line)
+        line.delete(lvl1Line)
+    if not na(lvl2Line)
+        line.delete(lvl2Line)
+
+f_create_level_line(_startTime, _price) =>
+    line.new(x1 = _startTime, y1 = _price, x2 = time_close, y2 = _price, xloc = xloc.bar_time, color = levelLineColor, width = lineWidth, style = levelLineStyle, extend = extend.right)
+
+//============================
+// Create / Reset Each New Day
+//============================
+if barstate.isfirst or newDay
+    if not na(pdh) and not na(pdl)
+        f_delete_all()
+
+        pdrBox := box.new(left = currentDayStart, top = pdh, right = time_close, bottom = pdl, xloc = xloc.bar_time, bgcolor = boxFill, border_color = boxBorder, border_width = lineWidth)
+
+        pdhLine := line.new(x1 = currentDayStart, y1 = pdh, x2 = time_close, y2 = pdh, xloc = xloc.bar_time, color = highLineColor, width = lineWidth, extend = extend.right)
+
+        pdlLine := line.new(x1 = currentDayStart, y1 = pdl, x2 = time_close, y2 = pdl, xloc = xloc.bar_time, color = lowLineColor, width = lineWidth, extend = extend.right)
+
+        pdmLine := line.new(x1 = currentDayStart, y1 = pdm, x2 = time_close, y2 = pdm, xloc = xloc.bar_time, color = midLineColor, width = lineWidth, style = midLineStyle, extend = extend.right)
+
+        if showLevel1 and f_is_valid_level(level1Value) and level1Value != 0.5
+            lvl1Line := f_create_level_line(currentDayStart, f_level_price(pdh, pdl, level1Value))
+            lvl1Line
+
+        if showLevel2 and f_is_valid_level(level2Value) and level2Value != 0.5
+            lvl2Line := f_create_level_line(currentDayStart, f_level_price(pdh, pdl, level2Value))
+            lvl2Line
+
+//============================
+// Update Current Day Objects
+//============================
+if not na(pdh) and not na(pdl) and not na(currentDayStart)
+    if not na(pdrBox)
+        box.set_left(pdrBox, currentDayStart)
+        box.set_right(pdrBox, time_close)
+        box.set_top(pdrBox, pdh)
+        box.set_bottom(pdrBox, pdl)
+        box.set_bgcolor(pdrBox, boxFill)
+        box.set_border_color(pdrBox, boxBorder)
+        box.set_border_width(pdrBox, lineWidth)
+
+    if not na(pdhLine)
+        line.set_x1(pdhLine, currentDayStart)
+        line.set_y1(pdhLine, pdh)
+        line.set_x2(pdhLine, time_close)
+        line.set_y2(pdhLine, pdh)
+        line.set_color(pdhLine, highLineColor)
+        line.set_width(pdhLine, lineWidth)
+        line.set_extend(pdhLine, extend.right)
+
+    if not na(pdlLine)
+        line.set_x1(pdlLine, currentDayStart)
+        line.set_y1(pdlLine, pdl)
+        line.set_x2(pdlLine, time_close)
+        line.set_y2(pdlLine, pdl)
+        line.set_color(pdlLine, lowLineColor)
+        line.set_width(pdlLine, lineWidth)
+        line.set_extend(pdlLine, extend.right)
+
+    if not na(pdmLine)
+        line.set_x1(pdmLine, currentDayStart)
+        line.set_y1(pdmLine, pdm)
+        line.set_x2(pdmLine, time_close)
+        line.set_y2(pdmLine, pdm)
+        line.set_color(pdmLine, midLineColor)
+        line.set_width(pdmLine, lineWidth)
+        line.set_style(pdmLine, midLineStyle)
+        line.set_extend(pdmLine, extend.right)
+
+    lvl1Price = f_level_price(pdh, pdl, level1Value)
+    lvl2Price = f_level_price(pdh, pdl, level2Value)
+
+    if showLevel1 and f_is_valid_level(level1Value) and level1Value != 0.5
+        if na(lvl1Line)
+            lvl1Line := f_create_level_line(currentDayStart, lvl1Price)
+            lvl1Line
+        else
+            line.set_x1(lvl1Line, currentDayStart)
+            line.set_y1(lvl1Line, lvl1Price)
+            line.set_x2(lvl1Line, time_close)
+            line.set_y2(lvl1Line, lvl1Price)
+            line.set_color(lvl1Line, levelLineColor)
+            line.set_width(lvl1Line, lineWidth)
+            line.set_style(lvl1Line, levelLineStyle)
+            line.set_extend(lvl1Line, extend.right)
+    else
+        if not na(lvl1Line)
+            line.delete(lvl1Line)
+            lvl1Line := na
+            lvl1Line
+
+    if showLevel2 and f_is_valid_level(level2Value) and level2Value != 0.5
+        if na(lvl2Line)
+            lvl2Line := f_create_level_line(currentDayStart, lvl2Price)
+            lvl2Line
+        else
+            line.set_x1(lvl2Line, currentDayStart)
+            line.set_y1(lvl2Line, lvl2Price)
+            line.set_x2(lvl2Line, time_close)
+            line.set_y2(lvl2Line, lvl2Price)
+            line.set_color(lvl2Line, levelLineColor)
+            line.set_width(lvl2Line, lineWidth)
+            line.set_style(lvl2Line, levelLineStyle)
+            line.set_extend(lvl2Line, extend.right)
+    else
+        if not na(lvl2Line)
+            line.delete(lvl2Line)
+            lvl2Line := na
+            lvl2Line

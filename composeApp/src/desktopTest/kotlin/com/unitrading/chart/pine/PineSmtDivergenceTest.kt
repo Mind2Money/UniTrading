@@ -1,6 +1,5 @@
 package com.unitrading.chart.pine
 
-import com.unitrading.app.PineIndicatorPack
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
@@ -31,10 +30,9 @@ class PineSmtDivergenceTest {
         PineSecurityContext(emptyMap(), electronic = true, replay = replay, asOf = clock,
             instruments = listOf(mes, mnq), crossFeeds = mapOf(peerFeed to peer))
 
-    private suspend fun script(): PineScript {
-        val pack = PineIndicatorPack()
-        return compilePine(pack.source(pack.entries().single { it.id == "smt-divergence" }))
-    }
+    private fun script(): PineScript = compilePine(
+        checkNotNull(javaClass.getResourceAsStream("/pine-v6/smt-divergence.pine")).bufferedReader().use { it.readText() }
+    )
 
     private fun PineResult.lines() = drawings.filterIsInstance<PineDrawing.Line>()
     private fun PineResult.labels() = drawings.filterIsInstance<PineDrawing.Label>()

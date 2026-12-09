@@ -1,0 +1,189 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © Alpha_Wizard
+
+//@version=6
+indicator("Range Detector", shorttitle="Range D", overlay=true, max_boxes_count=500, max_lines_count=500, max_labels_count=500)
+
+gD = "Detection"
+detTF = input.timeframe("", "Detection Timeframe (MTF)", group=gD, tooltip="Empty uses the chart timeframe. Select a higher timeframe to detect larger structural ranges.")
+minBars = input.int(10, "Min Consolidation (bars)", minval=3, maxval=200, group=gD, tooltip="Minimum number of detection-timeframe bars required before a range can be validated.")
+atrRef = input.int(100, "Reference ATR Length", minval=10, group=gD, tooltip="ATR length used as the volatility reference for range height and breakout buffer calculations.")
+maxK = input.float(3.0, "Max Range Height (× ATR)", minval=0.5, step=0.25, group=gD, tooltip="Maximum allowed range height in ATR units. Above this value, the structure is treated as expansion instead of range.")
+brkBuf = input.float(0.25, "Breakout Buffer (× ATR)", minval=0.0, step=0.05, group=gD, tooltip="Extra ATR buffer required beyond the range boundary before a breakout is confirmed.")
+
+gT = "Size Thresholds"
+smallK = input.float(1.0, "Small ≤", minval=0.1, step=0.1, group=gT, tooltip="Maximum range height in ATR units for the Small category.")
+medK = input.float(2.0, "Medium ≤", minval=0.2, step=0.1, group=gT, tooltip="Maximum range height in ATR units for the Medium category. Values above this threshold are classified as Large.")
+showSmall = input.bool(true, "Show Small", inline="sz", group=gT, tooltip="Show or hide Small range boxes. The dashboard remains active even when this is disabled.")
+showMed = input.bool(true, "Show Medium", inline="sz", group=gT, tooltip="Show or hide Medium range boxes. The dashboard remains active even when this is disabled.")
+showLarge = input.bool(true, "Show Large", inline="sz", group=gT, tooltip="Show or hide Large range boxes. The dashboard remains active even when this is disabled.")
+
+gX = "Visual"
+showMid = input.bool(true, "Show Midline", group=gX, tooltip="Show the equilibrium line in the middle of the active range.")
+showLbl = input.bool(true, "Show Range Labels", group=gX, tooltip="Show a small label on each active range with its size class and height.")
+showBrk = input.bool(true, "Show Breakout Markers", group=gX, tooltip="Show triangle markers when a confirmed breakout occurs.")
+dashPos = input.string("Top Right", "Dashboard Position", options=["Top Left", "Top Center", "Top Right", "Middle Left", "Middle Center", "Middle Right", "Bottom Left", "Bottom Center", "Bottom Right"], group=gX, tooltip="Choose where the dashboard is displayed on the chart.")
+dashSize = input.string("Small", "Dashboard Size", options=["Tiny", "Small", "Normal", "Large", "Huge"], group=gX, tooltip="Controls the dashboard text size.")
+
+gC = "Range Colors"
+colSmall = input.color(#00FFD1, "Small Range Color", group=gC, tooltip="Color used for Small ranges.")
+colMed = input.color(#FFD23F, "Medium Range Color", group=gC, tooltip="Color used for Medium ranges.")
+colLarge = input.color(#FF3B5C, "Large Range Color", group=gC, tooltip="Color used for Large ranges.")
+rangeFillOpacity = input.int(14, "Range Fill Opacity %", minval=0, maxval=100, group=gC, tooltip="Opacity of the range fill. 0 is invisible, 100 is fully opaque.")
+rangeBorderOpacity = input.int(85, "Range Border Opacity %", minval=0, maxval=100, group=gC, tooltip="Opacity of the range border. 0 is invisible, 100 is fully opaque.")
+midlineOpacity = input.int(55, "Midline Opacity %", minval=0, maxval=100, group=gC, tooltip="Opacity of the range midline. 0 is invisible, 100 is fully opaque.")
+labelOpacity = input.int(85, "Label Opacity %", minval=0, maxval=100, group=gC, tooltip="Opacity of the range label background. 0 is invisible, 100 is fully opaque.")
+colBrk = input.color(#9AB0C7, "Breakout Marker Color", group=gC, tooltip="Color used for confirmed breakout markers.")
+
+detectRange() =>
+    rATR = ta.atr(atrRef)
+    hh = ta.highest(high, minBars)
+    ll = ta.lowest(low, minBars)
+    tight = (hh - ll) <= maxK * rATR
+    var bool active = false
+    var float top = na
+    var float bot = na
+    var int startT = na
+    var int endR = 0
+    endR := 0
+    if not active
+        if tight and rATR > 0
+            active := true
+            top := hh
+            bot := ll
+            startT := int(time[minBars - 1])
+    else
+        buf = brkBuf * rATR
+        brokeUpLocal = close > top + buf
+        brokeDnLocal = close < bot - buf
+        if brokeUpLocal
+            active := false
+            endR := 1
+        else if brokeDnLocal
+            active := false
+            endR := 2
+        else
+            top := math.max(top, high)
+            bot := math.min(bot, low)
+            if (top - bot) > maxK * rATR * 1.5
+                active := false
+                endR := 3
+    h = nz(top) - nz(bot)
+    sizeClass = h <= smallK * rATR ? 1 : h <= medK * rATR ? 2 : 3
+    [active, top, bot, startT, sizeClass, endR, rATR]
+
+detTFres = detTF == "" ? timeframe.period : detTF
+[rActive, rTop, rBot, rStartT, rSz, rEnd, rATR] = request.security(syminfo.tickerid, detTFres, detectRange(), lookahead=barmerge.lookahead_off)
+scanTop = request.security(syminfo.tickerid, detTFres, ta.highest(high, minBars), lookahead=barmerge.lookahead_off)
+scanBot = request.security(syminfo.tickerid, detTFres, ta.lowest(low, minBars), lookahead=barmerge.lookahead_off)
+scanAtr = request.security(syminfo.tickerid, detTFres, ta.atr(atrRef), lookahead=barmerge.lookahead_off)
+
+clsCol(int s) => s == 1 ? colSmall : s == 2 ? colMed : colLarge
+clsTxt(int s) => s == 1 ? "S" : s == 2 ? "M" : "L"
+clsShow(int s) => s == 1 ? showSmall : s == 2 ? showMed : showLarge
+trFromOpacity(int opacity) => 100 - opacity
+dashPosition(string p) => p == "Top Left" ? position.top_left : p == "Top Center" ? position.top_center : p == "Top Right" ? position.top_right : p == "Middle Left" ? position.middle_left : p == "Middle Center" ? position.middle_center : p == "Middle Right" ? position.middle_right : p == "Bottom Left" ? position.bottom_left : p == "Bottom Center" ? position.bottom_center : position.bottom_right
+dashTextSize(string s) => s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : size.huge
+sizeName(int s) => s == 1 ? "SMALL" : s == 2 ? "MEDIUM" : "LARGE"
+
+var box cBox = na
+var line cMid = na
+var label cLbl = na
+var int cStart = na
+
+newRange = rActive and (na(cStart) or rStartT != cStart)
+endRange = not rActive and not na(cStart)
+
+if newRange and not na(rStartT)
+    cStart := rStartT
+    col = clsCol(rSz)
+    vis = clsShow(rSz)
+    cBox := box.new(rStartT, rTop, int(time), rBot, xloc=xloc.bar_time, border_color=color.new(col, vis ? trFromOpacity(rangeBorderOpacity) : 100), bgcolor=color.new(col, vis ? trFromOpacity(rangeFillOpacity) : 100), border_width=1)
+    cMid := showMid ? line.new(rStartT, (rTop + rBot) / 2, int(time), (rTop + rBot) / 2, xloc=xloc.bar_time, color=color.new(col, vis ? trFromOpacity(midlineOpacity) : 100), style=line.style_dotted) : na
+    cLbl := showLbl ? label.new(rStartT, rTop, clsTxt(rSz) + " RANGE", xloc=xloc.bar_time, style=label.style_label_down, color=color.new(col, vis ? trFromOpacity(labelOpacity) : 100), textcolor=#0A0E14, size=size.tiny) : na
+else if rActive and not na(cBox)
+    col = clsCol(rSz)
+    vis = clsShow(rSz)
+    box.set_right(cBox, int(time))
+    box.set_top(cBox, rTop)
+    box.set_bottom(cBox, rBot)
+    box.set_border_color(cBox, color.new(col, vis ? trFromOpacity(rangeBorderOpacity) : 100))
+    box.set_bgcolor(cBox, color.new(col, vis ? trFromOpacity(rangeFillOpacity) : 100))
+    if not na(cMid)
+        mid = (rTop + rBot) / 2
+        line.set_xy1(cMid, rStartT, mid)
+        line.set_xy2(cMid, int(time), mid)
+        line.set_color(cMid, color.new(col, vis ? trFromOpacity(midlineOpacity) : 100))
+    if not na(cLbl)
+        label.set_xy(cLbl, rStartT, rTop)
+        label.set_text(cLbl, clsTxt(rSz) + " RANGE  " + str.tostring(rTop - rBot, format.mintick))
+        label.set_color(cLbl, color.new(col, vis ? trFromOpacity(labelOpacity) : 100))
+
+if endRange
+    if not na(cBox)
+        box.set_right(cBox, int(time))
+    cStart := na
+    cBox := na
+    cMid := na
+    cLbl := na
+
+startedEvt = rActive and not rActive[1]
+brokeUp = not rActive and rActive[1] and rEnd == 1
+brokeDn = not rActive and rActive[1] and rEnd == 2
+
+plotshape(showBrk and brokeUp, "Break Up", shape.triangleup, location.belowbar, color.new(colBrk, 0), size=size.tiny, text="BO▲", textcolor=colBrk)
+plotshape(showBrk and brokeDn, "Break Down", shape.triangledown, location.abovebar, color.new(colBrk, 0), size=size.tiny, text="BO▼", textcolor=colBrk)
+
+plot(rActive ? 1 : 0, "InRange", display=display.none)
+plot(rActive ? rSz : 0, "RangeSize", display=display.none)
+plot(rActive ? rTop : na, "RangeTop", display=display.none)
+plot(rActive ? rBot : na, "RangeBot", display=display.none)
+plot(rActive ? (rTop + rBot) / 2 : na, "RangeMid", display=display.none)
+
+alertcondition(startedEvt, "Range Started", "Range Detector — a range has formed")
+alertcondition(brokeUp, "Range Break Up", "Range Detector — range broken upward")
+alertcondition(brokeDn, "Range Break Down", "Range Detector — range broken downward")
+
+panelBg = color.new(#2B2F36, 4)
+panelHead = color.new(#3A4048, 0)
+panelRowA = color.new(#343A42, 8)
+panelRowB = color.new(#2F353D, 8)
+panelFrame = color.new(#6E7781, 35)
+panelBorder = color.new(#535C66, 55)
+panelText = #E7EAEE
+panelMuted = #C2C7CE
+
+var table dash = na
+var string dashKey = ""
+
+if na(dash) or dashKey != dashPos
+    if not na(dash)
+        table.delete(dash)
+    dash := table.new(dashPosition(dashPos), 2, 7, bgcolor=panelBg, frame_color=panelFrame, frame_width=1, border_color=panelBorder, border_width=1)
+    dashKey := dashPos
+
+cell(int c, int r, string t, color tc, color bg) => table.cell(dash, c, r, t, text_color=tc, bgcolor=bg, text_size=dashTextSize(dashSize), text_halign=text.align_left)
+
+if barstate.islast and not na(dash)
+    panelTop = rActive ? rTop : scanTop
+    panelBot = rActive ? rBot : scanBot
+    panelMid = (panelTop + panelBot) / 2
+    panelH = panelTop - panelBot
+    panelAtr = rActive ? rATR : scanAtr
+    panelHAtr = not na(panelAtr) and panelAtr > 0 ? panelH / panelAtr : na
+    panelState = rActive ? sizeName(rSz) + " RANGE" : "SCANNING"
+    panelStateColor = rActive ? clsCol(rSz) : panelMuted
+    cell(0, 0, "📦 RANGE DETECTOR", panelText, panelHead)
+    cell(1, 0, "⚙️ LIVE", panelMuted, panelHead)
+    cell(0, 1, "⏱️ TF", panelMuted, panelRowA)
+    cell(1, 1, detTF == "" ? timeframe.period : detTF, panelText, panelRowA)
+    cell(0, 2, "📊 STATE", panelMuted, panelRowB)
+    cell(1, 2, panelState, panelStateColor, panelRowB)
+    cell(0, 3, "📏 HEIGHT", panelMuted, panelRowA)
+    cell(1, 3, na(panelH) ? "WAITING" : str.tostring(panelH, format.mintick) + (na(panelHAtr) ? "" : "  (" + str.tostring(panelHAtr, "0.0") + "×ATR)"), panelText, panelRowA)
+    cell(0, 4, "🔼 TOP", panelMuted, panelRowB)
+    cell(1, 4, na(panelTop) ? "WAITING" : str.tostring(panelTop, format.mintick), panelText, panelRowB)
+    cell(0, 5, "⚖️ MID", panelMuted, panelRowA)
+    cell(1, 5, na(panelMid) ? "WAITING" : str.tostring(panelMid, format.mintick), panelText, panelRowA)
+    cell(0, 6, "🔽 BOTTOM", panelMuted, panelRowB)
+    cell(1, 6, na(panelBot) ? "WAITING" : str.tostring(panelBot, format.mintick), panelText, panelRowB)

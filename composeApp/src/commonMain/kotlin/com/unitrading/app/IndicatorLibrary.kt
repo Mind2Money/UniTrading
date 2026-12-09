@@ -29,8 +29,8 @@ internal data class SavedPineIndicator(val id: String, val title: String, val so
 
 @Serializable
 internal data class IndicatorLibrarySettings(
-    val favorites: Set<IndicatorKind> = setOf(IndicatorKind.MA, IndicatorKind.EXPMA, IndicatorKind.BOLL,
-        IndicatorKind.RSI, IndicatorKind.VOLUME, IndicatorKind.VWAP),
+    // Older shelves store native favorites alongside saved Pine sources and libraries.
+    val favorites: Set<IndicatorKind> = emptySet(),
     val scripts: List<SavedPineIndicator> = emptyList(),
     val pineLibraries: Map<String, String> = emptyMap(),
     val bundledPineFavorites: Set<String> = emptySet(),
@@ -53,10 +53,6 @@ internal class IndicatorLibrary(
         IndicatorLibrarySettings()
     })
     val settings = current.asStateFlow()
-
-    suspend fun toggleFavorite(kind: IndicatorKind): Boolean = change { settings ->
-        settings.copy(favorites = if (kind in settings.favorites) settings.favorites - kind else settings.favorites + kind)
-    }
 
     suspend fun toggleFavorite(scriptId: String): Boolean = change { settings ->
         settings.copy(scripts = settings.scripts.map { if (it.id == scriptId) it.copy(favorite = !it.favorite) else it })

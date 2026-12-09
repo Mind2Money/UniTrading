@@ -32,9 +32,7 @@ import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorLibrary
 import com.unitrading.app.IndicatorSettings
 import com.unitrading.app.PineIndicatorPack
-import com.unitrading.app.newIndicatorId
 import com.unitrading.chart.IndicatorConfig
-import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
 import com.unitrading.chart.pine.PineException
@@ -190,17 +188,17 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                             }
                             key(section) {
                                 val search = query.trim()
-                                val builtIns = if (editingSource) emptyList() else IndicatorKind.entries.filter {
-                                    it != IndicatorKind.PINE && (section == IndicatorSection.BUILT_IN || it in shelf.favorites) &&
-                                        (it.label.contains(search, ignoreCase = true) || it.title.contains(search, ignoreCase = true))
-                                }
                                 val scripts = shelf.scripts.filter {
                                     (section == IndicatorSection.PINE || section == IndicatorSection.FAVORITES && it.favorite) &&
                                         it.title.contains(search, ignoreCase = true)
                                 }
-                                val bundled = bundledCatalog?.getOrNull().orEmpty().filter {
-                                    (section == IndicatorSection.PINE ||
-                                        section == IndicatorSection.FAVORITES && it.id in shelf.bundledPineFavorites) && it.matches(search)
+                                val bundled = bundledCatalog?.getOrNull().orEmpty().filter { entry ->
+                                    entry.matches(search) && when (section) {
+                                        IndicatorSection.BUILT_IN -> entry.isBuiltIn
+                                        IndicatorSection.PINE -> !entry.isBuiltIn
+                                        IndicatorSection.FAVORITES -> entry.id in shelf.bundledPineFavorites
+                                        IndicatorSection.PINE_LIBRARY -> false
+                                    }
                                 }
                                 LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("indicator-catalog-results"),
                                     contentPadding = PaddingValues(vertical = 10.dp),
@@ -259,26 +257,23 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                 style = MaterialTheme.typography.bodyMedium)
                                         }
                                     }
-                                    if (section == IndicatorSection.PINE) {
-                                        bundledCatalog?.exceptionOrNull()?.let { failure ->
-                                            item { Text(failure.message.orEmpty(), color = colors.error, style = MaterialTheme.typography.bodySmall) }
+                                    if (!editingLibrary) {
+                                        val catalog = bundledCatalog
+                                        val failure = catalog?.exceptionOrNull()
+                                        val emptyMessage = when {
+                                            failure != null -> failure.message
+                                            catalog == null -> "正在加载指标…"
+                                            scripts.isNotEmpty() || bundled.isNotEmpty() -> null
+                                            search.isNotEmpty() -> "没有匹配的指标"
+                                            section == IndicatorSection.FAVORITES -> "尚未收藏指标"
+                                            section == IndicatorSection.BUILT_IN -> "暂无内置指标"
+                                            else -> null
                                         }
-                                    }
-                                    if (!editingLibrary && builtIns.isEmpty() && scripts.isEmpty() && bundled.isEmpty() &&
-                                        (section != IndicatorSection.PINE || search.isNotEmpty() && bundledCatalog?.isSuccess == true)) item {
-                                        Text(if (search.isEmpty()) "尚未收藏指标" else "没有匹配的指标", Modifier.padding(top = 12.dp),
-                                            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-                                    }
-                                    items(builtIns, key = { it.name }) { kind ->
-                                        IndicatorPickerRow(kind.title, kind in shelf.favorites, "favorite-indicator-${kind.name}",
-                                            "add-indicator-${kind.name}", canAdd = !working && !chartFull, canFavorite = !working,
-                                            onFavorite = { perform { if (library.toggleFavorite(kind)) null else "收藏保存失败，请重试。" } },
-                                            onAdd = {
-                                                perform("已添加 ${kind.title}。") {
-                                                    if (controller.update { it + IndicatorConfig(newIndicatorId(), kind) }) null
-                                                    else controller.error.value ?: "添加指标失败。"
-                                                }
-                                            })
+                                        if (emptyMessage != null) item {
+                                            Text(emptyMessage, Modifier.padding(top = 12.dp),
+                                                color = if (failure == null) colors.onSurfaceVariant else colors.error,
+                                                style = MaterialTheme.typography.bodyMedium)
+                                        }
                                     }
                                     if (section == IndicatorSection.PINE && scripts.isNotEmpty()) item {
                                         IndicatorCatalogHeading("已保存的 Pine 指标")
@@ -296,21 +291,18 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                 }
                                             })
                                     }
-                                    val (official, supplied) = bundled.partition { it.tradingViewId != null }
-                                    for ((heading, entries) in listOf("随附 Pine 指标" to supplied, "TradingView 内置 Pine 指标" to official)) {
-                                        if (section == IndicatorSection.PINE && entries.isNotEmpty()) item {
-                                            IndicatorCatalogHeading(heading)
-                                        }
-                                        items(entries, key = { "bundled-${it.id}" }) { entry ->
-                                            val title = entry.title
-                                            IndicatorPickerRow(title, entry.id in shelf.bundledPineFavorites, "favorite-bundled-pine-${entry.id}",
-                                                "add-bundled-pine-${entry.id}", canAdd = !working && !chartFull, canFavorite = !working,
-                                                onFavorite = { perform { if (library.toggleBundledPineFavorite(entry.id)) null else "收藏保存失败，请重试。" } },
-                                                onAdd = { addPine("已添加 $title。", { library.bundledPineSource(entry) }) { _, values ->
-                                                    library.addBundledPine(controller, entry, values)
-                                                } },
-                                                showAddIcon = false)
-                                        }
+                                    if (section == IndicatorSection.PINE && bundled.isNotEmpty()) item {
+                                        IndicatorCatalogHeading("随附指标")
+                                    }
+                                    items(bundled, key = { "bundled-${it.id}" }) { entry ->
+                                        val title = entry.title
+                                        IndicatorPickerRow(title, entry.id in shelf.bundledPineFavorites, "favorite-bundled-pine-${entry.id}",
+                                            "add-bundled-pine-${entry.id}", canAdd = !working && !chartFull, canFavorite = !working,
+                                            onFavorite = { perform { if (library.toggleBundledPineFavorite(entry.id)) null else "收藏保存失败，请重试。" } },
+                                            onAdd = { addPine("已添加 $title。", { library.bundledPineSource(entry) }) { _, values ->
+                                                library.addBundledPine(controller, entry, values)
+                                            } },
+                                            showAddIcon = false)
                                     }
                                 }
                             }
