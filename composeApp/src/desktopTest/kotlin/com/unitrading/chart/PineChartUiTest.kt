@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.geometry.Offset
@@ -169,7 +170,13 @@ class PineChartUiTest {
         configs.value = listOf(price, IndicatorConfig("rsi", IndicatorKind.RSI), detail)
         val edits = mutableStateOf(0)
         display(editIndicator = { _, _ -> edits.value++ }, paneFractions = mapOf("rsi" to .28f, "detail" to .21f))
-        compose.waitUntil(15_000) { chartValue("panes") == "2" && chartValue("overlays") == "1" }
+        try {
+            compose.waitUntil(15_000) { chartValue("panes") == "2" && chartValue("overlays") == "1" }
+        } catch (error: androidx.compose.ui.test.ComposeTimeoutException) {
+            val messages = compose.onAllNodesWithTag("chart-pine-error").fetchSemanticsNodes()
+                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.joinToString { it.text }
+            throw AssertionError("Chart setup observed panes=${chartValue("panes")}, overlays=${chartValue("overlays")}, errors=$messages", error)
+        }
         val chart = compose.onNodeWithTag("trading-chart")
         fun divider(id: String) = compose.onNodeWithTag("resize-indicator-$id").fetchSemanticsNode().boundsInRoot
         val splitRsi = divider("rsi")

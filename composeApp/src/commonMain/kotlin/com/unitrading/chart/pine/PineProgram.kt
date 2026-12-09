@@ -391,6 +391,7 @@ internal val declarationTypes = setOf("int", "float", "bool", "string", "color",
 private val reassignmentOperators = setOf(":=", "+=", "-=", "*=", "/=", "%=")
 private val arithmeticOperators = setOf("+", "-", "*", "/", "%")
 internal val pineCallNamespaces = setOf(
+    "syminfo",
     "array", "box", "chart", "color", "input", "label", "line", "linefill", "log", "map", "math", "matrix",
     "polyline", "request", "runtime", "str", "ta", "table", "ticker", "timeframe", "footprint", "volume_row",
 )
