@@ -8,6 +8,7 @@
 - 双击图表上的 Pine 绘图可打开所属指标的设置。对象树显示 Pine 脚本声明的指标名称。
 - Pine 设置中的布尔参数统一使用复选框，包括与数字或周期等字段放在同一组的参数。
 - 双击 K 线主图或指标副图可以单独放大该面板，再次双击可恢复原布局。
+- 完善 Pine 集合和绘图参数校验，支持区域及间断台阶样式、Box 自动换行和普通输入添加前确认。
 
 ## English
 
@@ -16,6 +17,7 @@
 - Add the SMT Divergence Pine indicator for swing and first-touch FVG divergences. It compares MES charts with the front-month MNQ series by default.
 - Double-click a Pine drawing to open its indicator settings. The object tree displays each Pine script's indicator name.
 - Use checkboxes for Pine boolean inputs, including those grouped inline with numeric or timeframe fields.
+- Validate Pine collection and drawing arguments and support area plots, step lines with breaks, wrapped box text, and confirming regular inputs before adding an indicator.
 - Double-click the price pane or an indicator pane to maximize it inside the chart. Double-click again to restore the split layout.
 
 # v1.9.1
