@@ -21,4 +21,11 @@ class ContinuousDailyFingerprintTest {
         assertFailsWith<IllegalArgumentException> { matchingDailyFingerprints(reference.copy(volume = 0), mapOf("A" to reference)) }
         assertFailsWith<IllegalArgumentException> { matchingDailyFingerprints(reference, emptyMap()) }
     }
+
+    @Test fun incompleteCandidateDoesNotBlockACompleteMatch() {
+        val reference = DailyFingerprint(3_810_400_000, 18_450)
+        val candidates = mapOf("MGCZ6" to null, "MGCG7" to reference, "MGCJ7" to reference.copy(volume = 72))
+        assertEquals(setOf("MGCG7"), matchingDailyFingerprints(reference, candidates))
+        assertTrue(matchingDailyFingerprints(reference, candidates + ("MGCG7" to null)).isEmpty())
+    }
 }

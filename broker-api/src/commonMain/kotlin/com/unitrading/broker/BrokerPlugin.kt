@@ -30,6 +30,8 @@ interface BrokerPlugin {
     fun watchQuotes(symbols: Set<String>) {}
     /** Explicitly re-resolve the user's watched continuous symbols without sending orders. */
     suspend fun refreshContinuousQuotes(symbols: Set<String>) {}
+    /** Market feeds offering manual dated-contract selection expose this to their consumers. */
+    val continuousContractBinding: ContinuousContractBinding? get() = null
     fun watch(symbol: String, timeframe: Timeframe) {}
     /**
      * Keeps every chart series in [series] live at once; each call replaces the list. The first is the chart the user is

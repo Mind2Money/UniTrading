@@ -36,7 +36,7 @@ class TradovateBroker(
     private val chartCacheCapacity: Int = chartCacheBars,
     private val automaticHistoryLimit: Int = Int.MAX_VALUE,
     private val sharedHistoryScheduler: HistoryReplayScheduler? = null,
-) : BrokerPlugin, RegularChartHistory, RangeChartFeed {
+) : BrokerPlugin, RegularChartHistory, RangeChartFeed, ContinuousContractBinding {
     override val descriptor = BrokerDescriptor("tradovate-${credentials.environment.wire}-${credentials.userId}",
         "Tradovate ${credentials.environment.wire.replaceFirstChar(Char::uppercaseChar)}", "服务器行情与净额期货账户", credentials.environment == TradovateEnvironment.DEMO,
         if (credentials.environment == TradovateEnvironment.DEMO) BrokerEnvironment.REMOTE_DEMO else BrokerEnvironment.LIVE)
@@ -47,6 +47,7 @@ class TradovateBroker(
     override val catalog: StateFlow<BrokerCatalog> = mutableCatalog.asStateFlow()
     override val instruments get() = catalog.value.instruments
     override val accounts get() = catalog.value.accounts
+    override val continuousContractBinding: ContinuousContractBinding get() = this
     private val mutableMarket = MutableStateFlow(MarketSnapshot(connected = false, tradingReady = false, statusMessage = "尚未连接"))
     override val market: StateFlow<MarketSnapshot> = mutableMarket.asStateFlow()
     private val tradeEvents = MutableSharedFlow<TradeFill>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -715,7 +716,7 @@ class TradovateBroker(
         failures.firstOrNull { it != null }?.let { throw it }
     }
 
-    /** Resolve once per login; an explicit refresh uses the 1.8.6 closed-bar rule. */
+    /** Initial and explicit resolution share the completed-day fingerprint. */
     suspend fun refreshContinuous(symbol: String, force: Boolean = false) {
         if (usesContinuousPriceMatching(symbol)) {
             if (force) {
@@ -727,7 +728,9 @@ class TradovateBroker(
                     next to closeReviewJobs.remove(symbol)
                 }
                 previousJob?.cancelAndJoin()
-                runCloseReview(symbol, generation, attempts = 1, manual = true)
+                val expired = lock.withLock { (continuousRoutes[symbol]?.validUntil ?: 0L) in 1..now() }
+                if (expired) runCloseReview(symbol, generation, attempts = 1, manual = true)
+                else priceResolutionSlots.withPermit { resolveDailyFingerprintMatch(symbol, generation) }
                 return
             }
             // Order submission must not wait for an unrelated background review.
@@ -768,31 +771,106 @@ class TradovateBroker(
         return route.checkedAt?.let { time - it !in 0 until 60_000 } ?: true
     }
 
-    /** Discover the nearest three listed, unexpired months of this exact product. */
-    private suspend fun matchingMonths(symbol: String, productId: Long): List<MatchingMonth> {
+    /** Automatic matching selects three months. The manual picker offers the full active listing. */
+    private suspend fun listedMonths(symbol: String, productId: Long, all: Boolean = false): List<MatchingMonth> {
         val maturities = (rest("GET", "contractMaturity/deps?masterid=$productId") as? JsonArray ?: error("月份列表不可用"))
             .map { it.jsonObject }
-        val active = nearestThreeMaturities(maturities, productId, now())
+        val time = now()
+        val active = if (all) unexpiredMaturities(maturities, productId, time) else nearestThreeMaturities(maturities, productId, time)
+        require(active.size <= 200) { "可用月份超出查询上限" }
         val expires = active.associate { requireNotNull(it.long("id")) to requireNotNull(timestamp(it.str("expirationDate")!!)) }
-        val contracts = (rest("GET", "contract/ldeps?masterids=${expires.keys.joinToString(",")}") as? JsonArray
-            ?: error("月份合约不可用")).map { it.jsonObject }
-        val pattern = Regex(Regex.escape(symbol.removePrefix("@")) + "[FGHJKMNQUVXZ][0-9]{1,4}")
-        require(contracts.size == expires.size && contracts.map { it.long("contractMaturityId") }.toSet() == expires.keys &&
-            contracts.all { it.str("name")?.matches(pattern) == true && (it.long("id") ?: 0) > 0 } &&
+        val rows = expires.keys.chunked(50).flatMap { ids ->
+            (rest("GET", "contract/ldeps?masterids=${ids.joinToString(",")}") as? JsonArray
+                ?: error("月份合约不可用")).map { it.jsonObject }
+        }
+        val pattern = datedContractPattern(symbol)
+        val contracts = rows.filter {
+            it.long("contractMaturityId") in expires && it.str("name")?.matches(pattern) == true && (it.long("id") ?: 0) > 0
+        }
+        require(contracts.isNotEmpty() &&
+            (all || contracts.size == rows.size && contracts.map { it.long("contractMaturityId") }.toSet() == expires.keys) &&
+            contracts.map { it.long("contractMaturityId") }.distinct().size == contracts.size &&
             contracts.map { it.str("name") }.distinct().size == contracts.size &&
             contracts.map { it.long("id") }.distinct().size == contracts.size) { "月份合约不完整或品种不一致" }
-        lock.withLock { active.forEach { book.apply("contractMaturity", it) }; contracts.forEach { book.apply("contract", it) } }
-        val months = contracts.map {
+        lock.withLock {
+            active.forEach { book.apply("contractMaturity", it) }
+            contracts.forEach { book.apply("contract", it) }
+        }
+        return contracts.map {
             val id = requireNotNull(it.long("id"))
             val maturityId = requireNotNull(it.long("contractMaturityId"))
             MatchingMonth(id, maturityId, requireNotNull(it.str("name")), expires.getValue(maturityId))
-        }
+        }.sortedBy { it.expiry }
+    }
+
+    private fun datedContractPattern(symbol: String) = Regex(Regex.escape(symbol.removePrefix("@")) + "[FGHJKMNQUVXZ][0-9]{1,4}")
+
+    private suspend fun matchingMonths(symbol: String, productId: Long): List<MatchingMonth> {
+        val months = listedMonths(symbol, productId)
         hydrateContracts(months.map { it.id })
         lock.withLock { require(months.all { contractSpecs[it.id]?.symbol == it.symbol }) { "候选合约规格不完整" } }
         return months
     }
 
-    /** On login, compare the latest completed exchange-day close and volume, never a forming bar. */
+    override suspend fun continuousContractOptions(symbol: String): List<ContinuousContractOption> {
+        val productId = lock.withLock {
+            check(connected && marketReady && !stopped) { "行情连接不可用" }
+            requireNotNull(continuousRoutes[symbol]) { "连续合约尚未加载" }.productId
+        }
+        val months = listedMonths(symbol, productId, all = true)
+        val time = now()
+        return months.filter { it.expiry > time }.map { ContinuousContractOption(it.symbol, it.expiry) }
+    }
+
+    override suspend fun bindContinuousContract(symbol: String, contract: String) {
+        require(datedContractPattern(symbol).matches(contract)) { "请选择同品种的到期合约" }
+        val socket = checkNotNull(marketSocket) { "行情连接不可用" }
+        fun selectedMonth(route: ContinuousRoute): MatchingMonth {
+            val row = requireNotNull(book.list("contract").singleOrNull { it.str("name") == contract }) { "合约已不可用，请重新选择" }
+            val id = requireNotNull(row.long("id"))
+            val maturityId = requireNotNull(row.long("contractMaturityId"))
+            val maturity = requireNotNull(book.item("contractMaturity", maturityId)) { "合约月份信息缺失" }
+            require(maturity.long("productId") == route.productId) { "请选择同品种的到期合约" }
+            val expiry = requireNotNull(maturity.str("expirationDate")?.let(::timestamp)) { "合约到期时间缺失" }
+            require(expiry > now()) { "合约已到期，请重新选择" }
+            return MatchingMonth(id, maturityId, contract, expiry)
+        }
+        val month = lock.withLock {
+            check(connected && marketReady && !stopped && marketSocket === socket) { "行情连接不可用" }
+            selectedMonth(requireNotNull(continuousRoutes[symbol]) { "连续合约尚未加载" })
+        }
+        hydrateContracts(listOf(month.id))
+        val previousJob = commandLock.withLock {
+            lock.withLock {
+                check(connected && marketReady && !stopped && marketSocket === socket) { "行情连接已变化，请重新选择" }
+                val route = requireNotNull(continuousRoutes[symbol]) { "连续合约尚未加载" }
+                check(selectedMonth(route) == month) { "合约月份信息已变化，请重新选择" }
+                val spec = requireNotNull(contractSpecs[month.id]?.takeIf { it.symbol == contract }) { "合约规格不可用" }
+                loginContinuousAttempts.add(symbol)
+                closeReviewGenerations[symbol] = (closeReviewGenerations[symbol] ?: 0L) + 1L
+                bindContinuousRoute(symbol, route, month, spec, now(), "手动绑定")
+                closeReviewJobs.remove(symbol)
+            }
+        }
+        previousJob?.cancelAndJoin()
+        syncWatchQuotes()
+    }
+
+    /** Called with the state lock held. */
+    private fun bindContinuousRoute(symbol: String, route: ContinuousRoute, month: MatchingMonth, spec: Instrument,
+        checkedAt: Long, status: String) {
+        continuousRoutes = continuousRoutes + (symbol to route.copy(spec = spec.copy(
+            symbol = symbol, category = "连续合约", isContinuous = true, tradeSymbol = month.symbol,
+            quoteSymbol = month.symbol, tradeSymbolStatus = status), checkedAt = checkedAt, validUntil = month.expiry))
+        rebuild()
+    }
+
+    private suspend fun <T> readCandidate(read: suspend () -> T): T? = try { read() }
+    catch (_: TimeoutCancellationException) { currentCoroutineContext().ensureActive(); null }
+    catch (cancel: CancellationException) { throw cancel }
+    catch (_: Exception) { null }
+
+    /** Compare the latest completed exchange-day close and volume. */
     private suspend fun resolveDailyFingerprintMatch(symbol: String, generation: Long) {
         val socket = marketSocket ?: return
         val route = lock.withLock { continuousRoutes[symbol] } ?: return
@@ -800,12 +878,11 @@ class TradovateBroker(
             val current = continuousRoutes[symbol] ?: return
             if ((closeReviewGenerations[symbol] ?: 0L) != generation || current.productId != route.productId) return
             continuousRoutes = continuousRoutes + (symbol to current.copy(spec = current.spec.copy(
-                tradeSymbol = null, quoteSymbol = null, tradeSymbolStatus = "正在比较上一交易日收盘价与成交量"),
-                checkedAt = null, validUntil = 0))
+                tradeSymbolStatus = "正在比较上一交易日收盘价与成交量")))
             rebuild()
         }
         try {
-            val (matched, months) = withTimeoutOrNull(120_000) {
+            val (matched, months, validUntil) = withTimeoutOrNull(120_000) {
                 val months = matchingMonths(symbol, route.productId)
                 val ids = months.map(MatchingMonth::maturityId)
                 val rows = (rest("GET", "tradingSession/ldeps?masterids=${ids.joinToString(",")}") as? JsonArray
@@ -819,46 +896,63 @@ class TradovateBroker(
                     session.copy(validUntil = onDay.minOf { it.validUntil },
                         refreshCompletedVolume = onDay.any { it.refreshCompletedVolume })
                 }
-                suspend fun read(date: CompletedSession, names: Set<String>): Set<String> {
+                suspend fun read(date: CompletedSession, names: Set<String>, breakingTie: Boolean = false): Set<String> {
+                    val reference = completedDailyData(symbol, date, requireClose = true)
                     val series = coroutineScope {
-                        (names + symbol).map { name -> async { name to completedDailyData(name, date, requireClose = true) } }.awaitAll().toMap()
+                        names.map { name -> async { name to readCandidate { completedDailyData(name, date, requireClose = true) } } }
+                            .awaitAll().toMap()
                     }
-                    return matchingDailyFingerprints(series.getValue(symbol), series - symbol)
+                    require(!breakingTie || series.values.none { it == null }) { "无法用前一交易日区分候选月份" }
+                    return matchingDailyFingerprints(reference, series)
                 }
                 var names = read(dates.first(), months.mapTo(linkedSetOf(), MatchingMonth::symbol))
                 require(names.isNotEmpty()) { "上一交易日收盘价和成交量没有唯一候选" }
                 if (names.size > 1) {
                     require(dates.size > 1 && sessions.all { it.getOrNull(1)?.day == dates[1].day }) { "无法用前一交易日区分候选月份" }
-                    names = read(dates[1], names)
+                    names = read(dates[1], names, breakingTie = true)
                 }
                 val name = requireNotNull(names.singleOrNull()) { "多个月份数据相同，无法唯一确定" }
                 check(marketSocket === socket && marketReady && now() < dates.first().validUntil) { "核对期间交易时段或行情连接已变化" }
-                months.single { it.symbol == name } to months
+                Triple(months.single { it.symbol == name }, months, dates.first().validUntil)
             } ?: error("上一交易日日线查询超时")
-            lock.withLock {
-                val current = continuousRoutes[symbol] ?: return
-                if (marketSocket !== socket || !marketReady || stopped || current.productId != route.productId ||
-                    (closeReviewGenerations[symbol] ?: 0L) != generation) return
-                val target = requireNotNull(contractSpecs[matched.id]?.takeIf { it.symbol == matched.symbol }) { "匹配月份的合约规格已变化" }
-                require(now() < matched.expiry) { "匹配月份已到期" }
-                continuousRoutes = continuousRoutes + (symbol to current.copy(spec = target.copy(symbol = symbol, category = "连续合约",
-                    isContinuous = true, tradeSymbol = matched.symbol, quoteSymbol = matched.symbol,
-                    tradeSymbolStatus = "昨日收盘价与成交量匹配（非券商确认）"), checkedAt = now(), validUntil = matched.expiry))
-                rebuild()
+            if (route.spec.tradeSymbol?.let { it != matched.symbol } == true) {
+                val evidence = withTimeoutOrNull(45_000) { readClosedPriceEvidence(symbol, months, forceRollover = true) }
+                requireNotNull(evidence) { "换月复核需要最近五根已收盘的 5 分钟 K 线中至少三根吻合" }
+                applyClosedPriceEvidence(symbol, generation, evidence)
+                return
+            }
+            commandLock.withLock {
+                lock.withLock {
+                    val current = continuousRoutes[symbol] ?: return
+                    if (marketSocket !== socket || !marketReady || stopped || current.productId != route.productId ||
+                        (closeReviewGenerations[symbol] ?: 0L) != generation) return
+                    val target = requireNotNull(contractSpecs[matched.id]?.takeIf { it.symbol == matched.symbol }) { "匹配月份的合约规格已变化" }
+                    val checkedAt = now()
+                    check(checkedAt < validUntil) { "核对期间交易时段已变化" }
+                    require(checkedAt < matched.expiry) { "匹配月份已到期" }
+                    bindContinuousRoute(symbol, current, matched, target, checkedAt, "昨日收盘价与成交量匹配（非券商确认）")
+                }
             }
             syncWatchQuotes()
             scheduleCloseReview(symbol, generation, months)
+        } catch (_: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            dailyMatchFailed(symbol, generation, socket, route.productId, "上一交易日日线查询超时")
         } catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
-            lock.withLock {
-                val current = continuousRoutes[symbol]
-                if (marketSocket === socket && marketReady && !stopped && current?.productId == route.productId &&
-                    (closeReviewGenerations[symbol] ?: 0L) == generation) {
-                    continuousRoutes = continuousRoutes + (symbol to current.copy(spec = current.spec.copy(tradeSymbol = null, quoteSymbol = null,
-                        tradeSymbolStatus = "月份待确认：${safeMessage(error.message ?: "上一交易日日线不可用")}"), checkedAt = now(), validUntil = 0))
-                    rebuild()
-                }
-            }
+            dailyMatchFailed(symbol, generation, socket, route.productId, safeMessage(error.message ?: "上一交易日日线不可用"))
+        }
+    }
+
+    private suspend fun dailyMatchFailed(symbol: String, generation: Long, socket: TradovateSocket, productId: Long, reason: String) {
+        lock.withLock {
+            val current = continuousRoutes[symbol] ?: return
+            if (marketSocket !== socket || !marketReady || stopped || current.productId != productId ||
+                (closeReviewGenerations[symbol] ?: 0L) != generation) return
+            val status = if (current.spec.tradeSymbol != null && now() < current.validUntil) "日线核对未完成，保留当前月份：$reason"
+                else "月份待确认：$reason"
+            continuousRoutes = continuousRoutes + (symbol to current.copy(spec = current.spec.copy(tradeSymbolStatus = status)))
+            rebuild()
         }
     }
 
@@ -879,39 +973,41 @@ class TradovateBroker(
         val previous: String?,
         val month: MatchingMonth,
         val window: ContinuousCloseWindow,
-        val rollover: Boolean,
     )
 
     /** One 1.8.6 comparison; never clears or modifies the currently bound route. */
-    private suspend fun readClosedPriceEvidence(symbol: String, initialMonths: List<MatchingMonth>): ClosedPriceEvidence? {
+    private suspend fun readClosedPriceEvidence(symbol: String, initialMonths: List<MatchingMonth>,
+        forceRollover: Boolean = false): ClosedPriceEvidence? {
         val socket = marketSocket ?: return null
         val route = lock.withLock { continuousRoutes[symbol] } ?: return null
         check(marketReady && !stopped) { "行情连接不可用" }
         val previous = route.spec.tradeSymbol ?: route.spec.quoteSymbol
         val months = initialMonths.takeIf { it.isNotEmpty() && it.all { month -> now() < month.expiry } }
             ?: matchingMonths(symbol, route.productId)
-        var rollover = route.validUntil in 1..now()
-        var window = continuousCloseWindow(now(), rollover)
+        var window = continuousCloseWindow(now(), forceRollover || route.validUntil in 1..now())
         suspend fun evidence(): ContinuousCloseMatch {
             if (window.start < latestWeeklyOpen(now())) return ContinuousCloseMatch(null, false)
             val reference = readMatchingCloses(socket, symbol, window)
             val available = window.times.count { at -> reference.any { it.timeMs == at && it.close > 0 } }
             if (available < window.requiredCloses) return ContinuousCloseMatch(null, false)
             val dated = coroutineScope {
-                months.map { month -> async { month.symbol to readMatchingCloses(socket, month.symbol, window) } }
+                months.map { month -> async {
+                    val bars = if (window.rollover) readCandidate { readMatchingCloses(socket, month.symbol, window) }.orEmpty()
+                        else readMatchingCloses(socket, month.symbol, window)
+                    month.symbol to bars
+                } }
                     .awaitAll().toMap()
             }
-            check(continuousCloseWindow(now(), rollover) == window) { "核对期间出现新的已收盘 K 线" }
+            check(continuousCloseWindow(now(), window.rollover) == window) { "核对期间出现新的已收盘 K 线" }
             return matchContinuousCloses(window, reference, dated, previous)
         }
         var result = evidence()
-        if (!rollover && result.rollover) {
-            rollover = true
+        if (!window.rollover && result.rollover) {
             window = continuousCloseWindow(now(), rollover = true)
             result = evidence()
         }
         val month = months.singleOrNull { it.symbol == result.month } ?: return null
-        return ClosedPriceEvidence(socket, route.productId, previous, month, window, rollover)
+        return ClosedPriceEvidence(socket, route.productId, previous, month, window)
     }
 
     /** Apply a review atomically against order submission and discard stale or superseded evidence. */
@@ -924,14 +1020,10 @@ class TradovateBroker(
                     current.productId != evidence.productId || previous != evidence.previous) return@withLock false
                 val checkedAt = now()
                 if (checkedAt >= evidence.month.expiry || evidence.window.start < latestWeeklyOpen(checkedAt) ||
-                    continuousCloseWindow(checkedAt, evidence.rollover) != evidence.window) return@withLock false
+                    continuousCloseWindow(checkedAt, evidence.window.rollover) != evidence.window) return@withLock false
                 val spec = contractSpecs[evidence.month.id]?.takeIf { it.symbol == evidence.month.symbol } ?: return@withLock false
-                val label = if (evidence.rollover) "1m 收盘价复核" else "5m 收盘价匹配"
-                continuousRoutes = continuousRoutes + (symbol to current.copy(spec = spec.copy(
-                    symbol = symbol, category = "连续合约", isContinuous = true,
-                    tradeSymbol = evidence.month.symbol, quoteSymbol = evidence.month.symbol,
-                    tradeSymbolStatus = "$label（非券商确认）"), checkedAt = checkedAt, validUntil = evidence.month.expiry))
-                rebuild()
+                val label = if (evidence.window.rollover) "5m 换月复核" else "5m 收盘价匹配"
+                bindContinuousRoute(symbol, current, evidence.month, spec, checkedAt, "$label（非券商确认）")
                 true
             }
         }
@@ -2911,7 +3003,8 @@ class TradovateBroker(
                     })
                 }
             override suspend fun placeOrder(requestId: String, request: OrderRequest) = command(accountId, requestId, "place:$request") {
-                request.sourceSymbol?.let { refreshContinuous(it) }
+                // Price mappings are resolved before submission. Their updates share this command lock.
+                request.sourceSymbol?.takeUnless(::usesContinuousPriceMatching)?.let { refreshContinuous(it) }
                 val estimate = estimate(accountId, request)
                 require(estimate.valid) { estimate.errors.joinToString("；") }
                 val spec = instruments.first { it.symbol == request.symbol }

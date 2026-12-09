@@ -9,6 +9,7 @@
 - Pine 设置中的布尔参数统一使用复选框，包括与数字或周期等字段放在同一组的参数。
 - 双击 K 线主图或指标副图可以单独放大该面板，再次双击可恢复原布局。
 - 完善 Pine 集合和绘图参数校验，支持区域及间断台阶样式、Box 自动换行和普通输入添加前确认。
+- Tradovate 登录和手动更新都按上一完整交易日的收盘价与成交量匹配月份。其他候选缺日线时，仍可使用唯一完整吻合的月份。换月核对最近五根已收盘的 5 分钟 K 线，唯一候选至少三根吻合即可绑定。自选里的连续合约可以通过桌面右键或触屏长按选择未到期月份绑定。
 
 ## English
 
@@ -19,6 +20,7 @@
 - Use checkboxes for Pine boolean inputs, including those grouped inline with numeric or timeframe fields.
 - Validate Pine collection and drawing arguments and support area plots, step lines with breaks, wrapped box text, and confirming regular inputs before adding an indicator.
 - Double-click the price pane or an indicator pane to maximize it inside the chart. Double-click again to restore the split layout.
+- Tradovate uses the last completed trading day's close and volume for both initial and manual matching. A unique complete match can be used when other candidates lack daily bars. A unique rollover candidate must match at least three of the last five completed five-minute closes. Right-click or touch and hold a continuous contract in the watch list to bind a listed, unexpired month.
 
 # v1.9.1
 
