@@ -154,6 +154,10 @@ class PineChartUiTest {
         compose.runOnIdle { configs.value = listOf(fvg.copy(visible = false), ict) }
         compose.waitUntil(5_000) { chartValue("overlays") == "0" }
         chart.performMouseInput { advanceEventTime(600); click(box); advanceEventTime(60); click(box) }
+        compose.waitUntil(5_000) { chartValue("panes") == "0" }
+        compose.runOnIdle { assertEquals(2, edits.value.size) }
+        chart.performMouseInput { advanceEventTime(600); click(box); advanceEventTime(60); click(box) }
+        compose.waitUntil(5_000) { chartValue("panes") == "1" }
         compose.runOnIdle { assertEquals(2, edits.value.size) }
     }
 

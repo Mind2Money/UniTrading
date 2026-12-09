@@ -12,6 +12,56 @@ private fun credentials(environment: RithmicEnvironment = RithmicEnvironment.TES
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RithmicBrokerTest {
+    /** Drives the actual adapter over its in-memory protocol before and after a seven-minute gap. */
+    suspend fun capturePineReconnect(scope: TestScope, symbol: String, anchor: Long,
+        capture: (String, BrokerPlugin, Long) -> Unit) = with(scope) {
+        var missedTime = 0L
+        val clock = { anchor + 20_000L + testScheduler.currentTime + missedTime }
+        val server = FakeRithmicServer().apply {
+            historyNow = clock
+            replayOverride = { request ->
+                val seconds = request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND
+                val step = (request.int(Rf.BAR_PERIOD) ?: 1) * if (seconds) 1_000L else Timeframe.M1.millis
+                val start = requireNotNull(request.int(Rf.START_INDEX)).toLong() * 1_000L
+                val end = requireNotNull(request.int(Rf.FINISH_INDEX)).toLong() * 1_000L
+                val lastClose = clock() / step * step
+                List(180) { lastClose - (180 - it) * step }.filter { it + step in start..end }.map { time ->
+                    // Provide the finer replay prefix needed to trust a forming bar after reconnect.
+                    val close = if (!seconds && time in anchor until anchor + Timeframe.M5.millis) 550_150L else 550_025L
+                    Candle(time, 550_000L, 550_200L, 549_900L, close, 5L)
+                }
+            }
+        }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, clock, candleCacheStore = MemoryCandleStore(), chartCacheBars = 120)
+        try {
+            broker.connect()
+            broker.watchAll(listOf(symbol to Timeframe.M1, symbol to Timeframe.M5))
+            advanceTimeBy(2_100); runCurrent()
+            capture("before", broker, clock())
+            val oldTicker = server.plant(RithmicEnums.INFRA_TICKER)
+            oldTicker.drop(); runCurrent()
+            assertFalse(broker.market.value.connected, "The market socket must go offline")
+            missedTime = 7 * Timeframe.M1.millis
+            advanceTimeBy(5_100); runCurrent()
+            assertTrue(broker.market.value.connected, broker.market.value.statusMessage)
+            val ticker = server.plant(RithmicEnums.INFRA_TICKER)
+            assertNotSame(oldTicker, ticker)
+            capture("recovered", broker, clock())
+
+            fun publishTrade(price: Double) = ticker.push {
+                int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, "CME")
+                double(Rf.TRADE_PRICE, price); int32(Rf.TRADE_SIZE, 1); int32(Rf.SSBOE, (clock() / 1_000L).toInt())
+            }
+            publishTrade(5500.50); runCurrent()
+            capture("first tick", broker, clock())
+            advanceTimeBy(1_000)
+            publishTrade(5501.75); runCurrent()
+            capture("second tick", broker, clock())
+        } finally {
+            broker.disconnect(); runCurrent()
+        }
+    }
+
     @Test fun electronicChartsShareHourlyQuotesAndRestartAtTheExchangeOpen() = runTest {
         val symbol = "MESZ6"
         val twoHours = Timeframe.ofMinutes(120)

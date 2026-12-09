@@ -75,7 +75,11 @@ kotlin {
             implementation(libs.kotlin.test)
             implementation(libs.coroutines.test)
         }
-        getByName("desktopTest").dependencies { implementation(compose.desktop.uiTestJUnit4) }
+        getByName("desktopTest").dependencies {
+            implementation(compose.desktop.uiTestJUnit4)
+            implementation(project(path = ":tradovate-broker", configuration = "desktopTestFixtures"))
+            implementation(project(path = ":rithmic-broker", configuration = "desktopTestFixtures"))
+        }
     }
 }
 val isWindows = System.getProperty("os.name").startsWith("Windows")

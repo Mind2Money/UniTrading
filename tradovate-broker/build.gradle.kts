@@ -34,3 +34,14 @@ kotlin {
         }
     }
 }
+
+// Expose the simulated wire to cross-module JVM regressions only.
+val desktopTestFixturesJar by tasks.registering(Jar::class) {
+    dependsOn("desktopTestClasses")
+    archiveClassifier.set("desktop-test-fixtures")
+    from(kotlin.targets.getByName("desktop").compilations.getByName("test").output.allOutputs)
+}
+configurations.create("desktopTestFixtures") {
+    isCanBeResolved = false
+    outgoing.artifact(desktopTestFixturesJar)
+}
