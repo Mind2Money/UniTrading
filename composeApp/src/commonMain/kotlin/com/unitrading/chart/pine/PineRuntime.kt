@@ -1448,7 +1448,7 @@ internal class PineRuntime(
                     message, state.realtime)
                 return null
             }
-            "string", "table" -> return args["x"]
+            "table" -> return args["x"]
             "syminfo.prefix", "syminfo.ticker" -> {
                 val symbol = pineTicker(args["symbol"] as? String ?: return null).symbol
                 return if (name == "syminfo.ticker") symbol.substringAfter(':')

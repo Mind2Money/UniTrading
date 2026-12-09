@@ -38,6 +38,7 @@ private val unaryMath: Map<String, (Double) -> Double> = mapOf(
     "math.todegrees" to { it * (180.0 / PI) }, "math.toradians" to { it * (PI / 180.0) },
 )
 internal val pineConstCalls = unaryMath.keys + setOf(
+    "string",
     "math.pow", "math.round", "math.min", "math.max", "math.avg",
     "int", "float", "bool", "color", "color.new", "color.rgb",
 )
@@ -194,6 +195,7 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
     fun call(name: String, id: Int, args: PineArgs, bar: Int, trueRange: Double, high: Double, low: Double,
         volume: Double = Double.NaN, close: Double = Double.NaN, sessionChanged: Boolean = false,
         open: Double = Double.NaN, ta: PineTaCallOptions? = null, charge: (Int) -> Unit): Any? = when (name) {
+        "string" -> args["x"] as? String
         "math.sum" -> {
             val length = args.period()
             val value = args.number("source")
