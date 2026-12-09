@@ -45,7 +45,8 @@ class PineCollectionConformanceTest {
             plot(order == "BA" ? total : 0)
         """.trimIndent()
         assertEquals(listOf(21.0), plots(source))
-        val error = assertFailsWith<PineException> { compile(source.replace("[key, value] in values", "value in values")) }
+        val invalid = source.replace("[key, value] in values", "value in values").replace("order += key", "order += \"B\"")
+        val error = assertFailsWith<PineException> { compile(invalid) }
         assertEquals(8, error.line)
         assertTrue(error.detail.contains("映射") && error.detail.contains("[键, 值]"))
     }

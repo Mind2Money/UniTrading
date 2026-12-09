@@ -106,6 +106,42 @@ internal class PineCollections(private val objects: PineObjects) {
         return data[key] ?: if (ref.valueType == "bool") false else null
     }
 
+    fun captureIntrabar(ref: PineMapRef, line: Int): PineIntrabarValue.MapValue {
+        val data = maps[ref] ?: throw PineException("映射不存在", line)
+        return PineIntrabarValue.MapValue(ref, LinkedHashMap(data))
+    }
+
+    fun captureIntrabar(ref: PineMatrixRef, line: Int): PineIntrabarValue.MatrixValue {
+        val data = matrices[ref] ?: throw PineException("矩阵不存在", line)
+        return PineIntrabarValue.MatrixValue(ref, data.rows, data.columns, data.values.toList())
+    }
+
+    fun restoreIntrabar(value: PineIntrabarValue.MapValue, line: Int) {
+        val prior = maps[value.reference]
+        val next = elements - (prior?.size ?: 0) + value.values.size
+        if (next > MAX_COLLECTION_ELEMENTS || prior == null && maps.size + matrices.size >= MAX_COLLECTIONS)
+            throw PineException("映射容量超过限制", line)
+        nextId = maxOf(nextId, value.reference.id + 1)
+        maps[value.reference] = LinkedHashMap(value.values)
+        elements = next
+    }
+
+    fun restoreIntrabar(value: PineIntrabarValue.MatrixValue, line: Int) {
+        val prior = matrices[value.reference]
+        val next = elements - (prior?.values?.size ?: 0) + value.values.size
+        if (next > MAX_COLLECTION_ELEMENTS || prior == null && maps.size + matrices.size >= MAX_COLLECTIONS)
+            throw PineException("矩阵容量超过限制", line)
+        nextId = maxOf(nextId, value.reference.id + 1)
+        matrices[value.reference] = Matrix(value.rows, value.columns, value.values.toMutableList())
+        elements = next
+    }
+
+    fun hasReference(value: Any?): Boolean = when (value) {
+        is PineMapRef -> value in maps
+        is PineMatrixRef -> value in matrices
+        else -> false
+    }
+
     fun text(ref: PineMatrixRef, args: PineArgs, charge: (Int) -> Unit): String {
         val matrix = matrices[ref] ?: args.error("矩阵不存在")
         return pineCollectionText(matrix.values, matrix.columns, args, charge)

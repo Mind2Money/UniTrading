@@ -529,11 +529,16 @@ internal class PineTypeChecker(
     }
 
     private fun requireIntrabarType(kind: String, line: Int) {
-        val element = kind.removePrefix("array<").removeSuffix(">")
-        val supported = kind in pineIntrabarScalarTypes || kind == "unknown" ||
-            kind.startsWith("array<") && element in pineIntrabarScalarTypes ||
-            enumValues.values.any { it.typeName == kind }
-        if (!supported) report("varip 目前支持基本类型、枚举以及基本类型数组", line)
+        val namespace = kind.substringBefore('<')
+        val template = kind.substringAfter('<').removeSuffix(">")
+        val supported = when (namespace) {
+            "array", "matrix" -> template in pineIntrabarScalarTypes
+            "map" -> template.substringBefore(',') in pineIntrabarScalarTypes &&
+                template.substringAfter(',') in pineIntrabarScalarTypes
+            else -> kind in pineIntrabarScalarTypes || kind == "unknown" || kind in userTypes ||
+                kind in setOf("chart.point", "footprint", "volume_row") || enumValues.values.any { it.typeName == kind }
+        }
+        if (!supported) report("varip 当前不支持 $kind", line)
     }
 
     private fun name(path: String, scope: Scope, line: Int): ValueType {

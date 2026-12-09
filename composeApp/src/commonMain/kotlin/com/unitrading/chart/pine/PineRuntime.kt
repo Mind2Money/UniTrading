@@ -74,6 +74,11 @@ private class PineBarStates(size: Int) {
 internal sealed interface PineIntrabarValue {
     data class Scalar(val value: Any?) : PineIntrabarValue
     data class ArrayValue(val identity: Any, val type: String, val values: List<Any?>) : PineIntrabarValue
+    data class MapValue(val reference: PineMapRef, val values: Map<Any, Any?>) : PineIntrabarValue
+    data class MatrixValue(val reference: PineMatrixRef, val rows: Int, val columns: Int, val values: List<Any?>) : PineIntrabarValue
+    data class PointValue(val reference: PineRecordRef, val time: Double, val index: Double, val price: Double) : PineIntrabarValue
+    data class RecordValue(val reference: PineRecordRef, val initialFields: Map<String, Any?>,
+        val intrabarFields: List<PineTypeField>) : PineIntrabarValue
 }
 internal data class PineIntrabarState(
     val variables: Map<String, PineIntrabarValue> = emptyMap(),
@@ -426,6 +431,7 @@ internal class PineRuntime(
     private var intrabarSeeds: Map<String, PineIntrabarValue> = emptyMap()
     private val appliedSeeds = mutableSetOf<String>()
     private val restoredArrays = mutableMapOf<Any, PineArray>()
+    private val restoredIntrabarReferences = mutableSetOf<Any>()
     private var bar = 0
     private var functionPriceBar = -1
     private var functionOpen = Double.NaN
@@ -506,6 +512,8 @@ internal class PineRuntime(
         intrabarSeeds = seeds.variables
         appliedSeeds.clear()
         restoredArrays.clear()
+        restoredIntrabarReferences.clear()
+        restoreIntrabarObjects(seeds)
         if (seeds.fields.isNotEmpty()) records.restoreIntrabar(seeds.fields, ::restoreIntrabarValue)
         if (seeds.randomStates.isNotEmpty()) functions.restoreRandomStates(seeds.randomStates)
         try {
@@ -608,7 +616,11 @@ internal class PineRuntime(
             if (value.type !in pineIntrabarScalarTypes) throw PineException("varip 暂只支持基本类型数组", line)
             PineIntrabarValue.ArrayValue(value.identity, value.type, value.values.toList())
         }
-        null, is Double, is Boolean, is String, is PineColor, is PineEnumValue -> PineIntrabarValue.Scalar(value)
+        is PineMapRef -> collections.captureIntrabar(value, line)
+        is PineMatrixRef -> collections.captureIntrabar(value, line)
+        is PineRecordRef -> records.captureIntrabar(value, line)
+        null, is Double, is Boolean, is String, is PineColor, is PineEnumValue,
+        is PineFootprint, is PineVolumeRow -> PineIntrabarValue.Scalar(value)
         else -> throw PineException("varip 暂不支持这种对象类型", line)
     }
 
@@ -617,6 +629,39 @@ internal class PineRuntime(
         is PineIntrabarValue.ArrayValue -> restoredArrays.getOrPut(value.identity) {
             arrays.restoreIntrabar(value.identity, value.type, value.values, line)
         }
+        is PineIntrabarValue.MapValue -> value.reference.also {
+            if (restoredIntrabarReferences.add(it)) collections.restoreIntrabar(value, line)
+        }
+        is PineIntrabarValue.MatrixValue -> value.reference.also {
+            if (restoredIntrabarReferences.add(it)) collections.restoreIntrabar(value, line)
+        }
+        is PineIntrabarValue.PointValue -> value.reference.also {
+            if (restoredIntrabarReferences.add(it)) records.restoreIntrabar(value, line)
+        }
+        is PineIntrabarValue.RecordValue -> value.reference.also {
+            if (restoredIntrabarReferences.add(it)) records.restoreIntrabar(value, line) { field ->
+                when (field) {
+                    is PineArray -> arrays.findByIdentity(field.identity) ?: intrabarFieldUnavailable(line)
+                    is PineMapRef, is PineMatrixRef -> if (collections.hasReference(field)) field else intrabarFieldUnavailable(line)
+                    is PineRecordRef -> if (records.hasReference(field)) field else intrabarFieldUnavailable(line)
+                    null, is Double, is Boolean, is String, is PineColor, is PineEnumValue,
+                    is PineFootprint, is PineVolumeRow -> field
+                    else -> intrabarFieldUnavailable(line)
+                }
+            }
+        }
+    }
+
+    private fun intrabarFieldUnavailable(line: Int): Nothing =
+        throw PineException("varip 对象含当前无法从提交点恢复的初始引用", line)
+
+    private fun restoreIntrabarObjects(seeds: PineIntrabarState) {
+        if (seeds.variables.isEmpty() && seeds.fields.isEmpty()) return
+        // Seed objects before executing the first statement. A regular alias can
+        // access an intrabar collection before the varip binding is reached.
+        val references = seeds.variables.values + seeds.fields.values.flatMap { it.values }
+        for (value in references) if (value !is PineIntrabarValue.RecordValue) restoreIntrabarValue(value, 1)
+        for (value in references) if (value is PineIntrabarValue.RecordValue) restoreIntrabarValue(value, 1)
     }
 
     fun intrabarValues(previous: PineIntrabarState): PineIntrabarState {

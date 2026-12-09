@@ -22,10 +22,11 @@ internal class PineRecords {
         var shared = false
         fun share() = apply { shared = true }
     }
-    private data class Record(val reference: PineRecordRef, val fields: Fields, val intrabar: List<PineTypeField>)
+    private data class Record(val reference: PineRecordRef, val fields: Fields, val intrabar: List<PineTypeField>,
+        val initialFields: Fields)
     private data class Point(val time: Double, val index: Double, val price: Double)
-    private val records = mutableListOf<Record>()
-    private val points = mutableListOf<Point>()
+    private val records = mutableListOf<Record?>()
+    private val points = mutableListOf<Point?>()
     private val intrabarReferences = mutableListOf<PineRecordRef>()
 
     fun create(type: PineStmt.TypeDef, fields: MutableMap<String, Any?>, line: Int): PineRecordRef =
@@ -34,7 +35,9 @@ internal class PineRecords {
     private fun add(type: String, fields: Fields, intrabar: List<PineTypeField>, line: Int): PineRecordRef {
         if (records.size >= MAX_PINE_RECORDS) throw PineException("自定义对象数量超过限制", line)
         val ref = PineRecordRef(type, records.size)
-        records.add(Record(ref, fields, intrabar))
+        // The initializer is also the rollback baseline for a varip reference
+        // whose UDT was first constructed on an unconfirmed tick.
+        records.add(Record(ref, fields.share(), intrabar, fields))
         if (intrabar.isNotEmpty()) intrabarReferences.add(ref)
         return ref
     }
@@ -50,6 +53,36 @@ internal class PineRecords {
         val reference = PineRecordRef("chart.point", points.size)
         points.add(point)
         return reference
+    }
+
+    fun hasReference(ref: PineRecordRef): Boolean = if (ref.typeName == "chart.point")
+        points.getOrNull(ref.id) != null else records.getOrNull(ref.id)?.reference === ref
+
+    fun captureIntrabar(ref: PineRecordRef, line: Int): PineIntrabarValue {
+        if (ref.typeName == "chart.point") {
+            val coordinates = point(ref, line)
+            return PineIntrabarValue.PointValue(ref, coordinates.time, coordinates.index, coordinates.price)
+        }
+        val data = record(ref, line)
+        return PineIntrabarValue.RecordValue(ref, data.initialFields.values, data.intrabar)
+    }
+
+    fun restoreIntrabar(value: PineIntrabarValue.PointValue, line: Int) {
+        val index = value.reference.id
+        if (index !in 0 until MAX_PINE_CHART_POINTS) throw PineException("坐标对象数量超过限制", line)
+        while (index >= points.size) points.add(null)
+        points[index] = Point(value.time, value.index, value.price)
+    }
+
+    fun restoreIntrabar(value: PineIntrabarValue.RecordValue, line: Int, remap: (Any?) -> Any?) {
+        val ref = value.reference
+        if (hasReference(ref)) return
+        if (ref.id !in 0 until MAX_PINE_RECORDS || records.getOrNull(ref.id) != null)
+            throw PineException("无法恢复 varip 对象的引用", line)
+        while (ref.id >= records.size) records.add(null)
+        val fields = Fields(value.initialFields.mapValuesTo(linkedMapOf()) { (_, item) -> remap(item) }).share()
+        records[ref.id] = Record(ref, fields, value.intrabarFields, fields)
+        if (value.intrabarFields.isNotEmpty()) intrabarReferences.add(ref)
     }
 
     fun fieldsForRequest(ref: PineRecordRef, line: Int): Map<String, Any?> {
@@ -132,6 +165,10 @@ internal class PineRecords {
         copy.points.addAll(points)
         copy.intrabarReferences.addAll(intrabarReferences)
         for (record in records) {
+            if (record == null) {
+                copy.records.add(null)
+                continue
+            }
             val fields = record.fields.values
             // Preserve independent field writes in both snapshots while sharing their unchanged fields.
             val snapshot = if (arrays.isNotEmpty() && fields.values.any { it is PineArray }) {
@@ -146,7 +183,7 @@ internal class PineRecords {
     fun intrabarValues(capture: (Any?, Int) -> PineIntrabarValue): Map<PineRecordRef, Map<String, PineIntrabarValue>> {
         if (intrabarReferences.isEmpty()) return emptyMap()
         return intrabarReferences.associateWith { ref ->
-            val record = records[ref.id]
+            val record = checkNotNull(records[ref.id])
             record.intrabar.associate { field -> field.name to capture(record.fields.values[field.name], field.line) }
         }
     }

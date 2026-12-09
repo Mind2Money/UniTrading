@@ -211,15 +211,19 @@ private class PineLibraryLinker(private val libraries: Map<String, String>, sour
                     else -> PineExport.CONSTANT
                 }
             }
+            val reassigned = PineLibraryReassignments().apply { block(sourceStatements, atModuleRoot = true) }.names
             val globals = mutableMapOf<String, Boolean>()
             for (statement in sourceStatements) {
                 when (statement) {
-                    is PineStmt.Declare -> globals[statement.name] = statement.qualifier == "const" ||
-                        !statement.persistent && statement.qualifier == null && statement.initializer.libraryConstant { name ->
-                            globals[name] == true || name in pineConstants ||
-                                imports[name.substringBefore('.')]?.exports?.get(name.substringAfter('.')) == PineExport.CONSTANT
-                        }
-                    is PineStmt.Assign -> globals[statement.name] = false
+                    is PineStmt.Declare -> {
+                        if (statement.qualifier == "const" && statement.name in reassigned)
+                            throw PineException("库全局常量 ${statement.name} 不能重新赋值", statement.line)
+                        globals[statement.name] = statement.name !in reassigned && (statement.qualifier == "const" ||
+                            !statement.persistent && statement.qualifier == null && statement.initializer.libraryConstant { name ->
+                                globals[name] == true || name in pineConstants ||
+                                    imports[name.substringBefore('.')]?.exports?.get(name.substringAfter('.')) == PineExport.CONSTANT
+                            })
+                    }
                     is PineStmt.TupleDeclare -> statement.names.filter { it != "_" }.forEach { globals[it] = false }
                     else -> Unit
                 }
@@ -233,7 +237,7 @@ private class PineLibraryLinker(private val libraries: Map<String, String>, sour
             }
             val owned = sourceStatements.mapNotNull { it.symbol() }.associateWith { moduleSymbol(path, it) } +
                 globals.keys.associateWith { moduleSymbol(path, it) }
-            val scope = PineNamespace(path, owned, imports, parser.exports, dynamic)
+            val scope = PineNamespace(path, owned, imports, parser.exports, dynamic, globals.filterValues { !it }.keys)
             val statements = scope.block(retained, atModuleRoot = true)
             usesWallClock = usesWallClock || scope.usesWallClock
             usesRightEdge = usesRightEdge || scope.usesRightEdge
@@ -244,6 +248,94 @@ private class PineLibraryLinker(private val libraries: Map<String, String>, sour
             throw PineException(error.detail, error.line - offset, path)
         } finally {
             loading.remove(path)
+        }
+    }
+}
+
+/** A reassigning demonstration block can make an otherwise literal global non-const. */
+private class PineLibraryReassignments {
+    val names = mutableSetOf<String>()
+
+    fun block(statements: List<PineStmt>, inherited: Set<String> = emptySet(), atModuleRoot: Boolean = false) {
+        val locals = inherited.toMutableSet()
+        for (statement in statements) {
+            scan(statement, locals)
+            if (!atModuleRoot) when (statement) {
+                is PineStmt.Declare -> locals += statement.name
+                is PineStmt.TupleDeclare -> locals += statement.names
+                else -> Unit
+            }
+        }
+    }
+
+    private fun scan(statement: PineStmt, locals: Set<String>) {
+        when (statement) {
+            is PineStmt.Assign -> {
+                if (statement.name !in locals) names += statement.name
+                expression(statement.value, locals)
+            }
+            is PineStmt.FieldAssign -> expression(statement.value, locals)
+            is PineStmt.Declare -> expression(statement.initializer, locals)
+            is PineStmt.TupleDeclare -> expression(statement.initializer, locals)
+            is PineStmt.Evaluate -> expression(statement.expression, locals)
+            is PineStmt.If -> {
+                expression(statement.condition, locals)
+                block(statement.thenBranch, locals)
+                block(statement.elseBranch, locals)
+            }
+            is PineStmt.Switch -> {
+                statement.subject?.let { expression(it, locals) }
+                for (case in statement.cases) {
+                    case.condition?.let { expression(it, locals) }
+                    block(case.body, locals)
+                }
+            }
+            is PineStmt.Once -> {
+                statement.condition?.let { expression(it, locals) }
+                block(statement.body, locals)
+            }
+            is PineStmt.For -> {
+                expression(statement.from, locals)
+                expression(statement.to, locals)
+                statement.step?.let { expression(it, locals) }
+                block(statement.body, locals + statement.variable)
+            }
+            is PineStmt.ForEach -> {
+                expression(statement.collection, locals)
+                block(statement.body, locals + listOfNotNull(statement.indexVariable, statement.variable))
+            }
+            is PineStmt.While -> {
+                expression(statement.condition, locals)
+                block(statement.body, locals)
+            }
+            // Each function is checked separately. Its declarations cannot modify library globals.
+            is PineStmt.Function, is PineStmt.Enum, is PineStmt.TypeDef, is PineStmt.Break, is PineStmt.Continue -> Unit
+        }
+    }
+
+    private fun expression(expr: PineExpr, locals: Set<String>) {
+        when (expr) {
+            is PineExpr.IfValue -> scan(expr.conditional, locals)
+            is PineExpr.SwitchValue -> scan(expr.conditional, locals)
+            is PineExpr.LoopValue -> scan(expr.loop, locals)
+            is PineExpr.Choose -> {
+                expression(expr.condition, locals)
+                expression(expr.yes, locals)
+                expression(expr.no, locals)
+            }
+            is PineExpr.Unary -> expression(expr.value, locals)
+            is PineExpr.Binary -> {
+                expression(expr.left, locals)
+                expression(expr.right, locals)
+            }
+            is PineExpr.Field -> expression(expr.receiver, locals)
+            is PineExpr.History -> {
+                expression(expr.value, locals)
+                expression(expr.offset, locals)
+            }
+            is PineExpr.Tuple -> expr.values.forEach { expression(it, locals) }
+            is PineExpr.Call -> expr.arguments.forEach { expression(it.value, locals) }
+            is PineExpr.Name, is PineExpr.Literal, is PineExpr.ColorLiteral -> Unit
         }
     }
 }
@@ -265,6 +357,7 @@ private class PineNamespace(
     private val imports: Map<String, PineModule>,
     private val exports: Set<PineStmt> = emptySet(),
     private val dynamic: Boolean = true,
+    private val mutableGlobals: Set<String> = emptySet(),
 ) {
     var usesWallClock = false
         private set
@@ -274,6 +367,7 @@ private class PineNamespace(
     private fun path(name: String, line: Int, locals: Set<String> = emptySet()): String {
         val root = name.substringBefore('.')
         if (root in locals) return name
+        if (root in mutableGlobals) throw PineException("库函数只能访问 const 全局变量：$root", line)
         val rest = name.removePrefix(root)
         imports[root]?.takeIf { rest.isNotEmpty() }?.let { dependency ->
             val member = rest.drop(1).substringBefore('.')

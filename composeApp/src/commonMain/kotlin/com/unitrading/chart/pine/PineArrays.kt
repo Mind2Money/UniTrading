@@ -138,6 +138,8 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         return target
     }
 
+    fun findByIdentity(identity: Any): PineArray? = allocated.firstOrNull { it.identity === identity }
+
     fun requireArray(value: Any?, line: Int): PineArray = value as? PineArray
         ?: throw PineException("需要有效的数组对象", line)
 

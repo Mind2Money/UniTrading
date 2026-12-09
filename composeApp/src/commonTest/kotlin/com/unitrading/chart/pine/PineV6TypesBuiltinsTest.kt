@@ -190,7 +190,9 @@ class PineV6TypesBuiltinsTest {
         assertContentEquals(doubleArrayOf(10.0, 11.0, 13.0, 12.0, 15.0), result.plots[1].values)
         assertContentEquals(doubleArrayOf(11.0, 12.0, 14.0, 13.0, 16.0), result.plots[2].values)
         assertContentEquals(doubleArrayOf(0.0, 1.0, 1.0, 1.0, 1.0), result.plots[3].values)
-        assertFailsWith<PineException> { compile("type P\n    int x = 0\nvarip P p = P.new()\nplot(p.x)") }
+        val intrabar = run("type P\n    int x = 0\nvarip P p = P.new()\nplot(p.x)")
+        assertContentEquals(DoubleArray(5) { 0.0 }, intrabar.plots.single().values)
+        assertFailsWith<PineException> { compile("varip box unsupported = na\nplot(0)") }
         assertFailsWith<PineException> { compile("type P\n    int x = 0\np = P.new()\np.x := close\nplot(p.x)") }
     }
 

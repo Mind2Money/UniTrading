@@ -4,6 +4,7 @@ import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
 import com.unitrading.chart.pine.PineChartContext
+import com.unitrading.chart.pine.compilePine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -11,8 +12,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class PineChartWorkersTest {
     @Test fun simultaneousIndicatorsKeepAllResultsThroughUpdatesAndRemoval() = runBlocking {
@@ -52,6 +55,91 @@ class PineChartWorkersTest {
             }
         } finally {
             state.clear()
+            scope.cancel()
+        }
+    }
+
+    @Test fun cachedScriptsKeepIntrabarStateSeparateThroughEditsAndChartChanges() = runBlocking<Unit> {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val first = ChartPineState(scope)
+        val second = ChartPineState(scope)
+        val es = Instrument("MES", "MES", "Futures", 2, tickValueMicrosPerLot = 1)
+        val a = ChartPineState.Context("MES workspace", es, Timeframe.M1, 0, 0, null, false, false)
+        val b = a.copy(source = "MNQ workspace", instrument = es.copy(symbol = "MNQ"), frame = Timeframe.M5)
+        val source = """
+            //@version=6
+            indicator("State isolation")
+            step = input.int(1, "Step", minval=1)
+            var int committed = 0
+            varip int ticks = 0
+            committed += step
+            if barstate.isrealtime
+                ticks += 1
+            plot(committed)
+            plot(ticks)
+            plot(close)
+        """.trimIndent()
+        val key = compilePine(source).inputs.single().key
+        val scripts = List(6) { i -> ChartPineState.Script(i.toString(), source, mapOf(key to (i + 1).toString()), emptyMap()) }
+        val kept = scripts.dropLast(1)
+        val changed = kept.first().copy(inputs = mapOf(key to "11"))
+        val replacement = listOf(changed) + kept.drop(1)
+        val random = Random(36_113)
+        val history = List(12) { 1_000L + random.nextInt(20) }
+        fun input(frame: Timeframe, close: Long): ChartPineInput {
+            val bars = history.mapIndexed { index, price ->
+                Candle(index * frame.millis, price, maxOf(price, close), minOf(price, close), if (index == 11) close else price)
+            }
+            return ChartPineInput(bars, confirmed = false, live = true, feeds = emptyMap(), clock = null,
+                replayPartialFrames = emptySet(), unavailable = emptyMap(), crossInstruments = emptyList(),
+                crossFeeds = emptyMap(), crossUnavailable = emptyMap(), warmup = emptyList(), tape = null,
+                replayCrossPartialFrames = emptySet(), chart = PineChartContext.wholeFeed(bars))
+        }
+        fun ChartPineState.update(context: ChartPineState.Context, definitions: List<ChartPineState.Script>, close: Long) =
+            submit(context, definitions, definitions.mapTo(mutableSetOf()) { it.id }, input(context.frame, close))
+
+        suspend fun ChartPineState.await(
+            context: ChartPineState.Context, definitions: List<ChartPineState.Script>, close: Long,
+            tickCount: Int, editedCount: Int = tickCount,
+        ): ChartPineState.Snapshot {
+            val ready = withTimeout(10_000) {
+                snapshot.first { snap ->
+                    snap.context == context && snap.workers.keys == definitions.toSet() && definitions.all { script ->
+                        val plots = snap.workers[script]?.run?.result?.plots ?: return@all false
+                        val step = script.inputs.getValue(key).toInt()
+                        plots[0].values.last() == 12.0 * step &&
+                            plots[1].values.last() == (if (script == changed) editedCount else tickCount).toDouble() &&
+                            plots[2].values.last() == close / 100.0
+                    }
+                }
+            }
+            for ((script, work) in ready.workers) {
+                val values = work.run!!.result!!.plots[0].values
+                val step = script.inputs.getValue(key).toInt()
+                assertEquals((1..history.size).map { it.toDouble() * step }, values.toList())
+            }
+            return ready
+        }
+
+        try {
+            first.update(a, scripts, 1_025)
+            second.update(b, scripts, 1_150)
+            val initial = first.await(a, scripts, 1_025, 1)
+            second.await(b, scripts, 1_150, 1)
+            val oldJob = checkNotNull(initial.workers.getValue(scripts.first()).owner)
+            val removedJob = checkNotNull(initial.workers.getValue(scripts.last()).owner)
+            first.update(a, replacement, 1_035)
+            second.update(b, scripts, 1_160)
+            first.await(a, replacement, 1_035, tickCount = 2, editedCount = 1)
+            second.await(b, scripts, 1_160, 2)
+            assertTrue(oldJob.isCancelled)
+            assertTrue(removedJob.isCancelled)
+            first.update(b, replacement, 1_125)
+            first.await(b, replacement, 1_125, 1)
+            second.await(b, scripts, 1_160, 2)
+        } finally {
+            first.clear()
+            second.clear()
             scope.cancel()
         }
     }
