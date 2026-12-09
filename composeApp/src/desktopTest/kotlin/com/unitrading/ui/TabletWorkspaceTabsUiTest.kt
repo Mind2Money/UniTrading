@@ -33,6 +33,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.File
 import javax.imageio.ImageIO
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -97,10 +99,14 @@ class TabletWorkspaceTabsUiTest {
     @Test fun returningToAPineTabKeepsItsCandlesAndRealtimeStateDuringAFeedRefresh() =
         runDesktopComposeUiTest(width = 1440, height = 900) {
             val base = OfflineOrderBroker()
-            var temporarilyEmpty = false
+            val temporarilyEmpty = AtomicBoolean()
+            val emptyPrimaryReads = AtomicInteger()
             val broker = object : BrokerPlugin by base {
                 override fun history(symbol: String, timeframe: Timeframe) =
-                    if (temporarilyEmpty && symbol == base.spec.symbol) emptyList() else base.history(symbol, timeframe)
+                    if (temporarilyEmpty.get() && symbol == base.spec.symbol) {
+                        if (timeframe == Timeframe.M5) emptyPrimaryReads.incrementAndGet()
+                        emptyList()
+                    } else base.history(symbol, timeframe)
             }
             val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
             runtime.marketWatch.update(broker.descriptor.id, listOf(base.spec.symbol, base.other.symbol))
@@ -147,18 +153,20 @@ class TabletWorkspaceTabsUiTest {
             waitUntil(timeoutMillis = 5_000) { base.watched.lastOrNull()?.firstOrNull()?.first == base.other.symbol }
             assertTrue(requested in base.watched.last(), "An open tab keeps its Pine data subscriptions")
             runOnIdle {
-                temporarilyEmpty = true
+                temporarilyEmpty.set(true)
                 base.market.value = base.market.value.copy(revision = base.market.value.revision + 1)
             }
 
             onNodeWithTag("workspace-tab-main").performClick()
-            waitUntil(timeoutMillis = 5_000) { ticks() == initialTicks + 1 }
+            waitUntil(conditionDescription = "The restored chart has read the empty feed and kept the prior result",
+                timeoutMillis = 5_000) { emptyPrimaryReads.get() > 0 && ticks() == initialTicks + 1 }
             assertEquals(start, firstVisible())
             runOnIdle {
-                temporarilyEmpty = false
+                temporarilyEmpty.set(false)
                 assertTrue(base.deliverBar(primary, 550_100))
             }
-            waitUntil(timeoutMillis = 5_000) { ticks() == initialTicks + 2 }
+            waitUntil(conditionDescription = "The reopened indicator consumes exactly one additional live update",
+                timeoutMillis = 5_000) { ticks() == initialTicks + 2 }
         }
 
     @Test fun sameSeriesTabsWithoutPineKeepTheirOwnZoomDuringRapidSwitches() = verifySeparateTabViews(false)
