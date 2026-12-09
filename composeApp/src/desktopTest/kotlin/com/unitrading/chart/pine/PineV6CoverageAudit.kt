@@ -85,6 +85,7 @@ internal object PineV6CoverageAudit {
             })
         })
         put("taProbes", strings(pineTaProbes.map { it.api }))
+        put("taReferenceProbes", pineTaReferenceManifest())
     }
 
     @JvmStatic

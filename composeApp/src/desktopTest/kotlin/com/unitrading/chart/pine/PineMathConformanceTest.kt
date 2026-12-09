@@ -199,6 +199,28 @@ class PineMathConformanceTest {
         compare(0.7491696031336331, evaluate(up), "second draw in the up branch")
     }
 
+    @Test fun aDynamicSeedInitializesEachCallSiteOnlyAtItsFirstExecution() {
+        val script = compilePine(source("""
+            int seed = bar_index % 2 == 0 ? 7 : 1234
+            plot(math.random(0, 1, seed))
+            plot(math.random(0, 1, seed))
+            float late = na
+            if bar_index % 3 == 1
+                late := math.random(0, 1, seed)
+            plot(late)
+        """))
+        val result = runPine(script, bars(60), instrument, Timeframe.M1)
+        val first = java.util.Random(7)
+        val late = java.util.Random(1234)
+        for (index in 0 until 60) {
+            val expected = first.nextDouble()
+            compare(expected, result.plots[0].values[index], "dynamic seed at $index")
+            compare(expected, result.plots[1].values[index], "independent dynamic seed at $index")
+            val value = result.plots[2].values[index]
+            if (index % 3 == 1) compare(late.nextDouble(), value, "late call at $index") else assertTrue(value.isNaN())
+        }
+    }
+
     @Test fun longFixedAndVariableSumsMatchAnIndependentWindowAndRealtimeUpdates() {
         val count = 13_000
         val script = compilePine(source("""

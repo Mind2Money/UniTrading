@@ -14,7 +14,7 @@ from pine_coverage.phase3b import disposition, read_audit, trace_differences
 from pine_coverage.phase3d import ta_declarations
 from pine_coverage.probes import make_plan
 from pine_coverage.registry import compare_signatures, index_reference, index_native, observed_type
-from pine_coverage.report import check_arguments, classify_probe, combine, platform_evidence, test_status
+from pine_coverage.report import TA_REFERENCE_TESTS, check_arguments, classify_probe, combine, declaration_numeric_evidence, platform_evidence, test_status
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -67,6 +67,34 @@ def fixture():
 
 
 class PineCoverageToolTest(unittest.TestCase):
+    def test_ta_numeric_evidence_remains_unverified_if_any_reference_scene_was_not_run(self):
+        snapshot = read_json(ROOT / "docs/pine-v6-coverage/reference.json")
+        entries, _ = index_reference(snapshot)
+        # Build a registry fixture directly from declarations, without a platform reference.
+        reference = []
+        for entry in entries.values():
+            if not entry["name"].startswith("ta."):
+                continue
+            docs = entry["declarations"]
+            variants = {}
+            for index, declaration in enumerate(docs):
+                if len(docs) == 1:
+                    key = "single"
+                elif len({len(row["parameters"]) for row in docs}) == len(docs):
+                    key = "arity:" + str(len(declaration["parameters"]))
+                else:
+                    key = "result:" + declaration["returns"][0].split()[-1]
+                variants[key] = [index]
+            reference.append({"api": entry["name"] + ("()" if entry["kind"] == "function" else ""),
+                              "variants": variants, "outputs": ["fixture"] * len(docs), "output_offset": 0})
+        registry = {"taReferenceProbes": reference}
+        tests = dict.fromkeys(TA_REFERENCE_TESTS, "passed")
+        verified = declaration_numeric_evidence(entries, registry, tests)
+        self.assertEqual(84, len(verified))
+        self.assertTrue(all(row["status"] == "passed" for row in verified.values()))
+        tests[TA_REFERENCE_TESTS[-1]] = "skipped"
+        self.assertTrue(all(row["status"] == "skipped" for row in declaration_numeric_evidence(entries, registry, tests).values()))
+
     def test_overload_candidates_cannot_borrow_parameters_from_each_other(self):
         declaration = {"parameters": [param("x"), param("y"), param("z", required=False)]}
         primary = native("sample", ["x", "y"], required=2, id="primary")

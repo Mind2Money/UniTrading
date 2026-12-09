@@ -22,6 +22,23 @@ private const val CAPTURE_PRICE_SCALE = 1_000_000_000.0
 private val captureInstrument = taTestInstrument.copy(priceDecimals = CAPTURE_PRICE_DECIMALS)
 private val outputWidth = pineTaProbes.sumOf { it.values.size }
 
+internal fun pineTaReferenceManifest() = buildJsonArray {
+    var offset = 0
+    for (probe in pineTaProbes) {
+        add(buildJsonObject {
+            put("api", probe.api)
+            put("output_offset", offset)
+            put("setup", probe.setup)
+            put("outputs", JsonArray(probe.values.map(::JsonPrimitive)))
+            put("variants", buildJsonObject {
+                for ((key, columns) in probe.declarationColumns()) put(key, JsonArray(columns.map(::JsonPrimitive)))
+            })
+        })
+        offset += probe.values.size
+    }
+    check(offset == outputWidth)
+}
+
 private data class TaCapture(
     val kind: String,
     val confirmed: Boolean,
@@ -179,22 +196,7 @@ internal object PineTaTradingViewAudit {
             put("exporters", exporters)
             put("fixed_log_columns", JsonArray(listOf("mode", "state", "bar_index", "time", "time_close",
                 "open", "high", "low", "close", "volume").map(::JsonPrimitive)))
-            put("probes", buildJsonArray {
-                var offset = 0
-                for (probe in pineTaProbes) {
-                    add(buildJsonObject {
-                        put("api", probe.api)
-                        put("output_offset", offset)
-                        put("setup", probe.setup)
-                        put("outputs", JsonArray(probe.values.map(::JsonPrimitive)))
-                        put("variants", buildJsonObject {
-                            for ((key, columns) in probe.declarationColumns()) put(key, JsonArray(columns.map(::JsonPrimitive)))
-                        })
-                    })
-                    offset += probe.values.size
-                }
-                check(offset == outputWidth)
-            })
+            put("probes", pineTaReferenceManifest())
         }
         File(destination, "manifest.json").writeText("$manifest\n")
     }

@@ -7,6 +7,7 @@ import json
 
 from .evidence import write_json
 from .known import LOCAL_TESTS, PARTIAL, UNAVAILABLE
+from .phase3d import ta_declarations
 from .registry import (CALLABLE, PARSER_KINDS, compare_signatures, contract_parameters, index_native,
                        fingerprint, generic_arguments, index_reference, namespace, native_key, observed_type,
                        resolve_generic, return_contract)
@@ -15,6 +16,8 @@ from .registry import (CALLABLE, PARSER_KINDS, compare_signatures, contract_para
 STATES = ("local_full", "local_smoke", "partial", "unverified", "unsupported")
 TA_TESTS = ("everyNativeNameMatchesTheIndependentReference", "everyNativeNameMatchesInAHigherTimeframeRequest",
             "everyNativeNameRollsBackOpenUpdatesAndCommitsTheClose")
+TA_REFERENCE_TESTS = tuple(f"com.unitrading.chart.pine.PineTaConformanceTest#{name}" for name in
+                           (*TA_TESTS, "everyDeclarationMatchesWithTiesAndZeroVolumeWithoutMissingSources"))
 DIFFERENCE_FIELDS = ("classification", "kind", "namespace", "api", "scope", "overload_id", "case_id", "detail")
 
 
@@ -203,7 +206,7 @@ def classify_probe(entry, declaration, row, result, native, minimum_omission_sup
     return "needs_review", detail, type_status, receiver_status, return_status
 
 
-def overload_summary(entry, number, declaration, native, aliases, observations):
+def overload_summary(entry, number, declaration, native, aliases, observations, numeric=None):
     shapes = compare_signatures(declaration, native, aliases) if entry["kind"] in CALLABLE else []
     best = shapes[0] if shapes else {}
     observed_all_named = any(row["mode"] in {"all_named", "minimum_named"} and result["compile"] == "passed"
@@ -259,8 +262,10 @@ def overload_summary(entry, number, declaration, native, aliases, observations):
         required_overload_checks &= any(c["receiver"] == "passed" for c in positive)
     if entry["kind"] not in CALLABLE:
         required_overload_checks = bool(behavior_evidence)
-    full = (bool(behavior_evidence) and required_overload_checks
-            and positive_compiled == positive_executed == "passed" and not defects and not shape_gap)
+    negative_passed = sum(c["classification"] == "expected_compile_rejection" for c in cases)
+    locally_numeric = numeric is not None and numeric["status"] == "passed"
+    full = (required_overload_checks and positive_compiled == positive_executed == "passed" and not defects and not shape_gap
+            and (bool(behavior_evidence) or locally_numeric and (entry["kind"] not in CALLABLE or negative_passed > 0)))
     signature = " / ".join("\n".join(line.rstrip() for line in statement.splitlines())
                            for statement in declaration.get("syntax", []))
     return {
@@ -286,13 +291,30 @@ def overload_summary(entry, number, declaration, native, aliases, observations):
         "argument_types": "passed" if any(c["parameters"] == "passed" for c in positive) else "not_verified",
         "receiver_types": "passed" if any(c["receiver"] == "passed" for c in positive) else "not_verified",
         "return_types": "passed" if any(c["return_type"] == "passed" for c in positive) else "not_verified",
-        "behavior_verified": "passed" if behavior_evidence else "not_verified",
+        "behavior_verified": "passed" if behavior_evidence or locally_numeric else "not_verified",
         "behavior_evidence": semicolon(behavior_evidence),
-        "negative_passed": sum(c["classification"] == "expected_compile_rejection" for c in cases),
+        "local_numeric_status": numeric["status"] if numeric else "not_attributed",
+        "local_numeric_columns": numeric["columns"] if numeric else "",
+        "local_numeric_expressions": numeric["expressions"] if numeric else "",
+        "local_numeric_evidence": semicolon(TA_REFERENCE_TESTS) if numeric else "",
+        "negative_passed": negative_passed,
         "behavior_full": full, "shape_gap": shape_gap,
         "case_counts": json.dumps(Counter(c["classification"] for c in cases), sort_keys=True),
         "probe_count": len(cases),
     }, cases
+
+
+def declaration_numeric_evidence(entries, registry, test_cases):
+    reference = registry.get("taReferenceProbes")
+    if reference is None:
+        return {}
+    declarations = [{"namespace": "ta", "api": entry["name"], "kind": entry["kind"],
+                     "overload_id": declaration["id"], "signature": " / ".join(declaration.get("syntax", []))}
+                    for entry in entries.values() if namespace(entry["name"]) == "ta"
+                    for declaration in entry["declarations"]]
+    rows = ta_declarations(declarations, {"probes": reference})
+    status = test_status(test_cases, TA_REFERENCE_TESTS)
+    return {row["overload_id"]: {**row, "status": status} for row in rows}
 
 
 def combine(snapshot, plan, registry, results, receipt, captures):
@@ -304,6 +326,7 @@ def combine(snapshot, plan, registry, results, receipt, captures):
             raise ValueError(f"Unrecognized official declaration: {probe['overload_id']}")
         grouped[probe["overload_id"]].append((probe, results[probe["id"]]))
     platform = platform_evidence(captures, receipt["test_cases"])
+    numeric = declaration_numeric_evidence(entries, registry, receipt["test_cases"])
     matrix, overloads, probes, differences = [], [], [], []
     matched = set()
     for key, entry in entries.items():
@@ -313,7 +336,8 @@ def combine(snapshot, plan, registry, results, receipt, captures):
         aliases = registry["argumentAliases"].get(name, {})
         details, cases = [], []
         for number, declaration in enumerate(entry["declarations"], 1):
-            detail, case_rows = overload_summary(entry, number, declaration, native, aliases, grouped[declaration["id"]])
+            detail, case_rows = overload_summary(entry, number, declaration, native, aliases, grouped[declaration["id"]],
+                                                 numeric.get(declaration["id"]))
             details.append(detail)
             cases.extend(case_rows)
         overloads.extend(details)
@@ -343,6 +367,8 @@ def combine(snapshot, plan, registry, results, receipt, captures):
         ta_key = name + "()" if kind == "function" else name
         ta_cases = ([f"com.unitrading.chart.pine.PineTaConformanceTest#{test}" for test in TA_TESTS]
                     if kind in {"function", "variable"} and ta_key in registry["taProbes"] else [])
+        if any(d["local_numeric_status"] != "not_attributed" for d in details):
+            ta_cases = list(TA_REFERENCE_TESTS)
         regression_cases = [*LOCAL_TESTS.get(key, ()), *ta_cases]
         regression = test_status(receipt["test_cases"], regression_cases)
         behavior = any(d["behavior_verified"] == "passed" for d in details) or regression == "passed" or verified_status == "passed"

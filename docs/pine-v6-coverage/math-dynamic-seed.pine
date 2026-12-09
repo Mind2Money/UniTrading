@@ -1,0 +1,13 @@
+//@version=6
+indicator("UniTrading dynamic math.random reference", calc_bars_count=64, precision=16)
+var int origin = bar_index
+int n = bar_index - origin
+int seed = n % 2 == 0 ? 7 : 1234
+float left = math.random(0, 1, seed)
+float right = math.random(0, 1, seed)
+float late = na
+if n % 3 == 1
+    late := math.random(0, 1, seed)
+if barstate.isconfirmed
+    log.info("UTMR1|" + str.tostring(n) + "|" + str.tostring(seed) + "|" + str.tostring(left, "0.################") + "|" + str.tostring(right, "0.################") + "|" + str.tostring(late, "0.################"))
+plot(left, display=display.none)
