@@ -9,9 +9,10 @@ import unittest
 
 from pine_coverage.evidence import (RUN_FILES, assert_same_inputs, hash_file, read_json, read_junit, validate_artifacts,
                                     validate_references, validate_results)
+from pine_coverage.known import LOCAL_TESTS
 from pine_coverage.probes import make_plan
 from pine_coverage.registry import compare_signatures, index_reference, index_native, observed_type
-from pine_coverage.report import check_arguments, classify_probe, combine, platform_evidence
+from pine_coverage.report import check_arguments, classify_probe, combine, platform_evidence, test_status
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -164,6 +165,13 @@ class PineCoverageToolTest(unittest.TestCase):
             self.assertEqual("skipped", platform_evidence(capture, tests)[("function", "math.abs")][0])
             del math["sha256"]
             self.assertEqual("no_reference", platform_evidence(capture, tests)[("function", "math.abs")][0])
+
+    def test_existing_regressions_require_the_actual_test_suite(self):
+        expected = LOCAL_TESTS[("function", "map.put_all")]
+        unrelated = "example.UnrelatedTest#" + expected[0].split("#")[1]
+        self.assertEqual("not_observed", test_status({unrelated: "passed"}, expected))
+        self.assertEqual("passed", test_status({expected[0]: "passed"}, expected))
+        self.assertNotIn(("function", "footprint.delta"), LOCAL_TESTS)
 
     def test_receipt_rejects_modified_data_and_incomplete_artifact_list(self):
         with TemporaryDirectory() as scratch:

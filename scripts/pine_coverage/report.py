@@ -6,7 +6,7 @@ from hashlib import sha256
 import json
 
 from .evidence import write_json
-from .known import PARTIAL, UNAVAILABLE
+from .known import LOCAL_TESTS, PARTIAL, UNAVAILABLE
 from .registry import (CALLABLE, PARSER_KINDS, compare_signatures, contract_parameters, index_native,
                        fingerprint, generic_arguments, index_reference, namespace, native_key, observed_type,
                        resolve_generic, return_contract)
@@ -334,7 +334,8 @@ def combine(snapshot, plan, registry, results, receipt, captures):
         ta_key = name + "()" if kind == "function" else name
         ta_cases = ([f"com.unitrading.chart.pine.PineTaConformanceTest#{test}" for test in TA_TESTS]
                     if kind in {"function", "variable"} and ta_key in registry["taProbes"] else [])
-        regression = test_status(receipt["test_cases"], ta_cases)
+        regression_cases = [*LOCAL_TESTS.get(key, ()), *ta_cases]
+        regression = test_status(receipt["test_cases"], regression_cases)
         behavior = any(d["behavior_verified"] == "passed" for d in details) or regression == "passed" or verified_status == "passed"
         unimplemented = (not native and kind not in PARSER_KINDS and compiled not in {"passed", "mixed"})
         if entry["scope"] == "strategy" or name in UNAVAILABLE or unimplemented:
@@ -364,7 +365,7 @@ def combine(snapshot, plan, registry, results, receipt, captures):
             "registered": "yes" if native else "parser" if kind in PARSER_KINDS else "no",
             "native_signatures": len(native), "compilable": compiled, "executable": executed,
             "behavior_verified": "passed" if behavior else "not_verified", "tradingview_verified": verified_status,
-            "status": status, "regression": regression, "regression_evidence": semicolon(ta_cases),
+            "status": status, "regression": regression, "regression_evidence": semicolon(regression_cases),
             "tradingview_evidence": semicolon(platform_cases), "tradingview_reference_sha256": reference_hash,
             "probe_count": len(cases), "probe_classifications": json.dumps(category_counts, sort_keys=True),
             "notes": "Strategy engine outside scope." if entry["scope"] == "strategy" else UNAVAILABLE.get(name, weak),
@@ -398,7 +399,9 @@ def summary_text(matrix, probes, receipt, captures):
     lines += [f"| {name} | {all_rows[name]} | {indicator[name]} |" for name in STATES]
     math = [row for row in matrix if row["namespace"] == "math" and row["tradingview_verified"] == "passed"]
     ta = [row for row in matrix if row["namespace"] == "ta" and row["tradingview_verified"] == "passed"]
-    lines += ["", f"TradingView 样本对照通过 Math {len(math)} 项、TA {len(ta)} 项。",
+    attributed = sum(row["regression"] == "passed" for row in matrix)
+    lines += ["", f"有独立回归归属并通过的 API 共 {attributed} 项。",
+              f"TradingView 样本对照通过 Math {len(math)} 项、TA {len(ta)} 项。",
               f"Math 参考状态 `{captures['math']['availability']}`。TA 参考状态 `{captures['ta']['availability']}`。",
               "", "| 命名空间 | 官方条目 | 原生注册 | 注册率 | 本地完整 | 本地烟测 | 部分支持 | 待验证 | 不支持 |",
               "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]

@@ -39,7 +39,7 @@ def tables_for_phase3b(differences):
     return sorted(grouped.items(), key=lambda item: (priorities.index(item[0]) if item[0] in priorities else len(priorities), item[0]))
 
 
-def render_comparison(root, directory, baseline, baseline_junit, baseline_sha, receipt):
+def render_comparison(root, directory, baseline, baseline_junit, baseline_sha, receipt, baseline_initial_junit=None):
     prior = read_csv(baseline / "matrix.csv")
     snapshot = git(root, "show", f"{baseline_sha}:docs/pine-v6-coverage/matrix.csv")
     historical = list(csv.DictReader(StringIO(snapshot.decode("utf-8-sig"))))
@@ -60,6 +60,13 @@ def render_comparison(root, directory, baseline, baseline_junit, baseline_sha, r
     failed_statuses = {"failed", "mixed"}
     new_failures = sorted(name for name, status in receipt["test_cases"].items()
                           if status in failed_statuses and base_cases.get(name) not in failed_statuses)
+    baseline_initial = None
+    if baseline_initial_junit:
+        initial_cases, initial_totals, initial_artifacts = read_junit(baseline_initial_junit)
+        baseline_initial = {
+            "tests": initial_totals, "junit_sha256": initial_artifacts,
+            "failed_cases": sorted(name for name, status in initial_cases.items() if status in failed_statuses),
+        }
     lines = [
         "# Pine v6 Semantic Conformance Phase 3A", "",
         "## 基线与验证版本", "",
@@ -84,6 +91,11 @@ def render_comparison(root, directory, baseline, baseline_junit, baseline_sha, r
         "| 指标范围 | Phase 2 重跑 | Phase 3A |",
         "| --- | ---: | ---: |",
     ]
+    if baseline_initial:
+        initial = baseline_initial["tests"]
+        lines.insert(8, f"- 基线首次运行 {initial['passed']} 通过、{initial['failed']} 失败、{initial['skipped']} 跳过。")
+        if baseline_initial["failed_cases"]:
+            lines.insert(9, "- 首次基线失败的用例 " + "、".join(f"`{name}`" for name in baseline_initial["failed_cases"]) + "。")
     for name in ("items", "declarations", "registered", *STATES):
         lines.append(f"| {name} | {old_stats[name]} | {new_stats[name]} |")
     lines += ["", "统计变化同时反映探针修复和证据分级。两版完整验证的门槛在上文列出。", ""]
@@ -143,4 +155,5 @@ def render_comparison(root, directory, baseline, baseline_junit, baseline_sha, r
         "revision": baseline_sha, "matrix_sha256": hash_file(baseline / "matrix.csv"), "tests": base_tests,
         "junit_sha256": base_artifacts,
         "indicator_totals": old_stats, "historical_unverified": [list(api_key(row)) for row in all_old_unverified],
+        **({"initial_run": baseline_initial} if baseline_initial else {}),
     })

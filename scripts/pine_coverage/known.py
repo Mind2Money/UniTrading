@@ -38,3 +38,53 @@ UNAVAILABLE = {
     "request.quandl": "No Nasdaq Data Link feed.",
     "request.seed": "No Pine Seeds data feed.",
 }
+
+
+def _pin_test(suite, name, package="chart.pine"):
+    return f"com.unitrading.{package}.{suite}#{name}"
+
+
+_CORE = {
+    "str.split": "splitAcceptsReferenceNamesAndPreservesEmptyFieldsOnTicks",
+    "str.match": "matchReturnsFirstMatchOrEmptyAndRejectsInvalidPatterns",
+    "map.put_all": "putAllOverwritesExistingKeysAndRollsBackTheMapOnTicks",
+    **dict.fromkeys(("log.info", "log.warning", "log.error"), "logsKeepSeverityFormattingAndSpeculativeUpdates"),
+    **dict.fromkeys(("plotbar", "plotarrow"), "visualBarsAndArrowsHandleClippingDisplayAndRealtimeRollback"),
+}
+_ANCHORS = (
+    _pin_test("PinePhaseTwoMarketTest", "timeAndPriceInputsPairAndReloadAcrossAnAnchorEdit"),
+    _pin_test("PineIndicatorSettingsUiTest", "selectingFromTheChartPersistsBothAnchorsAndUpdatesTheChart", "ui"),
+    _pin_test("PineIndicatorSettingsUiTest", "importingAnIndicatorPromptsForItsConfirmedAnchorsInOrder", "ui"),
+)
+_TICKER_ROUTE = _pin_test("PinePhaseTwoMarketTest", "tickerRoutesMatchTheSessionAndKeepReplayCutoffs")
+_TICKER_PRICE = _pin_test("PinePhaseTwoMarketTest", "unavailablePriceModifiersDoNotReadUnmodifiedDailyBars")
+_MARKET_METADATA = _pin_test("PineMarketContextTest", "futuresMetadataAndQualifiers")
+_FOOTPRINT_HISTORY = _pin_test("PineRoundFourFixtureTest", "originalFootprintHistogramAndRowsUseOnlyClosedIntrabarVolume")
+_FOOTPRINT_LIVE = _pin_test("PineRoundFourFixtureTest", "realtimeFootprintUpdatesFromTradesWithoutAChangedCandle")
+
+# Test cases are attributed only to the invocation forms actually exercised.
+LOCAL_TESTS = {
+    **{("function", name): (_pin_test("PinePhaseTwoCoreTest", test),) for name, test in _CORE.items()},
+    ("method", "map.put_all"): (_pin_test("PinePhaseTwoCoreTest", _CORE["map.put_all"]),),
+    ("function", "input.time"): _ANCHORS,
+    ("function", "input.price"): _ANCHORS,
+    ("function", "ticker.new"): (_TICKER_ROUTE, _TICKER_PRICE),
+    ("function", "ticker.modify"): (_TICKER_ROUTE, _TICKER_PRICE),
+    ("function", "ticker.standard"): (_TICKER_ROUTE,),
+    ("function", "ticker.inherit"): (_TICKER_ROUTE,),
+    ("function", "request.security"): (_pin_test("PineSecurityTest", "confirmedHistoryAndGapsAlignAtHigherBarClose"),),
+    ("function", "request.security_lower_tf"): (_pin_test("PineSecurityTest", "sameFrameIntrabarsUseTheAppendedChartSourceAfterImplicitClose"),),
+    ("function", "request.footprint"): (_FOOTPRINT_HISTORY, _FOOTPRINT_LIVE),
+    ("method", "footprint.delta"): (_FOOTPRINT_LIVE,),
+    ("variable", "syminfo.session"): (_pin_test("PineMarketContextTest", "prefixedRthContractKeepsTheSubsessionAndItsShortFinalHour"),),
+    ("variable", "syminfo.main_tickerid"): (_pin_test("PineMarketContextTest", "mainContextRemainsStableInCrossSymbolRequests"),),
+    **{("variable", "syminfo." + name): (_MARKET_METADATA,) for name in (
+        "ticker", "tickerid", "prefix", "root", "type", "mintick", "minmove", "pricescale", "mincontract", "pointvalue",
+    )},
+    **{("constant", "session." + name): (_MARKET_METADATA,) for name in ("regular", "extended")},
+    **{("method", name): (_FOOTPRINT_HISTORY,) for name in (
+        "footprint.buy_volume", "footprint.sell_volume", "footprint.total_volume", "footprint.poc", "footprint.vah",
+        "footprint.val", "footprint.get_row_by_price", "footprint.rows", "volume_row.up_price",
+        "volume_row.down_price", "volume_row.total_volume", "volume_row.has_buy_imbalance",
+    )},
+}
