@@ -41,6 +41,67 @@ class PineSecurityTest {
         assertTrue(b.take(4).all { it.isNaN() }); assertEquals(5.0, b[4]); assertTrue(b[5].isNaN()); assertEquals(10.0, b[9])
     }
 
+    @Test fun requestedCollectionFieldsShareAliasesWithinOneSnapshotOnly() {
+        val code = script("""
+            type Level
+                float price
+                varip int visits = 0
+            type Book
+                array<Level> levels
+                map<string, Level> byName
+                matrix<Level> cells
+            measure() =>
+                var Level level = Level.new()
+                var Book book = Book.new(array.from(level), map.new<string, Level>(), matrix.new<Level>(1, 1, level))
+                level.price := close
+                level.visits += 1
+                book.byName.put("value", level)
+                book
+            left = request.security("", "5", measure(), gaps=barmerge.gaps_on)
+            right = request.security("", "5", measure(), gaps=barmerge.gaps_on)
+            if not na(left)
+                Level alias = left.levels.first()
+                alias.price += 100
+            plot(na(left) ? na : left.byName.get("value").price)
+            plot(na(left) ? na : left.cells.get(0, 0).price)
+            plot(na(right) ? na : right.cells.get(0, 0).price)
+            plot(na(right) ? na : right.levels.first().visits)
+        """)
+        val cache = PineTargetCache()
+        fun evaluate(feed: List<Candle>) = runPine(code, minutes, instrument, Timeframe.M1,
+            security = PineSecurityContext(mapOf(Timeframe.M5 to feed), targetCache = cache)).plots
+        val first = evaluate(five)
+        assertEquals(listOf(105.0, 105.0, 5.0, 1.0), first.map { it.values[4] })
+        assertEquals(listOf(110.0, 110.0, 10.0, 2.0), first.map { it.values.last() })
+        // A cache hit still materializes a new graph in the next chart runtime.
+        assertEquals(first.map { it.values.toList() }, evaluate(five).map { it.values.toList() })
+        val repaired = evaluate(listOf(five.first().copy(high = 700, close = 700), five.last()))
+        assertEquals(listOf(107.0, 107.0, 7.0, 1.0), repaired.map { it.values[4] })
+        assertEquals(listOf(110.0, 110.0, 10.0, 2.0), repaired.map { it.values.last() })
+    }
+
+    @Test fun lowerRequestCanReturnRecordsWithCollectionsAtTheReplayCutoff() {
+        val code = script("""
+            type Book
+                map<string, float> prices
+                matrix<float> cells
+            sample() =>
+                values = map.new<string, float>()
+                values.put("close", close)
+                Book.new(values, matrix.new<float>(1, 1, close))
+            books = request.security_lower_tf("", "1", sample())
+            plot(books.size())
+            plot(books.size() == 0 ? na : books.last().prices.get("close"))
+            plot(books.size() == 0 ? na : books.last().cells.get(0, 0))
+        """)
+        fun replay(end: Long) = runPine(code, five.take(1), instrument, Timeframe.M5,
+            security = PineSecurityContext(mapOf(Timeframe.M1 to minutes), replay = true, asOf = end))
+            .plots.map { it.values.single() }
+        assertEquals(listOf(2.0, 2.0, 2.0), replay(120_000L))
+        assertEquals(listOf(3.0, 3.0, 3.0), replay(239_999L))
+        assertEquals(listOf(4.0, 4.0, 4.0), replay(240_000L))
+    }
+
     @Test fun lookaheadAndHistoryReferenceAreEvaluatedOnRequestedBars() {
         val result = run("""
             plot(request.security(syminfo.tickerid, "5", close, lookahead=barmerge.lookahead_on))

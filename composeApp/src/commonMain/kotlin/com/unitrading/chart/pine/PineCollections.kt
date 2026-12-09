@@ -116,6 +116,21 @@ internal class PineCollections(private val objects: PineObjects) {
         return PineIntrabarValue.MatrixValue(ref, data.rows, data.columns, data.values.toList())
     }
 
+    fun mapEntries(ref: PineMapRef, line: Int): Map<Any, Any?> =
+        maps[ref] ?: throw PineException("映射不存在", line)
+
+    fun receiveMap(keyType: String, valueType: String, entries: Map<Any, Any?>, line: Int): PineMapRef {
+        val ref = PineMapRef(keyType, valueType, nextId)
+        restoreIntrabar(PineIntrabarValue.MapValue(ref, entries), line)
+        return ref
+    }
+
+    fun receiveMatrix(kind: String, rows: Int, columns: Int, values: List<Any?>, line: Int): PineMatrixRef {
+        val ref = PineMatrixRef(kind, nextId)
+        restoreIntrabar(PineIntrabarValue.MatrixValue(ref, rows, columns, values), line)
+        return ref
+    }
+
     fun restoreIntrabar(value: PineIntrabarValue.MapValue, line: Int) {
         val prior = maps[value.reference]
         val next = elements - (prior?.size ?: 0) + value.values.size

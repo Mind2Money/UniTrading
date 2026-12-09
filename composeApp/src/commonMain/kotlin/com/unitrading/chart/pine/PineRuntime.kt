@@ -1903,11 +1903,23 @@ internal class PineRuntime(
     }
 
     internal fun securityRecordFields(ref: PineRecordRef, line: Int): Map<String, Any?> = records.fieldsForRequest(ref, line)
+    internal fun securityMapEntries(ref: PineMapRef, line: Int): Map<Any, Any?> = collections.mapEntries(ref, line)
+    internal fun securityMatrixValues(ref: PineMatrixRef, line: Int) = collections.captureIntrabar(ref, line)
 
     private fun receiveSecurityValue(value: Any?, line: Int): Any? = when (value) {
         is PineSecurityArray -> securityObjects.getOrPut(value) {
             val values = if (value.kind in pineIntrabarScalarTypes) value.values else value.values.map { receiveSecurityValue(it, line) }
             arrays.create(value.kind, values, line, charge, requested = true)
+        }
+        is PineSecurityMap -> securityObjects.getOrPut(value) {
+            charge(value.entries.size * 2)
+            val entries = value.entries.mapValues { (_, item) -> receiveSecurityValue(item, line) }
+            collections.receiveMap(value.keyType, value.valueType, entries, line)
+        }
+        is PineSecurityMatrix -> securityObjects.getOrPut(value) {
+            charge(value.values.size)
+            val cells = value.values.map { receiveSecurityValue(it, line) }
+            collections.receiveMatrix(value.kind, value.rows, value.columns, cells, line)
         }
         is PineSecurityRecord -> securityObjects.getOrPut(value) {
             charge(value.fields.size)

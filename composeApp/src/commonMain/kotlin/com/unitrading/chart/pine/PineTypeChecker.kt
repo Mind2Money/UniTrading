@@ -885,10 +885,13 @@ internal class PineTypeChecker(
             integer("calc_bars_count", Qualifier.SIMPLE)
             val value = arg("expression")
             val checkedTypes = mutableSetOf<String>()
-            fun portable(kind: String, allowArray: Boolean): Boolean = when {
+            fun portable(kind: String, allowCollection: Boolean): Boolean = when {
                 kind in pineIntrabarScalarTypes || kind == "unknown" || kind == "na" || kind == "chart.point" -> true
                 kind in userTypes -> !checkedTypes.add(kind) || userTypes.getValue(kind).fields.all { portable(it.type, true) }
-                allowArray && kind.startsWith("array<") -> portable(kind.removePrefix("array<").removeSuffix(">"), false)
+                allowCollection && kind.substringBefore('<') in setOf("array", "matrix", "map") -> {
+                    val element = kind.substringAfter('<', "").removeSuffix(">").substringAfter(',')
+                    portable(element, false)
+                }
                 else -> enumValues.values.any { it.typeName == kind }
             }
             fun portableResult(t: ValueType): Boolean = if (t.kind == "tuple") t.items.all(::portableResult)

@@ -368,7 +368,7 @@ internal class PineSecurityContext(
             val confirmed = !last || asOf == null || windows[index].end <= asOf
             runtime.step(index, PineBarState(last = last, confirmed = confirmed, realtime = !replay && !confirmed))
             val value = runtime.evaluateSecurityExpression(expression, scopeKey, script.securityCaptures["$scopeKey:${call.id}"])
-            exporter.snapshot(value, allowArray = call.name == "request.security")
+            exporter.snapshot(value, allowCollection = call.name == "request.security")
         }
         return windows to data
     }
