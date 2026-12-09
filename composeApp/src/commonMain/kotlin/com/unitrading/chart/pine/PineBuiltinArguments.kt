@@ -47,10 +47,9 @@ private val horizontalLineArguments = buildMap {
 
 private val financialArguments = buildMap {
     parameters(contract("string"), "ticker")
-    parameters(contract("string", "enum", limit = Qualifier.INPUT), "field")
-    parameters(contract("enum", limit = Qualifier.INPUT), "gaps lookahead")
-    parameters(contract("bool"), "ignore_invalid_symbol")
-    parameters(contract("string", limit = Qualifier.INPUT), "currency")
+    parameters(contract("string"), "field currency")
+    parameters(contract("enum", limit = Qualifier.SIMPLE), "gaps lookahead")
+    parameters(contract("bool", limit = Qualifier.INPUT), "ignore_invalid_symbol")
 }
 
 private val fillArguments = buildMap {

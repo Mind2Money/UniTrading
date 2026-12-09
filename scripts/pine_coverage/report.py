@@ -163,7 +163,7 @@ def classify_probe(entry, declaration, row, result, native, minimum_omission_sup
                             type_status, receiver_status, "failed")
                 else:
                     return_status = "needs_review"
-    if category in {"smoke", "behavior", "expected_compile_rejection", "expected_runtime_exception", "missing_data"}:
+    if category in {"smoke", "behavior", "expected_compile_rejection", "expected_runtime_exception", "missing_data", "no_evidence"}:
         return category, detail, type_status, receiver_status, return_status
     if not native and entry["kind"] not in PARSER_KINDS and category in {"compile_rejection", "control_rejected"}:
         return "unimplemented", detail, type_status, receiver_status, return_status

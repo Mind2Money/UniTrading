@@ -9,6 +9,16 @@ from .registry import CALLABLE, contract_parameters, namespace, observed_type, p
 
 LIBRARY = {"Coverage/Audit/1": '//@version=6\nlibrary("Audit")\nexport plus(int x) => x + 1'}
 LIBRARY_SOURCE = SCRIPT + "import Coverage/Audit/1 as audit\nplot(audit.plus(2))\n"
+DOCUMENTATION_ANNOTATIONS = {
+    "@description": '//@version=6\n//@description Library documentation\nlibrary("Audit")\nexport plus(int x) => x + 1',
+    "@enum": "//@enum Execution modes\nenum AuditMode\n    first",
+    "@field": "//@field value Point value\ntype AuditPoint\n    int value",
+    "@function": "//@function Next value\nnext(int x) => x + 1",
+    "@param": "//@param x Starting value\nnext(int x) => x + 1",
+    "@returns": "//@returns Next value\nnext(int x) => x + 1",
+    "@type": "//@type Single coordinate\ntype AuditPoint\n    int value",
+    "@variable": "//@variable First sample\nint sample = 1",
+}
 STRICT_PREFIXES = ("table.cell_set_", "table.set_")
 STRICT_NAMES = {"runtime.error", "timeframe.change", "chart.point.now", "array.get", "matrix.get", "map.put_all"}
 DELETIONS = {"table.delete", "line.delete", "linefill.delete", "box.delete", "label.delete", "polyline.delete"}
@@ -78,9 +88,11 @@ def receiver_setup(entry, declaration, use_sort_field):
         if "array<int>" in receiver and "array<float>" not in receiver:
             return "a = array.from(1, 2, 3)\n"
     if family == "matrix":
+        native_output = " ".join(declaration.get("returns", []))
         if use_sort_field:
             return ("type AuditItem\n    float rank\na = matrix.new<AuditItem>(2, 2, AuditItem.new(1.0))\n")
-        if "matrix<int>" in receiver and "matrix<float>" not in receiver:
+        if (("matrix<int>" in receiver and "matrix<float>" not in receiver) or
+                native_output in {"matrix<int>", "array<int>"}):
             return "a = matrix.new<int>(2, 2, 0)\na.set(0, 0, 1)\na.set(1, 1, 2)\n"
     setup = FIXTURES.get(family)
     return setup + "\n" if setup else ""
@@ -133,7 +145,12 @@ def argument_value(entry, declaration, parameter, setup):
         sample = "a"
     elif role == "id2" and name == "map.put_all":
         sample = "other"
-    elif role == "id2" and family == "matrix" and spec and spec.kind in {"int", "float"}:
+    elif role == "id2" and family == "matrix" and spec:
+        if spec.kind == "array<int>" and "matrix.new<float>" in setup:
+            sample = "array.from(1.0, 2.0)"
+        else:
+            sample = value_for_kind(spec.kind)
+    elif role == "replacement" and name == "nz" and spec:
         sample = value_for_kind(spec.kind)
     elif role == "key" and family == "map":
         sample = '"key"'
@@ -337,6 +354,15 @@ def declaration_cases(entry, declaration):
         currency_code = name.split(".", 1)[1]
         return [record(entry, declaration, "currency_value", SCRIPT + f'const string value = {name}\nplot(value == "{currency_code}" ? 1 : 0)\n',
                        3, trust="contract", assertion={"plot": 1.0})]
+    if kind == "annotation" and name in DOCUMENTATION_ANNOTATIONS:
+        example = DOCUMENTATION_ANNOTATIONS[name]
+        source = SCRIPT + example + "\nplot(0)\n"
+        libraries = None
+        if name == "@description":
+            source = LIBRARY_SOURCE
+            libraries = {"Coverage/Audit/1": example}
+        return [record(entry, declaration, "documentation_attachment", source, 3, libraries=libraries,
+                       expectation={"unobservable": "Accepted documented comment placement. The chart does not expose Pine Editor or publication metadata."})]
     if kind not in CALLABLE:
         syntax = syntax_probe(entry)
         return ([record(entry, declaration, "syntax", SCRIPT + syntax + "\nplot(0)\n", 3)] if syntax else [])
@@ -352,7 +378,10 @@ def declaration_cases(entry, declaration):
         probe = variadic_case(entry, declaration)
         return [probe] if probe else []
     parameters = contract_parameters(declaration)
-    required = [p for p in parameters if p["required"]]
+    vwap_with_bands = name == "ta.vwap" and any(p["name"] == "stdev_mult" for p in parameters)
+    # With bands the anchor occupies the second positional slot even when the reference describes
+    # anchor as optional on the scalar form.
+    required = [p for p in parameters if p["required"] or vwap_with_bands and p["name"] == "anchor"]
     sample = build_call(entry, declaration, required, "positional")
     trust = "contract" if name in STRICT_NAMES or name.startswith(STRICT_PREFIXES) else "generated"
     probes = []
@@ -403,9 +432,96 @@ STATE_CASES = {
 }
 
 
+# Each operation is asserted through a separate read or a distinct object alias.
+# The same mutation is exercised through both official invocation forms.
+MUTATION_CASES = {
+    "array.clear": ("array.from(1, 2)", "", "", "a.size()", 0),
+    "array.concat": ("array.from(1, 2)", "array.from(3, 4)", "b = ", "a.size() + b.get(3)", 8),
+    "array.copy": ("array.from(1, 2)", "", "b = ", "a.get(0) + b.get(1)", 3),
+    "array.insert": ("array.from(1, 3)", "1, 2", "", "a.size() + a.get(1)", 5),
+    "array.remove": ("array.from(1, 2, 3)", "1", "removed = ", "a.get(1) + removed", 5),
+    "array.shift": ("array.from(1, 2, 3)", "", "removed = ", "a.get(0) + removed", 3),
+    "array.pop": ("array.from(1, 2, 3)", "", "removed = ", "a.size() + removed", 5),
+    "array.reverse": ("array.from(1, 2, 3)", "", "", "a.get(0)", 3),
+    "array.sort": ("array.from(3.0, 1.0, 2.0)", "order.ascending", "", "a.get(0) * 10 + a.get(2)", 13),
+    "array.unshift": ("array.from(2, 3)", "1", "", "a.get(0) + a.size()", 4),
+    "matrix.fill": ("matrix.new<float>(2, 2)", "5.0, 0, 1, 1, 2", "", "a.get(0, 1)", 5),
+    "matrix.add_col": ("matrix.new<int>(2, 1, 0)", "1, array.from(2, 3)", "", "a.get(1, 1) + a.columns()", 5),
+    "matrix.copy": ("matrix.new<int>(1, 1, 5)", "", "b = ", "a.get(0, 0) + b.get(0, 0)", 10),
+    "matrix.remove_row": ("matrix.new<int>(2, 1, 7)", "0", "removed = ", "a.rows() + removed.get(0)", 8),
+    "matrix.transpose": ("matrix.new<int>(2, 1, 0)", "", "b = ", "b.columns() * 10 + b.rows()", 21),
+    "map.contains": ('map.new<string, int>()', '"old"', "present = ", "present ? 1 : 0", 1),
+    "map.get": ('map.new<string, int>()', '"old"', "found = ", "found", 3),
+    "map.remove": ('map.new<string, int>()', '"old"', "removed = ", "a.size() + removed", 3),
+    "map.clear": ('map.new<string, int>()', "", "", "a.size()", 0),
+    "map.keys": ('map.new<string, int>()', "", "keys = ", 'keys.get(0) == "old" ? 1 : 0', 1),
+    "line.set_x1": ("line.new(0, 550, 1, 551)", "1", "", "a.get_x1()", 1),
+    "line.set_x2": ("line.new(0, 550, 1, 551)", "2", "", "a.get_x2()", 2),
+    "line.set_y1": ("line.new(0, 550, 1, 551)", "548.0", "", "a.get_y1()", 548),
+    "box.set_top": ("box.new(0, 552, 1, 549)", "553.0", "", "a.get_top()", 553),
+    "box.set_bottom": ("box.new(0, 552, 1, 549)", "548.0", "", "a.get_bottom()", 548),
+    "box.set_right": ("box.new(0, 552, 1, 549)", "2", "", "a.get_right()", 2),
+    "label.set_text": ('label.new(0, 550, "old")', '"next"', "", 'a.get_text() == "next" ? 1 : 0', 1),
+    "label.set_y": ('label.new(0, 550)', "554.0", "", "a.get_y()", 554),
+}
+CAST_CASES = {
+    "line": ("line.new(0, 550, 1, 551)", "alias.set_y2(560)", "original.get_y2()", 560),
+    "box": ("box.new(0, 552, 1, 549)", "alias.set_bottom(545)", "original.get_bottom()", 545),
+    "label": ('label.new(0, 550, "old")', 'alias.set_text("new")', 'original.get_text() == "new" ? 1 : 0', 1),
+}
+
+
+def collection_state_case(entry, declaration):
+    name = entry["name"]
+    if name not in MUTATION_CASES or entry["kind"] not in {"function", "method"}:
+        return None
+    initial, parameters, assignment, check, expected = MUTATION_CASES[name]
+    # The object-field sort overload has a different element type and needs its own assertion.
+    if any(p["name"] == "sort_field" for p in contract_parameters(declaration)):
+        return None
+    method = entry["kind"] == "method"
+    callee = "a." + name.split(".")[1] if method else name
+    args = parameters if method else "a" + (", " + parameters if parameters else "")
+    before = SCRIPT + f"a = {initial}\n"
+    if name.startswith("map."):
+        before += 'a.put("old", 3)\n'
+    after_call = ""
+    if name == "array.copy":
+        after_call = "b.set(0, 8)\n"
+    if name == "matrix.copy":
+        after_call = "b.set(0, 0, 8)\n"
+        expected = 13
+    return record(entry, declaration, "state_assertion", before + f"{assignment}{callee}({args})\n" + after_call + f"plot({check})\n",
+                  len(before.splitlines()) + 1, trust="contract", assertion={"plot": expected})
+
+
+
 def behavior_cases(entry, declaration):
     key = entry["kind"], entry["name"]
     results = []
+    mutation = collection_state_case(entry, declaration)
+    if mutation:
+        results.append(mutation)
+    if key[0] == "function" and key[1] in CAST_CASES:
+        name = key[1]
+        initial, change, check, expected = CAST_CASES[name]
+        before = SCRIPT + f"original = {initial}\n"
+        results.append(record(entry, declaration, "reference_alias",
+                              before + f"alias = {name}(x=original)\n{change}\nplot({check})\n",
+                              4, trust="contract", assertion={"plot": expected}))
+        results.append(record(entry, declaration, "na_cast",
+                              SCRIPT + f"{name} absent = {name}(x=na)\nplot(na(absent) ? 1 : 0)\n",
+                              3, trust="contract", assertion={"plot": 1}))
+    if key == ("function", "input.enum"):
+        sample = SCRIPT + ('enum AuditMode\n    one = "One"\n    two = "Two"\n'
+                           'selected = input.enum(AuditMode.one, options=[AuditMode.one, AuditMode.two])\n')
+        results.append(record(entry, declaration, "selected_default", sample + "plot(selected == AuditMode.one ? 1 : 0)\n",
+                              6, trust="contract", assertion={"plot": 1}))
+    if key[1] == "box.set_text_wrap":
+        call = "a.set_text_wrap(text.wrap_auto)" if key[0] == "method" else "box.set_text_wrap(a, text.wrap_auto)"
+        box = SCRIPT + 'var a = box.new(0, 553, 2, 549, text="A long label")\n'
+        results.append(record(entry, declaration, "sets_wrapping", box + call + "\nplot(0)\n", 4,
+                              trust="contract", assertion={"box_wrap": True}))
     sample = STATE_CASES.get(key)
     if sample:
         body, check, expected = sample

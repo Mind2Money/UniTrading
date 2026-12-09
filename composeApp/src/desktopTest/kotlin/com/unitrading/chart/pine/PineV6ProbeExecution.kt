@@ -88,7 +88,8 @@ internal class PineV6ProbeExecution {
             compilePine(source, libraries) { calls.add(it) }
         } catch (error: PineException) {
             val reason = expectation?.get("diagnostic")?.jsonPrimitive?.contentOrNull
-            return if (negative && error.line == line && reason != null && matchesDiagnostic(reason, error.detail)) {
+            val argument = expectation?.get("argument")?.jsonPrimitive?.contentOrNull
+            return if (negative && error.line == line && reason != null && matchesDiagnostic(reason, error.detail, api, argument)) {
                 outcome("passed", "expected_compile_rejection", "rejected_as_expected", detail = error.detail, failureLine = error.line)
             } else {
                 outcome("failed", if (negative) "wrong_compile_diagnostic" else "compile_rejection",
@@ -98,6 +99,9 @@ internal class PineV6ProbeExecution {
             return outcome("failed", "compiler_exception", "failed", detail = error.message ?: error.javaClass.name)
         }
         if (negative) return outcome("failed", "invalid_call_accepted", "passed")
+        expectation?.get("unobservable")?.jsonPrimitive?.contentOrNull?.let { reason ->
+            return outcome("skipped", "no_evidence", "passed", detail = reason)
+        }
 
         val exactException = expectation?.get("exception")?.jsonPrimitive?.contentOrNull
         val partialException = expectation?.get("exception_contains")?.jsonPrimitive?.contentOrNull
@@ -124,14 +128,16 @@ internal class PineV6ProbeExecution {
         else outcome("failed", "assertion_mismatch", "passed", "passed", "failed", mismatch)
     }
 
-    private fun matchesDiagnostic(expectation: String, detail: String): Boolean {
+    private fun matchesDiagnostic(expectation: String, detail: String, api: String, argument: String?): Boolean {
         // The method resolver reports all binding failures with one diagnostic. Its valid control is mandatory.
         if (detail.contains("没有匹配的方法") && expectation in setOf("unknown_parameter", "missing_parameter", "too_many_parameters")) return true
         return when (expectation) {
             "unknown_parameter" -> detail.contains("不支持参数") || detail.contains("未知参数")
             "missing_parameter" -> detail.contains("缺少参数") || detail.contains("至少需要")
             "too_many_parameters" -> detail.contains("参数过多")
-            "wrong_type" -> detail.contains("类型") || detail.contains("需要数值") || detail.contains("需要整数") || detail.contains("bool 不支持")
+            "wrong_type" -> detail.contains("类型") || detail.contains("需要数值") || detail.contains("需要整数") ||
+                detail.contains("bool 不支持") || argument == "defval" && api in setOf("input.price", "input.time") &&
+                detail == "$api 的默认值无效"
             "wrong_qualifier" -> detail.contains("限定符") || detail.contains("需要常量") || detail.contains("必须是常量")
             "wrong_receiver" -> detail.contains("int 没有匹配的方法")
             else -> error("Unknown expected compiler diagnostic: $expectation")
@@ -150,6 +156,7 @@ internal class PineV6ProbeExecution {
                 "line_by_time" -> line?.byTime?.toString()
                 "line_extend" -> line?.extend?.name
                 "line_x2" -> line?.x2?.toString()
+                "box_wrap" -> result.drawings.filterIsInstance<PineDrawing.Box>().singleOrNull()?.wrapText?.toString()
                 else -> error("Unknown audit assertion: $property")
             }
             val close = if (property == "plot") actual?.toDoubleOrNull()?.let { abs(it - expected.toDouble()) < 1e-9 } == true

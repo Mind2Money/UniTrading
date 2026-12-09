@@ -426,7 +426,8 @@ internal class PineTypeChecker(
         if (path in pineSeriesBooleanMarkets) return type("bool", Qualifier.SERIES)
         if (path in pineSimpleBooleanMarkets) return type("bool", Qualifier.SIMPLE)
         if (path in pineChartViewportNames) return type("int", Qualifier.INPUT)
-        if (path in setOf("session.regular", "session.extended") || path.startsWith("currency."))
+        if (path in setOf("session.regular", "session.extended") || path.startsWith("currency.") ||
+            path.substringBefore('.') in setOf("earnings", "dividends", "splits"))
             return type("string", Qualifier.CONST)
         if (path in pineSimpleStringMarkets) return type("string", Qualifier.SIMPLE)
         if (path in setOf("syminfo.minmove", "syminfo.pricescale", "syminfo.expiration_date")) return type("int", Qualifier.SIMPLE)
@@ -443,7 +444,7 @@ internal class PineTypeChecker(
             path.startsWith("adjustment.") || path.startsWith("backadjustment.") ||
             path.startsWith("line.style_") || path.startsWith("label.style_") || path.startsWith("font.family_") ||
             path.startsWith("alert.freq_")) return type("string")
-        if (path.startsWith("barmerge.") || path.startsWith("earnings.") || path.startsWith("dividends.") || path.startsWith("splits.") || path.startsWith("order.") || path.startsWith("format.") || path.startsWith("display.") || path.startsWith("extend.") ||
+        if (path.startsWith("barmerge.") || path.startsWith("order.") || path.startsWith("format.") || path.startsWith("display.") || path.startsWith("extend.") ||
             path.startsWith("xloc.") || path.startsWith("yloc.") || path.startsWith("location.") || path.startsWith("shape.") ||
             path.startsWith("plot.style_") || path.startsWith("plot.linestyle_") ||
             path.startsWith("hline.style_")) return type("enum")
@@ -868,8 +869,9 @@ internal class PineTypeChecker(
         if (call.name.startsWith("array.")) {
             val arr = arg("id"); val element = if (arr.kind.startsWith("array<")) arr.kind.substringAfter('<').substringBefore('>') else "unknown"
             if (call.name == "array.copy" && arr.kind in userTypes) return arr
-            if (!arr.kind.startsWith("array<") && arr.kind != "unknown") report("${call.name} 需要数组", call.line)
-            if ("column" in args) report("数组操作不接受列坐标", call.line)
+            if (!arr.kind.startsWith("array<") && arr.kind != "unknown")
+                report("${call.name} 的 id 需要数组类型，实际为 ${arr.kind}", call.line)
+            if ("column" in args) report("数组操作参数过多，不接受 column", call.line)
             for (n in listOf("index", "index_from", "index_to", "nth")) integer(n)
             numeric("percentage")
             if (call.name in setOf("array.push", "array.unshift", "array.insert", "array.set", "array.fill", "array.indexof", "array.lastindexof", "array.includes"))
