@@ -19,7 +19,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(libs.coroutines.core)
-            implementation(libs.datetime)
+            api(libs.datetime)
             api(libs.serialization.json)
             api("io.ktor:ktor-client-core:3.1.0")
         }
