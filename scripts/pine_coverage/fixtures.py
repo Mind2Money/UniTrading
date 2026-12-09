@@ -47,6 +47,7 @@ VALUES = {
     "column": "0", "row": "0", "index": "0", "start": "0", "end": "1",
     "index_from": "0", "index_to": "2", "id": "a", "table_id": "a", "id1": "a",
     "gaps": "barmerge.gaps_off", "lookahead": "barmerge.lookahead_off", "currency": '"USD"',
+    "backadjustment": "backadjustment.inherit", "settlement_as_close": "settlement_as_close.inherit",
 }
 SPECIAL = {
     "str.match": {"source": '"ABC:123"'},
@@ -65,7 +66,11 @@ SPECIAL = {
     "ticker.new": {"session": "session.regular", "adjustment": "adjustment.none"},
     "ticker.modify": {"session": "session.extended", "adjustment": "adjustment.none"},
     "fill": {"plot1": "a", "plot2": "b", "hline1": "a", "hline2": "b"},
-    "request.security_lower_tf": {"timeframe": '"1"'},
+    "request.security": {"currency": '"NONE"'},
+    "request.security_lower_tf": {"timeframe": '"1"', "currency": '"NONE"'},
+    "request.splits": {"field": "splits.numerator"},
+    "request.earnings": {"field": "earnings.actual"},
+    "request.dividends": {"field": "dividends.gross"},
     "ta.pivot_point_levels": {"type": '"Traditional"', "anchor": "barstate.isfirst"},
     "plotarrow": {"series": "close - open", "minheight": "5", "maxheight": "40"},
     "plotshape": {"style": "shape.triangleup"},

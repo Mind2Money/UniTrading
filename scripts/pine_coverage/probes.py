@@ -89,6 +89,8 @@ def receiver_setup(entry, declaration, use_sort_field):
 def qualify(sample, spec):
     if spec is None or spec.kind not in {"int", "float", "bool", "string", "color"}:
         return sample
+    if re.fullmatch(r"(?:xloc|yloc|extend|format|location|shape|splits|earnings|dividends|size|font|text|adjustment|backadjustment|settlement_as_close)\.\w+", sample):
+        return sample
     if spec.kind == "float" and re.fullmatch(r"-?\d+", sample):
         sample += ".0"
     if spec.qualifier == "series":
@@ -117,6 +119,7 @@ def argument_value(entry, declaration, parameter, setup):
         sample = "close"
     elif role == "options":
         sample = {"input.int": "[1, 2]", "input.float": "[1.0, 2.0]", "input.string": '["Sample", "Other"]',
+                  "input.session": '["0930-1600", "1800-1700"]',
                   "input.enum": "[AuditMode.one, AuditMode.two]"}.get(name)
     elif role == "defval":
         sample = value_for_kind(spec.kind) if spec else None
@@ -130,6 +133,8 @@ def argument_value(entry, declaration, parameter, setup):
         sample = "a"
     elif role == "id2" and name == "map.put_all":
         sample = "other"
+    elif role == "id2" and family == "matrix" and spec and spec.kind in {"int", "float"}:
+        sample = value_for_kind(spec.kind)
     elif role == "key" and family == "map":
         sample = '"key"'
     elif role == "var" and name == "max_bars_back":
@@ -159,6 +164,8 @@ def argument_value(entry, declaration, parameter, setup):
         sample = f"{spec.kind}(na)"
     elif role == "id2":
         sample = "a"
+    elif role in {"source", "source1", "source2", "series", "replacement", "value"} and spec and spec.kind in {"bool", "color"}:
+        sample = "close > open" if spec.kind == "bool" and spec.qualifier == "series" else value_for_kind(spec.kind)
     elif role in {"minval", "maxval", "step"} and name in {"input.int", "input.float"}:
         sample = {"minval": "0", "maxval": "9", "step": "1"}[role]
     elif role in {"price", "source", "series", "expression"} and spec and spec.kind in {"int", "float"}:
@@ -184,6 +191,8 @@ def build_call(entry, declaration, chosen, style, overrides=None, extra=()):
     setup = receiver_setup(entry, declaration, any(p["name"] == "sort_field" for p in chosen))
     if name == "linefill":
         setup = FIXTURES["linefill"] + "\n"
+    if name in {"line", "label", "box", "polyline", "table"} and kind == "function":
+        setup = FIXTURES[name] + "\n"
     if kind == "constructor" and name != "linefill.new" and name != "chart.point.copy":
         setup = ""
     if kind == "method" and family not in FIXTURES:
@@ -259,11 +268,12 @@ def variadic_case(entry, declaration):
     return None
 
 
-def negative_cases(entry, declaration, candidates, required, positive):
+def negative_cases(entry, declaration, candidates, required, positive, chosen=None):
     if not positive or entry["name"] == "indicator":
         return []
     cases = []
     control, _ = positive.source()
+    call_parameters = required if chosen is None else chosen
     trust = "contract"
 
     def add(mode, mutation, chosen, diagnostic, argument=None):
@@ -275,13 +285,13 @@ def negative_cases(entry, declaration, candidates, required, positive):
                                          intent="negative", expectation=expectation,
                                          control=control, trust=trust))
 
-    add("unknown_named", build_call(entry, declaration, required, "named", extra=("zz_audit_argument=1",)),
-        required, "unknown_parameter")
+    add("unknown_named", build_call(entry, declaration, call_parameters, "named", extra=("zz_audit_argument=1",)),
+        call_parameters, "unknown_parameter")
     if entry["kind"] == "method":
         wrong_receiver = Call(positive.setup + "int wrongReceiver = 1\n",
                               positive.expression.replace("a.", "wrongReceiver.", 1),
                               positive.assigned_to, positive.last_bar)
-        add("wrong_receiver", wrong_receiver, required, "wrong_receiver")
+        add("wrong_receiver", wrong_receiver, call_parameters, "wrong_receiver")
     minimum = min(sum(p["required"] for p in contract_parameters(other)) for other in candidates)
     if minimum > 0:
         reduced = required[:minimum - 1]
@@ -293,8 +303,8 @@ def negative_cases(entry, declaration, candidates, required, positive):
     for p in required:
         contracts = [q for other in candidates for q in contract_parameters(other) if q["name"] == p["name"]]
         if contracts and all(observed_type([q["type"], *q["allowed"]], "const bool") is False for q in contracts):
-            add("wrong_argument_type", build_call(entry, declaration, required, "named", {p["name"]: "true"}),
-                required, "wrong_type", p["name"])
+            add("wrong_argument_type", build_call(entry, declaration, call_parameters, "named", {p["name"]: "true"}),
+                call_parameters, "wrong_type", p["name"])
             break
     for p in required:
         contracts = [q for other in candidates for q in contract_parameters(other) if q["name"] == p["name"]]
@@ -305,9 +315,9 @@ def negative_cases(entry, declaration, candidates, required, positive):
             continue
         sample = {"bool": "barstate.islast", "int": "bar_index + 1", "float": "close",
                   "string": '(barstate.isfirst ? "First" : "Later")'}[parse_types(p["type"])[0].kind]
-        add("wrong_qualifier", build_call(entry, declaration, required, "named",
+        add("wrong_qualifier", build_call(entry, declaration, call_parameters, "named",
                                         {p["name"]: sample}),
-            required, "wrong_qualifier", p["name"])
+            call_parameters, "wrong_qualifier", p["name"])
         break
     return cases
 
@@ -357,7 +367,9 @@ def declaration_cases(entry, declaration):
             probes.append(probe)
             planned_sources.add(probe["source"])
     if not name_has_vararg:
-        probes += negative_cases(entry, declaration, entry["declarations"], required, sample)
+        explicit = parameters if name.startswith(STRICT_PREFIXES) or name in {"array.insert", "array.slice", "fill"} else required
+        positive = build_call(entry, declaration, explicit, "positional") if explicit != required else sample
+        probes += negative_cases(entry, declaration, entry["declarations"], required, positive, chosen=explicit)
     return probes
 
 

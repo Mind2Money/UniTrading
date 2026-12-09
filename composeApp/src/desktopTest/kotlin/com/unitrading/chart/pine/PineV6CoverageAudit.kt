@@ -37,7 +37,7 @@ internal object PineV6CoverageAudit {
         },
     )
     private val alternates = mapOf(
-        "fill" to listOf(pineGradientFillSignature),
+        "fill" to listOf(pineHlineFillSignature, pineGradientFillSignature),
         "input.int" to listOf(numericInputOptionsSignature),
         "input.float" to listOf(numericInputOptionsSignature),
         "time" to listOf(pineTimeOffsetSignature, pineTimeSessionOffsetSignature),
@@ -53,12 +53,13 @@ internal object PineV6CoverageAudit {
         put("name", name)
         put("source", source)
         put("required", (signature.required - if (method) 1 else 0).coerceAtLeast(0))
-        val parameters = if (method) signature.parameters.drop(1) else signature.parameters
+        val parameters = if (method) signature.fixedParameters.drop(1) else signature.fixedParameters
         put("parameters", strings(parameters))
         put("required_names", strings(parameters.take((signature.required - if (method) 1 else 0).coerceAtLeast(0))))
         put("unsupported", strings(signature.unsupported))
         if (method) put("receiver", name.substringBeforeLast('.'))
-        signature.positionalVararg?.let { put("vararg", it) }
+        (signature.positionalVararg ?: signature.namedVararg)?.let { put("vararg", it) }
+        if (signature.namedVararg != null) put("variadic_limit", signature.varargLimit)
     }
 
     private fun registry() = buildJsonObject {

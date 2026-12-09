@@ -107,6 +107,8 @@ internal class PineV6ProbeExecution {
             return outcome("skipped", "missing_data", "passed", "data_unavailable",
                 detail = "${error.symbol ?: instrument.symbol} ${error.frame.seconds}s")
         } catch (error: PineException) {
+            if (error.detail.endsWith("当前行情没有汇率数据"))
+                return outcome("skipped", "missing_data", "passed", "data_unavailable", detail = error.detail, failureLine = error.line)
             if (error.line == line && (exactException == error.detail || partialException?.let(error.detail::contains) == true))
                 return outcome("passed", "expected_runtime_exception", "passed", "expected_exception", "passed",
                     error.detail, error.line)
@@ -129,7 +131,7 @@ internal class PineV6ProbeExecution {
             "unknown_parameter" -> detail.contains("不支持参数") || detail.contains("未知参数")
             "missing_parameter" -> detail.contains("缺少参数") || detail.contains("至少需要")
             "too_many_parameters" -> detail.contains("参数过多")
-            "wrong_type" -> detail.contains("类型") || detail.contains("需要数值") || detail.contains("需要整数")
+            "wrong_type" -> detail.contains("类型") || detail.contains("需要数值") || detail.contains("需要整数") || detail.contains("bool 不支持")
             "wrong_qualifier" -> detail.contains("限定符") || detail.contains("需要常量") || detail.contains("必须是常量")
             "wrong_receiver" -> detail.contains("int 没有匹配的方法")
             else -> error("Unknown expected compiler diagnostic: $expectation")

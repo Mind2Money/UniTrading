@@ -49,7 +49,7 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     member("label", "set_tooltip", "tooltip")
     member("label", "set_textalign", "textalign")
     member("label", "set_text_font_family", "text_font_family")
-    member("label", "set_text_formatting", "text_formatting")
+    put("label.set_text_formatting", pineSignature(1, "id", "text_formatting"))
     member("label", "set_point", "point")
 
     for (coordinate in listOf("left", "top", "right", "bottom")) {
@@ -72,7 +72,7 @@ internal val pineObjectSignatures: Map<String, PineSignature> = buildMap {
     member("box", "set_text_valign", "text_valign")
     member("box", "set_text_size", "text_size")
     member("box", "set_text_font_family", "text_font_family")
-    member("box", "set_text_formatting", "text_formatting")
+    put("box.set_text_formatting", pineSignature(1, "id", "text_formatting"))
 }
 
 internal val pinePointDrawingSignatures = mapOf(

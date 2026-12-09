@@ -591,11 +591,19 @@ internal class PineTypeChecker(
         val values = source.arguments.map { expression(it.value, scope, flow) }
         val result = classifyCall(source, scope, flow, resultUsed, values)
         if (checking && observeCallType != null && !scope.path.contains("/definition:")) {
-            fun ValueType.describe(): String = if (items.isEmpty()) "${qualifier.name.lowercase()} $kind"
-                else items.joinToString(", ", "[", "]") { it.describe() }
+            fun ValueType.describe(origin: PineExpr? = null): String {
+                if (items.isNotEmpty()) return items.joinToString(", ", "[", "]") { it.describe() }
+                val constant = (origin as? PineExpr.Name)?.path
+                val observedKind = when {
+                    kind == "enum" && constant?.substringBefore('.') in setOf("xloc", "yloc", "extend", "format", "location", "shape") -> "string"
+                    enumValues.values.any { it.typeName == kind } -> "enum"
+                    else -> kind
+                }
+                return "${qualifier.name.lowercase()} $observedKind"
+            }
             val resolved = callBindings["${scope.path}:${source.id}"]
             observeCallType(PineCallType(source.id, source.line, resolved?.name ?: source.name, source.isMethod,
-                values.map { it.describe() }, result.describe()))
+                values.mapIndexed { i, actual -> actual.describe(source.arguments[i].value) }, result.describe()))
         }
         return result
     }
@@ -634,11 +642,17 @@ internal class PineTypeChecker(
                 if (checking) callBindings["${scope.path}:${source.id}"] = PineResolvedCall(call.name, names)
             }
         }
-        if (call.name == "timestamp") {
-            val typed = pineTimestampSignatures.asSequence().mapNotNull { tryBind(call, it) }
+        val builtinOverloads = when (call.name) {
+            "timestamp" -> pineTimestampSignatures
+            "fill" -> pineFillSignatures
+            else -> null
+        }
+        if (builtinOverloads != null) {
+            val typed = builtinOverloads.asSequence().mapNotNull { tryBind(call, it) }
                 .firstOrNull { parameters ->
                     parameters.zip(values).all { (parameter, actual) ->
-                        accepts(if (parameter in pineTimestampFields) "int" else "string", actual)
+                        if (call.name == "timestamp") accepts(if (parameter in pineTimestampFields) "int" else "string", actual)
+                        else pineBuiltinArgumentContract(call.name, parameter)?.let { acceptsBuiltin(actual, it) } == true
                     }
                 }
             if (typed != null) {
@@ -687,6 +701,7 @@ internal class PineTypeChecker(
             return type("void")
         }
         if (call.name in pineRequestSignatures) {
+            requireBuiltinArguments(call.name, args, call.line)
             if (reachable && "calc_bars_count" in args) usesRequestBarLimit = true
             requireType(arg("symbol"), "string", call.line, "request.security 的 symbol")
             requireType(arg("timeframe"), "string", call.line, "request.security 的 timeframe")
@@ -1109,13 +1124,7 @@ internal class PineTypeChecker(
             args["text_formatting"]?.let { requireType(it, "text_format", call.line, "text_formatting") }
             return type(if (call.name == "table.new") "table" else "void")
         }
-        if (call.name == "fill") {
-            args["fillgaps"]?.let {
-                requireType(it, "bool", call.line, "fillgaps")
-                requireQualifier(it, Qualifier.INPUT, call.line, "fillgaps")
-            }
-            return type("void")
-        }
+        if (call.name == "fill") return type("void")
         if (call.name == "plot") {
             numeric("series"); integer("offset", Qualifier.SIMPLE)
             if (checking && arg("offset").kind == "int") integerPlotOffsets.add("${scope.path}:${call.id}")

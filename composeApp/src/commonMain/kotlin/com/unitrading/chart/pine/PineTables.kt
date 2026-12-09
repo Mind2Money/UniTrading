@@ -54,7 +54,7 @@ internal val pineTableSignatures = mapOf(
     "table.new" to pineSignature(3, "position", "columns", "rows", "bgcolor", "frame_color", "frame_width", "border_color", "border_width", "force_overlay"),
     "table.cell" to pineSignature(3, "table_id", "column", "row", "text", "width", "height", "text_color", "text_halign", "text_valign", "text_size", "bgcolor", "tooltip", "text_font_family", "text_formatting"),
     "table.cell_set_text_font_family" to pineSignature(4, "table_id", "column", "row", "text_font_family"),
-    "table.cell_set_text_formatting" to pineSignature(4, "table_id", "column", "row", "text_formatting"),
+    "table.cell_set_text_formatting" to pineSignature(3, "table_id", "column", "row", "text_formatting"),
     "table.cell_set_tooltip" to pineSignature(4, "table_id", "column", "row", "tooltip"),
     "table.cell_set_text" to pineSignature(4, "table_id", "column", "row", "text"),
     "table.cell_set_bgcolor" to pineSignature(4, "table_id", "column", "row", "bgcolor"),
@@ -68,11 +68,11 @@ internal val pineTableSignatures = mapOf(
     "table.merge_cells" to pineSignature(5, "table_id", "start_column", "start_row", "end_column", "end_row"),
     "table.delete" to pineSignature(1, "table_id"),
     "table.set_position" to pineSignature(2, "table_id", "position"),
-    "table.set_bgcolor" to pineSignature(2, "table_id", "bgcolor"),
-    "table.set_frame_color" to pineSignature(2, "table_id", "frame_color"),
-    "table.set_frame_width" to pineSignature(2, "table_id", "frame_width"),
-    "table.set_border_color" to pineSignature(2, "table_id", "border_color"),
-    "table.set_border_width" to pineSignature(2, "table_id", "border_width"),
+    "table.set_bgcolor" to pineSignature(1, "table_id", "bgcolor"),
+    "table.set_frame_color" to pineSignature(1, "table_id", "frame_color"),
+    "table.set_frame_width" to pineSignature(1, "table_id", "frame_width"),
+    "table.set_border_color" to pineSignature(1, "table_id", "border_color"),
+    "table.set_border_width" to pineSignature(1, "table_id", "border_width"),
 )
 
 internal class PineTables(private val overlay: Boolean) {

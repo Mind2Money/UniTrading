@@ -37,7 +37,9 @@ internal data class PineInputSpec(
         PineInputKind.TIMEFRAME -> text.trim().takeIf {
             (it.isEmpty() || pineParseResolution(it) != null) && (stringOptions.isEmpty() || it in stringOptions)
         }
-        PineInputKind.SESSION -> text.trim().takeIf { parsePineSession(it) != null }
+        PineInputKind.SESSION -> text.trim().takeIf {
+            parsePineSession(it) != null && (stringOptions.isEmpty() || it in stringOptions)
+        }
         PineInputKind.STRING -> text.takeIf { it.length <= 64 && (stringOptions.isEmpty() || it in stringOptions) }
         PineInputKind.TEXT_AREA -> text.takeIf { it.length <= MAX_PINE_STRING }
         PineInputKind.SOURCE -> text.takeIf { it in pineSourceOptions }

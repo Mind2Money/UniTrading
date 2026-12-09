@@ -147,8 +147,8 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
 
     private fun fill(id: Int, args: PineArgs, bar: Int) {
         if (args.has("show_last")) fillWindows[id] = args.integer("show_last", candles.size, 1, 100_000)
-        val first = args["plot1"] as? VisualRef ?: args.error("fill 需要 plot 或 hline 返回的引用")
-        val second = args["plot2"] as? VisualRef ?: args.error("fill 需要 plot 或 hline 返回的引用")
+        val first = (args["plot1"] ?: args["hline1"]) as? VisualRef ?: args.error("fill 需要 plot 或 hline 返回的引用")
+        val second = (args["plot2"] ?: args["hline2"]) as? VisualRef ?: args.error("fill 需要 plot 或 hline 返回的引用")
         if (first.level != second.level || first.onPrice != second.onPrice) args.error("fill 的两个引用必须同类型且位于同一窗格")
         val isGradient = args.has("top_value")
         val item = fills.getOrPut(id) { PineFill(first.id, second.id, arrayOfNulls(candles.size), first.onPrice, id,

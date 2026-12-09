@@ -11,7 +11,7 @@ internal val pineChartPointFields = listOf(
 )
 internal val pineChartPointSignatures = mapOf(
     "chart.point.new" to pineSignature(3, "time", "index", "price"),
-    "chart.point.now" to pineSignature(1, "price"),
+    "chart.point.now" to pineSignature(0, "price"),
     "chart.point.from_index" to pineSignature(2, "index", "price"),
     "chart.point.from_time" to pineSignature(2, "time", "price"),
     "chart.point.copy" to pineSignature(1, "id"),
@@ -107,7 +107,7 @@ internal class PineRecords {
         return add(ref.typeName, record.fields.share(), record.intrabar, line)
     }
 
-    fun point(name: String, args: PineArgs, time: Double, index: Int): PineRecordRef? {
+    fun point(name: String, args: PineArgs, time: Double, index: Int, close: Double): PineRecordRef? {
         if (name == "chart.point.copy") return args["id"]?.takeUnless { pineNa(it) }?.let {
             if (it !is PineRecordRef || it.typeName != "chart.point") args.error("需要 chart.point 对象")
             copy(it, args.line)
@@ -116,7 +116,7 @@ internal class PineRecords {
         return createPoint(Point(
             if (now) time else args.number("time"),
             if (now) index.toDouble() else args.number("index"),
-            args.number("price"),
+            args.number("price", if (now) close else Double.NaN),
         ), args.line)
     }
 

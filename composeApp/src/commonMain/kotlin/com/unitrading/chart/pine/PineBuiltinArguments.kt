@@ -53,6 +53,19 @@ private val financialArguments = buildMap {
     parameters(contract("string", limit = Qualifier.INPUT), "currency")
 }
 
+private val fillArguments = buildMap {
+    parameters(contract("plot"), "plot1 plot2")
+    parameters(contract("hline"), "hline1 hline2")
+    parameters(contract("float"), "top_value bottom_value")
+    parameters(contract("color"), "color top_color bottom_color")
+    parameters(contract("string", limit = Qualifier.CONST), "title")
+    parameters(contract("bool", limit = Qualifier.CONST), "fillgaps")
+    parameters(contract("bool", limit = Qualifier.INPUT), "editable")
+    parameters(contract("int", limit = Qualifier.INPUT), "show_last")
+    parameters(contract("display", limit = Qualifier.INPUT), "display")
+}
+
+private val requestCurrency = contract("string")
 private val collectionReceivers = mapOf("array" to contract("array<>"), "matrix" to contract("matrix<>"),
     "map" to contract("map<>"))
 private val drawingReceivers = listOf("line", "label", "box", "linefill", "polyline").associateWith { contract(it) }
@@ -64,6 +77,8 @@ internal fun pineBuiltinArgumentContract(call: String, parameter: String): PineA
     call in pineCollectionSignatures && parameter == "id" -> collectionReceivers[call.substringBefore('.')]
     call == "barcolor" || call == "bgcolor" -> colorArguments[parameter]
     call == "hline" -> horizontalLineArguments[parameter]
+    call == "fill" -> fillArguments[parameter]
+    call in pineRequestSignatures && parameter == "currency" -> requestCurrency
     call == "str.tostring" && parameter == "format" -> stringFormatArgument
     call in pineFinancialRequests -> financialArguments[parameter]
     else -> null

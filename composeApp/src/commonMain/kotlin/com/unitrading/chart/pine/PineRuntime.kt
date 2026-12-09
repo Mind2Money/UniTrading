@@ -1404,7 +1404,7 @@ internal class PineRuntime(
         val candle = candles[bar]
         when (name) {
             "alert" -> return null // Indicator imports have no alert dispatcher.
-            in pineChartPointSignatures -> return records.point(name, args, marketNumber("time", bar), bar)
+            in pineChartPointSignatures -> return records.point(name, args, marketNumber("time", bar), bar, marketNumber("close", bar))
             "request.footprint" -> return footprints.request(bar, candle, states[bar], args, charge)
             "max_bars_back" -> {
                 // This interpreter already retains up to 5,000 prior values for every series.
@@ -1530,6 +1530,13 @@ internal class PineRuntime(
     }
 
     private fun security(call: PineExpr.Call, scope: Scope): Any? {
+        val names = script.arguments.getValue(call.id)
+        fun argument(name: String) = call.arguments.getOrNull(names.indexOf(name))?.value
+        argument("currency")?.let {
+            val currency = eval(it, scope) as? String ?: throw PineException("${call.name} 的 currency 需要字符串", call.line)
+            if (currency != "NONE")
+                throw PineException("${call.name} 无法转换到 $currency：当前行情没有汇率数据", call.line)
+        }
         if (!script.dynamicRequests && requestDepth > 0) {
             val data = requireNotNull(security)
             val interval = chartTimeWindow(bar) ?: data.chartWindow(candles, bar, timeframe, instrument)
@@ -1538,8 +1545,6 @@ internal class PineRuntime(
             return receiveSecurityValue(result, call.line)
         }
         val lower = call.name == "request.security_lower_tf"
-        val names = script.arguments.getValue(call.id)
-        fun argument(name: String) = call.arguments.getOrNull(names.indexOf(name))?.value
         val tickerId = eval(requireNotNull(argument("symbol")), scope) as? String
             ?: throw PineException("request.security 的品种必须是字符串", call.line)
         val ticker = pineTicker(tickerId)

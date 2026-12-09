@@ -11,7 +11,8 @@ CALLABLE = {"constructor", "function", "method"}
 PARSER_KINDS = {"annotation", "keyword", "operator"}
 QUALIFIERS = ("const", "input", "simple", "series")
 TYPE_ALIASES = {
-    "plot_display": "display", "plot_line_style": "enum", "plot_style": "enum",
+    "plot_display": "display", "plot_simple_display": "display", "plot_line_style": "enum", "plot_style": "enum",
+    "sort_order": "enum",
     "hline_style": "enum", "barmerge_gaps": "enum", "barmerge_lookahead": "enum",
     "settlement": "string", "settlement_as_close": "string", "backadjustment": "string",
 }
@@ -127,12 +128,9 @@ def compare_signatures(declaration, native, aliases):
     options = []
     for candidate in native:
         candidate_names = candidate.get("parameters", [])
-        if candidate.get("vararg"):
-            supported = set()
-        else:
-            supported = set(candidate_names) - set(candidate.get("unsupported", []))
-        # An official positional variadic can have placeholder argument names such as number0.
-        missing = [] if reference_vararg and candidate.get("vararg") else [n for n in names if n not in supported]
+        supported = set(candidate_names) - set(candidate.get("unsupported", []))
+        # A variadic tail does not satisfy missing fixed parameters on either signature.
+        missing = [n for n in names if n not in supported]
         native_required = set(candidate.get("required_names", candidate_names[:candidate.get("required", 0)]))
         extra_required = [] if reference_vararg and candidate.get("vararg") else sorted(native_required - required)
         wrong_positions = [] if reference_vararg or candidate.get("vararg") else [
@@ -148,7 +146,8 @@ def compare_signatures(declaration, native, aliases):
             "receiver_mismatch": incompatible_receiver,
             "reference_min": len(required), "native_min": candidate.get("required", 0),
             "reference_max": None if reference_vararg else len(names),
-            "native_max": None if candidate.get("vararg") else len(candidate_names),
+            "native_max": ((len(candidate_names) + candidate["variadic_limit"]) if "variadic_limit" in candidate
+                           else None if candidate.get("vararg") else len(candidate_names)),
         })
     return sorted(options, key=lambda c: (sum(len(c[k]) for k in ("missing", "required_locally", "position_mismatch")) +
                                           c["variadic_mismatch"] + c["receiver_mismatch"], c["id"]))

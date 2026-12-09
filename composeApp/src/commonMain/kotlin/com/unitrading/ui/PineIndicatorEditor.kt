@@ -69,7 +69,8 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
                     val limit = if (spec.kind == PineInputKind.TEXT_AREA) MAX_PINE_STRING else 64
                     onInputs(inputs + (spec.key to next.take(limit)))
                 }
-                val boolSession = row.size == 2 && row[0].kind == PineInputKind.BOOL && row[1].kind == PineInputKind.SESSION && !row[1].showTitle
+                val boolSession = row.size == 2 && row[0].kind == PineInputKind.BOOL &&
+                    row[1].kind == PineInputKind.SESSION && row[1].stringOptions.isEmpty() && !row[1].showTitle
                 if (boolSession) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         val toggle = row[0]
@@ -173,7 +174,7 @@ private fun PineInputRow(index: Int, spec: PineInputSpec, value: String, enabled
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (spec.showTitle) Text(spec.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         val field = Modifier.widthIn(max = if (spec.kind == PineInputKind.SESSION) 222.dp else 156.dp).weight(if (spec.showTitle) 1.15f else 1f)
-        if (spec.kind == PineInputKind.SESSION) {
+        if (spec.kind == PineInputKind.SESSION && spec.stringOptions.isEmpty()) {
             PineSessionEditor(spec, value, tag, enabled, field, onChange)
         } else {
             val choices = when (spec.kind) {
