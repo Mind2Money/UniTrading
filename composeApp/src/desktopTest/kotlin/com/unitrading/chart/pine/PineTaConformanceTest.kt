@@ -26,9 +26,25 @@ class PineTaConformanceTest {
         assertEquals(69, inventory.size)
         assertEquals(69, pineTaProbes.size)
         assertEquals(inventory, pineTaProbes.map { it.api }.toSet())
+        assertEquals(84, pineTaProbes.sumOf { it.declarationColumns().size })
         val reference = PineTaReference(bars)
         forAllProbes { probe ->
+            assertEquals(probe.values.indices.toList(), probe.declarationColumns().values.flatten().sorted())
             val result = runPine(compilePine(probe.source()), bars, taTestInstrument, chartFrame)
+            assertRows(probe, reference.expected(probe.api), result)
+        }
+    }
+
+    @Test
+    fun everyDeclarationMatchesWithTiesAndZeroVolumeWithoutMissingSources() {
+        val tied = bars.mapIndexed { index, bar ->
+            val close = 10_000L + (index / 11 % 4) * 25
+            bar.copy(open = close, high = close, low = close, close = close,
+                volume = if (index % 17 in 6..10) 0 else 30 + index.toLong() % 5)
+        }
+        val reference = PineTaReference(tied, includeMissing = false)
+        forAllProbes { probe ->
+            val result = runPine(compilePine(probe.source(includeMissing = false)), tied, taTestInstrument, chartFrame)
             assertRows(probe, reference.expected(probe.api), result)
         }
     }

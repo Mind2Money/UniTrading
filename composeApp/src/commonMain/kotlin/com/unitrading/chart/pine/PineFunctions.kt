@@ -789,40 +789,32 @@ private open class BarSampleSite(private val capacity: Int) : Site() {
 }
 
 private class DeviationSite(private val capacity: Int) : BarSampleSite(capacity) {
-    private var previousCci = Double.NaN
-    private var nextCci = Double.NaN
-
-    override fun checkpoint(): Site = copyTo(DeviationSite(capacity)).also {
-        it.previousCci = previousCci; it.nextCci = nextCci
-    }
-    override fun commit(charge: (Int) -> Unit) { previousCci = nextCci }
+    override fun checkpoint(): Site = copyTo(DeviationSite(capacity))
 
     fun evaluate(name: String, bar: Int, source: Double, length: Int?, charge: (Int) -> Unit): Double {
         advance(bar, charge)
         put(bar, source)
-        nextCci = Double.NaN
         if (length == null || bar + 1 < length) return Double.NaN
         charge(length)
         var total = 0.0
         var weighted = 0.0
+        var constant = true
         for (offset in 0 until length) {
             val value = sample(bar - offset)
             if (!value.isFinite()) return Double.NaN
+            if (value != source) constant = false
             total += value
             weighted += (offset + 1) * value
         }
         if (name == "ta.cog") return (-weighted / total).finiteOrNa()
+        if (constant) return if (name == "ta.dev") 0.0 else Double.NaN
         val mean = total / length
         charge(length)
         var deviation = 0.0
         for (offset in 0 until length) deviation += abs(sample(bar - offset) - mean)
         deviation /= length
         if (name == "ta.dev") return deviation
-        val scaled = 0.015 * deviation
-        nextCci = if (scaled < PINE_TA_ZERO) {
-            if (previousCci.isFinite()) previousCci else 0.0
-        } else ((source - mean) / scaled).finiteOrNa()
-        return nextCci
+        return ((source - mean) / (0.015 * deviation)).finiteOrNa()
     }
 }
 
@@ -1069,8 +1061,8 @@ private class CorrelationSite(private val capacity: Int) : Site() {
         if (length == null || a == null || b == null || combined == null || alignedX == null || alignedY == null) return Double.NaN
         val covariance = combined.sum - a.sum * (b.sum / length) +
             originX * (alignedY.sum - b.sum) + originY * (alignedX.sum - a.sum)
-        if (abs(covariance / length) < PINE_TA_ZERO) return 0.0
         if (a.m2 <= 0 || b.m2 <= 0) return Double.NaN
+        if (abs(covariance / length) < PINE_TA_ZERO) return 0.0
         return (covariance / sqrt(a.m2) / sqrt(b.m2)).finiteOrNa()
     }
 }
@@ -1081,15 +1073,18 @@ private class RollingSite(private val capacity: Int = MAX_PERIOD) : Site() {
     private var pending = Double.NaN
     private var committed = Moments()
     private var sinceRebuild = 0
+    private var equalTail = 0
 
     override fun checkpoint(): Site = copied(RollingSite(capacity)).also {
         it.history.copyFrom(history); it.length = length; it.pending = pending
         it.committed = committed; it.sinceRebuild = sinceRebuild
+        it.equalTail = equalTail
     }
 
     override fun commit(charge: (Int) -> Unit) {
         if (!pending.isFinite()) return
         if (length != 0) committed = withSample(committed, pending)
+        equalTail = repeated(pending)
         history.append(pending)
         sinceRebuild++
     }
@@ -1125,8 +1120,16 @@ private class RollingSite(private val capacity: Int = MAX_PERIOD) : Site() {
         }
     }
 
-    private fun withSample(base: Moments, value: Double): Moments =
-        if (base.count < length) base.add(value) else base.slide(history[length - 1], value)
+    private fun repeated(value: Double): Int =
+        if (history.size > 0 && history[0] == value) minOf(capacity, equalTail + 1) else 1
+
+    private fun withSample(base: Moments, value: Double): Moments = when {
+        // Adding and removing non-identical values can leave a tiny residual M2
+        // even after the window becomes exactly constant. No epsilon is needed.
+        repeated(value) >= length -> Moments(length, length * value, length * (length + 1.0) / 2 * value, value)
+        base.count < length -> base.add(value)
+        else -> base.slide(history[length - 1], value)
+    }
 }
 
 private class WmaSite(private val capacity: Int) : Site() {

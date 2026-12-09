@@ -120,6 +120,14 @@ tasks.register<JavaExec>("pineV6Coverage") {
     mainClass.set("com.unitrading.chart.pine.PineV6CoverageAudit")
     workingDir(rootDir)
 }
+tasks.register<JavaExec>("pineTaGolden") {
+    group = "verification"
+    description = "Export Pine TA reference scripts or compare a TradingView CSV"
+    dependsOn("desktopTestClasses")
+    classpath = files(desktopTestCompilation.output.allOutputs, desktopTestCompilation.runtimeDependencyFiles)
+    mainClass.set("com.unitrading.chart.pine.PineTaTradingViewAudit")
+    workingDir(rootDir)
+}
 tasks.register<JavaExec>("tradovateReadOnlyLoginProbe") {
     group = "verification"
     description = "Explicit Demo-only browser login diagnostic; all order routes are blocked."

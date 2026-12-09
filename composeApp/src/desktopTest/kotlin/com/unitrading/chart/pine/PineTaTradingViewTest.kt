@@ -2,6 +2,11 @@ package com.unitrading.chart.pine
 
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Timeframe
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.File
 import org.junit.Assume.assumeTrue
 import kotlin.math.abs
@@ -154,10 +159,44 @@ internal data class PineTaPlatformCapture(
 internal object PineTaTradingViewAudit {
     fun export(destination: File) {
         destination.mkdirs()
-        File(destination, "ta69-chart.pine").writeText(pineTaTradingViewProbe(weekly = false))
-        File(destination, "ta69-request-weekly.pine").writeText(pineTaTradingViewProbe(weekly = true))
-        File(destination, "ta69-chart-clean.pine").writeText(pineTaTradingViewProbe(weekly = false, includeMissing = false))
-        File(destination, "ta69-request-weekly-clean.pine").writeText(pineTaTradingViewProbe(weekly = true, includeMissing = false))
+        val exporters = buildJsonArray {
+            for (clean in listOf(false, true)) for (weekly in listOf(false, true)) {
+                val name = "ta69-${if (weekly) "request-weekly" else "chart"}${if (clean) "-clean" else ""}.pine"
+                val content = pineTaTradingViewProbe(weekly, includeMissing = !clean)
+                File(destination, name).writeText(content)
+                add(buildJsonObject {
+                    put("file", name)
+                    put("sha256", pineAuditHash(content.encodeToByteArray()))
+                    put("history", if (weekly) "1W via request.security" else "chart timeframe")
+                    put("missing_source", !clean)
+                    put("supports_intrabar_export", !weekly)
+                })
+            }
+        }
+        val manifest = buildJsonObject {
+            put("log_prefix", TV_TA_LOG_PREFIX)
+            put("reference_status", "awaiting_platform_csv")
+            put("exporters", exporters)
+            put("fixed_log_columns", JsonArray(listOf("mode", "state", "bar_index", "time", "time_close",
+                "open", "high", "low", "close", "volume").map(::JsonPrimitive)))
+            put("probes", buildJsonArray {
+                var offset = 0
+                for (probe in pineTaProbes) {
+                    add(buildJsonObject {
+                        put("api", probe.api)
+                        put("output_offset", offset)
+                        put("setup", probe.setup)
+                        put("outputs", JsonArray(probe.values.map(::JsonPrimitive)))
+                        put("variants", buildJsonObject {
+                            for ((key, columns) in probe.declarationColumns()) put(key, JsonArray(columns.map(::JsonPrimitive)))
+                        })
+                    })
+                    offset += probe.values.size
+                }
+                check(offset == outputWidth)
+            })
+        }
+        File(destination, "manifest.json").writeText("$manifest\n")
     }
 
     fun compare(file: File, frame: Timeframe): PineTaPlatformCapture {
