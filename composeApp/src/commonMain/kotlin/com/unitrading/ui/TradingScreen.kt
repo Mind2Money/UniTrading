@@ -68,6 +68,9 @@ import com.unitrading.chart.RangeDiagnosticDialog
 import com.unitrading.chart.RangeDiagnosticTarget
 import com.unitrading.chart.RangeIntervalOptions
 import com.unitrading.chart.TradingChart
+import com.unitrading.chart.indicatorTitle
+import com.unitrading.chart.pine.PineInputAnchor
+import com.unitrading.chart.pine.pineSessionFeed
 import com.unitrading.tradovate.TradovateLogin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -375,6 +378,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
          */
         var indicatorChartId by remember(plugin) { mutableStateOf(MAIN_CHART) }
         var editingIndicator by remember(plugin) { mutableStateOf<Pair<String, String>?>(null) }
+        var pineInputPick by remember(plugin) { mutableStateOf<PineInputPick?>(null) }
+        var initialPineAnchors by remember(plugin) { mutableStateOf<List<PineInputAnchor>>(emptyList()) }
         var parkedCharts by remember(plugin) {
             mutableStateOf((savedChart.extraCharts + savedChart.workspaceCells).associate {
                 it.id to ChartSlot(it.id, it.symbols[chartSourceId] ?: chosenSymbol, Timeframe.ofSeconds(it.timeframeSeconds))
@@ -663,8 +668,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val timeCharts = watchedCharts.filter { rangeTicksFor(it.id) == null }
         val securityCharts = timeCharts.flatMap { slot ->
             pineSecurityRequests[slot.id].orEmpty().map { frame -> slot.copy(timeframe = frame) } +
-                pineCrossRequests[slot.id].orEmpty().map { (symbol, frame) -> slot.copy(symbol = symbol, timeframe = frame) }
+                pineCrossRequests[slot.id].orEmpty().mapNotNull { (symbol, frame) ->
+                    slot.copy(symbol = symbol, timeframe = frame).takeIf { pineSessionFeed(symbol) == null }
+                }
         }
+        val alternateSecuritySeries = timeCharts.flatMap { slot ->
+            pineCrossRequests[slot.id].orEmpty().mapNotNull { (key, frame) -> pineSessionFeed(key)?.let { it to frame } }
+        }.distinct()
         // Keep the visible charts first: requested Pine periods use the same broker subscription and session paths.
         val dataCharts = (timeCharts + securityCharts).distinct()
         val regularHistory = chartFeed as? RegularChartHistory
@@ -678,18 +688,21 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
         // Both streams stay resident through a session switch while the regular session is open.
         val warmCharts = if (regularHistory != null && regularOpen) dataCharts else regularCharts
-        val regularTargets = warmCharts.map { it.symbol to it.timeframe }
+        val regularTargets = (warmCharts.map { it.symbol to it.timeframe } +
+            alternateSecuritySeries.filter { it.first.regular }.map { (feed, frame) -> feed.symbol to frame })
             .filter { (name, frame) -> supportsRegularHistory(name, frame) }.distinct()
             .let { targets -> if (regularHistory != null && regularOpen) targets.sortedWith(compareBy({ it.first }, { it.second.seconds })) else targets }
-        val liveSeries = dataCharts.flatMap { slot ->
+        val liveSeries = (dataCharts.flatMap { slot ->
             if (regularHistory != null && regularOpen && supportsRegularHistory(slot.symbol, slot.timeframe)) {
                 listOf(slot.symbol to slot.timeframe, slot.symbol to chartSessionSource(slot.symbol, slot.timeframe, true))
             } else {
                 listOf(slot.symbol to chartSessionSource(slot.symbol, slot.timeframe, slot in regularCharts))
             }
-        }.distinct()
-        val extendedSeries = if (regularHistory != null) emptySet() else regularCharts
-            .map { it.symbol to chartSessionSource(it.symbol, it.timeframe, true) }
+        } + alternateSecuritySeries.map { (feed, frame) -> feed.symbol to chartSessionSource(feed.symbol, frame, feed.regular) }).distinct()
+        val extendedSeries = if (regularHistory != null) emptySet() else
+            (regularCharts.map { it.symbol to it.timeframe } +
+                alternateSecuritySeries.filter { it.first.regular }.map { (feed, frame) -> feed.symbol to frame })
+            .map { (symbol, frame) -> symbol to chartSessionSource(symbol, frame, true) }
             .filter { it.second == Timeframe.M1 || it.second == Timeframe.ofSeconds(1) }.toSet()
         LaunchedEffect(chartFeed, executionSymbol, liveSeries, extendedSeries) { chartFeed.watchAllWithExtendedHistory(liveSeries, extendedSeries) }
         LaunchedEffect(chartFeed, preload) { chartFeed.preloadHistory(preload) }
@@ -1584,8 +1597,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val pineSecurityFeeds = pineSecurityRequests[chartId].orEmpty().sortedBy { it.seconds }.associateWith { frame ->
                         key(frame) { displayedChartHistory(chartFeed, shownInstrument.symbol, frame, regularSession, sourceMarket.revision).candles }
                     }
-                    val pineCrossFeeds = pineCrossRequests[chartId].orEmpty().associateWith { (symbol, frame) ->
-                        key(symbol, frame) { displayedChartHistory(chartFeed, symbol, frame, regularSession, sourceMarket.revision).candles }
+                    val pineCrossFeeds = pineCrossRequests[chartId].orEmpty().associateWith { (request, frame) ->
+                        val feed = pineSessionFeed(request)
+                        key(request, frame) { displayedChartHistory(chartFeed, feed?.symbol ?: request, frame,
+                            feed?.regular ?: regularSession, sourceMarket.revision).candles }
                     }
                     val historyKey = TabHistoryKey(shownInstrument.symbol, shownTimeframe, regularSession, resetRevision)
                     val olderHistory = if (rangeBars != null) null else remember(chartData, historyKey) {
@@ -1682,6 +1697,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val indicatorController = runtime.indicatorsForChart(chartId)
                     runtime.undoForChart(chartId, scope)
                     val chartIndicatorSettings by indicatorController.settings.collectAsState()
+                    val inputPick = pineInputPick?.takeIf { it.chartId == chartId }
                     LaunchedEffect(indicatorController) { indicatorController.restorePine() }
                     BoxWithConstraints(m.pointerInput(chartId) {
                         // On the Initial pass and without consuming: the press that makes this chart the active one still does what it did.
@@ -1704,7 +1720,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         selectedPositionId.takeIf { active }, focusedTrade.takeIf { active }, chartDraft.takeIf { draftShown }, preview.takeIf { draftShown },
                         displayedAccount.orders.filter { it.request.symbol == shownExecution }, actions,
                         Modifier.weight(1f).fillMaxHeight(), environment = plugin.descriptor.environment, executions = displayedAccount.executions.filter { it.symbol == shownExecution }, indicators = if (drawings.hideIndicators) emptyList() else chartIndicatorSettings.indicators,
-                        onIndicators = { activateChart(chartId); indicatorChartId = chartId; editingIndicator = null; showIndicators = true },
+                        onIndicators = { activateChart(chartId); indicatorChartId = chartId; editingIndicator = null; initialPineAnchors = emptyList(); showIndicators = true },
                         focusedExecution = focusedExecution.takeIf { active },
                         instruments = watchInstruments, onSymbol = { value -> activateChart(chartId); chooseSymbol(value) }, intervals = intervalsFor(chartId),
                         connected = market.connected && (rangeTicks == null || rangeSnapshot?.subscribed == true),
@@ -1720,6 +1736,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         chrome = ChartChrome(chartCompact, if (desktopStyle) chartPreferences.chartLegendCollapsed[chartId] ?: false else chartPreferences.legendCollapsed ?: (compactShort || chartShort),
                             { folded -> scope.launch { if (desktopStyle) runtime.chartPreferences.setChartLegendCollapsed(chartId, folded) else runtime.chartPreferences.setLegendCollapsed(folded) } },
                             ordering = compact && orderOnChart && orderOpen, drawings = drawings, showDrawingFavorites = active && !shared, views = runtime.chartViews,
+                            chartViewId = if (chartId == MAIN_CHART) null
+                                else "$chartId:${chartPreferences.drawingLayoutEpochs[chartWorkspace] ?: 0L}",
                             showHistory = if (!shared || chartId == MAIN_CHART) historyVisible else null, onShowHistory = { visible ->
                                 runtime.chartPreferences.selectHistoryVisible(visible)
                                 scope.launch { runtime.chartPreferences.saveHistoryVisibility() }
@@ -1757,7 +1775,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     if (requests.isEmpty()) pineCrossRequests.remove(chartId) else pineCrossRequests[chartId] = requests
                                 }
                             },
-                            pineElectronicSession = !regularSession && plugin.descriptor.environment.isRithmicChartSource && usesCmeElectronicSession(shownInstrument.symbol),
+                            pineElectronicSession = plugin.descriptor.environment.isRithmicChartSource && usesCmeElectronicSession(shownInstrument.symbol),
                             onPineSecurityRequests = { frames ->
                                 if (pineSecurityRequests[chartId].orEmpty() != frames) {
                                     if (frames.isEmpty()) pineSecurityRequests.remove(chartId) else pineSecurityRequests[chartId] = frames
@@ -1789,8 +1807,15 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 activateChart(chartId)
                                 indicatorChartId = chartId
                                 editingIndicator = id to title
+                                initialPineAnchors = emptyList()
                                 showIndicators = true
                             },
+                            pineInputAnchorTitle = inputPick?.anchor?.title,
+                            onPineInputAnchor = inputPick?.let { pick -> { time, price ->
+                                pineInputPick = null
+                                pick.select(time, price)
+                            } },
+                            onCancelPineInputAnchor = inputPick?.let { pick -> { pineInputPick = null; pick.cancel() } },
                             onDeleteIndicator = { id -> scope.launch { indicatorController.update { items -> items.filterNot { it.id == id } } } },
                             objectLayers = runtime.objectLayersForChart(chartId),
                             onDrawingPositionOrder = { drawing -> onActive { orderFromPositionDrawing(drawing) } },
@@ -2001,8 +2026,20 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 if (showIndicators) key(indicatorChartId) {
                     val controller = runtime.indicatorsForChart(indicatorChartId)
                     val edit = editingIndicator
-                    if (edit == null) IndicatorPickerDialog(controller, runtime.indicatorLibrary) { showIndicators = false }
-                    else IndicatorSettingsDialog(controller, edit.first, edit.second, pineLibraries) { showIndicators = false; editingIndicator = null }
+                    if (edit == null) IndicatorPickerDialog(controller, runtime.indicatorLibrary,
+                        onConfirmPine = { config, anchors ->
+                            initialPineAnchors = anchors
+                            editingIndicator = config.id to config.indicatorTitle()
+                        }) { showIndicators = false }
+                    else IndicatorSettingsDialog(controller, edit.first, edit.second, pineLibraries,
+                        pickingAnchor = pineInputPick != null,
+                        initialAnchors = initialPineAnchors,
+                        onPickAnchor = { anchor, apply -> pineInputPick = PineInputPick(indicatorChartId, anchor, apply) }) {
+                        showIndicators = false
+                        editingIndicator = null
+                        pineInputPick = null
+                        initialPineAnchors = emptyList()
+                    }
                 }
                 if (!phoneScreen && (showOrder || popupVisible)) {
                     // The compact popup closes the way the dock minimizes: by its close button, by back or by a tap beside

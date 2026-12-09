@@ -1,5 +1,6 @@
 package com.unitrading.tradovate
 
+import com.unitrading.broker.BrokerPlugin
 import com.unitrading.broker.Candle
 import com.unitrading.broker.CandleHistorySpan
 import com.unitrading.broker.Timeframe
@@ -59,6 +60,8 @@ class HistoryPreloadTest {
         val cancelled = mutableListOf<String>()
         val markets = mutableListOf<MockTradovateWire.MockSocket>()
         var lastBar = NOW
+        var latestBarByPeriod: ((Long) -> Long)? = null
+        var historyClose: ((Long) -> String)? = null
         var serverBars = CHART_BARS + 500
         var pageLimit = 700
         var sameId = false
@@ -114,9 +117,13 @@ class HistoryPreloadTest {
                     val start = range.str("asFarAsTimestamp")?.let { Instant.parse(it).toEpochMilliseconds() } ?: 0
                     val end = range.str("closestTimestamp")?.let { Instant.parse(it).toEpochMilliseconds() } ?: NOW
                     val count = minOf(range.long("asMuchAsElements")?.toInt() ?: Int.MAX_VALUE, pageLimit)
-                    val times = List(serverBars) { lastBar - it * step }.filter { it in start..end }.sorted().takeLast(count)
+                    val latest = latestBarByPeriod?.invoke(step) ?: lastBar
+                    val times = List(serverBars) { latest - it * step }.filter { it in start..end }.sorted().takeLast(count)
                     if (times.isNotEmpty()) {
-                        val bars = times.joinToString(",") { """{"timestamp":"${Instant.fromEpochMilliseconds(it)}","open":5500,"high":5502,"low":5499,"close":5500.25,"upVolume":3,"downVolume":2}""" }
+                        val bars = times.joinToString(",") { at ->
+                            val close = historyClose?.invoke(at) ?: "5500.25"
+                            """{"timestamp":"${Instant.fromEpochMilliseconds(at)}","open":5500,"high":5502,"low":5499,"close":$close,"upVolume":3,"downVolume":2}"""
+                        }
                         socket.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$historicalId,"s":"db","bars":[$bars]}]}}]""")
                     }
                     socket.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$historicalId,"eoh":true}]}}]""")
@@ -301,22 +308,22 @@ class HistoryPreloadTest {
         assertEquals(5_499_500_000L, broker.history("MESZ6", M5).last().close)
     }
 
-    /** The chart being worked on changes; the other chart keeps its subscription, and the old one's ends. */
+    /** Focusing either tab reuses both subscriptions. Closing a tab ends its own subscription. */
     @Test fun switchingTheWorkingChartLeavesTheOtherChartsLive() = runTest {
         val wire = Wire()
         val broker = ready(wire)
         broker.watchAll(listOf("MESZ6" to M5, "MESZ6" to H1)); runCurrent()
         val five = wire.of(M5).single { it.firstPage }
         val hour = wire.of(H1).single { it.firstPage }
-        // Activating the hour chart refreshes its subscription; the other chart remains live.
+        // Activating the hour chart keeps the existing chart IDs.
         broker.watchAll(listOf("MESZ6" to H1, "MESZ6" to M5)); runCurrent()
         assertTrue(five.ids.none { it in wire.cancelled })
-        val activeHour = wire.of(H1).last { it.range.long("asMuchAsElements") != null }
-        assertNotEquals(hour.realtimeId, activeHour.realtimeId)
+        assertTrue(hour.ids.none { it in wire.cancelled })
+        assertEquals(hour, wire.of(H1).single { it.firstPage })
         broker.watchAll(listOf("MESZ6" to H1)); runCurrent()
         assertTrue(five.ids.all { it in wire.cancelled })
-        assertTrue(activeHour.ids.none { it in wire.cancelled })
-        wire.live(activeHour.realtimeId, NOW, "5501.75"); runCurrent()
+        assertTrue(hour.ids.none { it in wire.cancelled })
+        wire.live(hour.realtimeId, NOW, "5501.75"); runCurrent()
         assertEquals(5_501_750_000L, broker.history("MESZ6", H1).last().close)
     }
 
@@ -622,6 +629,51 @@ class HistoryPreloadTest {
         assertEquals(2, wire.markets.size)
         assertTrue(broker.market.value.connected, broker.market.value.statusMessage)
         assertWhole(broker.history("MESZ6", H1), H1)
+    }
+
+    /** Drives the actual adapter with historical pages and live updates across a market-socket reconnect. */
+    suspend fun capturePineReconnect(scope: TestScope, symbol: String, anchor: Long,
+        capture: (String, BrokerPlugin, Long) -> Unit) = with(scope) {
+        var missedTime = 0L
+        val clock = { anchor + 20_000L + testScheduler.currentTime + missedTime }
+        val wire = Wire().apply {
+            serverBars = 180
+            latestBarByPeriod = { step -> clock() / step * step - step }
+            historyClose = { time -> if (time in anchor until anchor + M5.millis) "5501.50" else "5500.25" }
+        }
+        val broker = ready(wire, target = 120, now = clock)
+        try {
+            broker.watchAll(listOf(symbol to Timeframe.M1, symbol to M5))
+            advanceTimeBy(2_100); runCurrent()
+            capture("before", broker, clock())
+            val disconnected = wire.markets.single()
+            val beforeReconnect = wire.charts.size
+            disconnected.queue.close(); runCurrent()
+            assertFalse(broker.market.value.tradingReady, "Losing the market socket must disable trading")
+            missedTime = 7 * Timeframe.M1.millis
+            advanceTimeBy(15_000); runCurrent()
+            assertTrue(broker.market.value.tradingReady, broker.market.value.statusMessage)
+            assertNotSame(disconnected, wire.markets.last())
+            capture("recovered", broker, clock())
+
+            suspend fun publishTrade(close: String) {
+                for (frame in listOf(Timeframe.M1, M5)) {
+                    val stream = wire.charts.drop(beforeReconnect).last { chart ->
+                        chart.symbol == symbol && chart.minutes * 60_000L == frame.millis &&
+                            chart.realtimeId.toString() !in wire.cancelled
+                    }
+                    wire.live(stream.realtimeId, clock() / frame.millis * frame.millis, close)
+                }
+                runCurrent()
+            }
+            publishTrade("5500.50")
+            capture("first tick", broker, clock())
+            advanceTimeBy(1_000)
+            publishTrade("5501.75")
+            capture("second tick", broker, clock())
+        } finally {
+            broker.disconnect(); runCurrent()
+        }
     }
 
     @Test fun emptyListStopsTheReader() = runTest {

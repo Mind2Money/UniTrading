@@ -1,0 +1,21 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © ZenAndTheArtOfTrading | PineScriptMastery
+//@version=6
+indicator(title="Breakout Indicator", shorttitle="BKOI", overlay=true)
+
+// Get user input
+int timeBreakout        = input.time(title="Breakout Time", defval=0, confirm=true)
+float longBreakout      = input.price(title="Long Breakout Price", defval=0.0, confirm=true)
+float shortBreakout     = input.price(title="Short Breakout Price", defval=0.0, confirm=true)
+int offset              = input.int(title="Offset", defval=5)
+
+// Detect breakout
+longAlert = longBreakout > 0 and close > longBreakout and time >= timeBreakout
+shortAlert = shortBreakout > 0 and close < shortBreakout and time >= timeBreakout
+
+// Plot data to chart
+plot(longBreakout > 0 and time >= timeBreakout ? longBreakout : na, title="Long Breakout Price", color=color.green, offset=offset)
+plot(shortBreakout > 0 and time >= timeBreakout ? shortBreakout : na, title="Short Breakout Price", color=color.red, offset=offset)
+
+// Send out an alert if this candle meets our conditions
+alertcondition(longAlert or shortAlert, title="Breakout Alert!", message="Breakout signal for {{ticker}}")

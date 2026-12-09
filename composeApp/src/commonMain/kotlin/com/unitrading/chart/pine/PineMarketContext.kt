@@ -5,6 +5,8 @@ import com.unitrading.broker.Instrument
 import com.unitrading.broker.MICROS_PER_USD
 import com.unitrading.broker.cmeFuturesProduct
 import com.unitrading.broker.futuresProductCode
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atStartOfDayIn
 
 internal enum class PineChartType(val pineName: String) {
     STANDARD("chart.is_standard"), HEIKIN_ASHI("chart.is_heikinashi"), RANGE("chart.is_range"),
@@ -25,6 +27,7 @@ internal data class PineChartContext(
 /** Contract-level values are constant throughout one execution context. */
 internal class PineMarketContext(instrument: Instrument, priceScale: Double) {
     private val futures = instrument.futures
+    private val cmeProduct = cmeFuturesProduct(instrument)
     private val legacyContract = instrument.isFutures && instrument.quantityDecimals == 0 &&
         instrument.minLotsHundredths >= 100 && instrument.currency.equals("USD", ignoreCase = true)
 
@@ -32,7 +35,7 @@ internal class PineMarketContext(instrument: Instrument, priceScale: Double) {
         futures?.productCode ?: futuresProductCode(instrument.symbol)
     else instrument.symbol.substringAfter(':')
     val prefix = instrument.symbol.substringBefore(':', "").ifEmpty {
-        cmeFuturesProduct(instrument)?.feedPrefix ?: futures?.exchange.orEmpty()
+        cmeProduct?.feedPrefix ?: futures?.exchange.orEmpty()
     }
     val type = if (instrument.isFutures) "futures" else when (instrument.category.trim().lowercase()) {
         "股票", "stock", "stocks", "equity", "equities" -> "stock"
@@ -40,6 +43,19 @@ internal class PineMarketContext(instrument: Instrument, priceScale: Double) {
         "数字资产", "crypto" -> "crypto"
         else -> ""
     }
+    val country = "US".takeIf { cmeProduct != null || futures?.exchange?.uppercase() in setOf("CME", "CBOT", "COMEX", "NYMEX") }
+    val description = instrument.name
+    val currentContract = if (instrument.isContinuous) instrument.tradeSymbol?.takeIf { it.isNotBlank() }?.let {
+        if (':' in it || prefix.isEmpty()) it else "$prefix:$it"
+    } else null
+    val baseCurrency = when {
+        cmeProduct != null || type == "stock" -> ""
+        else -> null
+    }
+    private val exchangeZone = if (country == "US") TimeZone.of("America/Chicago") else null
+    val expirationDate = if (instrument.isFutures && !instrument.isContinuous) {
+        exchangeZone?.let { zone -> futures?.expirationDate?.atStartOfDayIn(zone)?.toEpochMilliseconds() }
+    } else null
     val pointValue = futures?.pointValue?.takeIf { it.isFinite() && it > 0 } ?: when {
         legacyContract && instrument.tickSize > 0 && instrument.tickValueMicrosPerLot > 0 ->
             instrument.tickValueMicrosPerLot.toDouble() / MICROS_PER_USD / (instrument.tickSize / priceScale)
@@ -54,6 +70,20 @@ internal fun pineResolveSymbol(symbol: String, current: Instrument, available: L
     val id = symbol.trim()
     if (id.isEmpty() || id.equals(current.symbol, ignoreCase = true)) return current
     available.firstOrNull { it.symbol.equals(id, ignoreCase = true) }?.let { return it }
+    if (':' in id) {
+        val exchange = id.substringBefore(':')
+        val ticker = id.substringAfter(':')
+        val requestedProduct = cmeFuturesProduct(id)
+        fun matches(candidate: Instrument): Boolean {
+            if (!candidate.symbol.substringAfter(':').equals(ticker, ignoreCase = true)) return false
+            val product = cmeFuturesProduct(candidate)
+            return exchange.equals(candidate.symbol.substringBefore(':', ""), true) ||
+                exchange.equals(product?.feedPrefix, true) || exchange.equals(candidate.futures?.exchange, true) ||
+                requestedProduct != null && requestedProduct == product
+        }
+        current.takeIf(::matches)?.let { return it }
+        available.firstOrNull(::matches)?.let { return it }
+    }
     val product = cmeFuturesProduct(id)?.takeIf { id.isFrontAlias(it.code) } ?: return null
     fun matches(candidate: Instrument): Boolean = candidate.isContinuous &&
         candidate.symbol.isFrontAlias(product.code) && cmeFuturesProduct(candidate) == product

@@ -5,7 +5,10 @@ import com.unitrading.broker.Candle
 import com.unitrading.broker.Timeframe
 
 /** Select the first three unexpired broker-listed maturities, ordered by expiration. */
-internal fun nearestThreeMaturities(rows: List<JsonObject>, productId: Long, now: Long): List<JsonObject> {
+internal fun nearestThreeMaturities(rows: List<JsonObject>, productId: Long, now: Long): List<JsonObject> =
+    unexpiredMaturities(rows, productId, now).take(3)
+
+internal fun unexpiredMaturities(rows: List<JsonObject>, productId: Long, now: Long): List<JsonObject> {
     require(rows.all { it.long("productId") == productId }) { "月份所属品种不一致" }
     val dated = rows.map { row ->
         val id = requireNotNull(row.long("id")) { "月份标识缺失" }
@@ -13,7 +16,7 @@ internal fun nearestThreeMaturities(rows: List<JsonObject>, productId: Long, now
         Triple(end, id, row)
     }
     require(dated.map { it.second }.distinct().size == dated.size) { "月份重复" }
-    val active = dated.filter { it.first > now }.sortedWith(compareBy({ it.first }, { it.second })).take(3).map { it.third }
+    val active = dated.filter { it.first > now }.sortedWith(compareBy({ it.first }, { it.second })).map { it.third }
     require(active.isNotEmpty()) { "没有可用月份" }
     return active
 }
@@ -21,16 +24,18 @@ internal fun nearestThreeMaturities(rows: List<JsonObject>, productId: Long, now
 // Give the server a short interval after a bucket boundary to finish publishing its historical bar.
 internal const val CONTINUOUS_CLOSE_GRACE_MS = 2_000L
 
-internal data class ContinuousCloseWindow(val frame: Timeframe, val end: Long, val count: Int) {
+internal data class ContinuousCloseWindow(val end: Long, val rollover: Boolean) {
+    val frame: Timeframe get() = Timeframe.M5
+    val count: Int get() = if (rollover) 5 else 2
     val start: Long get() = end - count * frame.millis
     val times: List<Long> get() = List(count) { start + it * frame.millis }
-    val requiredCloses: Int get() = if (frame == Timeframe.M5) 1 else count
+    val requiredCloses: Int get() = if (rollover) 3 else 1
 }
 
 internal fun continuousCloseWindow(now: Long, rollover: Boolean): ContinuousCloseWindow {
-    val frame = if (rollover) Timeframe.M1 else Timeframe.M5
-    val end = ((now - CONTINUOUS_CLOSE_GRACE_MS) / frame.millis) * frame.millis
-    return ContinuousCloseWindow(frame, end, if (rollover) 3 else 2)
+    val millis = Timeframe.M5.millis
+    val end = ((now - CONTINUOUS_CLOSE_GRACE_MS) / millis) * millis
+    return ContinuousCloseWindow(end, rollover)
 }
 
 internal data class ContinuousCloseMatch(val month: String?, val rollover: Boolean)
@@ -46,6 +51,12 @@ internal fun matchContinuousCloses(window: ContinuousCloseWindow, continuous: Li
         val byTime = candles.associateBy(Candle::timeMs)
         timestamps.map { byTime[it]?.close?.takeIf { close -> close > 0 } }
     }
+    if (window.rollover) {
+        val match = candidates.filterValues { values ->
+            available.count { index -> values[index] == prices[index] } >= window.requiredCloses
+        }.keys.singleOrNull()
+        return ContinuousCloseMatch(match, match != null && previousMonth != null && match != previousMonth)
+    }
     fun unique(indices: List<Int>): String? {
         // A missing price can still match. Only an observed difference rules out that month.
         val possible = candidates.filterValues { values -> indices.all { values[it] == null || values[it] == prices[it] } }
@@ -55,12 +66,11 @@ internal fun matchContinuousCloses(window: ContinuousCloseWindow, continuous: Li
     val fullMatch = unique(available)
     val singleMatches = available.mapNotNull { unique(listOf(it)) }.distinct()
     val singleMatch = singleMatches.singleOrNull()
-    val allowSingleClose = window.frame == Timeframe.M5
     // A second close that only matches other months is evidence against the single match.
-    val conflictingCloses = singleMatches.size > 1 || allowSingleClose && singleMatch != null && available.any { index ->
+    val conflictingCloses = singleMatches.size > 1 || singleMatch != null && available.any { index ->
         candidates.getValue(singleMatch)[index] != prices[index] && candidates.values.any { it[index] == prices[index] }
     }
-    val month = fullMatch ?: singleMatch.takeIf { allowSingleClose && !conflictingCloses }
+    val month = fullMatch ?: singleMatch.takeIf { !conflictingCloses }
     val conflictingMonth = previousMonth != null && if (month != null) {
         month != previousMonth
     } else {

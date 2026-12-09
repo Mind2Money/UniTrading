@@ -75,7 +75,11 @@ kotlin {
             implementation(libs.kotlin.test)
             implementation(libs.coroutines.test)
         }
-        getByName("desktopTest").dependencies { implementation(compose.desktop.uiTestJUnit4) }
+        getByName("desktopTest").dependencies {
+            implementation(compose.desktop.uiTestJUnit4)
+            implementation(project(path = ":tradovate-broker", configuration = "desktopTestFixtures"))
+            implementation(project(path = ":rithmic-broker", configuration = "desktopTestFixtures"))
+        }
     }
 }
 val isWindows = System.getProperty("os.name").startsWith("Windows")
@@ -102,7 +106,54 @@ val stageTradovateLoginHost = tasks.register<Copy>("stageTradovateLoginHost") {
     from(rootProject.file("native-auth/build/1.1.1")) { include("*.exe", "*.dll", "*.txt", "UniTrading.TradovateLogin") }
     into(desktopAppResources.map { it.dir("tradovate-login/1.1.1") })
 }
+val cmeCalendarAsset = layout.projectDirectory.file("src/commonMain/pine/cme-sessions.tsv")
+val generatedCmeCalendar = layout.buildDirectory.dir("generated/pineCmeCalendar")
+val generatePineCmeCalendar = tasks.register("generatePineCmeCalendar") {
+    inputs.file(cmeCalendarAsset)
+    outputs.dir(generatedCmeCalendar)
+    doLast {
+        val data = cmeCalendarAsset.asFile.readText()
+        val delimiter = "\"\"\""
+        require(delimiter !in data && '$' !in data)
+        generatedCmeCalendar.get().file("PineBundledCmeCalendar.kt").asFile.apply {
+            parentFile.mkdirs()
+            writeText("package com.unitrading.chart.pine\n\ninternal val bundledPineCmeCalendar = $delimiter$data$delimiter\n")
+        }
+    }
+}
+kotlin.sourceSets.named("commonMain") { kotlin.srcDir(generatePineCmeCalendar) }
+
 val desktopTestCompilation = kotlin.targets.getByName("desktop").compilations.getByName("test")
+providers.gradleProperty("pineAuditJunitDir").orNull?.let { destination ->
+    tasks.withType<Test>().configureEach {
+        if (name == "desktopTest") reports.junitXml.outputLocation.set(file(destination))
+    }
+}
+tasks.register<JavaExec>("pineV6Coverage") {
+    group = "verification"
+    description = "Extract native Pine signatures and execute local API coverage probes"
+    dependsOn("desktopTestClasses")
+    classpath = files(desktopTestCompilation.output.allOutputs, desktopTestCompilation.runtimeDependencyFiles)
+    mainClass.set("com.unitrading.chart.pine.PineV6CoverageAudit")
+    workingDir(rootDir)
+}
+tasks.register<JavaExec>("pineTaGolden") {
+    group = "verification"
+    description = "Export Pine TA reference scripts or compare a TradingView CSV"
+    dependsOn("desktopTestClasses")
+    classpath = files(desktopTestCompilation.output.allOutputs, desktopTestCompilation.runtimeDependencyFiles)
+    mainClass.set("com.unitrading.chart.pine.PineTaTradingViewAudit")
+    workingDir(rootDir)
+}
+
+tasks.register<JavaExec>("pineProductionBenchmark") {
+    group = "verification"
+    description = "Measure the Pine interpreter with the fixed Phase 3E workloads."
+    dependsOn("desktopTestClasses")
+    classpath = files(desktopTestCompilation.output.allOutputs, desktopTestCompilation.runtimeDependencyFiles)
+    mainClass.set("com.unitrading.chart.pine.PineProductionBenchmark")
+    jvmArgs("-Xms256m", "-Xmx768m", "-XX:+UseG1GC")
+}
 tasks.register<JavaExec>("tradovateReadOnlyLoginProbe") {
     group = "verification"
     description = "Explicit Demo-only browser login diagnostic; all order routes are blocked."
@@ -162,7 +213,7 @@ compose.desktop {
             appResourcesRootDir.set(layout.buildDirectory.dir("appResources"))
             targetFormats(TargetFormat.Msi, TargetFormat.Dmg, TargetFormat.Deb)
             packageName = "UniTrading"
-            packageVersion = "1.9.1"
+            packageVersion = "1.9.2"
             // jlink keeps only listed modules; `suggestRuntimeModules` lists what the jars need beyond the defaults.
             modules("java.instrument", "java.management", "jdk.unsupported")
             windows { iconFile.set(project.file("icons/unitrading.ico")) }

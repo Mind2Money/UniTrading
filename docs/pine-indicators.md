@@ -2,9 +2,11 @@
 
 在图表工具条点 **指标**，选择 **收藏指标**、**内置指标** 或 **Pine 指标**。Pine 源码可直接粘贴，也可导入 `.pine` 或 `.txt` 文本。点 **添加到图表** 后校验编译，成功的源码会保存到 **已保存的 Pine 指标**，可以在不同图表重新添加。
 
-**Pine 指标**随应用提供 66 个 TradingView 公开内置 v6 指标及 `FVG MTF v6`。搜索支持指标名称和缩写，点击名称即可添加到图表。已保存指标右侧的垃圾桶删除本地保存的源码，图表中已添加的实例继续使用其自身保存的源码。
+**内置指标**提供 66 个 TradingView 公开内置 Pine v6 指标。**Pine 指标 → 随附指标**提供 **FVG IFVG** 和 30 个开源社区脚本。15 个原生 v6 脚本按 TradingView 公开助推数降序显示，每类保留通过本地回归且助推数最高的候选。另有 15 个从 v5 迁移到 v6 的脚本。两个入口都支持名称和缩写搜索，点击名称即可添加，点击星标可收藏。
 
-随附目录的 `index.json` 记录 TradingView 指标的源码 ID、版本与校验值。官方源码按 MPL 2.0 提供，许可文本与源码一同打包。`FVG MTF v6` 沿用上传文件注明的 CC BY-NC-SA 4.0 许可及署名。
+已保存指标右侧的垃圾桶删除本地保存的源码，图表中已添加的实例继续使用自身保存的源码。旧图表可继续加载此前保存的 UniTrading 指标与 SMT 脚本。
+
+随附目录的 `index.json` 记录标识、版本、许可、校验值和社区助推数快照。社区脚本的署名、原始发布页、随附版本和迁移调整记录在 `NOTICE.txt`。MPL 2.0 和 GPL 3.0 许可文本与源码一同打包。**FVG IFVG** 沿用原文件的 CC BY-NC-SA 4.0 许可及署名。WaveTrend 3D 和 Nadaraya-Watson Envelope 随附所需的 `jdehorty/KernelFunctions/2`。跨品种脚本依赖券商可用行情，Linear Regression Channel Screener 可在每次计算中读取最多 8 组品种与周期数据。
 
 指标列表左下角的上箭头收起列表。收起后，下箭头旁显示指标数量，点击可展开。桌面悬停与手机、平板点按指标行可显示可见、设置与删除按钮。指标弹窗右上角可调整当前图表的指标顺序。
 
@@ -37,6 +39,10 @@ upper = hline(70, "Upper", linestyle=hline.style_dashed)
 lower = hline(30, "Lower", linestyle=hline.style_dashed)
 fill(upper, lower, color.new(color.blue, 90))
 ```
+
+## 时间和价格锚点
+
+在指标设置中可输入具体价格和时间，也可以点「在图表选取」后点击主图。时间支持 Unix 毫秒时间戳和带时区的日期时间。相同 `group` 与 `inline` 下的一对 `input.time()`、`input.price()` 使用同一次点击。首次添加带 `confirm=true` 的指标时，图表按输入顺序提示选点。保存后，新参数会持久化并触发指标重算。
 
 ## 导入 Pine 库
 
@@ -157,10 +163,12 @@ UNITRADING_TA_TRADINGVIEW_LOG="/path/to/tradingview-logs.csv" \
 
 日线和周线优先用 `-clean.pine` 核对完整行情。缺值版会报告两种分位数和 `ta.rci()` 在部分缺值窗口的差异。日志比较携带本次输入 OHLCV，记录平台输出和对应柱号，也单独核对同一批盘中快照的增量计算与重新计算。
 
+每条输出序列必须有至少一个有限的 TradingView 参考值。缺少参考 CSV 时，JVM 测试会明确标记跳过。完整 API 清单、状态和复现命令见 [Pine v6 API Coverage Phase 2](pine-v6-coverage/README.md)。
+
 ## 品种与会话信息
 
 - `syminfo.pointvalue` 和 `syminfo.mincontract` 读取券商期货规格。已保存的美元期货旧规格可由每跳价值、价格刻度及最小张数恢复。缺少可靠规格时返回 `na`。品种类型和交易所共同决定是否使用 CME 会话模板。
 - `syminfo.minmove / syminfo.pricescale` 等于 `syminfo.mintick`。分子和分母使用券商价格编码。相同最小跳动的两套行情可能使用不同的整数对。
 - `syminfo.ticker` 和 `syminfo.tickerid` 沿用券商品种标识。用 `syminfo.root` 和 `syminfo.prefix` 分别读取根代码和前缀。跨品种请求也能解析已识别的首月连续合约别名，例如 `@ES`、`ES1!` 和 `CME_MINI:ES1!`。`syminfo.main_tickerid` 和 `timeframe.main_period` 在跨周期和嵌套请求中保持脚本主上下文。
 - 对使用 CME 模板的期货，`syminfo.session` 在电子盘返回 `regular`，在图表日内常规时段返回 `us_regular`。会话首尾柱和截短柱使用图表时段边界。回放停在时段中间时，当前最右柱仍按会话边界判断。会话布尔值在历史缺值处返回 `false`。
-- 会话边界目前采用芝加哥时区的标准周历和图表 RTH 模板。逐品种节假日、提前收市、股票盘前盘后以及按命名会话请求行情仍属兼容范围之外。`timeframe.isticks` 在现有时间柱上返回 `false`。
+- 会话边界目前采用芝加哥时区的标准周历和图表 RTH 模板。已识别的 CME 期货可通过 `ticker.new()`、`ticker.modify()` 或 `ticker.inherit()` 请求电子盘和美盘常规时段。逐品种节假日、提前收市和股票盘前盘后仍依赖可用的券商行情。`timeframe.isticks` 在现有时间柱上返回 `false`。

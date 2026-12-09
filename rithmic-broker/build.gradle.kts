@@ -33,6 +33,17 @@ kotlin {
     }
 }
 
+// Expose the simulated wire to cross-module JVM regressions only.
+val desktopTestFixturesJar by tasks.registering(Jar::class) {
+    dependsOn("desktopTestClasses")
+    archiveClassifier.set("desktop-test-fixtures")
+    from(kotlin.targets.getByName("desktop").compilations.getByName("test").output.allOutputs)
+}
+configurations.create("desktopTestFixtures") {
+    isCanBeResolved = false
+    outgoing.artifact(desktopTestFixturesJar)
+}
+
 // Read-only R | Protocol probe (see docs/rithmic.md). Credentials come from RITHMIC_* environment
 // variables, never from the command line, so they stay out of shell history and build logs.
 tasks.register<JavaExec>("rithmicProbe") {

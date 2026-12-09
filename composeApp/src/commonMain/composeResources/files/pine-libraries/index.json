@@ -6,5 +6,13 @@
     "upstreamPineVersion": 5,
     "adaptation": 1,
     "sha256": "3bf3192e6918e0f3cfa0c1fbce40bb2c6adceacd1d06709bf502c9df4e3b98ad"
+  },
+  {
+    "path": "jdehorty/KernelFunctions/2",
+    "upstream": "https://www.tradingview.com/script/e0Ek9x99-KernelFunctions/",
+    "license": "MPL-2.0",
+    "upstreamPineVersion": 5,
+    "adaptation": 1,
+    "sha256": "e58c94a80195f1fa302ec12606db18c5132e285843a4d703c5025223c951e8ec"
   }
 ]

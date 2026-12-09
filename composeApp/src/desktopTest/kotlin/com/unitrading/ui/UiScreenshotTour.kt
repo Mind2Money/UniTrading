@@ -147,8 +147,12 @@ class UiScreenshotTour {
         tap("theme-cancel")
         tap("nav-1")
         scrollTap("chart-indicators")
+        tap("indicator-section-built-in")
         shot("phone-33-indicators")
-        tap("add-indicator-RSI")
+        compose.onNodeWithTag("indicator-search").performTextReplacement("Relative strength index")
+        val rsi = "add-bundled-pine-relative-strength-index"
+        compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag(rsi).fetchSemanticsNodes().isNotEmpty() }
+        tap(rsi)
         shot("phone-33b-indicators-rsi")
         tap("close-indicator-picker")
         tap("nav-3")

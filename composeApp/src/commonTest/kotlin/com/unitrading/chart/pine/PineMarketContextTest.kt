@@ -6,8 +6,10 @@ import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
 import com.unitrading.broker.cmeElectronicSessionAt
 import com.unitrading.broker.usesCmeElectronicSession
+import kotlinx.datetime.LocalDate
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -97,6 +99,53 @@ class PineMarketContextTest {
 
         val legacy = runPine(code, listOf(candle(0)), es.copy(futures = null), Timeframe.M1)
         assertEquals(listOf(50.0, 1.0, 0.0), legacy.plots.map { it.values.single() })
+    }
+
+    @Test fun expirationAndResolvedUnderlyingComeFromTheBrokerContext() {
+        val continuous = es.copy(tradeSymbol = "ESM6", quoteSymbol = "ESH6")
+        val dated = es.copy(symbol = "ESM6", isContinuous = false,
+            futures = FuturesContractSpec("ES", "CME", 50.0, LocalDate(2026, 6, 18)))
+        val check = script("""
+            simple string country = syminfo.country
+            simple int expiry = syminfo.expiration_date
+            plot(syminfo.description == "ES" and country == "US" and syminfo.basecurrency == "" ? 1 : 0)
+            plot(syminfo.volumetype == "n/a" ? 1 : 0)
+            plot(syminfo.current_contract == "CME_MINI:ESM6" ? 1 : 0)
+            plot(expiry)
+        """)
+        val bars = listOf(candle(0))
+        fun run(symbol: Instrument) = runPine(check, bars, symbol, Timeframe.M1).plots.map { it.values.single() }
+        assertEquals(listOf(1.0, 1.0, 1.0, Double.NaN), run(continuous))
+        val start = time("2026-06-18T05:00:00Z").toDouble()
+        assertEquals(listOf(1.0, 1.0, 0.0, start), run(dated))
+        assertEquals(listOf(1.0, 1.0, 0.0, Double.NaN), run(continuous.copy(tradeSymbol = null)))
+        val request = script("""plot(request.security("CME_MINI:ESM6", "1", syminfo.expiration_date))""")
+        assertEquals(start, values(runPine(request, bars, continuous, Timeframe.M1, security = PineSecurityContext(
+            emptyMap(), instruments = listOf(dated), crossFeeds = mapOf((dated.symbol to Timeframe.M1) to bars)))).single())
+        assertTrue(values(runPine(script("plot(syminfo.expiration_date)"), bars, generic, Timeframe.M1)).single().isNaN())
+    }
+
+    @Test fun currencyConstantsStringTableAndSymbolOverloadsRetainTheirType() {
+        val code = script("""
+            const string usd = string(currency.USD)
+            simple string exchange = syminfo.prefix(symbol = ticker.modify("CME_MINI:ESM6", session.regular))
+            simple string ticker = syminfo.ticker("CME_MINI:ESM6")
+            string dynamic = barstate.isfirst ? "CME_MINI:ESM6" : "COMEX:GCQ6"
+            table original = table.new(position.top_right, 1, 1)
+            table alias = table(x = original)
+            alias.cell(0, 0, string(exchange + ":" + ticker))
+            table missing = table(na)
+            plot(usd == "USD" and currency.NONE == "NONE" and na(string(x = na)) ? 1 : 0)
+            plot(syminfo.prefix(dynamic) == "COMEX" and syminfo.ticker(symbol = dynamic) == "GCQ6" ? 1 : 0)
+        """)
+        val result = runPine(code, listOf(candle(0), candle(60_000)), es, Timeframe.M1)
+        assertEquals(listOf(1.0, 1.0), values(result))
+        assertEquals(listOf(0.0, 1.0), values(result, 1))
+        assertEquals("CME_MINI:ESM6", result.paneTables.single().cells.values.single().text)
+        for (invalid in listOf("s = string(7)", "t = table(label(na))", "x = syminfo.prefix(false)",
+            """simple string s = syminfo.ticker(close > open ? "CME:X" : "CME:Y")""")) {
+            assertFailsWith<PineException>(invalid) { script("$invalid\nplot(0)") }
+        }
     }
 
     @Test fun identicalStockAndFuturesRootsKeepSeparateMetadataAndRequests() {

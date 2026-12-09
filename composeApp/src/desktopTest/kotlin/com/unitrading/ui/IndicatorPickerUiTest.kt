@@ -4,6 +4,7 @@ import androidx.compose.ui.test.*
 import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorLibrary
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.chart.indicatorTitle
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -53,9 +54,13 @@ class IndicatorPickerUiTest {
             assertTrue(IndicatorLibrary(store).settings.value.scripts.isEmpty())
             assertEquals(listOf(source, source), chart.settings.value.indicators.map { it.pineSource })
 
-            search.performTextReplacement("supertrend")
             val supertrend = "add-bundled-pine-supertrend"
+            search.performTextReplacement("supertrend")
+            onNodeWithTag(supertrend).assertDoesNotExist()
+            onNodeWithTag("indicator-section-built-in").performClick()
+            search.performTextReplacement("supertrend")
             waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(supertrend).fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithTag("indicator-pine-add-source").assertDoesNotExist()
             onNodeWithTag("favorite-bundled-pine-supertrend").performClick()
             waitUntil(timeoutMillis = 5_000) { "supertrend" in library.settings.value.bundledPineFavorites }
             onNodeWithTag(supertrend).performClick()
@@ -63,9 +68,20 @@ class IndicatorPickerUiTest {
             assertTrue(chart.settings.value.indicators.last().pineSource.orEmpty().contains("ta.supertrend("))
             assertTrue(library.settings.value.scripts.isEmpty())
 
-            search.performTextReplacement("independent v6")
-            onNodeWithTag("add-bundled-pine-fvg-mtf-v6").assertTextContains("FVG MTF v6").performClick()
+            search.performTextReplacement("FVG IFVG")
+            onNodeWithTag("add-bundled-pine-fvg-mtf-v6").assertDoesNotExist()
+            onNodeWithTag("indicator-section-pine").performClick()
+            search.performTextReplacement("fvg ifvg")
+            onNodeWithText("随附指标").assertIsDisplayed()
+            onNodeWithTag("add-bundled-pine-fvg-mtf-v6").assertTextContains("FVG IFVG").performClick()
             waitUntil(timeoutMillis = 5_000) { chart.settings.value.indicators.size == 4 }
+            assertEquals("FVG IFVG", chart.settings.value.indicators.last().indicatorTitle())
+            search.performTextReplacement("smt")
+            onNodeWithTag("add-bundled-pine-smt-divergence").assertDoesNotExist()
+            search.performTextReplacement("QQE MOD")
+            onNodeWithTag("add-bundled-pine-community-tpuw4muw").assertTextContains("QQE MOD").performClick()
+            waitUntil(timeoutMillis = 5_000) { chart.settings.value.indicators.size == 5 }
+            assertEquals("QQE MOD", chart.settings.value.indicators.last().indicatorTitle())
             onNodeWithTag("indicator-section-favorites").performClick()
             search.performTextReplacement("supertrend")
             onNodeWithTag(supertrend).assertIsDisplayed()
@@ -75,15 +91,20 @@ class IndicatorPickerUiTest {
         openPicker()
         onNodeWithTag("indicator-section-built-in").performClick()
         onNodeWithTag("indicator-search").performTextInput("MACD")
-        val macd = onNodeWithTag("add-indicator-MACD").assertIsDisplayed()
+        val id = "moving-average-convergence-divergence"
+        val tag = "add-bundled-pine-$id"
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+        val macd = onNodeWithTag(tag).assertIsDisplayed()
+        onNodeWithTag("add-indicator-MACD").assertDoesNotExist()
         assertTrue(onNodeWithTag("indicator-section-built-in").fetchSemanticsNode().boundsInRoot.right <
             macd.fetchSemanticsNode().boundsInRoot.left)
-        onNodeWithTag("favorite-indicator-MACD").performClick()
+        onNodeWithTag("favorite-bundled-pine-$id").performClick()
+        waitUntil(timeoutMillis = 5_000) { id in library.settings.value.bundledPineFavorites }
         onNodeWithTag("indicator-section-favorites").performClick()
         onNodeWithTag("indicator-search").performTextInput("MACD")
-        onNodeWithTag("add-indicator-MACD").performClick()
+        onNodeWithTag(tag).performClick()
         waitUntil(timeoutMillis = 5_000) { chart.settings.value.indicators.size == 1 }
-        assertEquals("MACD", chart.settings.value.indicators.single().kind.name)
+        assertEquals("Moving average convergence divergence", chart.settings.value.indicators.single().indicatorTitle())
     }
 
     @Test fun phoneInstallsAPineLibraryAndAddsAnIndicatorThatImportsIt() = runDesktopComposeUiTest(width = 360, height = 640) {

@@ -23,7 +23,8 @@ concurrency:
 env:
   # The daemon buys nothing on a runner that is thrown away afterwards.
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  BUNDLE_REPLAY_DATA: ${{ github.repository == 'Mind2Money/UniTrading' && startsWith(github.ref, 'refs/tags/v') }}
+  MOBILE_192_VERIFICATION: ${{ github.repository == 'Mind2Money/UniTrading' && github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Merge PR #36 for v1.9.2 mobile verification') }}
+  BUNDLE_REPLAY_DATA: ${{ github.repository == 'Mind2Money/UniTrading' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Merge PR #36 for v1.9.2 mobile verification'))) }}
   ANDROID_191_REFRESH: ${{ github.event_name == 'push' && github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Publish UniTrading v1.9.1 Android refresh') }}
 
 jobs:
@@ -104,7 +105,7 @@ jobs:
             extra+=("-PreplayAssetsDir=$GITHUB_WORKSPACE/build/replay-assets")
           fi
           tasks=(:androidApp:assembleStandardRelease)
-          if [ "$ANDROID_191_REFRESH" = 'true' ]; then
+          if [ "$ANDROID_191_REFRESH" = 'true' ] || [ "$MOBILE_192_VERIFICATION" = 'true' ]; then
             tasks+=(:androidApp:assembleGeckoRelease)
           fi
           ./gradlew "${tasks[@]}" "${extra[@]}"
@@ -139,6 +140,8 @@ jobs:
           fi
           if [ "$ANDROID_191_REFRESH" = 'true' ]; then
             test "$version_name" = '1.9.1'
+          fi
+          if [ "$ANDROID_191_REFRESH" = 'true' ] || [ "$MOBILE_192_VERIFICATION" = 'true' ]; then
             expected_package="package: name='com.unitrading.demo' versionCode='$version_code' versionName='$version_name'"
             printf '%s\n' "$badging" | grep -F "$expected_package"
             webview=androidApp/build/outputs/apk/gecko/release/androidApp-gecko-release-unsigned.apk
@@ -212,7 +215,7 @@ jobs:
             args+=(--key-pass env:KEY_PASSWORD)
           fi
           suffixes=('')
-          if [ "$ANDROID_191_REFRESH" = 'true' ]; then
+          if [ "$ANDROID_191_REFRESH" = 'true' ] || [ "$MOBILE_192_VERIFICATION" = 'true' ]; then
             suffixes+=(-webview)
           fi
           for suffix in "${suffixes[@]}"; do
@@ -223,7 +226,7 @@ jobs:
             "$build_tools/apksigner" "${args[@]}" --out "$signed" "$unsigned"
             verification="$("$build_tools/apksigner" verify --print-certs "$signed")"
             printf '%s\n' "$verification" | grep -i 'SHA-256'
-            if [ "$IS_184_REPLACEMENT" = 'true' ] || [ "$ANDROID_191_REFRESH" = 'true' ]; then
+            if [ "$IS_184_REPLACEMENT" = 'true' ] || [ "$ANDROID_191_REFRESH" = 'true' ] || [ "$MOBILE_192_VERIFICATION" = 'true' ] || [ "$GITHUB_REF" = 'refs/tags/v1.9.2' ]; then
               if ! printf '%s\n' "$verification" | grep -iF 'certificate SHA-256 digest: 4a917098769ddad03b449cee55a7a27bff92bb77ada578163dea229b4861d376' >/dev/null; then
                 echo '::error::APK 签名证书与现有发布包不一致'
                 exit 1
@@ -453,6 +456,7 @@ jobs:
         run: python3 scripts/release-replay-data.py stage build/replay-assets/replay-data
 
       - name: Build unsigned iOS device app
+        id: ipa
         run: |
           set -euo pipefail
           xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Release \
@@ -463,6 +467,7 @@ jobs:
           test -d "$app/PlugIns/UniTradingWidgets.appex"
           version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")"
           test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::iOS version $version does not match tag $GITHUB_REF_NAME"
             exit 1
@@ -482,6 +487,19 @@ jobs:
           name: UniTrading-ios-unsigned
           path: dist/*-ios-unsigned.ipa
           if-no-files-found: error
+
+      - name: Check iOS startup and login window on the simulator
+        if: env.MOBILE_192_VERIFICATION == 'true'
+        env:
+          IOS_ARTIFACT_DIR: ${{ runner.temp }}/ios-release-verification
+        run: bash scripts/test-ios.sh
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && env.MOBILE_192_VERIFICATION == 'true'
+        with:
+          name: UniTrading-ios-simulator-login-logs
+          path: ${{ runner.temp }}/ios-release-verification/*.log
+          if-no-files-found: warn
 
   # ─── GitHub Release（仅 v* tag）──────────────────────────────────────────────
   # Runs once every package exists. The notes come from docs/release-notes.md and
@@ -535,7 +553,7 @@ jobs:
           VERSION_NAME: ${{ needs.build-android.outputs.version_name }}
         run: |
           set -euo pipefail
-          if [ "$TAG" = "v1.8.4" ] || [ "$TAG" = "v1.8.5" ] || [ "$TAG" = "v1.9.1" ]; then
+          if [ "$TAG" = "v1.8.4" ] || [ "$TAG" = "v1.8.5" ] || [ "$TAG" = "v1.9.1" ] || [ "$TAG" = "v1.9.2" ]; then
             python3 scripts/release-notes.py "$TAG" > release-notes.md
           else
             python3 scripts/release-notes.py "$TAG" --commits > release-notes.md
@@ -623,6 +641,7 @@ jobs:
     if: >-
       !cancelled() && github.event_name == 'push' &&
       needs.build-android.outputs.android_191_refresh != 'true' &&
+      !(github.ref_type == 'branch' && needs.build-android.outputs.version_name == '1.9.2') &&
       (github.ref == 'refs/heads/main' ||
        github.ref == 'refs/heads/master' ||
        startsWith(github.ref, 'refs/tags/v')) &&

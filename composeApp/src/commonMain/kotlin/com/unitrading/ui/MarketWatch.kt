@@ -2,6 +2,7 @@ package com.unitrading.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -11,6 +12,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
@@ -61,6 +66,8 @@ internal fun MarketWatch(
     var retry by remember(plugin) { mutableIntStateOf(0) }
     var refreshing by remember(plugin) { mutableStateOf(false) }
     var refreshError by remember(plugin) { mutableStateOf<String?>(null) }
+    val binding = plugin.continuousContractBinding
+    var bindingSymbol by remember(plugin) { mutableStateOf<String?>(null) }
     val refreshScope = rememberCoroutineScope()
     val remote = plugin.descriptor.environment != BrokerEnvironment.LOCAL_DEMO
     var clockMs by remember(plugin) { mutableLongStateOf(Clock.System.now().toEpochMilliseconds()) }
@@ -202,7 +209,8 @@ internal fun MarketWatch(
                             val status = marketSessionState(instrument, quote, market.connected, statusNow, if (remote) connectedAt else statusNow)
                             MarketQuoteRow(instrument, quote,
                                 activity[instrument.priceSymbol] ?: MarketActivity(), symbol == selected,
-                                connected = market.connected, sessionState = status, onClick = { onSymbol(symbol) })
+                                connected = market.connected, sessionState = status, onClick = { onSymbol(symbol) },
+                                onBind = if (instrument.isContinuous && binding != null) ({ bindingSymbol = symbol }) else null)
                         }
                     } else Text("$symbol · 等待合约加载", Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = colors.Muted, style = type.bodySmall)
                 }
@@ -210,6 +218,12 @@ internal fun MarketWatch(
         }
         refreshError?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colors.Loss, style = type.bodySmall) }
         saveError?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colors.Loss, style = type.bodySmall) }
+    }
+    bindingSymbol?.let { symbol ->
+        if (binding != null) ContinuousContractBindingDialog(
+            binding, symbol, catalog.instruments.firstOrNull { it.symbol == symbol }?.executionSymbol,
+            onDismiss = { bindingSymbol = null },
+        )
     }
 }
 
@@ -234,6 +248,7 @@ internal fun watchSubtitle(instrument: Instrument): String {
     if (!instrument.isContinuous) return instrument.name
     val contract = instrument.executionSymbol ?: instrument.quoteSymbol ?: return "连续 · ${instrument.executionLabel}"
     return "连续 · $contract" + when {
+        instrument.tradeSymbolStatus == "手动绑定" -> " · 手动绑定"
         instrument.executionSymbol != null -> ""
         instrument.tradeSymbolStatus?.startsWith("正在核实主力") == true -> " · 核实中"
         instrument.tradeSymbolStatus?.startsWith("收盘价匹配") == true -> ""
@@ -259,7 +274,7 @@ private data class ActivityMarker(val label: String, val count: Int, val color: 
 internal fun MarketQuoteRow(
     instrument: Instrument, quote: Quote?, activity: MarketActivity, selected: Boolean,
     connected: Boolean = true, sessionState: MarketSessionState = if (!connected) MarketSessionState.DISCONNECTED else if (quote != null) MarketSessionState.OPEN else MarketSessionState.WAITING,
-    onClick: () -> Unit,
+    onClick: () -> Unit, onBind: (() -> Unit)? = null,
 ) {
     val colors = TradingColors
     val markers = listOf(
@@ -285,9 +300,23 @@ internal fun MarketQuoteRow(
     }
     val type = MaterialTheme.typography
     val (dailyChange, dailyDirection) = marketChangePercent(if (connected) quote else null)
+    val latestBind by rememberUpdatedState(onBind)
+    val contextClick = if (onBind == null) Modifier else Modifier.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed && event.changes.none { it.isConsumed }) {
+                    event.changes.forEach { it.consume() }
+                    latestBind?.invoke()
+                }
+            }
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxWidth().testTag("symbol-${instrument.symbol}")
         .background(if (selected) colors.Selection else Color.Transparent)
-        .clickable(onClickLabel = "打开 ${instrument.symbol} 图表", onClick = onClick)
+        .then(contextClick)
+        .combinedClickable(onClickLabel = "打开 ${instrument.symbol} 图表", onClick = onClick,
+            onLongClickLabel = if (onBind != null) "手动绑定到期合约" else null, onLongClick = onBind)
         .semantics { stateDescription = activity.description; this.selected = selected }) {
         val stacked = maxWidth < 280.dp || LocalDensity.current.fontScale > 1.15f
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {

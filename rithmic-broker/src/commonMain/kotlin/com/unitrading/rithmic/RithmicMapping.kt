@@ -1,6 +1,7 @@
 package com.unitrading.rithmic
 
 import com.unitrading.broker.*
+import kotlinx.datetime.LocalDate
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -67,6 +68,12 @@ internal fun mapInstrument(data: ProtoMessage): RithmicSpec? = runCatching {
     require(tickValue > 0)
     val name = data.str(Rf.SYMBOL_NAME)?.trim()?.takeIf { it.isNotEmpty() } ?: symbol
     val expiration = data.str(Rf.EXPIRATION_DATE)?.trim()?.takeIf { it.isNotEmpty() }
+    val expirationDate = expiration?.takeIf { it.length == 8 && it != "20991231" }?.let { value ->
+        val year = value.substring(0, 4).toIntOrNull() ?: return@let null
+        val month = value.substring(4, 6).toIntOrNull() ?: return@let null
+        val day = value.substring(6, 8).toIntOrNull() ?: return@let null
+        runCatching { LocalDate(year, month, day) }.getOrNull()
+    }
     val productCode = data.str(Rf.PRODUCT_CODE)?.trim()?.takeIf { it.isNotEmpty() }
     val tradable = data.str(Rf.IS_TRADABLE)?.trim()?.lowercase()
     require(tradable == null || tradable.isEmpty() || tradable == "true" || tradable == "1" || tradable == "yes")
@@ -75,7 +82,7 @@ internal fun mapInstrument(data: ProtoMessage): RithmicSpec? = runCatching {
             minLotsHundredths = 100, maxLotsHundredths = Int.MAX_VALUE.toLong() * 100, lotStepHundredths = 100,
             minStopTicks = 1, currency = currency, quantityUnit = "张", quantityDecimals = 0,
             displayPriceDecimals = scale.decimals, estimatesIncludeFees = false,
-            futures = FuturesContractSpec(productCode, exchange, pointValue)),
+            futures = FuturesContractSpec(productCode, exchange, pointValue, expirationDate)),
         exchange, scale, productCode, expiration)
 }.getOrNull()
 

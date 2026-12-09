@@ -1,5 +1,6 @@
 package com.unitrading.broker
 
+import kotlinx.datetime.LocalDate
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -59,7 +60,13 @@ data class Timeframe private constructor(val seconds: Int) {
 }
 
 @Serializable
-data class FuturesContractSpec(val productCode: String?, val exchange: String?, val pointValue: Double)
+data class FuturesContractSpec(
+    val productCode: String?,
+    val exchange: String?,
+    val pointValue: Double,
+    /** Expiration date reported by broker reference data, in the exchange calendar. */
+    val expirationDate: LocalDate? = null,
+)
 
 @Serializable
 data class Instrument(

@@ -27,16 +27,16 @@ internal fun taReferenceCandles(count: Int): List<Candle> {
 }
 
 /** Direct window scans and reference equations, independent of the interpreter's rolling state. */
-internal class PineTaReference(private val candles: List<Candle>) {
+internal class PineTaReference(private val candles: List<Candle>, includeMissing: Boolean = true) {
     private val count = candles.size
     private val open = series { candles[it].open / 100.0 }
     private val close = series { candles[it].close / 100.0 }
     private val high = series { candles[it].high / 100.0 }
     private val low = series { candles[it].low / 100.0 }
     private val volume = series { candles[it].volume?.toDouble() ?: Double.NaN }
-    private val x = series { if (it % 13 in 4..5) Double.NaN else close[it] }
-    private val y = series { if (it % 17 == 7) Double.NaN else open[it] }
-    private val integers = series { if (it % 13 == 4) Double.NaN else (it % 7 - 3).toDouble() }
+    private val x = series { if (includeMissing && it % 13 in 4..5) Double.NaN else close[it] }
+    private val y = series { if (includeMissing && it % 17 == 7) Double.NaN else open[it] }
+    private val integers = series { if (includeMissing && it % 13 == 4) Double.NaN else (it % 7 - 3).toDouble() }
     private val typicalPrice = series { (high[it] + low[it] + close[it]) / 3 }
     private val strictRange = series {
         if (it == 0) Double.NaN else maxOf(high[it] - low[it], abs(high[it] - close[it - 1]), abs(low[it] - close[it - 1]))

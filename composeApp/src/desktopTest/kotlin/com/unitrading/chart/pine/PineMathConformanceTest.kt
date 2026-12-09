@@ -11,6 +11,20 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
+internal const val pineMathGoldenResource = "/pine-v6/math-tradingview-v6.txt"
+internal val pineMathGoldenExpressions = listOf(
+    "math.abs(number=x)", "math.acos(angle=x)", "math.asin(angle=x)", "math.atan(angle=x)",
+    "math.avg(x,-2,3)", "math.ceil(number=x)", "math.cos(angle=x)", "math.exp(number=x)",
+    "math.floor(number=x)", "math.log(number=x)", "math.log10(number=x)", "math.max(x,-2,3)",
+    "math.min(x,-2,3)", "math.pow(base=x,exponent=2)", "math.round(number=x)",
+    "math.round(number=x/7,precision=3)", "math.round_to_mintick(number=x*syminfo.mintick)",
+    "math.sign(number=x)", "math.sin(angle=x)", "math.sqrt(number=x)", "math.sum(source=s,length=length)",
+    "math.tan(angle=x)", "math.todegrees(radians=x)", "math.toradians(degrees=x)",
+    "math.pi", "math.e", "math.phi", "math.rphi", "math.round(1.234567890123456,100)",
+    "math.round(1.005,2)", "math.round(1.234567890123456,16)", "math.round(1.234567890123456,17)",
+    "math.random(min=2,max=3,seed=7)", "math.random(min=2,max=3,seed=7)",
+)
+
 class PineMathConformanceTest {
     private val instrument = Instrument("MATH", "Math", "Fixture", 5, tickSize = 1, tickValueMicrosPerLot = 1)
     private fun bars(count: Int) = List(count) { i -> Candle(i * 60_000L, 100, 100, 100, 100, 1) }
@@ -20,25 +34,17 @@ class PineMathConformanceTest {
         runPine(compilePine(source(body)), bars(count), symbol, Timeframe.M1)
 
     @Test fun allMathBuiltinsMatchTradingViewPineLogs() {
-        val expressions = listOf(
-            "math.abs(number=x)", "math.acos(angle=x)", "math.asin(angle=x)", "math.atan(angle=x)",
-            "math.avg(x,-2,3)", "math.ceil(number=x)", "math.cos(angle=x)", "math.exp(number=x)",
-            "math.floor(number=x)", "math.log(number=x)", "math.log10(number=x)", "math.max(x,-2,3)",
-            "math.min(x,-2,3)", "math.pow(base=x,exponent=2)", "math.round(number=x)",
-            "math.round(number=x/7,precision=3)", "math.round_to_mintick(number=x*syminfo.mintick)",
-            "math.sign(number=x)", "math.sin(angle=x)", "math.sqrt(number=x)", "math.sum(source=s,length=length)",
-            "math.tan(angle=x)", "math.todegrees(radians=x)", "math.toradians(degrees=x)",
-            "math.pi", "math.e", "math.phi", "math.rphi", "math.round(1.234567890123456,100)",
-            "math.round(1.005,2)", "math.round(1.234567890123456,16)", "math.round(1.234567890123456,17)",
-            "math.random(min=2,max=3,seed=7)", "math.random(min=2,max=3,seed=7)",
-        )
+        val expressions = pineMathGoldenExpressions
         val supported = (pineFunctionSignatures.keys + pineConstants.keys).filter { it.startsWith("math.") }.toSet()
         assertEquals(28, supported.size)
         assertEquals(supported, expressions.map { it.substringBefore('(') }.toSet())
-        val rows = assertNotNull(javaClass.getResourceAsStream("/pine-v6/math-tradingview-v6.txt")).use { input ->
+        val rows = assertNotNull(javaClass.getResourceAsStream(pineMathGoldenResource)).use { input ->
             input.bufferedReader().readLines().filter { it.startsWith("UNIMATH1|") }.map { it.split('|') }
         }
         assertEquals(12, rows.size)
+        for (column in expressions.indices)
+            assertTrue(rows.any { it.getOrNull(column + 3)?.toDoubleOrNull()?.isFinite() == true },
+                "Missing finite TradingView sample for ${expressions[column]}")
         val setup = """
             n = bar_index
             x = switch n % 12
@@ -191,6 +197,28 @@ class PineMathConformanceTest {
         compare(0.7306990420600421, evaluate(up), "first draw in the up branch")
         compare(0.7306990420600421, evaluate(down), "first draw in the down branch")
         compare(0.7491696031336331, evaluate(up), "second draw in the up branch")
+    }
+
+    @Test fun aDynamicSeedInitializesEachCallSiteOnlyAtItsFirstExecution() {
+        val script = compilePine(source("""
+            int seed = bar_index % 2 == 0 ? 7 : 1234
+            plot(math.random(0, 1, seed))
+            plot(math.random(0, 1, seed))
+            float late = na
+            if bar_index % 3 == 1
+                late := math.random(0, 1, seed)
+            plot(late)
+        """))
+        val result = runPine(script, bars(60), instrument, Timeframe.M1)
+        val first = java.util.Random(7)
+        val late = java.util.Random(1234)
+        for (index in 0 until 60) {
+            val expected = first.nextDouble()
+            compare(expected, result.plots[0].values[index], "dynamic seed at $index")
+            compare(expected, result.plots[1].values[index], "independent dynamic seed at $index")
+            val value = result.plots[2].values[index]
+            if (index % 3 == 1) compare(late.nextDouble(), value, "late call at $index") else assertTrue(value.isNaN())
+        }
     }
 
     @Test fun longFixedAndVariableSumsMatchAnIndependentWindowAndRealtimeUpdates() {

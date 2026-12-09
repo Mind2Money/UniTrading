@@ -1,0 +1,1302 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © Vulnerable_human_x
+// 'FVG Levels' section (chart TF + 2 higher TFs, nearest unfilled FVGs only) added 2026-11-17
+// Settings translated to Chinese 2026-11-17
+
+// Modified: Pine v6 compatibility and drawing-state corrections, 2026-12-08.
+//@version=6
+indicator('ICT - GAPS, Volume & Price Imbalances', shorttitle = 'ICT-VHX', overlay = true, max_boxes_count = 500, max_lines_count = 500, behind_chart = true, dynamic_requests = true)
+
+
+// ---- 中文选项 -> Pine 常量 ----
+f_ls(string s) =>
+    s == '点线' ? line.style_dotted : s == '实线' ? line.style_solid : line.style_dashed
+f_size(string s) =>
+    s == '极小' ? size.tiny : s == '小' ? size.small : s == '中' ? size.normal : s == '大' ? size.large : s == '特大' ? size.huge : size.auto
+f_halign(string s) =>
+    s == '左' ? text.align_left : s == '右' ? text.align_right : text.align_center
+f_valign(string s) =>
+    s == '上' ? text.align_top : s == '下' ? text.align_bottom : text.align_center
+
+
+//Volume Imbalance
+grpVi = '成交量失衡 (VI)'
+vitype = input.string('经典 (Classic)', 'VI 类型', options = ['无', '经典 (Classic)', '进阶 (Advanced)'], group = grpVi, tooltip = '经典：只识别一种实体缺口；进阶：识别所有实体缺口变体。')
+
+bool classicvi = vitype == '经典 (Classic)'
+bool advancedvi = vitype == '进阶 (Advanced)'
+
+bullimbalance = input.color(color.new(#00e640, 90), '看涨 VI', group = grpVi, inline = '1')
+bearimbalance = input.color(color.new(#e30000, 90), '看跌 VI', group = grpVi, inline = '1')
+viMaxBoxSet = input.int(defval = 8, title = '最多显示数量', minval = 1, maxval = 100, group = grpVi, tooltip = '最少 1，最多 100')
+vimitigationtype = input.string(defval = '吞没 (Engulf)', title = 'VI 失效方式', options = ['吞没 (Engulf)', '触及 (Mitigate)'], group = grpVi, tooltip = '吞没：K 线实体收盘到看涨 VI 下方 / 看跌 VI 上方才算失效。触及：价格碰到即失效。')
+extendvibox = input.bool(true, title = '延伸未失效的 VI', group = grpVi)
+extendallvis = input.bool(false, title = '延伸所有 VI', group = grpVi)
+viLabelOn = input.bool(true, 'VI 文字', inline = 'vil', group = grpVi)
+viLabelSizeIn = input.string('极小', '大小', options = ['特大', '大', '中', '小', '极小', '自动'], inline = 'vil', group = grpVi)
+viLabelColor = input.color(color.rgb(161, 163, 171), '', inline = 'vil', group = grpVi, tooltip = 'VI 文字单独设置，不受「框样式」里的文字大小 / 颜色影响。')
+viLabelHIn = input.string('居中', 'VI 文字对齐  水平', options = ['左', '居中', '右'], inline = 'vila', group = grpVi)
+viLabelVIn = input.string('居中', '垂直', options = ['上', '居中', '下'], inline = 'vila', group = grpVi)
+viLabelSize = f_size(viLabelSizeIn)
+viLabelH = f_halign(viLabelHIn)
+viLabelV = f_valign(viLabelVIn)
+
+//Gaps
+grpGap = '缺口 (GAP)'
+gaptype = input.string('真缺口 (True GAP)', '缺口类型', options = ['无', '真缺口 (True GAP)', '缺口+低效 (GAP + Inefficiency)'], group = grpGap, tooltip = '真缺口：完全没有买方或卖方成交的价格区间。缺口+低效：同时包括无成交区间，以及只有单边成交的区间（前一根收盘价到当前开盘价之间）。')
+
+
+bool truegap = gaptype == '真缺口 (True GAP)'
+bool gapwithimb = gaptype == '缺口+低效 (GAP + Inefficiency)'
+
+gapcolor = input.color(color.new(#4ec1f7, 90), '缺口颜色', group = grpGap)
+gapsMaxBoxSet = input.int(defval = 7, title = '最多显示数量', minval = 1, maxval = 100, group = grpGap, tooltip = '最少 1，最多 100')
+cegap = input.bool(true, title = '缺口中线 (C.E.)', group = grpGap)
+cegaplinetypeIn = input.string('虚线', '中线线型', options = ['虚线', '点线', '实线'], group = grpGap)
+cegaplinetype = f_ls(cegaplinetypeIn)
+gapmitigationtype = input.string(defval = '吞没 (Engulf)', title = '缺口失效方式', options = ['吞没 (Engulf)', '再平衡 (Rebalance)'], group = grpGap, tooltip = '吞没：K 线实体收盘或开盘越过缺口才算失效。再平衡：K 线成交过的部分会随行情从缺口中扣除。')
+extendgapbox = input.bool(true, title = '延伸未失效的缺口', group = grpGap)
+
+//FVG
+grpFvg = 'FVG（原版绘制）'
+
+// Default '无': FVG Levels handles chart-TF FVGs (8 total level boxes by default).
+fvgtype = input.string('无', 'FVG 类型', options = ['无', '普通 (Normal)', '流动性空白 (Liquidity Void)'], inline = '18', group = grpFvg, tooltip = '连续形成的多个 FVG 合称流动性空白。默认为「无」，因为下方「FVG 多周期层级」已负责当前周期 FVG。')
+showifvg = input.bool(false, '隐含 FVG (Implied)', inline = '19', group = grpFvg)
+Inversefvgmode = input.bool(false, '反转 FVG (Inverse)', group = grpFvg, inline = '19', tooltip = '反转 FVG 需要把 FVG 失效方式设为「吞没」才会生效。')
+
+bool plotFVG = fvgtype == '普通 (Normal)'
+bool liquidityvoidmode = fvgtype == '流动性空白 (Liquidity Void)'
+
+fvgBullColor = input.color(defval = color.new(color.green, 90), title = '看涨 FVG', inline = '1', group = grpFvg)
+fvgBearColor = input.color(defval = color.new(color.red, 90), title = '看跌 FVG', inline = '1', group = grpFvg)
+
+ifvgBullColor = input.color(defval = color.new(color.green, 90), title = '看涨隐含 FVG', inline = '3', group = grpFvg)
+ifvgBearColor = input.color(defval = color.new(color.red, 90), title = '看跌隐含 FVG', inline = '3', group = grpFvg)
+
+buinvfvgcolor = input.color(defval = color.new(#fbc02d, 94), title = '看涨反转 FVG', inline = '4', group = grpFvg)
+beinvfvgcolor = input.color(defval = color.new(#fbc02d, 94), title = '看跌反转 FVG', inline = '4', group = grpFvg)
+
+fvgMaxBoxSet = input.int(defval = 15, title = 'FVG / 隐含 FVG 数量上限', minval = 1, maxval = 100, group = grpFvg, tooltip = '最少 1，最多 100')
+invfvgMaxBoxSet = input.int(defval = 4, title = '反转 FVG 数量上限', minval = 1, maxval = 100, group = grpFvg, tooltip = '最少 1，最多 100')
+fvgmitigationtype = input.string(defval = '吞没 (Engulf)', title = 'FVG / 流动性空白 失效方式', options = ['吞没 (Engulf)', '触及 (Mitigate)', '再平衡 (Rebalance)'], group = grpFvg, tooltip = '吞没：K 线实体收盘到看涨 FVG 下方 / 看跌 FVG 上方才算失效。')
+ifvgmitigationtype = input.string(defval = '吞没 (Engulf)', title = '隐含 FVG 失效方式', options = ['吞没 (Engulf)', '触及 (Mitigate)'], group = grpFvg, tooltip = '吞没：K 线实体收盘到看涨 FVG 下方 / 看跌 FVG 上方才算失效。')
+cefvg = input.bool(true, title = 'FVG 中线 (C.E.)', group = grpFvg)
+celinetypeIn = input.string('虚线', '中线线型', options = ['虚线', '点线', '实线'], group = grpFvg)
+celinetype = f_ls(celinetypeIn)
+cetransparency = input.int(50, title = '中线透明度', minval = 0, maxval = 100, group = grpFvg)
+extendfvgbox = input.bool(true, title = '延伸所有未失效的框', group = grpFvg)
+
+
+//FVG Levels: chart TF + 2 higher TFs, nearest non-invalidated FVGs (8 by default)
+grpLv = 'FVG 多周期层级（当前 + 2 个高周期）'
+lvOn0 = input.bool(true, '当前周期', inline = 'lv0', group = grpLv)
+lvUp0N = input.int(2, '上方', minval = 0, maxval = 10, inline = 'lv0', group = grpLv)
+lvDn0N = input.int(2, '下方', minval = 0, maxval = 10, inline = 'lv0', group = grpLv, tooltip = '显示离当前价格最近的上方 / 下方 FVG 数量（0 = 该方向不显示）。')
+lvOn1 = input.bool(true, '高周期 1', inline = 'lv1', group = grpLv)
+lvTf1In = input.timeframe('', '', inline = 'lv1', group = grpLv)
+lvUp1N = input.int(1, '上方', minval = 0, maxval = 10, inline = 'lv1', group = grpLv)
+lvDn1N = input.int(1, '下方', minval = 0, maxval = 10, inline = 'lv1', group = grpLv, tooltip = '周期选「图表」= 自动：1m/3m 图 -> 5m，5m -> 15m，15m -> 1H，1H -> 4H，4H -> 日线。必须高于当前图表周期，否则跳过。\n上方 / 下方 = 显示离价格最近的 FVG 数量。')
+lvOn2 = input.bool(true, '高周期 2', inline = 'lv2', group = grpLv)
+lvTf2In = input.timeframe('', '', inline = 'lv2', group = grpLv)
+lvUp2N = input.int(1, '上方', minval = 0, maxval = 10, inline = 'lv2', group = grpLv)
+lvDn2N = input.int(1, '下方', minval = 0, maxval = 10, inline = 'lv2', group = grpLv, tooltip = '周期选「图表」= 自动：比高周期 1 再高一级（例如 1m 图 -> 5m -> 15m）。\n上方 / 下方 = 显示离价格最近的 FVG 数量。')
+lvDelIn = input.string('同周期实体收盘穿过', 'FVG 删除条件', options = ['同周期实体收盘穿过', '影线完全回补'], group = grpLv, tooltip = '同周期实体收盘穿过：只有该 FVG 所属周期的 K 线收盘价越过 FVG 远端才删除（看涨 FVG 收在下沿之下 / 看跌 FVG 收在上沿之上），影线扫过不删除。例：5m 图上的 15m FVG 要等 15m K 线收盘穿过；5m FVG 要等 5m K 线收盘穿过。\n影线完全回补：任何 K 线影线碰到 FVG 远端即删除。')
+lvDelBody = lvDelIn == '同周期实体收盘穿过'
+lvBull = input.color(color.new(#089981, 0), '看涨', inline = 'lvc', group = grpLv)
+lvBear = input.color(color.new(#f23645, 0), '看跌', inline = 'lvc', group = grpLv, tooltip = '基础颜色。填充透明度按层级递进：当前周期最淡，高周期 2 最深。')
+lvB0StyleIn = input.string('点线', '当前周期 边框', options = ['虚线', '点线', '实线'], inline = 'lvb0', group = grpLv)
+lvB0W = input.int(1, '宽', minval = 0, maxval = 4, inline = 'lvb0', group = grpLv)
+lvB0T = input.int(70, '透明度', minval = 0, maxval = 100, inline = 'lvb0', group = grpLv)
+lvB1StyleIn = input.string('虚线', '高周期 1 边框', options = ['虚线', '点线', '实线'], inline = 'lvb1', group = grpLv)
+lvB1W = input.int(1, '宽', minval = 0, maxval = 4, inline = 'lvb1', group = grpLv)
+lvB1T = input.int(45, '透明度', minval = 0, maxval = 100, inline = 'lvb1', group = grpLv)
+lvB2StyleIn = input.string('实线', '高周期 2 边框', options = ['虚线', '点线', '实线'], inline = 'lvb2', group = grpLv)
+lvB2W = input.int(2, '宽', minval = 0, maxval = 4, inline = 'lvb2', group = grpLv)
+lvB2T = input.int(15, '透明度', minval = 0, maxval = 100, inline = 'lvb2', group = grpLv, tooltip = '每个层级的框边框：线型、宽度（0 = 不显示边框）、透明度（0 = 不透明，100 = 完全透明）。')
+lvLabelAtr = input.float(0.6, '框高度 < x 倍 ATR(14) 时隐藏周期文字', minval = 0, step = 0.1, group = grpLv, tooltip = 'Pine 无法测量像素，所以用框高度与当前周期 ATR(14) 比较。文字仍和窄框重叠时调大此值。')
+lvCE = input.bool(true, '中线 (C.E.)', inline = 'lvce', group = grpLv)
+lvCEStyleIn = input.string('虚线', '', options = ['虚线', '点线', '实线'], inline = 'lvce', group = grpLv)
+lvCEWidth = input.int(1, '宽', minval = 1, maxval = 4, inline = 'lvce', group = grpLv, tooltip = '每个 FVG 框的 50% 线。颜色与该层级的边框颜色一致。')
+lvCEStyle = f_ls(lvCEStyleIn)
+lvB0Style = f_ls(lvB0StyleIn)
+lvB1Style = f_ls(lvB1StyleIn)
+lvB2Style = f_ls(lvB2StyleIn)
+
+
+//Box Styling
+grpBox = '框样式'
+BoxBorderIn = input.string(defval = '实线', title = '边框线型', options = ['虚线', '点线', '实线'], group = grpBox, tooltip = '适用于原版 VI / 缺口 / FVG 框。')
+BoxBorder = f_ls(BoxBorderIn)
+BorderTransparency = input.int(defval = 85, title = '边框透明度', minval = 0, maxval = 100, group = grpBox)
+HighlightBox = input.bool(defval = true, title = '高亮框', group = grpBox, tooltip = '价格进入框内时高亮该框')
+Highlightboxtransparancy = input.int(80, '高亮背景透明度', minval = 0, maxval = 100, group = grpBox, tooltip = '价格在框内时的背景透明度')
+Highlightboxbordertransparancy = input.int(67, '高亮边框透明度', minval = 0, maxval = 100, group = grpBox, tooltip = '价格在框内时的边框透明度')
+plotBoxLabel = input.bool(defval = true, title = '显示文字标签', group = grpBox)
+BoxLabelSizeIn = input.string(defval = '极小', title = '文字大小（缺口 / FVG）', options = ['特大', '大', '小', '极小', '自动', '中'], group = grpBox)
+BoxLabelSize = f_size(BoxLabelSizeIn)
+BoxLabelColor = input.color(defval = color.rgb(161, 163, 171), title = '文字颜色', group = grpBox)
+labelhalignIn = input.string('居中', '文字水平对齐', options = ['居中', '右', '左'],  group = grpBox)
+labelhalign = f_halign(labelhalignIn)
+labelvalignIn = input.string('居中', '文字垂直对齐', options = ['上', '居中', '下'],  group = grpBox)
+labelvalign = f_valign(labelvalignIn)
+
+
+grpMit = '已失效框样式'
+filterMitBOX = input.bool(defval = true, title = '已失效框变色', group = grpMit)
+mitBOXColor = input.color(defval = color.new(color.gray, 92), title = '已失效框颜色', group = grpMit, tooltip = '透明度设为 100 可让已失效的框直接隐藏')
+MitBoxLabelColor = input.color(defval = color.rgb(161, 163, 171, 88), title = '已失效框文字颜色', group = grpMit)
+
+bool buimpfvgtouch = false
+bool beimpfvgtouch = false
+bool bufvgtouch = false
+bool befvgtouch = false
+bool buvitouch = false
+bool bevitouch = false
+bool bugaptouch = false
+bool begaptouch = false
+bool buinvfvgtouch = false
+bool beinvfvgtouch = false
+
+bool isbuinversefvg = false
+bool isbeinversefvg = false
+
+var int _fvg = 2
+var int _vi = 3
+
+
+// ---- 绘图对象预算：多周期层级优先，原版各组按比例分配（每方向） ----
+// Reserve all requested level boxes, plus headroom for temporary copies.
+int lvReserve = (lvOn0 ? lvUp0N + lvDn0N : 0) + (lvOn1 ? lvUp1N + lvDn1N : 0) + (lvOn2 ? lvUp2N + lvDn2N : 0)
+bool legacyFvgOn = plotFVG or liquidityvoidmode or Inversefvgmode
+int legacyRequested = 2 * ((classicvi or advancedvi ? viMaxBoxSet : 0) + (truegap or gapwithimb ? gapsMaxBoxSet : 0) + (legacyFvgOn ? fvgMaxBoxSet : 0) + (showifvg ? fvgMaxBoxSet : 0) + (Inversefvgmode ? invfvgMaxBoxSet : 0))
+float legacyScale = math.min(1.0, (500.0 - lvReserve - 12) / math.max(legacyRequested, 1))
+int viCap = math.max(1, int(math.floor(viMaxBoxSet * legacyScale)))
+int gapCap = math.max(1, int(math.floor(gapsMaxBoxSet * legacyScale)))
+int fvgCap = math.max(1, int(math.floor(fvgMaxBoxSet * legacyScale)))
+int invCap = math.max(1, int(math.floor(invfvgMaxBoxSet * legacyScale)))
+
+var array<box> _bearBoxesFVG = array.new_box()
+var array<box> _bullBoxesFVG = array.new_box()
+var array<box> _gapsboxesbu = array.new_box()
+var array<box> _gapsboxesbe = array.new_box()
+var array<box> _bullishvi = array.new_box()
+var array<box> _bearishvi = array.new_box()
+var array<box> _bullishifvg = array.new_box()
+var array<box> _bearishifvg = array.new_box()
+var array<line> _bufvgce = array.new_line()
+var array<line> _befvgce = array.new_line()
+var array<box> bearInvFVG = array.new_box()
+var array<box> bullInvFVG = array.new_box()
+var array<line> buinvfvgce = array.new_line()
+var array<line> beinvfvgce = array.new_line()
+var array<line> bugapce = array.new_line()
+var array<line> begapce = array.new_line()
+
+
+// ---- 可选中线与成对数组管理 ----
+f_deleteLine(line id) =>
+    if not na(id)
+        line.delete(id)
+
+f_copyLine(line id) =>
+    line result = na
+    if not na(id)
+        result := line.copy(id)
+    result
+
+f_pushPair(array<box> boxes, array<line> mids, box b, line mid, int cap) =>
+    while array.size(boxes) >= cap
+        box.delete(array.shift(boxes))
+        f_deleteLine(array.shift(mids))
+    array.push(boxes, b)
+    array.push(mids, mid)
+
+//------function to extend all VIs------------
+_controlBox2(_boxes, _high, _low) =>
+    if array.size(_boxes) > 0
+        for i = array.size(_boxes) - 1 to 0 by 1
+            _box = array.get(_boxes, i)
+            _boxLow = box.get_bottom(_box)
+            _boxHigh = box.get_top(_box)
+            _boxRight = box.get_right(_box)
+            if extendallvis
+                box.set_right(_box, bar_index + 1)
+                //------------
+
+
+//Volume Imbalance
+isBuVItype1(index) =>
+    open[index] > close[index + 1] and low[index] <= high[index + 1] and close[index] > open[index] and close[index + 1] > open[index + 1]
+
+isBeVItype1(index) =>
+    open[index] < close[index + 1] and high[index] >= low[index + 1] and close[index] < open[index] and close[index + 1] < open[index + 1]
+
+isBuVItype2(index) =>
+    open[index] < close[index + 1] and close[index] > open[index] and close[index + 1] > open[index + 1] and high[index] >= low[index + 1] //close[index] > close[index+1]
+
+isBeVItype2(index) =>
+    open[index] > close[index + 1] and close[index] < open[index] and close[index + 1] < open[index + 1] and low[index] <= high[index + 1] //close[index] < close[index+1]
+
+isBuVItype3(index) =>
+    (open[index] > close[index + 1] or open[index] < close[index + 1]) and close[index] > open[index] and close[index + 1] < open[index + 1] and high[index] >= low[index + 1] and low[index] <= high[index + 1]
+
+isBeVItype3(index) =>
+    (open[index] < close[index + 1] or open[index] > close[index + 1]) and close[index] < open[index] and close[index + 1] > open[index + 1] and low[index] <= high[index + 1] and high[index] >= low[index + 1]
+
+
+
+
+//Bullish Volume Imbalance
+if isBuVItype1(0) and (classicvi or advancedvi)
+    box _bullboxVI = na
+    _bullboxVI := box.new(left = bar_index - 1, top = open, right = bar_index + 1, bottom = close[1], bgcolor = bullimbalance, border_style = BoxBorder, border_color = color.new(bullimbalance, BorderTransparency), text = viLabelOn ? 'VI+' : na, text_halign = viLabelH, text_valign = viLabelV, text_size = viLabelSize, text_color = viLabelColor)
+    if array.size(_bullishvi) >= viCap
+        box.delete(array.shift(_bullishvi))
+    array.push(_bullishvi, _bullboxVI)
+
+
+//Bearish Volume Imbalance
+if isBeVItype1(0) and (classicvi or advancedvi)
+    box _bearboxVI = na
+    _bearboxVI := box.new(left = bar_index - 1, top = close[1], right = bar_index + 1, bottom = open, bgcolor = bearimbalance, border_style = BoxBorder, border_color = color.new(bearimbalance, BorderTransparency), text = viLabelOn ? 'VI-' : na, text_halign = viLabelH, text_valign = viLabelV, text_size = viLabelSize, text_color = viLabelColor)
+    if array.size(_bearishvi) >= viCap
+        box.delete(array.shift(_bearishvi))
+    array.push(_bearishvi, _bearboxVI)
+
+
+
+//Bullish Volume Imbalance Type 2
+if isBuVItype2(0) and advancedvi
+    box _bullboxVI = na
+    _bullboxVI := box.new(left = bar_index - 1, top = close[1], right = bar_index + 1, bottom = open, bgcolor = bullimbalance, border_style = BoxBorder, border_color = color.new(bullimbalance, BorderTransparency), text = viLabelOn ? 'VI+' : na, text_halign = viLabelH, text_valign = viLabelV, text_size = viLabelSize, text_color = viLabelColor)
+    if array.size(_bullishvi) >= viCap
+        box.delete(array.shift(_bullishvi))
+    array.push(_bullishvi, _bullboxVI)
+
+
+
+//Bearish Volume Imbalance Type 2
+if isBeVItype2(0) and advancedvi
+    box _bearboxVI = na
+    _bearboxVI := box.new(left = bar_index - 1, top = open, right = bar_index + 1, bottom = close[1], bgcolor = bearimbalance, border_style = BoxBorder, border_color = color.new(bearimbalance, BorderTransparency), text = viLabelOn ? 'VI-' : na, text_halign = viLabelH, text_valign = viLabelV, text_size = viLabelSize, text_color = viLabelColor)
+    if array.size(_bearishvi) >= viCap
+        box.delete(array.shift(_bearishvi))
+    array.push(_bearishvi, _bearboxVI)
+
+
+//Bullish Volume Imbalance Type 3
+if isBuVItype3(0) and advancedvi
+    box _bullboxVI = na
+    _bullboxVI := box.new(left = bar_index - 1, top = math.max(open, close[1]), right = bar_index + 1, bottom = math.min(open, close[1]), bgcolor = bullimbalance, border_style = BoxBorder, border_color = color.new(bullimbalance, BorderTransparency), text = viLabelOn ? 'VI+' : na, text_halign = viLabelH, text_valign = viLabelV, text_size = viLabelSize, text_color = viLabelColor)
+    if array.size(_bullishvi) >= viCap
+        box.delete(array.shift(_bullishvi))
+    array.push(_bullishvi, _bullboxVI)
+
+
+//Bearish Volume Imbalance Type 3
+if isBeVItype3(0) and advancedvi
+    box _bearboxVI = na
+    _bearboxVI := box.new(left = bar_index - 1, top = math.max(open, close[1]), right = bar_index + 1, bottom = math.min(open, close[1]), bgcolor = bearimbalance, border_style = BoxBorder, border_color = color.new(bearimbalance, BorderTransparency), text = viLabelOn ? 'VI-' : na, text_halign = viLabelH, text_valign = viLabelV, text_size = viLabelSize, text_color = viLabelColor)
+    if array.size(_bearishvi) >= viCap
+        box.delete(array.shift(_bearishvi))
+    array.push(_bearishvi, _bearboxVI)
+
+
+
+_controlBox2(_bullishvi, high, low)
+_controlBox2(_bearishvi, high, low)
+
+
+
+
+
+
+//-------------GAP------------------
+// Store only the direction that actually formed; never push an absent box.
+if (truegap or gapwithimb) and (high[1] < low or low[1] > high)
+    if high[1] < low
+        float gapTop = truegap ? low : open
+        float gapBot = truegap ? high[1] : close[1]
+        box gapBox = box.new(left = bar_index - 1, top = gapTop, right = bar_index + 1, bottom = gapBot, bgcolor = gapcolor, border_color = color.new(gapcolor, BorderTransparency), text = plotBoxLabel ? 'GAP+' : na, border_style = BoxBorder, text_halign = labelhalign, text_valign = labelvalign, text_size = BoxLabelSize, text_color = BoxLabelColor)
+        line gapLine = cegap ? line.new(bar_index - 1, math.avg(gapTop, gapBot), bar_index, math.avg(gapTop, gapBot), style = cegaplinetype, color = color.new(gapcolor, cetransparency)) : na
+        f_pushPair(_gapsboxesbu, bugapce, gapBox, gapLine, gapCap)
+    else
+        float gapTop = truegap ? low[1] : close[1]
+        float gapBot = truegap ? high : open
+        box gapBox = box.new(left = bar_index - 1, top = gapTop, right = bar_index + 1, bottom = gapBot, bgcolor = gapcolor, border_color = color.new(gapcolor, BorderTransparency), text = plotBoxLabel ? 'GAP-' : na, border_style = BoxBorder, text_halign = labelhalign, text_valign = labelvalign, text_size = BoxLabelSize, text_color = BoxLabelColor)
+        line gapLine = cegap ? line.new(bar_index - 1, math.avg(gapTop, gapBot), bar_index, math.avg(gapTop, gapBot), style = cegaplinetype, color = color.new(gapcolor, cetransparency)) : na
+        f_pushPair(_gapsboxesbe, begapce, gapBox, gapLine, gapCap)
+
+
+//---------------fvg-------------------
+isFvgUp(index) =>
+    low[index] > high[index + 2] and low[index + 1] <= high[index + 2] and high[index + 1] >= low[index]
+
+isFvgDown(index) =>
+    high[index] < low[index + 2] and high[index] >= low[index + 1] and high[index + 1] >= low[index + 2]
+    //------------------------------------
+
+
+//----------FVG / Liquidity Void----------------
+// Every new FVG is created exactly once. LV mode merges consecutive gaps.
+bool bulv = false
+bool belv = false
+bool fvgUpNow = isFvgUp(0)
+bool fvgDownNow = isFvgDown(0)
+bool fvgUpPrev = isFvgUp(1)
+bool fvgDownPrev = isFvgDown(1)
+
+if legacyFvgOn and fvgUpNow
+    int leftX = bar_index - 2
+    float topY = low
+    float botY = high[2]
+    if liquidityvoidmode and fvgUpPrev and array.size(_bullBoxesFVG) > 0
+        box prevBox = array.last(_bullBoxesFVG)
+        if box.get_right(prevBox) >= bar_index - 1
+            leftX := box.get_left(prevBox)
+            botY := math.min(botY, box.get_bottom(prevBox))
+            box.delete(array.pop(_bullBoxesFVG))
+            f_deleteLine(array.pop(_bufvgce))
+            bulv := true
+    box newBox = box.new(left = leftX, top = topY, right = bar_index, bottom = botY, bgcolor = fvgBullColor, border_color = color.new(fvgBullColor, BorderTransparency), border_style = BoxBorder, border_width = 1, text = plotBoxLabel ? (bulv ? 'LV+' : 'FVG+') : na, text_halign = labelhalign, text_valign = labelvalign, text_size = BoxLabelSize, text_color = BoxLabelColor)
+    float mid = math.avg(topY, botY)
+    line newLine = cefvg ? line.new(leftX, mid, bar_index, mid, style = celinetype, color = color.new(fvgBullColor, cetransparency)) : na
+    f_pushPair(_bullBoxesFVG, _bufvgce, newBox, newLine, fvgCap)
+
+if legacyFvgOn and fvgDownNow
+    int leftX = bar_index - 2
+    float topY = low[2]
+    float botY = high
+    if liquidityvoidmode and fvgDownPrev and array.size(_bearBoxesFVG) > 0
+        box prevBox = array.last(_bearBoxesFVG)
+        if box.get_right(prevBox) >= bar_index - 1
+            leftX := box.get_left(prevBox)
+            topY := math.max(topY, box.get_top(prevBox))
+            box.delete(array.pop(_bearBoxesFVG))
+            f_deleteLine(array.pop(_befvgce))
+            belv := true
+    box newBox = box.new(left = leftX, top = topY, right = bar_index, bottom = botY, bgcolor = fvgBearColor, border_color = color.new(fvgBearColor, BorderTransparency), border_style = BoxBorder, border_width = 1, text = plotBoxLabel ? (belv ? 'LV-' : 'FVG-') : na, text_halign = labelhalign, text_valign = labelvalign, text_size = BoxLabelSize, text_color = BoxLabelColor)
+    float mid = math.avg(topY, botY)
+    line newLine = cefvg ? line.new(leftX, mid, bar_index, mid, style = celinetype, color = color.new(fvgBearColor, cetransparency)) : na
+    f_pushPair(_bearBoxesFVG, _befvgce, newBox, newLine, fvgCap)
+
+
+//-----BULLISH IMPLIED FAIR VALUE GAP---------------//
+isBuIFvg(index) =>
+    high[index] > high[index + 2] and low[index + 2] < low[index] and low[index] <= high[index + 2] and high[index + 2] - math.max(open[index + 2], close[index + 2]) > (math.max(open[index + 2], close[index + 2]) - math.min(open[index + 2], close[index + 2])) / 2 and math.min(open[index], close[index]) - low[index] > (math.max(open[index], close[index]) - math.min(open[index], close[index])) / 2 and low[index] > low[index + 1] and (high[index + 2] + math.max(open[index + 2], close[index + 2])) / 2 < (math.min(open[index], close[index]) + low[index]) / 2 and high[index] > high[index + 1] and close[index + 1] > open[index + 1]
+
+//-----BEARISH IMPLIED FAIR VALUE GAP---------------//
+isBeIFvg(index) =>
+    low[index] < low[index + 2] and high[index + 2] > high[index] and high[index] >= low[index + 2] and math.min(open[index + 2], close[index + 2]) - low[index + 2] > (math.max(open[index + 2], close[index + 2]) - math.min(open[index + 2], close[index + 2])) / 2 and high[index] - math.max(open[index], close[index]) > (math.max(open[index], close[index]) - math.min(open[index], close[index])) / 2 and high[index] < high[index + 1] and (math.min(open[index + 2], close[index + 2]) + low[index + 2]) / 2 > (high[index] + math.max(open[index], close[index])) / 2 and low[index] < low[index + 1] and close[index + 1] < open[index + 1]
+
+
+if isBuIFvg(0) and showifvg
+    box _bullboxifvg = na
+    _bullboxifvg := box.new(left = bar_index - 2, top = (math.min(open, close) + low) / 2, right = bar_index + 1, bottom = (high[2] + math.max(open[2], close[2])) / 2, bgcolor = ifvgBullColor, border_style = BoxBorder, border_color = color.new(ifvgBullColor, BorderTransparency), text = plotBoxLabel ? 'Imp.FVG+' : na, text_halign = labelhalign, text_valign = labelvalign, text_size = BoxLabelSize, text_color = BoxLabelColor)
+    if array.size(_bullishifvg) >= fvgCap
+        box.delete(array.shift(_bullishifvg))
+    array.push(_bullishifvg, _bullboxifvg)
+
+
+if isBeIFvg(0) and showifvg
+    box _bearboxifvg = na
+    _bearboxifvg := box.new(left = bar_index - 2, top = (math.min(open[2], close[2]) + low[2]) / 2, right = bar_index + 1, bottom = (math.max(open, close) + high) / 2, bgcolor = ifvgBearColor, border_style = BoxBorder, border_color = color.new(ifvgBearColor, BorderTransparency), text = plotBoxLabel ? 'Imp.FVG-' : na, text_halign = labelhalign, text_valign = labelvalign, text_size = BoxLabelSize, text_color = BoxLabelColor)
+    if array.size(_bearishifvg) >= fvgCap
+        box.delete(array.shift(_bearishifvg))
+    array.push(_bearishifvg, _bearboxifvg)
+
+
+
+
+
+
+
+//-------IMPLIED FVG EXTEND  -  MITIGATION TYPE = ENGULF -----------
+// Implied fvg boxes extend (bullish)
+if array.size(_bullishifvg) > 0 and extendfvgbox and barstate.isconfirmed and ifvgmitigationtype == '吞没 (Engulf)'
+    for i = array.size(_bullishifvg) - 1 to 0 by 1
+        _box = array.get(_bullishifvg, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close >= _boxLow and open >= _boxLow and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+        else if (close < _boxLow or open < _boxLow) and bar_index == _boxRight and filterMitBOX
+            box.set_bgcolor(_box, mitBOXColor)
+            box.set_border_color(_box, mitBOXColor)
+            box.set_text_color(_box, MitBoxLabelColor)
+
+
+// Implied fvg boxes extend (bearish)
+if array.size(_bearishifvg) > 0 and extendfvgbox and barstate.isconfirmed and ifvgmitigationtype == '吞没 (Engulf)'
+    for i = array.size(_bearishifvg) - 1 to 0 by 1
+        _box = array.get(_bearishifvg, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close <= _boxHigh and open <= _boxHigh and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+        else if (close > _boxHigh or open > _boxHigh) and bar_index == _boxRight and filterMitBOX
+            box.set_bgcolor(_box, mitBOXColor)
+            box.set_border_color(_box, mitBOXColor)
+            box.set_text_color(_box, MitBoxLabelColor)
+
+
+
+// Implied fvg box border animation (bullish)
+if array.size(_bullishifvg) > 0 and extendfvgbox and ifvgmitigationtype == '吞没 (Engulf)' and HighlightBox
+    for i = array.size(_bullishifvg) - 1 to 0 by 1
+        _box = array.get(_bullishifvg, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close >= _boxLow and bar_index == _boxRight and low < _boxHigh
+            box.set_bgcolor(_box, color.new(ifvgBullColor, Highlightboxtransparancy))
+            box.set_border_color(_box, color.new(ifvgBullColor, Highlightboxbordertransparancy))
+            buimpfvgtouch := true
+
+// Implied fvg box border animation (bearish)
+if array.size(_bearishifvg) > 0 and extendfvgbox and ifvgmitigationtype == '吞没 (Engulf)' and HighlightBox
+    for i = array.size(_bearishifvg) - 1 to 0 by 1
+        _box = array.get(_bearishifvg, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close <= _boxHigh and bar_index == _boxRight and high > _boxLow
+            box.set_bgcolor(_box, color.new(ifvgBearColor, Highlightboxtransparancy))
+            box.set_border_color(_box, color.new(ifvgBearColor, Highlightboxbordertransparancy))
+            beimpfvgtouch := true
+
+
+
+
+//-------IMPLIED FVG EXTEND  -  MITIGATION TYPE = MITIGATE -----------
+// Implied fvg boxes extend (bullish)
+if array.size(_bullishifvg) > 0 and extendfvgbox and barstate.isconfirmed and ifvgmitigationtype == '触及 (Mitigate)'
+    for i = array.size(_bullishifvg) - 1 to 0 by 1
+        _box = array.get(_bullishifvg, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if low >= _boxHigh and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+        else if low < _boxHigh and bar_index == _boxRight and filterMitBOX
+            box.set_bgcolor(_box, mitBOXColor)
+            box.set_border_color(_box, mitBOXColor)
+            box.set_text_color(_box, MitBoxLabelColor)
+
+
+
+// Implied fvg boxes extend (bearish)
+if array.size(_bearishifvg) > 0 and extendfvgbox and barstate.isconfirmed and ifvgmitigationtype == '触及 (Mitigate)'
+    for i = array.size(_bearishifvg) - 1 to 0 by 1
+        _box = array.get(_bearishifvg, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if high <= _boxLow and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+        else if high > _boxLow and bar_index == _boxRight and filterMitBOX
+            box.set_bgcolor(_box, mitBOXColor)
+            box.set_border_color(_box, mitBOXColor)
+            box.set_text_color(_box, MitBoxLabelColor)
+            //---------------
+
+
+
+
+//-------FVG EXTEND  -  MITIGATION TYPE = ENGULF -----------
+//Bullish FVG Extend
+if array.size(_bullBoxesFVG) > 0 and array.size(_bufvgce) > 0 and extendfvgbox and barstate.isconfirmed and fvgmitigationtype == '吞没 (Engulf)'
+    for i = array.size(_bullBoxesFVG) - 1 to 0 by 1
+        box beifvgbox = na
+        line beifvgceline = na
+        _line = array.get(_bufvgce, i)
+        _box = array.get(_bullBoxesFVG, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close >= _boxLow and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else if close < _boxLow and bar_index == _boxRight and Inversefvgmode
+            beifvgbox := box.copy(_box)
+            beifvgceline := f_copyLine(_line)
+            box.delete(array.remove(_bullBoxesFVG, i))
+            f_deleteLine(array.remove(_bufvgce, i))
+            f_pushPair(bearInvFVG, beinvfvgce, beifvgbox, beifvgceline, invCap)
+            isbeinversefvg := true
+        else if close < _boxLow and bar_index == _boxRight and filterMitBOX
+            box.set_bgcolor(_box, mitBOXColor)
+            box.set_border_color(_box, mitBOXColor)
+            box.set_text_color(_box, MitBoxLabelColor)
+            if not na(_line)
+                line.set_color(_line, mitBOXColor)
+
+
+//Bearish FVG Extend
+if array.size(_bearBoxesFVG) > 0 and array.size(_befvgce) > 0 and extendfvgbox and barstate.isconfirmed and fvgmitigationtype == '吞没 (Engulf)'
+    for i = array.size(_bearBoxesFVG) - 1 to 0 by 1
+        box buifvgbox = na
+        line buifvgceline = na
+        _line = array.get(_befvgce, i)
+        _box = array.get(_bearBoxesFVG, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close <= _boxHigh and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else if close > _boxHigh and bar_index == _boxRight and Inversefvgmode
+            buifvgbox := box.copy(_box)
+            buifvgceline := f_copyLine(_line)
+            box.delete(array.remove(_bearBoxesFVG, i))
+            f_deleteLine(array.remove(_befvgce, i))
+            f_pushPair(bullInvFVG, buinvfvgce, buifvgbox, buifvgceline, invCap)
+            isbuinversefvg := true
+        else if close > _boxHigh and bar_index == _boxRight and filterMitBOX
+            box.set_bgcolor(_box, mitBOXColor)
+            box.set_border_color(_box, mitBOXColor)
+            box.set_text_color(_box, MitBoxLabelColor)
+            if not na(_line)
+                line.set_color(_line, mitBOXColor)
+
+
+//box border animation - FVG+
+if array.size(_bullBoxesFVG) > 0 and extendfvgbox and fvgmitigationtype == '吞没 (Engulf)' and HighlightBox //and plotFVG
+    for i = array.size(_bullBoxesFVG) - 1 to 0 by 1
+        _box = array.get(_bullBoxesFVG, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close >= _boxLow and bar_index == _boxRight and low < _boxHigh
+            box.set_bgcolor(_box, color.new(fvgBullColor, Highlightboxtransparancy))
+            box.set_border_color(_box, color.new(fvgBullColor, Highlightboxbordertransparancy))
+            bufvgtouch := true
+
+
+//box border animation - FVG-
+if array.size(_bearBoxesFVG) > 0 and extendfvgbox and fvgmitigationtype == '吞没 (Engulf)' and HighlightBox //and plotFVG
+    for i = array.size(_bearBoxesFVG) - 1 to 0 by 1
+        _box = array.get(_bearBoxesFVG, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close <= _boxHigh and bar_index == _boxRight and high > _boxLow
+            box.set_bgcolor(_box, color.new(fvgBearColor, Highlightboxtransparancy))
+            box.set_border_color(_box, color.new(fvgBearColor, Highlightboxbordertransparancy))
+            befvgtouch := true
+
+
+//Bullish inverse FVG Extend
+if array.size(bullInvFVG) > 0 and barstate.isconfirmed and fvgmitigationtype == '吞没 (Engulf)' and Inversefvgmode
+    for i = array.size(bullInvFVG) - 1 to 0 by 1
+        _box = array.get(bullInvFVG, i)
+        _line = array.get(buinvfvgce, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        box.set_bgcolor(_box, buinvfvgcolor)
+        if plotBoxLabel
+            box.set_text(_box, 'I.FVG+')
+            box.set_text_halign(_box, labelhalign)
+            box.set_text_valign(_box, labelvalign)
+            box.set_text_size(_box, BoxLabelSize)
+            box.set_text_color(_box, BoxLabelColor)
+        box.set_border_color(_box, color.new(buinvfvgcolor, BorderTransparency))
+        if not na(_line)
+            line.set_color(_line, color.new(buinvfvgcolor, cetransparency))
+        if not na(_line)
+            line.set_style(_line, celinetype)
+        if close >= _boxLow and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else if close < _boxLow //and bar_index == _boxRight
+            box.delete(array.remove(bullInvFVG, i))
+            f_deleteLine(array.remove(buinvfvgce, i))
+            //box.set_bgcolor(_box, mitBOXColor)
+            //box.set_border_color(_box, mitBOXColor)
+            //box.set_text_color(_box,MitBoxLabelColor)
+
+
+
+//Bearish inverse FVG Extend
+if array.size(bearInvFVG) > 0 and barstate.isconfirmed and fvgmitigationtype == '吞没 (Engulf)' and Inversefvgmode
+    for i = array.size(bearInvFVG) - 1 to 0 by 1
+        _box = array.get(bearInvFVG, i)
+        _line = array.get(beinvfvgce, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        box.set_bgcolor(_box, beinvfvgcolor)
+        if plotBoxLabel
+            box.set_text(_box, 'I.FVG-')
+            box.set_text_halign(_box, labelhalign)
+            box.set_text_valign(_box, labelvalign)
+            box.set_text_size(_box, BoxLabelSize)
+            box.set_text_color(_box, BoxLabelColor)
+        box.set_border_color(_box, color.new(beinvfvgcolor, BorderTransparency))
+        if not na(_line)
+            line.set_color(_line, color.new(beinvfvgcolor, cetransparency))
+        if not na(_line)
+            line.set_style(_line, celinetype)
+        if close <= _boxHigh and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else if close > _boxHigh //and bar_index == _boxRight
+            box.delete(array.remove(bearInvFVG, i))
+            f_deleteLine(array.remove(beinvfvgce, i))
+            //box.set_bgcolor(_box, mitBOXColor)
+            //box.set_border_color(_box, mitBOXColor)
+            //box.set_text_color(_box,MitBoxLabelColor)
+//---------
+
+
+
+
+//box border animation - Inverse FVG+
+if array.size(bullInvFVG) > 0 and extendfvgbox and fvgmitigationtype == '吞没 (Engulf)' and Inversefvgmode and HighlightBox
+    for i = array.size(bullInvFVG) - 1 to 0 by 1
+        _box = array.get(bullInvFVG, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close >= _boxLow and bar_index == _boxRight and low < _boxHigh
+            box.set_bgcolor(_box, color.new(buinvfvgcolor, Highlightboxtransparancy))
+            box.set_border_color(_box, color.new(buinvfvgcolor, Highlightboxbordertransparancy))
+            buinvfvgtouch := true
+
+
+//box border animation - Inverse FVG-
+if array.size(bearInvFVG) > 0 and extendfvgbox and fvgmitigationtype == '吞没 (Engulf)' and Inversefvgmode and HighlightBox
+    for i = array.size(bearInvFVG) - 1 to 0 by 1
+        _box = array.get(bearInvFVG, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close <= _boxHigh and bar_index == _boxRight and high > _boxLow
+            box.set_bgcolor(_box, color.new(beinvfvgcolor, Highlightboxtransparancy))
+            box.set_border_color(_box, color.new(beinvfvgcolor, Highlightboxbordertransparancy))
+            beinvfvgtouch := true
+//---------------
+
+
+
+
+
+
+
+//----------Inverse FVG only mode-------------------
+if array.size(_bearBoxesFVG) > 0 and array.size(_befvgce) > 0 and not plotFVG and not liquidityvoidmode and Inversefvgmode
+    for i = array.size(_bearBoxesFVG) - 1 to 0 by 1
+        _box = array.get(_bearBoxesFVG, i)
+        _line = array.get(_befvgce, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        box.set_bgcolor(_box, color.new(fvgBearColor, 100))
+        box.set_text_color(_box, color.new(BoxLabelColor, 100))
+        box.set_border_color(_box, color.new(fvgBearColor, 100))
+        if not na(_line)
+            line.set_color(_line, color.new(fvgBearColor, 100))
+
+
+if array.size(_bullBoxesFVG) > 0 and array.size(_bufvgce) > 0 and not plotFVG and not liquidityvoidmode and Inversefvgmode
+    for i = array.size(_bullBoxesFVG) - 1 to 0 by 1
+        _box = array.get(_bullBoxesFVG, i)
+        _line = array.get(_bufvgce, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        box.set_bgcolor(_box, color.new(fvgBullColor, 100))
+        box.set_text_color(_box, color.new(BoxLabelColor, 100))
+        box.set_border_color(_box, color.new(fvgBullColor, 100))
+        if not na(_line)
+            line.set_color(_line, color.new(fvgBullColor, 100))
+
+//-------------------------------------------------
+
+
+
+
+
+//-------FVG EXTEND  -  MITIGATION TYPE = MITIGATE -----------
+//bullish FVG
+if array.size(_bullBoxesFVG) > 0 and array.size(_bufvgce) > 0 and extendfvgbox and barstate.isconfirmed and fvgmitigationtype == '触及 (Mitigate)'
+    for i = array.size(_bullBoxesFVG) - 1 to 0 by 1
+        _line = array.get(_bufvgce, i)
+        _box = array.get(_bullBoxesFVG, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if low >= _boxHigh and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else
+            if low < _boxHigh and bar_index == _boxRight and filterMitBOX
+                box.set_bgcolor(_box, mitBOXColor)
+                box.set_border_color(_box, mitBOXColor)
+                box.set_text_color(_box, MitBoxLabelColor)
+                if not na(_line)
+                    line.set_color(_line, mitBOXColor)
+
+
+
+//Bearish FVG
+if array.size(_bearBoxesFVG) > 0 and array.size(_befvgce) > 0 and extendfvgbox and barstate.isconfirmed and fvgmitigationtype == '触及 (Mitigate)'
+    for i = array.size(_bearBoxesFVG) - 1 to 0 by 1
+        _line = array.get(_befvgce, i)
+        _box = array.get(_bearBoxesFVG, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if high <= _boxLow and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else
+            if high > _boxLow and bar_index == _boxRight and filterMitBOX
+                box.set_bgcolor(_box, mitBOXColor)
+                box.set_border_color(_box, mitBOXColor)
+                box.set_text_color(_box, MitBoxLabelColor)
+                if not na(_line)
+                    line.set_color(_line, mitBOXColor)
+
+
+
+
+
+//-------FVG EXTEND  -  MITIGATION TYPE = Rebalance -----------
+//bullish FVG - Extend - Rebalance
+if array.size(_bullBoxesFVG) > 0 and array.size(_bufvgce) > 0 and extendfvgbox and fvgmitigationtype == '再平衡 (Rebalance)' and barstate.isconfirmed
+    for i = array.size(_bullBoxesFVG) - 1 to 0 by 1
+        _box = array.get(_bullBoxesFVG, i)
+        _line = array.get(_bufvgce, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if low >= _boxHigh and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else if low < _boxHigh and low > _boxLow and bar_index == _boxRight
+            box.set_top(_box, low)
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_y1(_line, (low + _boxLow) / 2)
+            if not na(_line)
+                line.set_y2(_line, (low + _boxLow) / 2)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else if low <= _boxLow and bar_index == _boxRight and filterMitBOX
+            box.set_bgcolor(_box, mitBOXColor)
+            box.set_border_color(_box, mitBOXColor)
+            box.set_text_color(_box, MitBoxLabelColor)
+            if not na(_line)
+                line.set_color(_line, mitBOXColor)
+
+
+
+
+//Bearish FVG - Extend - Rebalance
+if array.size(_bearBoxesFVG) > 0 and array.size(_befvgce) > 0 and extendfvgbox and fvgmitigationtype == '再平衡 (Rebalance)' and barstate.isconfirmed
+    for i = array.size(_bearBoxesFVG) - 1 to 0 by 1
+        _box = array.get(_bearBoxesFVG, i)
+        _line = array.get(_befvgce, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if high <= _boxLow and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else if high > _boxLow and high < _boxHigh and bar_index == _boxRight
+            box.set_bottom(_box, high)
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_y1(_line, (high + _boxHigh) / 2)
+            if not na(_line)
+                line.set_y2(_line, (high + _boxHigh) / 2)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else if high >= _boxLow and bar_index == _boxRight and filterMitBOX
+            box.set_bgcolor(_box, mitBOXColor)
+            box.set_border_color(_box, mitBOXColor)
+            box.set_text_color(_box, MitBoxLabelColor)
+            if not na(_line)
+                line.set_color(_line, mitBOXColor)
+
+
+
+//box border animation - FVG+
+if array.size(_bullBoxesFVG) > 0 and extendfvgbox and fvgmitigationtype == '再平衡 (Rebalance)' and HighlightBox
+    for i = array.size(_bullBoxesFVG) - 1 to 0 by 1
+        _box = array.get(_bullBoxesFVG, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if low < _boxHigh and bar_index == _boxRight and low > _boxLow
+            box.set_bgcolor(_box, color.new(fvgBullColor, Highlightboxtransparancy))
+            box.set_border_color(_box, color.new(fvgBullColor, Highlightboxbordertransparancy))
+            bufvgtouch := true
+
+
+//box border animation - FVG-
+if array.size(_bearBoxesFVG) > 0 and extendfvgbox and fvgmitigationtype == '再平衡 (Rebalance)' and HighlightBox
+    for i = array.size(_bearBoxesFVG) - 1 to 0 by 1
+        _box = array.get(_bearBoxesFVG, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if high > _boxLow and bar_index == _boxRight and high < _boxHigh
+            box.set_bgcolor(_box, color.new(fvgBearColor, Highlightboxtransparancy))
+            box.set_border_color(_box, color.new(fvgBearColor, Highlightboxbordertransparancy))
+            befvgtouch := true
+
+
+
+
+//-------VI EXTEND  -  MITIGATION TYPE = ENGULF -----------
+//bullish VI extend
+if array.size(_bullishvi) > 0 and extendvibox and barstate.isconfirmed and vimitigationtype == '吞没 (Engulf)'
+    for i = array.size(_bullishvi) - 1 to 0 by 1
+        _box = array.get(_bullishvi, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close >= _boxLow and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+        else
+            if close < _boxLow and bar_index == _boxRight and filterMitBOX
+                box.set_bgcolor(_box, mitBOXColor)
+                box.set_border_color(_box, mitBOXColor)
+                box.set_text_color(_box, MitBoxLabelColor)
+
+//Bearish VI Extend
+if array.size(_bearishvi) > 0 and extendvibox and barstate.isconfirmed and vimitigationtype == '吞没 (Engulf)'
+    for i = array.size(_bearishvi) - 1 to 0 by 1
+        _box = array.get(_bearishvi, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close <= _boxHigh and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+        else
+            if close > _boxHigh and bar_index == _boxRight and filterMitBOX
+                box.set_bgcolor(_box, mitBOXColor)
+                box.set_border_color(_box, mitBOXColor)
+                box.set_text_color(_box, MitBoxLabelColor)
+
+
+//Vi Box Border Animation (bullish)
+if array.size(_bullishvi) > 0 and extendvibox and vimitigationtype == '吞没 (Engulf)' and HighlightBox
+    for i = array.size(_bullishvi) - 1 to 0 by 1
+        _box = array.get(_bullishvi, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close >= _boxLow and bar_index == _boxRight and low < _boxHigh
+            box.set_bgcolor(_box, color.new(bullimbalance, Highlightboxtransparancy))
+            box.set_border_color(_box, color.new(bullimbalance, Highlightboxbordertransparancy))
+            buvitouch := true
+
+//Vi Box Border Animation (bearish)
+if array.size(_bearishvi) > 0 and extendvibox and vimitigationtype == '吞没 (Engulf)' and HighlightBox
+    for i = array.size(_bearishvi) - 1 to 0 by 1
+        _box = array.get(_bearishvi, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close <= _boxHigh and bar_index == _boxRight and high > _boxLow
+            box.set_bgcolor(_box, color.new(bearimbalance, Highlightboxtransparancy))
+            box.set_border_color(_box, color.new(bearimbalance, Highlightboxbordertransparancy))
+            bevitouch := true
+
+
+
+
+//-------VI EXTEND  -  MITIGATION TYPE = MITIGATE -----------
+//bullish VI extend MITIGATION TYPE - MITIGATE
+if array.size(_bullishvi) > 0 and extendvibox and barstate.isconfirmed and vimitigationtype == '触及 (Mitigate)'
+    for i = array.size(_bullishvi) - 1 to 0 by 1
+        _box = array.get(_bullishvi, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if low > _boxHigh and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+        else
+            if low <= _boxHigh and bar_index == _boxRight and filterMitBOX
+                box.set_bgcolor(_box, mitBOXColor)
+                box.set_border_color(_box, mitBOXColor)
+                box.set_text_color(_box, MitBoxLabelColor)
+                buvitouch := true
+
+//Bearish VI Extend MITIGATION TYPE MITIGATE
+if array.size(_bearishvi) > 0 and extendvibox and barstate.isconfirmed and vimitigationtype == '触及 (Mitigate)'
+    for i = array.size(_bearishvi) - 1 to 0 by 1
+        _box = array.get(_bearishvi, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if high < _boxLow and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+        else
+            if high >= _boxLow and bar_index == _boxRight and filterMitBOX
+                box.set_bgcolor(_box, mitBOXColor)
+                box.set_border_color(_box, mitBOXColor)
+                box.set_text_color(_box, MitBoxLabelColor)
+                bevitouch := true
+
+
+
+
+
+//-------GAP EXTEND  -  MITIGATION TYPE = ENGULF -----------
+//gap boxes extend (bullish)
+if array.size(_gapsboxesbu) > 0 and array.size(bugapce) > 0 and extendgapbox and barstate.isconfirmed and gapmitigationtype == '吞没 (Engulf)'
+    for i = array.size(_gapsboxesbu) - 1 to 0 by 1
+        _box = array.get(_gapsboxesbu, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        _line = array.get(bugapce, i)
+        if close >= _boxLow and open >= _boxLow and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else if (close < _boxLow or open < _boxLow) and bar_index == _boxRight and filterMitBOX
+            box.set_bgcolor(_box, mitBOXColor)
+            box.set_border_color(_box, mitBOXColor)
+            box.set_text_color(_box, MitBoxLabelColor)
+            if not na(_line)
+                line.set_color(_line, mitBOXColor)
+
+
+//gap boxes extend (bearish)
+if array.size(_gapsboxesbe) > 0 and array.size(begapce) > 0 and extendgapbox and barstate.isconfirmed and gapmitigationtype == '吞没 (Engulf)'
+    for i = array.size(_gapsboxesbe) - 1 to 0 by 1
+        _box = array.get(_gapsboxesbe, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        _line = array.get(begapce, i)
+        if close <= _boxHigh and open <= _boxHigh and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else if (close > _boxHigh or open > _boxHigh) and bar_index == _boxRight and filterMitBOX
+            box.set_bgcolor(_box, mitBOXColor)
+            box.set_border_color(_box, mitBOXColor)
+            box.set_text_color(_box, MitBoxLabelColor)
+            if not na(_line)
+                line.set_color(_line, mitBOXColor)
+
+
+// gap box border animation(bullish)
+if array.size(_gapsboxesbu) > 0 and extendgapbox and gapmitigationtype == '吞没 (Engulf)' and HighlightBox
+    for i = array.size(_gapsboxesbu) - 1 to 0 by 1
+        _box = array.get(_gapsboxesbu, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close >= _boxLow and open >= _boxLow and bar_index == _boxRight and low < _boxHigh
+            box.set_bgcolor(_box, color.new(gapcolor, Highlightboxtransparancy))
+            box.set_border_color(_box, color.new(gapcolor, Highlightboxbordertransparancy))
+            bugaptouch := true
+
+
+// gap box border animation (bearish)
+if array.size(_gapsboxesbe) > 0 and extendgapbox and gapmitigationtype == '吞没 (Engulf)' and HighlightBox
+    for i = array.size(_gapsboxesbe) - 1 to 0 by 1
+        _box = array.get(_gapsboxesbe, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if close <= _boxHigh and open <= _boxHigh and bar_index == _boxRight and high > _boxLow
+            box.set_bgcolor(_box, color.new(gapcolor, Highlightboxtransparancy))
+            box.set_border_color(_box, color.new(gapcolor, Highlightboxbordertransparancy))
+            begaptouch := true
+            //------------------------
+
+
+
+
+//-------GAP EXTEND  -  MITIGATION TYPE = REBALANCE -----------
+//gap boxes extend (bullish)
+if array.size(_gapsboxesbu) > 0 and array.size(bugapce) > 0 and extendgapbox and barstate.isconfirmed and gapmitigationtype == '再平衡 (Rebalance)'
+    for i = array.size(_gapsboxesbu) - 1 to 0 by 1
+        _box = array.get(_gapsboxesbu, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        _line = array.get(bugapce, i)
+        if low >= _boxHigh and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else if low < _boxHigh and low > _boxLow and bar_index == _boxRight
+            box.set_top(_box, low)
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+            if not na(_line)
+                line.set_y1(_line, (low + _boxLow) / 2)
+            if not na(_line)
+                line.set_y2(_line, (low + _boxLow) / 2)
+        else if low <= _boxLow and bar_index == _boxRight and filterMitBOX
+            box.set_bgcolor(_box, mitBOXColor)
+            box.set_border_color(_box, mitBOXColor)
+            box.set_text_color(_box, MitBoxLabelColor)
+            if not na(_line)
+                line.set_color(_line, mitBOXColor)
+
+//gap boxes extend (bearish)
+if array.size(_gapsboxesbe) > 0 and array.size(begapce) > 0 and extendgapbox and barstate.isconfirmed and gapmitigationtype == '再平衡 (Rebalance)'
+    for i = array.size(_gapsboxesbe) - 1 to 0 by 1
+        _box = array.get(_gapsboxesbe, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        _line = array.get(begapce, i)
+        if high <= _boxLow and bar_index == _boxRight
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else if high > _boxLow and high < _boxHigh and bar_index == _boxRight
+            box.set_bottom(_box, high)
+            box.set_right(_box, bar_index + 1)
+            if not na(_line)
+                line.set_y1(_line, (high + _boxHigh) / 2)
+            if not na(_line)
+                line.set_y2(_line, (high + _boxHigh) / 2)
+            if not na(_line)
+                line.set_x2(_line, bar_index + 1)
+        else if high >= _boxHigh and bar_index == _boxRight and filterMitBOX
+            box.set_bgcolor(_box, mitBOXColor)
+            box.set_border_color(_box, mitBOXColor)
+            box.set_text_color(_box, MitBoxLabelColor)
+            if not na(_line)
+                line.set_color(_line, mitBOXColor)
+
+
+// gap box border animation(bullish)
+if array.size(_gapsboxesbu) > 0 and extendgapbox and gapmitigationtype == '再平衡 (Rebalance)' and HighlightBox
+    for i = array.size(_gapsboxesbu) - 1 to 0 by 1
+        _box = array.get(_gapsboxesbu, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if low > _boxLow and bar_index == _boxRight and low < _boxHigh
+            box.set_bgcolor(_box, color.new(gapcolor, Highlightboxtransparancy))
+            box.set_border_color(_box, color.new(gapcolor, Highlightboxbordertransparancy))
+            bugaptouch := true
+
+
+// gap box border animation (bearish)
+if array.size(_gapsboxesbe) > 0 and extendgapbox and gapmitigationtype == '再平衡 (Rebalance)' and HighlightBox
+    for i = array.size(_gapsboxesbe) - 1 to 0 by 1
+        _box = array.get(_gapsboxesbe, i)
+        _boxLow = box.get_bottom(_box)
+        _boxHigh = box.get_top(_box)
+        _boxRight = box.get_right(_box)
+        if high < _boxHigh and bar_index == _boxRight and high > _boxLow
+            box.set_bgcolor(_box, color.new(gapcolor, Highlightboxtransparancy))
+            box.set_border_color(_box, color.new(gapcolor, Highlightboxbordertransparancy))
+            begaptouch := true
+            //--------------------
+
+
+
+
+//==================== FVG LEVELS (Chart TF / Higher TF 1 / Higher TF 2) ====================
+// Each tier keeps a bounded pool of FVGs not yet invalidated by the selected rule.
+// Nearest zones are drawn on the last bar; 8 by default, up to 60 if configured.
+// HTF data uses expression[1] + lookahead_on = last CLOSED higher-TF candle only -> no repaint.
+type Fvg
+    float top
+    float bot
+    int   left   // open time of the middle (gap-creating) candle
+    bool  bull
+
+int lvPoolMax = 100
+
+f_tfText(string tf) =>
+    int s = timeframe.in_seconds(tf)
+    s < 60 ? str.tostring(s) + 's' : s < 86400 ? (s % 3600 == 0 ? str.tostring(int(s / 3600)) + 'H' : str.tostring(int(s / 60)) + 'm') : tf
+
+// auto ladder: 1 -> 5 -> 15 -> 60 -> 240 -> D -> W -> M
+f_autoTf(int s) =>
+    s < 300 ? '5' : s < 900 ? '15' : s < 3600 ? '60' : s < 14400 ? '240' : s < 86400 ? '1D' : s < 604800 ? '1W' : '1M'
+
+f_lvAdd(array<Fvg> pool, Fvg g) =>
+    pool.push(g)
+    if pool.size() > lvPoolMax
+        pool.shift()
+
+// Remove an FVG from the pool.
+// Body-close mode (default): only when a candle OF THE FVG'S OWN TIMEFRAME closes beyond the far edge
+//   (bullish: close < bottom, bearish: close > top). Wicks through the FVG do not remove it.
+//   check = that timeframe's candle just closed, c = its close.
+// Wick mode: any chart-bar wick reaching the far edge removes it.
+f_lvPrune(array<Fvg> pool, bool check, float c) =>
+    if pool.size() > 0
+        for i = pool.size() - 1 to 0
+            Fvg g = pool.get(i)
+            bool gone = lvDelBody ? check and (g.bull ? c < g.bot : c > g.top) : (g.bull ? low <= g.bot : high >= g.top)
+            if gone
+                pool.remove(i)
+
+// FVG completed by the last CLOSED candle of tf: candle1 = [3], candle2 = [2], candle3 = [1]
+// also returns newHtf (a tf candle just closed) and c1 (that candle's close) for body-close removal
+f_htfFeed(string tf) =>
+    [bu, be, h3, l3, h1, l1, t2, t1, c1] = request.security(syminfo.tickerid, tf, [isFvgUp(1), isFvgDown(1), high[3], low[3], high[1], low[1], time[2], time[1], close[1]], lookahead = barmerge.lookahead_on)
+    bool newHtf = not na(t1) and t1 != t1[1]
+    bool nb = newHtf and bu and not na(t2)
+    bool ne = newHtf and be and not na(t2)
+    [nb, ne, nb ? l1 : l3, nb ? h3 : h1, t2, newHtf, c1]
+
+float lvAtr = ta.atr(14)
+
+f_lvBox(Fvg g, int tier, string tfTxt, array<box> out, array<line> outL) =>
+    color base = g.bull ? lvBull : lvBear
+    int fillT = tier == 0 ? 90 : tier == 1 ? 84 : 76
+    int brdT = tier == 0 ? lvB0T : tier == 1 ? lvB1T : lvB2T
+    string st = tier == 0 ? lvB0Style : tier == 1 ? lvB1Style : lvB2Style
+    int w = tier == 0 ? lvB0W : tier == 1 ? lvB1W : lvB2W
+    bool showTxt = tier > 0 and g.top - g.bot >= lvLabelAtr * lvAtr
+    out.push(box.new(g.left, g.top, nz(time_close, time), g.bot, xloc = xloc.bar_time, bgcolor = color.new(base, fillT), border_color = color.new(base, brdT), border_style = st, border_width = w, text = showTxt ? tfTxt : '', text_size = BoxLabelSize, text_color = BoxLabelColor, text_halign = text.align_right, text_valign = text.align_center))
+    if lvCE
+        float mid = (g.top + g.bot) / 2
+        outL.push(line.new(g.left, mid, nz(time_close, time), mid, xloc = xloc.bar_time, color = color.new(base, brdT), style = lvCEStyle, width = lvCEWidth))
+
+// draw the n nearest above price and n nearest below price (side decided by the FVG midpoint)
+f_lvDraw(array<Fvg> pool, int nUp, int nDn, int tier, string tfTxt, array<box> out, array<line> outL) =>
+    array<float> dA = array.new<float>()
+    array<int> iA = array.new<int>()
+    array<float> dB = array.new<float>()
+    array<int> iB = array.new<int>()
+    if pool.size() > 0
+        for i = 0 to pool.size() - 1
+            Fvg g = pool.get(i)
+            if (g.top + g.bot) / 2 >= close
+                dA.push(math.max(g.bot - close, 0))
+                iA.push(i)
+            else
+                dB.push(math.max(close - g.top, 0))
+                iB.push(i)
+    // n = 0 must be skipped: a Pine 'for 0 to -1' loop counts DOWN and would run
+    if dA.size() > 0 and nUp > 0
+        array<int> ordA = dA.sort_indices(order.ascending)
+        for k = 0 to math.min(nUp, ordA.size()) - 1
+            f_lvBox(pool.get(iA.get(ordA.get(k))), tier, tfTxt, out, outL)
+    if dB.size() > 0 and nDn > 0
+        array<int> ordB = dB.sort_indices(order.ascending)
+        for k = 0 to math.min(nDn, ordB.size()) - 1
+            f_lvBox(pool.get(iB.get(ordB.get(k))), tier, tfTxt, out, outL)
+
+var array<Fvg> lvPool0 = array.new<Fvg>()
+var array<Fvg> lvPool1 = array.new<Fvg>()
+var array<Fvg> lvPool2 = array.new<Fvg>()
+var array<box> lvBoxes = array.new<box>()
+var array<line> lvLines = array.new<line>()
+
+int lvChartSec = timeframe.in_seconds()
+string lvTf1 = lvTf1In == '' ? f_autoTf(lvChartSec) : lvTf1In
+string lvTf2 = lvTf2In == '' ? f_autoTf(timeframe.in_seconds(lvTf1)) : lvTf2In
+bool lvUse1 = lvOn1 and timeframe.in_seconds(lvTf1) > lvChartSec
+bool lvUse2 = lvOn2 and timeframe.in_seconds(lvTf2) > lvChartSec
+
+bool lvUp0 = isFvgUp(0)
+bool lvDn0 = isFvgDown(0)
+bool lvNew0Bu = false
+bool lvNew0Be = false
+bool lvNew1Bu = false
+bool lvNew1Be = false
+bool lvNew2Bu = false
+bool lvNew2Be = false
+
+// Tier 0: chart TF (added when the 3rd candle closes)
+if lvOn0
+    if barstate.isconfirmed and lvUp0
+        f_lvAdd(lvPool0, Fvg.new(low, high[2], time[1], true))
+        lvNew0Bu := true
+    if barstate.isconfirmed and lvDn0
+        f_lvAdd(lvPool0, Fvg.new(low[2], high, time[1], false))
+        lvNew0Be := true
+    f_lvPrune(lvPool0, barstate.isconfirmed, close)
+
+// Tier 1: higher TF 1 (not requested at all when switched off)
+if lvUse1
+    [b1, e1, top1, bot1, left1, nh1, c1x] = f_htfFeed(lvTf1)
+    if b1 or e1
+        f_lvAdd(lvPool1, Fvg.new(top1, bot1, left1, b1))
+    lvNew1Bu := b1
+    lvNew1Be := e1
+    f_lvPrune(lvPool1, nh1, c1x)
+
+// Tier 2: higher TF 2
+if lvUse2
+    [b2, e2, top2, bot2, left2, nh2, c2x] = f_htfFeed(lvTf2)
+    if b2 or e2
+        f_lvAdd(lvPool2, Fvg.new(top2, bot2, left2, b2))
+    lvNew2Bu := b2
+    lvNew2Be := e2
+    f_lvPrune(lvPool2, nh2, c2x)
+
+// redraw on the last bar only (highest tier first so lower tiers sit on top)
+if barstate.islast
+    while lvBoxes.size() > 0
+        box.delete(lvBoxes.pop())
+    while lvLines.size() > 0
+        f_deleteLine(lvLines.pop())
+    if lvUse2
+        f_lvDraw(lvPool2, lvUp2N, lvDn2N, 2, f_tfText(lvTf2), lvBoxes, lvLines)
+    if lvUse1
+        f_lvDraw(lvPool1, lvUp1N, lvDn1N, 1, f_tfText(lvTf1), lvBoxes, lvLines)
+    if lvOn0
+        f_lvDraw(lvPool0, lvUp0N, lvDn0N, 0, '', lvBoxes, lvLines)
+//==========================================================================================
+
+
+
+
+//---------ALERTS----------------
+alertcondition(barstate.isconfirmed and isFvgUp(0), title = 'FVG+', message = 'FVG+ : {{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(barstate.isconfirmed and isFvgDown(0), title = 'FVG-', message = 'FVG- : {{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(barstate.isconfirmed and isBuIFvg(0), title = 'Implied.FVG+', message = 'I.FVG+ : {{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(barstate.isconfirmed and isBeIFvg(0), title = 'Implied.FVG-', message = 'I.FVG- : {{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(barstate.isconfirmed and ((isBuVItype1(0) or isBuVItype2(0) or isBuVItype3(0)) and advancedvi or isBuVItype1(0) and classicvi), title = 'VI+', message = 'VI+ : {{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(barstate.isconfirmed and ((isBeVItype1(0) or isBeVItype2(0) or isBeVItype3(0)) and advancedvi or isBeVItype1(0) and classicvi), title = 'VI-', message = 'VI- : {{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(barstate.isconfirmed and high[1] < low, title = 'GAP+', message = 'GAP+ : {{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(barstate.isconfirmed and low[1] > high, title = 'GAP-', message = 'GAP- : {{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(barstate.isconfirmed and isbuinversefvg, title = 'Inverse.FVG+', message = 'Inverse.FVG+ : {{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(barstate.isconfirmed and isbeinversefvg, title = 'Inverse.FVG-', message = 'Inverse.FVG- : {{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(barstate.isconfirmed and bulv, title = 'LV+', message = 'Bullish Liquidity Void : {{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(barstate.isconfirmed and belv, title = 'LV-', message = 'Bearish Liquidity Void : {{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+
+alertcondition(bugaptouch, title = 'GAP(+) Mitigation', message = 'GAP(+) Mitigated :{{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(begaptouch, title = 'GAP(-) Mitigation', message = 'GAP(-) Mitigated :{{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(buimpfvgtouch, title = 'Implied.FVG(+) Mitigation', message = 'Implied.FVG(+) Mitigated :{{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(beimpfvgtouch, title = 'Implied.FVG(-) Mitigation', message = 'Implied.FVG(-) Mitigated :{{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(bufvgtouch, title = 'FVG(+) Mitigation', message = 'FVG(+) Mitigated :{{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(befvgtouch, title = 'FVG(-) Mitigation', message = 'FVG(-) Mitigated :{{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(buvitouch, title = 'VI(+) Mitigation', message = 'VI(+) Mitigated :{{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(bevitouch, title = 'VI(-) Mitigation', message = 'VI(-) Mitigated :{{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(buinvfvgtouch, title = 'Inverse.FVG(+) Mitigation', message = 'Inverse.FVG(+) Mitigated :{{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(beinvfvgtouch, title = 'Inverse.FVG(-) Mitigation', message = 'Inverse.FVG(-) Mitigated :{{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+
+// FVG Levels: new FVG formed per tier
+alertcondition(lvNew0Bu, title = 'Levels FVG+ (Chart TF)', message = 'FVG+ formed (chart TF) : {{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(lvNew0Be, title = 'Levels FVG- (Chart TF)', message = 'FVG- formed (chart TF) : {{exchange}}:{{ticker}} TIMEFRAME:{{interval}}')
+alertcondition(lvNew1Bu, title = 'Levels FVG+ (Higher TF 1)', message = 'FVG+ formed (Higher TF 1) : {{exchange}}:{{ticker}}')
+alertcondition(lvNew1Be, title = 'Levels FVG- (Higher TF 1)', message = 'FVG- formed (Higher TF 1) : {{exchange}}:{{ticker}}')
+alertcondition(lvNew2Bu, title = 'Levels FVG+ (Higher TF 2)', message = 'FVG+ formed (Higher TF 2) : {{exchange}}:{{ticker}}')
+alertcondition(lvNew2Be, title = 'Levels FVG- (Higher TF 2)', message = 'FVG- formed (Higher TF 2) : {{exchange}}:{{ticker}}')
+//end of script

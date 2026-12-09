@@ -156,13 +156,18 @@ internal class PineRealtimeSession(
             // A broker revised an already closed historical bar; reconstruct rather than keep stale state.
             return rebuild(sample, realtime, lastConfirmed, security, windows)
         }
-        val runtime = base.checkpoint(sample, security, windows)
+        var runtime = base.checkpoint(sample, security, windows)
         for (index in previous.size until sample.lastIndex) {
             checkCancelled()
             runtime.step(index, historicalPineBar, carriedSeeds)
             carriedSeeds = runtime.intrabarValues(carriedSeeds)
         }
         val isOpen = realtime && !lastConfirmed
+        if (isOpen && previous.size < sample.lastIndex) {
+            // The completed bars belong to the rollback baseline for the new open bar.
+            base = runtime
+            runtime = base.checkpoint(sample, security, windows)
+        }
         runtime.step(sample.lastIndex, PineBarState(realtime = realtime, new = true, confirmed = !isOpen, last = true,
             lastConfirmedHistory = !isOpen && !realtime), carriedSeeds)
         val nextSeeds = runtime.intrabarValues(carriedSeeds)
@@ -211,11 +216,33 @@ internal class PineRealtimeSession(
             previous.replayCrossPartialFrames != next.replayCrossPartialFrames ||
             (next.replay && previous.usesMappedRequests && previous.asOf != next.asOf) ||
             (usesLower || previous.usesNestedRequests) && clockChanged ||
-            previous.nestedRequestsUseChartSource && sample != bars ||
-            lastCrossRequested.any { previous.crossFeeds[it] != next.crossFeeds[it] || previous.crossUnavailable[it] != next.crossUnavailable[it] }) {
+            previous.nestedRequestsUseChartSource && sample != bars) {
             return SecurityUpdate.HISTORY
         }
         var update = SecurityUpdate.UNCHANGED
+        for (key in lastCrossRequested) {
+            if (previous.crossUnavailable[key] != next.crossUnavailable[key]) return SecurityUpdate.HISTORY
+            val before = previous.crossFeeds[key]
+            val after = next.crossFeeds[key]
+            if (before == after) continue
+            val targetInstrument = next.instruments.firstOrNull { it.symbol == key.first } ?: return SecurityUpdate.HISTORY
+            val frame = key.second
+            if (!live || !open || !realtime || next.replay || usesLower || previous.usesNestedRequests ||
+                usesFootprint || script.usesWallClock || executionFrame != null || sample.size != bars.size ||
+                sample.last().timeMs != bars.last().timeMs || frame.seconds <= timeframe.seconds || frame.isDaily ||
+                previous.previousBarsCanSeeDeveloping(frame) || before.isNullOrEmpty() || after.isNullOrEmpty() ||
+                before.size != after.size || before.last().timeMs != after.last().timeMs ||
+                (0 until before.lastIndex).any { before[it] != after[it] }) return SecurityUpdate.HISTORY
+            val beforeClock = previous.asOf ?: return SecurityUpdate.HISTORY
+            val now = next.asOf ?: return SecurityUpdate.HISTORY
+            val changed = pineSecurityWindow(after.last(), frame, targetInstrument, next.regular, next.electronic)
+            // The final target candle must have already started and remain open in both snapshots.
+            // Confirmed chart values cannot depend on this changed candle with historical lookahead off.
+            if (beforeClock < changed.start || now < beforeClock || now >= changed.end ||
+                sample.size > 1 && changed.end <= next.chartWindow(sample, sample.lastIndex - 1, timeframe, instrument).end)
+                return SecurityUpdate.HISTORY
+            update = SecurityUpdate.OPEN_BAR
+        }
         for (frame in lastRequested) {
             if (previous.unavailable[frame] != next.unavailable[frame]) return SecurityUpdate.HISTORY
             val before = previous.feeds[frame]

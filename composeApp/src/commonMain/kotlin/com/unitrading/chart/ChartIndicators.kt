@@ -1,6 +1,7 @@
 package com.unitrading.chart
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -19,6 +20,7 @@ import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.ui.TradingColors
 import com.unitrading.ui.TradingPalette
+import com.unitrading.chart.pine.PinePriceScale
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -130,6 +132,7 @@ internal fun DrawScope.drawIndicatorPanes(
     pineGeometryLimit: Int,
     pineTooltip: PineTooltipHover? = null,
     pineTableTooltip: PineTooltipHover? = pineTooltip,
+    pineClick: PineClickRequest? = null,
     x: (Double) -> Float,
 ) {
     val labelPadding = 3.dp.toPx()
@@ -154,14 +157,16 @@ internal fun DrawScope.drawIndicatorPanes(
             item.pine?.let { pine ->
                 val localX: (Double) -> Float = { x(it + pine.offset) }
                 val localRange = pine.local(range)
+                val hit = pineClick?.probe(Rect(left, valueTop, right, valueBottom))
                 drawPineBackground(pine.result, localRange, left, right, valueTop, valueBottom, step, localX)
                 clipRect(left, valueTop, right, paneBottom) {
                     drawPineVisuals(pine.result, localRange, pine.local(slots), candles, periodMs,
                         left, right, valueTop, valueBottom, step, textMeasurer,
                         barOrigin = pine.offset, textBudget = pineTextBudget, geometryBudget = PineGeometryBudget(pineGeometryLimit),
-                        tooltip = pineTooltip, x = localX, y = ::y)
+                        tooltip = pineTooltip, hit = hit, x = localX, y = ::y)
                 }
-                drawPineTables(pine.result.paneTables, left, right, valueTop, valueBottom, textMeasurer, pineTableTooltip)
+                drawPineTables(pine.result.paneTables, left, right, valueTop, valueBottom, textMeasurer, pineTableTooltip, hit)
+                pineClick?.record(item.config.id, pine.title, hit)
             }
             item.series.forEach { s ->
                 if (s.line.histogram) {
@@ -176,9 +181,16 @@ internal fun DrawScope.drawIndicatorPanes(
                 } else drawSeriesLine(s.values, range, parseHexColor(s.color) ?: palette.Ink, item.config.lineStyle(s.line.name), { x(it.toDouble()) }, ::y)
             }
         }
+        val paneAxisLeft = when (item.pine?.result?.priceScale) {
+            PinePriceScale.LEFT -> true
+            PinePriceScale.RIGHT -> false
+            else -> axisLeft
+        }
         fun axisText(text: String, center: Float) {
             val layout = textMeasurer.measure(text, labelStyle)
-            drawText(layout, topLeft = Offset(if (axisLeft) (left - layout.size.width - 8f).coerceAtLeast(0f) else right + 8f, (center - layout.size.height / 2).coerceIn(paneTop, maxOf(paneTop, paneBottom - layout.size.height))))
+            val labelX = if (paneAxisLeft) maxOf(0f, left - layout.size.width - 8f)
+                else minOf(right + 8f, size.width - layout.size.width)
+            drawText(layout, topLeft = Offset(labelX, (center - layout.size.height / 2).coerceIn(paneTop, maxOf(paneTop, paneBottom - layout.size.height))))
         }
         axisText(item.formatPaneValue(bounds.endInclusive, instrument), valueTop)
         axisText(item.formatPaneValue(bounds.start, instrument), valueBottom)

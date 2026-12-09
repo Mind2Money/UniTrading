@@ -1,0 +1,261 @@
+﻿classification,kind,namespace,api,scope,overload_id,case_id,detail
+no_evidence,annotation,(global),@description,indicator,annotation/@description/71945e0dd84f7fa9a383,annotation/@description/71945e0dd84f7fa9a383/documentation_attachment,Accepted documented comment placement. The chart does not expose Pine Editor or publication metadata.
+no_evidence,annotation,(global),@enum,indicator,annotation/@enum/71945e0dd84f7fa9a383,annotation/@enum/71945e0dd84f7fa9a383/documentation_attachment,Accepted documented comment placement. The chart does not expose Pine Editor or publication metadata.
+no_evidence,annotation,(global),@field,indicator,annotation/@field/71945e0dd84f7fa9a383,annotation/@field/71945e0dd84f7fa9a383/documentation_attachment,Accepted documented comment placement. The chart does not expose Pine Editor or publication metadata.
+no_evidence,annotation,(global),@function,indicator,annotation/@function/71945e0dd84f7fa9a383,annotation/@function/71945e0dd84f7fa9a383/documentation_attachment,Accepted documented comment placement. The chart does not expose Pine Editor or publication metadata.
+no_evidence,annotation,(global),@param,indicator,annotation/@param/71945e0dd84f7fa9a383,annotation/@param/71945e0dd84f7fa9a383/documentation_attachment,Accepted documented comment placement. The chart does not expose Pine Editor or publication metadata.
+no_evidence,annotation,(global),@returns,indicator,annotation/@returns/71945e0dd84f7fa9a383,annotation/@returns/71945e0dd84f7fa9a383/documentation_attachment,Accepted documented comment placement. The chart does not expose Pine Editor or publication metadata.
+strategy_out_of_scope,annotation,(global),@strategy_alert_message,strategy,,,
+no_evidence,annotation,(global),@type,indicator,annotation/@type/71945e0dd84f7fa9a383,annotation/@type/71945e0dd84f7fa9a383/documentation_attachment,Accepted documented comment placement. The chart does not expose Pine Editor or publication metadata.
+no_evidence,annotation,(global),@variable,indicator,annotation/@variable/71945e0dd84f7fa9a383,annotation/@variable/71945e0dd84f7fa9a383/documentation_attachment,Accepted documented comment placement. The chart does not expose Pine Editor or publication metadata.
+unimplemented,constant,aggressor,aggressor.buy,indicator,,,
+unimplemented,constant,aggressor,aggressor.sell,indicator,,,
+unimplemented,constant,display,display.pine_screener,indicator,,,
+unimplemented,constant,dividends,dividends.net,indicator,,,
+unimplemented,constant,earnings,earnings.estimate,indicator,,,
+unimplemented,constant,runtime,runtime.calculation.mode.alert,indicator,,,
+unimplemented,constant,runtime,runtime.calculation.mode.chart,indicator,,,
+strategy_out_of_scope,constant,strategy,strategy.cash,strategy,,,
+strategy_out_of_scope,constant,strategy,strategy.commission.cash_per_contract,strategy,,,
+strategy_out_of_scope,constant,strategy,strategy.commission.cash_per_order,strategy,,,
+strategy_out_of_scope,constant,strategy,strategy.commission.percent,strategy,,,
+strategy_out_of_scope,constant,strategy,strategy.direction.all,strategy,,,
+strategy_out_of_scope,constant,strategy,strategy.direction.long,strategy,,,
+strategy_out_of_scope,constant,strategy,strategy.direction.short,strategy,,,
+strategy_out_of_scope,constant,strategy,strategy.fixed,strategy,,,
+strategy_out_of_scope,constant,strategy,strategy.long,strategy,,,
+strategy_out_of_scope,constant,strategy,strategy.oca.cancel,strategy,,,
+strategy_out_of_scope,constant,strategy,strategy.oca.none,strategy,,,
+strategy_out_of_scope,constant,strategy,strategy.oca.reduce,strategy,,,
+strategy_out_of_scope,constant,strategy,strategy.percent_of_equity,strategy,,,
+strategy_out_of_scope,constant,strategy,strategy.short,strategy,,,
+needs_review,function,array,array.insert,indicator,function/array.insert/7440016291b8fd1b48b0,function/array.insert/7440016291b8fd1b48b0/minimum_positional,array.insert 缺少参数 value
+needs_review,function,array,array.insert,indicator,function/array.insert/7440016291b8fd1b48b0,function/array.insert/7440016291b8fd1b48b0/minimum_named,array.insert 缺少参数 index
+binding_shape_gap,function,array,array.insert,indicator,function/array.insert/7440016291b8fd1b48b0,,Missing — | Required locally index | Position — | Receiver False | Variadic False
+needs_review,function,array,array.slice,indicator,function/array.slice/566579604f3ce57d412c,function/array.slice/566579604f3ce57d412c/minimum_positional,array.slice 缺少参数 index_from
+needs_review,function,array,array.slice,indicator,function/array.slice/566579604f3ce57d412c,function/array.slice/566579604f3ce57d412c/minimum_named,array.slice 缺少参数 index_from
+needs_review,function,array,array.slice,indicator,function/array.slice/566579604f3ce57d412c,function/array.slice/566579604f3ce57d412c/omit_index_from,array.slice 缺少参数 index_from
+needs_review,function,array,array.slice,indicator,function/array.slice/566579604f3ce57d412c,function/array.slice/566579604f3ce57d412c/omit_index_to,array.slice 缺少参数 index_to
+binding_shape_gap,function,array,array.slice,indicator,function/array.slice/566579604f3ce57d412c,,Missing — | Required locally index_from; index_to | Position — | Receiver False | Variadic False
+needs_review,function,(global),fill,indicator,function/fill/54496a499afcc65debc4,function/fill/54496a499afcc65debc4/minimum_positional,fill 缺少参数 color
+needs_review,function,(global),fill,indicator,function/fill/54496a499afcc65debc4,function/fill/54496a499afcc65debc4/minimum_named,fill 缺少参数 color
+needs_review,function,(global),fill,indicator,function/fill/54496a499afcc65debc4,function/fill/54496a499afcc65debc4/omit_top_value,fill 缺少参数 top_value
+needs_review,function,(global),fill,indicator,function/fill/54496a499afcc65debc4,function/fill/54496a499afcc65debc4/omit_bottom_value,fill 缺少参数 bottom_value
+needs_review,function,(global),fill,indicator,function/fill/54496a499afcc65debc4,function/fill/54496a499afcc65debc4/omit_top_color,fill 缺少参数 top_color
+needs_review,function,(global),fill,indicator,function/fill/54496a499afcc65debc4,function/fill/54496a499afcc65debc4/omit_bottom_color,fill 缺少参数 bottom_color
+needs_review,function,(global),fill,indicator,function/fill/5256f1ad724d3e3e32ff,function/fill/5256f1ad724d3e3e32ff/minimum_positional,fill 缺少参数 color
+needs_review,function,(global),fill,indicator,function/fill/5256f1ad724d3e3e32ff,function/fill/5256f1ad724d3e3e32ff/minimum_named,fill 缺少参数 color
+needs_review,function,(global),fill,indicator,function/fill/5256f1ad724d3e3e32ff,function/fill/5256f1ad724d3e3e32ff/omit_color,fill 缺少参数 color
+needs_review,function,(global),fill,indicator,function/fill/cb2564ed08e717e66173,function/fill/cb2564ed08e717e66173/minimum_positional,fill 缺少参数 color
+needs_review,function,(global),fill,indicator,function/fill/cb2564ed08e717e66173,function/fill/cb2564ed08e717e66173/minimum_named,fill 缺少参数 color
+needs_review,function,(global),fill,indicator,function/fill/cb2564ed08e717e66173,function/fill/cb2564ed08e717e66173/omit_color,fill 缺少参数 color
+binding_shape_gap,function,(global),fill,indicator,function/fill/54496a499afcc65debc4,,Missing — | Required locally bottom_color; bottom_value; top_color; top_value | Position — | Receiver False | Variadic False
+binding_shape_gap,function,(global),fill,indicator,function/fill/5256f1ad724d3e3e32ff,,Missing — | Required locally color | Position — | Receiver False | Variadic False
+binding_shape_gap,function,(global),fill,indicator,function/fill/cb2564ed08e717e66173,,Missing — | Required locally color | Position — | Receiver False | Variadic False
+missing_data,function,request,request.currency_rate,indicator,,,No foreign-exchange conversion feed.
+missing_data,function,request,request.dividends,indicator,function/request.dividends/76da546d57ce10e284b8,function/request.dividends/76da546d57ce10e284b8/minimum_positional,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.dividends,indicator,function/request.dividends/76da546d57ce10e284b8,function/request.dividends/76da546d57ce10e284b8/minimum_named,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.dividends,indicator,function/request.dividends/76da546d57ce10e284b8,function/request.dividends/76da546d57ce10e284b8/all_positional,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.dividends,indicator,function/request.dividends/76da546d57ce10e284b8,function/request.dividends/76da546d57ce10e284b8/all_named,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.dividends,indicator,function/request.dividends/76da546d57ce10e284b8,function/request.dividends/76da546d57ce10e284b8/omit_field,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.dividends,indicator,function/request.dividends/76da546d57ce10e284b8,function/request.dividends/76da546d57ce10e284b8/omit_gaps,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.dividends,indicator,function/request.dividends/76da546d57ce10e284b8,function/request.dividends/76da546d57ce10e284b8/omit_lookahead,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.dividends,indicator,function/request.dividends/76da546d57ce10e284b8,function/request.dividends/76da546d57ce10e284b8/omit_ignore_invalid_symbol,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.dividends,indicator,function/request.dividends/76da546d57ce10e284b8,function/request.dividends/76da546d57ce10e284b8/omit_currency,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.dividends,indicator,,,Registered signature. Runtime rejects it because brokers do not supply the data.
+missing_data,function,request,request.earnings,indicator,function/request.earnings/ad0d70f380a5f158dad0,function/request.earnings/ad0d70f380a5f158dad0/minimum_positional,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.earnings,indicator,function/request.earnings/ad0d70f380a5f158dad0,function/request.earnings/ad0d70f380a5f158dad0/minimum_named,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.earnings,indicator,function/request.earnings/ad0d70f380a5f158dad0,function/request.earnings/ad0d70f380a5f158dad0/all_positional,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.earnings,indicator,function/request.earnings/ad0d70f380a5f158dad0,function/request.earnings/ad0d70f380a5f158dad0/all_named,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.earnings,indicator,function/request.earnings/ad0d70f380a5f158dad0,function/request.earnings/ad0d70f380a5f158dad0/omit_field,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.earnings,indicator,function/request.earnings/ad0d70f380a5f158dad0,function/request.earnings/ad0d70f380a5f158dad0/omit_gaps,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.earnings,indicator,function/request.earnings/ad0d70f380a5f158dad0,function/request.earnings/ad0d70f380a5f158dad0/omit_lookahead,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.earnings,indicator,function/request.earnings/ad0d70f380a5f158dad0,function/request.earnings/ad0d70f380a5f158dad0/omit_ignore_invalid_symbol,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.earnings,indicator,function/request.earnings/ad0d70f380a5f158dad0,function/request.earnings/ad0d70f380a5f158dad0/omit_currency,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.earnings,indicator,,,Registered signature. Runtime rejects it because brokers do not supply the data.
+missing_data,function,request,request.economic,indicator,,,No economic data feed.
+missing_data,function,request,request.financial,indicator,,,No financial statements feed.
+missing_data,function,request,request.quandl,indicator,,,No Nasdaq Data Link feed.
+missing_data,function,request,request.seed,indicator,,,No Pine Seeds data feed.
+missing_data,function,request,request.splits,indicator,function/request.splits/82182c15b5bf0f55ea53,function/request.splits/82182c15b5bf0f55ea53/minimum_positional,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.splits,indicator,function/request.splits/82182c15b5bf0f55ea53,function/request.splits/82182c15b5bf0f55ea53/minimum_named,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.splits,indicator,function/request.splits/82182c15b5bf0f55ea53,function/request.splits/82182c15b5bf0f55ea53/all_positional,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.splits,indicator,function/request.splits/82182c15b5bf0f55ea53,function/request.splits/82182c15b5bf0f55ea53/all_named,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.splits,indicator,function/request.splits/82182c15b5bf0f55ea53,function/request.splits/82182c15b5bf0f55ea53/omit_gaps,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.splits,indicator,function/request.splits/82182c15b5bf0f55ea53,function/request.splits/82182c15b5bf0f55ea53/omit_lookahead,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.splits,indicator,function/request.splits/82182c15b5bf0f55ea53,function/request.splits/82182c15b5bf0f55ea53/omit_ignore_invalid_symbol,当前行情源不提供财报、分红或拆股数据，无法使用此锚点
+missing_data,function,request,request.splits,indicator,,,Registered signature. Runtime rejects it because brokers do not supply the data.
+strategy_out_of_scope,function,(global),strategy,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.cancel,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.cancel_all,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.close,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.close_all,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.commission,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.entry_bar_index,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.entry_comment,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.entry_id,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.entry_price,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.entry_time,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.exit_bar_index,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.exit_comment,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.exit_id,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.exit_price,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.exit_time,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.max_drawdown,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.max_drawdown_percent,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.max_runup,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.max_runup_percent,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.profit,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.profit_percent,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.closedtrades.size,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.convert_to_account,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.convert_to_symbol,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.default_entry_qty,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.entry,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.exit,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.opentrades.commission,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.opentrades.entry_bar_index,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.opentrades.entry_comment,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.opentrades.entry_id,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.opentrades.entry_price,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.opentrades.entry_time,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.opentrades.max_drawdown,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.opentrades.max_drawdown_percent,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.opentrades.max_runup,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.opentrades.max_runup_percent,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.opentrades.profit,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.opentrades.profit_percent,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.opentrades.size,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.order,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.risk.allow_entry_in,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.risk.max_cons_loss_days,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.risk.max_drawdown,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.risk.max_intraday_filled_orders,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.risk.max_intraday_loss,strategy,,,
+strategy_out_of_scope,function,strategy,strategy.risk.max_position_size,strategy,,,
+needs_review,function,table,table.cell_set_bgcolor,indicator,function/table.cell_set_bgcolor/a7b5f4b8e7f7e85d8c14,function/table.cell_set_bgcolor/a7b5f4b8e7f7e85d8c14/minimum_positional,table.cell_set_bgcolor 缺少参数 bgcolor
+needs_review,function,table,table.cell_set_bgcolor,indicator,function/table.cell_set_bgcolor/a7b5f4b8e7f7e85d8c14,function/table.cell_set_bgcolor/a7b5f4b8e7f7e85d8c14/minimum_named,table.cell_set_bgcolor 缺少参数 bgcolor
+binding_shape_gap,function,table,table.cell_set_bgcolor,indicator,function/table.cell_set_bgcolor/a7b5f4b8e7f7e85d8c14,,Missing — | Required locally bgcolor | Position — | Receiver False | Variadic False
+needs_review,function,table,table.cell_set_height,indicator,function/table.cell_set_height/c871d7e059976d2d53ac,function/table.cell_set_height/c871d7e059976d2d53ac/minimum_positional,table.cell_set_height 缺少参数 height
+needs_review,function,table,table.cell_set_height,indicator,function/table.cell_set_height/c871d7e059976d2d53ac,function/table.cell_set_height/c871d7e059976d2d53ac/minimum_named,table.cell_set_height 缺少参数 height
+binding_shape_gap,function,table,table.cell_set_height,indicator,function/table.cell_set_height/c871d7e059976d2d53ac,,Missing — | Required locally height | Position — | Receiver False | Variadic False
+needs_review,function,table,table.cell_set_text,indicator,function/table.cell_set_text/1b757d078a247075b093,function/table.cell_set_text/1b757d078a247075b093/minimum_positional,table.cell_set_text 缺少参数 text
+needs_review,function,table,table.cell_set_text,indicator,function/table.cell_set_text/1b757d078a247075b093,function/table.cell_set_text/1b757d078a247075b093/minimum_named,table.cell_set_text 缺少参数 text
+binding_shape_gap,function,table,table.cell_set_text,indicator,function/table.cell_set_text/1b757d078a247075b093,,Missing — | Required locally text | Position — | Receiver False | Variadic False
+needs_review,function,table,table.cell_set_text_color,indicator,function/table.cell_set_text_color/d79fc9956b8587013eed,function/table.cell_set_text_color/d79fc9956b8587013eed/minimum_positional,table.cell_set_text_color 缺少参数 text_color
+needs_review,function,table,table.cell_set_text_color,indicator,function/table.cell_set_text_color/d79fc9956b8587013eed,function/table.cell_set_text_color/d79fc9956b8587013eed/minimum_named,table.cell_set_text_color 缺少参数 text_color
+binding_shape_gap,function,table,table.cell_set_text_color,indicator,function/table.cell_set_text_color/d79fc9956b8587013eed,,Missing — | Required locally text_color | Position — | Receiver False | Variadic False
+needs_review,function,table,table.cell_set_text_halign,indicator,function/table.cell_set_text_halign/7cae2217dc740cf6f938,function/table.cell_set_text_halign/7cae2217dc740cf6f938/minimum_positional,table.cell_set_text_halign 缺少参数 text_halign
+needs_review,function,table,table.cell_set_text_halign,indicator,function/table.cell_set_text_halign/7cae2217dc740cf6f938,function/table.cell_set_text_halign/7cae2217dc740cf6f938/minimum_named,table.cell_set_text_halign 缺少参数 text_halign
+binding_shape_gap,function,table,table.cell_set_text_halign,indicator,function/table.cell_set_text_halign/7cae2217dc740cf6f938,,Missing — | Required locally text_halign | Position — | Receiver False | Variadic False
+needs_review,function,table,table.cell_set_text_valign,indicator,function/table.cell_set_text_valign/cd3d5c9ede657a85e87b,function/table.cell_set_text_valign/cd3d5c9ede657a85e87b/minimum_positional,table.cell_set_text_valign 缺少参数 text_valign
+needs_review,function,table,table.cell_set_text_valign,indicator,function/table.cell_set_text_valign/cd3d5c9ede657a85e87b,function/table.cell_set_text_valign/cd3d5c9ede657a85e87b/minimum_named,table.cell_set_text_valign 缺少参数 text_valign
+binding_shape_gap,function,table,table.cell_set_text_valign,indicator,function/table.cell_set_text_valign/cd3d5c9ede657a85e87b,,Missing — | Required locally text_valign | Position — | Receiver False | Variadic False
+needs_review,function,table,table.cell_set_tooltip,indicator,function/table.cell_set_tooltip/58ab620c269d0182e1ed,function/table.cell_set_tooltip/58ab620c269d0182e1ed/minimum_positional,table.cell_set_tooltip 缺少参数 tooltip
+needs_review,function,table,table.cell_set_tooltip,indicator,function/table.cell_set_tooltip/58ab620c269d0182e1ed,function/table.cell_set_tooltip/58ab620c269d0182e1ed/minimum_named,table.cell_set_tooltip 缺少参数 tooltip
+binding_shape_gap,function,table,table.cell_set_tooltip,indicator,function/table.cell_set_tooltip/58ab620c269d0182e1ed,,Missing — | Required locally tooltip | Position — | Receiver False | Variadic False
+needs_review,function,table,table.cell_set_width,indicator,function/table.cell_set_width/da0d79b578f40c9699ac,function/table.cell_set_width/da0d79b578f40c9699ac/minimum_positional,table.cell_set_width 缺少参数 width
+needs_review,function,table,table.cell_set_width,indicator,function/table.cell_set_width/da0d79b578f40c9699ac,function/table.cell_set_width/da0d79b578f40c9699ac/minimum_named,table.cell_set_width 缺少参数 width
+binding_shape_gap,function,table,table.cell_set_width,indicator,function/table.cell_set_width/da0d79b578f40c9699ac,,Missing — | Required locally width | Position — | Receiver False | Variadic False
+unimplemented,function,ticker,ticker.heikinashi,indicator,,,
+unimplemented,function,ticker,ticker.kagi,indicator,,,
+unimplemented,function,ticker,ticker.linebreak,indicator,,,
+unimplemented,function,ticker,ticker.pointfigure,indicator,,,
+unimplemented,function,ticker,ticker.renko,indicator,,,
+needs_review,function,timeframe,timeframe.change,indicator,function/timeframe.change/68919d8be1d96e51482c,function/timeframe.change/68919d8be1d96e51482c/minimum_positional,timeframe.change 缺少参数 timeframe
+binding_shape_gap,function,timeframe,timeframe.change,indicator,function/timeframe.change/68919d8be1d96e51482c,,Missing — | Required locally timeframe | Position — | Receiver False | Variadic False
+needs_review,method,array,array.insert,indicator,method/array.insert/95bfbc75412933b91dc1,method/array.insert/95bfbc75412933b91dc1/minimum_positional,array<float> 没有匹配的方法 insert
+needs_review,method,array,array.insert,indicator,method/array.insert/95bfbc75412933b91dc1,method/array.insert/95bfbc75412933b91dc1/minimum_named,array<float> 没有匹配的方法 insert
+binding_shape_gap,method,array,array.insert,indicator,method/array.insert/95bfbc75412933b91dc1,,Missing — | Required locally index | Position — | Receiver False | Variadic False
+needs_review,method,array,array.slice,indicator,method/array.slice/9b9a8e234f3ab27a1f59,method/array.slice/9b9a8e234f3ab27a1f59/minimum_positional,array<float> 没有匹配的方法 slice
+needs_review,method,array,array.slice,indicator,method/array.slice/9b9a8e234f3ab27a1f59,method/array.slice/9b9a8e234f3ab27a1f59/omit_index_from,array<float> 没有匹配的方法 slice
+needs_review,method,array,array.slice,indicator,method/array.slice/9b9a8e234f3ab27a1f59,method/array.slice/9b9a8e234f3ab27a1f59/omit_index_to,array<float> 没有匹配的方法 slice
+binding_shape_gap,method,array,array.slice,indicator,method/array.slice/9b9a8e234f3ab27a1f59,,Missing — | Required locally index_from; index_to | Position — | Receiver False | Variadic False
+needs_review,method,table,table.cell_set_bgcolor,indicator,method/table.cell_set_bgcolor/0b74f90df1e29a1dd269,method/table.cell_set_bgcolor/0b74f90df1e29a1dd269/minimum_positional,table 没有匹配的方法 cell_set_bgcolor
+needs_review,method,table,table.cell_set_bgcolor,indicator,method/table.cell_set_bgcolor/0b74f90df1e29a1dd269,method/table.cell_set_bgcolor/0b74f90df1e29a1dd269/minimum_named,table 没有匹配的方法 cell_set_bgcolor
+binding_shape_gap,method,table,table.cell_set_bgcolor,indicator,method/table.cell_set_bgcolor/0b74f90df1e29a1dd269,,Missing — | Required locally bgcolor | Position — | Receiver False | Variadic False
+needs_review,method,table,table.cell_set_height,indicator,method/table.cell_set_height/8852852135c4621e2dca,method/table.cell_set_height/8852852135c4621e2dca/minimum_positional,table 没有匹配的方法 cell_set_height
+needs_review,method,table,table.cell_set_height,indicator,method/table.cell_set_height/8852852135c4621e2dca,method/table.cell_set_height/8852852135c4621e2dca/minimum_named,table 没有匹配的方法 cell_set_height
+binding_shape_gap,method,table,table.cell_set_height,indicator,method/table.cell_set_height/8852852135c4621e2dca,,Missing — | Required locally height | Position — | Receiver False | Variadic False
+needs_review,method,table,table.cell_set_text,indicator,method/table.cell_set_text/2eb63d3c09f3f6655694,method/table.cell_set_text/2eb63d3c09f3f6655694/minimum_positional,table 没有匹配的方法 cell_set_text
+needs_review,method,table,table.cell_set_text,indicator,method/table.cell_set_text/2eb63d3c09f3f6655694,method/table.cell_set_text/2eb63d3c09f3f6655694/minimum_named,table 没有匹配的方法 cell_set_text
+binding_shape_gap,method,table,table.cell_set_text,indicator,method/table.cell_set_text/2eb63d3c09f3f6655694,,Missing — | Required locally text | Position — | Receiver False | Variadic False
+needs_review,method,table,table.cell_set_text_color,indicator,method/table.cell_set_text_color/98d8a91f95ccfd741c2b,method/table.cell_set_text_color/98d8a91f95ccfd741c2b/minimum_positional,table 没有匹配的方法 cell_set_text_color
+needs_review,method,table,table.cell_set_text_color,indicator,method/table.cell_set_text_color/98d8a91f95ccfd741c2b,method/table.cell_set_text_color/98d8a91f95ccfd741c2b/minimum_named,table 没有匹配的方法 cell_set_text_color
+binding_shape_gap,method,table,table.cell_set_text_color,indicator,method/table.cell_set_text_color/98d8a91f95ccfd741c2b,,Missing — | Required locally text_color | Position — | Receiver False | Variadic False
+needs_review,method,table,table.cell_set_text_halign,indicator,method/table.cell_set_text_halign/1028bbeecbbb3abf0c5d,method/table.cell_set_text_halign/1028bbeecbbb3abf0c5d/minimum_positional,table 没有匹配的方法 cell_set_text_halign
+needs_review,method,table,table.cell_set_text_halign,indicator,method/table.cell_set_text_halign/1028bbeecbbb3abf0c5d,method/table.cell_set_text_halign/1028bbeecbbb3abf0c5d/minimum_named,table 没有匹配的方法 cell_set_text_halign
+binding_shape_gap,method,table,table.cell_set_text_halign,indicator,method/table.cell_set_text_halign/1028bbeecbbb3abf0c5d,,Missing — | Required locally text_halign | Position — | Receiver False | Variadic False
+needs_review,method,table,table.cell_set_text_valign,indicator,method/table.cell_set_text_valign/98aadb1013728c3bd9fb,method/table.cell_set_text_valign/98aadb1013728c3bd9fb/minimum_positional,table 没有匹配的方法 cell_set_text_valign
+needs_review,method,table,table.cell_set_text_valign,indicator,method/table.cell_set_text_valign/98aadb1013728c3bd9fb,method/table.cell_set_text_valign/98aadb1013728c3bd9fb/minimum_named,table 没有匹配的方法 cell_set_text_valign
+binding_shape_gap,method,table,table.cell_set_text_valign,indicator,method/table.cell_set_text_valign/98aadb1013728c3bd9fb,,Missing — | Required locally text_valign | Position — | Receiver False | Variadic False
+needs_review,method,table,table.cell_set_tooltip,indicator,method/table.cell_set_tooltip/4210234a3a77761a07ab,method/table.cell_set_tooltip/4210234a3a77761a07ab/minimum_positional,table 没有匹配的方法 cell_set_tooltip
+needs_review,method,table,table.cell_set_tooltip,indicator,method/table.cell_set_tooltip/4210234a3a77761a07ab,method/table.cell_set_tooltip/4210234a3a77761a07ab/minimum_named,table 没有匹配的方法 cell_set_tooltip
+binding_shape_gap,method,table,table.cell_set_tooltip,indicator,method/table.cell_set_tooltip/4210234a3a77761a07ab,,Missing — | Required locally tooltip | Position — | Receiver False | Variadic False
+needs_review,method,table,table.cell_set_width,indicator,method/table.cell_set_width/733d33c4af0a97cf4988,method/table.cell_set_width/733d33c4af0a97cf4988/minimum_positional,table 没有匹配的方法 cell_set_width
+needs_review,method,table,table.cell_set_width,indicator,method/table.cell_set_width/733d33c4af0a97cf4988,method/table.cell_set_width/733d33c4af0a97cf4988/minimum_named,table 没有匹配的方法 cell_set_width
+binding_shape_gap,method,table,table.cell_set_width,indicator,method/table.cell_set_width/733d33c4af0a97cf4988,,Missing — | Required locally width | Position — | Receiver False | Variadic False
+unimplemented,variable,(global),aggressor_side,indicator,,,
+unimplemented,variable,dividends,dividends.future_amount,indicator,,,
+unimplemented,variable,dividends,dividends.future_ex_date,indicator,,,
+unimplemented,variable,dividends,dividends.future_pay_date,indicator,,,
+unimplemented,variable,earnings,earnings.future_eps,indicator,,,
+unimplemented,variable,earnings,earnings.future_period_end_time,indicator,,,
+unimplemented,variable,earnings,earnings.future_revenue,indicator,,,
+unimplemented,variable,earnings,earnings.future_time,indicator,,,
+unimplemented,variable,runtime,runtime.calculation.mode,indicator,,,
+strategy_out_of_scope,variable,strategy,strategy.account_currency,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.avg_losing_trade,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.avg_losing_trade_percent,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.avg_trade,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.avg_trade_percent,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.avg_winning_trade,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.avg_winning_trade_percent,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.closedtrades,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.closedtrades.first_index,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.equity,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.eventrades,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.grossloss,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.grossloss_percent,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.grossprofit,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.grossprofit_percent,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.initial_capital,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.losstrades,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.margin_liquidation_price,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.max_contracts_held_all,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.max_contracts_held_long,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.max_contracts_held_short,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.max_drawdown,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.max_drawdown_percent,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.max_runup,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.max_runup_percent,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.netprofit,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.netprofit_percent,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.openprofit,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.openprofit_percent,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.opentrades,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.opentrades.capital_held,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.position_avg_price,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.position_entry_name,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.position_size,strategy,,,
+strategy_out_of_scope,variable,strategy,strategy.wintrades,strategy,,,
+unimplemented,variable,syminfo,syminfo.employees,indicator,,,
+unimplemented,variable,syminfo,syminfo.industry,indicator,,,
+unimplemented,variable,syminfo,syminfo.isin,indicator,,,
+unimplemented,variable,syminfo,syminfo.recommendations_buy,indicator,,,
+unimplemented,variable,syminfo,syminfo.recommendations_buy_strong,indicator,,,
+unimplemented,variable,syminfo,syminfo.recommendations_date,indicator,,,
+unimplemented,variable,syminfo,syminfo.recommendations_hold,indicator,,,
+unimplemented,variable,syminfo,syminfo.recommendations_sell,indicator,,,
+unimplemented,variable,syminfo,syminfo.recommendations_sell_strong,indicator,,,
+unimplemented,variable,syminfo,syminfo.recommendations_total,indicator,,,
+unimplemented,variable,syminfo,syminfo.sector,indicator,,,
+unimplemented,variable,syminfo,syminfo.shareholders,indicator,,,
+unimplemented,variable,syminfo,syminfo.shares_outstanding_float,indicator,,,
+unimplemented,variable,syminfo,syminfo.shares_outstanding_total,indicator,,,
+unimplemented,variable,syminfo,syminfo.target_price_average,indicator,,,
+unimplemented,variable,syminfo,syminfo.target_price_date,indicator,,,
+unimplemented,variable,syminfo,syminfo.target_price_estimates,indicator,,,
+unimplemented,variable,syminfo,syminfo.target_price_high,indicator,,,
+unimplemented,variable,syminfo,syminfo.target_price_low,indicator,,,
+unimplemented,variable,syminfo,syminfo.target_price_median,indicator,,,

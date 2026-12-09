@@ -38,6 +38,7 @@ private val unaryMath: Map<String, (Double) -> Double> = mapOf(
     "math.todegrees" to { it * (180.0 / PI) }, "math.toradians" to { it * (PI / 180.0) },
 )
 internal val pineConstCalls = unaryMath.keys + setOf(
+    "string",
     "math.pow", "math.round", "math.min", "math.max", "math.avg",
     "int", "float", "bool", "color", "color.new", "color.rgb",
 )
@@ -84,8 +85,14 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("ta.wpr", pineSignature(1, "length"))
     put("ta.sar", pineSignature(3, "start", "inc", "max"))
     put("ta.pivot_point_levels", pineSignature(2, "type", "anchor", "developing"))
-    put("ticker.modify", PineSignature(1, listOf("tickerid", "session", "adjustment", "backadjustment", "settlement_as_close"),
-        setOf("session", "adjustment", "backadjustment")))
+    put("string", pineSignature(1, "x"))
+    put("table", pineSignature(1, "x"))
+    put("syminfo.prefix", pineSignature(1, "symbol"))
+    put("syminfo.ticker", pineSignature(1, "symbol"))
+    put("ticker.new", pineSignature(2, "prefix", "ticker", "session", "adjustment", "backadjustment", "settlement_as_close"))
+    put("ticker.modify", pineSignature(1, "tickerid", "session", "adjustment", "backadjustment", "settlement_as_close"))
+    put("ticker.standard", pineSignature(0, "symbol"))
+    put("ticker.inherit", pineSignature(2, "from_tickerid", "symbol"))
     put("ta.tr", pineSignature(1, "handle_na"))
     put("ta.barssince", pineSignature(1, "condition"))
     put("ta.cum", pineSignature(1, "source"))
@@ -99,14 +106,15 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     for (name in pineTimeFunctions)
         put(name, pineSignature(1, "timeframe", "session", "timezone", "bars_back", "timeframe_bars_back"))
     for (name in pineDateFields) put(name, pineSignature(1, "time", "timezone"))
-    put("timestamp", PineSignature(0, List(7) { "component$it" } + pineTimestampFields + listOf("timezone", "dateString")))
+    put("timestamp", pineTimestampCalendar)
     put("timeframe.in_seconds", pineSignature(0, "timeframe"))
     put("timeframe.from_seconds", pineSignature(1, "seconds"))
     put("timeframe.change", pineSignature(1, "timeframe"))
     put("runtime.error", pineSignature(1, "message"))
+    for (name in pineLogLevels.keys) put(name, pineSignature(1, "message"))
     put("alert", pineSignature(1, "message", "freq"))
     for (name in listOf("request.earnings", "request.dividends"))
-        put(name, pineSignature(2, "ticker", "field", "gaps", "lookahead", "ignore_invalid_symbol", "currency"))
+        put(name, pineSignature(1, "ticker", "field", "gaps", "lookahead", "ignore_invalid_symbol", "currency"))
     put("request.splits", pineSignature(2, "ticker", "field", "gaps", "lookahead", "ignore_invalid_symbol"))
     put("ta.supertrend", pineSignature(2, "factor", "atrPeriod"))
     for (name in listOf("ta.pivothigh", "ta.pivotlow")) put(name, pineSignature(0, "source", "leftbars", "rightbars"))
@@ -126,12 +134,13 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     for (name in listOf("color.r", "color.g", "color.b", "color.t")) put(name, pineSignature(1, "color"))
     put("str.repeat", pineSignature(2, "source", "repeat", "separator"))
     put("str.tostring", pineSignature(1, "value", "format"))
-    put("str.format", PineSignature(1, listOf("formatString") + List(MAX_PINE_FORMAT_ARGUMENTS) { "arg$it" }))
+    put("str.format", pineStringFormatSignature)
     put("str.format_time", pineSignature(1, "time", "format", "timezone"))
     put("str.trim", pineSignature(1, "source"))
     put("max_bars_back", pineSignature(2, "var", "num"))
     put("str.tonumber", pineSignature(1, "string"))
     put("str.length", pineSignature(1, "string"))
+    put("str.match", pineSignature(2, "source", "regex"))
     for (name in listOf("str.contains", "str.startswith", "str.endswith", "str.pos")) put(name, pineSignature(2, "source", "str"))
     for (name in listOf("str.upper", "str.lower")) put(name, pineSignature(1, "source"))
     put("str.substring", pineSignature(2, "source", "begin_pos", "end_pos"))
@@ -153,6 +162,11 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
 internal class PineFunctions(private val minimumTick: Double = Double.NaN, private val tickDecimals: Int = 0) {
     private val sites = mutableMapOf<Int, Site>()
     private val randomStates = mutableMapOf<String, Long>()
+
+    // Stateful TA sites can hold several primitive histories. Charge a conservative
+    // allowance per site, independent of whether its current length is simple or series.
+    fun checkpointBytes(history: Int): Long = sites.size * (1024L + minOf(history, MAX_PINE_HISTORY + 1) * 128L) +
+        randomStates.size * 128L
 
     /** A realtime execution must start from the last closed bar's function state. */
     fun checkpoint(): PineFunctions = PineFunctions(minimumTick, tickDecimals).also { copy ->
@@ -186,6 +200,7 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
     fun call(name: String, id: Int, args: PineArgs, bar: Int, trueRange: Double, high: Double, low: Double,
         volume: Double = Double.NaN, close: Double = Double.NaN, sessionChanged: Boolean = false,
         open: Double = Double.NaN, ta: PineTaCallOptions? = null, charge: (Int) -> Unit): Any? = when (name) {
+        "string" -> args["x"] as? String
         "math.sum" -> {
             val length = args.period()
             val value = args.number("source")
@@ -779,40 +794,32 @@ private open class BarSampleSite(private val capacity: Int) : Site() {
 }
 
 private class DeviationSite(private val capacity: Int) : BarSampleSite(capacity) {
-    private var previousCci = Double.NaN
-    private var nextCci = Double.NaN
-
-    override fun checkpoint(): Site = copyTo(DeviationSite(capacity)).also {
-        it.previousCci = previousCci; it.nextCci = nextCci
-    }
-    override fun commit(charge: (Int) -> Unit) { previousCci = nextCci }
+    override fun checkpoint(): Site = copyTo(DeviationSite(capacity))
 
     fun evaluate(name: String, bar: Int, source: Double, length: Int?, charge: (Int) -> Unit): Double {
         advance(bar, charge)
         put(bar, source)
-        nextCci = Double.NaN
         if (length == null || bar + 1 < length) return Double.NaN
         charge(length)
         var total = 0.0
         var weighted = 0.0
+        var constant = true
         for (offset in 0 until length) {
             val value = sample(bar - offset)
             if (!value.isFinite()) return Double.NaN
+            if (value != source) constant = false
             total += value
             weighted += (offset + 1) * value
         }
         if (name == "ta.cog") return (-weighted / total).finiteOrNa()
+        if (constant) return if (name == "ta.dev") 0.0 else Double.NaN
         val mean = total / length
         charge(length)
         var deviation = 0.0
         for (offset in 0 until length) deviation += abs(sample(bar - offset) - mean)
         deviation /= length
         if (name == "ta.dev") return deviation
-        val scaled = 0.015 * deviation
-        nextCci = if (scaled < PINE_TA_ZERO) {
-            if (previousCci.isFinite()) previousCci else 0.0
-        } else ((source - mean) / scaled).finiteOrNa()
-        return nextCci
+        return ((source - mean) / (0.015 * deviation)).finiteOrNa()
     }
 }
 
@@ -1059,8 +1066,8 @@ private class CorrelationSite(private val capacity: Int) : Site() {
         if (length == null || a == null || b == null || combined == null || alignedX == null || alignedY == null) return Double.NaN
         val covariance = combined.sum - a.sum * (b.sum / length) +
             originX * (alignedY.sum - b.sum) + originY * (alignedX.sum - a.sum)
-        if (abs(covariance / length) < PINE_TA_ZERO) return 0.0
         if (a.m2 <= 0 || b.m2 <= 0) return Double.NaN
+        if (abs(covariance / length) < PINE_TA_ZERO) return 0.0
         return (covariance / sqrt(a.m2) / sqrt(b.m2)).finiteOrNa()
     }
 }
@@ -1071,15 +1078,18 @@ private class RollingSite(private val capacity: Int = MAX_PERIOD) : Site() {
     private var pending = Double.NaN
     private var committed = Moments()
     private var sinceRebuild = 0
+    private var equalTail = 0
 
     override fun checkpoint(): Site = copied(RollingSite(capacity)).also {
         it.history.copyFrom(history); it.length = length; it.pending = pending
         it.committed = committed; it.sinceRebuild = sinceRebuild
+        it.equalTail = equalTail
     }
 
     override fun commit(charge: (Int) -> Unit) {
         if (!pending.isFinite()) return
         if (length != 0) committed = withSample(committed, pending)
+        equalTail = repeated(pending)
         history.append(pending)
         sinceRebuild++
     }
@@ -1115,8 +1125,16 @@ private class RollingSite(private val capacity: Int = MAX_PERIOD) : Site() {
         }
     }
 
-    private fun withSample(base: Moments, value: Double): Moments =
-        if (base.count < length) base.add(value) else base.slide(history[length - 1], value)
+    private fun repeated(value: Double): Int =
+        if (history.size > 0 && history[0] == value) minOf(capacity, equalTail + 1) else 1
+
+    private fun withSample(base: Moments, value: Double): Moments = when {
+        // Adding and removing non-identical values can leave a tiny residual M2
+        // even after the window becomes exactly constant. No epsilon is needed.
+        repeated(value) >= length -> Moments(length, length * value, length * (length + 1.0) / 2 * value, value)
+        base.count < length -> base.add(value)
+        else -> base.slide(history[length - 1], value)
+    }
 }
 
 private class WmaSite(private val capacity: Int) : Site() {

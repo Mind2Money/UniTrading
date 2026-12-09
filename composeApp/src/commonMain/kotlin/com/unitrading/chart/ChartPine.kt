@@ -20,6 +20,7 @@ import com.unitrading.chart.pine.MAX_PINE_BARS
 import com.unitrading.chart.pine.PineChartContext
 import com.unitrading.chart.pine.PineException
 import com.unitrading.chart.pine.PinePlot
+import com.unitrading.chart.pine.PinePriceScale
 import com.unitrading.chart.pine.PineResult
 import com.unitrading.chart.pine.PineRealtimeSession
 import com.unitrading.chart.pine.PineSecurityContext
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.pow
@@ -59,7 +61,7 @@ internal class ChartPineState(private val scope: CoroutineScope) {
     data class Context(val source: Any, val instrument: Instrument, val frame: Timeframe, val foreground: Int,
         val background: Int, val replay: String?, val regular: Boolean, val electronic: Boolean)
     data class Script(val id: String, val source: String, val inputs: Map<String, String>, val libraries: Map<String, String>)
-    data class Worker(val historyLimit: Int = 0, val footprint: Boolean = false, val run: ChartPineRun? = null)
+    data class Worker(val historyLimit: Int = 0, val footprint: Boolean = false, val run: ChartPineRun? = null, val owner: Job? = null)
     data class Snapshot(val context: Context? = null, val workers: Map<Script, Worker> = emptyMap())
 
     private val jobs = mutableMapOf<Script, Job>()
@@ -90,7 +92,7 @@ internal class ChartPineState(private val scope: CoroutineScope) {
             val removed = jobs.keys - scripts.toSet()
             if (removed.isNotEmpty()) {
                 removed.forEach { jobs.remove(it)?.cancel() }
-                current.value = current.value.copy(workers = current.value.workers - removed)
+                current.update { it.copy(workers = it.workers - removed) }
             }
             currentScripts = scripts
         }
@@ -105,14 +107,18 @@ internal class ChartPineState(private val scope: CoroutineScope) {
             if (script.id !in active || script in jobs) continue
             val job = scope.launch(start = CoroutineStart.LAZY) { run(context, script, feed, coroutineContext[Job]!!) }
             jobs[script] = job
+            current.update { it.copy(workers = it.workers + (script to Worker(owner = job))) }
             job.start()
         }
     }
 
     private suspend fun run(context: Context, definition: Script, feed: MutableStateFlow<ChartPineInput>, job: Job) {
         fun publish(worker: Worker) {
-            if (jobs[definition] === job)
-                current.value = current.value.copy(workers = current.value.workers + (definition to worker))
+            // Workers can finish together. Update their entries without replacing each other's results.
+            current.update { snapshot ->
+                if (snapshot.workers[definition]?.owner !== job) snapshot
+                else snapshot.copy(workers = snapshot.workers + (definition to worker.copy(owner = job)))
+            }
         }
         val session = try {
             pineWorkers.execute {
@@ -130,6 +136,7 @@ internal class ChartPineState(private val scope: CoroutineScope) {
         publish(worker)
         feed.map { it.copy(chart = session.chartContext(it.chart)) }.distinctUntilChanged().collect { input ->
             val next = pineWorkers.execute {
+                if (input.bars.isEmpty()) targetCache.clear()
                 val history = if (limit <= MAX_PINE_BARS) input.bars else pineChartWarmupSample(input.bars, input.warmup, limit)
                 pineWorkers.withHistoryBudget(maxOf(minOf(history.size, limit), session.evaluatedBars.size), session.hasManyDeclarations) {
                     val security = PineSecurityContext(input.feeds, context.regular, context.electronic, context.replay != null, input.clock,
@@ -141,7 +148,7 @@ internal class ChartPineState(private val scope: CoroutineScope) {
                     try {
                         outcome(session.update(history, input.live, input.confirmed, security, chart = input.chart))
                     } catch (pending: PineSecurityPending) {
-                        val symbol = pending.symbol?.let { "$it " }.orEmpty()
+                        val symbol = pending.symbol?.let { "${com.unitrading.chart.pine.pineSessionFeed(it)?.symbol ?: it} " }.orEmpty()
                         outcome(message = "正在读取 $symbol${pending.frame.label} 跨周期数据")
                     } catch (failure: PineException) {
                         outcome(message = failure.message)
@@ -243,15 +250,35 @@ internal fun pineSampleOffset(sample: List<Candle>, current: List<Candle>): Int?
 
 internal class ChartPinePanel(val result: PineResult, val offset: Int) {
     val title: String get() = result.title
+    val independentScale: Boolean get() = result.priceScale == PinePriceScale.NONE
+
+    fun independentY(bounds: ClosedFloatingPointRange<Double>?, top: Float, bottom: Float): (Double) -> Float {
+        if (bounds == null) return { Float.NaN }
+        val low = bounds.start / 2
+        val span = bounds.endInclusive / 2 - low
+        val pad = (bottom - top) * .05f
+        return if (span > 0) { value -> bottom - pad - ((value / 2 - low) / span).toFloat() * (bottom - top - 2 * pad) }
+            else { value -> if (value.isFinite()) (top + bottom) / 2 else Float.NaN }
+    }
     fun local(range: IntRange): IntRange = if (range.isEmpty()) IntRange.EMPTY else (range.first - offset)..(range.last - offset)
-    fun readout(index: Int, instrument: Instrument): IndicatorReadout = IndicatorReadout(title, result.plots.asSequence()
-        .filter { it.displayed || it.dataWindow }.take(6).map { plot ->
+    fun readout(index: Int, instrument: Instrument): IndicatorReadout {
+        fun hex(color: Int?) = color?.takeIf { it ushr 24 != 0 }
+            ?.let { "#" + (it and 0xFFFFFF).toString(16).padStart(6, '0') }.orEmpty()
+        val lines = result.plots.asSequence().filter { it.statusLine }.map { plot ->
             val dataIndex = index - offset - plot.offset
             val value = plot.values.getOrNull(dataIndex) ?: Double.NaN
-            val color = plot.colors.getOrNull(dataIndex)
-            val hex = color?.takeIf { it ushr 24 != 0 }?.let { "#" + (it and 0xFFFFFF).toString(16).padStart(6, '0') }
-            formatPineResultValue(value, result, instrument, plot) to hex.orEmpty()
-        }.toList())
+            formatPineResultValue(value, result, instrument, plot) to hex(plot.colors.getOrNull(dataIndex))
+        }
+        val bars = result.candlePlots.asSequence().filter { it.statusLine }.flatMap { bar ->
+            val dataIndex = index - offset
+            sequenceOf(bar.opens, bar.highs, bar.lows, bar.closes).map { values ->
+                val value = values.getOrNull(dataIndex) ?: Double.NaN
+                formatPineResultValue(value, result, instrument, valueFormat = bar.valueFormat, valuePrecision = bar.precision) to
+                    hex(bar.colors.getOrNull(dataIndex))
+            }
+        }
+        return IndicatorReadout(title, (lines + bars).take(6).toList())
+    }
 
     fun candleColor(index: Int): Color? = result.barColors.getOrNull(index - offset)?.takeIf { it ushr 24 != 0 }?.let(::Color)
 
@@ -270,6 +297,7 @@ internal fun pineOverlayScaleValues(
     val allowed = maxOf(1.0, low - extension)..minOf(high + extension, (Long.MAX_VALUE / 4).toDouble())
     return buildList {
         for (panel in panels) {
+            if (panel.independentScale) continue
             val bounds = panel.bounds(range, slots, candles, periodMs) ?: continue
             for (value in listOf(bounds.start, bounds.endInclusive)) {
                 pinePriceUnits(value, factor)?.takeIf { it.toDouble() in allowed }?.let(::add)
@@ -322,10 +350,11 @@ internal fun formatPineNumber(value: Double): String = when {
 private fun formatPinePrice(value: Double, instrument: Instrument): String =
     pinePriceUnits(value, pinePriceFactor(instrument))?.let(instrument::formatPrice) ?: "—"
 
-internal fun formatPineResultValue(value: Double, result: PineResult, instrument: Instrument, plot: PinePlot? = null): String {
+internal fun formatPineResultValue(value: Double, result: PineResult, instrument: Instrument, plot: PinePlot? = null,
+    valueFormat: String? = plot?.valueFormat, valuePrecision: Int? = plot?.precision): String {
     if (!value.isFinite()) return "—"
-    val format = plot?.valueFormat ?: result.valueFormat
-    val precision = plot?.precision ?: result.precision
+    val format = valueFormat ?: result.valueFormat
+    val precision = valuePrecision ?: result.precision
     fun fixed(number: Double, digits: Int): String {
         val factor = 10.0.pow(digits.toDouble())
         val scaled = number * factor

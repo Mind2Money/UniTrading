@@ -18,7 +18,12 @@ internal class PineIndicatorPack {
         val version: String? = null,
         val license: String,
         val sha256: String,
+        val upstreamPineVersion: Int? = null,
+        val tradingViewBoosts: Int? = null,
+        val category: String? = null,
     ) {
+        val isBuiltIn: Boolean get() = tradingViewId?.startsWith("STD;") == true
+
         fun matches(query: String): Boolean =
             title.contains(query, ignoreCase = true) || shortTitle.contains(query, ignoreCase = true)
     }

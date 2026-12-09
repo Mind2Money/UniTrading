@@ -31,12 +31,24 @@ class MarketWatchUiTest {
     private val searches = mutableListOf<String>()
     private var refreshedSymbols: Set<String>? = null
     private var searchAction: suspend (String) -> Unit = {}
-    private val plugin = object : BrokerPlugin by demo {
+    private var boundContract: Pair<String, String>? = null
+    private val plugin = object : BrokerPlugin by demo, ContinuousContractBinding {
         override val descriptor get() = demo.descriptor.copy(environment = if (remote) BrokerEnvironment.REMOTE_DEMO else BrokerEnvironment.LOCAL_DEMO)
         override val catalog = this@MarketWatchUiTest.catalog
         override val instruments get() = catalog.value.instruments
+        override val continuousContractBinding: ContinuousContractBinding get() = this
         override suspend fun searchInstruments(query: String) { searches.add(query); searchAction(query) }
         override suspend fun refreshContinuousQuotes(symbols: Set<String>) { refreshedSymbols = symbols }
+        override suspend fun continuousContractOptions(symbol: String) = listOf(
+            ContinuousContractOption("MGCG7", 4_102_444_800_000),
+            ContinuousContractOption("MGCJ7", 4_102_444_900_000),
+        )
+        override suspend fun bindContinuousContract(symbol: String, contract: String) {
+            boundContract = symbol to contract
+            catalog.value = catalog.value.copy(instruments = catalog.value.instruments.map {
+                if (it.symbol == symbol) it.copy(tradeSymbol = contract, quoteSymbol = contract, tradeSymbolStatus = "手动绑定") else it
+            })
+        }
     }
     private val state = mutableStateOf(AccountSnapshot("A", 0, positions = listOf(
         Position("long", "XAUUSD", Side.BUY, 100, 388000, 0, marginMicros = 0),
@@ -220,5 +232,37 @@ class MarketWatchUiTest {
         compose.onNodeWithContentDescription("Ask 买入 3880.08", useUnmergedTree = true).assertIsDisplayed()
         compose.runOnIdle { catalog.value = catalog.value.copy(instruments = listOf(pending.copy(tradeSymbol = "XAUUSD", tradeSymbolStatus = null))) }
         compose.onNodeWithText("连续 · XAUUSD").assertIsDisplayed()
+    }
+
+    @Test fun secondaryClickSelectsAndConfirmsADatedContractWithoutChangingChart() {
+        catalog.value = catalog.value.copy(instruments = listOf(spec.copy(symbol = "@MGC", isContinuous = true)))
+        render()
+        compose.onNodeWithTag("symbol-@MGC").performMouseInput {
+            moveTo(center); press(MouseButton.Secondary); release(MouseButton.Secondary)
+        }
+        compose.onNodeWithTag("binding-confirm").assertIsNotEnabled()
+        compose.onNodeWithTag("binding-option-MGCG7").performClick()
+        compose.runOnIdle { assertNull(boundContract) }
+        compose.onNodeWithTag("binding-confirm").performClick()
+        compose.onNodeWithText("连续 · MGCG7 · 手动绑定").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals("@MGC" to "MGCG7", boundContract)
+            assertNull(chosen)
+        }
+        compose.onNodeWithTag("symbol-@MGC").performClick()
+        compose.runOnIdle { assertEquals("@MGC", chosen) }
+    }
+
+    @Test fun touchLongPressOpensBindingAndCancelLeavesTheWatchRowUnchanged() {
+        catalog.value = catalog.value.copy(instruments = listOf(spec.copy(symbol = "@MGC", isContinuous = true)))
+        render(280)
+        compose.onNodeWithTag("symbol-@MGC").performTouchInput { longClick() }
+        compose.onNodeWithTag("binding-option-MGCJ7").assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithTag("manual-contract-binding").assertDoesNotExist()
+        compose.runOnIdle {
+            assertNull(boundContract)
+            assertNull(chosen)
+        }
     }
 }

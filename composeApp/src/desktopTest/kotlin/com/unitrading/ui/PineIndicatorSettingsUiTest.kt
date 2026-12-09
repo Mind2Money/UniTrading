@@ -4,11 +4,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorSettings
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.Timeframe
 import com.unitrading.chart.IndicatorConfig
 import com.unitrading.chart.IndicatorInterval
@@ -18,6 +21,7 @@ import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
 import com.unitrading.chart.pine.compilePine
+import com.unitrading.chart.pine.pineInputAnchors
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -48,6 +52,127 @@ plot(close, "Close")"""
 
     private fun ComposeUiTest.openIndicators() = onNodeWithTag("open-indicators").performClick()
     private fun ComposeUiTest.source() = onNodeWithTag("indicator-pine-source-0").performScrollTo()
+
+    private fun ComposeUiTest.pickChartAnchor() {
+        val chart = onNodeWithTag("trading-chart")
+        val geometry = chart.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+        val top = geometry.substringAfter("plotTop:").substringBefore(';').toFloat()
+        val bottom = geometry.substringAfter("plotBottom:").substringBefore(';').toFloat()
+        chart.performMouseInput { click(Offset(width * .65f, top + (bottom - top) * .55f)) }
+    }
+
+    @Test fun selectingFromTheChartPersistsBothAnchorsAndUpdatesTheChart() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val broker = OfflineOrderBroker()
+        val runtime = TradingRuntime(store, listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        val source = """
+            //@version=6
+            indicator("Price anchor", overlay=true, precision=2)
+            from = input.time(timestamp("2020-01-01T00:00:00Z"), "Date", inline="P")
+            level = input.price(5500, "Level", inline="P")
+            plot(time >= from ? level : na)
+        """.trimIndent()
+        val anchors = pineInputAnchors(compilePine(source).inputs).single()
+        val time = requireNotNull(anchors.time)
+        val price = requireNotNull(anchors.price)
+        val saved = runtime.indicatorsForChart("main")
+        runBlocking { assertTrue(saved.apply(IndicatorSettings(listOf(IndicatorConfig("anchor", IndicatorKind.PINE, pineSource = source))))) }
+        setContent { TradingTheme { CompositionLocalProvider(LocalChartPlatform provides ChartPlatform.DESKTOP) { TradingScreen(runtime) } } }
+        val row = onNodeWithTag("indicator-row-anchor")
+        fun readoutIs(text: String) = onAllNodes(hasAnyAncestor(hasTestTag("indicator-row-anchor")) and hasText(text),
+            useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        waitUntil(conditionDescription = "Initial indicator value", timeoutMillis = 10_000) { readoutIs("5500.00") }
+        row.performMouseInput { moveTo(center) }
+        onNodeWithTag("indicator-row-settings-anchor").performClick()
+        val picker = "pine-anchor-pick-0-${anchors.key}"
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(picker).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag(picker).performScrollTo().performClick()
+        onNodeWithTag("pine-anchor-prompt").assertIsDisplayed()
+        pickChartAnchor()
+        waitUntil(conditionDescription = "Chart selection reopens the indicator settings", timeoutMillis = 5_000) {
+            onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("indicators-save").performClick()
+        waitUntil(timeoutMillis = 5_000) { saved.settings.value.indicators.single().pineInputs.size == 2 }
+        val persisted = runtime.indicatorsForChart("main").settings.value.indicators.single().pineInputs
+        val selectedTime = time.parse(persisted.getValue(time.key)) as Double
+        val selectedPrice = price.parse(persisted.getValue(price.key)) as Double
+        assertTrue(broker.history(broker.spec.symbol, Timeframe.M5).any { it.timeMs == selectedTime.toLong() })
+        assertTrue(selectedPrice.isFinite())
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("pine-anchor-prompt").fetchSemanticsNodes().isEmpty() }
+        val readout = broker.spec.formatPrice(requireNotNull(broker.spec.parsePrice(selectedPrice.toString())))
+        waitUntil(conditionDescription = "Recalculated indicator value", timeoutMillis = 5_000) { readoutIs(readout) }
+    }
+
+    @Test fun confirmsSourceAndEnumBeforeAddingTheIndicator() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val broker = OfflineOrderBroker()
+        val runtime = TradingRuntime(store, listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        val source = """
+            //@version=6
+            indicator("Confirmed settings", overlay=true, precision=0)
+            enum Mode
+                fast = "Fast mode"
+                slow = "Slow mode"
+                hidden = "Hidden mode"
+            price = input.source(close, "Price source", confirm=true)
+            mode = input.enum(Mode.fast, "Speed", options=[Mode.fast, Mode.slow], group="Signals", confirm=true)
+            plot(price == high and mode == Mode.slow ? 42 : 7)
+        """.trimIndent()
+        val (price, mode) = compilePine(source).inputs
+        val controller = runtime.indicatorsForChart("main")
+        setContent { TradingTheme { CompositionLocalProvider(LocalChartPlatform provides ChartPlatform.DESKTOP) { TradingScreen(runtime) } } }
+        onNodeWithTag("chart-indicators").performClick()
+        onNodeWithTag("indicator-section-pine").performClick()
+        onNodeWithTag("indicator-pine-add-source").performTextInput(source)
+        onNodeWithTag("indicator-pine-add").performClick()
+        waitUntilExactlyOneExists(hasTestTag("pine-input-confirmation"), timeoutMillis = 10_000)
+        assertTrue(controller.settings.value.indicators.isEmpty())
+        onNodeWithTag("pine-input-0-${price.key}").performClick()
+        onNodeWithText("high", substring = false).performClick()
+        onNodeWithTag("pine-input-0-${mode.key}").performClick()
+        onNodeWithText("Hidden mode").assertDoesNotExist()
+        onNodeWithText("Slow mode").performClick()
+        onNodeWithTag("pine-input-confirm").performClick()
+        waitUntil(timeoutMillis = 5_000) { controller.settings.value.indicators.size == 1 }
+        val persisted = controller.settings.value.indicators.single()
+        assertEquals(mapOf(price.key to "high", mode.key to "Mode.slow"), persisted.pineInputs)
+        onNodeWithTag("close-indicator-picker").performClick()
+        waitUntilAtLeastOneExists(hasAnyAncestor(hasTestTag("indicator-row-${persisted.id}")) and hasText("42"), timeoutMillis = 8_000)
+        val restored = TradingRuntime(store, listOf(broker), includeDemoBrokers = false).indicatorsForChart("main")
+        assertEquals(persisted.pineInputs, restored.settings.value.indicators.single().pineInputs)
+    }
+
+    @Test fun importingAnIndicatorPromptsForItsConfirmedAnchorsInOrder() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val broker = OfflineOrderBroker()
+        val runtime = TradingRuntime(store, listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        val source = """
+            //@version=6
+            indicator("Anchor confirmation", overlay=true)
+            from = input.time(timestamp("2020-01-01T00:00:00Z"), "Date", inline="P", confirm=true)
+            level = input.price(5500.0, "Level", inline="P", confirm=true)
+            other = input.price(5510.0, "Other level", confirm=true)
+            plot(time >= from ? level : other)
+        """.trimIndent()
+        val anchors = pineInputAnchors(compilePine(source).inputs)
+        assertEquals(2, anchors.size)
+        val controller = runtime.indicatorsForChart("main")
+        setContent { TradingTheme { CompositionLocalProvider(LocalChartPlatform provides ChartPlatform.DESKTOP) { TradingScreen(runtime) } } }
+        onNodeWithTag("chart-indicators").performClick()
+        onNodeWithTag("indicator-section-pine").performClick()
+        onNodeWithTag("indicator-pine-add-source").performTextInput(source)
+        onNodeWithTag("indicator-pine-add").performClick()
+        for (anchor in anchors) {
+            val prompt = hasTestTag("pine-anchor-prompt") and hasText("点击图表设置 ${anchor.title}")
+            waitUntil(conditionDescription = anchor.title, timeoutMillis = 10_000) {
+                onAllNodes(prompt).fetchSemanticsNodes().isNotEmpty()
+            }
+            pickChartAnchor()
+        }
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("indicators-save").performClick()
+        waitUntil(timeoutMillis = 5_000) { controller.settings.value.indicators.single().pineInputs.size == 3 }
+        assertEquals(anchors.flatMap { listOfNotNull(it.time?.key, it.price?.key) }.toSet(),
+            runtime.indicatorsForChart("main").settings.value.indicators.single().pineInputs.keys)
+    }
 
     @Test fun editingOnePineScriptLeavesOtherInstancesIntactAndCancelRestoresItsSource() =
         runDesktopComposeUiTest(width = 360, height = 480) {
@@ -133,6 +258,40 @@ plot(close, "Close")"""
         onNodeWithTag("indicator-settings-tab-inputs").performClick()
         onNodeWithTag("pine-input-reset-0").performScrollTo().performClick()
         onNodeWithTag(countTag).performScrollTo().assertTextContains("6")
+    }
+
+    @Test fun mixedInlineBooleanInputsUseCheckboxesAndRestoreSavedValues() = runDesktopComposeUiTest(width = 360, height = 600) {
+        val inputSource = """
+            //@version=6
+            indicator("Mixed inputs")
+            showBand = input.bool(true, "Show band", inline="band", tooltip="Show the upper band")
+            width = input.int(2, "Width", inline="band")
+            showLevels = input(false, "Show levels", inline="levels")
+            mode = input.string("false", "Mode", options=["false", "true"], inline="levels")
+            plot(showBand or showLevels ? close + width : na)
+        """.trimIndent()
+        val keys = compilePine(inputSource).inputs.associate { it.title to it.key }
+        fun tag(title: String) = "pine-input-0-${keys.getValue(title)}"
+        fun field(title: String) = onNodeWithTag(tag(title))
+        render(inputSource)
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(tag("Show band")).fetchSemanticsNodes().isNotEmpty() }
+        field("Show band").performScrollTo().assertIsOn().performTouchInput { click() }
+        field("Show band").assertIsOff()
+        field("Show levels").performScrollTo().assertIsOff().performClick().assertIsOn()
+        field("Width").performScrollTo().assertTextContains("2")
+        field("Mode").performScrollTo().assertTextContains("false")
+        onNodeWithTag("pine-help-${keys.getValue("Show band")}").performScrollTo().performClick()
+        onNodeWithText("Show the upper band").assertIsDisplayed()
+        onNodeWithText("关闭").performClick()
+        onNodeWithTag("indicators-save").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
+        val saved = IndicatorController(store).settings.value.indicators.single()
+        assertEquals(mapOf(keys.getValue("Show band") to "false", keys.getValue("Show levels") to "true"), saved.pineInputs)
+
+        openIndicators()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag(tag("Show band")).fetchSemanticsNodes().isNotEmpty() }
+        field("Show band").performScrollTo().assertIsOff()
+        field("Show levels").performScrollTo().assertIsOn()
     }
 
     @Test fun enumInputCanBeChangedAndRestored() = runDesktopComposeUiTest(width = 480, height = 650) {

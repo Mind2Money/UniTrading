@@ -62,7 +62,7 @@ class ContinuousPriceMatcherTest {
         }
     }
 
-    @Test fun conflictingFiveMinuteClosesFlagRolloverAndRequireThreeClosedMinutes() {
+    @Test fun conflictingFiveMinuteClosesFlagRolloverAndRequireThreeOfFiveMatches() {
         val now = timestamp("2026-12-01T15:13:00Z")!!
         val five = continuousCloseWindow(now, rollover = false)
         val (first, second) = five.times
@@ -72,15 +72,19 @@ class ContinuousPriceMatcherTest {
         assertEquals(ContinuousCloseMatch(null, true), matchContinuousCloses(five, reference, crossed))
         assertEquals(ContinuousCloseMatch(null, true), matchContinuousCloses(five, reference,
             crossed + ("MGCJ7" to listOf(bar(first, 108), bar(second, 101)))))
-        val minute = continuousCloseWindow(now, rollover = true)
-        assertEquals(Timeframe.M1, minute.frame)
-        assertEquals(3, minute.times.size)
-        val new = minute.times.mapIndexed { i, time -> bar(time, 105 + i.toLong()) }
-        val old = minute.times.map { bar(it, 100) }
-        assertEquals("MGCG7", matchContinuousCloses(minute, new,
-            mapOf("MGCZ6" to old, "MGCG7" to new)).month)
-        assertNull(matchContinuousCloses(minute, new.take(1), mapOf("MGCZ6" to old, "MGCG7" to new)).month)
-        assertNull(matchContinuousCloses(minute, new, mapOf("MGCZ6" to old, "MGCG7" to new.drop(1))).month)
+        val rollover = continuousCloseWindow(now, rollover = true)
+        assertEquals(Timeframe.M5, rollover.frame)
+        assertEquals(5, rollover.times.size)
+        assertEquals(3, rollover.requiredCloses)
+        val new = rollover.times.mapIndexed { i, time -> bar(time, 105 + i.toLong()) }
+        val old = rollover.times.map { bar(it, 100) }
+        val threeOfFive = listOf(old.first()) + new.takeLast(3) + bar(rollover.end, 200)
+        assertEquals("MGCG7", matchContinuousCloses(rollover, new,
+            mapOf("MGCZ6" to emptyList(), "MGCG7" to threeOfFive, "MGCJ7" to old)).month)
+        assertNull(matchContinuousCloses(rollover, new,
+            mapOf("MGCG7" to threeOfFive, "MGCJ7" to new.take(3))).month)
+        assertNull(matchContinuousCloses(rollover, new.take(2), mapOf("MGCG7" to new)).month)
+        assertNull(matchContinuousCloses(rollover, new, mapOf("MGCG7" to new.takeLast(2))).month)
     }
 
     @Test fun scopeIncludesIndicesOilMetalsAndCrypto() {

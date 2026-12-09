@@ -41,6 +41,164 @@ class PineSecurityTest {
         assertTrue(b.take(4).all { it.isNaN() }); assertEquals(5.0, b[4]); assertTrue(b[5].isNaN()); assertEquals(10.0, b[9])
     }
 
+    @Test fun requestedCollectionFieldsShareAliasesWithinOneSnapshotOnly() {
+        val code = script("""
+            type Level
+                float price
+                varip int visits = 0
+            type Book
+                array<Level> levels
+                map<string, Level> byName
+                matrix<Level> cells
+            measure() =>
+                var Level level = Level.new()
+                var Book book = Book.new(array.from(level), map.new<string, Level>(), matrix.new<Level>(1, 1, level))
+                level.price := close
+                level.visits += 1
+                book.byName.put("value", level)
+                book
+            left = request.security("", "5", measure(), gaps=barmerge.gaps_on)
+            right = request.security("", "5", measure(), gaps=barmerge.gaps_on)
+            if not na(left)
+                Level alias = left.levels.first()
+                alias.price += 100
+            plot(na(left) ? na : left.byName.get("value").price)
+            plot(na(left) ? na : left.cells.get(0, 0).price)
+            plot(na(right) ? na : right.cells.get(0, 0).price)
+            plot(na(right) ? na : right.levels.first().visits)
+        """)
+        val cache = PineTargetCache()
+        fun evaluate(feed: List<Candle>) = runPine(code, minutes, instrument, Timeframe.M1,
+            security = PineSecurityContext(mapOf(Timeframe.M5 to feed), targetCache = cache)).plots
+        val first = evaluate(five)
+        assertEquals(listOf(105.0, 105.0, 5.0, 1.0), first.map { it.values[4] })
+        assertEquals(listOf(110.0, 110.0, 10.0, 2.0), first.map { it.values.last() })
+        // A cache hit still materializes a new graph in the next chart runtime.
+        assertEquals(first.map { it.values.toList() }, evaluate(five).map { it.values.toList() })
+        val repaired = evaluate(listOf(five.first().copy(high = 700, close = 700), five.last()))
+        assertEquals(listOf(107.0, 107.0, 7.0, 1.0), repaired.map { it.values[4] })
+        assertEquals(listOf(110.0, 110.0, 10.0, 2.0), repaired.map { it.values.last() })
+    }
+
+    @Test fun lowerRequestCanReturnRecordsWithCollectionsAtTheReplayCutoff() {
+        val code = script("""
+            type Book
+                map<string, float> prices
+                matrix<float> cells
+            sample() =>
+                values = map.new<string, float>()
+                values.put("close", close)
+                Book.new(values, matrix.new<float>(1, 1, close))
+            books = request.security_lower_tf("", "1", sample())
+            plot(books.size())
+            plot(books.size() == 0 ? na : books.last().prices.get("close"))
+            plot(books.size() == 0 ? na : books.last().cells.get(0, 0))
+        """)
+        fun replay(end: Long) = runPine(code, five.take(1), instrument, Timeframe.M5,
+            security = PineSecurityContext(mapOf(Timeframe.M1 to minutes), replay = true, asOf = end))
+            .plots.map { it.values.single() }
+        assertEquals(listOf(2.0, 2.0, 2.0), replay(120_000L))
+        assertEquals(listOf(3.0, 3.0, 3.0), replay(239_999L))
+        assertEquals(listOf(4.0, 4.0, 4.0), replay(240_000L))
+    }
+
+    @Test fun liveRequestedContextsKeepTheirOwnTickStateAndRollbackOrdinaryFields() {
+        val code = script("""
+            type QuoteState
+                float price
+                int candles = 0
+                varip int updates = 0
+            measure() =>
+                var QuoteState seen = QuoteState.new()
+                if barstate.isnew
+                    seen.updates := 0
+                seen.price := close
+                seen.candles += 1
+                seen.updates += 1
+                seen
+            a = request.security("", "5", measure())
+            b = request.security("AUX", "5", measure())
+            plot(na(a) ? na : a.price)
+            plot(na(a) ? na : a.candles)
+            plot(na(a) ? na : a.updates)
+            plot(na(b) ? na : b.updates)
+        """)
+        val other = instrument.copy(symbol = "AUX")
+        val cache = PineTargetCache()
+        val auxiliary = five.map { it.copy(open = it.open + 10_000, high = it.high + 10_000,
+            low = it.low + 10_000, close = it.close + 10_000) }
+        fun feed(price: Long) = five.take(1) + five.last().copy(close = price, high = maxOf(five.last().open, price))
+        fun evaluate(updated: List<Candle>, time: Long, chart: List<Candle>): List<List<Double>> {
+            val security = PineSecurityContext(mapOf(Timeframe.M5 to updated), asOf = time,
+                instruments = listOf(other), crossFeeds = mapOf((other.symbol to Timeframe.M5) to auxiliary), targetCache = cache)
+            return runPine(code, chart, instrument, Timeframe.M1, lastBarConfirmed = false,
+                security = security).plots.map { it.values.toList() }
+        }
+        val openChart = minutes.take(6)
+        assertEquals(listOf(6.0, 2.0, 1.0, 1.0), evaluate(feed(600), 320_000L, openChart).map { it.last() })
+        assertEquals(listOf(7.0, 2.0, 2.0, 1.0), evaluate(feed(700), 340_000L, openChart).map { it.last() })
+        assertEquals(listOf(6.5, 2.0, 1.0, 1.0), evaluate(feed(650), 325_000L, openChart).map { it.last() })
+        val closed = feed(800)
+        assertEquals(listOf(8.0, 2.0, 3.0, 2.0), evaluate(closed, 600_000L, minutes).map { it.last() })
+        val next = Candle(600_000L, 900, 900, 900, 900, 1)
+        val appended = evaluate(closed + next, 635_000L, minutes + next)
+        assertEquals(listOf(8.0, 2.0, 3.0, 2.0), appended.map { it[9] })
+        assertEquals(listOf(9.0, 3.0, 1.0, 2.0), appended.map { it.last() })
+    }
+
+    @Test fun duplicateFeedAdvancesTheCacheClockEvenWhenTheCheckpointExceedsItsBudget() {
+        val code = script("""
+            state() =>
+                varip int updates = 0
+                updates += 1
+                close
+            plot(request.security("", "5", state()))
+        """)
+        val cache = PineTargetCache(checkpointBudgetBytes = 1)
+        fun update(price: Long, clock: Long): PineResult {
+            val feed = five.dropLast(1) + five.last().copy(close = price)
+            return runPine(code, minutes.take(6), instrument, Timeframe.M1, lastBarConfirmed = false,
+                security = PineSecurityContext(mapOf(Timeframe.M5 to feed), asOf = clock, targetCache = cache))
+        }
+        val first = update(800, 320_000)
+        assertEquals(8.0, first.plots.single().values.last())
+        assertTrue(first.logs.any { it.message.contains("缓存预算") })
+        assertEquals(0L, cache.checkpointBytes)
+        assertEquals(8.0, update(800, 345_000).plots.single().values.last())
+        assertEquals(1L, cache.hits)
+        assertEquals(7.0, update(700, 330_000).plots.single().values.last())
+        assertEquals(8.0, update(800, 350_000).plots.single().values.last())
+        assertEquals(2L, cache.hits)
+    }
+
+    @Test fun checkpointBudgetEvictsIndependentSitesAndCanBeReleased() {
+        val code = script("plot(close)")
+        val cache = PineTargetCache(checkpointBudgetBytes = 900)
+        val resolution = PineResolution.fromChart(Timeframe.M5)
+        val signature = PineTargetSignature(code, instrument, false, false, false, 0, 0, emptyMap(), false,
+            instrument.symbol, "1")
+        val bars = five.take(1)
+        val windows = listOf(PineSecurityWindow(0, 300_000))
+        var dropped = 0
+        fun evaluate(call: Int) = cache.series(PineTargetSite("root", call, resolution, false, instrument.symbol),
+            signature, bars, 220_000, checkpointLost = { dropped++ }) { previous ->
+            assertNull(previous)
+            val runtime = PineRuntime(code, bars, instrument, Timeframe.M5, 0, 0, false, emptyMap(), {}, requestDepth = 1)
+            PineTargetEvaluation(windows to listOf(call), PineTargetCheckpoint(runtime, 0, PineIntrabarState.Empty, 512))
+        }
+        assertEquals(listOf(11), evaluate(11).second)
+        assertEquals(listOf(12), evaluate(12).second)
+        assertEquals(listOf(12), evaluate(12).second)
+        assertEquals(1L, cache.hits)
+        assertEquals(1L, cache.evictions)
+        assertEquals(1, dropped)
+        assertEquals(512L, cache.checkpointBytes)
+        cache.clear()
+        assertEquals(0L, cache.checkpointBytes)
+        assertEquals(listOf(12), evaluate(12).second)
+        assertEquals(1L, cache.hits)
+    }
+
     @Test fun lookaheadAndHistoryReferenceAreEvaluatedOnRequestedBars() {
         val result = run("""
             plot(request.security(syminfo.tickerid, "5", close, lookahead=barmerge.lookahead_on))
@@ -222,7 +380,11 @@ class PineSecurityTest {
         val lower = PineSecurityContext(emptyMap())
         assertFailsWith<PineSecurityPending> { run("plot(request.security(syminfo.tickerid, \"30S\", close))", context = lower) }
         assertEquals(setOf(Timeframe.ofSeconds(30)), lower.requested)
-        assertFailsWith<PineException> { script("plot(request.security(syminfo.tickerid, \"5\", close, currency=\"USD\"))") }
+        val unavailableCurrency = assertFailsWith<PineException> {
+            run("plot(request.security(syminfo.tickerid, \"5\", close, currency=\"JPY\"))", context = context)
+        }
+        assertTrue(unavailableCurrency.detail.contains("没有汇率数据"))
+        assertEquals(setOf(Timeframe.M5), context.requested)
     }
 
     @Test fun developingFeedUpdatesWithoutUsingAClosedBarFromTheFuture() {
@@ -280,6 +442,43 @@ class PineSecurityTest {
         val after = assertNotNull(live.update(chart, true, false, context(750, 380_000L)))
         assertEquals(6.5, before.plots.single().values[5])
         assertEquals(7.5, after.plots.single().values[5])
+    }
+
+    @Test fun crossSymbolHigherBarUpdatesOnlyTheOpenChartBarAndStillRepairsHistory() {
+        val code = script("""
+            higher = request.security("AUX", "5", close)
+            plot(ta.ema(higher, 2))
+        """)
+        val chart = minutes.take(7)
+        val peer = instrument.copy(symbol = "AUX")
+        val cache = PineTargetCache()
+        val live = PineRealtimeSession(code, instrument, Timeframe.M1, 0, 0, emptyMap())
+        fun context(feed: List<Candle>, time: Long) = PineSecurityContext(emptyMap(), asOf = time,
+            instruments = listOf(peer), crossFeeds = mapOf((peer.symbol to Timeframe.M5) to feed), targetCache = cache)
+        fun evaluate(feed: List<Candle>, time: Long) = assertNotNull(live.update(chart, true, false, context(feed, time)))
+        val first = evaluate(five, 370_000L)
+        val revised = listOf(five.first(), five.last().copy(close = 740))
+        val meter = PineExecutionMetrics()
+        val increment = assertNotNull(live.update(chart, true, false, context(revised, 380_000L).apply {
+            executionMetrics = meter
+        }))
+        assertContentEquals(first.plots.single().values.dropLast(1).toDoubleArray(),
+            increment.plots.single().values.dropLast(1).toDoubleArray())
+        val cold = runPine(code, chart, instrument, Timeframe.M1, lastBarConfirmed = false, security = context(revised, 380_000L))
+        assertContentEquals(cold.plots.single().values, increment.plots.single().values)
+        assertEquals(1L, meter.chartBars)
+
+        val repaired = listOf(five.first().copy(close = 460), revised.last())
+        val corrected = context(repaired, 390_000L).apply { executionMetrics = meter }
+        val repairedResult = assertNotNull(live.update(chart, true, false, corrected))
+        assertEquals(1L + chart.size, meter.chartBars)
+        assertTrue(repairedResult.plots.single().values[4].isNaN()) // EMA(2) still needs a second value.
+        assertEquals(4.6, repairedResult.plots.single().values[5], 1e-12)
+
+        val lookahead = script("plot(request.security(\"AUX\", \"5\", close, lookahead=barmerge.lookahead_on))")
+        val repaints = PineRealtimeSession(lookahead, instrument, Timeframe.M1, 0, 0, emptyMap())
+        assertEquals(10.0, assertNotNull(repaints.update(chart, true, false, context(five, 370_000L))).plots.single().values[5])
+        assertEquals(7.4, assertNotNull(repaints.update(chart, true, false, context(revised, 380_000L))).plots.single().values[5], 1e-12)
     }
 
     @Test fun revisedHigherBarPreservesVaripOnTheOpenChartBar() {

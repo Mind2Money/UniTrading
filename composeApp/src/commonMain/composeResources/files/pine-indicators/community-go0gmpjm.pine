@@ -1,0 +1,129 @@
+// UniTrading's Pine v6 adaptation of the published v5 source.
+// https://www.tradingview.com/script/go0gMpJm-Linear-Regression-Channel-Screener-Daveatt/
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// ©Daveatt
+// Original script by @Lonesometheblue: https://www.tradingview.com/script/efXI515C-Linear-Regression-Channel/
+
+//@version=6
+indicator('Linear Regression Channel Screener', shorttitle = 'LRC', overlay = true, max_bars_back = 1000, max_lines_count = 300, dynamic_requests = true)
+
+//------------------------------------------------------------------------------
+// Symbol Inputs
+//-----------------------------------------------------------------------------{
+sym1 = input.symbol('BINANCE:BTCUSDT', 'Symbol 1', group = 'Symbols')
+sym2 = input.symbol('BINANCE:ETHUSDT', 'Symbol 2', group = 'Symbols')
+sym3 = input.symbol('BINANCE:BNBUSDT', 'Symbol 3', group = 'Symbols')
+sym4 = input.symbol('BINANCE:XRPUSDT', 'Symbol 4', group = 'Symbols')
+sym5 = input.symbol('BINANCE:ADAUSDT', 'Symbol 5', group = 'Symbols')
+sym6 = input.symbol('BINANCE:DOGEUSDT', 'Symbol 6', group = 'Symbols')
+sym7 = input.symbol('BINANCE:LTCUSDT', 'Symbol 7', group = 'Symbols')
+sym8 = input.symbol('BINANCE:SOLUSDT', 'Symbol 8', group = 'Symbols')
+sym9 = input.symbol('BINANCE:DOTUSDT', 'Symbol 9', group = 'Symbols')
+sym10 = input.symbol('BINANCE:LINKUSDT', 'Symbol 10', group = 'Symbols')
+
+src = input(defval = close, title = 'Source')
+len = input.int(defval = 100, title = 'Length', minval = 10)
+devlen = input.float(defval = 2., title = 'Deviation', minval = 0.1, step = 0.1)
+extendit = input(defval = true, title = 'Extend Lines')
+showbroken = false //input.bool(defval=true, title='Show Broken Channel', inline='brk')
+//brokencol = input.color(defval = color.blue, title = '', inline = 'brk')
+upcol = input.color(defval = color.lime, title = 'Up/Down Trend Colors', inline = 'trcols')
+dncol = input.color(defval = color.red, title = '', inline = 'trcols')
+width = 2//input(defval = 2, title = 'Line Width')
+
+get_channel(src, len) =>
+    mid = math.sum(src, len) / len
+    slope = ta.linreg(src, len, 0) - ta.linreg(src, len, 1)
+    intercept = mid - slope * math.floor(len / 2) + (1 - len % 2) / 2 * slope
+    endy = intercept + slope * (len - 1)
+    dev = 0.0
+    for x = 0 to len - 1 by 1
+        dev := dev + math.pow(src[x] - (slope * (len - x) + intercept), 2)
+        dev
+    dev := math.sqrt(dev / len)
+    [intercept, endy, dev, slope]
+
+[y1_, y2_, dev, slope] = get_channel(src, len)
+
+outofchannel = slope > 0 and close < y2_ - dev * devlen ? 0 : slope < 0 and close > y2_ + dev * devlen ? 2 : -1
+
+var reglines = array.new_line(3)
+for x = 0 to 2 by 1
+    if not showbroken or outofchannel != x or nz(outofchannel[1], -1) != -1
+        line.delete(array.get(reglines, x))
+
+    array.set(reglines, x, line.new(x1 = bar_index - (len - 1), y1 = y1_ + dev * devlen * (x - 1), x2 = bar_index, y2 = y2_ + dev * devlen * (x - 1), color = slope > 0 ? upcol : dncol, style = x % 2 == 1 ? line.style_solid : line.style_dashed, width = 2, extend = extendit ? extend.right : extend.none))
+
+var label sidelab = label.new(x = bar_index - (len - 1), y = y1_, text = 'S', size = size.large)
+txt = slope > 0 ? slope > slope[1] ? '⇑' : '⇗' : slope < 0 ? slope < slope[1] ? '⇓' : '⇘' : '⇒'
+stl = slope > 0 ? slope > slope[1] ? label.style_label_up : label.style_label_upper_right : slope < 0 ? slope < slope[1] ? label.style_label_down : label.style_label_lower_right : label.style_label_right
+label.set_style(sidelab, stl)
+label.set_text(sidelab, txt)
+label.set_x(sidelab, bar_index - (len - 1))
+label.set_y(sidelab, slope > 0 ? y1_ - dev * devlen : slope < 0 ? y1_ + dev * devlen : y1_)
+label.set_color(sidelab, slope > 0 ? upcol : slope < 0 ? dncol : color.blue)
+
+alertcondition(bool(outofchannel), title = 'Channel Broken', message = 'Channel Broken')
+
+// direction
+trendisup = math.sign(slope) != math.sign(slope[1]) and slope > 0
+trendisdown = math.sign(slope) != math.sign(slope[1]) and slope < 0
+alertcondition(trendisup, title = 'Up trend', message = 'Up trend')
+alertcondition(trendisdown, title = 'Down trend', message = 'Down trend')
+
+symbols = array.from(sym1, sym2, sym3, sym4, sym5, sym6, sym7, sym8, sym9, sym10)
+var trend_durations = array.new_int(array.size(symbols))
+var previous_slopes = array.new_float(array.size(symbols))
+
+// Create table
+table_bg_color = chart.bg_color == color.black ? color.white : color.black
+table_border_color = color.white
+table_text_color = color.white
+
+var table statusTable = table.new(position.top_right, 3, array.size(symbols) + 1, border_width = 2, border_color = table_border_color, frame_width = 2, frame_color = table_border_color)
+
+table.cell(statusTable, 0, 0, 'Symbol', bgcolor = table_bg_color, text_color = table_text_color, text_font_family = font.family_monospace)
+table.cell(statusTable, 1, 0, 'Trend', bgcolor = table_bg_color, text_color = table_text_color, text_font_family = font.family_monospace)
+table.cell(statusTable, 2, 0, 'Price\nVS\nMiddle', bgcolor = table_bg_color, text_color = table_text_color, text_font_family = font.family_monospace)
+
+// Function to get trend status
+get_trend_status(sym, index) =>
+
+    // Code the indicator logic in a function
+    // Pass the function to the request.security() function
+    // Tadaaaa
+    [y1_, y2_, dev, slope] = request.security(sym, timeframe.period, get_channel(src, len), ignore_invalid_symbol = true)
+    current_price = request.security(sym, timeframe.period, close, ignore_invalid_symbol = true)
+
+    // Determine trend based on slope
+    trend = na(slope) ? 'Unavailable' : slope < 0 ? 'Bearish' : 'Bullish'
+
+    // Determine position relative to middle line
+    middle_line = y2_  // This is the current value of the middle regression line
+    position = na(current_price) or na(middle_line) ? '—' : current_price > middle_line ? 'Above' : 'Below'
+
+    // Detect trend changes
+    prev_slope = array.get(previous_slopes, index)
+    trendisup = math.sign(slope) != math.sign(prev_slope) and slope > 0
+    trendisdown = math.sign(slope) != math.sign(prev_slope) and slope < 0
+    signal = trendisup ? '⇑' : trendisdown ? '⇓' : ''
+
+    [trend, signal, trendisup, trendisdown, position]
+
+//symbols = array.from(sym1, sym2, sym3, sym4, sym5, sym6, sym7, sym8, sym9, sym10)
+// Update table every bar
+if barstate.islast
+    for i = 0 to array.size(symbols) - 1 by 1
+        sym = array.get(symbols, i)
+        if str.length(sym) > 0
+            [trend, signal, trendisup, trendisdown, position] = get_trend_status(sym, i)
+            symbol_name = array.last(str.split(sym, ':'))
+            table.cell(statusTable, 0, i + 1, symbol_name, bgcolor = table_bg_color, text_color = table_text_color, text_font_family = font.family_monospace)
+            table.cell(statusTable, 1, i + 1, trend, bgcolor = table_bg_color, text_color = trend == 'Bullish' ? upcol : dncol, text_font_family = font.family_monospace)
+            table.cell(statusTable, 2, i + 1, position, bgcolor = table_bg_color, text_color = position == 'Above' ? upcol : dncol, text_font_family = font.family_monospace)
+
+            // alerts
+            if trendisup
+                alert(symbol_name + ' Up trend', alert.freq_once_per_bar_close)
+            else if trendisdown
+                alert(symbol_name + ' Down trend', alert.freq_once_per_bar_close)

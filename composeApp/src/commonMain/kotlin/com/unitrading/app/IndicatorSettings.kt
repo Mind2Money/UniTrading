@@ -62,10 +62,10 @@ class IndicatorController internal constructor(private val store: SnapshotStore,
     }
 
     /** Hold the chart slot while the catalogue compiles and commits the source and its exact dependencies. */
-    internal suspend fun addPine(source: String, saveSource: suspend () -> String?): String? = mutex.withLock {
+    internal suspend fun addPine(source: String, pineInputs: Map<String, String> = emptyMap(), saveSource: suspend () -> String?): String? = mutex.withLock {
         if (!hasSpace(settings.value.indicators.size + 1)) return@withLock error.value
         saveSource()?.let { return@withLock it }
-        val config = IndicatorConfig(newIndicatorId(), IndicatorKind.PINE, pineSource = source)
+        val config = IndicatorConfig(newIndicatorId(), IndicatorKind.PINE, pineSource = source, pineInputs = pineInputs)
         if (save(IndicatorSettings(settings.value.indicators + config), compiledId = config.id)) null
         else error.value ?: "添加指标失败。"
     }

@@ -110,6 +110,18 @@ internal val pineTaProbes = listOf(
     variable("tr"), variable("vwap"), variable("wad"), variable("wvad"),
 )
 
+/** Each column is attributed to one declaration. Optional forms stay with their declaration. */
+internal fun PineTaProbe.declarationColumns(): Map<String, List<Int>> = when (api) {
+    "ta.change()" -> mapOf("result:float" to listOf(0), "result:int" to listOf(1), "result:bool" to listOf(2))
+    "ta.median()", "ta.mode()", "ta.range()" -> mapOf("result:float" to listOf(0), "result:int" to listOf(1))
+    "ta.highest()", "ta.highestbars()", "ta.lowest()", "ta.lowestbars()" -> mapOf("arity:2" to listOf(0), "arity:1" to listOf(1))
+    "ta.pivothigh()", "ta.pivotlow()" -> mapOf("arity:3" to listOf(0), "arity:2" to listOf(1))
+    "ta.valuewhen()" -> mapOf("result:float" to listOf(0), "result:int" to listOf(1),
+        "result:bool" to listOf(2), "result:color" to listOf(3))
+    "ta.vwap()" -> mapOf("arity:2" to listOf(0, 1), "arity:3" to listOf(2, 3, 4))
+    else -> mapOf("single" to values.indices.toList())
+}
+
 internal const val TV_TA_LOG_PREFIX = "UTTA1"
 private const val TV_TA_SAMPLE_COUNT = 160
 

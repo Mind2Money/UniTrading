@@ -1,0 +1,555 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © CQuevedo345
+
+// Based on open-source work by theehoganator:
+// https://www.tradingview.com/script/wYbPyvTV-Williams-Vix-Fix-Bottoms-and-Tops/
+// Modified and extended in this version (see publication description for details).
+//@version=6
+
+indicator(title = 'CQ_(A)_Larry Williams Vix Fix V4 - Tops & Bottoms + Histogram', overlay = true, max_boxes_count = 500, max_lines_count = 500)
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  COLOR PALETTE
+// ─────────────────────────────────────────────────────────────────────────────
+Black    = color.rgb(0,   0,   0)
+Charcoal = color.rgb(54,  58,  69)
+Gray     = color.rgb(120, 123, 134)
+Silver   = color.rgb(192, 192, 192)
+White    = color.rgb(255, 255, 255)
+Brown    = color.rgb(165, 42,  42)
+Red      = color.rgb(255, 0,   0)
+Pink     = color.rgb(255, 105, 180)
+Gold     = color.rgb(212, 175, 55)
+Orange   = color.rgb(255, 106, 0)
+Yellow   = color.rgb(255, 255, 0)
+Green    = color.rgb(0,   175, 0)
+Teal     = color.rgb(0,   128, 128)
+Lime     = color.rgb(0,   255, 11)
+Navy     = color.rgb(49,  27,  178)
+Blue     = color.rgb(0,   148, 255)
+Aqua     = color.rgb(0,   188, 212)
+Purple   = color.rgb(128, 0,   128)
+Fucshia  = color.rgb(224, 64,  251)
+Clear    = color.rgb(0,   0,   0, 100)
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  SHARED INPUTS
+// ─────────────────────────────────────────────────────────────────────────────
+grpS = 'SHARED — Tops and Bottoms Variables'
+
+pd       = input(22,        title = 'LookBack Period Standard Deviation',                  group = grpS)
+bbl      = input(20,        title = 'Bollinger Band Length',                               group = grpS)
+mult     = input.float(2.0, minval = 1, maxval = 5, title = 'Bollinger Band Standard Deviation', group = grpS)
+lb       = input(50,        title = 'Look Back Period Percentile',                         group = grpS)
+ph       = input(0.85,      title = 'Highest Percentile - 0.90=90%, 0.95=95%, 0.99=99%',  group = grpS)
+pl       = input(1.01,      title = 'Lowest Percentile  - 1.10=90%, 1.05=95%, 1.01=99%',  group = grpS)
+ltLB     = input.int(40,   minval = 25, maxval = 99, title = 'Long-Term LookBack  (Filtered)',  group = grpS)
+mtLB     = input.int(14,   minval = 10, maxval = 20, title = 'Medium-Term LookBack (Filtered)', group = grpS)
+str      = input.int(3,    minval = 1,  maxval = 9,  title = 'Entry Price Action Strength',     group = grpS)
+lblSize  = input.string('Large',  title = 'Markers Label Size',
+     options = ['Tiny', 'Small', 'Normal', 'Large', 'Huge'], group = grpS)
+lblSize2 = input.string('Normal', title = 'Notes Label Size',
+     options = ['Tiny', 'Small', 'Normal', 'Large', 'Huge'], group = grpS)
+
+resolvedSize =
+     lblSize == 'Tiny'   ? size.tiny   :
+     lblSize == 'Small'  ? size.small  :
+     lblSize == 'Normal' ? size.normal :
+     lblSize == 'Large'  ? size.large  :
+     size.huge
+
+resolvedSize2 =
+     lblSize2 == 'Tiny'   ? size.tiny   :
+     lblSize2 == 'Small'  ? size.small  :
+     lblSize2 == 'Normal' ? size.normal :
+     lblSize2 == 'Large'  ? size.large  :
+     size.huge
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  TOPS — INPUTS
+// ─────────────────────────────────────────────────────────────────────────────
+grpT  = 'TOPS — Text Plots Above'
+grpTF = 'TOPS — Filtered Criteria'
+grpTA = 'TOPS — Alerts'
+
+sbcT     = input(true,  title = 'Show Plot: Inverse WVF WAS True and IS Now False',   group = grpT)
+sbccT    = input(true,  title = 'Show Plot: Inverse WVF IS True',                     group = grpT)
+sbcFiltT = input(true,  title = 'Show Plot: Filtered Short Entry',                    group = grpTF)
+sbcAggrT = input(true,  title = 'Show Plot: Aggressive Filtered Short Entry',         group = grpTF)
+ltLBT    = input.int(40, minval = 25, maxval = 99, title = 'Long-Term LookBack  — Close ABOVE this OR Medium-Term',  group = grpTF)
+mtLBT    = input.int(14, minval = 10, maxval = 20, title = 'Medium-Term LookBack — Close ABOVE this OR Long-Term',   group = grpTF)
+strT     = input.int(3,  minval = 1,  maxval = 9,  title = 'Strength — Close < X Bars Back',                         group = grpTF)
+
+sa1T = input(false, title = 'Alert: Inverse WVF = True',              group = grpTA)
+sa2T = input(false, title = 'Alert: Inverse WVF Was True, Now False', group = grpTA)
+sa3T = input(false, title = 'Alert: Inverse WVF Filtered',            group = grpTA)
+sa4T = input(false, title = 'Alert: Inverse WVF Aggressive Filter',   group = grpTA)
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  BOTTOMS — INPUTS
+// ─────────────────────────────────────────────────────────────────────────────
+grpB  = 'BOTTOMS — Text Plots Below'
+grpBF = 'BOTTOMS — Filtered Criteria'
+grpBA = 'BOTTOMS — Alerts'
+
+sbcB     = input(true,  title = 'Show Plot: WVF WAS True and IS Now False',   group = grpB)
+sbccB    = input(true,  title = 'Show Plot: WVF IS True',                     group = grpB)
+sbcFiltB = input(true,  title = 'Show Plot: Filtered Long Entry',              group = grpBF)
+sbcAggrB = input(true,  title = 'Show Plot: Aggressive Filtered Long Entry',   group = grpBF)
+ltLBB    = input.int(40, minval = 25, maxval = 99, title = 'Long-Term LookBack  — Close BELOW this OR Medium-Term', group = grpBF)
+mtLBB    = input.int(14, minval = 10, maxval = 20, title = 'Medium-Term LookBack — Close BELOW this OR Long-Term',  group = grpBF)
+strB     = input.int(3,  minval = 1,  maxval = 9,  title = 'Strength — Close > X Bars Back',                        group = grpBF)
+
+sa1B = input(false, title = 'Alert: WVF = True',              group = grpBA)
+sa2B = input(false, title = 'Alert: WVF Was True, Now False', group = grpBA)
+sa3B = input(false, title = 'Alert: WVF Filtered',            group = grpBA)
+sa4B = input(false, title = 'Alert: WVF Aggressive Filter',   group = grpBA)
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  HISTOGRAM — DISPLAY OPTIONS
+// ─────────────────────────────────────────────────────────────────────────────
+grpDisp = 'HISTOGRAM — Display Options'
+
+bFlip            = input(true,  title = 'Flip Histogram Upside Down',                         group = grpDisp)
+nBars            = input.int(50,  title = 'Number of Bars to Show', minval = 5, maxval = 100, group = grpDisp)
+barHeight        = input.float(300, title = 'Histogram Height (price units)',
+     minval = 200, maxval = 600, step = 25,                                                   group = grpDisp)
+bSplit           = input(false, title = 'Split Histogram: Above highest/Below lowest Price',   group = grpDisp)
+hp               = input(true,  title = 'Plot High/Low Range Lines',                          group = grpDisp)
+sd               = input(false, title = 'Plot Standard Deviation Band',                       group = grpDisp)
+GreenBarLookBack = input.int(1, minval = 1, title = 'Green Bars Needed to Trigger Alert',     group = grpDisp)
+
+vAnchor = 0
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  HISTOGRAM — COLORS
+// ─────────────────────────────────────────────────────────────────────────────
+grpCol = 'HISTOGRAM — Colors'
+
+col_wvf_lows_extreme  = input.color(color.rgb(0,   148, 133, 34), title = 'WVF Lows — Extreme',    inline = 'WVF_Lows',   group = grpCol)
+col_wvf_lows_normal   = input.color(color.rgb(58, 60, 65, 34), title = 'WVF Lows — Normal',     inline = 'WVF_Lows',   group = grpCol)
+col_wvf_highs_extreme = input.color(color.rgb(255, 60, 0),       title = 'WVF Highs — Extreme',   inline = 'WVF_Highs',  group = grpCol)
+col_wvf_highs_normal  = input.color(color.rgb(103, 106, 116, 34), title = 'WVF Highs — Normal',    inline = 'WVF_Highs',  group = grpCol)
+col_wvf_lows_revert   = input.color(color.rgb(255, 215, 0,   34), title = 'WVF Lows — Reverted',   inline = 'WVF_Revert', group = grpCol)
+col_wvf_highs_revert  = input.color(color.rgb(255, 215, 0,   34), title = 'WVF Highs — Reverted',  inline = 'WVF_Revert', group = grpCol)
+bShowRevert           = input(true, title = 'Show Reversion (Yellow) Histogram Bars',
+     inline = 'WVF_Revert', group = grpCol)
+
+col_rangeLine_lows  = input.color(color.new(color.orange, 35), title = 'Range Line — Lows',  group = grpCol)
+col_rangeLine_highs = input.color(color.new(color.red,    35), title = 'Range Line — Highs', group = grpCol)
+col_sdBand_lows     = input.color(color.new(color.aqua,   35), title = 'SD Band — Lows',     group = grpCol)
+col_sdBand_highs    = input.color(color.new(color.maroon, 35), title = 'SD Band — Highs',    group = grpCol)
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  TOPS — CALCULATIONS
+// ─────────────────────────────────────────────────────────────────────────────
+inv_wvf    = (high - ta.lowest(close, pd)) / ta.lowest(close, pd) * 100
+sDevT      = mult * ta.stdev(inv_wvf, bbl)
+midLineT   = ta.sma(inv_wvf, bbl)
+upperBandT = midLineT + sDevT
+rangeHighT = ta.highest(inv_wvf, lb) * ph
+
+downRange      = high < high[1] and close < low[1]
+downRange_Aggr = close < close[1] and close < open[1]
+
+filteredT      = (inv_wvf[1] >= upperBandT[1] or inv_wvf[1] >= rangeHighT[1]) and inv_wvf < upperBandT and inv_wvf < rangeHighT
+filteredT_Aggr = (inv_wvf[1] >= upperBandT[1] or inv_wvf[1] >= rangeHighT[1]) and not(inv_wvf < upperBandT and inv_wvf < rangeHighT)
+
+alert1T = inv_wvf >= upperBandT or inv_wvf >= rangeHighT ? 1 : 0
+alert2T = (inv_wvf[1] >= upperBandT[1] or inv_wvf[1] >= rangeHighT[1]) and inv_wvf < upperBandT and inv_wvf < rangeHighT ? 1 : 0
+alert3T = downRange      and close < close[strT] and (close > close[ltLBT] or close > close[mtLBT]) and filteredT      ? 1 : 0
+alert4T = downRange_Aggr and close < close[strT] and (close > close[ltLBT] or close > close[mtLBT]) and filteredT_Aggr ? 1 : 0
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  BOTTOMS — CALCULATIONS
+// ─────────────────────────────────────────────────────────────────────────────
+wvf        = (ta.highest(close, pd) - low) / ta.highest(close, pd) * 100
+sDevB      = mult * ta.stdev(wvf, bbl)
+midLineB   = ta.sma(wvf, bbl)
+upperBandB = midLineB + sDevB
+rangeHighB = ta.highest(wvf, lb) * ph
+
+upRange      = low > low[1] and close > high[1]
+upRange_Aggr = close > close[1] and close > open[1]
+
+filteredB      = (wvf[1] >= upperBandB[1] or wvf[1] >= rangeHighB[1]) and wvf < upperBandB and wvf < rangeHighB
+filteredB_Aggr = (wvf[1] >= upperBandB[1] or wvf[1] >= rangeHighB[1]) and not(wvf < upperBandB and wvf < rangeHighB)
+
+alert1B = wvf >= upperBandB or wvf >= rangeHighB ? 1 : 0
+alert2B = (wvf[1] >= upperBandB[1] or wvf[1] >= rangeHighB[1]) and wvf < upperBandB and wvf < rangeHighB ? 1 : 0
+alert3B = upRange      and close > close[strB] and (close < close[ltLBB] or close < close[mtLBB]) and filteredB      ? 1 : 0
+alert4B = upRange_Aggr and close > close[strB] and (close < close[ltLBB] or close < close[mtLBB]) and filteredB_Aggr ? 1 : 0
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  HISTOGRAM — CALCULATIONS
+// ─────────────────────────────────────────────────────────────────────────────
+wvf_lows       = (ta.highest(close, pd) - low)  / ta.highest(close, pd) * 100
+sDev_lows      = mult * ta.stdev(wvf_lows, bbl)
+midLine_lows   = ta.sma(wvf_lows, bbl)
+upperBand_lows = midLine_lows + sDev_lows
+rangeHigh_lows = ta.highest(wvf_lows, lb) * ph
+rangeLow_lows  = ta.lowest(wvf_lows,  lb) * pl
+
+wvf_highs       = (ta.lowest(close, pd) - high) / ta.lowest(close, pd) * 100
+sDev_highs      = mult * ta.stdev(wvf_highs, bbl)
+midLine_highs   = ta.sma(wvf_highs, bbl)
+lowerBand_highs = midLine_highs - sDev_highs
+rangeHigh_highs = ta.highest(wvf_highs, lb) * pl
+rangeLow_highs  = ta.lowest(wvf_highs,  lb) * ph
+
+upRange_lows      = low > low[1] and close > high[1]
+upRange_Aggr_lows = close > close[1] and close > open[1]
+dnRange_highs      = high < high[1] and close < low[1]
+dnRange_Aggr_highs = close < close[1] and close < open[1]
+
+bFiltered_lows       = (wvf_lows[1] >= upperBand_lows[1] or wvf_lows[1] >= rangeHigh_lows[1]) and wvf_lows < upperBand_lows and wvf_lows < rangeHigh_lows
+bFiltered_Aggr_lows  = (wvf_lows[1] >= upperBand_lows[1] or wvf_lows[1] >= rangeHigh_lows[1]) and not(wvf_lows < upperBand_lows and wvf_lows < rangeHigh_lows)
+bFiltered_highs      = (wvf_highs[1] <= lowerBand_highs[1] or wvf_highs[1] <= rangeLow_highs[1]) and wvf_highs > lowerBand_highs and wvf_highs > rangeLow_highs
+bFiltered_Aggr_highs = (wvf_highs[1] <= lowerBand_highs[1] or wvf_highs[1] <= rangeLow_highs[1]) and not(wvf_highs > lowerBand_highs and wvf_highs > rangeLow_highs)
+
+alert1_lows  = wvf_lows  >= upperBand_lows  or wvf_lows  >= rangeHigh_lows  ? 1 : 0
+alert2_lows  = bFiltered_lows  ? 1 : 0
+alert3_lows  = upRange_lows      and close > close[str] and (close < close[ltLB] or close < close[mtLB]) and bFiltered_lows      ? 1 : 0
+alert4_lows  = upRange_Aggr_lows and close > close[str] and (close < close[ltLB] or close < close[mtLB]) and bFiltered_Aggr_lows ? 1 : 0
+
+alert1_highs = wvf_highs <= lowerBand_highs or wvf_highs <= rangeLow_highs ? 1 : 0
+alert2_highs = bFiltered_highs  ? 1 : 0
+alert3_highs = dnRange_highs      and close < close[str] and (close > close[ltLB] or close > close[mtLB]) and bFiltered_highs      ? 1 : 0
+alert4_highs = dnRange_Aggr_highs and close < close[str] and (close > close[ltLB] or close > close[mtLB]) and bFiltered_Aggr_highs ? 1 : 0
+
+bColorBars_lows  = wvf_lows  >= upperBand_lows  or wvf_lows  >= rangeHigh_lows
+bColorBars_highs = wvf_highs <= lowerBand_highs or wvf_highs <= rangeLow_highs
+
+bReverted_lows  = not bColorBars_lows  and bColorBars_lows[1]
+bReverted_highs = not bColorBars_highs and bColorBars_highs[1]
+
+col_AboveLines = Lime
+bSbcc = false
+bSbc  = false
+bSbcFilt = false
+bSbcAggr = false
+bSgb  = false
+
+Criteria_Aggressive_lows  = bSbcAggr and bool(alert4_lows)
+Criteria_Filtered_lows    = bSbcFilt  and bool(alert3_lows)
+Criteria_Entry_lows       = bSbc      and bFiltered_lows
+Criteria_AboveLines_lows  = bSbcc     and (wvf_lows >= upperBand_lows or wvf_lows >= rangeHigh_lows)
+Criteria_AllBars_lows     = bSgb      and bool(close)
+
+Criteria_Aggressive_highs = bSbcAggr and bool(alert4_highs)
+Criteria_Filtered_highs   = bSbcFilt  and bool(alert3_highs)
+Criteria_Entry_highs      = bSbc      and bFiltered_highs
+Criteria_AboveLines_highs = bSbcc     and (wvf_highs <= lowerBand_highs or wvf_highs <= rangeLow_highs)
+Criteria_AllBars_highs    = bSgb      and bool(close)
+
+TestBool_lows  = false
+TestBool_highs = false
+
+for i = 1 to GreenBarLookBack by 1
+    if bColorBars_lows and not bColorBars_lows[i]
+        TestBool_lows := true
+    else
+        TestBool_lows := false
+    if TestBool_lows and GreenBarLookBack > 1
+        for j = 1 to i - 1 by 1
+            if not bColorBars_lows[j]
+                TestBool_lows := false
+                break
+
+for i = 1 to GreenBarLookBack by 1
+    if bColorBars_highs and not bColorBars_highs[i]
+        TestBool_highs := true
+    else
+        TestBool_highs := false
+    if TestBool_highs and GreenBarLookBack > 1
+        for j = 1 to i - 1 by 1
+            if not bColorBars_highs[j]
+                TestBool_highs := false
+                break
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  TOPS — LABELS
+// ─────────────────────────────────────────────────────────────────────────────
+if sbccT and bool(alert1T)
+    label.new(bar_index, high,
+         text = '◥', style = label.style_label_down,
+         color = color.rgb(255, 0, 0, 100), textcolor = color.rgb(255, 0, 0), size = resolvedSize)
+
+if sbccT and bool(alert1T)
+    label.new(bar_index, high,
+         text = '↘', style = label.style_label_down,
+         color = color.rgb(255, 0, 0, 100), textcolor = color.rgb(255, 255, 255), size = resolvedSize)
+
+if sbcT and bool(alert2T)
+    label.new(bar_index, high,
+         text = '◓', style = label.style_label_down,
+         color = color.rgb(0, 192, 16, 100), textcolor = color.rgb(199, 179, 0), size = resolvedSize)
+
+if sbcT and bool(alert2T)
+    label.new(bar_index, high,
+         text = '➙', style = label.style_label_down,
+         color = color.rgb(0, 192, 16, 100), textcolor = color.rgb(255, 255, 255), size = resolvedSize)
+
+if sbcAggrT and bool(alert4T)
+    label.new(bar_index, high,
+         text = 'Aggressive\nShort\n│\n│\n│\n│', style = label.style_label_down,
+         color = color.new(color.orange, 100), textcolor = color.new(color.orange, 0), size = resolvedSize2)
+
+if sbcFiltT and bool(alert3T)
+    label.new(bar_index, high,
+         text = 'Filtered\nShort\n│\n│\n│\n│', style = label.style_label_down,
+         color = color.new(color.white, 100), textcolor = color.new(color.white, 0), size = resolvedSize2)
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  BOTTOMS — LABELS
+// ─────────────────────────────────────────────────────────────────────────────
+if sbccB and bool(alert1B)
+    label.new(bar_index, low,
+         text = '◢', style = label.style_label_up,
+         color = color.rgb(0, 192, 16, 100), textcolor = color.rgb(0, 158, 14), size = resolvedSize)
+
+if sbccB and bool(alert1B)
+    label.new(bar_index, low,
+         text = '↗', style = label.style_label_up,
+         color = color.rgb(0, 192, 16, 100), textcolor = color.rgb(255, 255, 255), size = resolvedSize)
+
+if sbcB and bool(alert2B)
+    label.new(bar_index, low,
+         text = '◒', style = label.style_label_up,
+         color = color.rgb(255, 0, 0, 100), textcolor = color.rgb(199, 179, 0), size = resolvedSize)
+
+if sbcB and bool(alert2B)
+    label.new(bar_index, low,
+         text = '➙', style = label.style_label_up,
+         color = color.rgb(255, 0, 0, 100), textcolor = color.rgb(255, 255, 255), size = resolvedSize)
+
+if sbcAggrB and bool(alert4B)
+    label.new(bar_index, low,
+         text = '│\n│\n│\n│\nAggressive\nLong', style = label.style_label_up,
+         color = color.new(color.orange, 100), textcolor = color.new(color.orange, 0), size = resolvedSize2)
+
+if sbcFiltB and bool(alert3B)
+    label.new(bar_index, low,
+         text = '│\n│\n│\n│\nFiltered\nLong', style = label.style_label_up,
+         color = color.new(color.white, 100), textcolor = color.new(color.white, 0), size = resolvedSize2)
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  HISTOGRAM — ARRAY COLLECTION
+// ─────────────────────────────────────────────────────────────────────────────
+var float[] a_wvf_lows        = array.new_float()
+var float[] a_wvf_highs       = array.new_float()
+var float[] a_rangeHigh_lows  = array.new_float()
+var float[] a_rangeLow_highs  = array.new_float()
+var float[] a_upperBand_lows  = array.new_float()
+var float[] a_lowerBand_highs = array.new_float()
+var bool[]  a_colorBars_lows  = array.new_bool()
+var bool[]  a_colorBars_highs = array.new_bool()
+var bool[]  a_reverted_lows   = array.new_bool()
+var bool[]  a_reverted_highs  = array.new_bool()
+var int[]   a_bar_index       = array.new_int()
+var float[] a_low             = array.new_float()
+var float[] a_high            = array.new_float()
+
+array.push(a_wvf_lows,        wvf_lows)
+array.push(a_wvf_highs,       wvf_highs)
+array.push(a_rangeHigh_lows,  rangeHigh_lows)
+array.push(a_rangeLow_highs,  rangeLow_highs)
+array.push(a_upperBand_lows,  upperBand_lows)
+array.push(a_lowerBand_highs, lowerBand_highs)
+array.push(a_colorBars_lows,  bColorBars_lows)
+array.push(a_colorBars_highs, bColorBars_highs)
+array.push(a_reverted_lows,   bReverted_lows)
+array.push(a_reverted_highs,  bReverted_highs)
+array.push(a_bar_index,       bar_index)
+array.push(a_low,             low)
+array.push(a_high,            high)
+
+if array.size(a_wvf_lows) > nBars
+    array.shift(a_wvf_lows)
+    array.shift(a_wvf_highs)
+    array.shift(a_rangeHigh_lows)
+    array.shift(a_rangeLow_highs)
+    array.shift(a_upperBand_lows)
+    array.shift(a_lowerBand_highs)
+    array.shift(a_colorBars_lows)
+    array.shift(a_colorBars_highs)
+    array.shift(a_reverted_lows)
+    array.shift(a_reverted_highs)
+    array.shift(a_bar_index)
+    array.shift(a_low)
+    array.shift(a_high)
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  HISTOGRAM — DRAW
+// ─────────────────────────────────────────────────────────────────────────────
+if barstate.islast
+    n           = array.size(a_wvf_lows)
+    lowestLow   = array.min(a_low)
+    highestHigh = array.max(a_high)
+    pad         = barHeight * 0.20
+
+    maxL = array.max(a_wvf_lows)
+    maxH = math.abs(array.min(a_wvf_highs))
+    wMax = math.max(maxL, maxH, 0.001)
+
+    // ── Track baselines for the WVFix label (computed outside loop) ──────────
+    // In combined mode both series share one baseline; in split mode they differ.
+    // We derive the same values the loop uses, without needing a loop variable.
+    float labelBaseLows  = bSplit
+         ? (bFlip ? highestHigh + pad : lowestLow  - pad)
+         : (vAnchor > 0 ? vAnchor     : lowestLow  - barHeight * 1.20)
+    float labelBaseHighs = bSplit
+         ? (bFlip ? lowestLow  - pad  : highestHigh + pad)
+         : labelBaseLows   // combined: same baseline as lows
+
+    // X position: 7 bars to the right of the last collected bar
+    int lastBi   = array.get(a_bar_index, n - 1)
+    int labelX   = lastBi + 7
+
+    for i = 0 to n - 1
+        vL  = array.get(a_wvf_lows,        i)
+        vH  = array.get(a_wvf_highs,       i)
+        rHL = array.get(a_rangeHigh_lows,  i)
+        rLH = array.get(a_rangeLow_highs,  i)
+        ubL = array.get(a_upperBand_lows,  i)
+        lbH = array.get(a_lowerBand_highs, i)
+        cbL = array.get(a_colorBars_lows,  i)
+        cbH = array.get(a_colorBars_highs, i)
+        rvL = array.get(a_reverted_lows,   i)
+        rvH = array.get(a_reverted_highs,  i)
+        bi  = array.get(a_bar_index,       i)
+
+        sL   = (math.abs(vL)  / wMax) * barHeight
+        sH   = (math.abs(vH)  / wMax) * barHeight
+        sRHL = (math.abs(rHL) / wMax) * barHeight
+        sRLH = (math.abs(rLH) / wMax) * barHeight
+        sUBL = (math.abs(ubL) / wMax) * barHeight
+        sLBH = (math.abs(lbH) / wMax) * barHeight
+
+        float baseLows  = na
+        float baseHighs = na
+
+        if bSplit
+            baseLows  := bFlip ? highestHigh + pad : lowestLow  - pad
+            baseHighs := bFlip ? lowestLow  - pad  : highestHigh + pad
+        else
+            baseLows  := vAnchor > 0 ? vAnchor : lowestLow - barHeight * 1.20
+            baseHighs := baseLows
+
+        // ── LOWS box ──────────────────────────────────────────────────────────
+        colL = cbL                 ? col_wvf_lows_extreme :
+               bShowRevert and rvL ? col_wvf_lows_revert  :
+               col_wvf_lows_normal
+
+        float topL    = na
+        float bottomL = na
+        if bSplit
+            topL    := bFlip ? baseLows + sL : baseLows
+            bottomL := bFlip ? baseLows      : baseLows - sL
+        else
+            topL    := bFlip ? baseLows      : baseLows + sL
+            bottomL := bFlip ? baseLows - sL : baseLows
+
+        box.new(bi, topL, bi + 0, bottomL,
+             bgcolor = colL, border_color = color.new(colL, 80), border_width = 4)
+
+        // ── HIGHS box ─────────────────────────────────────────────────────────
+        colH = cbH                 ? col_wvf_highs_extreme :
+               bShowRevert and rvH ? col_wvf_highs_revert  :
+               col_wvf_highs_normal
+
+        float topH    = na
+        float bottomH = na
+        if bSplit
+            topH    := bFlip ? baseHighs      : baseHighs
+            bottomH := bFlip ? baseHighs - sH : baseHighs + sH
+        else
+            topH    := bFlip ? baseLows + sH : baseLows
+            bottomH := bFlip ? baseLows      : baseLows - sH
+
+        box.new(bi, topH, bi + 0, bottomH,
+             bgcolor = color.new(colH, 60), border_color = color.new(colH, 80), border_width = 4)
+
+        // ── Range lines ───────────────────────────────────────────────────────
+        if hp
+            float yRHL = na
+            float yRLH = na
+            if bSplit
+                yRHL := bFlip ? baseLows  + sRHL : baseLows  - sRHL
+                yRLH := bFlip ? baseHighs - sRLH : baseHighs + sRLH
+            else
+                yRHL := bFlip ? baseLows - sRHL : baseLows + sRHL
+                yRLH := bFlip ? baseLows + sRLH : baseLows - sRLH
+            line.new(bi, yRHL, bi + 1, yRHL, color = col_rangeLine_lows,  width = 2, extend = extend.none)
+            line.new(bi, yRLH, bi + 1, yRLH, color = col_rangeLine_highs, width = 2, extend = extend.none)
+
+        // ── SD bands ──────────────────────────────────────────────────────────
+        if sd
+            float yUBL = na
+            float yLBH = na
+            if bSplit
+                yUBL := bFlip ? baseLows  + sUBL : baseLows  - sUBL
+                yLBH := bFlip ? baseHighs - sLBH : baseHighs + sLBH
+            else
+                yUBL := bFlip ? baseLows - sUBL : baseLows + sUBL
+                yLBH := bFlip ? baseLows + sLBH : baseLows - sLBH
+            line.new(bi, yUBL, bi + 1, yUBL, color = col_sdBand_lows,  width = 3, extend = extend.none)
+            line.new(bi, yLBH, bi + 1, yLBH, color = col_sdBand_highs, width = 3, extend = extend.none)
+
+    // ── WVFix label — always at the bottom baseline ───────────────────────────
+    // label_up anchors the tip of the label to the Y coordinate, so the label
+    // body sits above (or below) the baseline without overlapping the bars.
+    Title1 = label.new(labelX, labelBaseLows,
+         text      = 'WVFix',
+         style     = label.style_label_up,
+         color     = color.new(color.white, 100),
+         textcolor = color.white,
+         size      = size.normal)
+    label.delete(Title1[1])
+
+    // ── Second label at the top baseline — only in split mode ─────────────────
+    if bSplit
+        Title2 = label.new(labelX, labelBaseHighs,
+             text      = 'WVFix',
+             style     = label.style_label_down,
+             color     = color.new(color.white, 100),
+             textcolor = color.white,
+             size      = size.normal)
+        label.delete(Title2[1])
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  ALERT LINE PLOTS
+// ─────────────────────────────────────────────────────────────────────────────
+plot(sa1T and bool(alert1T) ? alert1T : 0, title = 'Alert: Top = True',             color = color.new(color.red,     0))
+plot(sa2T and bool(alert2T) ? alert2T : 0, title = 'Alert: Top Now False',          color = color.new(color.aqua,    0))
+plot(sa3T and bool(alert3T) ? alert3T : 0, title = 'Alert: Filtered Short',         color = color.new(color.fuchsia, 0))
+plot(sa4T and bool(alert4T) ? alert4T : 0, title = 'Alert: Aggressive Short',       color = color.new(color.orange,  0))
+plot(sa1B and bool(alert1B) ? alert1B : 0, title = 'Alert: Bottom = True',          color = color.new(color.lime,    0))
+plot(sa2B and bool(alert2B) ? alert2B : 0, title = 'Alert: Bottom Now False',       color = color.new(color.aqua,    0))
+plot(sa3B and bool(alert3B) ? alert3B : 0, title = 'Alert: Filtered Long',          color = color.new(color.fuchsia, 0))
+plot(sa4B and bool(alert4B) ? alert4B : 0, title = 'Alert: Aggressive Long',        color = color.new(color.orange,  0))
+
+plot(alert1_lows,  title = 'Hist Alert 1 Lows (WVF Extreme)',  color = Clear, display = display.none)
+plot(alert2_lows,  title = 'Hist Alert 2 Lows (Filtered)',     color = Clear, display = display.none)
+plot(alert3_lows,  title = 'Hist Alert 3 Lows (Full Filter)',  color = Clear, display = display.none)
+plot(alert4_lows,  title = 'Hist Alert 4 Lows (Aggressive)',   color = Clear, display = display.none)
+plot(alert1_highs, title = 'Hist Alert 1 Highs (WVF Extreme)', color = Clear, display = display.none)
+plot(alert2_highs, title = 'Hist Alert 2 Highs (Filtered)',    color = Clear, display = display.none)
+plot(alert3_highs, title = 'Hist Alert 3 Highs (Full Filter)', color = Clear, display = display.none)
+plot(alert4_highs, title = 'Hist Alert 4 Highs (Aggressive)',  color = Clear, display = display.none)
+
+alertcondition(TestBool_lows,  title = 'Williams Green Bar (LOWS)',  message = '{{ticker}} Williams Green Bar Signal (LOWS) {{interval}}')
+alertcondition(TestBool_highs, title = 'Williams Green Bar (HIGHS)', message = '{{ticker}} Williams Green Bar Signal (HIGHS) {{interval}}')

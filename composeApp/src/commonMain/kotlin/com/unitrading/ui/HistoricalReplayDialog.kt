@@ -35,6 +35,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.unitrading.chart.pine.pineSessionFeed
+import com.unitrading.chart.pine.PineInputAnchor
+import com.unitrading.chart.indicatorTitle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.window.Dialog
@@ -282,6 +285,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     val draft = draftFor(spec)
     var showIndicators by remember { mutableStateOf(false) }
     var editingIndicator by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pineInputPick by remember { mutableStateOf<PineInputPick?>(null) }
+    var initialPineAnchors by remember { mutableStateOf<List<PineInputAnchor>>(emptyList()) }
     val foldedIndicatorLists = remember { mutableStateMapOf<String, Boolean>() }
     var showHistory by remember { mutableStateOf(true) }
     val localIndicatorLibrary = indicatorLibrary ?: remember { IndicatorLibrary(MemorySnapshotStore()) }
@@ -1105,8 +1110,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         val pineCrossFeeds = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
                         val pineCrossUnavailable = mutableMapOf<Pair<String, Timeframe>, String>()
                         val pineCrossPartial = mutableSetOf<Pair<String, Timeframe>>()
-                        for ((symbol, target) in pineCrossRequests) {
-                            val pair = symbol to target
+                        for ((request, target) in pineCrossRequests) {
+                            val pair = request to target
+                            val feed = pineSessionFeed(request)
+                            val symbol = feed?.symbol ?: request
+                            val targetRegular = feed?.regular ?: cellRegular
                             val other = products.firstOrNull { it.instrument.symbol == symbol }
                             if (other == null || target.seconds < sourceFrame.seconds || target.seconds >= Timeframe.DAY ||
                                 target.seconds % sourceFrame.seconds != 0) {
@@ -1114,10 +1122,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 continue
                             }
                             val raw = other.revealed(replayEnd)
-                            val electronicTarget = !cellRegular && target.seconds >= Timeframe.HOUR &&
+                            val electronicTarget = !targetRegular && target.seconds >= Timeframe.HOUR &&
                                 historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(symbol)
                             val bars = runCatching {
-                                replayChartBars(raw, raw.lastIndex, sourceFrame, target, symbol, cellRegular, electronicTarget)
+                                replayChartBars(raw, raw.lastIndex, sourceFrame, target, symbol, targetRegular, electronicTarget)
                             }.getOrNull()
                             if (bars.isNullOrEmpty()) pineCrossUnavailable[pair] = "所请求品种在当前回放时间没有可用 K 线"
                             else {
@@ -1189,7 +1197,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 replayChartBars(revealed, revealed.lastIndex, sourceFrame, frame, instrument.symbol, cellRegular, electronic)
                             }.getOrElse { emptyList() }
                             else {
-                                val completed = replayCompletedBrokerBars(brokerBars, brokerFrame, replayEnd, electronic)
+                                val completed = replayCompletedBrokerBars(brokerBars, brokerFrame, replayEnd, electronic, instrument.symbol)
                                 if (cellRegular && frame.seconds <= Timeframe.DAY)
                                     runCatching { chartSessionCandles(completed, instrument.symbol, frame, true).first }.getOrElse { emptyList() }
                                 else completed
@@ -1252,8 +1260,15 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     onEditIndicator = { indicator, title ->
                                         activeChart = id
                                         editingIndicator = indicator to title
+                                        initialPineAnchors = emptyList()
                                         showIndicators = true
                                     },
+                                    pineInputAnchorTitle = pineInputPick?.takeIf { it.chartId == id }?.anchor?.title,
+                                    onPineInputAnchor = pineInputPick?.takeIf { it.chartId == id }?.let { pick -> { time, price ->
+                                        pineInputPick = null
+                                        pick.select(time, price)
+                                    } },
+                                    onCancelPineInputAnchor = pineInputPick?.takeIf { it.chartId == id }?.let { pick -> { pineInputPick = null; pick.cancel() } },
                                     onDeleteIndicator = { indicator -> scope.launch {
                                         indicatorController.update { items -> items.filterNot { it.id == indicator } }
                                     } },
@@ -1271,7 +1286,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     pineLibraries = pineLibraries,
                                     pineWarmup = pineWarmup,
                                     onPineWarmupRequest = { pineWarmupLimit = it },
-                                    pineElectronicSession = !cellRegular && historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(instrument.symbol),
+                                    pineElectronicSession = historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(instrument.symbol),
                                     onPineSecurityRequests = { pineFrames = it },
                                     pineCrossInstruments = products.map { it.instrument },
                                     pineCrossFeeds = pineCrossFeeds, pineCrossUnavailable = pineCrossUnavailable,
@@ -1515,8 +1530,20 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     } }
     if (showIndicators) {
         val edit = editingIndicator
-        if (edit == null) IndicatorPickerDialog(indicatorController, localIndicatorLibrary) { showIndicators = false }
-        else IndicatorSettingsDialog(indicatorController, edit.first, edit.second, pineLibraries) { showIndicators = false; editingIndicator = null }
+        if (edit == null) IndicatorPickerDialog(indicatorController, localIndicatorLibrary,
+            onConfirmPine = { config, anchors ->
+                initialPineAnchors = anchors
+                editingIndicator = config.id to config.indicatorTitle()
+            }) { showIndicators = false }
+        else IndicatorSettingsDialog(indicatorController, edit.first, edit.second, pineLibraries,
+            pickingAnchor = pineInputPick != null,
+            initialAnchors = initialPineAnchors,
+            onPickAnchor = { anchor, apply -> pineInputPick = PineInputPick(activeChart, anchor, apply) }) {
+            showIndicators = false
+            editingIndicator = null
+            pineInputPick = null
+            initialPineAnchors = emptyList()
+        }
     }
     lineToConfirm?.let { intent ->
         val action = intent.action

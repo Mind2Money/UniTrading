@@ -11,13 +11,35 @@ import androidx.compose.ui.unit.dp
 import com.unitrading.app.ChartTemplate
 import com.unitrading.app.ChartTemplateController
 import com.unitrading.chart.drawing.ChartDrawings
+import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
+import com.unitrading.chart.pine.PineException
+import com.unitrading.chart.pine.pineCompileCache
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ChartObjectsDialog(drawings: ChartDrawings, indicators: List<IndicatorConfig>, layers: ChartObjectLayers,
-    onIndicators: ((List<IndicatorConfig>) -> Unit)?, onDismiss: () -> Unit, phone: Boolean = false) {
+    onIndicators: ((List<IndicatorConfig>) -> Unit)?, onDismiss: () -> Unit, phone: Boolean = false,
+    pineLibraries: Map<String, String> = emptyMap()) {
     val scope = rememberCoroutineScope()
     val ranks = layers.forSymbol(drawings.symbol)
+    val sources = remember(indicators) {
+        indicators.filter { it.kind == IndicatorKind.PINE }.map { it.pineSource ?: DEFAULT_PINE_SOURCE }.distinct()
+    }
+    val pineTitles by produceState(emptyMap<String, String>(), sources, pineLibraries) {
+        value = withContext(Dispatchers.Default) {
+            buildMap {
+                for (source in sources) {
+                    try {
+                        put(source, pineCompileCache.compile(source, pineLibraries).title)
+                    } catch (_: PineException) {
+                        // A snippet with a missing dependency can still use its declared title.
+                    }
+                }
+            }
+        }
+    }
     @Composable fun LayerMenu(key: String) {
         var expanded by remember(key) { mutableStateOf(false) }
         Box {
@@ -54,7 +76,10 @@ internal fun ChartObjectsDialog(drawings: ChartDrawings, indicators: List<Indica
             Text("指标 · ${indicators.size}", style = MaterialTheme.typography.titleSmall)
             indicators.sortedByDescending { ranks[indicatorLayerKey(it.id)] ?: 0L }.forEach { indicator ->
                 Column(Modifier.fillMaxWidth().testTag("object-indicator-${indicator.id}")) {
-                    Text(indicator.label, modifier = Modifier.padding(horizontal = 8.dp))
+                    val title = if (indicator.kind == IndicatorKind.PINE)
+                        pineTitles[indicator.pineSource ?: DEFAULT_PINE_SOURCE] ?: indicator.indicatorTitle()
+                    else indicator.label
+                    Text(title, modifier = Modifier.padding(horizontal = 8.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         LayerMenu(indicatorLayerKey(indicator.id))
                         TextButton(onClick = { onIndicators?.invoke(indicators.map { if (it.id == indicator.id) it.copy(visible = !it.visible) else it }) }, enabled = onIndicators != null,

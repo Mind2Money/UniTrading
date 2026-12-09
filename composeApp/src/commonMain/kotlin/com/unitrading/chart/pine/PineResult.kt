@@ -21,6 +21,9 @@ internal data class PineResult(
     val behindChart: Boolean? = null,
     val priceTables: List<PineTable> = emptyList(),
     val paneTables: List<PineTable> = emptyList(),
+    val logs: List<PineLogEntry> = emptyList(),
+    val priceScale: PinePriceScale = PinePriceScale.DEFAULT,
+    val footprintSources: Set<PineFootprintSource> = emptySet(),
 )
 
 internal data class PinePlot(
@@ -31,7 +34,12 @@ internal data class PinePlot(
     val pattern: PineStroke = PineStroke.SOLID,
     val valueFormat: String? = null,
     val precision: Int? = null,
-)
+    val trackPrice: Boolean = false,
+    val join: Boolean = false,
+    val statusLine: Boolean = displayed || dataWindow,
+) {
+    val trackIndex: Int get() = if (trackPrice) values.indexOfLast(Double::isFinite) else -1
+}
 internal data class PineLevel(
     val id: Int, val title: String, val value: Double, val color: Int?, val pattern: PineStroke, val width: Float, val onPrice: Boolean,
     val displayed: Boolean = true,
@@ -42,13 +50,23 @@ internal data class PineGradient(val top: DoubleArray, val bottom: DoubleArray, 
 internal data class PineCandlePlot(
     val id: Int, val title: String, val opens: DoubleArray, val highs: DoubleArray, val lows: DoubleArray, val closes: DoubleArray,
     val colors: Array<Int?>, val wickColors: Array<Int?>, val borderColors: Array<Int?>, val onPrice: Boolean, val displayed: Boolean,
+    val ohlcBar: Boolean = false, val statusLine: Boolean = false, val valueFormat: String? = null, val precision: Int? = null,
+    val dataWindow: Boolean = false,
 )
 internal data class PineAlertCondition(val title: String, val message: String, val values: BooleanArray)
 internal data class PineMark(
     val index: Int, val value: Double, val location: PineLocation, val shape: PineShape, val color: Int?,
     val text: String, val textColor: Int?, val size: Float, val onPrice: Boolean, val siteId: Int = -1,
+    val arrow: PineRelativeArrow? = null,
 )
-internal enum class PinePlotStyle { LINE, LINE_BREAK, STEPLINE, HISTOGRAM, COLUMNS, CIRCLES, CROSS }
+internal data class PineRelativeArrow(val magnitude: Double, val minHeight: Int, val maxHeight: Int)
+internal enum class PinePriceScale { DEFAULT, LEFT, RIGHT, NONE }
+
+internal enum class PinePlotStyle(val pineName: String) {
+    LINE("line"), LINE_BREAK("linebr"), STEPLINE("stepline"), HISTOGRAM("histogram"), COLUMNS("columns"),
+    CIRCLES("circles"), CROSS("cross"), AREA("area"), AREA_BREAK("areabr"),
+    STEPLINE_BREAK("steplinebr"), STEPLINE_DIAMOND("stepline_diamond"),
+}
 internal enum class PineStroke { SOLID, DASHED, DOTTED }
 internal enum class PineLineArrows(val first: Boolean, val last: Boolean) {
     NONE(false, false), LEFT(true, false), RIGHT(false, true), BOTH(true, true);
@@ -59,7 +77,8 @@ internal enum class PineExtend { NONE, LEFT, RIGHT, BOTH }
 internal enum class PineLocation { ABOVE_BAR, BELOW_BAR, TOP, BOTTOM, ABSOLUTE }
 internal enum class PineShape {
     CIRCLE, TRIANGLE_UP, TRIANGLE_DOWN, ARROW_UP, ARROW_DOWN, CROSS, X_CROSS, DIAMOND, SQUARE, FLAG, TEXT,
-    LABEL_UP, LABEL_DOWN, LABEL_CENTER, LABEL_LEFT, LABEL_RIGHT, LABEL_UPPER_LEFT, LABEL_UPPER_RIGHT, LABEL_LOWER_LEFT, LABEL_LOWER_RIGHT;
+    TEXT_OUTLINE, LABEL_UP, LABEL_DOWN, LABEL_CENTER, LABEL_LEFT, LABEL_RIGHT,
+    LABEL_UPPER_LEFT, LABEL_UPPER_RIGHT, LABEL_LOWER_LEFT, LABEL_LOWER_RIGHT;
 
     val isLabel: Boolean get() = this >= LABEL_UP
     val isSideLabel: Boolean get() = this >= LABEL_LEFT
@@ -89,7 +108,7 @@ internal sealed interface PineDrawing {
         val background: Int?, val text: String, val textColor: Int?, override val onPrice: Boolean,
         val textSize: Float = 12f, val textAlign: PineTextAlign = PineTextAlign.CENTER,
         val textVertical: PineTextVertical = PineTextVertical.CENTER,
-        val monospace: Boolean = false, val textFormatting: Int = 0,
+        val monospace: Boolean = false, val textFormatting: Int = 0, val wrapText: Boolean = false,
     ) : PineDrawing
 
     data class Label(

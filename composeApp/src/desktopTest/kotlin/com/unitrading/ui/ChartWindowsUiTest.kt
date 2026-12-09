@@ -302,7 +302,7 @@ class ChartWindowsUiTest {
         compose.onNodeWithTag("chart-symbol").assertTextContains("OTHRZ6", substring = true)
         assertTrue(broker.watched.last().contains("OTHRZ6" to m15))
         compose.onNodeWithTag("chart-indicators").performClick()
-        compose.onNodeWithTag("add-indicator-MA").performClick()
+        addBuiltInMovingAverage()
         compose.waitUntil(5_000) { runtime.indicatorsForChart("split1").settings.value.indicators.size == 1 }
         compose.onNodeWithTag("close-indicator-picker").performClick()
         assertTrue(runtime.indicatorsForChart(MAIN_CHART).settings.value.indicators.isEmpty())
@@ -333,7 +333,7 @@ class ChartWindowsUiTest {
     @Test fun newWindowCopiesCurrentIndicatorsButKeepsIndependentEdits() {
         render()
         compose.onNodeWithTag("chart-indicators").performClick()
-        compose.onNodeWithTag("add-indicator-MA").performClick()
+        addBuiltInMovingAverage()
         compose.waitUntil(5_000) { runtime.indicatorsForChart(MAIN_CHART).settings.value.indicators.size == 1 }
         compose.onNodeWithTag("close-indicator-picker").performClick()
         newChart()
@@ -341,6 +341,14 @@ class ChartWindowsUiTest {
         assertEquals(runtime.indicatorsForChart(MAIN_CHART).settings.value, runtime.indicatorsForChart("c1").settings.value)
         kotlinx.coroutines.runBlocking { runtime.indicatorsForChart("c1").apply(com.unitrading.app.IndicatorSettings()) }
         assertEquals(1, runtime.indicatorsForChart(MAIN_CHART).settings.value.indicators.size)
+    }
+
+    private fun addBuiltInMovingAverage() {
+        val tag = "add-bundled-pine-simple-moving-average"
+        compose.onNodeWithTag("indicator-section-built-in").performClick()
+        compose.onNodeWithTag("indicator-search").performTextReplacement("Simple moving average")
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(tag).performClick()
     }
 
     @Test fun aNewChartWindowOpensOnTheWorkingChartAndKeepsASymbolAndIntervalOfItsOwn() {

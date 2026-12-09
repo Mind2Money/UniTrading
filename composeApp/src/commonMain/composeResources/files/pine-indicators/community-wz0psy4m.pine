@@ -1,0 +1,65 @@
+// UniTrading's Pine v6 adaptation of the published v5 source.
+// https://www.tradingview.com/script/Wz0psY4M-NSDT-Auto-Support-Resistance-Levels/
+// Source published by NorthStarDayTrading on TradingView under the default Mozilla Public License 2.0.
+// https://mozilla.org/MPL/2.0/
+// https://www.tradingview.com/script/Wz0psY4M-NSDT-Auto-Support-Resistance-Levels/
+//@version=6
+
+indicator('NSDT Auto Support / Resistance Levels', shorttitle='NSDT Auto Support / Resistance Levels', overlay=true)
+
+lookback1 = input(defval=5, title='# of Candles to Look Back')
+lookback2 = input(defval=10, title='# of Candles to Look Back')
+lookback3 = input(defval=20, title='# of Candles to Look Back')
+src = 'Close'
+
+pivothigh_1 = ta.pivothigh(high, lookback1, lookback1)
+pivothigh_2 = ta.pivothigh(high, lookback1, lookback1)
+pivot_high1 = src == 'Close' ? pivothigh_1 : pivothigh_2
+pivotlow_1 = ta.pivotlow(low, lookback1, lookback1)
+pivotlow_2 = ta.pivotlow(low, lookback1, lookback1)
+pivot_low1 = src == 'Close' ? pivotlow_1 : pivotlow_2
+pivothigh_3 = ta.pivothigh(high, lookback2, lookback2)
+pivothigh_4 = ta.pivothigh(high, lookback2, lookback2)
+pivot_high2 = src == 'Close' ? pivothigh_3 : pivothigh_4
+pivotlow_3 = ta.pivotlow(low, lookback2, lookback2)
+pivotlow_4 = ta.pivotlow(low, lookback2, lookback2)
+pivot_low2 = src == 'Close' ? pivotlow_3 : pivotlow_4
+pivothigh_5 = ta.pivothigh(high, lookback3, lookback3)
+pivothigh_6 = ta.pivothigh(high, lookback3, lookback3)
+pivot_high3 = src == 'Close' ? pivothigh_5 : pivothigh_6
+pivotlow_5 = ta.pivotlow(low, lookback3, lookback3)
+pivotlow_6 = ta.pivotlow(low, lookback3, lookback3)
+pivot_low3 = src == 'Close' ? pivotlow_5 : pivotlow_6
+
+valuewhen_1 = ta.valuewhen(bool(pivot_high1), high[lookback1], 0)
+valuewhen_2 = ta.valuewhen(bool(pivot_high1), high[lookback1], 0)
+plot_high1 = src == 'Close' ? valuewhen_1 : valuewhen_2
+valuewhen_3 = ta.valuewhen(bool(pivot_low1), low[lookback1], 0)
+valuewhen_4 = ta.valuewhen(bool(pivot_low1), low[lookback1], 0)
+plot_low1 = src == 'Close' ? valuewhen_3 : valuewhen_4
+valuewhen_5 = ta.valuewhen(bool(pivot_high2), high[lookback2], 0)
+valuewhen_6 = ta.valuewhen(bool(pivot_high2), high[lookback2], 0)
+plot_high2 = src == 'Close' ? valuewhen_5 : valuewhen_6
+valuewhen_7 = ta.valuewhen(bool(pivot_low2), low[lookback2], 0)
+valuewhen_8 = ta.valuewhen(bool(pivot_low2), low[lookback2], 0)
+plot_low2 = src == 'Close' ? valuewhen_7 : valuewhen_8
+valuewhen_9 = ta.valuewhen(bool(pivot_high3), high[lookback3], 0)
+valuewhen_10 = ta.valuewhen(bool(pivot_high3), high[lookback3], 0)
+plot_high3 = src == 'Close' ? valuewhen_9 : valuewhen_10
+valuewhen_11 = ta.valuewhen(bool(pivot_low3), low[lookback3], 0)
+valuewhen_12 = ta.valuewhen(bool(pivot_low3), low[lookback3], 0)
+plot_low3 = src == 'Close' ? valuewhen_11 : valuewhen_12
+
+resistance1 = plot(plot_high1, style=plot.style_line, title='R1', color=color.new(color.white, 0), show_last=1, linewidth=1, trackprice=true)
+support1 = plot(plot_low1, style=plot.style_line, title='S1', color=color.new(color.white, 0), show_last=1, linewidth=1, trackprice=true)
+resistance2 = plot(plot_high2, style=plot.style_line, title='R2', color=color.new(color.yellow, 0), show_last=1, linewidth=2, trackprice=true)
+support2 = plot(plot_low2, style=plot.style_line, title='S2', color=color.new(color.yellow, 0), show_last=1, linewidth=2, trackprice=true)
+resistance3 = plot(plot_high3, style=plot.style_line, title='R3', color=color.new(color.orange, 0), show_last=1, linewidth=3, trackprice=true)
+support3 = plot(plot_low3, style=plot.style_line, title='S3', color=color.new(color.orange, 0), show_last=1, linewidth=3, trackprice=true)
+
+alertcondition(close > plot_high1, title='Price Over Resistance 1', message='Price Over Resistance 1')
+alertcondition(close < plot_low1, title='Price Under Support 1', message='Price Under Support 1')
+alertcondition(close > plot_high2, title='Price Over Resistance 2', message='Price Over Resistance 2')
+alertcondition(close < plot_low2, title='Price Under Support 2', message='Price Under Support 2')
+alertcondition(close > plot_high3, title='Price Over Resistance 3', message='Price Over Resistance 3')
+alertcondition(close < plot_low3, title='Price Under Support 3', message='Price Under Support 3')

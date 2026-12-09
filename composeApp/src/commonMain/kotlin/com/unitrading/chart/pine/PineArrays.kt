@@ -48,13 +48,15 @@ internal val pineArraySignatures: Map<String, PineSignature> = buildMap {
         put("array.$name", pineSignature(2, "id", "percentage"))
     put("array.percentrank", pineSignature(2, "id", "index"))
     put("array.covariance", pineSignature(2, "id", "id2", "biased"))
-    put("str.split", pineSignature(2, "source", "separator"))
+    put("str.split", pineSignature(2, "string", "separator"))
 }
 
 internal val pineArrayReaders = setOf(
     "array.size", "array.get", "array.first", "array.last", "array.indexof", "array.lastindexof", "array.includes",
     "array.join", "array.copy", "array.sort_indices", "array.every", "array.some", "array.covariance",
 ) + pineArrayStatistics + pineArraySearches
+
+internal data class PineArraySlice(val parent: PineArray, val start: Int, val length: Int, val line: Int)
 
 internal class PineArray(val type: String, internal val values: MutableList<Any?>, val readOnly: Boolean = false,
     val identity: Any = Any()) {
@@ -82,11 +84,15 @@ internal class PineArray(val type: String, internal val values: MutableList<Any?
     private val window get() = values as? Window
     private val depth: Int = (window?.parent?.depth ?: -1) + 1
     val sourceSize: Int get() = window?.parent?.sourceSize ?: values.size
+    val backingIdentity: Any get() = window?.parent?.backingIdentity ?: identity
+    val sliceState: PineArraySlice? get() = window?.let { PineArraySlice(it.parent, it.start, it.length, it.line) }
 
-    fun slice(from: Int, to: Int, line: Int): PineArray {
+    fun slice(from: Int, to: Int, line: Int, identity: Any = Any()): PineArray {
         if (depth >= 64) throw PineException("数组切片嵌套超过限制", line)
-        return PineArray(type, Window(this, from, to - from, line), readOnly)
+        return PineArray(type, Window(this, from, to - from, line), readOnly, identity)
     }
+
+    fun restoreSliceLength(length: Int) { window?.length = length }
 
     fun checkpoint(references: Map<PineArray, PineArray>): PineArray {
         val slice = window ?: return PineArray(type, ArrayDeque(values), readOnly, identity)
@@ -104,6 +110,8 @@ internal class PineArrays(private val objects: PineObjects, private val version:
     private val allocated = mutableListOf<PineArray>()
     private val localSplits = mutableMapOf<Pair<String, String>, PineArray>()
 
+    fun checkpointBytes(): Long = allocations * 128L + elements * 32L + localSplits.values.sumOf { it.values.size * 32L }
+
     /** Preserve aliases while separating mutable array contents across realtime forks. */
     fun checkpoint(newObjects: PineObjects): Pair<PineArrays, Map<PineArray, PineArray>> {
         val copy = PineArrays(newObjects, version, types)
@@ -120,23 +128,29 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         return copy to references
     }
 
-    fun restoreIntrabar(identity: Any, type: String, values: List<Any?>, line: Int): PineArray {
-        if (type !in pineIntrabarScalarTypes) {
-            throw PineException("varip 数组暂只支持数值、布尔、文字或颜色", line)
-        }
-        val target = allocated.firstOrNull { it.identity === identity } ?: run {
+    fun restoreIntrabar(snapshot: PineIntrabarValue.ArrayValue, parent: PineArray?, initialLength: Int?,
+        restoreValues: Boolean, line: Int): PineArray {
+        val existing = findByIdentity(snapshot.identity)
+        val slice = snapshot.slice
+        val target = existing ?: run {
             if (++allocations > MAX_ARRAY_ALLOCATIONS) throw PineException("数组总量超过限制", line)
-            PineArray(type, ArrayDeque(), identity = identity).also(allocated::add)
+            if (slice == null) PineArray(snapshot.type, ArrayDeque(), snapshot.readOnly, snapshot.identity).also(allocated::add)
+            else checkNotNull(parent).slice(slice.start, slice.start + (initialLength ?: slice.length),
+                slice.line, snapshot.identity).also(allocated::add)
         }
-        if (target.readOnly) throw PineException("绘图对象列表为只读数组", line)
-        val nextCount = elements - target.values.size + values.size
-        if (target.sourceSize - target.values.size + values.size > MAX_ARRAY_SIZE || nextCount > MAX_ARRAY_ELEMENTS)
-            throw PineException("数组容量超过限制", line)
-        elements = nextCount
-        target.values.clear()
-        target.values.addAll(values)
+        if (restoreValues || existing == null && slice == null) {
+            val count = snapshot.values.size
+            val nextCount = elements - target.values.size + count
+            if (target.sourceSize - target.values.size + count > MAX_ARRAY_SIZE || nextCount > MAX_ARRAY_ELEMENTS)
+                throw PineException("数组容量超过限制", line)
+            elements = nextCount
+            target.values.clear()
+            target.values.addAll(snapshot.values)
+        }
         return target
     }
+
+    fun findByIdentity(identity: Any): PineArray? = allocated.firstOrNull { it.identity === identity }
 
     fun requireArray(value: Any?, line: Int): PineArray = value as? PineArray
         ?: throw PineException("需要有效的数组对象", line)
@@ -174,7 +188,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
     fun call(name: String, args: PineArgs, charge: (Int) -> Unit, records: PineRecords, elementType: String? = null,
         temporary: Boolean = false): Any? {
         if (name == "str.split") {
-            val source = args.text("source")
+            val source = args.text("string")
             val separator = args.text("separator")
             charge(source.length)
             val key = if (temporary && source.length + separator.length <= MAX_CACHED_SPLIT_LENGTH) source to separator else null

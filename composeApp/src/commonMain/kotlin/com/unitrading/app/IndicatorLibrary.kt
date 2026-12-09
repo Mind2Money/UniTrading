@@ -29,8 +29,8 @@ internal data class SavedPineIndicator(val id: String, val title: String, val so
 
 @Serializable
 internal data class IndicatorLibrarySettings(
-    val favorites: Set<IndicatorKind> = setOf(IndicatorKind.MA, IndicatorKind.EXPMA, IndicatorKind.BOLL,
-        IndicatorKind.RSI, IndicatorKind.VOLUME, IndicatorKind.VWAP),
+    // Older shelves store native favorites alongside saved Pine sources and libraries.
+    val favorites: Set<IndicatorKind> = emptySet(),
     val scripts: List<SavedPineIndicator> = emptyList(),
     val pineLibraries: Map<String, String> = emptyMap(),
     val bundledPineFavorites: Set<String> = emptySet(),
@@ -54,10 +54,6 @@ internal class IndicatorLibrary(
     })
     val settings = current.asStateFlow()
 
-    suspend fun toggleFavorite(kind: IndicatorKind): Boolean = change { settings ->
-        settings.copy(favorites = if (kind in settings.favorites) settings.favorites - kind else settings.favorites + kind)
-    }
-
     suspend fun toggleFavorite(scriptId: String): Boolean = change { settings ->
         settings.copy(scripts = settings.scripts.map { if (it.id == scriptId) it.copy(favorite = !it.favorite) else it })
     }
@@ -73,13 +69,12 @@ internal class IndicatorLibrary(
         settings.copy(bundledPineFavorites = if (id in favorites) favorites - id else favorites + id)
     }
 
-    suspend fun addBundledPine(chart: IndicatorController, entry: PineIndicatorPack.Entry): String? {
-        val source = try {
-            indicatorPack.source(entry)
-        } catch (error: PineException) {
-            return error.message
-        }
-        return addPine(chart, source, saveToLibrary = false)
+    suspend fun bundledPineSource(entry: PineIndicatorPack.Entry): String = indicatorPack.source(entry)
+
+    suspend fun addBundledPine(chart: IndicatorController, entry: PineIndicatorPack.Entry,
+        inputs: Map<String, String> = emptyMap()): String? {
+        val source = try { bundledPineSource(entry) } catch (error: PineException) { return error.message }
+        return addPine(chart, source, inputs, saveToLibrary = false)
     }
 
     suspend fun installPineLibrary(importPath: String, source: String): String? {
@@ -102,12 +97,13 @@ internal class IndicatorLibrary(
         }
     }
 
-    suspend fun addPine(chart: IndicatorController, source: String): String? = addPine(chart, source, saveToLibrary = true)
+    suspend fun addPine(chart: IndicatorController, source: String, inputs: Map<String, String> = emptyMap()): String? =
+        addPine(chart, source, inputs, saveToLibrary = true)
 
-    private suspend fun addPine(chart: IndicatorController, source: String, saveToLibrary: Boolean): String? {
+    private suspend fun addPine(chart: IndicatorController, source: String, inputs: Map<String, String>, saveToLibrary: Boolean): String? {
         if (source.isBlank()) return "请输入 Pine 源码。"
         if (source.length > MAX_PINE_SOURCE_LENGTH) return "Pine 源码最多 $MAX_PINE_SOURCE_LENGTH 个字符。"
-        return chart.addPine(source) {
+        return chart.addPine(source, inputs) {
             mutex.withLock {
                 val settings = current.value
                 val (script, libraries) = try {
@@ -115,6 +111,7 @@ internal class IndicatorLibrary(
                 } catch (error: PineException) {
                     return@withLock error.message ?: "Pine 编译失败。"
                 }
+                pineInputError(script, inputs)?.let { return@withLock it }
                 val scripts = if (!saveToLibrary || settings.scripts.any { it.source == source }) settings.scripts
                     else listOf(SavedPineIndicator(newIndicatorId(), script.title, source)) + settings.scripts
                 if (save(settings.copy(scripts = scripts, pineLibraries = libraries))) null

@@ -9,10 +9,10 @@ private const val MAX_COLLECTION_ELEMENTS = 500_000
 private const val MAX_MATRIX_ELEMENTS = 100_000
 private const val MAX_COLLECTIONS = 10_000
 
-internal data class PineMapRef(val keyType: String, val valueType: String, val id: Int) {
+internal class PineMapRef(val keyType: String, val valueType: String, val id: Int) {
     val typeName get() = "map<$keyType,$valueType>"
 }
-internal data class PineMatrixRef(val elementType: String, val id: Int) {
+internal class PineMatrixRef(val elementType: String, val id: Int) {
     val typeName get() = "matrix<$elementType>"
 }
 
@@ -25,6 +25,7 @@ internal val pineMatrixNumerical = setOf("det", "inv", "pinv", "pow", "rank", "e
 
 internal val pineCollectionSignatures: Map<String, PineSignature> = mapOf(
     "map.put" to pineSignature(3, "id", "key", "value"),
+    "map.put_all" to pineSignature(2, "id", "id2"),
     "map.get" to pineSignature(2, "id", "key"),
     "map.remove" to pineSignature(2, "id", "key"),
     "map.contains" to pineSignature(2, "id", "key"),
@@ -91,6 +92,73 @@ internal class PineCollections(private val objects: PineObjects) {
     private var nextId = 0
     private var elements = 0
 
+    fun checkpointBytes(): Long = (maps.size + matrices.size) * 128L + elements * 96L
+
+    fun loopRows(ref: PineMatrixRef, line: Int): Int =
+        matrices[ref]?.rows ?: throw PineException("矩阵不存在", line)
+
+    fun loopKeys(ref: PineMapRef, line: Int, charge: (Int) -> Unit): List<Any> {
+        val data = maps[ref] ?: throw PineException("映射不存在", line)
+        charge(data.size)
+        return data.keys.toList()
+    }
+
+    fun loopValue(ref: PineMapRef, key: Any, line: Int): Any? {
+        val data = maps[ref] ?: throw PineException("映射不存在", line)
+        return data[key] ?: if (ref.valueType == "bool") false else null
+    }
+
+    fun captureIntrabar(ref: PineMapRef, line: Int): PineIntrabarValue.MapValue {
+        val data = maps[ref] ?: throw PineException("映射不存在", line)
+        return PineIntrabarValue.MapValue(ref, LinkedHashMap(data))
+    }
+
+    fun captureIntrabar(ref: PineMatrixRef, line: Int): PineIntrabarValue.MatrixValue {
+        val data = matrices[ref] ?: throw PineException("矩阵不存在", line)
+        return PineIntrabarValue.MatrixValue(ref, data.rows, data.columns, data.values.toList())
+    }
+
+    fun mapEntries(ref: PineMapRef, line: Int): Map<Any, Any?> =
+        maps[ref] ?: throw PineException("映射不存在", line)
+
+    fun receiveMap(keyType: String, valueType: String, entries: Map<Any, Any?>, line: Int): PineMapRef {
+        val ref = PineMapRef(keyType, valueType, nextId)
+        restoreIntrabar(PineIntrabarValue.MapValue(ref, entries), line)
+        return ref
+    }
+
+    fun receiveMatrix(kind: String, rows: Int, columns: Int, values: List<Any?>, line: Int): PineMatrixRef {
+        val ref = PineMatrixRef(kind, nextId)
+        restoreIntrabar(PineIntrabarValue.MatrixValue(ref, rows, columns, values), line)
+        return ref
+    }
+
+    fun restoreIntrabar(value: PineIntrabarValue.MapValue, line: Int) {
+        val prior = maps[value.reference]
+        val next = elements - (prior?.size ?: 0) + value.values.size
+        if (next > MAX_COLLECTION_ELEMENTS || prior == null && maps.size + matrices.size >= MAX_COLLECTIONS)
+            throw PineException("映射容量超过限制", line)
+        nextId = maxOf(nextId, value.reference.id + 1)
+        maps[value.reference] = LinkedHashMap(value.values)
+        elements = next
+    }
+
+    fun restoreIntrabar(value: PineIntrabarValue.MatrixValue, line: Int) {
+        val prior = matrices[value.reference]
+        val next = elements - (prior?.values?.size ?: 0) + value.values.size
+        if (next > MAX_COLLECTION_ELEMENTS || prior == null && maps.size + matrices.size >= MAX_COLLECTIONS)
+            throw PineException("矩阵容量超过限制", line)
+        nextId = maxOf(nextId, value.reference.id + 1)
+        matrices[value.reference] = Matrix(value.rows, value.columns, value.values.toMutableList())
+        elements = next
+    }
+
+    fun hasReference(value: Any?): Boolean = when (value) {
+        is PineMapRef -> value in maps
+        is PineMatrixRef -> value in matrices
+        else -> false
+    }
+
     fun text(ref: PineMatrixRef, args: PineArgs, charge: (Int) -> Unit): String {
         val matrix = matrices[ref] ?: args.error("矩阵不存在")
         return pineCollectionText(matrix.values, matrix.columns, args, charge)
@@ -147,6 +215,19 @@ internal class PineCollections(private val objects: PineObjects) {
                         }
                         val previous = data.put(key!!, args["value"])
                         previous ?: if (ref.valueType == "bool") false else null
+                    }
+                    "put_all" -> {
+                        val sourceRef = args["id2"] as? PineMapRef ?: args.error("map.put_all 需要有效的源映射")
+                        if (sourceRef.typeName != ref.typeName) args.error("map.put_all 的映射类型必须相同")
+                        if (sourceRef == ref) return null
+                        val source = maps[sourceRef] ?: args.error("源映射不存在")
+                        charge(source.size * 2)
+                        val added = source.keys.count { it !in data }
+                        if (data.size + added > MAX_MAP_SIZE || elements + added > MAX_COLLECTION_ELEMENTS)
+                            args.error("映射容量超过限制")
+                        data.putAll(source)
+                        elements += added
+                        null
                     }
                     "remove" -> {
                         val exists = data.containsKey(key); val previous = data.remove(key)

@@ -21,7 +21,7 @@ import kotlin.math.ceil
 
 internal fun DrawScope.drawPineTables(
     tables: List<PineTable>, left: Float, right: Float, top: Float, bottom: Float, measurer: TextMeasurer,
-    tooltip: PineTooltipHover? = null,
+    tooltip: PineTooltipHover? = null, hit: PineVisualHit? = null,
 ) {
     if (tables.isEmpty() || right <= left || bottom <= top) return
     val availableWidth = right - left
@@ -73,7 +73,10 @@ internal fun DrawScope.drawPineTables(
             val y = top + ((availableHeight - totalH).coerceAtLeast(0f)) * (index / 3) / 2
             val xs = widths.runningFold(x, Float::plus)
             val ys = heights.runningFold(y, Float::plus)
-            table.background?.let { drawRect(Color(it), Offset(x, y), Size(totalW, totalH)) }
+            table.background?.let {
+                drawRect(Color(it), Offset(x, y), Size(totalW, totalH))
+                if (it ushr 24 != 0) hit?.rect(Rect(x, y, x + totalW, y + totalH))
+            }
             for (idx in occupied.indices) {
                 if (occupied[idx]) continue
                 val row = idx / table.columns
@@ -87,9 +90,14 @@ internal fun DrawScope.drawPineTables(
                 if (tooltip != null && tooltipClip != null && cell != null && cell.tooltip.isNotEmpty()) {
                     tooltip.hit(Rect(point, cellSize), tooltipClip, cell.tooltip)
                 }
-                cell?.background?.let { drawRect(Color(it), point, cellSize) }
+                cell?.background?.let {
+                    drawRect(Color(it), point, cellSize)
+                    if (it ushr 24 != 0) hit?.rect(Rect(point, cellSize))
+                }
                 if (table.borderWidth > 0) table.borderColor?.let {
-                    drawRect(Color(it), point, cellSize, style = Stroke(table.borderWidth.dp.toPx()))
+                    val width = table.borderWidth.dp.toPx()
+                    drawRect(Color(it), point, cellSize, style = Stroke(width))
+                    if (it ushr 24 != 0) hit?.border(Rect(point, cellSize), width)
                 }
                 val layout = text[idx] ?: continue
                 if (cell == null) continue
@@ -104,9 +112,15 @@ internal fun DrawScope.drawPineTables(
                     PineTextVertical.BOTTOM -> y2 - rowPadding - layout.size.height
                 }
                 clipRect(x1, y1, x2, y2) { drawText(layout, topLeft = Offset(tx, ty)) }
+                if (hit != null) {
+                    val textBounds = Rect(tx, ty, tx + layout.size.width, ty + layout.size.height).intersect(Rect(point, cellSize))
+                    if (!textBounds.isEmpty) hit.rect(textBounds)
+                }
             }
             if (table.frameWidth > 0) table.frameColor?.let {
-                drawRect(Color(it), Offset(x, y), Size(totalW, totalH), style = Stroke(table.frameWidth.dp.toPx()))
+                val width = table.frameWidth.dp.toPx()
+                drawRect(Color(it), Offset(x, y), Size(totalW, totalH), style = Stroke(width))
+                if (it ushr 24 != 0) hit?.border(Rect(x, y, x + totalW, y + totalH), width)
             }
         }
     }
