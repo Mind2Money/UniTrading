@@ -225,7 +225,7 @@ class PineSecurityTest {
         val unavailableCurrency = assertFailsWith<PineException> {
             run("plot(request.security(syminfo.tickerid, \"5\", close, currency=\"JPY\"))", context = context)
         }
-        assertTrue(unavailableCurrency.message.orEmpty().contains("货币转换"))
+        assertTrue(unavailableCurrency.detail.contains("没有汇率数据"))
         assertEquals(setOf(Timeframe.M5), context.requested)
     }
 
