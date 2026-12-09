@@ -1,5 +1,7 @@
 # Pine v6 Semantic Conformance Phase 3C
 
+本页保留 Phase 3C 原始验收记录。盘中引用补充验证及最新汇总见 [Phase 3C-Final](phase3c-final-report.md)。
+
 开发基线 `63b6fcd98e4501882ac96c5d2b38921629f176cc`。最终被测源码 `aa1a2c9cfd912c2a74821f6b1a15b426ce7050f2`。本报告提交的直接父提交为被测源码，完整报告提交 SHA 记录在验收 ZIP 的 `manifest.json`。
 PR #36 的 `002514f`、Phase 3B 被测提交 `c22436e`、报告提交 `63b6fcd` 按顺序保留在本阶段祖先链。开发、审计及平台构建均使用本地检出。
 

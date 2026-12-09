@@ -20,6 +20,9 @@
 | [probe-conformance.md](probe-conformance.md) | 探针设计及证据分类 |
 | [phase3c-backlog.md](phase3c-backlog.md) | Phase 3B 报告交接时的历史待办 |
 | [phase3c-report.md](phase3c-report.md) | 本地验收、分阶段提交和剩余限制 |
+| [phase3c-final-report.md](phase3c-final-report.md) | 时序及引用闭包复核、最终证据及 PR 检查点 |
+| [phase3c-final-binding-review.csv](phase3c-final-binding-review.csv) | 24 条参数绑定差异与 56 条待复核用例的逐项判断 |
+| [platform-probes.md](platform-probes.md) | 可独立运行的 Pine Editor 省略行为对照脚本 |
 | [phase3c-difference-ledger.csv](phase3c-difference-ledger.csv) | 3B 剩余差异、9 项待验证条目及 677 个历史修复用例 |
 | [type-system-conformance.md](type-system-conformance.md) | 类型限定符和参数约束 |
 | [language-conformance.md](language-conformance.md) | 语言、作用域和函数回归 |
