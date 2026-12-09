@@ -1,4 +1,4 @@
-# Pine v6 Semantic Conformance Phase 3A
+# Pine v6 Semantic Conformance Phase 3B
 
 本目录记录完整的 Pine v6 官方范围。`reference.json` 保存版本、官方模块地址、源模块 SHA-256、提取时间和声明内容哈希。同名函数、方法、变量与常量按分类独立计数。策略条目保留在全手册统计中，指标口径单列。[TradingView Pine v6 Reference Manual](https://www.tradingview.com/pine-script-reference/v6/)
 
@@ -11,7 +11,14 @@
 | [differences.csv](differences.csv) | 实现差异、探针问题、外部数据缺口与待查条目 |
 | [registry.json](registry.json) | 从实际编译器注册表提取的原生绑定形状与稳定标识 |
 | [evidence.json](evidence.json) | 源码、测试、探针、参考数据和环境的证据清单 |
-| [phase3a-report.md](phase3a-report.md) | Phase 2 基线复跑、历史未验证条目与 Phase 3B 清单 |
+| [plan.json](plan.json) | 每个探针的源码、有效对照及预期结果 |
+| [phase3a-report.md](phase3a-report.md) | Phase 3A 历史报告和原始基线 |
+| [phase3b-report.md](phase3b-report.md) | Phase 3B 实测、覆盖率差分与剩余限制 |
+| [phase3b-difference-ledger.csv](phase3b-difference-ledger.csv) | 旧差异与最终结果的 ID、哈希及诊断对照 |
+| [builtin-binding-conformance.md](builtin-binding-conformance.md) | 参数绑定和重载的验证范围 |
+| [api-completeness.md](api-completeness.md) | 新增能力和市场数据来源 |
+| [probe-conformance.md](probe-conformance.md) | 探针设计及证据分类 |
+| [phase3c-backlog.md](phase3c-backlog.md) | 下一阶段语言语义待办 |
 
 ## 判定口径
 
@@ -52,6 +59,20 @@ cmp build/pine-v6-reference/reference.json docs/pine-v6-coverage/reference.json
 提取器只接受固定哈希的官方模块。声明标识根据分类、名称和签名事实生成，保留官方重复声明的区分编号。一元及二元运算符按各自的语法生成证据。文档中的重载排序变化可以沿用原标识。
 
 英文说明用于核对可省略项和可直接解析的默认值。返回类型由独立声明决定，例如 `math.round()` 的带精度版本保留精度参数。四个最高、最低系列接口的一参数调用在手册备注中有独立说明，纳入逐重载统计。
+
+## 复现 Phase 3B 差分
+
+在 PR #36 基线 `002514fec1c090b4c28408765c57877104ef91bb` 的独立检出中，先执行该提交的 `run` 和 `report`。请保留基线执行目录内原始 `plan.json`。回到 Phase 3B 检出，从本阶段的最新证据生成当前报告，再关联两个报告。
+
+```bash
+PYTHONPATH=scripts python3 -m pine_coverage.phase3b \
+  ../phase3a-baseline/build/pine-v6-report \
+  ../phase3a-baseline/build/pine-v6-audit/plan.json \
+  docs/pine-v6-coverage \
+  --base-sha 002514fec1c090b4c28408765c57877104ef91bb
+```
+
+`--stage` 可依次传入阶段名、阶段报告目录及该次探针计划。差分脚本以完全相同的官方 API 和重载标识进行比较，并保存原始及最终证据摘要。
 
 ## 复现 Phase 2 对照
 
