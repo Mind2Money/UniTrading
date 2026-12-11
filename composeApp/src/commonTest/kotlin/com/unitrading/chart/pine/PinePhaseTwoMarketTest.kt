@@ -31,7 +31,20 @@ class PinePhaseTwoMarketTest {
     private fun compile(code: String) = compilePine("//@version=6\nindicator(\"Phase 2 market\", overlay=true)\n" + code.trimIndent())
     private val chart = List(7) { candle(anchor + it * frame.millis, 550_000L + it * 25) }
 
+    @Test fun onlyTheRequestedMarketRevisionResetsAnMtfCheckpointEvenAtIdenticalPrices() {
+        assertOnlyRequestedTargetResets { symbol, revision, ready ->
+            NativeHistoryVersion(symbol, 2027, revision, NativeFuturesMode.BACK_ADJUSTED, ready)
+        }
+    }
+
     @Test fun onlyTheRequestedRawFingerprintResetsAnMtfCheckpointEvenAtIdenticalPrices() {
+        assertOnlyRequestedTargetResets { symbol, raw, ready ->
+            NativeHistoryVersion(symbol, 2027, 1, NativeFuturesMode.BACK_ADJUSTED, ready,
+                sourceRevisionFingerprint = raw, marketSource = "fixture")
+        }
+    }
+
+    private fun assertOnlyRequestedTargetResets(stamp: (String, Long, Boolean) -> NativeHistoryVersion) {
         val script = compile("""
             count() =>
                 varip int n = 0
@@ -45,13 +58,11 @@ class PinePhaseTwoMarketTest {
         val key = mnq.symbol to period
         val unused = "ES1!" to period
         val rows = listOf(candle(anchor, 2_460_000), candle(anchor + period.millis, 2_460_100))
-        fun stamp(symbol: String, raw: Long, ready: Boolean = true) = NativeHistoryVersion(symbol, 2027, 1,
-            NativeFuturesMode.BACK_ADJUSTED, ready, sourceRevisionFingerprint = raw, marketSource = "fixture")
         val cache = PineTargetCache()
         val runtime = PineRealtimeSession(script, mes, frame, 0, 0, emptyMap())
         fun context(wanted: Long, other: Long, step: Long, ready: Boolean = true, targets: PineTargetCache = cache) = PineSecurityContext(emptyMap(),
             asOf = chart.last().timeMs + step, instruments = listOf(mes, mnq), crossFeeds = mapOf(key to rows), targetCache = targets,
-            versions = PineHistoryVersions(cross = mapOf(key to stamp(mnq.symbol, wanted, ready), unused to stamp(unused.first, other))))
+            versions = PineHistoryVersions(cross = mapOf(key to stamp(mnq.symbol, wanted, ready), unused to stamp(unused.first, other, true))))
         val before = assertNotNull(runtime.update(chart, true, false, context(1, 1, 1_000)))
         val same = assertNotNull(runtime.update(chart, true, false, context(1, 2, 2_000)))
         assertTrue(before === same)

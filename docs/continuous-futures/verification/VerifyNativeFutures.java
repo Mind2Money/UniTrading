@@ -115,13 +115,14 @@ public final class VerifyNativeFutures {
         System.out.printf(Locale.ROOT, "%s_ema20_rows=%d max_abs_error=%.12g%n", mode, count, max);
     }
 
-    private static void benchmark(FuturesTimeline timeline, FuturesRollBoundary first, FuturesRollBoundary second) {
+    private static void benchmark(FuturesTimeline timeline, FuturesRollBoundary first, FuturesRollBoundary second,
+        List<Integer> sizes) {
         long start = time("2026-05-01T17:00:00Z"), end = time("2026-12-11T18:00:00Z");
         var one = record(1, first, 6_225, first.getEffectiveAt());
         var two = record(2, second, 6_775, second.getEffectiveAt());
         var correction = record(3, second, 6_800, end);
         System.out.println("bars,projection,p50_ms,p95_ms,output_bars");
-        for (int size : List.of(5_000, 10_000, 20_000)) {
+        for (int size : sizes) {
             var rows = new ArrayList<Candle>(size);
             for (int i = 0; i < size; i++) {
                 long stamp = start + (end - start - MINUTE.getMillis()) * i / size;
@@ -153,8 +154,9 @@ public final class VerifyNativeFutures {
         var first = cut(june, sep, "2026-06-14T22:00:00Z", "2026-06-15", "2026-06-12");
         var second = cut(sep, dec, "2026-09-14T22:00:00Z", "2026-09-15", "2026-09-14");
         var timeline = new FuturesTimeline(june, List.of(first, second));
-        if (args.length == 1 && args[0].equals("benchmark")) benchmark(timeline, first, second);
+        if (args.length == 1 && args[0].equals("benchmark")) benchmark(timeline, first, second, List.of(5_000, 10_000, 20_000));
+        else if (args.length == 2 && args[0].equals("benchmark")) benchmark(timeline, first, second, List.of(Integer.parseInt(args[1])));
         else if (args.length == 2) verify(timeline, first, second, args[0], args[1]);
-        else throw new IllegalArgumentException("Pass raw.csv and adjusted.csv, or benchmark");
+        else throw new IllegalArgumentException("Pass raw.csv and adjusted.csv, or benchmark [bar-count]");
     }
 }

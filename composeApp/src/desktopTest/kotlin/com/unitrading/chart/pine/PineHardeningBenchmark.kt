@@ -9,6 +9,8 @@ import com.unitrading.broker.Timeframe
 import java.io.File
 import java.lang.management.ManagementFactory
 import java.lang.ref.WeakReference
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlinx.coroutines.runBlocking
 import kotlin.math.ceil
 import kotlin.random.Random
@@ -24,8 +26,6 @@ internal object PineHardeningBenchmark {
     private val targetFrame = Timeframe.M5
     private val chart = Instrument("MES1!", "Benchmark MES", "Futures", 2, 25, 1)
     private val target = chart.copy(symbol = "MNQZ6")
-    private val targetKey = target.symbol to targetFrame
-    private val instruments = listOf(chart, target)
     private val allocator = (ManagementFactory.getThreadMXBean() as? ThreadMXBean)?.takeIf { it.isThreadAllocatedMemorySupported }
         ?.also { it.isThreadAllocatedMemoryEnabled = true }
 
@@ -68,23 +68,37 @@ internal object PineHardeningBenchmark {
         override fun get(index: Int) = if (index == lastIndex) replaced else values[index]
     }
 
-    private class Worker(val script: PineScript, val mtf: Boolean) {
+    private class Worker(
+        script: PineScript,
+        val mtf: Boolean,
+        private val mainInstrument: Instrument = chart,
+        private val peerInstrument: Instrument = target,
+        peerFrame: Timeframe = targetFrame,
+        private val expectsPlot: Boolean = true,
+        private val rollGeneration: Long = 1L,
+    ) {
+        private val peerKey = peerInstrument.symbol to peerFrame
+        private val instruments = listOf(mainInstrument, peerInstrument)
         val cache = PineTargetCache()
         val meter = PineExecutionMetrics()
-        val runtime = PineRealtimeSession(script, chart, frame, 0, 0, emptyMap())
+        private val runtime = PineRealtimeSession(script, mainInstrument, frame, 0, 0, emptyMap())
         var rebuilds = 0L
         var ticks = 0L
 
         fun update(main: List<Candle>, peer: List<Candle>, at: Long, revision: Long, replay: Boolean = false) {
-            val mainVersion = NativeHistoryVersion(chart.symbol, 1, revision, NativeFuturesMode.BACK_ADJUSTED, true)
-            val version = PineHistoryVersions(mainVersion, cross = if (mtf) mapOf(targetKey to mainVersion.copy(seriesId = target.symbol))
+            val mainVersion = NativeHistoryVersion(mainInstrument.symbol, rollGeneration, revision, NativeFuturesMode.BACK_ADJUSTED, true)
+            val version = PineHistoryVersions(mainVersion, cross = if (mtf) mapOf(peerKey to mainVersion.copy(seriesId = peerInstrument.symbol))
                 else emptyMap())
             val context = PineSecurityContext(emptyMap(), asOf = at, replay = replay, instruments = instruments,
-                crossFeeds = if (mtf) mapOf(targetKey to peer) else emptyMap(), targetCache = cache, versions = version)
+                crossFeeds = if (mtf) mapOf(peerKey to peer) else emptyMap(), targetCache = cache, versions = version)
             context.executionMetrics = meter
             val used = meter.chartBars
             val result = checkNotNull(runtime.update(main, realtime = !replay, lastConfirmed = replay, security = context))
-            check(result.plots.single().values.last().isFinite())
+            if (expectsPlot) {
+                check(result.plots.single().values.last().isFinite())
+            } else {
+                check(peerKey in context.crossRequested)
+            }
             if (meter.chartBars - used > 1) rebuilds++
             ticks++
         }
@@ -95,28 +109,71 @@ internal object PineHardeningBenchmark {
     private fun allocated() = allocator?.getThreadAllocatedBytes(Thread.currentThread().threadId()) ?: -1L
     private fun percentile(values: List<Long>, percent: Double) = values[(ceil(percent * values.size).toInt() - 1).coerceAtLeast(0)]
 
-    private fun bench(revision: String, name: String, bars: Int, output: File) {
+    private fun bench(revision: String, name: String, bars: Int, output: File, diagnose: Boolean = false) {
         require(bars in 5_000..MAX_PINE_EXTENDED_BARS)
-        val chartCount = when (name) { "single", "smt" -> 1; "dual", "repair" -> 2; "four" -> 4; else -> error(name) }
+        val chartCount = when (name) {
+            "single", "smt", "smt-script" -> 1
+            "dual", "repair", "backfill", "post-roll" -> 2
+            "four" -> 4
+            else -> error(name)
+        }
+        val isSmtScript = name == "smt-script"
         val withMtf = name != "single"
         val data = Workload(bars)
+        val rolled = if (name == "post-roll") NativeRecoveryProbe.projectAfterRoll(data.main) else null
+        val mainHistory = rolled?.candles ?: data.main
+        val rollGeneration = rolled?.active?.quarterIndex?.toLong() ?: 1L
         val ordinary = script(bars, false)
-        val multiframe = if (withMtf) script(bars, true) else ordinary
-        val workers = List(chartCount) {
-            if (withMtf) listOf(Worker(ordinary, false), Worker(multiframe, true)) else listOf(Worker(ordinary, false))
-        }.flatten()
-        var history = data.main
+        val workers = if (isSmtScript) {
+            val fixture = checkNotNull(javaClass.getResourceAsStream("/pine-v6/smt-divergence.pine"))
+                .bufferedReader().use { it.readText() }
+                .replace("max_labels_count = 150)", "max_labels_count = 150, calc_bars_count = $bars)")
+            listOf(Worker(compilePine(fixture), true, chart.copy(symbol = "@MES", isContinuous = true),
+                target.copy(symbol = "@MNQ", isContinuous = true), frame, expectsPlot = false))
+        } else {
+            val multiframe = if (withMtf) script(bars, true) else ordinary
+            List(chartCount) {
+                if (withMtf) listOf(Worker(ordinary, false, rollGeneration = rollGeneration),
+                    Worker(multiframe, true, rollGeneration = rollGeneration)) else listOf(Worker(ordinary, false))
+            }.flatten()
+        }
+        val peerHistory = if (isSmtScript) data.main.mapIndexed { i, candle ->
+            val shift = 100_000L + (i % 53) * 25L
+            candle.copy(open = 3 * candle.open + shift, high = 3 * candle.high + shift,
+                low = 3 * candle.low + shift, close = 3 * candle.close + shift)
+        } else if (rolled != null) {
+            val offset = mainHistory.last().timeMs - data.main.last().timeMs
+            data.peer.map { it.copy(timeMs = it.timeMs + offset) }
+        } else data.peer
+        val gaps = setOf(7, 17)
+        var history = if (name == "backfill") mainHistory.filterIndexed { index, _ -> index !in gaps } else mainHistory
+        val background = if (name == "backfill") Executors.newSingleThreadExecutor { task ->
+            Thread(task, "fixture-history-reader").apply { isDaemon = true }
+        } else null
+        var inFlight: Future<List<Candle>>? = null
+        val revisionTicks = listOf(warmup + 2_000, warmup + 6_000)
         var revisionNumber = 0L
-        val clock = data.main.last().timeMs
+        val clock = mainHistory.last().timeMs
         fun one(index: Int) {
-            if (name == "repair" && index in listOf(warmup + 2_000, warmup + 6_000)) {
+            if (name == "repair" && index in revisionTicks) {
                 val changed = if (index < warmup + 6_000) 7 else 17
                 history = history.mapIndexed { i, bar -> if (i == changed) bar.copy(volume = bar.volume!! + 1) else bar }
                 revisionNumber++
             }
+            if (background != null) {
+                if ((index + 32) in revisionTicks) {
+                    val before = history
+                    val restored = data.main[if (revisionNumber == 0L) 7 else 17]
+                    inFlight = background.submit<List<Candle>> { (before + restored).sortedBy(Candle::timeMs) }
+                }
+                if (index in revisionTicks) {
+                    history = checkNotNull(inFlight).get()
+                    revisionNumber++
+                }
+            }
             val change = (index % 13 - 6) * 25L
             val main = tick(history, change)
-            val peer = if (withMtf) tick(data.peer, 3 * change) else data.peer
+            val peer = if (withMtf) tick(peerHistory, 3 * change) else peerHistory
             workers.forEach { it.update(main, peer, clock + index + 1, revisionNumber) }
         }
         repeat(warmup, ::one)
@@ -128,21 +185,43 @@ internal object PineHardeningBenchmark {
         val gc0 = gcCount()
         val gcTime0 = gcTime()
         val latency = LongArray(sampleCount)
+        val diagnosticClock = if (diagnose) ManagementFactory.getThreadMXBean().also {
+            check(it.isCurrentThreadCpuTimeSupported)
+            it.isThreadCpuTimeEnabled = true
+        } else null
+        val cpuLatency = if (diagnose) LongArray(sampleCount) else null
+        val relativeStart = if (diagnose) LongArray(sampleCount) else null
         val allStart = System.nanoTime()
-        repeat(sampleCount) { i ->
-            val start = System.nanoTime()
-            one(warmup + i)
-            latency[i] = System.nanoTime() - start
+        try {
+            repeat(sampleCount) { i ->
+                val cpuBefore = diagnosticClock?.currentThreadCpuTime ?: 0L
+                val start = System.nanoTime()
+                one(warmup + i)
+                latency[i] = System.nanoTime() - start
+                if (diagnosticClock != null) {
+                    requireNotNull(cpuLatency)[i] = diagnosticClock.currentThreadCpuTime - cpuBefore
+                    requireNotNull(relativeStart)[i] = start - allStart
+                }
+            }
+        } finally {
+            background?.shutdownNow()
         }
         val elapsed = System.nanoTime() - allStart
         val allocation = allocated().let { if (it < 0L) -1L else it - allocatedBefore }
         val collections = gcCount() - gc0
         val gcMs = gcTime() - gcTime0
         val rebuilds = workers.sumOf(Worker::rebuilds) - rebuildsBefore
-        if (name == "repair") check(rebuilds == workers.size * revisionNumber) else check(rebuilds == 0L)
+        if (name == "repair" || name == "backfill") {
+            check(revisionNumber == 2L && rebuilds == workers.size * revisionNumber)
+        } else {
+            check(rebuilds == 0L)
+        }
         File(output.path + ".csv").bufferedWriter().use { csv ->
-            csv.appendLine("sample,elapsed_ns")
-            latency.forEachIndexed { index, value -> csv.appendLine("${index + 1},$value") }
+            csv.appendLine(if (diagnose) "sample,elapsed_ns,cpu_ns,since_start_ns" else "sample,elapsed_ns")
+            latency.forEachIndexed { index, value ->
+                val suffix = if (cpuLatency != null && relativeStart != null) ",${cpuLatency[index]},${relativeStart[index]}" else ""
+                csv.appendLine("${index + 1},$value$suffix")
+            }
         }
         val ordered = latency.sorted()
         output.writeText(buildJsonObject {
@@ -156,6 +235,7 @@ internal object PineHardeningBenchmark {
             put("p90_ns", percentile(ordered, .90))
             put("p95_ns", percentile(ordered, .95))
             put("p99_ns", percentile(ordered, .99))
+            cpuLatency?.sorted()?.let { put("cpu_p99_ns", percentile(it, .99)) }
             put("maximum_ns", ordered.last())
             put("ticks_per_second", sampleCount * 1e9 / elapsed)
             put("allocated_bytes", allocation)
@@ -169,6 +249,8 @@ internal object PineHardeningBenchmark {
             put("checkpoint_events", workers.sumOf { it.meter.checkpoints } - checkpointBefore)
             put("checkpoint_bytes", workers.sumOf { it.cache.checkpointBytes })
             put("history_revisions", revisionNumber)
+            put("roll_generation", rollGeneration)
+            put("roll_rebuilt_before_samples", rolled != null)
             put("full_rebuilds", rebuilds)
             put("java", System.getProperty("java.version"))
             put("processors", Runtime.getRuntime().availableProcessors())
@@ -251,8 +333,9 @@ internal object PineHardeningBenchmark {
     fun main(args: Array<String>) {
         when (args[0]) {
             "bench" -> bench(args[1], args[2], args[3].toInt(), File(args[4]))
+            "diagnose" -> bench(args[1], args[2], args[3].toInt(), File(args[4]), diagnose = true)
             "soak" -> soak(args[1], args[2].toLong(), File(args[3]))
-            else -> error("Use bench <sha> <single|smt|dual|four|repair> <bars> <json> or soak <sha> <seconds> <csv>")
+            else -> error("Use bench or diagnose <sha> <single|smt|smt-script|dual|four|repair|backfill|post-roll> <bars> <json>, or soak <sha> <seconds> <csv>")
         }
     }
 }

@@ -35,6 +35,27 @@ internal object NativeRecoveryProbe {
         FuturesReferencePriceType.DAILY_CLOSE, price, "ETH", "process-fixture", cut - 1)
     private val rollEvidence = FuturesRollEvidence(roll, quote(old, oldBar.close), quote(next, nextBar.close))
 
+    fun projectAfterRoll(input: List<Candle>): NativeFuturesProjection {
+        val middle = input.size / 2
+        val offset = cut - input[middle].timeMs
+        val dated = input.mapIndexed { index, original ->
+            val bar = original.copy(timeMs = original.timeMs + offset)
+            if (index < middle) {
+                DatedFuturesBar(old.broker, bar, referenceDay, bar.timeMs + frame.millis,
+                    cut - middle * frame.millis, "verified-pre-roll-fixture")
+            } else {
+                DatedFuturesBar(next.broker, bar, day, bar.timeMs + frame.millis, cut, "verified-post-roll-fixture")
+            }
+        }
+        val after = dated.last().availableAt
+        val accepted = NativeFuturesHistory(timeline, dated, frame, emptyList(),
+            listOf(FuturesRollRecord(1L, rollEvidence, cut))).project(frame, NativeFuturesMode.BACK_ADJUSTED, after)
+        check(accepted.adjustmentComplete && accepted.active == next && accepted.candles.size == input.size)
+        check(accepted.candles.first().close == input.first().close + rollEvidence.difference)
+        check(accepted.candles.last().close == input.last().close)
+        return accepted
+    }
+
     private class Disk(directory: Path, private val pause: String?) : CandleCacheStore {
         private val snapshot = DesktopSnapshotStore(directory)
         private val marker = directory.resolve("writer-at-cut")
