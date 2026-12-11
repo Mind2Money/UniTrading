@@ -299,12 +299,9 @@ fun TradingChart(
             tradingDayDividerSlots(candles, range, instrument.symbol, chrome.regularSession)
         else emptyList()
     }
-    val rollSlots = remember(candles, range, timeframe, chrome.nativeRolls) {
-        chrome.nativeRolls.mapNotNull { roll ->
-            val stamp = if (timeframe.isDaily) nativeDateStamp(roll.tradingDate) else roll.effectiveAt
-            val index = lowerBound(candles, stamp)
-            index.takeIf { it > 0 && it in range && it < candles.size }
-        }.distinct()
+    val rollSlots = remember(candles, range, timeframe, rangeBars != null, chrome.nativeRolls) {
+        if (rangeBars == null) nativeRollMarkerSlots(candles, range, timeframe, chrome.nativeRolls)
+        else emptyMap()
     }
     val heikinCache = remember(marketDataSource, viewKey) { HeikinAshiCache() }
     val displayCandles = remember(candles, chrome.chartStyle, heikinCache) {
@@ -1269,13 +1266,6 @@ fun TradingChart(
                             }
                         }
                     }
-                    for (roll in rollSlots) {
-                        val x = barX(roll - .5)
-                        if (x in left..right) {
-                            drawLine(colors.Muted.copy(alpha = .55f), Offset(x, top), Offset(x, bottom), 1.dp.toPx())
-                            text("换月", x + 3.dp.toPx(), top + 15.dp.toPx())
-                        }
-                    }
                     val drawingFrame = drawingLayer?.let { prepareLayerFrame(it) { id -> objectRanks[drawingLayerKey(id)] ?: 0L } }
                     val plotRect = Rect(left, top, right, plotBottom)
                     val priceObjects = if (showPricePane) buildList<PriceObject> {
@@ -1548,6 +1538,17 @@ fun TradingChart(
                         val tipTop = if (above >= top) above else button.bounds.bottom + labelPadding
                         drawRoundRect(colors.Ink, Offset(tipLeft, tipTop), box, CornerRadius(labelPadding, labelPadding))
                         drawText(tip, topLeft = Offset(tipLeft + labelPadding, tipTop + labelPadding))
+                    }
+                }
+                if (rollSlots.isNotEmpty()) with(density) {
+                    val start = plotViewport.start(candles.size)
+                    val radius = nativeRollMarkerSize.toPx() / 2
+                    val adjustment = if (timeframe.seconds > Timeframe.DAY) .5 else 0.0
+                    for ((index, rolls) in rollSlots) {
+                        val x = left + (index - start + adjustment).toFloat() * step
+                        if (x in left..right && bottom >= top + 2 * radius) key(rolls.first().effectiveAt) {
+                            NativeRollMarker(rolls, Modifier.absoluteOffset(x = (x - radius).toDp(), y = (bottom - 2 * radius).toDp()))
+                        }
                     }
                 }
                 if (actions.inlineDraftQuantity) orderTags.firstOrNull { it.line.preview && it.cells.any { cell -> cell.cell.action == LineAction.EditDraftQuantity } }
