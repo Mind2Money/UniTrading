@@ -7,13 +7,14 @@ import com.unitrading.broker.FuturesProductId
 import com.unitrading.broker.FuturesReferencePriceType
 import com.unitrading.broker.FuturesReferenceQuote
 import com.unitrading.broker.FuturesSettlementSource
+import com.unitrading.broker.nativeFuturesRule
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.LocalDate
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-private const val REFERENCE_KEY = "native-history-reference-archive-v1"
+const val NATIVE_HISTORY_REFERENCE_ARCHIVE = "native-history-reference-archive-v1"
 private const val EXCHANGE_SOURCE = "CME-DataMine-Final"
 private val revisionPattern = Regex("[A-Za-z0-9._/-]{1,100}")
 private val digestPattern = Regex("[0-9a-f]{64}")
@@ -66,6 +67,7 @@ suspend fun importNativeHistoryReferences(store: CandleCacheStore, payload: Stri
     require(file.settlements.distinctBy { it.key }.size == file.settlements.size && file.sessions.distinctBy { it.key }.size == file.sessions.size)
     for (quote in file.settlements) {
         require(nativeFuturesRule(quote.root)?.exchange == quote.exchange && quote.year in 1970..9999 && quote.month in 1..12)
+        require(quote.priceMicros in -Long.MAX_VALUE / 1_000..Long.MAX_VALUE / 1_000)
         require(quote.date.year <= quote.year && quote.publishedAt in historicalDayStart(quote.date, false)..observedAt)
         require(quote.issuedAt in quote.publishedAt..observedAt)
     }
@@ -77,7 +79,7 @@ suspend fun importNativeHistoryReferences(store: CandleCacheStore, payload: Stri
         require(historicalTradingDate(session.closesAt - 1) == day.date)
     }
     val evidence = ImportedEvidence(file.revision, verifiedSha256, observedAt)
-    store.update(REFERENCE_KEY) { saved ->
+    store.update(NATIVE_HISTORY_REFERENCE_ARCHIVE) { saved ->
         val before = saved?.let { Json.decodeFromString<ReferenceArchive>(it) } ?: ReferenceArchive()
         val prices = before.settlements.associateBy { it.quote.key }.toMutableMap()
         for (quote in file.settlements) {
@@ -109,7 +111,7 @@ internal class ArchivedNativeReferences(private val store: CandleCacheStore) : F
 
     private suspend fun load() = mutex.withLock {
         if (archive == null) {
-            val saved = store.read(REFERENCE_KEY)?.let { Json.decodeFromString<ReferenceArchive>(it) } ?: ReferenceArchive()
+            val saved = store.read(NATIVE_HISTORY_REFERENCE_ARCHIVE)?.let { Json.decodeFromString<ReferenceArchive>(it) } ?: ReferenceArchive()
             prices = saved.settlements.associateBy { it.quote.key }
             archive = saved
         }

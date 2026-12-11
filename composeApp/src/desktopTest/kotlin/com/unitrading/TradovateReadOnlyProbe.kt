@@ -365,44 +365,56 @@ private suspend fun nativeV2History(): Boolean {
     val wire = ReadOnlyProbeWire()
     var connected: TradovateBroker? = null
     try {
+        val referenceArchive = DesktopSnapshotStore().read(NATIVE_HISTORY_REFERENCE_ARCHIVE)
         val store = object : CandleCacheStore {
             private val snapshots = ConcurrentHashMap<String, String>()
-            override suspend fun read(key: String) = snapshots[key]
+            override suspend fun read(key: String) = if (key == NATIVE_HISTORY_REFERENCE_ARCHIVE) referenceArchive else snapshots[key]
             override suspend fun write(key: String, value: String) { snapshots[key] = value }
         }
         val broker = TradovateBroker(savedDemoSession(), wire, candleCacheStore = store)
         connected = broker
         withTimeout(90_000) { broker.connect() }
         broker.configureNativeFutures(NativeFuturesMode.UNADJUSTED, false)
-        broker.watchQuotes(defaultNativeWatchSymbols.toSet())
+        val aliases = defaultNativeWatchSymbols + listOf("MES1!", "MNQ1!")
+        broker.watchQuotes(aliases.toSet())
         val connections = withTimeoutOrNull(240_000) {
-            while (defaultNativeWatchSymbols.any { broker.nativeStatus(it)?.active == null }) delay(500)
+            while (aliases.any { broker.nativeStatus(it)?.active == null }) delay(500)
             true
         } ?: false
         val start = Instant.parse("2026-12-01T00:00:00Z").toEpochMilliseconds()
-        val until = Instant.parse("2026-12-11T00:00:00Z").toEpochMilliseconds()
+        val september = Instant.parse("2026-09-01T00:00:00Z").toEpochMilliseconds()
+        val septemberBefore = Instant.parse("2026-09-10T00:00:00+08:00").toEpochMilliseconds()
+        val until = minOf(Clock.System.now().toEpochMilliseconds(), Instant.parse("2026-12-21T00:00:00Z").toEpochMilliseconds())
         val before = Instant.parse("2026-12-08T00:00:00Z").toEpochMilliseconds()
         val frame = Timeframe.H1
         var verified = connections
-        for (symbol in listOf("ESZ6", "@ES")) {
-            val series = withTimeoutOrNull(180_000) { broker.historicalRange(symbol, frame, start, until) }
+        fun time(epochMs: Long?) = epochMs?.let { Instant.fromEpochMilliseconds(it).toString() }
+        for (symbol in listOf("ESZ6", "@ES", "MESZ6", "MESU6", "MESM6", "@MES")) {
+            val from = if (symbol == "MESM6") Instant.parse("2026-06-01T00:00:00Z").toEpochMilliseconds()
+                else if ("MES" in symbol) september else start
+            val series = withTimeoutOrNull(180_000) { broker.historicalRange(symbol, frame, from, until) }
             val first = series?.candles?.firstOrNull()?.timeMs
-            verified = verified && first != null && first < before
+            val target = if (symbol in setOf("MESU6", "MESM6")) septemberBefore else before
+            verified = verified && first != null && first < target
             println("NATIVE_CALENDAR_COMPARISON " + asciiJson(buildJsonObject {
                 put("symbol", symbol); put("period", frame.id)
-                put("firstBar", first); put("lastBar", series?.candles?.lastOrNull()?.timeMs)
+                put("fromUtc", time(from)); put("throughUtc", time(until))
+                put("firstBarUtc", time(first)); put("lastBarUtc", time(series?.candles?.lastOrNull()?.timeMs))
                 put("bars", series?.candles?.size); put("status", series?.status?.name)
                 put("requests", series?.requestStatistics?.requests)
                 put("sentOrderRequests", 0)
             }))
         }
-        for (symbol in defaultNativeWatchSymbols) {
-            val page = withTimeoutOrNull(180_000) { broker.nativeHistory(symbol, frame, start, until) }
+        for (symbol in aliases) {
+            val from = if (symbol == "MES1!") september else start
+            val target = if (symbol == "MES1!") septemberBefore else before
+            val page = withTimeoutOrNull(180_000) { broker.nativeHistory(symbol, frame, from, until) }
             val projection = page?.project(frame, NativeFuturesMode.BACK_ADJUSTED, Clock.System.now().toEpochMilliseconds())
             val original = page?.project(frame, NativeFuturesMode.UNADJUSTED, Clock.System.now().toEpochMilliseconds())
             val status = broker.nativeStatus(symbol)
-            val paging = withTimeoutOrNull(60_000) { broker.historicalRange(symbol, frame, start, until).status.name }
-            verified = verified && status?.active != null && original?.candles?.any { it.timeMs < before } == true &&
+            val paging = withTimeoutOrNull(60_000) { broker.historicalRange(symbol, frame, from, until).status.name }
+            verified = verified && status?.active != null && original?.candles?.any { it.timeMs < target } == true &&
+                projection?.candles?.any { it.timeMs < target } == true &&
                 page?.missing?.isEmpty() == true && projection?.adjustmentComplete == true
             println("NATIVE_V2_HISTORY " + asciiJson(buildJsonObject {
                 put("symbol", symbol)
@@ -428,6 +440,26 @@ private suspend fun nativeV2History(): Boolean {
                 put("refusedWriteRequests", wire.refusedWrites)
                 put("sentOrderRequests", 0)
             }))
+        }
+        for (symbol in listOf("MES1!", "ES1!")) {
+            var through = september + Timeframe.D1.millis
+            for (date in listOf("2026-08-01", "2026-06-01", "2026-03-01", "2025-12-01")) {
+                val from = Instant.parse("${date}T00:00:00Z").toEpochMilliseconds()
+                val page = withTimeoutOrNull(180_000) { broker.nativeHistory(symbol, frame, from, through) }
+                val raw = page?.project(frame, NativeFuturesMode.UNADJUSTED, Clock.System.now().toEpochMilliseconds())
+                val adjusted = page?.project(frame, NativeFuturesMode.BACK_ADJUSTED, Clock.System.now().toEpochMilliseconds())
+                val first = raw?.candles?.firstOrNull()?.timeMs
+                verified = verified && first != null && page?.missing?.isEmpty() == true && adjusted?.adjustmentComplete == true
+                println("NATIVE_V2_DEEP_PAGE " + asciiJson(buildJsonObject {
+                    put("symbol", symbol); put("period", frame.id); put("fromUtc", time(from)); put("throughUtc", time(through))
+                    put("firstBarUtc", time(first)); put("firstAdjustedBarUtc", time(adjusted?.candles?.firstOrNull()?.timeMs))
+                    put("lastBarUtc", time(raw?.candles?.lastOrNull()?.timeMs))
+                    put("rawBars", raw?.candles?.size); put("adjustedBars", adjusted?.candles?.size)
+                    put("missingSpans", page?.missing?.size); put("adjustmentComplete", adjusted?.adjustmentComplete)
+                    put("status", if (page == null) "ROUTE_UNAVAILABLE_OR_TIMEOUT" else page.warning)
+                }))
+                through = from + Timeframe.D1.millis
+            }
         }
         return verified && wire.refusedWrites == 0
     } catch (error: Exception) {

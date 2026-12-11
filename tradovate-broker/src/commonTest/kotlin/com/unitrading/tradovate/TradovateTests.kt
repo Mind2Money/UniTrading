@@ -233,6 +233,9 @@ class TradovateTests {
         val hour = Timeframe.H1.millis
         val past = listOf(16, 17, 18, 19).map { LocalDate(2026, 11, it) }
         val recent = listOf(8, 9, 10, 11).map { LocalDate(2026, 12, it) }
+        val product = FuturesProductId("NYMEX", "CL", "America/Chicago")
+        val intermediate = (20..30).map { LocalDate(2026, 11, it) } + (1..7).map { LocalDate(2026, 12, it) }
+        val days = past + intermediate.filter { reviewedGlobexSession(product, it) != null } + recent
         fun instant(time: Long) = kotlin.time.Instant.fromEpochMilliseconds(time)
         fun sessionRow(day: LocalDate): JsonObject {
             val stamp = nativeDateStamp(day)
@@ -268,7 +271,7 @@ class TradovateTests {
                 val range = request.getValue("timeRange").jsonObject
                 val from = range.str("asFarAsTimestamp")?.let(::ms) ?: 0L
                 val until = range.str("closestTimestamp")?.let(::ms) ?: clock()
-                JsonArray((if (id == 503L) past else past + recent).mapNotNull { day ->
+                JsonArray((if (id == 503L) past else days).mapNotNull { day ->
                     val date = nativeDateStamp(day)
                     val index = if (daily) date else date + 20 * hour
                     if (index !in from..until) return@mapNotNull null

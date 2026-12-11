@@ -212,8 +212,8 @@ internal class NativeVolumeHistory(private val store: CandleCacheStore, private 
             val active = timeline.forDate(day.tradingDate) ?: return anchor.opensAt to "UNATTRIBUTED_SESSION:${day.tradingDate}"
             val next = registry.contracts.firstOrNull { rule.isNextMonth(active, it) }
             val stamp = nativeDateStamp(day.tradingDate)
-            val left = load(active)[stamp]
-            val right = next?.let { load(it)[stamp] }
+            val left = load(active)[stamp]?.takeIf { it.observedAt >= day.closesAt }
+            val right = next?.let { load(it)[stamp]?.takeIf { row -> row.observedAt >= day.closesAt } }
             if ((left == null || right == null) && day.opensAt >= (gap?.first ?: 0L))
                 gap = day.opensAt to "MISSING_VOLUME:${active.broker.symbol}/${next?.broker?.symbol}:${day.tradingDate}"
         }

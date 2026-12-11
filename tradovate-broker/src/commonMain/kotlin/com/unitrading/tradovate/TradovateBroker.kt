@@ -900,7 +900,9 @@ class TradovateBroker(
         if (root in nativeRepairsPending.value) return null
         val basis = nativeBasis(root, route)
         suspend fun read(current: NativeViewBasis): NativeFuturesHistory? {
-            val result = data.history(route.chartDirectory, frame, from, until, includeRetired, route.chartRecords)
+            val result = nativeFetchSlots.withPermit {
+                data.history(route.chartDirectory, frame, from, until, includeRetired, route.chartRecords)
+            }
             return result.takeIf { nativeRoute(root)?.let { nativeBasis(root, it) } == current && root !in nativeRepairsPending.value }
                 ?.copy(rawHistoryRevision = current.historyRevision, warning = expansionWarning ?: result.warning)
         }
