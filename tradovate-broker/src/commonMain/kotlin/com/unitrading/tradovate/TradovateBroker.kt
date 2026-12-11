@@ -36,7 +36,7 @@ class TradovateBroker(
     private val chartCacheCapacity: Int = chartCacheBars,
     private val automaticHistoryLimit: Int = Int.MAX_VALUE,
     private val sharedHistoryScheduler: HistoryReplayScheduler? = null,
-) : BrokerPlugin, RegularChartHistory, RangeChartFeed, ContinuousContractBinding {
+) : BrokerPlugin, RegularChartHistory, RangeChartFeed, ContinuousContractBinding, NativeContinuousMarket {
     override val descriptor = BrokerDescriptor("tradovate-${credentials.environment.wire}-${credentials.userId}",
         "Tradovate ${credentials.environment.wire.replaceFirstChar(Char::uppercaseChar)}", "服务器行情与净额期货账户", credentials.environment == TradovateEnvironment.DEMO,
         if (credentials.environment == TradovateEnvironment.DEMO) BrokerEnvironment.REMOTE_DEMO else BrokerEnvironment.LIVE)
@@ -88,6 +88,28 @@ class TradovateBroker(
     private val contractSpecs = mutableMapOf<Long, Instrument>()
     private data class ContinuousRoute(val productId: Long, val spec: Instrument, val checkedAt: Long? = null, val validUntil: Long = 0)
     private var continuousRoutes = emptyMap<String, ContinuousRoute>()
+    private data class NativeConfig(val mode: NativeFuturesMode, val demoOrders: Boolean)
+    private data class NativeRoute(val directory: NativeTradovateDirectory, val socket: TradovateSocket,
+        val mode: NativeFuturesMode, val status: NativeContinuousStatus)
+    private data class NativeView(val generation: Long, val builtAt: Long, val raw: List<Candle>, val adjusted: List<Candle>,
+        val adjustmentComplete: Boolean, val warning: String?)
+    private val nativeConfig = MutableStateFlow(NativeConfig(NativeFuturesMode.DISABLED, false))
+    private val nativeRoutes = MutableStateFlow<Map<String, NativeRoute>>(emptyMap())
+    private val nativeViews = MutableStateFlow<Map<Pair<String, Timeframe>, NativeView>>(emptyMap())
+    private val nativeErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val nativeRetry = mutableMapOf<String, Long>()
+    private val nativeViewRetry = mutableMapOf<Pair<String, Timeframe>, Pair<Long, Long>>()
+    private var nativeGeneration = 0L
+    private val nativeReviews = mutableMapOf<String, Job>()
+    private val nativeBuilders = mutableMapOf<Pair<String, Timeframe>, Job>()
+    private val nativeFetchSlots = Semaphore(2)
+    private var nativeChartIntents = emptyList<Pair<String, Timeframe>>()
+    private var nativeExtendedIntents = emptySet<Pair<String, Timeframe>>()
+    private val nativeData by lazy {
+        candleCacheStore?.let { store -> TradovateNativeHistory(store, descriptor.id, now) { month, frame, from, until ->
+            datedHistoricalRange(month.broker.symbol, frame, from, until)
+        } }
+    }
     private val continuousLocks = mutableMapOf<String, Mutex>()
     private data class MatchingMonth(val id: Long, val maturityId: Long, val symbol: String, val expiry: Long)
     /** Each alias receives at most one automatic daily-history match per signed-in broker instance. */
@@ -355,6 +377,7 @@ class TradovateBroker(
                     quoteWatchJobs[symbol]?.isActive != true && continuousRoutes[symbol]?.spec?.tradeSymbol == null &&
                         needsContinuousCheck(symbol, force = false)
                 } }) refreshQuoteWatch()
+                if (nativeConfig.value.mode != NativeFuturesMode.DISABLED) refreshNativeTargets()
                 val selected = watching
                 if (selected != null && continuousJob?.isActive != true &&
                     lock.withLock { needsContinuousCheck(selected.first, force = false) }) {
@@ -631,9 +654,11 @@ class TradovateBroker(
         if (stopped || quoteWatchSymbols == symbols) return
         quoteWatchSymbols = symbols.toSet()
         refreshQuoteWatch()
+        if (nativeConfig.value.mode != NativeFuturesMode.DISABLED) scope.launch { refreshNativeTargets() }
     }
 
     override suspend fun refreshContinuousQuotes(symbols: Set<String>) {
+        if (symbols.any { nativeFuturesProduct(it) != null }) refreshNativeTargets(force = true)
         val targets = symbols.filter { it.startsWith("@") && continuousRoutes.containsKey(it) }.distinct()
         val previousJobs = lock.withLock { targets.mapNotNull { quoteWatchJobs.remove(it) } }
         previousJobs.forEach { it.cancel() }; previousJobs.joinAll()
@@ -644,6 +669,259 @@ class TradovateBroker(
             if (usesContinuousPriceMatching(symbol)) watched.filter { it.first == symbol }.forEach { startWatch(it, forceRefresh = true) }
         } }.awaitAll() }
         syncWatchQuotes()
+    }
+
+    override fun configureNativeFutures(mode: NativeFuturesMode, demoOrders: Boolean) {
+        val config = NativeConfig(mode, demoOrders && descriptor.environment == BrokerEnvironment.REMOTE_DEMO)
+        if (nativeConfig.value == config) return
+        nativeConfig.value = config
+        scope.launch {
+            commandLock.withLock {
+                lock.withLock {
+                    nativeReviews.values.forEach { it.cancel() }
+                    nativeReviews.clear()
+                    nativeBuilders.values.forEach { it.cancel() }
+                    nativeBuilders.clear()
+                    nativeRetry.clear()
+                    nativeViewRetry.clear()
+                    nativeViews.value = emptyMap()
+                    nativeErrors.value = emptyMap()
+                    if (mode == NativeFuturesMode.DISABLED) nativeRoutes.value = emptyMap()
+                    rebuild()
+                }
+            }
+            applyNativeChartTargets()
+            refreshNativeTargets()
+        }
+    }
+
+    private fun nativeRoute(root: String): NativeRoute? = nativeRoutes.value[root]?.takeIf {
+        val time = now()
+        marketReady && marketSocket === it.socket && nativeConfig.value.mode == it.mode &&
+            it.status.validUntil?.let { expiry -> time < expiry } == true &&
+            it.status.nextRollAt?.let { cut -> time < cut } != false
+    }
+
+    override fun nativeStatus(symbol: String): NativeContinuousStatus? {
+        val root = nativeFuturesProduct(symbol) ?: return null
+        if (nativeConfig.value.mode == NativeFuturesMode.DISABLED) return null
+        nativeRoute(root)?.let { return it.status }
+        val previous = nativeRoutes.value[root]
+        val problem = nativeErrors.value[root]
+        val phase = when {
+            !marketReady || problem != null -> NativeRollPhase.DEGRADED
+            previous?.socket === marketSocket && previous?.status?.nextRollAt?.let { now() >= it } == true -> NativeRollPhase.SWITCHING
+            else -> NativeRollPhase.PREPARING
+        }
+        return NativeContinuousStatus(previous?.status?.generation ?: 0, phase, detail = problem ?: when (phase) {
+            NativeRollPhase.DEGRADED -> "行情断开，等待重新核实"
+            NativeRollPhase.SWITCHING -> "正在切换月份，等待验证"
+            else -> "正在核实月份和交易时段"
+        }, backAdjusted = nativeConfig.value.mode == NativeFuturesMode.BACK_ADJUSTED)
+    }
+
+    override fun nativeTimeline(symbol: String): FuturesTimeline? =
+        nativeFuturesProduct(symbol)?.let(::nativeRoute)?.directory?.timeline
+
+    override fun nativeCoverageStart(symbol: String): Long? {
+        val root = nativeFuturesProduct(symbol)
+        val directory = if (root != null) nativeRoute(root)?.directory else nativeRoutes.value.keys.asSequence()
+            .mapNotNull(::nativeRoute).map { it.directory }.firstOrNull { it.registry.bySymbol(symbol) != null }
+        return directory?.calendar?.sessions?.firstOrNull()?.opensAt
+    }
+
+    override suspend fun nativeRollRecords(symbol: String): List<FuturesRollRecord> =
+        nativeFuturesProduct(symbol)?.let { nativeData?.records(it) }.orEmpty()
+
+    override suspend fun nativeHistory(symbol: String, frame: Timeframe, from: Long, until: Long,
+        includeRetired: Boolean): NativeFuturesHistory? {
+        val root = nativeFuturesProduct(symbol) ?: return null
+        val route = nativeRoute(root) ?: return null
+        val result = nativeData?.history(route.directory, frame, from, until, includeRetired)
+        return result?.takeIf { nativeRoute(root)?.status?.generation == route.status.generation }
+    }
+
+    override fun nativeChartNotice(symbol: String, frame: Timeframe): String? {
+        val root = nativeFuturesProduct(symbol) ?: return null
+        val route = nativeRoute(root) ?: return nativeStatus(symbol)?.detail
+        val view = nativeViews.value[symbol to frame]?.takeIf { it.generation == route.status.generation }
+        return route.status.detail ?: view?.warning ?: when {
+            view == null -> "正在读取实际月份行情"
+            route.mode == NativeFuturesMode.BACK_ADJUSTED && !view.adjustmentComplete -> "较早的月份缺少已核实的换月参考价"
+            else -> null
+        }
+    }
+
+    private suspend fun nativeDirectory(root: String): NativeTradovateDirectory {
+        var marketProduct = lock.withLock { continuousRoutes["@$root"]?.productId }
+        if (marketProduct == null) {
+            searchInstruments(root)
+            marketProduct = lock.withLock { continuousRoutes["@$root"]?.productId }
+        }
+        val id = requireNotNull(marketProduct) { "券商尚未提供该产品目录" }
+        val product = rest("GET", "product/item?id=$id").jsonObject
+        val exchange = product.str("exchange") ?: product.long("exchangeId")?.let { rest("GET", "exchange/item?id=$it").jsonObject.str("name") }
+        val currencyId = requireNotNull(product.long("currencyId"))
+        val currency = rest("GET", "currency/item?id=$currencyId").jsonObject
+        require(currency.long("id") == currencyId)
+        suspend fun rows(path: String) = rest("GET", path).jsonArray.map { it.jsonObject }
+        val maturities = rows("contractMaturity/deps?masterid=$id")
+        require(maturities.size in 1..200) { "券商月份目录不完整或超出核实范围" }
+        val groups = maturities.map { requireNotNull(it.long("id")) }.chunked(50)
+        val contracts = groups.flatMap { rows("contract/ldeps?masterids=${it.joinToString(",")}") }
+        val sessions = groups.flatMap { rows("tradingSession/ldeps?masterids=${it.joinToString(",")}") }
+        return nativeTradovateDirectory(descriptor.id, root, id, requireNotNull(exchange), now(), product,
+            maturities, contracts, sessions, requireNotNull(currency.str("name")))
+    }
+
+    private suspend fun refreshNativeTargets(force: Boolean = false) {
+        val config = nativeConfig.value
+        if (config.mode == NativeFuturesMode.DISABLED || !marketReady || stopped) return
+        val socket = marketSocket ?: return
+        val roots = (nativeChartIntents.map { it.first } + quoteWatchSymbols).mapNotNull(::nativeFuturesProduct).toSet()
+        lock.withLock {
+            (nativeReviews.keys - roots).forEach { nativeReviews.remove(it)?.cancel() }
+            (nativeBuilders.keys - nativeChartIntents.toSet()).forEach { nativeBuilders.remove(it)?.cancel() }
+            nativeViews.value = nativeViews.value.filterKeys { it in nativeChartIntents }
+            nativeViewRetry.keys.retainAll(nativeChartIntents.toSet())
+            for (root in roots) {
+                val route = nativeRoute(root)
+                if (!force && route?.status?.phase == NativeRollPhase.ACTIVE &&
+                    (!config.demoOrders || route.status.demoOrders)) continue
+                val previous = nativeRoutes.value[root]
+                val crossed = previous?.status?.nextRollAt?.let { cut -> now() >= cut } == true &&
+                    previous?.status?.phase == NativeRollPhase.ACTIVE
+                if (nativeReviews[root]?.isActive == true || !force && !crossed && previous?.socket === socket &&
+                    now() < (nativeRetry[root] ?: 0L)) continue
+                if (!force && previous == null && now() < (nativeRetry[root] ?: 0L)) continue
+                if (crossed) rebuild()
+                nativeRetry[root] = now() + 60_000L
+                nativeReviews[root] = scope.launch {
+                    try { nativeFetchSlots.withPermit { prepareNative(root, socket, config, force) } }
+                    catch (cancel: CancellationException) { throw cancel }
+                    catch (error: Exception) {
+                        lock.withLock {
+                            if (marketSocket === socket && nativeConfig.value == config) {
+                                nativeRoutes.value = nativeRoutes.value.filterKeys { it != root }
+                                nativeErrors.value = nativeErrors.value + (root to safeMessage(error.message ?: "月份核实失败"))
+                                rebuild()
+                            }
+                        }
+                    } finally {
+                        val owner = currentCoroutineContext().job
+                        withContext(NonCancellable) { lock.withLock { if (nativeReviews[root] === owner) nativeReviews.remove(root) } }
+                    }
+                }
+            }
+        }
+        refreshNativeViews()
+    }
+
+    private suspend fun prepareNative(root: String, socket: TradovateSocket, config: NativeConfig, force: Boolean) {
+        val existing = nativeRoutes.value[root]?.takeIf { it.socket === socket && it.directory.registry.isFresh(now()) }
+        val directory = existing?.directory?.takeUnless { force } ?: nativeDirectory(root)
+        val checked = now()
+        val timeline = directory.timeline
+        val candidate = timeline.at(checked)
+        val following = timeline.upcoming(checked)
+        val cut = following?.effectiveAt ?: candidate?.let(::cmeExpectedRollOpen)
+        val active = candidate?.takeIf { it.tradable && cut?.let { time -> checked < time } == true }
+        val allowedUntil = listOfNotNull(directory.registry.validUntil, active?.lastTradeAt, cut).min()
+        val records = nativeData?.refreshLedger(directory, checked + 172_800_000L, force).orEmpty()
+        val recent = timeline.boundaries.lastOrNull { it.effectiveAt <= checked }
+        val referenceIsKnown = recent == null || records.any { it.evidence.boundary.matches(recent) && it.evidence.availableAt <= now() }
+        val dataProblem = when {
+            active == null -> "有效月份或下一换月时段尚未核实"
+            !referenceIsKnown && config.mode == NativeFuturesMode.BACK_ADJUSTED -> "参考收盘价尚未核实"
+            nativeData == null -> "持久化行情缓存不可用"
+            else -> null
+        }
+        val revision = records.filter { it.evidence.boundary.effectiveAt <= checked && it.evidence.availableAt <= now() }
+            .maxOfOrNull { it.generation } ?: 0L
+        val fresh = NativeContinuousStatus(0L, if (dataProblem == null) NativeRollPhase.ACTIVE else NativeRollPhase.DEGRADED,
+            active?.broker, following?.next?.broker, cut, allowedUntil, revision, dataProblem,
+            demoOrders = config.demoOrders && dataProblem == null && referenceIsKnown && directory.calendar.at(checked) != null,
+            backAdjusted = config.mode == NativeFuturesMode.BACK_ADJUSTED)
+        val applied = commandLock.withLock {
+            lock.withLock routeLock@{
+                if (nativeConfig.value != config || marketSocket !== socket || !marketReady || stopped) return@routeLock false
+                val previous = nativeRoutes.value[root]
+                val same = previous != null && previous.socket === socket && previous.mode == config.mode &&
+                    previous.directory.timeline.matches(timeline) && previous.directory.calendar.sessions == directory.calendar.sessions &&
+                    previous.status.copy(generation = 0L, validUntil = allowedUntil) == fresh
+                val generation = if (same) requireNotNull(previous).status.generation else ++nativeGeneration
+                contractSpecs.putAll(directory.specifications)
+                nativeRoutes.value = nativeRoutes.value + (root to NativeRoute(directory, socket, config.mode, fresh.copy(generation = generation)))
+                nativeErrors.value = nativeErrors.value - root
+                if (force) nativeViews.value = nativeViews.value.filterKeys { nativeFuturesProduct(it.first) != root }
+                rebuild()
+                true
+            }
+        }
+        if (applied) {
+            applyNativeChartTargets()
+            syncWatchQuotes()
+            if (requestedDom?.let(::nativeFuturesProduct) == root) syncDom()
+            refreshNativeViews()
+        }
+    }
+
+    private suspend fun refreshNativeViews() {
+        lock.withLock {
+            for (series in nativeChartIntents) {
+                val root = nativeFuturesProduct(series.first) ?: continue
+                val route = nativeRoute(root) ?: continue
+                val store = nativeData ?: continue
+                val frame = series.second
+                val current = nativeViews.value[series]?.takeIf { it.generation == route.status.generation }
+                val needsReload = current == null || (frame.seconds > Timeframe.HOUR && frame != Timeframe.D1 &&
+                    now() - current.builtAt > 60_000L)
+                val retry = nativeViewRetry[series]
+                if (!needsReload || nativeBuilders[series]?.isActive == true ||
+                    retry?.let { it.first == route.status.generation && now() < it.second } == true) continue
+                nativeViewRetry[series] = route.status.generation to (now() + 20_000L)
+                nativeBuilders[series] = scope.launch {
+                    try {
+                        val end = now()
+                        val maxSpan = if (frame.seconds > Timeframe.HOUR && !frame.isDaily) 150_000L * Timeframe.M1.millis else Long.MAX_VALUE
+                        val start = (end - minOf(maxSpan, frame.millis * chartCacheBars * 3L)).coerceAtLeast(0L)
+                        val data = nativeFetchSlots.withPermit { store.history(route.directory, frame, start, end, false) }
+                        val (raw, adjusted) = withContext(Dispatchers.Default) {
+                            data.project(frame, NativeFuturesMode.UNADJUSTED, end) to data.project(frame, NativeFuturesMode.BACK_ADJUSTED, end)
+                        }
+                        lock.withLock {
+                            if (nativeRoute(root)?.status?.generation == route.status.generation && series in nativeChartIntents) {
+                                nativeViews.value = nativeViews.value + (series to NativeView(route.status.generation, end,
+                                    raw.candles.takeLast(chartCacheBars), adjusted.candles.takeLast(chartCacheBars),
+                                    adjusted.adjustmentComplete, data.warning))
+                                publish()
+                            }
+                        }
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (_: Exception) { /* Bounded maintenance retry. */ }
+                    finally {
+                        val owner = currentCoroutineContext().job
+                        withContext(NonCancellable) { lock.withLock { if (nativeBuilders[series] === owner) nativeBuilders.remove(series) } }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun nativeChartBars(symbol: String, frame: Timeframe, mode: NativeFuturesMode): List<Candle> {
+        val root = nativeFuturesProduct(symbol) ?: return emptyList()
+        val route = nativeRoute(root) ?: return emptyList()
+        val view = nativeViews.value[symbol to frame]?.takeIf { it.generation == route.status.generation }
+        val base = (if (mode == NativeFuturesMode.BACK_ADJUSTED) view?.adjusted else view?.raw).orEmpty()
+        if (frame.seconds > Timeframe.HOUR && frame != Timeframe.D1) return base
+        val actual = route.status.active ?: return base
+        val currentRaw = history[actual.symbol to frame].orEmpty()
+        val firstRoll = route.directory.timeline.boundaries.lastOrNull { it.next.broker == actual }
+        val session = route.directory.calendar.sessions.first()
+        val oldest = if (frame.isDaily) nativeDateStamp(firstRoll?.tradingDate ?: session.tradingDate)
+            else firstRoll?.effectiveAt ?: session.opensAt
+        val start = lowerBound(currentRaw, maxOf(oldest, (base.lastOrNull()?.timeMs ?: -1) + 1))
+        return if (start >= currentRaw.size) base else NativeJoinedCandles(base, currentRaw.subList(start, currentRaw.size))
     }
 
     private fun refreshQuoteWatch() {
@@ -1244,9 +1522,20 @@ class TradovateBroker(
         }
     }
 
-    private fun validateContinuous(request: OrderRequest) {
-        require(!request.symbol.startsWith("@")) { "连续合约不能直接下单，请等待主力合约解析" }
-        val source = request.sourceSymbol ?: return
+    private fun validateContinuous(request: OrderRequest, accountId: String, sending: Boolean = false) {
+        require(!request.symbol.startsWith("@") && nativeFuturesProduct(request.symbol) == null) { "连续合约不能直接下单，请等待主力合约解析" }
+        val source = request.sourceSymbol
+        val root = source?.let(::nativeFuturesProduct)
+        if (root != null || request.nativePin != null) {
+            val route = root?.let(::nativeRoute)
+            val real = route?.directory?.registry?.bySymbol(request.symbol)?.broker
+            resolveNativeExecution(request, route?.status, descriptor, accountId, now(), real?.contractId,
+                real?.let { it.symbol in subscribedQuotes && it.symbol in realTimeQuoteSymbols && fresh(quotes[it.symbol]) } == true,
+                nativeConfig.value.demoOrders && connected && !stopped && !connecting && !synchronizing && marketReady &&
+                    unknownCommands.isEmpty() && (sending || awaiting.isEmpty()) && route?.directory?.calendar?.at(now()) != null)
+            return
+        }
+        if (source == null) return
         val route = continuousRoutes[source] ?: errorArgument("连续合约映射尚未加载")
         if (usesContinuousPriceMatching(source)) {
             val selected = route.spec.tradeSymbol
@@ -1460,18 +1749,29 @@ class TradovateBroker(
 
     private fun chartCacheKey(series: Pair<String, Timeframe>, source: String): Pair<String, Timeframe> = source to series.second
 
-    override fun history(symbol: String, timeframe: Timeframe): List<Candle> = history[symbol to timeframe] ?: emptyList()
+    override fun history(symbol: String, timeframe: Timeframe): List<Candle> =
+        if (nativeFuturesProduct(symbol) != null) nativeChartBars(symbol, timeframe, nativeConfig.value.mode)
+        else history[symbol to timeframe].orEmpty()
     override suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean): CachedCandleHistory =
         withContext(Dispatchers.Default) {
-            (if (regular) regularCache else candleCache).history(symbol to timeframe, now())
+            if (nativeFuturesProduct(symbol) != null) CachedCandleHistory()
+            else (if (regular) regularCache else candleCache).history(symbol to timeframe, now())
         }
 
     override suspend fun cacheHistory(symbol: String, timeframe: Timeframe, span: CandleHistorySpan,
         candles: List<Candle>, regular: Boolean) {
-        (if (regular) regularCache else candleCache).saveRange(symbol to timeframe, candles, span, now())
+        if (nativeFuturesProduct(symbol) == null) (if (regular) regularCache else candleCache).saveRange(symbol to timeframe, candles, span, now())
     }
 
     override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
+        if (nativeFuturesProduct(symbol) == null) return datedHistoricalRange(symbol, timeframe, startMs, endMs)
+        val data = nativeHistory(symbol, timeframe, startMs, endMs) ?: return HistoricalRangeResult(emptyList(), "月份历史尚未核实")
+        val result = data.project(timeframe, nativeConfig.value.mode, now())
+        return HistoricalRangeResult(result.candles, data.warning ?: "部分历史缺少经验证的复权依据".takeUnless { result.adjustmentComplete },
+            requestStatistics = data.statistics)
+    }
+
+    private suspend fun datedHistoricalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
         require(startMs >= 0 && startMs < endMs) { "历史数据日期范围无效" }
         check(marketReady && !stopped) { "券商行情尚未连接" }
         val source = symbol
@@ -1498,7 +1798,7 @@ class TradovateBroker(
     }
     override fun watch(symbol: String, timeframe: Timeframe) = watchAll(listOf(symbol to timeframe))
 
-    override fun chartSymbols(): Set<String> = watched.mapTo(mutableSetOf()) { it.first } +
+    override fun chartSymbols(): Set<String> = (nativeChartIntents + watched).mapTo(mutableSetOf()) { it.first } +
         rangeTargets.value.map { it.symbol } + regularTargets.value.visible.map { it.first }
 
     override suspend fun relatedChartSymbols(symbols: Set<String>): Set<String> = lock.withLock {
@@ -1510,6 +1810,7 @@ class TradovateBroker(
     }
 
     override suspend fun clearChartHistory(symbols: Set<String>?) {
+        nativeViews.value = nativeViews.value.filterKeys { symbols != null && it.first !in symbols }
         fun selected(symbol: String) = symbols == null || symbol in symbols
         val freshStore = candleCacheStore?.newSession()
         val (jobs, oldIds) = lock.withLock {
@@ -1864,6 +2165,26 @@ class TradovateBroker(
     override fun watchAll(series: List<Pair<String, Timeframe>>) = watchAllWithExtendedHistory(series, emptySet())
 
     override fun watchAllWithExtendedHistory(series: List<Pair<String, Timeframe>>, extended: Set<Pair<String, Timeframe>>) {
+        nativeChartIntents = series.distinct()
+        nativeExtendedIntents = extended
+        applyNativeChartTargets()
+        if (nativeConfig.value.mode != NativeFuturesMode.DISABLED) scope.launch { refreshNativeTargets() }
+    }
+
+    private fun applyNativeChartTargets() {
+        fun physical(series: Pair<String, Timeframe>): List<Pair<String, Timeframe>> {
+            val root = nativeFuturesProduct(series.first) ?: return listOf(series)
+            val route = nativeRoute(root) ?: return emptyList()
+            val active = route.status.active?.let { it.symbol to series.second }
+                ?.takeIf { series.second.seconds <= Timeframe.HOUR || series.second == Timeframe.D1 }
+            val next = route.status.next?.takeIf { route.status.nextRollAt?.let { it - now() in 0..172_800_000L } == true }
+                ?.let { it.symbol to Timeframe.M5 }
+            return listOfNotNull(active, next)
+        }
+        applyPhysicalChartTargets(nativeChartIntents.flatMap(::physical), nativeExtendedIntents.flatMap(::physical).toSet())
+    }
+
+    private fun applyPhysicalChartTargets(series: List<Pair<String, Timeframe>>, extended: Set<Pair<String, Timeframe>>) {
         if (stopped) return
         val next = series.distinct()
         val nextSeries = next.toSet()
@@ -2128,7 +2449,7 @@ class TradovateBroker(
     override fun watchRegularHistory(visible: List<Pair<String, Timeframe>>, prefetch: List<Pair<String, Timeframe>>) {
         if (stopped) return
         fun supported(values: List<Pair<String, Timeframe>>) =
-            values.distinct().filter { (symbol, frame) -> supportsRegularHistory(symbol, frame) }
+            values.distinct().filter { (symbol, frame) -> nativeFuturesProduct(symbol) == null && supportsRegularHistory(symbol, frame) }
         val next = RegularTargets(supported(visible), supported(prefetch))
         val previous = regularTargets.value
         if (next == previous) return
@@ -2277,7 +2598,7 @@ class TradovateBroker(
     override fun preloadHistory(series: List<Pair<String, Timeframe>>) {
         if (stopped) return
         val previous = preloadTargets.value
-        preloadTargets.value = series.distinct()
+        preloadTargets.value = series.distinct().filter { nativeFuturesProduct(it.first) == null }
         scope.launch {
             lock.withLock {
                 preloadRunning.filterKeys { (work, regular) -> !regular && work !in preloadTargets.value }.values.forEach { it.cancel() }
@@ -2894,7 +3215,15 @@ class TradovateBroker(
         }
         incompleteAccounts = incomplete.toSet()
         accountFlows = nextFlows.toMap()
-        mutableCatalog.value = BrokerCatalog((contractSpecs.values + continuousRoutes.values.map { it.spec }).distinctBy { it.symbol }.sortedBy { it.symbol }, mappedAccounts)
+        val native = if (nativeConfig.value.mode == NativeFuturesMode.DISABLED) emptyList() else continuousRoutes.values.mapNotNull { route ->
+            val alias = route.spec.futures?.productCode?.let(::nativeFuturesSymbol) ?: return@mapNotNull null
+            val status = nativeStatus(alias) ?: return@mapNotNull null
+            val spec = status.active?.let { contractSpecs[it.contractId] } ?: route.spec
+            spec.copy(symbol = alias, category = "自建连续合约", isContinuous = true,
+                tradeSymbol = status.active?.symbol, quoteSymbol = status.active?.symbol, tradeSymbolStatus = status.detail, nativeContinuous = status)
+        }
+        mutableCatalog.value = BrokerCatalog((contractSpecs.values + continuousRoutes.values.map { it.spec } + native)
+            .distinctBy { it.symbol }.sortedBy { it.symbol }, mappedAccounts)
         publish()
     }
 
@@ -2927,7 +3256,8 @@ class TradovateBroker(
             connectionLatencyMs = latencyMs.takeIf { connected && !stopped && latencySampleAtMs?.let { now() - it in 0..LATENCY_VALID_MS } == true })
     }
     private fun fresh(quote: Quote?): Boolean = quote != null && now() - quote.timeMs in -5_000..15_000
-    private suspend fun rest(method: String, path: String, body: JsonObject? = null): JsonElement = requestSlots.withPermit {
+    private suspend fun rest(method: String, path: String, body: JsonObject? = null,
+        beforeWire: (suspend () -> Unit)? = null): JsonElement = requestSlots.withPermit {
         requestPace.withLock {
             lastRequestMs?.let { previous ->
                 val elapsed = Clock.System.now().toEpochMilliseconds() - previous
@@ -2935,6 +3265,7 @@ class TradovateBroker(
             }
             lastRequestMs = Clock.System.now().toEpochMilliseconds()
         }
+        beforeWire?.invoke()
         wire.request(credentials.hosts, credentials.accessToken, method, path, body)
     }
 
@@ -2946,7 +3277,7 @@ class TradovateBroker(
             override val state: StateFlow<AccountSnapshot> = flow.asStateFlow()
             override fun preview(request: OrderRequest) = estimate(accountId, request)
             override suspend fun orderCapacity(request: OrderRequest, lastKnown: Long?): OrderCapacity = capacityLock.withLock {
-                try { validateContinuous(request) }
+                try { validateContinuous(request, accountId) }
                 catch (e: IllegalArgumentException) { return@withLock OrderCapacity(message = e.message) }
                 if (!market.value.tradingReady || account.readOnly || accountId in incompleteAccounts)
                     return@withLock OrderCapacity(message = "账户或行情尚未就绪，无法确认可下单数量")
@@ -2965,7 +3296,7 @@ class TradovateBroker(
                     // market's last local quote must not prevent quantity selection; estimate()
                     // still enforces fresh quotes before any actual trading command.
                     check(!stopped && market.value.tradingReady && lock.withLock { capacityBasis(accountId.toLong()) == basis }) { "账户状态已变化" }
-                    validateContinuous(request)
+                    validateContinuous(request, accountId)
                     capacityChecks.add(now())
                     rest("POST", "order/dryrun", capacityBody(accountId.toLong(), contractId, request, quantity)).jsonObject
                 }
@@ -3004,16 +3335,23 @@ class TradovateBroker(
                 }
             override suspend fun placeOrder(requestId: String, request: OrderRequest) = command(accountId, requestId, "place:$request") {
                 // Price mappings are resolved before submission. Their updates share this command lock.
-                request.sourceSymbol?.takeUnless(::usesContinuousPriceMatching)?.let { refreshContinuous(it) }
+                request.sourceSymbol?.takeUnless { usesContinuousPriceMatching(it) || nativeFuturesProduct(it) != null }
+                    ?.let { refreshContinuous(it) }
                 val estimate = estimate(accountId, request)
                 require(estimate.valid) { estimate.errors.joinToString("；") }
                 val spec = instruments.first { it.symbol == request.symbol }
+                request.nativePin?.let { pin ->
+                    val fresh = rest("GET", "contract/find?name=${request.symbol.encodeURLParameter()}").jsonObject
+                    require(fresh.long("id") == pin.actual.contractId && fresh.str("name") == pin.actual.symbol &&
+                        fresh.long("contractMaturityId") == pin.actual.maturityId) { "券商合约身份已变化，请重新确认" }
+                }
                 val hasProtection = request.stopLoss != null || request.takeProfit != null
                 val existingNet = lock.withLock { book.list("position").any { p -> p.long("accountId")?.toString() == accountId &&
                     contractSpecs[p.long("contractId")]?.symbol == request.symbol && (p.long("netPos") ?: 0) != 0L } }
                 require(!hasProtection || !existingNet) { "已有净仓时不能再添加括号单，请先在官网核对保护关系" }
                 val body = orderBody(accountId, requestId, request, spec)
-                sendWrite(accountId, requestId, "place", null, if (hasProtection) "order/placeoso" else "order/placeorder", body)
+                sendWrite(accountId, requestId, "place", null, if (hasProtection) "order/placeoso" else "order/placeorder", body,
+                    nativeOrder = request.takeIf { it.nativePin != null })
             }
             override suspend fun modifyOrder(requestId: String, orderId: String, expectedVersion: Long, entryPrice: Long) = command(accountId, requestId, "modify:$orderId:$expectedVersion:$entryPrice") {
                 val order = state.value.orders.firstOrNull { it.id == orderId } ?: errorArgument("挂单已成交、撤销或不属于当前账户")
@@ -3181,7 +3519,7 @@ class TradovateBroker(
     }
 
     private fun estimate(accountId: String, request: OrderRequest, modifying: Boolean = false, restingOnly: Boolean = false): OrderPreview = try {
-        validateContinuous(request)
+        validateContinuous(request, accountId)
         require(market.value.tradingReady) { market.value.statusMessage.ifBlank { "交易连接未就绪" } }
         require(accounts.first { it.id == accountId }.readOnly.not()) { "该账户只有读取权限" }
         require(accountId !in incompleteAccounts) { "该账户仍有未加载规格或均价的净仓，暂不允许新订单" }
@@ -3243,7 +3581,8 @@ class TradovateBroker(
         result
     }
 
-    private suspend fun sendWrite(account: String, requestId: String, kind: String, entity: Long?, route: String, body: JsonObject): TradeResult {
+    private suspend fun sendWrite(account: String, requestId: String, kind: String, entity: Long?, route: String, body: JsonObject,
+        nativeOrder: OrderRequest? = null): TradeResult {
         val key = "$account/$requestId"
         val wait = lock.withLock { Awaiting(account, kind, entity, tag(requestId), now(),
             entity?.let { book.orderVersion(it)?.long("id") } ?: 0,
@@ -3260,7 +3599,9 @@ class TradovateBroker(
             publish()
         }
         return try {
-            val response = rest("POST", route, body).jsonObject
+            val response = rest("POST", route, body, beforeWire = nativeOrder?.let { order ->
+                { lock.withLock { validateContinuous(order, account, sending = true) } }
+            }).jsonObject
             val failure = response.str("failureReason")
             if (failure != null && failure != "Success") {
                 lock.withLock {
@@ -3283,6 +3624,9 @@ class TradovateBroker(
                 }
                 TradeResult(true, "Tradovate 已受理，最终结果以服务器订单/成交更新为准", response.long("orderId")?.toString() ?: entity?.toString())
             }
+        } catch (rejected: NativeExecutionRejected) {
+            lock.withLock { awaiting.remove(key); tradeFillTracker.rejectEntry(account.toLong(), wait.tag); publish() }
+            TradeResult(false, safeMessage(rejected.message ?: "换月映射已失效"))
         } catch (cancel: CancellationException) {
             withContext(NonCancellable) { lock.withLock { unknownCommands.add(key); publish() } }
             throw cancel
