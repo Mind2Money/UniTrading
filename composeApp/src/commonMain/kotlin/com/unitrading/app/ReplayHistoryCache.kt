@@ -36,6 +36,7 @@ internal data class ReplayHistoryPage(
     val retired: Map<BrokerFuturesId, List<Candle>> = emptyMap(),
     val timeline: FuturesTimeline? = null,
     val marketSource: String? = null,
+    val rawHistoryRevision: Long? = null,
 )
 
 internal class ReplayHistorySegmentFailure(
@@ -151,6 +152,7 @@ internal class ReplayHistoryCache(
         val retired = mutableMapOf<BrokerFuturesId, MutableList<Candle>>()
         var timeline: FuturesTimeline? = null
         var marketSource: String? = null
+        var rawHistoryRevision: Long? = null
         var counts = ReplayHistoryCounts(0, 0, null)
         var cursor = if (backward) end else from
         while (from < end && cursor in (if (backward) from + 1..end else from until end) && candles.size < limit) {
@@ -170,13 +172,15 @@ internal class ReplayHistoryCache(
             loaded.native?.let { data ->
                 require(timeline?.matches(data.timeline) != false) { "月份时间线已更新，请重新准备回放" }
                 require(marketSource == null || marketSource == data.marketSource) { "月份行情来源已更新，请重新准备回放" }
+                require(rawHistoryRevision == null || rawHistoryRevision == data.rawHistoryRevision) { "原始月份历史已修订，请重新准备回放" }
                 timeline = data.timeline
                 marketSource = data.marketSource
+                rawHistoryRevision = data.rawHistoryRevision
                 data.retired.forEach { (id, bars) -> retired.getOrPut(id) { mutableListOf() }.addAll(bars.filter { it.timeMs < cursor }) }
             }
         }
         return ReplayHistoryPage(if (backward) candles.asReversed() else candles,
-            if (backward) cursor > from else cursor < end, counts, warnings.toList(), retired, timeline, marketSource)
+            if (backward) cursor > from else cursor < end, counts, warnings.toList(), retired, timeline, marketSource, rawHistoryRevision)
     }
 
     suspend fun load(broker: BrokerPlugin, symbol: String, frame: Timeframe, from: Long, until: Long,

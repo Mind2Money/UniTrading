@@ -196,6 +196,61 @@ class NativeFuturesTest {
         assertEquals(listOf(firstRecord) + committed, FuturesRollLedger(store, "ES").snapshot())
     }
 
+    @Test fun revisingAnEarlierReferenceRebuildsOnlyTheAffectedCumulativePrefix() = runTest {
+        val store = object : CandleCacheStore {
+            var saved: String? = null
+            override suspend fun read(key: String) = saved
+            override suspend fun write(key: String, value: String) { saved = value }
+        }
+        val at = ms("2026-10-02T12:00:00Z")
+        val ledger = FuturesRollLedger(store, "ES")
+        val original = ledger.commit(listOf(record(1, first, 4_000).evidence, record(2, second, 5_000).evidence), at)
+        val revisedEvidence = record(3, first, 4_500, at + 1_000).evidence
+        val revised = ledger.record(revisedEvidence, at + 1_000)
+        assertEquals(1L, revised.supersedes)
+        assertEquals(revised, ledger.record(revisedEvidence, at + 2_000))
+        val verified = FuturesRollLedger(store, "ES").snapshot()
+        fun offsets(records: List<FuturesRollRecord>, end: Long) =
+            timeline.priceBasis(records, NativeFuturesMode.BACK_ADJUSTED, end).let { basis ->
+                listOf(june, september, december).map { basis.offset(it.broker) }
+            }
+        assertEquals(listOf(9_000L, 5_000L, 0L), offsets(original, at))
+        assertEquals(listOf(9_000L, 5_000L, 0L), offsets(verified, at))
+        assertEquals(listOf(9_500L, 5_000L, 0L), offsets(verified, at + 1_000))
+        assertEquals(original, verified.take(2))
+        val data = NativeFuturesHistory(timeline, daily.take(3), Timeframe.D1, emptyList(), verified)
+        assertEquals(daily.take(3).map { it.candle }, data.project(Timeframe.D1, NativeFuturesMode.UNADJUSTED, at + 1_000).candles)
+    }
+
+    @Test fun documentedMarketPublicationAndRevisionPublicationAreDistinctFromObservation() = runTest {
+        val store = object : CandleCacheStore {
+            var saved: String? = null
+            override suspend fun read(key: String) = saved
+            override suspend fun write(key: String, value: String) { saved = value }
+        }
+        val ledger = FuturesRollLedger(store, "ES")
+        val cut = first.effectiveAt
+        val original = record(1, first, 4_000, cut + 40_000).evidence.let {
+            it.copy(old = it.old.copy(marketAvailableAt = cut - 500), next = it.next.copy(marketAvailableAt = cut - 500))
+        }
+        ledger.record(original, cut + 41_000)
+        fun revision(release: Long?) = original.copy(
+            old = original.old.copy(availableAt = cut + 80_000, revisionAvailableAt = release),
+            next = original.next.copy(price = original.next.price + 500, availableAt = cut + 80_000, revisionAvailableAt = release))
+        val withoutProof = ledger.record(revision(null), cut + 81_000)
+        fun at(time: Long, records: List<FuturesRollRecord>) =
+            timeline.priceBasis(records, NativeFuturesMode.BACK_ADJUSTED, time).offset(june.broker)
+        assertEquals(0L, at(cut - 1, ledger.snapshot()))
+        assertEquals(4_000L, at(cut, ledger.snapshot()))
+        assertEquals(4_000L, at(cut + 50_000, ledger.snapshot()))
+        assertEquals(cut + 80_000, withoutProof.pointInTimeAvailableAt)
+        val proof = revision(cut + 55_000)
+        val documented = ledger.record(proof, cut + 82_000)
+        assertEquals(cut + 55_000, documented.pointInTimeAvailableAt)
+        assertEquals(4_000L, at(cut + 54_999, ledger.snapshot()))
+        assertEquals(4_500L, at(cut + 55_000, ledger.snapshot()))
+    }
+
     @Test fun anyStaleAccountMonthGenerationQuoteOrProductionRouteIsRefused() {
         val descriptor = BrokerDescriptor("mock", "Fixture", "", environment = BrokerEnvironment.REMOTE_DEMO)
         val cut = third.effectiveAt

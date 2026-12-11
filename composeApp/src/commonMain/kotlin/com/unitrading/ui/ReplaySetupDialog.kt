@@ -386,7 +386,8 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                                             val mode = if (instrument.nativeContinuous?.backAdjusted == true) NativeFuturesMode.BACK_ADJUSTED
                                                 else NativeFuturesMode.UNADJUSTED
                                             val provider = requireNotNull(nativeProvider)
-                                            NativeReplayPlan(timeline, provider.nativeRollRecords(symbol), mode, provider.nativeCalendar(symbol), after.marketSource)
+                                            NativeReplayPlan(timeline, provider.nativeRollRecords(symbol), mode, provider.nativeCalendar(symbol),
+                                                after.marketSource, after.rawHistoryRevision)
                                                 .also { it.checkPage(before) }
                                         } else null
                                         val firstDaily = if (coverage[symbol] != null) nativeDateStamp(nativeUtcDate(from)) else cache.firstDaily(symbol)

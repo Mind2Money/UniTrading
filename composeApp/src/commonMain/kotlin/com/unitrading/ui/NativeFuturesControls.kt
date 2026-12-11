@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.testTag
 import com.unitrading.broker.*
 import com.unitrading.chart.dateTime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 internal fun NativeFuturesMode.label() = when (this) {
     NativeFuturesMode.DISABLED -> "关闭"
@@ -27,6 +28,9 @@ internal fun NativeFuturesControls(instrument: Instrument, market: NativeContinu
         change(if (status.backAdjusted) NativeFuturesMode.UNADJUSTED else NativeFuturesMode.BACK_ADJUSTED)
     }, label = { Text("B-ADJ") }, modifier = Modifier.testTag("native-back-adjustment"))
     var opened by remember(instrument.symbol) { mutableStateOf(false) }
+    var checking by remember(market, instrument.symbol) { mutableStateOf<Long?>(null) }
+    var checkResult by remember(market, instrument.symbol) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     Box {
         AssistChip(onClick = { opened = true }, label = { Text(status.active?.symbol ?: "月份待确认") },
             modifier = Modifier.testTag("native-contract-status"))
@@ -43,14 +47,29 @@ internal fun NativeFuturesControls(instrument: Instrument, market: NativeContinu
                     DropdownMenuItem(text = { Text("${status.next?.symbol ?: "下一月份待核实"} · ${dateTime(next)} UTC") },
                         enabled = false, onClick = {})
                 }
+                checkResult?.let { message -> DropdownMenuItem(text = { Text(message) }, enabled = false, onClick = {}) }
                 records.groupBy { it.evidence.id }.values.mapNotNull { it.maxByOrNull(FuturesRollRecord::generation) }
                     .sortedByDescending { it.evidence.boundary.effectiveAt }.take(12).forEach { record ->
                         val event = record.evidence
                         val digits = event.boundary.old.priceDecimals
+                        val at = event.boundary.effectiveAt
                         DropdownMenuItem(text = {
                             Text("${event.boundary.tradingDate} ${event.old.contract.symbol} → ${event.next.contract.symbol} Δ ${formatFixed(event.difference, digits)}\n" +
-                                "${event.old.tradingDate} ${formatFixed(event.old.price, digits)} → ${formatFixed(event.next.price, digits)} · ${event.old.sourceRevision}")
-                        }, enabled = false, onClick = {})
+                                "${event.old.tradingDate} ${formatFixed(event.old.price, digits)} → ${formatFixed(event.next.price, digits)} · " +
+                                if (checking == at) "正在核验" else "重新核验参考价")
+                        }, enabled = checking == null, onClick = {
+                            checking = at
+                            checkResult = null
+                            scope.launch {
+                                try {
+                                    val checked = market.nativeRevalidateRoll(instrument.symbol, at)
+                                    checkResult = if (checked == null) "换月参考价暂不可用" else
+                                        "${event.boundary.tradingDate} 已核验 · Δ ${formatFixed(checked.evidence.difference, digits)}"
+                                } catch (cancel: CancellationException) { throw cancel }
+                                catch (_: Exception) { checkResult = "无法核实该换月的两条参考价，请检查历史行情权限" }
+                                finally { checking = null }
+                            }
+                        })
                     }
             }
         }

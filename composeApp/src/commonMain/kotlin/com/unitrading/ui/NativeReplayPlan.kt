@@ -5,10 +5,11 @@ import com.unitrading.broker.*
 
 /** Frozen for one replay, with reference availability evaluated against the replay clock. */
 internal class NativeReplayPlan(val timeline: FuturesTimeline, private val records: List<FuturesRollRecord>,
-    val mode: NativeFuturesMode, val calendar: FuturesExchangeCalendar? = null, private val marketSource: String? = null) {
+    val mode: NativeFuturesMode, val calendar: FuturesExchangeCalendar? = null, private val marketSource: String? = null,
+    private val rawHistoryRevision: Long? = null) {
     val contracts = listOf(timeline.first) + timeline.boundaries.map { it.next }
     private val changePoints = (listOf(0L) + timeline.boundaries.map { it.effectiveAt } + contracts.map { it.lastTradeAt } +
-        records.map { maxOf(it.evidence.availableAt, it.evidence.boundary.effectiveAt) }).distinct().sorted()
+        records.map { maxOf(it.pointInTimeAvailableAt, it.evidence.boundary.effectiveAt) }).distinct().sorted()
     private val bases = changePoints.map { from -> lazy { timeline.priceBasis(records, NativeFuturesMode.BACK_ADJUSTED, from) } }
 
     private fun basis(at: Long): NativeFuturesBasis {
@@ -22,6 +23,9 @@ internal class NativeReplayPlan(val timeline: FuturesTimeline, private val recor
         }
         require(marketSource == null || page.marketSource == marketSource || page.candles.isEmpty() && page.retired.isEmpty()) {
             "券商月份历史来源已改变，请重新开始回放"
+        }
+        require(rawHistoryRevision == null || page.rawHistoryRevision == rawHistoryRevision || page.candles.isEmpty() && page.retired.isEmpty()) {
+            "券商原始月份历史已修订，请重新开始回放"
         }
     }
 
@@ -42,7 +46,7 @@ internal class NativeReplayPlan(val timeline: FuturesTimeline, private val recor
 
     fun version(at: Long): Pair<Long, Long> {
         val basis = basis(at)
-        return (basis.active?.broker?.contractId ?: 0L) to basis.revision
+        return (basis.active?.broker?.contractId ?: 0L) to basis.ledgerFingerprint
     }
 
     fun historyVersion(symbol: String, at: Long, loaded: Long, ready: Boolean, adjustmentOverride: Boolean? = null): NativeHistoryVersion {
@@ -50,7 +54,7 @@ internal class NativeReplayPlan(val timeline: FuturesTimeline, private val recor
         val adjusted = adjustmentOverride ?: (mode == NativeFuturesMode.BACK_ADJUSTED)
         return NativeHistoryVersion(symbol, basis.active?.quarterIndex?.toLong() ?: 0, loaded,
             if (adjusted) NativeFuturesMode.BACK_ADJUSTED else NativeFuturesMode.UNADJUSTED, ready,
-            ledgerRevision = basis.revision)
+            ledgerRevision = basis.ledgerFingerprint, sourceRevisionFingerprint = rawHistoryRevision ?: 0L, marketSource = marketSource)
     }
 
     fun display(instrument: Instrument, at: Long): Instrument {

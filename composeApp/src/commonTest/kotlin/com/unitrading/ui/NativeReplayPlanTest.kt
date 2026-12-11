@@ -74,4 +74,15 @@ class NativeReplayPlanTest {
         assertEquals(present, source.mark)
         assertEquals(overlap, oldMarket.mark)
     }
+
+    @Test fun aReplayRejectsPagesFromAnotherRawRevisionEvenWithTheSamePricesAndMonths() {
+        val plan = NativeReplayPlan(timeline, emptyList(), NativeFuturesMode.UNADJUSTED,
+            marketSource = "fixture", rawHistoryRevision = 10)
+        val first = ReplayHistoryPage(listOf(past, present), timeline = timeline, marketSource = "fixture", rawHistoryRevision = 10)
+        plan.checkPage(first)
+        assertEquals(10L, plan.historyVersion(alias.symbol, cut, 12L, true).sourceRevisionFingerprint)
+        assertFailsWith<IllegalArgumentException> { plan.checkPage(first.copy(rawHistoryRevision = 11)) }
+        assertFailsWith<IllegalArgumentException> { plan.checkPage(first.copy(marketSource = "other")) }
+        plan.checkPage(ReplayHistoryPage())
+    }
 }

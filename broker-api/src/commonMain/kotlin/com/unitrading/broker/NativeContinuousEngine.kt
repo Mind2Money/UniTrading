@@ -16,6 +16,7 @@ interface NativeContinuousMarket {
     fun nativeChartNotice(symbol: String, frame: Timeframe): String? = null
     fun nativeChartSnapshot(symbol: String, frame: Timeframe, mode: NativeFuturesMode): NativeChartSnapshot? = null
     suspend fun nativeRollRecords(symbol: String): List<FuturesRollRecord> = emptyList()
+    suspend fun nativeRevalidateRoll(symbol: String, effectiveAt: Long): FuturesRollRecord? = null
     suspend fun nativeHistory(symbol: String, frame: Timeframe, from: Long, until: Long, includeRetired: Boolean = false): NativeFuturesHistory? = null
 }
 
@@ -51,7 +52,8 @@ data class DatedFuturesBar(val contract: BrokerFuturesId, val candle: Candle, va
     init { require(availableAt >= candle.timeMs && sourceRevision.isNotBlank()) }
 }
 
-class NativeFuturesBasis(val active: DatedFuturesContract?, val revision: Long, private val offsets: Map<BrokerFuturesId, Long>?) {
+class NativeFuturesBasis(val active: DatedFuturesContract?, val revision: Long, private val offsets: Map<BrokerFuturesId, Long>?,
+    val ledgerFingerprint: Long = revision) {
     fun covers(id: BrokerFuturesId) = offsets == null || id in offsets
     fun offset(id: BrokerFuturesId): Long? = if (offsets == null) 0 else offsets[id]
     fun apply(id: BrokerFuturesId, bar: Candle): Candle? {
@@ -64,18 +66,20 @@ class NativeFuturesBasis(val active: DatedFuturesContract?, val revision: Long, 
 fun FuturesTimeline.priceBasis(records: List<FuturesRollRecord>, mode: NativeFuturesMode, asOf: Long): NativeFuturesBasis {
     val active = at(asOf)
     if (mode != NativeFuturesMode.BACK_ADJUSTED) return NativeFuturesBasis(active, 0L, null)
-    val observed = records.filter { it.evidence.availableAt <= asOf && it.evidence.boundary.effectiveAt <= asOf }
+    val observed = records.filter { it.pointInTimeAvailableAt <= asOf && it.evidence.boundary.effectiveAt <= asOf }
         .groupBy { it.evidence.boundary.effectiveAt }
     val offsets = mutableMapOf<BrokerFuturesId, Long>()
     var revision = 0L
+    var fingerprint = 0L
     if (active != null) offsets[active.broker] = 0L
     for (roll in boundaries.asReversed()) {
         val current = offsets[roll.next.broker] ?: continue
         val row = observed[roll.effectiveAt]?.filter { it.evidence.boundary.matches(roll) }?.maxByOrNull { it.generation } ?: continue
         offsets[roll.old.broker] = checkedAdd(current, row.evidence.difference)
         revision = maxOf(revision, row.generation)
+        fingerprint = 31L * fingerprint + row.generation
     }
-    return NativeFuturesBasis(active, revision, offsets)
+    return NativeFuturesBasis(active, revision, offsets, fingerprint)
 }
 
 data class NativeFuturesProjection(val candles: List<Candle>, val adjustmentComplete: Boolean, val active: DatedFuturesContract?,
@@ -87,6 +91,7 @@ data class NativeFuturesHistory(
     val statistics: HistoricalRequestStatistics? = null, val retired: Map<BrokerFuturesId, List<Candle>> = emptyMap(),
     val coverage: CandleHistorySpan? = null,
     val marketSource: String? = null,
+    val rawHistoryRevision: Long = 0L,
 ) {
     val sourceRevisionFingerprint: Long by lazy {
         sourceBars.asSequence().map { it.sourceRevision }.distinct().fold(1125899906842597L) { hash, id -> 31L * hash + id.hashCode() }

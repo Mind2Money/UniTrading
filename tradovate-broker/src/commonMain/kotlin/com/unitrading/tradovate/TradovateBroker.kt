@@ -91,7 +91,7 @@ class TradovateBroker(
     private data class NativeConfig(val mode: NativeFuturesMode, val demoOrders: Boolean)
     private data class NativeRoute(val directory: NativeTradovateDirectory, val socket: TradovateSocket,
         val mode: NativeFuturesMode, val status: NativeContinuousStatus, val records: List<FuturesRollRecord>)
-    private data class NativeViewBasis(val routeGeneration: Long, val historyRevision: Long)
+    private data class NativeViewBasis(val routeGeneration: Long, val historyRevision: Long, val ledgerRevision: Long)
     private data class NativeView(val basis: NativeViewBasis, val builtAt: Long, val raw: List<Candle>, val adjusted: List<Candle>,
         val adjustmentComplete: Boolean, val warning: String?, val sourceFingerprint: Long,
         val lastSourceBar: Long?, val missing: List<CandleHistorySpan>)
@@ -752,6 +752,32 @@ class TradovateBroker(
     override suspend fun nativeRollRecords(symbol: String): List<FuturesRollRecord> =
         nativeFuturesProduct(symbol)?.let { nativeData?.records(it) }.orEmpty()
 
+    override suspend fun nativeRevalidateRoll(symbol: String, effectiveAt: Long): FuturesRollRecord? {
+        val root = nativeFuturesProduct(symbol) ?: return null
+        val route = nativeRoute(root) ?: return null
+        val records = nativeData?.refreshLedger(route.directory, now(), refreshLatest = false, revalidateAt = effectiveAt)
+            ?: return null
+        val record = records.lastOrNull { it.evidence.boundary.effectiveAt == effectiveAt } ?: return null
+        val applied = commandLock.withLock {
+            lock.withLock publishRevision@{
+                val current = nativeRoute(root)?.takeIf { it.status.generation == route.status.generation && it.socket === route.socket }
+                    ?: return@publishRevision false
+                val checked = now()
+                val revision = records.asSequence().filter { it.evidence.boundary.effectiveAt <= checked && it.evidence.availableAt <= checked }
+                    .maxOfOrNull { it.generation } ?: 0L
+                if (revision <= current.status.historyRevision) return@publishRevision false
+                val state = nativePublication.value
+                val updated = current.copy(status = current.status.copy(historyRevision = revision), records = records)
+                nativePublication.value = state.copy(routes = state.routes + (root to updated),
+                    views = state.views.filterKeys { nativeFuturesProduct(it.first) != root })
+                rebuild()
+                true
+            }
+        }
+        if (applied) refreshNativeViews()
+        return record
+    }
+
     override suspend fun nativeHistory(symbol: String, frame: Timeframe, from: Long, until: Long,
         includeRetired: Boolean): NativeFuturesHistory? {
         val root = nativeFuturesProduct(symbol) ?: return null
@@ -760,9 +786,11 @@ class TradovateBroker(
         val basis = nativeBasis(root, route)
         val result = nativeData?.history(route.directory, frame, from, until, includeRetired, route.records)
         return result?.takeIf { nativeRoute(root)?.let { nativeBasis(root, it) } == basis && root !in nativeRepairsPending.value }
+            ?.copy(rawHistoryRevision = basis.historyRevision)
     }
 
-    private fun nativeBasis(root: String, route: NativeRoute) = NativeViewBasis(route.status.generation, nativeData?.revision(root) ?: 0)
+    private fun nativeBasis(root: String, route: NativeRoute) =
+        NativeViewBasis(route.status.generation, nativeData?.revision(root) ?: 0L, route.status.historyRevision)
 
     override fun nativeChartNotice(symbol: String, frame: Timeframe): String? {
         val root = nativeFuturesProduct(symbol) ?: return null
@@ -875,14 +903,17 @@ class TradovateBroker(
                 if (nativeConfig.value != config || marketSocket !== socket || !marketReady || stopped) return@routeLock false
                 val state = nativePublication.value
                 val previous = state.routes[root]
+                if (previous != null && previous.socket === socket && previous.directory.timeline.matches(timeline) &&
+                    previous.status.historyRevision > revision) return@routeLock false
                 val same = previous != null && previous.socket === socket && previous.mode == config.mode &&
                     previous.directory.timeline.matches(timeline) && previous.directory.calendar.sessions == directory.calendar.sessions &&
-                    previous.status.copy(generation = 0L, validUntil = allowedUntil) == fresh
+                    previous.status.copy(generation = 0L, validUntil = allowedUntil, historyRevision = revision) == fresh
                 val generation = if (same) requireNotNull(previous).status.generation else ++nativeGeneration
                 contractSpecs.putAll(directory.specifications)
                 val route = NativeRoute(directory, socket, config.mode, fresh.copy(generation = generation), records)
                 nativePublication.value = state.copy(routes = state.routes + (root to route),
-                    views = if (same && !force) state.views else state.views.filterKeys { nativeFuturesProduct(it.first) != root })
+                    views = if (same && !force && previous?.status?.historyRevision == revision) state.views
+                        else state.views.filterKeys { nativeFuturesProduct(it.first) != root })
                 nativeErrors.value = nativeErrors.value - root
                 rebuild()
                 true

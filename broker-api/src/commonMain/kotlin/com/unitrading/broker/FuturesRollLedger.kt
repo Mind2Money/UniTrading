@@ -12,8 +12,17 @@ enum class FuturesReferencePriceType { DAILY_CLOSE, SETTLEMENT }
 
 @Serializable
 data class FuturesReferenceQuote(val contract: BrokerFuturesId, val tradingDate: LocalDate, val type: FuturesReferencePriceType,
-    val price: Long, val session: String, val sourceRevision: String, val availableAt: Long, val dataSource: String? = null) {
-    init { require(session.isNotBlank() && sourceRevision.isNotBlank() && availableAt >= 0) }
+    val price: Long, val session: String, val sourceRevision: String, val availableAt: Long, val dataSource: String? = null,
+    val marketAvailableAt: Long? = null, val revisionAvailableAt: Long? = null) {
+    // The serialized v1 name is retained. With no broker publication proof this is the observation time.
+    val observedAt get() = availableAt
+    fun usableAt(revision: Boolean) = (if (revision) revisionAvailableAt else marketAvailableAt) ?: observedAt
+
+    init {
+        require(session.isNotBlank() && sourceRevision.isNotBlank() && observedAt >= 0)
+        require(marketAvailableAt?.let { it in 0..observedAt } != false &&
+            revisionAvailableAt?.let { it in (marketAvailableAt ?: 0L)..observedAt } != false)
+    }
 }
 
 @Serializable
@@ -29,8 +38,14 @@ data class FuturesRollEvidence(val boundary: FuturesRollBoundary, val old: Futur
 }
 
 @Serializable
-data class FuturesRollRecord(val generation: Long, val evidence: FuturesRollEvidence, val recordedAt: Long) {
-    init { require(generation > 0 && recordedAt >= evidence.availableAt) }
+data class FuturesRollRecord(val generation: Long, val evidence: FuturesRollEvidence, val recordedAt: Long,
+    val supersedes: Long? = null) {
+    val pointInTimeAvailableAt get() = maxOf(evidence.old.usableAt(supersedes != null), evidence.next.usableAt(supersedes != null))
+
+    init {
+        require(generation > 0 && recordedAt >= evidence.availableAt)
+        require(supersedes?.let { it in 1 until generation } != false)
+    }
 }
 
 @Serializable
@@ -70,13 +85,14 @@ class FuturesRollLedger(private val store: CandleCacheStore, private val key: St
                 val before = decode(saved)
                 val rows = before.toMutableList()
                 for (candidate in evidence) {
-                    val previous = rows.lastOrNull { it.evidence.id == candidate.id }
+                    val previous = rows.lastOrNull { it.evidence.id == candidate.id &&
+                        (it.evidence.old.dataSource == candidate.old.dataSource || it.evidence.old.dataSource == null) }
                     if (previous != null && previous.evidence.samePrices(candidate)) {
                         committed += previous
                         continue
                     }
                     require(previous == null || candidate.availableAt >= previous.evidence.availableAt && recordedAt >= previous.recordedAt)
-                    val record = FuturesRollRecord(rows.size + 1L, candidate, recordedAt)
+                    val record = FuturesRollRecord(rows.size + 1L, candidate, recordedAt, previous?.generation)
                     rows += record
                     committed += record
                 }

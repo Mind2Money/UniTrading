@@ -91,7 +91,8 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
 
     suspend fun records(root: String) = recordsFromSource(ledger(root).snapshot(), marketHost())
 
-    suspend fun refreshLedger(directory: NativeTradovateDirectory, through: Long, refreshLatest: Boolean): List<FuturesRollRecord> {
+    suspend fun refreshLedger(directory: NativeTradovateDirectory, through: Long, refreshLatest: Boolean,
+        revalidateAt: Long? = null): List<FuturesRollRecord> {
         val book = ledger(directory.registry.product.root)
         val cache = raw.value
         val host = marketHost()
@@ -100,8 +101,9 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
         val eligible = directory.timeline.boundaries.filter {
             it.effectiveAt <= through && directory.calendar.session(it.referenceDate)?.closesAt?.let { end -> end <= now() } == true
         }
-        for (roll in eligible) {
-            val repair = refreshLatest && roll == eligible.lastOrNull()
+        val targets = if (revalidateAt == null) eligible else eligible.filter { it.effectiveAt == revalidateAt }
+        for (roll in targets) {
+            val repair = revalidateAt != null || refreshLatest && roll == eligible.lastOrNull()
             if (!repair && existing.any { it.evidence.boundary.matches(roll) }) continue
             val stamp = nativeDateStamp(roll.referenceDate)
             suspend fun close(contract: DatedFuturesContract): FuturesReferenceQuote? {
@@ -115,6 +117,9 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
             val b = close(roll.next) ?: continue
             if (cache !== raw.value || marketHost() != host) continue
             candidates += FuturesRollEvidence(roll, a, b)
+        }
+        if (revalidateAt != null) require(candidates.size == 1 && cache === raw.value && marketHost() == host) {
+            "未能核实指定换月的两条参考价"
         }
         if (cache === raw.value && marketHost() == host) book.commit(candidates, now())
         return recordsFromSource(book.snapshot(), host)

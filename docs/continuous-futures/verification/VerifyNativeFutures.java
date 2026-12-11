@@ -53,10 +53,10 @@ public final class VerifyNativeFutures {
         // The exports expose the difference. The sample base is not a historical settlement or close.
         long base = 700_000;
         var old = new FuturesReferenceQuote(roll.getOld().getBroker(), roll.getReferenceDate(), FuturesReferencePriceType.DAILY_CLOSE,
-            base, "ETH", "paired-CSV-difference-synthetic-base", observed, null);
+            base, "ETH", "paired-CSV-difference-synthetic-base", observed, null, null, null);
         var next = new FuturesReferenceQuote(roll.getNext().getBroker(), roll.getReferenceDate(), FuturesReferencePriceType.DAILY_CLOSE,
-            base + difference, "ETH", "paired-CSV-difference-synthetic-base", observed, null);
-        return new FuturesRollRecord(revision, new FuturesRollEvidence(roll, old, next), observed);
+            base + difference, "ETH", "paired-CSV-difference-synthetic-base", observed, null, null, null);
+        return new FuturesRollRecord(revision, new FuturesRollEvidence(roll, old, next), observed, null);
     }
 
     private static NativeFuturesHistory history(FuturesTimeline schedule, List<Candle> source, Timeframe frame,
@@ -70,7 +70,7 @@ public final class VerifyNativeFutures {
             rows.add(new DatedFuturesBar(contract, candle, new LocalDate(day),
                 candle.getTimeMs() + frame.getMillis(), session, "offline-fixture", Long.MAX_VALUE));
         }
-        return new NativeFuturesHistory(schedule, rows, frame, List.of(), records, null, null, Map.of(), null, null);
+        return new NativeFuturesHistory(schedule, rows, frame, List.of(), records, null, null, Map.of(), null, null, 0L);
     }
 
     private static void verify(FuturesTimeline timeline, FuturesRollBoundary june, FuturesRollBoundary sep,
