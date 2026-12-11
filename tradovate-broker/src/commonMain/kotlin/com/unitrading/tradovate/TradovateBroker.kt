@@ -106,8 +106,9 @@ class TradovateBroker(
     private var nativeChartIntents = emptyList<Pair<String, Timeframe>>()
     private var nativeExtendedIntents = emptySet<Pair<String, Timeframe>>()
     private val nativeData by lazy {
-        candleCacheStore?.let { store -> TradovateNativeHistory(store, descriptor.id, now) { month, frame, from, until ->
-            datedHistoricalRange(month.broker.symbol, frame, from, until)
+        candleCacheStore?.let { store -> TradovateNativeHistory(store, descriptor.id, now, { credentials.hosts.market },
+            credentials.environment.marketHost) { month, frame, from, until ->
+            datedHistoricalRange(month.broker.symbol, frame, from, until, month.broker.contractId)
         } }
     }
     private val continuousLocks = mutableMapOf<String, Mutex>()
@@ -1771,9 +1772,11 @@ class TradovateBroker(
             requestStatistics = data.statistics)
     }
 
-    private suspend fun datedHistoricalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
+    private suspend fun datedHistoricalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long,
+        actualContractId: Long? = null): HistoricalRangeResult {
         require(startMs >= 0 && startMs < endMs) { "历史数据日期范围无效" }
         check(marketReady && !stopped) { "券商行情尚未连接" }
+        val socket = checkNotNull(marketSocket)
         val source = symbol
         val load = ChartLoad(emptyList(), startMs, extended = true, maxFreshPages = Int.MAX_VALUE, requireRangeCoverage = true)
         var before = endMs - 1
@@ -1781,8 +1784,10 @@ class TradovateBroker(
         var largestReply = 0
         while (true) {
             lock.withLock { load.beginPage() }
-            preloadPage(source to timeframe, load, chartBackfillRange(startMs, before), historyOnly = true)
+            preloadPage(source to timeframe, load, chartBackfillRange(startMs, before), historyOnly = true,
+                strictHistory = actualContractId != null, actualContractId = actualContractId, expectedSocket = socket)
             val next = lock.withLock {
+                check(marketReady && marketSocket === socket) { "行情连接已重新建立，请重新读取月份历史" }
                 check(!load.failed) { "券商历史数据读取失败，请重试" }
                 requests++
                 largestReply = maxOf(largestReply, load.pageBarCount)
@@ -1806,6 +1811,12 @@ class TradovateBroker(
         continuousRoutes.forEach { (alias, route) ->
             route.spec.tradeSymbol?.let { contract -> if (alias in symbols || contract in symbols) { result.add(alias); result.add(contract) } }
         }
+        nativeRoutes.value.forEach { (root, route) ->
+            val alias = nativeFuturesSymbol(root) ?: return@forEach
+            val months = route.directory.registry.contracts.map { it.broker.symbol }
+            if (alias in symbols) result.addAll(months)
+            if (months.any { it in symbols }) result.add(alias)
+        }
         result
     }
 
@@ -1820,7 +1831,8 @@ class TradovateBroker(
                 chartBackfillJobs.filterKeys { selected(it.first) }.values.toList() +
                 minuteRecoveryJobs.filterKeys { selected(it.first) }.values.toList() +
                 preloadRunning.values.toList() + listOfNotNull(preloadJob, cacheSaveJob) +
-                streams.flatMap { listOfNotNull(it.gapJob, it.historyTimeout) }
+                streams.flatMap { listOfNotNull(it.gapJob, it.historyTimeout) } +
+                nativeBuilders.filterKeys { selected(it.first) }.values.toList()
             allJobs.forEach { it.cancel() }
             val retired = charts.filterValues { selected(it.page.series.first) }
             val ids = retired.values.map { it.wireId } + streams.flatMap { it.cancelIds }
@@ -1848,6 +1860,7 @@ class TradovateBroker(
             continuousChartLiveBar.keys.removeAll { selected(it.first) }
             continuousChartRetryAfter.keys.removeAll { selected(it.first) }
             candleCache = CandleCache(freshStore, "v2-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
+            freshStore?.let { nativeData?.resetRaw(it) }
             regularCache = CandleCache(freshStore, "rth-chi0830-1515-v1-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
             rangeCache = RangeHistoryCache(freshStore, "tradovate-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
             publish()
@@ -2776,7 +2789,7 @@ class TradovateBroker(
 
     /** One page of a background read. Whatever ends the page, its subscription does not outlive it. */
     private suspend fun preloadPage(series: Pair<String, Timeframe>, load: ChartLoad, range: JsonObject, historyOnly: Boolean,
-        strictHistory: Boolean = false) {
+        strictHistory: Boolean = false, actualContractId: Long? = null, expectedSocket: TradovateSocket? = null) {
         val owner = currentCoroutineContext().job
         val socket = checkNotNull(marketSocket) { "行情连接不可用" }
         val page = PreloadPage(load, historyOnly, strictHistory)
@@ -2785,11 +2798,11 @@ class TradovateBroker(
         try {
             // An acknowledgement arriving after a cancellation would leave a subscription this client never learns of.
             withContext(NonCancellable) {
-                check(marketReady && !stopped) { "行情尚未就绪" }
+                check(marketReady && !stopped && (expectedSocket == null || socket === expectedSocket)) { "行情尚未就绪" }
                 val overflow = lock.withLock { earlyChartOverflow }
                 val response = try {
                     requestMarketChart(socket, buildJsonObject {
-                        put("symbol", series.first)
+                        if (actualContractId == null) put("symbol", series.first) else put("symbol", actualContractId)
                         put("chartDescription", chartDescription(series.second))
                         put("timeRange", range)
                     }, owner = owner)
@@ -2806,6 +2819,7 @@ class TradovateBroker(
                     check(response.str("mode").let { it == null || it == "RealTime" }) { "历史行情处于延迟模式" }
                 }
                 lock.withLock {
+                    check(marketSocket === socket && marketReady) { "历史行情连接已变化" }
                     page.historicalKey = chartSubscriptionKey(response["historicalId"])
                     page.shared = page.historicalKey == chartSubscriptionKey(response["realtimeId"])
                     for (key in ids.mapNotNull(::chartSubscriptionKey)) {

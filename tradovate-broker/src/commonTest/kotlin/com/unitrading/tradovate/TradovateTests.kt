@@ -213,7 +213,7 @@ class TradovateTests {
         ))
         wire.chartFixture = { request ->
             val daily = (request["chartDescription"] as? JsonObject)?.str("underlyingType") == "DailyBar"
-            val price = if (request.str("symbol") == "MESH7") 5505 else 5500
+            val price = if (request.str("symbol") == "MESH7" || request.long("symbol") == 201L) 5505 else 5500
             val time = if (daily) "2026-12-11T00:00:00Z" else "2026-12-11T21:55:00Z"
             JsonArray(listOf(obj("""{"timestamp":"$time","open":$price,"high":$price,"low":$price,"close":$price,"upVolume":2,"downVolume":3}""")))
         }

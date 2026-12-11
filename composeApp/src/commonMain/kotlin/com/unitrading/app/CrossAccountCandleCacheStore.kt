@@ -11,6 +11,7 @@ internal class CrossAccountCandleCacheStore(
 ) : CandleCacheStore {
     private fun shared(key: String): String {
         if (!key.startsWith("candles-v1-") && !key.startsWith("range-candles-v1-")) return key
+        if (key.startsWith("candles-v1-native-dated-v2-")) return key
         return key.replace("-$accountNamespace-", "-$sharedNamespace-")
     }
 

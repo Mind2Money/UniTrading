@@ -17,6 +17,7 @@ internal fun candleCacheProviderForKey(key: String): CandleCacheProvider? = when
     key.startsWith("candles-v1-rithmic-") || key.startsWith("candles-v1-rth-chi0830-1515-v1-rithmic-") ||
         key.startsWith("range-candles-v1-rithmic-") -> CandleCacheProvider.RITHMIC
     key.startsWith("candles-v1-v2-") || key.startsWith("candles-v1-rth-chi0830-1515-v1-") ||
+        key.startsWith("candles-v1-native-dated-v1-tradovate-") || key.startsWith("candles-v1-native-dated-v2-tradovate-") ||
         key.startsWith("candles-v1-tradovate-") || key.startsWith("range-candles-v1-tradovate-") -> CandleCacheProvider.TRADOVATE
     else -> null
 }
@@ -75,6 +76,10 @@ internal fun symbolForCacheKey(key: String): String? {
     if (pieces.size < 4) return null
     val hex = pieces[pieces.lastIndex - 1]
     if (hex.isEmpty() || hex.length % 2 != 0 || !hex.all { it in '0'..'9' || it in 'a'..'f' }) return null
-    return try { ByteArray(hex.length / 2) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }.decodeToString(throwOnInvalidSequence = true) }
+    return try {
+        val symbol = ByteArray(hex.length / 2) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+            .decodeToString(throwOnInvalidSequence = true)
+        if (key.startsWith("candles-v1-native-dated-v1-")) symbol.substringBefore('#') else symbol
+    }
     catch (_: Exception) { null }
 }
