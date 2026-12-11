@@ -59,6 +59,7 @@ internal fun nativeTradovateDirectory(brokerId: String, root: String, productId:
 internal class TradovateNativeHistory(private val store: CandleCacheStore, private val namespace: String, private val now: () -> Long,
     private val marketHost: () -> String, private val legacyHost: String?,
     private val publishedThrough: (NativeRawSeries) -> Long = { -1L },
+    private val onHistoryChanged: (NativeRawRevision) -> Unit = {},
     private val download: suspend (DatedFuturesContract, Timeframe, Long, Long) -> HistoricalRangeResult) {
     private val revisions = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val raw: MutableStateFlow<NativeRawCandleCache> = MutableStateFlow(makeRawCache(store))
@@ -68,7 +69,10 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
     private fun makeRawCache(writer: CandleCacheStore): NativeRawCandleCache {
         lateinit var cache: NativeRawCandleCache
         cache = NativeRawCandleCache(writer, namespace, now, marketHost, legacyHost, historyChanged = { change ->
-            if (raw.value === cache) revise(change.series.contract.product.root)
+            if (raw.value === cache) {
+                revise(change.series.contract.product.root)
+                onHistoryChanged(change)
+            }
         }, publishedThrough = publishedThrough, download = download)
         return cache
     }

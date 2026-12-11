@@ -418,6 +418,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 } }.awaitAll() }
                 ensureActive()
                 if (recordId != activeRecord) return@launch
+                for ((product, page) in pages) product.native?.checkPage(page)
                 for ((product, page) in pages) {
                     product.append(page)
                     visibleReplayHistoryError(page.warnings.joinToString("；"))?.let { message = it }

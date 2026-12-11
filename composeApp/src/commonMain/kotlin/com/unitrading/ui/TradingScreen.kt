@@ -1782,6 +1782,15 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             pineHistoryRevision = resetRevision,
                             pineHistoryVersions = pineVersions,
                             nativeRolls = nativeMarket?.nativeTimeline(shownInstrument.symbol)?.boundaries.orEmpty(),
+                            checkOrderPriceAt = shownInstrument.nativeContinuous?.takeIf { it.backAdjusted }?.let { shown ->
+                                { time ->
+                                    val active = nativeMarket?.nativeStatus(shownInstrument.symbol)?.active
+                                    val allowed = active == shown.active && nativeChartPriceUsesExecutionMonth(
+                                        nativeMarket?.nativeTimeline(shownInstrument.symbol), active, shownTimeframe, time)
+                                    if (!allowed) showNotice("请选择当前月份的未调整价格，或在下单面板确认实际合约后输入价格。", attention = true)
+                                    allowed
+                                }
+                            },
                             pineSecurityFeeds = localSecurity.mapValues { it.value.candles },
                             pineLibraries = pineLibraries,
                             pineWarmup = pineWarmup,

@@ -118,7 +118,8 @@ class TradovateBroker(
     private var nativeExtendedIntents = emptySet<Pair<String, Timeframe>>()
     private val nativeData by lazy {
         candleCacheStore?.let { store -> TradovateNativeHistory(store, descriptor.id, now, { credentials.hosts.market },
-            credentials.environment.marketHost, publishedThrough = ::nativePublishedThrough) { month, frame, from, until ->
+            credentials.environment.marketHost, publishedThrough = ::nativePublishedThrough,
+            onHistoryChanged = ::publishNativeHistoryChange) { month, frame, from, until ->
             datedHistoricalRange(month.broker.symbol, frame, from, until, month.broker.contractId)
         } }
     }
@@ -1073,24 +1074,33 @@ class TradovateBroker(
     }
 
     private suspend fun syncWatchQuotes() {
-        try { chartWatchLock.withLock { marketSocket?.let { syncQuoteSubscriptions(it) } } }
+        val socket = marketSocket ?: return
+        try { chartWatchLock.withLock { if (marketSocket === socket) syncQuoteSubscriptions(socket) } }
         catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { lock.withLock { problem = "部分自选行情订阅失败，请检查行情权限"; publish() } }
+        catch (_: Exception) { lock.withLock {
+            if (marketSocket === socket) { problem = "部分自选行情订阅失败，请检查行情权限"; publish() }
+        } }
     }
 
     /** Called under chartWatchLock; chart and watch-list subscriptions share one owner. */
     private suspend fun syncQuoteSubscriptions(socket: TradovateSocket) {
         val (wanted, already) = lock.withLock {
+            if (marketSocket !== socket) return
             val requested = quoteWatchSymbols + watched.map { it.first }
             val loaded = instruments.filterNot { it.isContinuous }.mapTo(HashSet()) { it.symbol }
+            val heldContracts = book.list("position").filter { (it.long("netPos") ?: 0L) != 0L }.mapNotNull { it.long("contractId") } +
+                book.list("order").filter(::activeOrder).mapNotNull { it.long("contractId") }
+            val heldSymbols = heldContracts.distinct().mapNotNull { id ->
+                contractSpecs[id]?.symbol ?: book.item("contract", id)?.str("name")
+            }
             val names = (accountFlows.values.flatMap { flow ->
                 flow.value.positions.map(Position::symbol) + flow.value.orders.map { it.request.symbol }
-            } + instruments.filter { it.symbol in requested }.mapNotNull { it.priceSymbol }.filter { it in loaded }).toSet()
+            } + heldSymbols + instruments.filter { it.symbol in requested }.mapNotNull { it.priceSymbol }.filter { it in loaded }).toSet()
             names to subscribedQuotes.toSet()
         }
         for (old in already - wanted) {
             socket.request("md/unsubscribequote", buildJsonObject { put("symbol", old) })
-            lock.withLock { subscribedQuotes.remove(old); realTimeQuoteSymbols.remove(old) }
+            lock.withLock { if (marketSocket === socket) { subscribedQuotes.remove(old); realTimeQuoteSymbols.remove(old) } }
         }
         // Multiple symbols can wait for acknowledgements at once; writes to the socket itself
         // remain serialized, and one refused subscription cannot cancel the other symbols.
@@ -1100,8 +1110,10 @@ class TradovateBroker(
                 val mode = response.str("mode")
                 if (mode != null && mode != "RealTime") throw TradovateRemoteException(403, "行情模式 $mode，不允许使用延迟报价下单")
                 lock.withLock {
-                    subscribedQuotes.add(name)
-                    if (mode == "RealTime") realTimeQuoteSymbols.add(name)
+                    if (marketSocket === socket) {
+                        subscribedQuotes.add(name)
+                        if (mode == "RealTime") realTimeQuoteSymbols.add(name)
+                    }
                 }
                 null
             } catch (cancel: CancellationException) { throw cancel }
@@ -3290,6 +3302,17 @@ class TradovateBroker(
     }
 
     private fun nativePublishedThrough(key: NativeRawSeries): Long = nativePublishedThrough(key, nativePublication.value)
+
+    private fun publishNativeHistoryChange(change: NativeRawRevision) {
+        scope.launch {
+            val root = change.series.contract.product.root
+            val visible = lock.withLock {
+                if (stopped || nativeChartIntents.none { nativeFuturesProduct(it.first) == root }) false
+                else { publish(); true }
+            }
+            if (visible) refreshNativeViews()
+        }
+    }
 
     private fun nativePublishedThrough(key: NativeRawSeries, state: NativePublication): Long {
         val root = key.contract.product.root

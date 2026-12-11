@@ -272,4 +272,15 @@ class NativeFuturesTest {
         reject(quote = false)
         reject(status = null)
     }
+
+    @Test fun anAdjustedChartPriceIsAcceptedOnlyWhenTheBarBelongsToTheActualExecutionMonth() {
+        val at = third.effectiveAt
+        assertFalse(nativeChartPriceUsesExecutionMonth(timeline, march.broker, Timeframe.M1, at - 1))
+        assertTrue(nativeChartPriceUsesExecutionMonth(timeline, march.broker, Timeframe.M1, at))
+        assertFalse(nativeChartPriceUsesExecutionMonth(timeline, december.broker, Timeframe.M1, at))
+        assertFalse(nativeChartPriceUsesExecutionMonth(null, march.broker, Timeframe.M1, at))
+        assertFalse(nativeChartPriceUsesExecutionMonth(timeline, march.broker, Timeframe.M1, null))
+        assertFalse(nativeChartPriceUsesExecutionMonth(timeline, march.broker, Timeframe.D1, nativeDateStamp(third.referenceDate)))
+        assertTrue(nativeChartPriceUsesExecutionMonth(timeline, march.broker, Timeframe.D1, nativeDateStamp(third.tradingDate)))
+    }
 }

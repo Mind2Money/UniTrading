@@ -84,6 +84,13 @@ data class NativeExecutionPin(val alias: String, val accountId: String, val actu
 
 class NativeExecutionRejected(message: String) : IllegalArgumentException(message)
 
+/** A price picked on an adjusted chart is usable only on a bar owned by the execution month. */
+fun nativeChartPriceUsesExecutionMonth(timeline: FuturesTimeline?, active: BrokerFuturesId?, frame: Timeframe, barTime: Long?): Boolean {
+    if (timeline == null || active == null || barTime == null) return false
+    val owner = if (frame.isDaily) timeline.forDate(nativeUtcDate(barTime)) else timeline.at(barTime)
+    return owner?.broker == active
+}
+
 fun resolveNativeExecution(request: OrderRequest, status: NativeContinuousStatus?, broker: BrokerDescriptor, accountId: String,
     now: Long, currentBrokerId: Long?, realTimeQuote: Boolean, ready: Boolean): BrokerFuturesId {
     fun checkOrder(condition: Boolean, message: String) { if (!condition) throw NativeExecutionRejected(message) }

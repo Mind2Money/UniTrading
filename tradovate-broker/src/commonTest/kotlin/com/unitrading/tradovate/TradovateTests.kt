@@ -88,6 +88,7 @@ internal class MockTradovateWire : TradovateWire {
         val sent = mutableListOf<String>()
         val bodies = mutableMapOf<String, String>()
         val queries = mutableMapOf<String, String>()
+        val quoteActions = mutableListOf<Pair<String, String>>()
         override suspend fun send(text: String) {
             if (text == "[]") return
             val parts = text.split('\n')
@@ -96,6 +97,8 @@ internal class MockTradovateWire : TradovateWire {
             sent.add(route)
             queries[route] = parts.getOrElse(2) { "" }
             bodies[route] = text.substringAfter("\n\n")
+            if (route == "md/subscribequote" || route == "md/unsubscribequote")
+                obj(bodies.getValue(route)).str("symbol")?.let { quoteActions += route to it }
             if (route == "user/item" && probeStatus != 200) {
                 queue.send("""a[{"s":$probeStatus,"i":$id,"d":{}}]""")
                 return
@@ -235,6 +238,8 @@ class TradovateTests {
         val reviewed = OrderRequest("MESZ6", Side.BUY, OrderKind.LIMIT, 100, 5_490_000_000, 5_480_000_000, 5_510_000_000,
             sourceSymbol = "MES1!", nativePin = assertNotNull(before.executionPin("MES1!", "100")))
         wire.account.entity("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":1,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        wire.account.entity("order", obj("""{"id":710,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"Working","timestamp":"$TEST_INSTANT"}"""))
+        wire.account.entity("orderVersion", obj("""{"id":1110,"orderId":710,"orderQty":1,"orderType":"Stop","stopPrice":5510}"""))
         runCurrent()
         val position = account.state.value.positions.single()
         sourceTime = ms("2026-12-13T23:00:00Z") - testScheduler.currentTime
@@ -249,7 +254,30 @@ class TradovateTests {
         assertEquals(201L, after.active?.contractId, after.detail)
         assertTrue(wire.requests.none { it.path.startsWith("order/") })
         assertEquals(5_000_000L, broker.nativeRollRecords("MES1!").single().evidence.difference)
-        assertEquals("MESZ6", account.state.value.positions.single().symbol)
+        val held = account.state.value.positions.single()
+        assertEquals(listOf(position.symbol, position.id), listOf(held.symbol, held.id))
+        assertEquals(position.lotsHundredths, held.lotsHundredths)
+        assertEquals(position.entryPrice, held.entryPrice)
+        assertEquals("MESZ6", account.state.value.orders.single().request.symbol)
+        assertTrue(wire.market.quoteActions.none { it == ("md/unsubscribequote" to "MESZ6") })
+        wire.market.quote("5499.75", "5500", clock(), 200L)
+        runCurrent()
+        val oldQuote = assertNotNull(broker.market.value.quotes["MESZ6"])
+        wire.market.quote("5700", "5700.25", clock(), 201L)
+        runCurrent()
+        assertEquals(oldQuote, broker.market.value.quotes["MESZ6"])
+        wire.onOrder = { path, _ ->
+            if (path == "order/modifyorder")
+                wire.account.entity("orderVersion", obj("""{"id":1111,"orderId":710,"orderQty":1,"orderType":"Stop","stopPrice":5511}"""))
+            if (path == "order/cancelorder")
+                wire.account.entity("order", obj("""{"id":710,"ordStatus":"Canceled"}"""))
+        }
+        assertTrue(account.modifyOrder("modify-retired", "710", 1110, 5_511_000_000L).accepted)
+        assertEquals(710L, wire.requests.single { it.path == "order/modifyorder" }.body?.long("orderId"))
+        runCurrent()
+        assertTrue(account.cancelOrder("cancel-retired", "710").accepted)
+        assertEquals(710L, wire.requests.single { it.path == "order/cancelorder" }.body?.long("orderId"))
+        runCurrent()
         wire.onOrder = { path, _ ->
             if (path == "order/liquidateposition") wire.account.entity("position",
                 obj("""{"id":900,"accountId":100,"contractId":200,"netPos":0,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))

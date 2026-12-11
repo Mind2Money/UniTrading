@@ -638,6 +638,12 @@ fun TradingChart(
      */
     fun visibleIndex(x: Float, view: ChartViewport = currentViewport): Int =
         view.slotAt(((x - left) / plotWidth).toDouble(), currentTotal) - view.range(currentTotal).first
+    val checkOrderPriceAt by rememberUpdatedState(chrome.checkOrderPriceAt)
+    fun orderPriceTime(index: Int): Long? {
+        val slot = currentViewport.range(currentTotal).first + index
+        return currentRangeBars?.let { rangeSlotTime(it, slot) } ?: slotTime(currentCandles, slot, periodMs)
+    }
+    fun orderPriceAllowed(at: Long?) = checkOrderPriceAt?.invoke(at) != false
     val publishCursor by rememberUpdatedState<(Int?, Float?, ChartViewport) -> Unit>({ index, y, view ->
         if (synchronization?.settings?.crosshair == true) {
             val slot = index?.let { view.range(candles.size).first + it }
@@ -1133,8 +1139,8 @@ fun TradingChart(
                                         ChartDragMode.NONE -> Unit
                                     }
                                 },
-                                onDragEnd = { _ ->
-                                    drag?.takeIf { it.price != it.line.price }?.let { edit ->
+                                onDragEnd = { drop ->
+                                    drag?.takeIf { it.price != it.line.price && orderPriceAllowed(orderPriceTime(visibleIndex(drop.position.x))) }?.let { edit ->
                                         val act = currentActions
                                         when (val line = edit.line) {
                                             is EditableLine.Protection -> act.onProtection(line.position,
@@ -1164,12 +1170,14 @@ fun TradingChart(
                                 resetView(); true
                             }
                             else if (showPricePane && event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed && event.key == Key.T && chrome.onOpenOrderAt != null) {
-                                hoverPoint?.takeIf { it.x in left..right && it.y in top..plotBottom }?.let { chrome.onOpenOrderAt.invoke(scale.price(it.y, instrument.tickSize)) }; true
+                                hoverPoint?.takeIf { it.x in left..right && it.y in top..plotBottom &&
+                                    orderPriceAllowed(orderPriceTime(visibleIndex(it.x))) }?.let { chrome.onOpenOrderAt.invoke(scale.price(it.y, instrument.tickSize)) }; true
                             }
                             else if (showPricePane && chrome.keyboardTrading && event.isAltPressed && event.isShiftPressed && !event.isCtrlPressed && !event.isMetaPressed && event.key == Key.S) {
                                 if (heldTradingKeys.add(event.key)) hoverPoint?.takeIf { it.x in left..right && it.y in top..plotBottom }?.let { point ->
                                     val price = scale.price(point.y, instrument.tickSize)
-                                    if (quote != null && OrderKind.LIMIT in actions.entryKinds) actions.onKeyboardEntryOrder(Side.SELL, OrderKind.LIMIT, price)
+                                    if (quote != null && OrderKind.LIMIT in actions.entryKinds && orderPriceAllowed(orderPriceTime(visibleIndex(point.x))))
+                                        actions.onKeyboardEntryOrder(Side.SELL, OrderKind.LIMIT, price)
                                 }
                                 true
                             }
@@ -1623,7 +1631,8 @@ fun TradingChart(
                     TextButton(onClick = {
                         val price = currentScale.price(y, instrument.tickSize)
                         val available = plotOrders(price, currentQuote, currentActions.entryKinds)
-                        if (available.isNotEmpty() || currentDrawingLayer != null) plotMenu = PlotMenu(Offset(axisX, y), price, available)
+                        if (available.isNotEmpty() || currentDrawingLayer != null) plotMenu = PlotMenu(Offset(axisX, y), price, available,
+                            timeMs = crosshair?.let(::orderPriceTime))
                     }, modifier = Modifier.offset(x = with(density) { axisX.toDp() }, y = with(density) { y.toDp() } - 12.dp)
                         .size(24.dp).testTag("price-axis-plus"), contentPadding = PaddingValues(0.dp)) { Text("+") }
                 }
@@ -1636,14 +1645,17 @@ fun TradingChart(
                     PlotContextMenu(menu, instrument, actions.entryLots, { plotMenu = null }, onReset = ::resetView,
                         onLine = drawingLayer?.let { layer -> { layer.addHorizontalLine(menu.at, menu.price) } },
                         // A market order takes no price: it fills at the quote, as the trading keys' does.
-                        onOrder = { order -> actions.onEntryOrder(order.side, order.kind, menu.price.takeUnless { order.kind == OrderKind.MARKET }) },
+                        onOrder = { order ->
+                            if (order.kind == OrderKind.MARKET || orderPriceAllowed(menu.timeMs))
+                                actions.onEntryOrder(order.side, order.kind, menu.price.takeUnless { order.kind == OrderKind.MARKET })
+                        },
                         stopRequiredForSizing = actions.stopRequiredForSizing, attached = actions.attachedProtection, phone = phoneMenu,
                         compact = chrome.compactContextMenu,
                         moveStopToEntry = moveStopToEntry(menu.position),
                         desktopActions = if (!menu.desktop && !phoneMenu) null else PlotMenuActions(
                             copyPrice = { clipboard.setText(AnnotatedString(instrument.formatPrice(menu.price))) },
                             pasteDrawing = chrome.drawings?.takeIf { it.canPaste }?.let { drawings -> { drawings.paste() } },
-                            openOrder = chrome.onOpenOrderAt?.let { open -> { open(menu.price) } },
+                            openOrder = chrome.onOpenOrderAt?.let { open -> { if (orderPriceAllowed(menu.timeMs)) open(menu.price) } },
                             toggleTimeLock = chrome.onLockedCrosshairTime?.takeIf { menu.timeMs != null || chrome.lockedCrosshairTime != null }?.let { change ->
                                 {
                                     val locking = chrome.lockedCrosshairTime == null
@@ -1736,7 +1748,9 @@ fun TradingChart(
                     }
                 }
                 drawingLayer?.let { DrawingChartOverlays(it, compact && !chrome.tabletCompactAxis, chrome.showDrawingFavorites,
-                    onObjects = { showObjectTree = true }, onPositionOrder = chrome.onDrawingPositionOrder,
+                    onObjects = { showObjectTree = true }, onPositionOrder = chrome.onDrawingPositionOrder?.let { order ->
+                        { drawing -> if (drawing.points.all { point -> orderPriceAllowed(point.timeMs) }) order(drawing) }
+                    },
                     showToolbarToggle = (compact && !chrome.tabletCompactAxis) || (chrome.tabletCompactAxis && chrome.showDrawingToolbarToggle)) }
                 if (showObjectTree && chrome.drawings != null) ChartObjectsDialog(chrome.drawings, chrome.allIndicators ?: indicators,
                     objectLayers, chrome.onIndicatorChanges, { showObjectTree = false }, phone = chrome.phoneContextMenu,
@@ -1876,6 +1890,8 @@ class ChartChrome(
     val nativeRolls: List<FuturesRollBoundary> = emptyList(),
     /** Additional charts keep their viewport separate, even for the same instrument and interval. */
     val chartViewId: String? = null,
+    /** A priced gesture must be attributable to the current real month on an adjusted chart. */
+    val checkOrderPriceAt: ((Long?) -> Boolean)? = null,
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */
