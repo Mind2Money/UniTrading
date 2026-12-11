@@ -46,6 +46,10 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
     var cachedBars = 0
     var mode: NativeFuturesMode? = null
     var directoryFailure: String? = null
+    var timelineDecision: String? = null
+    var settlementSource: String? = null
+    val settlementMissing = linkedSetOf<String>()
+    val discoveryFailures = linkedMapOf<String, String>()
 
     fun route(id: BrokerFuturesId?) { active = id }
 
@@ -56,6 +60,11 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
         reference = buildJsonObject {
             put("firstMonth", value.registry.contracts.first().broker.symbol)
             put("lastMonth", value.registry.contracts.last().broker.symbol)
+            put("months", buildJsonArray { for (month in value.registry.contracts) add(buildJsonObject {
+                put("symbol", month.broker.symbol); put("productId", month.broker.productId)
+                put("maturityId", month.broker.maturityId); put("contractId", month.broker.contractId)
+                put("expiration", month.expirationDate.toString()); put("lastTrade", historyTime(month.lastTradeAt))
+            }) })
             put("calendarSources", JsonArray(value.calendarSources.map(::JsonPrimitive)))
             put("calendarRevision", value.calendar.revision)
             put("calendarCount", sessions.size)
@@ -66,6 +75,11 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
             put("calendarUnknownDates", JsonArray(missing.map { JsonPrimitive(it.toString()) }))
             put("timelineFrom", historyTime(value.timeline.firstSession?.opensAt))
             put("volumeRolls", rolls.size)
+            put("rolls", buildJsonArray { for (roll in rolls) add(buildJsonObject {
+                put("old", roll.old.broker.symbol); put("new", roll.next.broker.symbol)
+                put("effective", historyTime(roll.effectiveAt)); put("tradeDate", roll.referenceDate.toString())
+                put("oldVolume", roll.volume?.oldVolume); put("newVolume", roll.volume?.newVolume)
+            }) })
             put("ledgerRows", records.size)
             put("ledgerFrom", historyTime(records.minOfOrNull { it.evidence.boundary.effectiveAt }))
             put("ledgerThrough", historyTime(records.maxOfOrNull { it.evidence.boundary.effectiveAt }))
@@ -95,6 +109,9 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
         put("mode", mode?.name); put("activeContract", active?.symbol); put("activeContractId", active?.contractId)
         put("reference", reference ?: JsonNull); put("bounds", limits ?: JsonNull)
         put("directoryFailure", directoryFailure)
+        put("timelineDecision", timelineDecision); put("settlementSource", settlementSource)
+        put("settlementMissing", JsonArray(settlementMissing.map(::JsonPrimitive)))
+        put("monthFailures", JsonObject(discoveryFailures.mapValues { JsonPrimitive(it.value) }))
         put("mdGetChartSent", requestsSent > 0); put("mdGetChartRequests", requestsSent); put("requestDetails", JsonArray(downloads))
         put("rawReturned", rawReturned); put("rawBars", rawBars); put("pendingBars", pendingBars); put("cachedBars", cachedBars)
         put("calendarFiltered", calendarFiltered); put("unattributed", unattributed); put("settlementFiltered", settlementFiltered)
