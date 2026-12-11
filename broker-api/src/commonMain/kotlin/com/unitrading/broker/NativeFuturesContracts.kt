@@ -1,13 +1,32 @@
 package com.unitrading.broker
 
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalTime
 import kotlinx.serialization.Serializable
 
 enum class NativeFuturesMode { DISABLED, UNADJUSTED, BACK_ADJUSTED }
 
-private val nativeRoots = setOf("ES", "MES", "NQ", "MNQ")
-fun nativeFuturesSymbol(root: String): String? = root.takeIf { it in nativeRoots }?.let { "${it}1!" }
-fun nativeFuturesProduct(symbol: String): String? = nativeRoots.firstOrNull { nativeFuturesSymbol(it) == symbol }
+data class NativeFuturesProductRule(val exchange: String, val primaryMonths: List<Int>, val lastTradeTime: LocalTime,
+    val allowsNonPositiveHistory: Boolean = false, val requiresFirstNotice: Boolean = false) {
+    fun isNextMonth(old: DatedFuturesContract, next: DatedFuturesContract): Boolean {
+        val index = primaryMonths.indexOf(old.month)
+        if (index < 0) return false
+        val month = primaryMonths[(index + 1) % primaryMonths.size]
+        return next.month == month && next.year == old.year + if (month <= old.month) 1 else 0
+    }
+}
+
+private val indexFutures = NativeFuturesProductRule("CME", listOf(3, 6, 9, 12), LocalTime(8, 30))
+private val nativeProducts = mapOf(
+    "ES" to indexFutures, "NQ" to indexFutures, "MES" to indexFutures, "MNQ" to indexFutures,
+    "GC" to NativeFuturesProductRule("COMEX", listOf(2, 4, 6, 8, 10, 12), LocalTime(12, 30), requiresFirstNotice = true),
+    "CL" to NativeFuturesProductRule("NYMEX", (1..12).toList(), LocalTime(13, 30), allowsNonPositiveHistory = true),
+)
+val defaultNativeWatchSymbols = listOf("ES1!", "NQ1!", "GC1!", "CL1!")
+fun nativeFuturesRule(root: String) = nativeProducts[root]
+fun nativeFuturesSymbol(root: String): String? = root.takeIf { it in nativeProducts }?.let { "${it}1!" }
+fun nativeFuturesProduct(symbol: String): String? =
+    symbol.removeSuffix("1!").takeIf { symbol.endsWith("1!") && it in nativeProducts }
 
 @Serializable
 data class FuturesProductId(val exchange: String, val root: String, val timeZone: String) {
@@ -24,10 +43,11 @@ data class DatedFuturesContract(
     val product: FuturesProductId, val broker: BrokerFuturesId, val year: Int, val month: Int,
     val expirationDate: LocalDate, val lastTradeAt: Long, val priceDecimals: Int, val tickSize: Long,
     val pointValue: Double, val currency: String, val tradable: Boolean,
+    val newOrderUntil: Long = lastTradeAt,
 ) {
     val quarterIndex get() = year * 12 + month
     init {
-        require(year in 1970..9999 && month in 1..12 && lastTradeAt > 0)
+        require(year in 1970..9999 && month in 1..12 && lastTradeAt > 0 && newOrderUntil in 0..lastTradeAt)
         require(priceDecimals in 0..8 && tickSize > 0 && pointValue.isFinite() && pointValue > 0 && currency.isNotBlank())
     }
 }
