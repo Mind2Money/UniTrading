@@ -94,12 +94,14 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
     private val publishedThrough: (NativeRawSeries) -> Long = { -1L },
     private val publishedFrom: (NativeRawSeries) -> Long = { 0L },
     private val onHistoryChanged: (NativeRawRevision) -> Unit = {},
-    private val settlements: FuturesSettlementSource? = null,
+    settlements: FuturesSettlementSource? = null,
     private val download: suspend (DatedFuturesContract, Timeframe, Long, Long) -> HistoricalRangeResult) {
     private val revisions = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val raw: MutableStateFlow<NativeRawCandleCache> = MutableStateFlow(makeRawCache(store))
     private val volumes = NativeVolumeHistory(store, now, marketHost, download)
-    private val historicalCalendar = NativeHistoricalCalendar(store, marketHost, now)
+    private val archive = ArchivedNativeReferences(store)
+    private val settlements = settlements ?: archive
+    private val historicalCalendar = NativeHistoricalCalendar(store, marketHost, now, archive)
     private val mutex = Mutex()
     private val ledgers = mutableMapOf<String, FuturesRollLedger>()
 
@@ -137,8 +139,22 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
             host == legacyHost && quote.dataSource == null && quote.sourceRevision == "tradovate-DailyBar"
     }
 
+    private fun FuturesRollRecord.isVolumeSettlement() = evidence.boundary.volume != null &&
+        evidence.old.type == FuturesReferencePriceType.SETTLEMENT && evidence.old.tradingDate == evidence.boundary.referenceDate
+
     suspend fun records(root: String, volumeOnly: Boolean = false) = recordsFromSource(ledger(root).snapshot(), marketHost())
-        .filter { !volumeOnly || it.evidence.boundary.volume != null && it.evidence.old.type == FuturesReferencePriceType.SETTLEMENT }
+        .filter { !volumeOnly || it.isVolumeSettlement() }
+
+    fun diagnoseSettlements(directory: NativeTradovateDirectory, records: List<FuturesRollRecord>, trace: NativeHistoryTrace) {
+        trace.settlementSource = if (settlements === archive) "CME-DataMine-Final" else "CONFIGURED_PROVIDER"
+        for (roll in directory.timeline.observedRolls(now())) {
+            if (roll.volume != null && records.none { it.isVolumeSettlement() && it.evidence.boundary.matches(roll) }) {
+                val a = "${roll.old.broker.symbol}:${roll.referenceDate}"
+                val b = "${roll.next.broker.symbol}:${roll.referenceDate}"
+                if (a !in trace.settlementMissing && b !in trace.settlementMissing) trace.settlementMissing += "$a/$b"
+            }
+        }
+    }
 
     suspend fun refreshLedger(directory: NativeTradovateDirectory, through: Long, refreshLatest: Boolean,
         revalidateAt: Long? = null): List<FuturesRollRecord> {
@@ -146,10 +162,12 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
         val cache = raw.value
         val host = marketHost()
         fun applicable(records: List<FuturesRollRecord>) = recordsFromSource(records, host).filter { record ->
-            if (directory.volumeCheck != null) record.evidence.boundary.volume != null && record.evidence.old.type == FuturesReferencePriceType.SETTLEMENT
+            if (directory.volumeCheck != null) record.isVolumeSettlement()
             else record.evidence.boundary.volume == null
         }
         val existing = applicable(book.snapshot())
+        val trace = currentCoroutineContext()[NativeHistoryTrace]
+        trace?.settlementSource = if (settlements === archive) "CME-DataMine-Final" else "CONFIGURED_PROVIDER"
         val candidates = mutableListOf<FuturesRollEvidence>()
         val eligible = directory.timeline.boundaries.filter {
             it.effectiveAt <= through && directory.calendar.session(it.referenceDate)?.closesAt?.let { end -> end <= now() } == true
@@ -157,28 +175,27 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
         val targets = if (revalidateAt == null) eligible else eligible.filter { it.effectiveAt == revalidateAt }
         for (roll in targets) {
             val repair = revalidateAt != null || refreshLatest && roll == eligible.lastOrNull()
-            if (!repair && existing.any { it.evidence.boundary.matches(roll) }) continue
+            if (!repair && settlements !== archive && existing.any { it.evidence.boundary.matches(roll) }) continue
             if (roll.volume != null) {
-                val source = settlements ?: continue
-                val candidatesByDate = sequenceOf(roll.referenceDate) + directory.calendar.sessions.asReversed().asSequence()
-                    .filter { it.tradingDate != roll.referenceDate && it.closesAt <= roll.effectiveAt &&
-                        it.closesAt < minOf(roll.old.lastTradeAt, roll.next.lastTradeAt) }.map { it.tradingDate }
-                for (date in candidatesByDate) {
-                    val session = directory.calendar.session(date) ?: continue
-                    if (session.closesAt > roll.effectiveAt) continue
-                    suspend fun reference(month: DatedFuturesContract): FuturesReferenceQuote? {
-                        val quote = source.quote(month, date) ?: return null
-                        val sourceName = quote.dataSource?.takeIf(String::isNotBlank) ?: return null
-                        return quote.takeIf { it.contract == month.broker && it.tradingDate == date &&
-                            it.type == FuturesReferencePriceType.SETTLEMENT && it.observedAt in session.opensAt..now() &&
-                            (it.marketAvailableAt ?: it.observedAt) >= session.opensAt }
-                            ?.copy(dataSource = "$host/settlement/$sourceName")
-                    }
-                    val a = reference(roll.old) ?: continue
-                    val b = reference(roll.next) ?: continue
-                    if (a.dataSource != b.dataSource || a.session != b.session) continue
+                val date = roll.referenceDate
+                val session = directory.calendar.session(date) ?: continue
+                suspend fun reference(month: DatedFuturesContract): FuturesReferenceQuote? {
+                    val quote = try { settlements.quote(month, date) }
+                    catch (cancel: CancellationException) { throw cancel }
+                    catch (_: Exception) { null }
+                    val sourceName = quote?.dataSource?.takeIf(String::isNotBlank) ?: return null
+                    return quote.takeIf { it.contract == month.broker && it.tradingDate == date &&
+                        it.type == FuturesReferencePriceType.SETTLEMENT && it.observedAt in session.opensAt..now() &&
+                        (it.marketAvailableAt ?: it.observedAt) >= session.opensAt }
+                        ?.copy(dataSource = "$host/settlement/$sourceName")
+                }
+                val a = reference(roll.old)
+                val b = reference(roll.next)
+                if (a != null && b != null && a.dataSource == b.dataSource && a.session == b.session) {
                     if (cache === raw.value && marketHost() == host) candidates += FuturesRollEvidence(roll, a, b)
-                    break
+                } else {
+                    if (a == null || b != null) trace?.settlementMissing?.add("${roll.old.broker.symbol}:$date")
+                    if (b == null || a != null) trace?.settlementMissing?.add("${roll.next.broker.symbol}:$date")
                 }
                 continue
             }
@@ -230,7 +247,10 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
         val start = maxOf(from, rangeStart)
         val stop = minOf(end, rangeEnd, verifiedUntil, confirmedEnd)
         val records = committed ?: records(directory.registry.product.root)
-        trace?.directory(directory, records)
+        trace?.let {
+            diagnoseSettlements(directory, records, it)
+            it.directory(directory, records, time)
+        }
         trace?.bounds(rangeStart, rangeEnd, verifiedUntil, confirmedEnd, start, stop)
         if (start >= stop) {
             // Use verified month IDs to stage evidence even without a continuous timeline for the requested dates.

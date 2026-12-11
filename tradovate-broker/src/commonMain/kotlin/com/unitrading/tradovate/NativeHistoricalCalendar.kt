@@ -1,6 +1,8 @@
 package com.unitrading.tradovate
 
 import com.unitrading.broker.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.DateTimeUnit
@@ -87,7 +89,8 @@ private data class HistoricalCalendarFile(val host: String, val sessions: List<H
     val contracts: List<DatedFuturesContract>)
 
 /** Historical evidence is separate from the directory and hours used for live streams and orders. */
-internal class NativeHistoricalCalendar(private val store: CandleCacheStore, private val host: () -> String, private val now: () -> Long) {
+internal class NativeHistoricalCalendar(private val store: CandleCacheStore, private val host: () -> String,
+    private val now: () -> Long, private val archive: ArchivedNativeReferences = ArchivedNativeReferences(store)) {
     private val locks = Array(8) { Mutex() }
 
     private fun key(registry: FuturesContractRegistry, market: String) =
@@ -115,6 +118,14 @@ internal class NativeHistoricalCalendar(private val store: CandleCacheStore, pri
             val bank = merge(registry, market, previous, core.calendar.sessions + directory.calendar.sessions)
             val product = registry.product
             val at = now()
+            val imported = try { archive.hours(product).associateBy { it.date } }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {
+                currentCoroutineContext()[NativeHistoryTrace]?.directoryFailure = "HISTORICAL_ARCHIVE_INVALID"
+                emptyMap()
+            }
+            val closed = closedTradeDates + imported.values.filter { it.session == null }.map { it.date } -
+                imported.values.filter { it.session != null }.map { it.date }.toSet()
             val observed = bank.sessions.associateBy { it.session.tradingDate }
             val coreDates = core.calendar.sessions.associateBy(FuturesExchangeSession::tradingDate)
             val publicRule = mutableListOf<HistoricalSessionEvidence>()
@@ -126,17 +137,21 @@ internal class NativeHistoricalCalendar(private val store: CandleCacheStore, pri
                 val exchange = reviewedGlobexSession(product, date)?.takeIf { it.closesAt <= at }
                 val official = exchange?.let { HistoricalSessionEvidence(it, "CME-Globex", HISTORICAL_GLOBEX_REVISION) }
                 val live = coreDates[date]?.let { HistoricalSessionEvidence(it, "Tradovate-tradingSession", "v1") }
+                val archived = imported[date]?.let { row ->
+                    row.session?.let { HistoricalSessionEvidence(it, "CME-Globex-Official", row.revision) }
+                }
                 val evidence = when {
-                    date in closedTradeDates -> null
+                    date in closed -> null
+                    archived != null -> archived
                     date in combinedTradeDates.values || date == christmasEve -> official ?: live ?: observed[date]
                     else -> live ?: observed[date] ?: official
                 }
                 if (evidence != null) publicRule += evidence
-                else if (!weekend(date) && date !in closedTradeDates && date < historicalTradingDate(at)) unknown += date
+                else if (!weekend(date) && date !in closed && date < historicalTradingDate(at)) unknown += date
                 date = date.plus(1, DateTimeUnit.DAY)
             }
             // Keep evidence on both sides of a gap. Volume attribution decides what can join the timeline.
-            val sessions = (core.calendar.sessions.filter { it.tradingDate !in closedTradeDates } + publicRule.map { it.session })
+            val sessions = (core.calendar.sessions.filter { it.tradingDate !in closed } + publicRule.map { it.session })
                 .associateBy(FuturesExchangeSession::tradingDate).values
                 .sortedBy(FuturesExchangeSession::tradingDate)
             val conflicts = sessions.zipWithNext().filter { (left, right) -> left.closesAt > right.opensAt }

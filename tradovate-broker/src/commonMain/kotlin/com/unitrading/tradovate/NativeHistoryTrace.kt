@@ -11,7 +11,7 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Instant
 
-internal const val NATIVE_HISTORY_DIAGNOSTICS = "native-history-diagnostics-v1"
+const val NATIVE_HISTORY_DIAGNOSTICS = "native-history-diagnostics-v1"
 private val chicago = TimeZone.of("America/Chicago")
 
 private fun historyTime(time: Long?): JsonElement {
@@ -53,7 +53,7 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
 
     fun route(id: BrokerFuturesId?) { active = id }
 
-    fun directory(value: NativeTradovateDirectory, records: List<FuturesRollRecord>) {
+    fun directory(value: NativeTradovateDirectory, records: List<FuturesRollRecord>, asOf: Long) {
         val sessions = value.calendar.sessions
         val rolls = value.timeline.boundaries
         val missing = value.calendar.unknownTradingDates.sorted()
@@ -80,9 +80,19 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
                 put("effective", historyTime(roll.effectiveAt)); put("tradeDate", roll.referenceDate.toString())
                 put("oldVolume", roll.volume?.oldVolume); put("newVolume", roll.volume?.newVolume)
             }) })
-            put("ledgerRows", records.size)
-            put("ledgerFrom", historyTime(records.minOfOrNull { it.evidence.boundary.effectiveAt }))
-            put("ledgerThrough", historyTime(records.maxOfOrNull { it.evidence.boundary.effectiveAt }))
+            val ledger = rolls.mapNotNull { roll -> records.lastOrNull { it.evidence.boundary.matches(roll) } }
+            val basis = value.timeline.priceBasis(ledger, NativeFuturesMode.BACK_ADJUSTED, asOf)
+            put("settlements", buildJsonArray { for (record in ledger) add(buildJsonObject {
+                val evidence = record.evidence
+                put("old", evidence.old.contract.symbol); put("new", evidence.next.contract.symbol)
+                put("tradeDate", evidence.old.tradingDate.toString())
+                put("source", evidence.old.dataSource); put("revision", record.generation)
+                put("deltaMicros", evidence.difference)
+                put("cumulativeMicros", basis.offset(evidence.old.contract))
+            }) })
+            put("ledgerRows", ledger.size)
+            put("ledgerFrom", historyTime(ledger.minOfOrNull { it.evidence.boundary.effectiveAt }))
+            put("ledgerThrough", historyTime(ledger.maxOfOrNull { it.evidence.boundary.effectiveAt }))
         }
     }
 
