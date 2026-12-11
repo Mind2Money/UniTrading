@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal const val NATIVE_RAW_BAR_LIMIT = 150_000
+private val NATIVE_RAW_STAMP = Regex(""""contentStamp":"([0-9a-f]{1,16})"}$""")
 
 /** The provider's daily close and intraday ETH bars have distinct price bases. */
 internal data class NativeRawSeries(val contract: DatedFuturesContract, val marketHost: String, val frame: Timeframe) {
@@ -23,7 +24,8 @@ internal data class NativeRawSeries(val contract: DatedFuturesContract, val mark
     val legacy = "${id.symbol}#${id.contractId}" to frame
 }
 
-internal data class NativeRawSlice(val result: HistoricalRangeResult, val sourceRevision: String)
+internal data class NativeRawSlice(val result: HistoricalRangeResult, val sourceRevision: String, val diskStamp: String? = null,
+    val diskCoverage: List<CandleHistorySpan> = emptyList())
 
 internal enum class NativeCandleChange {
     LIVE_UPDATE, APPEND_BAR, HISTORICAL_INSERT, HISTORICAL_CORRECTION, HISTORICAL_DELETE, NO_CHANGE
@@ -84,13 +86,55 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
     private val download: suspend (DatedFuturesContract, Timeframe, Long, Long) -> HistoricalRangeResult) {
     // Bounded locks also coalesce overlapping chart, MTF and replay requests for the same raw series.
     private val locks = Array(32) { Mutex() }
-    private val legacy = CandleCache(store, "native-dated-v1-$brokerId", NATIVE_RAW_BAR_LIMIT, requireExplicitCoverage = true)
+    private val measured = object : CandleCacheStore {
+        override suspend fun read(key: String): String? {
+            val trace = currentCoroutineContext()[NativeHistoryTrace]
+            return store.read(key)?.also { if (trace != null) trace.diskReadBytes += it.length }
+        }
+        override suspend fun write(key: String, value: String) {
+            val trace = currentCoroutineContext()[NativeHistoryTrace]
+            store.write(key, value)
+            if (trace != null) trace.diskWriteBytes += value.length
+        }
+        override suspend fun update(key: String, transform: (String?) -> String?) {
+            val trace = currentCoroutineContext()[NativeHistoryTrace]
+            store.update(key) { before ->
+                if (trace != null) trace.diskReadBytes += before?.length ?: 0
+                transform(before)?.also { if (trace != null) trace.diskWriteBytes += it.length }
+            }
+        }
+    }
+    private val legacy = CandleCache(measured, "native-dated-v1-$brokerId", NATIVE_RAW_BAR_LIMIT, requireExplicitCoverage = true)
 
-    private fun cache(key: NativeRawSeries) = CandleCache(store, key.namespace, NATIVE_RAW_BAR_LIMIT,
-        key.contract.priceDecimals, key.provenance, requireExplicitCoverage = true)
+    private fun cache(key: NativeRawSeries) = CandleCache(measured, key.namespace, NATIVE_RAW_BAR_LIMIT,
+        key.contract.priceDecimals, key.provenance, requireExplicitCoverage = true, allowNonPositivePrices = signed(key), stampContent = true)
 
-    private fun pending(key: NativeRawSeries) = CandleCache(store, "${key.namespace}-pending", NATIVE_RAW_BAR_LIMIT,
-        key.contract.priceDecimals, "${key.provenance}/pending-v1", requireExplicitCoverage = true)
+    private fun pending(key: NativeRawSeries) = CandleCache(measured, "${key.namespace}-pending", NATIVE_RAW_BAR_LIMIT,
+        key.contract.priceDecimals, "${key.provenance}/pending-v1", requireExplicitCoverage = true, allowNonPositivePrices = signed(key))
+
+    private fun signed(key: NativeRawSeries) = nativeFuturesRule(key.contract.product.root)?.allowsNonPositiveHistory == true
+
+    suspend fun stamp(contract: DatedFuturesContract, frame: Timeframe): String? {
+        val key = datedSeries(contract, frame)
+        return lock(key).withLock { stamp(key, cache(key)) }
+    }
+
+    private suspend fun stamp(key: NativeRawSeries, cache: CandleCache): String? {
+        val trace = currentCoroutineContext()[NativeHistoryTrace]
+        return try {
+            trace.timed("rawIdentityRead") {
+                val storageKey = cache.storageKey(key.series)
+                val suffix = store.tail(storageKey, 64) ?: return@timed null
+                if (trace != null) trace.diskReadBytes += suffix.length
+                val persisted = NATIVE_RAW_STAMP.find(suffix)?.groupValues?.get(1)
+                persisted ?: store.read(storageKey)?.let {
+                    if (trace != null) trace.diskReadBytes += it.length
+                    nativeCacheDigest(it)
+                }
+            }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { null }
+    }
 
     private fun lock(key: NativeRawSeries) = locks[(key.provenance.hashCode() and Int.MAX_VALUE) % locks.size]
 
@@ -151,19 +195,19 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
     }
 
     suspend fun read(contract: DatedFuturesContract, frame: Timeframe, calendar: FuturesExchangeCalendar, span: CandleHistorySpan,
-        refresh: Boolean = false): NativeRawSlice {
+        refresh: Boolean = false, trackDiskIdentity: Boolean = false): NativeRawSlice {
         val key = datedSeries(contract, frame)
         val trace = currentCoroutineContext()[NativeHistoryTrace]
         return lock(key).withLock {
             val cache = cache(key)
             val time = now()
-            var saved = cache.history(key.series, time)
+            var saved = trace.timed("rawDiskRead") { cache.history(key.series, time) }
             val changes = NativeRawChangeBatch(key)
             fun recordRead(before: CachedCandleHistory, after: CachedCandleHistory, candles: List<Candle>, removed: Set<Long>, downloadedUntil: Long) {
                 val firstBar = minOf(publishedFrom(key), before.candles.firstOrNull()?.timeMs ?: Long.MAX_VALUE)
                 val firstCoverage = before.coverage.firstOrNull()?.start ?: Long.MAX_VALUE
                 // Extending before any known rows changes the disk snapshot without invalidating the visible tail.
-                val newPrefix = !refresh && span.end <= firstBar && downloadedUntil <= firstCoverage
+                val newPrefix = !refresh && downloadedUntil <= minOf(firstBar, firstCoverage)
                 changes.record(before, after, candles, removed, publishedThrough(key), newPrefix = newPrefix)
             }
             if (!refresh && saved.coverage.isEmpty()) {
@@ -185,7 +229,7 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
             try {
                 for (gap in gaps) {
                     val staged = if (refresh) null else staged(key, gap, time)
-                    val response = try { staged ?: download(contract, frame, gap.start, gap.end) }
+                    val response = try { staged ?: trace.timed("rawNetwork") { download(contract, frame, gap.start, gap.end) } }
                     catch (cancel: CancellationException) { throw cancel }
                     catch (error: Exception) { HistoricalRangeResult(emptyList(),
                         "${key.contract.broker.symbol} 历史读取失败 · ${safeMessage(error.message ?: "请重试")}") }
@@ -227,8 +271,8 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                             if (verifiedEnd > gap.start) {
                                 withContext(NonCancellable) {
                                     val accepted = valid.filter { it.timeMs < verifiedEnd }
-                                    val persisted = cache.saveVerifiedRanges(key.series, accepted,
-                                        listOf(CandleHistorySpan(gap.start, verifiedEnd)), removed, time)
+                                    val persisted = trace.timed("rawDiskWrite") { cache.saveVerifiedRanges(key.series, accepted,
+                                        listOf(CandleHistorySpan(gap.start, verifiedEnd)), removed, time) }
                                     if (persisted != null) {
                                         recordRead(saved, persisted, accepted, removed, verifiedEnd)
                                         saved = persisted
@@ -253,8 +297,14 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
             val stats = HistoricalRequestStatistics(requests, largestReply, cachedBars, downloadedBars)
             val status = if (complete && rows.isNotEmpty()) HistoricalRangeStatus.COMPLETE
                 else if (rows.isNotEmpty()) HistoricalRangeStatus.PARTIAL else HistoricalRangeStatus.RETRY
+            val diskStamp = if (trackDiskIdentity && persistedComplete && status == HistoricalRangeStatus.COMPLETE) stamp(key, cache) else null
+            val diskCoverage = if (diskStamp == null) emptyList() else saved.coverage.mapNotNull {
+                val start = maxOf(span.start, it.start)
+                val end = minOf(span.end, it.end)
+                if (start < end) CandleHistorySpan(start, end) else null
+            }
             NativeRawSlice(HistoricalRangeResult(rows, warning, status == HistoricalRangeStatus.COMPLETE && persistedComplete, stats, status = status),
-                "${key.provenance}:${saved.sourceRevision}:${rows.hashCode()}")
+                "${key.provenance}:${saved.sourceRevision}:${rows.hashCode()}", diskStamp, diskCoverage)
         }
     }
 

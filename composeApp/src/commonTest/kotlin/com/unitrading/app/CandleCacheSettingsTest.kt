@@ -104,6 +104,33 @@ class CandleCacheSettingsTest {
         assertNull(store.read(keys[2])); assertEquals("keep", store.read("account-data"))
     }
 
+    @Test fun continuousOnlyDeletionCountsUsageAndRejectsOldWritesWithoutDeletingDatedHistory() = runTest {
+        val store = MemorySnapshotStore()
+        val settings = CandleCacheSettings(store, 10_000)
+        val old = CrossAccountCandleCacheStore(settings.cacheStore.newSession(), "demo-42", "demo-shared")
+        val es = "native-continuous-v1-tradovate-demo-42-hash-index-45533121-60"
+        val chunk = "native-continuous-v1-tradovate-demo-42-hash-block-aa-45533121-60"
+        val nq = "native-continuous-v1-tradovate-demo-42-hash-index-4e513121-60"
+        val raw = "candles-v1-native-dated-v2-tradovate-demo-42-L1-45535a36-60"
+        listOf(es, chunk, nq, raw).forEach { old.write(it, "data") }
+        settings.refresh(CandleCacheProvider.TRADOVATE)
+        assertEquals(mapOf("ES1!" to 8L, "ESZ6" to 4L, "NQ1!" to 4L), settings.usage.value)
+        assertTrue(settings.clearContinuous(setOf("ES1!")))
+        old.update(es) { "stale index" }
+        old.write(chunk, "stale block")
+        assertNull(store.read(es))
+        assertNull(store.read(chunk))
+        assertEquals("data", store.read(raw))
+        assertEquals("data", store.read(nq))
+        val fresh = old.newSession()
+        fresh.write(es, "new index")
+        old.delete(es)
+        assertEquals("new index", store.read(es))
+        assertTrue(settings.clear(setOf("ESZ6"), CandleCacheProvider.TRADOVATE))
+        assertNull(store.read(raw))
+        assertNotNull(store.read(nq))
+    }
+
     @Test fun accountMigrationSharesCandlesButKeepsOtherStatePrivate() = runTest {
         class Store : CandleCacheStore {
             val values = mutableMapOf<String, String>()

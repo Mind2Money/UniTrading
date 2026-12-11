@@ -7,7 +7,11 @@ import kotlinx.serialization.Serializable
 enum class NativeFuturesMode { DISABLED, UNADJUSTED, BACK_ADJUSTED }
 
 data class NativeFuturesProductRule(val exchange: String, val primaryMonths: List<Int>, val lastTradeTime: LocalTime,
-    val allowsNonPositiveHistory: Boolean = false, val requiresFirstNotice: Boolean = false) {
+    val allowsNonPositiveHistory: Boolean = false, val requiresFirstNotice: Boolean = false,
+    val historyLookbackDays: Int = 120, val recentPrefetchDays: Int = historyLookbackDays,
+    val rollLookbackTradingDays: Int = 15) {
+    init { require(historyLookbackDays > 0 && recentPrefetchDays > 0 && rollLookbackTradingDays > 0) }
+
     fun isNextMonth(old: DatedFuturesContract, next: DatedFuturesContract): Boolean {
         val index = primaryMonths.indexOf(old.month)
         if (index < 0) return false
@@ -19,8 +23,8 @@ data class NativeFuturesProductRule(val exchange: String, val primaryMonths: Lis
 private val indexFutures = NativeFuturesProductRule("CME", listOf(3, 6, 9, 12), LocalTime(8, 30))
 private val nativeProducts = mapOf(
     "ES" to indexFutures, "NQ" to indexFutures, "MES" to indexFutures, "MNQ" to indexFutures,
-    "GC" to NativeFuturesProductRule("COMEX", listOf(2, 4, 6, 8, 10, 12), LocalTime(12, 30), requiresFirstNotice = true),
-    "CL" to NativeFuturesProductRule("NYMEX", (1..12).toList(), LocalTime(13, 30), allowsNonPositiveHistory = true),
+    "GC" to NativeFuturesProductRule("COMEX", listOf(2, 4, 6, 8, 10, 12), LocalTime(12, 30), requiresFirstNotice = true, historyLookbackDays = 150),
+    "CL" to NativeFuturesProductRule("NYMEX", (1..12).toList(), LocalTime(13, 30), allowsNonPositiveHistory = true, historyLookbackDays = 45),
 )
 val defaultNativeWatchSymbols = listOf("ES1!", "NQ1!", "GC1!", "CL1!")
 fun nativeFuturesRule(root: String) = nativeProducts[root]

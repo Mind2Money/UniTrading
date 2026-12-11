@@ -14,7 +14,11 @@ internal class DesktopWorkspaceSessionStore(
         key == "workspace-accounts-v1" || key == "indicators-v1" || key == "chart-views-v1" ||
         key.startsWith("chart-drawing") || key.matches(Regex("chart-[0-9a-f]+-.*"))
 
-    @Synchronized override fun read(key: String): String? = delegate.read(key)
+    override val atomicConcurrentReads get() = delegate.atomicConcurrentReads
+    override fun read(key: String): String? =
+        if (atomicConcurrentReads && !isWorkspace(key)) delegate.read(key) else synchronized(this) { delegate.read(key) }
+    override fun tail(key: String, limit: Int): String? =
+        if (atomicConcurrentReads && !isWorkspace(key)) delegate.tail(key, limit) else synchronized(this) { delegate.tail(key, limit) }
     @Synchronized override fun sizeBytes(key: String): Long? = delegate.sizeBytes(key)
     @Synchronized override fun keys(): List<String> = delegate.keys()
     @Synchronized override fun delete(key: String) { delegate.delete(key) }

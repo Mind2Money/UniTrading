@@ -1,5 +1,7 @@
 package com.unitrading.chart
 
+import kotlin.time.TimeSource
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -64,7 +66,8 @@ internal data class ChartPineInput(val bars: List<Candle>, val confirmed: Boolea
 internal val LocalChartPineState = staticCompositionLocalOf<ChartPineState?> { null }
 
 /** An open chart owns these workers even when another workspace is on screen. */
-internal class ChartPineState(private val scope: CoroutineScope) {
+internal class ChartPineState(private val scope: CoroutineScope,
+    private val nativeFirstCalculation: (String, Timeframe, Int, Long, Boolean) -> Unit = { _, _, _, _, _ -> }) {
     data class Context(val source: Any, val instrument: Instrument, val frame: Timeframe, val foreground: Int,
         val background: Int, val replay: String?, val regular: Boolean, val electronic: Boolean)
     data class Script(val id: String, val source: String, val inputs: Map<String, String>, val libraries: Map<String, String>)
@@ -145,7 +148,9 @@ internal class ChartPineState(private val scope: CoroutineScope) {
         val targetCache = PineTargetCache()
         val worker = Worker(limit, session.usesFootprint)
         publish(worker)
+        var measured = false
         feed.map { it.copy(chart = session.chartContext(it.chart)) }.distinctUntilChanged().collect { input ->
+            val started = TimeSource.Monotonic.markNow().takeIf { !measured && input.versions.chart != null && input.bars.isNotEmpty() }
             val next = pineWorkers.execute {
                 if (input.bars.isEmpty()) targetCache.clear()
                 val history = if (limit <= MAX_PINE_BARS) input.bars else pineChartWarmupSample(input.bars, input.warmup, limit)
@@ -168,6 +173,11 @@ internal class ChartPineState(private val scope: CoroutineScope) {
                 }
             }
             publish(worker.copy(run = next))
+            if (started != null && next.result != null) {
+                measured = true
+                nativeFirstCalculation(context.instrument.symbol, context.frame, input.bars.size,
+                    started.elapsedNow().inWholeMicroseconds, input.versions.chart?.cachedThrough != null)
+            }
         }
     }
 }

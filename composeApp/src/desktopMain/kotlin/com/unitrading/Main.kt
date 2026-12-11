@@ -54,6 +54,19 @@ class DesktopSnapshotStore(private val directory: Path = defaultDataDirectory())
         val file = directory.resolve("$key.json")
         return if (Files.exists(file)) Files.readString(file) else null
     }
+    override val atomicConcurrentReads = true
+    override fun tail(key: String, limit: Int): String? {
+        val file = directory.resolve("$key.json")
+        return try {
+            java.nio.channels.FileChannel.open(file, StandardOpenOption.READ).use { channel ->
+                val size = channel.size()
+                val buffer = java.nio.ByteBuffer.allocate(minOf(size, limit.toLong()).toInt())
+                channel.position(size - buffer.capacity())
+                while (buffer.hasRemaining() && channel.read(buffer) > 0) { /* Read the committed snapshot suffix. */ }
+                String(buffer.array(), 0, buffer.position(), Charsets.UTF_8)
+            }
+        } catch (_: java.nio.file.NoSuchFileException) { null }
+    }
     override fun sizeBytes(key: String): Long? = directory.resolve("$key.json").takeIf { Files.exists(it) }?.let(Files::size)
     override fun delete(key: String) { Files.deleteIfExists(directory.resolve("$key.json")) }
     override fun keys(): List<String> = if (!Files.isDirectory(directory)) emptyList() else Files.list(directory).use { entries ->

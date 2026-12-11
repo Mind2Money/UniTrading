@@ -1,5 +1,7 @@
 package com.unitrading.ui
 
+import kotlin.time.TimeSource
+
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateDpAsState
@@ -74,6 +76,8 @@ import com.unitrading.chart.pine.PineHistoryVersions
 import com.unitrading.chart.pine.pineSessionFeed
 import com.unitrading.tradovate.TradovateLogin
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -137,7 +141,7 @@ private fun displayedChartHistory(feed: BrokerPlugin, symbol: String, timeframe:
         if (snapshot != null) SessionResult(snapshot.candles, snapshot.notice, snapshot.version)
         else SessionResult(feed.history(symbol, source), native?.nativeChartNotice(symbol, source))
     }
-    if (!regular || current.version?.ready == false) return current
+    if (!regular || current.version?.ready == false && current.version.cachedThrough == null) return current
     return key(feed, symbol, timeframe) {
         val result by produceState(SessionResult(emptyList(), null), CandleSnapshotKey(current.candles), current.version) {
             val (bars, notice) = withContext(Dispatchers.Default) {
@@ -547,9 +551,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val skipConfirmation = tradingPreferences.skipConfirmation
         val chartPreferences by runtime.chartPreferences.preferences.collectAsState()
         val nativeMarket = chartFeed as? NativeContinuousMarket
-        LaunchedEffect(nativeMarket, chartPreferences.nativeFuturesMode, chartPreferences.nativeFuturesDemoOrders, plugin) {
+        LaunchedEffect(nativeMarket, chartPreferences.nativeFuturesMode, chartPreferences.nativeFuturesDemoOrders, plugin,
+            restoring, savedChart.lastTimeframe) {
             nativeMarket?.configureNativeFutures(chartPreferences.nativeFuturesMode,
                 chartPreferences.nativeFuturesDemoOrders && chartFeed === plugin)
+            restoring?.let { nativeMarket?.prepareNativeChartPreview(it, savedChart.lastTimeframe ?: Timeframe.M5) }
         }
         val rangeFeed = chartFeed as? RangeChartFeed
         var showRangeDiagnostics by remember(plugin) { mutableStateOf(false) }
@@ -1560,7 +1566,19 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val layerStates = remember(plugin) { mutableMapOf<String, ChartLayerState>() }
                 fun layersFor(id: String) = layerStates.getOrPut(id) { ChartLayerState(historyVisible) }
                 val chartView: @Composable (String, Modifier, Boolean) -> Unit = { chartId, m, shared ->
-                    val chartData = remember(openChartData, chartId) { openChartData.getOrPut(chartId) { OpenChartData(ChartPineState(scope)) } }
+                    val chartData = remember(openChartData, chartId) {
+                        openChartData.getOrPut(chartId) {
+                            OpenChartData(ChartPineState(scope) { nativeSymbol, nativeFrame, count, duration, cached ->
+                                scope.launch {
+                                    runtime.recordNativeChartPaging(buildJsonObject {
+                                        put("event", "nativeFirstPine")
+                                        put("symbol", nativeSymbol); put("timeframe", nativeFrame.id)
+                                        put("bars", count); put("durationUs", duration); put("cached", cached)
+                                    })
+                                }
+                            })
+                        }
+                    }
                     val active = chartId == workingChart
                     val chartWorkspace = workspaceOf(chartId)
                     val synchronization = if (shared && layoutOf(chartWorkspace).count > 1) {
@@ -1656,6 +1674,20 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val shownCandles = remember(CandleSnapshotKey(sessionResult.candles), sessionResult.version, olderHistory,
                         olderHistory?.older, displayedVersion) {
                         olderHistory?.displayed(sessionResult.candles, sessionResult.version) ?: sessionResult.candles
+                    }
+                    val firstPaintStarted = remember(olderHistory) { TimeSource.Monotonic.markNow() }
+                    var firstPaintLogged by remember(olderHistory) { mutableStateOf(false) }
+                    LaunchedEffect(olderHistory, shownCandles.isNotEmpty()) {
+                        if (continuous != null && !firstPaintLogged && shownCandles.isNotEmpty()) {
+                            withFrameNanos { }
+                            firstPaintLogged = true
+                            runtime.recordNativeChartPaging(buildJsonObject {
+                                put("event", "nativeFirstChartFrame")
+                                put("symbol", shownInstrument.symbol); put("timeframe", shownTimeframe.id)
+                                put("bars", shownCandles.size); put("durationUs", firstPaintStarted.elapsedNow().inWholeMicroseconds)
+                                put("cached", displayedVersion?.cachedThrough != null)
+                            })
+                        }
                     }
                     val pineVersions = PineHistoryVersions(displayedVersion,
                         localSecurity.mapNotNull { (period, value) -> value.version?.let { period to it } }.toMap(),
@@ -1794,7 +1826,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             showWatermark = chartPreferences.showChartWatermark,
                             tradingDayDivider = chartPreferences.tradingDayDivider,
                             chartTimeZone = chartPreferences.chartTimeZone,
-                            sessionNotice = sessionResult.notice.takeUnless { continuous != null && !historyReady && shownCandles.isNotEmpty() },
+                            sessionNotice = sessionResult.notice.takeUnless {
+                                continuous != null && !historyReady && sessionResult.version?.cachedThrough == null && shownCandles.isNotEmpty()
+                            },
                             historyNotice = rangeNotice ?: olderHistory?.notice,
                             onNeedEarlierHistory = requestOlder,
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),

@@ -17,6 +17,8 @@ interface NativeContinuousMarket {
     fun nativeChartSnapshot(symbol: String, frame: Timeframe, mode: NativeFuturesMode): NativeChartSnapshot? = null
     /** Current basis, also available during a temporary chart rebuild. */
     fun nativeHistoryVersion(symbol: String): NativeHistoryVersion? = null
+    /** Read-only chart seeding while the saved workspace's market symbol is being restored. */
+    fun prepareNativeChartPreview(symbol: String, frame: Timeframe) {}
     suspend fun nativeRollRecords(symbol: String): List<FuturesRollRecord> = emptyList()
     suspend fun nativeRevalidateRoll(symbol: String, effectiveAt: Long): FuturesRollRecord? = null
     suspend fun nativeHistory(symbol: String, frame: Timeframe, from: Long, until: Long, includeRetired: Boolean = false): NativeFuturesHistory? = null
@@ -34,6 +36,7 @@ data class NativeHistoryVersion(
     val sourceRevisionFingerprint: Long = 0,
     val marketSource: String? = null,
     val coverageStart: Long? = null,
+    val cachedThrough: Long? = null,
 ) {
     fun priceBasis() = NativeHistoryPriceBasis(seriesId, marketSource, rollGeneration,
         historyRevision, ledgerRevision, adjustmentMode)

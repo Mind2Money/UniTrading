@@ -19,6 +19,8 @@ import kotlin.random.Random
 
 interface SnapshotStore {
     fun read(key: String): String?
+    fun tail(key: String, limit: Int): String? = read(key)?.takeLast(limit)
+    val atomicConcurrentReads: Boolean get() = false
     fun write(key: String, value: String)
     fun keys(): List<String> = emptyList()
     fun sizeBytes(key: String): Long? = read(key)?.encodeToByteArray()?.size?.toLong()
@@ -189,7 +191,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
                         val before = related
                         for (plugin in plugins) related = plugin.relatedChartSymbols(related)
                     } while (related != before)
-                    related
+                    candleCacheSettings.cacheStore.relatedNativeCacheSymbols(related)
                 }
                 if (!candleCacheSettings.clear(effective, provider)) return@withStableConnections false
                 candleResetRevision.value = candleResetRevision.value.next(effective, provider)
@@ -203,6 +205,17 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
             }
         }
     }
+    suspend fun clearNativeContinuousCache(selection: Set<String>?): Boolean = candleReset.withLock {
+        withContext(NonCancellable) {
+            savedLogins.withStableConnections {
+                if (!candleCacheSettings.clearContinuous(selection)) return@withStableConnections false
+                registry.plugins.filter { candleCacheProviderForBroker(it.descriptor.id) == CandleCacheProvider.TRADOVATE }
+                    .forEach { it.clearNativeContinuousCache(selection) }
+                true
+            }
+        }
+    }
+
     /**
      * Trims the trades cached for the analytics page as the runtime is created, in the background, whatever the start
      * shows next: the license screen, the login page or a login that never updates the cache. Declared last, so the file

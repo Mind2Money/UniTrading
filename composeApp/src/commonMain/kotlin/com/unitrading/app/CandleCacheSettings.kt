@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
+import com.unitrading.tradovate.NATIVE_CONTINUOUS_CACHE_PREFIX
 
 enum class CandleCacheProvider { TRADOVATE, RITHMIC }
 
@@ -13,10 +14,12 @@ internal fun candleCacheProviderForBroker(id: String): CandleCacheProvider? = wh
     else -> null
 }
 
+internal fun isNativeContinuousCacheKey(key: String) = key.startsWith(NATIVE_CONTINUOUS_CACHE_PREFIX)
+
 internal fun candleCacheProviderForKey(key: String): CandleCacheProvider? = when {
     key.startsWith("candles-v1-rithmic-") || key.startsWith("candles-v1-rth-chi0830-1515-v1-rithmic-") ||
         key.startsWith("range-candles-v1-rithmic-") -> CandleCacheProvider.RITHMIC
-    key.startsWith("candles-v1-v2-") || key.startsWith("candles-v1-rth-chi0830-1515-v1-") ||
+    isNativeContinuousCacheKey(key) || key.startsWith("candles-v1-v2-") || key.startsWith("candles-v1-rth-chi0830-1515-v1-") ||
         key.startsWith("candles-v1-native-dated-v1-tradovate-") || key.startsWith("candles-v1-native-dated-v2-tradovate-") ||
         key.startsWith("candles-v1-tradovate-") || key.startsWith("range-candles-v1-tradovate-") -> CandleCacheProvider.TRADOVATE
     else -> null
@@ -64,6 +67,13 @@ class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int, va
     } catch (cancel: CancellationException) { throw cancel }
     catch (_: Exception) { error.value = "部分缓存无法删除，请重试。"; false }
 
+    suspend fun clearContinuous(selection: Set<String>?): Boolean = try {
+        cacheStore.deleteContinuous(selection)
+        refresh(CandleCacheProvider.TRADOVATE)
+        true
+    } catch (cancel: CancellationException) { throw cancel }
+    catch (_: Exception) { error.value = "连续合约缓存清理失败，请重试。"; false }
+
     companion object {
         const val KEY = "candle-cache-settings-v1"
     }
@@ -71,7 +81,7 @@ class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int, va
 
 /** CandleCache keys end in a UTF-8 symbol encoded as hex, followed by the timeframe id. */
 internal fun symbolForCacheKey(key: String): String? {
-    if (!key.startsWith("candles-v1-") && !key.startsWith("range-candles-v1-")) return null
+    if (!key.startsWith("candles-v1-") && !key.startsWith("range-candles-v1-") && !isNativeContinuousCacheKey(key)) return null
     val pieces = key.split('-')
     if (pieces.size < 4) return null
     val hex = pieces[pieces.lastIndex - 1]

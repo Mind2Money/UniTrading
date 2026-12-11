@@ -10,6 +10,7 @@ import kotlinx.serialization.json.*
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Instant
+import kotlin.time.TimeSource
 
 const val NATIVE_HISTORY_DIAGNOSTICS = "native-history-diagnostics-v1"
 private val chicago = TimeZone.of("America/Chicago")
@@ -48,8 +49,12 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
     var directoryFailure: String? = null
     var timelineDecision: String? = null
     var dailyEvaluated = false
+    val durationsUs = linkedMapOf<String, Long>()
+    var restRequests = 0
+    var diskReadBytes = 0L
+    var diskWriteBytes = 0L
     private val volumeWindows = mutableListOf<JsonObject>()
-    private val extendedMonths = linkedSetOf<Long>()
+    private val extendedMonths = linkedMapOf<Long, Int>()
     val discoveryFailures = linkedMapOf<String, String>()
 
     fun route(id: BrokerFuturesId?) { active = id }
@@ -62,7 +67,7 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
         }
     }
 
-    fun extendedMonth(month: DatedFuturesContract) { extendedMonths += month.broker.contractId }
+    fun extendedMonth(month: DatedFuturesContract, windowDays: Int) { extendedMonths[month.broker.contractId] = windowDays }
 
     fun directory(value: NativeTradovateDirectory, records: List<FuturesRollRecord>, asOf: Long) {
         val sessions = value.calendar.sessions
@@ -144,16 +149,27 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
         put("from", historyTime(from)); put("until", historyTime(until)); put("marketHost", source)
         put("mode", mode?.name); put("activeContract", active?.symbol); put("activeContractId", active?.contractId)
         put("reference", reference ?: JsonNull); put("bounds", limits ?: JsonNull)
+        put("durationUs", JsonObject(durationsUs.mapValues { JsonPrimitive(it.value) }))
+        put("restRequests", restRequests); put("diskReadBytes", diskReadBytes); put("diskWriteBytes", diskWriteBytes)
         put("directoryFailure", directoryFailure)
         put("timelineDecision", timelineDecision); put("adjustmentBasis", "DAILY_CLOSE")
         put("volumeWindows", JsonArray(volumeWindows))
-        put("extended120DayMonthIds", JsonArray(extendedMonths.map(::JsonPrimitive)))
+        put("extended120DayMonthIds", JsonArray(extendedMonths.filterValues { it == 120 }.keys.map(::JsonPrimitive)))
+        put("extendedMonthLookbacks", JsonObject(extendedMonths.mapKeys { it.key.toString() }.mapValues { JsonPrimitive(it.value) }))
         put("monthFailures", JsonObject(discoveryFailures.mapValues { JsonPrimitive(it.value) }))
         put("mdGetChartSent", requestsSent > 0); put("mdGetChartRequests", requestsSent); put("requestDetails", JsonArray(downloads))
         put("rawReturned", rawReturned); put("rawBars", rawBars); put("pendingBars", pendingBars); put("cachedBars", cachedBars)
         put("calendarFiltered", calendarFiltered); put("unattributed", unattributed); put("adjustmentFiltered", adjustmentFiltered)
         put("published", published); put("outcome", outcome)
     }
+}
+
+/** Measures the suspended stage, including existing pacing and I/O. Nested stages are reported separately. */
+internal inline fun <T> NativeHistoryTrace?.timed(stage: String, block: () -> T): T {
+    if (this == null) return block()
+    val started = TimeSource.Monotonic.markNow()
+    try { return block() }
+    finally { durationsUs[stage] = (durationsUs[stage] ?: 0L) + started.elapsedNow().inWholeMicroseconds }
 }
 
 internal class NativeHistoryLogs(private val store: CandleCacheStore?) {

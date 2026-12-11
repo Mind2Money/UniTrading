@@ -36,6 +36,12 @@ internal class CrossAccountCandleCacheStore(
         delegate.update(target) { current -> transform(current ?: legacy) }
     }
 
+    override suspend fun tail(key: String, limit: Int): String? =
+        if (shared(key) == key) delegate.tail(key, limit) else read(key)?.takeLast(limit)
+
+    override suspend fun keys(prefix: String) = delegate.keys(prefix)
+    override suspend fun delete(key: String) = delegate.delete(shared(key))
+
     override suspend fun newSession(): CandleCacheStore =
         CrossAccountCandleCacheStore(delegate.newSession(), accountNamespace, sharedNamespace)
 }

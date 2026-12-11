@@ -80,13 +80,13 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
 
     fun displayed(recent: List<Candle>, version: NativeHistoryVersion? = null): List<Candle> {
         val matching = native == null || version?.ready == true && version.priceBasis() == displayedBasis
-        val available = if (matching && recent.isNotEmpty()) recent else previous
+        val available = if ((matching || previous.isEmpty() && version?.cachedThrough != null) && recent.isNotEmpty()) recent else previous
         return if (older.isEmpty()) available else mergeCandleHistory(older, available)
     }
 
     fun displayedVersion(version: NativeHistoryVersion?): NativeHistoryVersion? =
         if (native == null || version?.ready == true && version.priceBasis() == displayedBasis) version
-        else previousVersion
+        else previousVersion ?: version?.takeIf { it.cachedThrough != null }
 
     /** Observe publications after composition. A transient rebuild leaves the last coherent display intact. */
     fun observeRecent(candles: List<Candle>, version: NativeHistoryVersion?) {

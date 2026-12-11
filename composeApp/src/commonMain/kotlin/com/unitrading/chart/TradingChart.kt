@@ -329,7 +329,8 @@ fun TradingChart(
         activeIndicators.filter { it.kind == IndicatorKind.PINE }.map { it.id }.toSet()
     }
     // Replay may reveal a partial higher-timeframe bar; its clock must not mark that bar confirmed.
-    val pineRealtime = chrome.replayAxisSession != null || environment != BrokerEnvironment.LOCAL_DEMO || quote != null
+    val pineRealtime = chrome.pineHistoryVersions.chart?.cachedThrough == null &&
+        (chrome.replayAxisSession != null || environment != BrokerEnvironment.LOCAL_DEMO || quote != null)
     // Another pane's status quote cannot confirm this symbol's candle.
     val pineClock = chrome.pineReplayTime ?: quote?.timeMs
     val pineConfirmed = pineLastBarConfirmed(candles.lastOrNull(), timeframe, pineClock, pineRealtime,

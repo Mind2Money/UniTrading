@@ -10,9 +10,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import kotlin.math.abs
 import kotlin.time.Clock
+import kotlin.time.Instant
 import kotlin.time.TimeSource
 
 /** Initial history depth and cache window: twice the largest indicator period (1000). */
@@ -111,14 +113,16 @@ class TradovateBroker(
         val coverageStart: Long?)
     private data class NativeView(val basis: NativeViewBasis, val builtAt: Long, val raw: List<Candle>, val adjusted: List<Candle>,
         val adjustmentComplete: Boolean, val warning: String?, val sourceFingerprint: Long,
-        val lastSourceBar: Long?, val missing: List<CandleHistorySpan>)
+        val lastSourceBar: Long?, val missing: List<CandleHistorySpan>, val defaultReady: Boolean)
     private data class NativeStream(val key: NativeRawSeries, val calendar: FuturesExchangeCalendar, val socket: TradovateSocket,
         val liveOnly: Boolean)
     private data class NativeStreamBars(val stream: NativeStream, val candles: List<Candle>, val archivedThrough: Long = -1)
     private data class NativeArchive(val stream: NativeStream, val candles: List<Candle>, val repairs: Map<Long, Candle?>)
+    private data class CachedNativeView(val series: NativeCacheSeries, val contract: DatedFuturesContract, val preview: NativeCachedPreview)
     private data class NativePublication(val routes: Map<String, NativeRoute> = emptyMap(),
         val views: Map<Pair<String, Timeframe>, NativeView> = emptyMap(),
-        val live: Map<Pair<String, Timeframe>, NativeStreamBars> = emptyMap())
+        val live: Map<Pair<String, Timeframe>, NativeStreamBars> = emptyMap(),
+        val previews: Map<Pair<String, Timeframe>, CachedNativeView> = emptyMap())
     private val nativeConfig = MutableStateFlow(NativeConfig(NativeFuturesMode.DISABLED, false))
     private val nativePublication = MutableStateFlow(NativePublication())
     private val nativeStreams = MutableStateFlow<Map<Pair<String, Timeframe>, NativeStream>>(emptyMap())
@@ -130,7 +134,9 @@ class TradovateBroker(
     private var nativeGeneration = 0L
     private val nativeReviews = mutableMapOf<String, Job>()
     private val nativeBuilders = mutableMapOf<Pair<String, Timeframe>, Job>()
+    private val nativePreviewAttempts = mutableSetOf<Pair<String, Timeframe>>()
     private val nativeFetchSlots = Semaphore(2)
+    private val nativeCacheWriteSlots = Semaphore(2)
     private val nativeHistoryExpansion = Array(8) { Mutex() }
     private val nativeHistoryLogs = NativeHistoryLogs(candleCacheStore)
     private var nativeChartIntents = emptyList<Pair<String, Timeframe>>()
@@ -138,7 +144,7 @@ class TradovateBroker(
     private val nativeData by lazy {
         candleCacheStore?.let { store -> TradovateNativeHistory(store, descriptor.id, now, { credentials.hosts.market },
             credentials.environment.marketHost, publishedThrough = ::nativePublishedThrough,
-            publishedFrom = ::nativePublishedFrom, onHistoryChanged = ::publishNativeHistoryChange) { month, frame, from, until ->
+            publishedFrom = ::nativePublishedFrom, onHistoryChanged = ::publishNativeHistoryChange, continuousCapacity = chartCacheCapacity) { month, frame, from, until ->
             datedHistoricalRange(month.broker.symbol, frame, from, until, month.broker.contractId)
         } }
     }
@@ -721,14 +727,53 @@ class TradovateBroker(
                     nativeBuilders.clear()
                     nativeRetry.clear()
                     nativeViewRetry.clear()
+                    nativePreviewAttempts.clear()
                     nativeErrors.value = emptyMap()
                     nativePublication.value = if (mode == NativeFuturesMode.DISABLED) NativePublication()
-                        else nativePublication.value.copy(views = emptyMap())
+                        else nativePublication.value.copy(views = emptyMap(), previews = nativePublication.value.previews.filterValues {
+                            it.preview.mode == mode.name
+                        })
                     rebuild()
                 }
             }
+            nativeChartIntents.forEach { (symbol, frame) -> prepareNativeChartPreview(symbol, frame) }
             applyNativeChartTargets()
             refreshNativeTargets()
+        }
+    }
+
+    private fun nativeCacheSeries(symbol: String, frame: Timeframe) =
+        NativeCacheSeries(descriptor.id, "${credentials.hosts.api}/${credentials.hosts.market}", symbol, frame)
+
+    override fun prepareNativeChartPreview(symbol: String, frame: Timeframe) {
+        if (nativeFuturesProduct(symbol) == null || stopped) return
+        val mode = nativeConfig.value.mode
+        if (mode == NativeFuturesMode.DISABLED) return
+        val engine = nativeData ?: return
+        val key = symbol to frame
+        val source = nativeCacheSeries(symbol, frame)
+        scope.launch {
+            val wanted = lock.withLock { nativeConfig.value.mode == mode && nativePreviewAttempts.add(key) }
+            if (!wanted) return@launch
+            val end = now()
+            traceHistory(symbol, frame, (end - frame.millis * NATIVE_PREVIEW_BARS).coerceAtLeast(0), end, "continuous-preview") { trace ->
+                trace.mode = mode
+                val cycle = engine.cacheCycle(source)
+                val index = cycle.index
+                val preview = index?.let { cycle.cache.preview(it, mode, end) }
+                trace.outcome = "CONTINUOUS_CACHE_MISS"
+                if (index == null || preview == null) return@traceHistory
+                lock.withLock {
+                    if (stopped || nativeConfig.value.mode != mode || nativeCacheSeries(symbol, frame) != source ||
+                        !engine.isCurrent(cycle) || cacheResetState.value.active || nativePublication.value.views.containsKey(key)) return@withLock
+                    val state = nativePublication.value
+                    val previews = state.previews + (key to CachedNativeView(source, index.active, preview))
+                    nativePublication.value = state.copy(previews = previews.entries.toList().takeLast(32).associate { it.toPair() })
+                    trace.published = preview.candles.size
+                    trace.outcome = "CONTINUOUS_CACHE_FIRST_DISPLAY"
+                    if (instruments.none { it.symbol == symbol }) rebuild() else publish()
+                }
+            }
         }
     }
 
@@ -808,11 +853,11 @@ class TradovateBroker(
         currentCoroutineContext()[NativeHistoryTrace]?.let { return action(it) }
         val trace = NativeHistoryTrace(symbol, frame, from, until, stage, credentials.hosts.market)
         return withContext(trace) {
-            try { action(trace) }
+            try { trace.timed("total") { action(trace) } }
             catch (cancel: CancellationException) { trace.outcome = "CANCELLED"; throw cancel }
             catch (error: Exception) { trace.outcome = "FAILED"; throw error }
             finally {
-                if (stage != "live-check" || trace.requestsSent > 0 || trace.dailyEvaluated || trace.outcome == "FAILED")
+                if (stage != "live-check" || trace.requestsSent > 0 || trace.restRequests > 0 || trace.dailyEvaluated || trace.outcome == "FAILED")
                     withContext(NonCancellable) { runCatching { nativeHistoryLogs.save(trace) } }
             }
         }
@@ -831,7 +876,7 @@ class TradovateBroker(
     }
 
     private suspend fun readNativeHistory(symbol: String, frame: Timeframe, from: Long, until: Long,
-        includeRetired: Boolean, trace: NativeHistoryTrace): NativeFuturesHistory? {
+        includeRetired: Boolean, trace: NativeHistoryTrace, cycle: NativeCacheCycle? = null): NativeFuturesHistory? {
         val root = nativeFuturesProduct(symbol) ?: return null
         val data = nativeData ?: return null
         val first = nativeRoute(root) ?: return null
@@ -855,6 +900,7 @@ class TradovateBroker(
                 }
                 val expanded = reviewed.timeline
                 val previous = current.chartDirectory.timeline
+                if (expanded.matches(previous)) return@withLock
                 val checked = now()
                 if (expanded.firstSession?.opensAt?.let { it <= (previous.firstSession?.opensAt ?: 0L) } != true ||
                     expanded.at(checked)?.broker != previous.at(checked)?.broker ||
@@ -890,7 +936,9 @@ class TradovateBroker(
         suspend fun read(current: NativeViewBasis): NativeFuturesHistory? {
             val version = nativeVersion(symbol, route, current, route.mode, true)
             val result = nativeFetchSlots.withPermit {
-                data.history(route.chartDirectory, frame, from, until, includeRetired, route.chartRecords)
+                trace.timed("sourceHistory") {
+                    data.history(route.chartDirectory, frame, from, until, includeRetired, route.chartRecords, cycle)
+                }
             }
             return result.takeIf { nativeRoute(root)?.let { nativeBasis(root, it) } == current && root !in nativeRepairsPending.value }
                 ?.copy(rawHistoryRevision = current.historyRevision, warning = expansionWarning ?: result.warning, nativeVersion = version)
@@ -938,7 +986,37 @@ class TradovateBroker(
         }
     }
 
-    private suspend fun nativeDirectory(root: String): NativeTradovateDirectory {
+    @Serializable
+    private data class NativeDirectoryMetadata(val source: TradovateHosts, val checked: Long, val id: Long,
+        val product: JsonObject, val exchange: String, val currency: String, val maturities: List<JsonObject>, val contracts: List<JsonObject>)
+
+    private suspend fun nativeDirectory(root: String, allowMetadataCache: Boolean): NativeTradovateDirectory {
+        val source = credentials.hosts
+        val key = "native-directory-v1-${descriptor.id}-${nativeCacheDigest(source.api + "/" + source.market)}-$root"
+        val trace = currentCoroutineContext()[NativeHistoryTrace]
+        suspend fun rows(path: String) = rest("GET", path).jsonArray.map { it.jsonObject }
+        suspend fun confirm(meta: NativeDirectoryMetadata): NativeTradovateDirectory {
+            val groups = meta.maturities.map { requireNotNull(it.long("id")) }.chunked(50)
+            val marketSessions = groups.flatMap { rows("tradingSession/ldeps?masterids=${it.joinToString(",")}") }
+            check(credentials.hosts == source)
+            return nativeTradovateDirectory(descriptor.id, root, meta.id, meta.exchange, now(), meta.product,
+                meta.maturities, meta.contracts, marketSessions, meta.currency)
+        }
+        if (allowMetadataCache) {
+            val cached = try {
+                trace.timed("directoryDiskRead") { candleCacheStore?.read(key) }?.let {
+                    if (trace != null) trace.diskReadBytes += it.length
+                    Json.decodeFromString<NativeDirectoryMetadata>(it)
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { null }
+            if (cached?.source == source && now() - cached.checked in 0 until 6 * 3_600_000L &&
+                cached.maturities.size in 1..200 && cached.contracts.isNotEmpty()) {
+                try { return confirm(cached) }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { /* Retry verification with a fresh directory. */ }
+            }
+        }
         var marketProduct = lock.withLock { continuousRoutes["@$root"]?.productId }
         if (marketProduct == null) {
             val product = rest("GET", "product/find?name=${root.encodeURLParameter()}").jsonObject
@@ -950,14 +1028,19 @@ class TradovateBroker(
         val currencyId = requireNotNull(product.long("currencyId"))
         val currency = rest("GET", "currency/item?id=$currencyId").jsonObject
         require(currency.long("id") == currencyId)
-        suspend fun rows(path: String) = rest("GET", path).jsonArray.map { it.jsonObject }
         val maturities = rows("contractMaturity/deps?masterid=$id")
         require(maturities.size in 1..200) { "券商月份目录不完整或超出核实范围" }
         val groups = maturities.map { requireNotNull(it.long("id")) }.chunked(50)
         val contracts = groups.flatMap { rows("contract/ldeps?masterids=${it.joinToString(",")}") }
-        val marketSessions = groups.flatMap { rows("tradingSession/ldeps?masterids=${it.joinToString(",")}") }
-        return nativeTradovateDirectory(descriptor.id, root, id, requireNotNull(exchange), now(), product,
-            maturities, contracts, marketSessions, requireNotNull(currency.str("name")))
+        val meta = NativeDirectoryMetadata(source, now(), id, product, requireNotNull(exchange), requireNotNull(currency.str("name")), maturities, contracts)
+        val confirmed = confirm(meta)
+        try {
+            val text = Json.encodeToString(meta)
+            trace.timed("directoryDiskWrite") { candleCacheStore?.write(key, text) }
+            if (trace != null && candleCacheStore != null) trace.diskWriteBytes += text.length
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { /* The verified market directory can still be used. */ }
+        return confirmed
     }
 
     private suspend fun nativeLookupMonth(directory: NativeTradovateDirectory, delivery: NativeDelivery): NativeTradovateDirectory {
@@ -1048,8 +1131,8 @@ class TradovateBroker(
     private suspend fun prepareNative(root: String, socket: TradovateSocket, config: NativeConfig, force: Boolean,
         trace: NativeHistoryTrace) {
         val data = requireNotNull(nativeData) { "持久化行情缓存不可用" }
-        val reference = nativeDirectory(root)
-        val directory = data.liveVolumes(reference, force, ::nativeLookupMonth)
+        val reference = trace.timed("directory") { nativeDirectory(root, allowMetadataCache = !force && !config.demoOrders) }
+        val directory = trace.timed("activeReview") { data.liveVolumes(reference, force, ::nativeLookupMonth) }
         val checked = now()
         val timeline = directory.timeline
         val active = timeline.observedContract(checked)
@@ -1059,7 +1142,7 @@ class TradovateBroker(
         val allowedUntil = listOfNotNull(directory.registry.validUntil, active?.lastTradeAt, cut,
             active?.newOrderUntil?.takeIf { config.demoOrders && orderEligible },
             directory.calendar.sessions.firstOrNull { it.closesAt > checked }?.closesAt).min()
-        val records = data.refreshLedger(directory, checked, force)
+        val records = trace.timed("rollLedger") { data.refreshLedger(directory, checked, force) }
         trace.route(active?.broker)
         trace.directory(directory, records, checked)
         trace.dailyEvaluated = directory.volumeCheck?.dailyEvaluated == true
@@ -1124,72 +1207,107 @@ class TradovateBroker(
             for (series in targets) {
                 val root = nativeFuturesProduct(series.first) ?: continue
                 val route = nativeRoute(root) ?: continue
-                if (nativeData == null) continue
+                val engine = nativeData ?: continue
                 val frame = series.second
                 val basis = nativeBasis(root, route)
                 val current = retained[series]?.takeIf { it.basis == basis }
                 val live = route.status.active?.let { state.live[it.symbol to nativeSourceFrame(frame)] }.let { it?.candles.orEmpty() }
                 val buffered = live.size - lowerBound(live, (current?.lastSourceBar ?: -1L) + 1)
-                val needsReload = current == null || buffered > 384 || current.warning != null && now() - current.builtAt > 60_000L
+                val needsReload = current?.defaultReady != true || buffered > 384 || current.warning != null && now() - current.builtAt > 60_000L
                 val retry = nativeViewRetry[series]
-                if (!needsReload || root in nativeRepairsPending.value || nativeBuilders[series]?.isActive == true ||
+                if (!needsReload || root in nativeRepairsPending.value || cacheResetState.value.active || nativeBuilders[series]?.isActive == true ||
                     retry?.let { it.first == basis && now() < it.second } == true) continue
                 nativeViewRetry[series] = basis to (now() + 20_000L)
                 nativeBuilders[series] = scope.launch {
                     try {
                         val end = now()
+                        val rule = requireNotNull(nativeFuturesRule(root))
                         val maxSpan = NATIVE_RAW_BAR_LIMIT.toLong() * nativeSourceFrame(frame).millis
-                        val requestedStart = (end - minOf(maxSpan, frame.millis * keepBars * 3L, 120 * Timeframe.D1.millis)).coerceAtLeast(0L)
+                        val requestedStart = (end - minOf(maxSpan, frame.millis * keepBars * 3L,
+                            rule.recentPrefetchDays * Timeframe.D1.millis)).coerceAtLeast(0L)
                         val firstKnown = route.chartDirectory.timeline.firstSession?.let {
                             if (frame.isDaily) nativeDateStamp(it.tradingDate) else it.opensAt
                         } ?: requestedStart
                         val start = maxOf(requestedStart, firstKnown).coerceAtMost(end - 1)
-                        traceHistory(series.first, frame, start, end, "recent") { trace ->
-                            trace.route(route.status.active)
-                            trace.mode = route.mode
-                            val data = readNativeHistory(series.first, frame, start, end, false, trace) ?: return@traceHistory
-                            val currentRoute = nativeRoute(root)?.takeIf {
-                                it.status.generation == route.status.generation && it.chartDirectory.timeline === data.timeline &&
-                                    it.chartRecords === data.records
-                            } ?: return@traceHistory
-                            val renderedBasis = nativeBasis(root, currentRoute)
-                            if (renderedBasis.historyRevision != data.rawHistoryRevision) return@traceHistory
-                            val (raw, adjusted) = withContext(Dispatchers.Default) {
-                                data.project(frame, NativeFuturesMode.UNADJUSTED, end) to data.project(frame, NativeFuturesMode.BACK_ADJUSTED, end)
-                            }
-                            val projection = if (route.mode == NativeFuturesMode.BACK_ADJUSTED) adjusted else raw
-                            trace.rawBars = data.sourceBars.size
-                            trace.adjustmentFiltered = projection.missingAdjustmentBars
-                            trace.unattributed += projection.unmatchedContractBars
-                            trace.outcome = "STALE_VIEW"
-                            lock.withLock {
-                                if (nativeRoute(root)?.let { nativeBasis(root, it) } == renderedBasis && series in nativeChartIntents && root !in nativeRepairsPending.value) {
-                                    val fresh = nativePublication.value
-                                    // A routine tail rebuild can include more confirmed candles from the same source.
-                                    // Historical edits (including backfill) change the basis before a view can publish.
-                                    val previous = fresh.views[series]?.takeIf { it.basis == renderedBasis && it.lastSourceBar != null }
-                                    val fingerprint = previous?.sourceFingerprint ?: data.sourceRevisionFingerprint
-                                    val view = NativeView(renderedBasis, end,
-                                        raw.candles.takeLast(keepBars), adjusted.candles.takeLast(keepBars),
-                                        adjusted.adjustmentComplete, data.warning, fingerprint,
-                                        data.sourceBars.lastOrNull()?.candle?.timeMs, data.missing)
-                                    nativePublication.value = fresh.copy(views = fresh.views + (series to view))
-                                    trace.published = minOf(projection.candles.size, keepBars)
-                                    trace.outcome = when {
-                                        !projection.adjustmentComplete -> "MISSING_ADJUSTMENT"
-                                        data.missing.isNotEmpty() -> "MISSING_HISTORY"
-                                        else -> "PUBLISHED"
-                                    }
-                                    publish()
-                                }
-                            }
-                        }
+                        val visibleStart = maxOf(start, end - 2L * minOf(keepBars, 128) * frame.millis)
+                        val preview = state.previews[series]
+                        if (current == null && preview == null && visibleStart > start && keepBars > NATIVE_PREVIEW_BARS)
+                            buildNativeView(engine, series, root, visibleStart, end, keepBars, false)
+                        buildNativeView(engine, series, root, start, end, keepBars, true)
                     } catch (cancel: CancellationException) { throw cancel }
                     catch (_: Exception) { /* Bounded maintenance retry. */ }
                     finally {
                         val owner = currentCoroutineContext().job
                         withContext(NonCancellable) { lock.withLock { if (nativeBuilders[series] === owner) nativeBuilders.remove(series) } }
                     }
+                }
+            }
+        }
+    }
+
+    private suspend fun buildNativeView(engine: TradovateNativeHistory, series: Pair<String, Timeframe>, root: String,
+        start: Long, end: Long, keepBars: Int, complete: Boolean) {
+        val (symbol, frame) = series
+        val route = nativeRoute(root) ?: return
+        traceHistory(symbol, frame, start, end, if (complete) "recent" else "first-visible") { trace ->
+            trace.route(route.status.active)
+            trace.mode = route.mode
+            val cycle = engine.cacheCycle(nativeCacheSeries(symbol, frame))
+            val data = readNativeHistory(symbol, frame, start, end, false, trace, cycle) ?: return@traceHistory
+            val latest = nativeRoute(root)?.takeIf {
+                it.status.generation == route.status.generation && it.chartDirectory.timeline === data.timeline &&
+                    it.chartRecords === data.records
+            } ?: return@traceHistory
+            val renderedBasis = nativeBasis(root, latest)
+            if (renderedBasis.historyRevision != data.rawHistoryRevision) return@traceHistory
+            val (raw, adjusted) = withContext(Dispatchers.Default) {
+                trace.timed("rawProjection") { data.project(frame, NativeFuturesMode.UNADJUSTED, end) } to
+                    trace.timed("adjustedProjection") { data.project(frame, NativeFuturesMode.BACK_ADJUSTED, end) }
+            }
+            val projection = if (route.mode == NativeFuturesMode.BACK_ADJUSTED) adjusted else raw
+            trace.rawBars = data.sourceBars.size
+            trace.adjustmentFiltered = projection.missingAdjustmentBars
+            trace.unattributed += projection.unmatchedContractBars
+            trace.outcome = "STALE_VIEW"
+            fun current() = nativeRoute(root)?.let { nativeBasis(root, it) } == renderedBasis &&
+                series in nativeChartIntents && root !in nativeRepairsPending.value && engine.isCurrent(cycle) &&
+                nativeCacheSeries(symbol, frame) == cycle.series && !cacheResetState.value.active
+            val accepted = lock.withLock {
+                if (!current()) return@withLock false
+                val fresh = nativePublication.value
+                val previous = fresh.views[series]?.takeIf { it.basis == renderedBasis && it.lastSourceBar != null }
+                if (projection.candles.isEmpty() && (previous != null || series in fresh.previews)) return@withLock false
+                val fingerprint = previous?.sourceFingerprint ?: data.sourceRevisionFingerprint
+                val view = NativeView(renderedBasis, end, raw.candles.takeLast(keepBars), adjusted.candles.takeLast(keepBars),
+                    adjusted.adjustmentComplete, data.warning, fingerprint, data.sourceBars.lastOrNull()?.candle?.timeMs, data.missing, complete)
+                nativePublication.value = fresh.copy(views = fresh.views + (series to view), previews = fresh.previews - series)
+                trace.published = minOf(projection.candles.size, keepBars)
+                trace.outcome = when {
+                    !projection.adjustmentComplete -> "MISSING_ADJUSTMENT"
+                    data.missing.isNotEmpty() -> "MISSING_HISTORY"
+                    else -> "PUBLISHED"
+                }
+                publish()
+                true
+            }
+            if (accepted && complete && latest.status.phase == NativeRollPhase.ACTIVE)
+                saveNativeCache(engine, cycle, data, route.mode, end, projection.candles.takeLast(keepBars)) {
+                    current() && nativePublication.value.views[series]?.builtAt == end
+                }
+        }
+    }
+
+    private fun saveNativeCache(engine: TradovateNativeHistory, cycle: NativeCacheCycle, data: NativeFuturesHistory,
+        mode: NativeFuturesMode, at: Long, preview: List<Candle>? = null, current: () -> Boolean) {
+        val span = data.coverage ?: return
+        val provenance = data.copy(sourceBars = data.sourceBars.takeLast(1))
+        scope.launch {
+            nativeCacheWriteSlots.withPermit {
+                if (!current() || !engine.isCurrent(cycle)) return@withPermit
+                traceHistory(cycle.series.symbol, cycle.series.frame, span.start, span.end, "continuous-save") { trace ->
+                    trace.mode = mode
+                    trace.outcome = "CONTINUOUS_SAVE_SKIPPED"
+                    engine.commitContinuous(cycle, provenance, mode, at, preview, current)
                 }
             }
         }
@@ -1203,11 +1321,19 @@ class TradovateBroker(
         val root = nativeFuturesProduct(symbol) ?: return null
         val published = nativePublication.value
         val route = nativeRoute(root, published)
-        val status = route?.status ?: return nativeStatus(symbol)?.let {
+        val cached = published.previews[symbol to frame]?.takeIf { it.series == nativeCacheSeries(symbol, frame) &&
+            it.preview.mode == mode.name && nativeConfig.value.mode == mode && !cacheResetState.value.active }
+        fun cacheSnapshot() = cached?.let {
+            NativeChartSnapshot(NativeHistoryVersion(symbol, it.contract.quarterIndex.toLong(), 0, mode, false,
+                marketSource = credentials.hosts.market, cachedThrough = it.preview.until), it.preview.candles,
+                "本机历史缓存 · 截至 ${Instant.fromEpochMilliseconds(it.preview.until)} · 正在核实主力及补齐行情")
+        }
+        if (route == null) return cacheSnapshot() ?: nativeStatus(symbol)?.let {
             NativeChartSnapshot(NativeHistoryVersion(symbol, 0, 0, mode, false, it.generation), emptyList(), it.detail)
         }
         val basis = nativeBasis(root, route)
         val view = published.views[symbol to frame]?.takeIf { it.basis == basis && root !in nativeRepairsPending.value }
+        if (view == null) cacheSnapshot()?.let { return it }
         val version = nativeVersion(symbol, route, basis, mode, view != null, view?.sourceFingerprint ?: 0L)
         val base = (if (mode == NativeFuturesMode.BACK_ADJUSTED) view?.adjusted else view?.raw).orEmpty()
         val notice = nativeChartNotice(symbol, frame)
@@ -2101,8 +2227,11 @@ class TradovateBroker(
     override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
         if (nativeFuturesProduct(symbol) == null) return datedHistoricalRange(symbol, timeframe, startMs, endMs)
         return traceHistory(symbol, timeframe, startMs, endMs, "page") { trace ->
+            val engine = nativeData
+            val series = symbol to timeframe
             repeat(3) {
-                val data = nativeHistory(symbol, timeframe, startMs, endMs) ?: return@repeat
+                val cycle = if (series in nativeChartIntents) engine?.cacheCycle(nativeCacheSeries(symbol, timeframe)) else null
+                val data = readNativeHistory(symbol, timeframe, startMs, endMs, false, trace, cycle) ?: return@repeat
                 val version = data.nativeVersion ?: return@repeat
                 trace.mode = version.adjustmentMode
                 val result = withContext(Dispatchers.Default) { data.project(timeframe, version.adjustmentMode, now()) }
@@ -2119,6 +2248,13 @@ class TradovateBroker(
                 trace.adjustmentFiltered = result.missingAdjustmentBars
                 trace.published = result.candles.size
                 trace.outcome = status.name
+                if (cycle != null && engine != null && result.candles.isNotEmpty()) {
+                    saveNativeCache(engine, cycle, data, version.adjustmentMode, now()) {
+                        val newest = nativeHistoryVersion(symbol)
+                        series in nativeChartIntents && newest?.ready == true && newest.priceBasis() == version.priceBasis() &&
+                            newest.coverageStart == version.coverageStart && !cacheResetState.value.active
+                    }
+                }
                 return@traceHistory HistoricalRangeResult(result.candles,
                     "$symbol · 缺少换月确认日的收盘价，较早月份暂无法复权".takeIf { status == HistoricalRangeStatus.MISSING_ADJUSTMENT }
                         ?: data.warning, requestStatistics = data.statistics, status = status, nativeVersion = version)
@@ -2194,11 +2330,22 @@ class TradovateBroker(
         }
         nativePublication.value.routes.forEach { (root, route) ->
             val alias = nativeFuturesSymbol(root) ?: return@forEach
-            val months = route.directory.registry.contracts.map { it.broker.symbol }
+            val months = route.chartDirectory.registry.contracts.map { it.broker.symbol }
             if (alias in symbols) result.addAll(months)
             if (months.any { it in symbols }) result.add(alias)
         }
         result
+    }
+
+    override suspend fun clearNativeContinuousCache(symbols: Set<String>?) {
+        val fresh = candleCacheStore?.newSession() ?: return
+        lock.withLock {
+            nativeData?.resetContinuous(fresh)
+            val state = nativePublication.value
+            nativePublication.value = state.copy(previews = state.previews.filterKeys { symbols != null && it.first !in symbols })
+            nativePreviewAttempts.removeAll { symbols == null || it.first in symbols }
+            publish()
+        }
     }
 
     override suspend fun clearChartHistory(symbols: Set<String>?) {
@@ -2207,7 +2354,8 @@ class TradovateBroker(
         val (jobs, oldIds) = lock.withLock {
             val published = nativePublication.value
             nativePublication.value = published.copy(views = published.views.filterKeys { !selected(it.first) },
-                live = published.live.filterKeys { !selected(it.first) })
+                live = published.live.filterKeys { !selected(it.first) }, previews = published.previews.filterKeys { !selected(it.first) })
+            nativePreviewAttempts.removeAll { selected(it.first) }
             nativeDirty.entries.removeAll { selected(it.value.stream.key.series.first) }
             updateNativeRepairs()
             cacheResetState.value = CacheResetState(true, symbols)
@@ -2565,6 +2713,7 @@ class TradovateBroker(
     override fun watchAllWithExtendedHistory(series: List<Pair<String, Timeframe>>, extended: Set<Pair<String, Timeframe>>) {
         nativeChartIntents = series.distinct()
         nativeExtendedIntents = extended
+        nativeChartIntents.forEach { (symbol, frame) -> prepareNativeChartPreview(symbol, frame) }
         applyNativeChartTargets()
         if (nativeConfig.value.mode != NativeFuturesMode.DISABLED) scope.launch { refreshNativeTargets() }
     }
@@ -3781,7 +3930,16 @@ class TradovateBroker(
             spec.copy(symbol = alias, category = "自建连续合约", isContinuous = true,
                 tradeSymbol = status.active?.symbol, quoteSymbol = status.active?.symbol, tradeSymbolStatus = status.detail, nativeContinuous = status)
         }
-        mutableCatalog.value = BrokerCatalog((contractSpecs.values + continuousRoutes.values.map { it.spec } + native)
+        val cachedNative = nativePublication.value.previews.values.mapNotNull { cached ->
+            val alias = cached.series.symbol
+            if (nativeConfig.value.mode.name != cached.preview.mode || cached.series != nativeCacheSeries(alias, cached.series.frame))
+                return@mapNotNull null
+            val month = cached.contract
+            Instrument(alias, alias, "自建连续合约", month.priceDecimals, month.tickSize,
+                (month.tickSize * month.pointValue).toLong(), isContinuous = true, currency = month.currency,
+                tradeSymbolStatus = "本机历史缓存 · 主力待核实", nativeContinuous = nativeStatus(alias))
+        }
+        mutableCatalog.value = BrokerCatalog((contractSpecs.values + continuousRoutes.values.map { it.spec } + native + cachedNative)
             .distinctBy { it.symbol }.sortedBy { it.symbol }, mappedAccounts)
         publish()
     }
@@ -3825,6 +3983,7 @@ class TradovateBroker(
             lastRequestMs = Clock.System.now().toEpochMilliseconds()
         }
         beforeWire?.invoke()
+        currentCoroutineContext()[NativeHistoryTrace]?.let { it.restRequests++ }
         wire.request(credentials.hosts, credentials.accessToken, method, path, body)
     }
 

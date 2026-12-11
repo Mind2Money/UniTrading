@@ -135,11 +135,15 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
     private val publishedThrough: (NativeRawSeries) -> Long = { -1L },
     private val publishedFrom: (NativeRawSeries) -> Long = { 0L },
     private val onHistoryChanged: (NativeRawRevision) -> Unit = {},
+    private val continuousCapacity: Int = NATIVE_RAW_BAR_LIMIT,
     private val download: suspend (DatedFuturesContract, Timeframe, Long, Long) -> HistoricalRangeResult) {
     private val revisions = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val raw: MutableStateFlow<NativeRawCandleCache> = MutableStateFlow(makeRawCache(store))
+    private val continuous = MutableStateFlow(NativeContinuousCache(store, continuousCapacity))
     private val volumes = NativeVolumeHistory(store, now, marketHost) { contract, calendar, span, refresh ->
-        raw.value.read(contract, Timeframe.D1, calendar, span, refresh).result.candles
+        currentCoroutineContext()[NativeHistoryTrace].timed("dailyVolumeRead") {
+            raw.value.read(contract, Timeframe.D1, calendar, span, refresh).result.candles
+        }
     }
     private val mutex = Mutex()
     private val ledgers = mutableMapOf<String, FuturesRollLedger>()
@@ -163,7 +167,27 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
         volumes.history(directory, frame, from, records(directory.registry.product.root), lookup)
     suspend fun revalidateVolume(directory: NativeTradovateDirectory, at: Long) = volumes.revalidate(directory, at)
 
-    fun resetRaw(writer: CandleCacheStore) { raw.value = makeRawCache(writer) }
+    fun resetRaw(writer: CandleCacheStore) { raw.value = makeRawCache(writer); resetContinuous(writer) }
+    fun resetContinuous(writer: CandleCacheStore) { continuous.value = NativeContinuousCache(writer, continuousCapacity) }
+
+    suspend fun cacheCycle(series: NativeCacheSeries): NativeCacheCycle {
+        val cache = continuous.value
+        return NativeCacheCycle(cache, series, cache.index(series))
+    }
+
+    suspend fun commitContinuous(cycle: NativeCacheCycle, history: NativeFuturesHistory, mode: NativeFuturesMode, at: Long,
+        preview: List<Candle>? = null, current: () -> Boolean) {
+        try {
+            val root = nativeFuturesProduct(cycle.series.symbol) ?: return
+            cycle.cache.commit(cycle, history, mode, at, preview, records(root)) { continuous.value === cycle.cache && current() }
+        }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) {
+            currentCoroutineContext()[NativeHistoryTrace]?.outcome = "CONTINUOUS_SAVE_FAILED"
+        }
+    }
+
+    fun isCurrent(cycle: NativeCacheCycle) = continuous.value === cycle.cache
     suspend fun archive(key: NativeRawSeries, calendar: FuturesExchangeCalendar, bars: List<Candle>, repairs: Map<Long, Candle?>) {
         raw.value.archive(key, calendar, bars, repairs)
     }
@@ -221,7 +245,7 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
     }
 
     suspend fun history(directory: NativeTradovateDirectory, requested: Timeframe, from: Long, end: Long,
-        includeRetired: Boolean, committed: List<FuturesRollRecord>? = null): NativeFuturesHistory {
+        includeRetired: Boolean, committed: List<FuturesRollRecord>? = null, cycle: NativeCacheCycle? = null): NativeFuturesHistory {
         require(from in 0 until end)
         val frame = nativeSourceFrame(requested)
         val trace = currentCoroutineContext()[NativeHistoryTrace]
@@ -276,24 +300,61 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
         var cachedBars = 0
         var downloadedBars = 0
         val diagnostics = linkedSetOf<String>()
-        suspend fun get(contract: DatedFuturesContract, a: Long, b: Long): NativeRawSlice =
-            cache.read(contract, frame, calendar, CandleHistorySpan(a, b)).also { slice ->
+        fun includesTrade(span: CandleHistorySpan) = if (frame.isDaily)
+            calendar.sessions.any { nativeDateStamp(it.tradingDate) in span.start until span.end }
+        else calendar.sessions.any { it.opensAt < span.end && it.closesAt > span.start }
+
+        suspend fun get(contract: DatedFuturesContract, a: Long, b: Long, useContinuous: Boolean = true): NativeRawSlice {
+            val series = cycle?.takeIf { useContinuous }
+            val range = CandleHistorySpan(a, b)
+            val hasBlocks = series?.index?.blocks?.any {
+                it.source.broker == contract.broker && it.span.start < b && a < it.span.end
+            } == true
+            val stamp = if (hasBlocks) cache.stamp(contract, frame) else null
+            val reused = series?.cache?.read(series, contract, range, stamp, directory.calendar)
+            val gaps = rawMissingSpans(range, reused?.coverage.orEmpty()).filter(::includesTrade)
+            val rawRevision = revision(contract.product.root)
+            // Overlapping requests for the same dated series are already serialized by the L1 cache.
+            val slices = gaps.map { gap -> cache.read(contract, frame, calendar, gap, trackDiskIdentity = series != null) }
+            val lastStamp = slices.lastOrNull()?.diskStamp
+            if (series != null && lastStamp != null && slices.all { it.diskStamp != null } &&
+                rawRevision == revision(contract.product.root)) {
+                if (stamp != null && stamp != lastStamp)
+                    series.changedStamps[contract.broker to stamp] = lastStamp
+                for (slice in slices) for (coverage in slice.diskCoverage) {
+                    val candles = slice.result.candles
+                    val verified = candles.subList(lowerBound(candles, coverage.start), lowerBound(candles, coverage.end))
+                    series.writes += NativeCacheWrite(contract, coverage, verified, lastStamp, directory.calendar)
+                }
+            }
+            var bars = reused?.rows.orEmpty()
+            cachedBars += bars.size
+            for (slice in slices) {
+                bars = mergeCandleHistory(bars, slice.result.candles)
                 slice.result.warning?.let(diagnostics::add)
                 slice.result.requestStatistics?.let {
-                requests += it.requests
-                largest = maxOf(largest, it.largestReply)
-                cachedBars += it.cachedBars
-                downloadedBars += it.downloadedBars
-            } }
+                    requests += it.requests
+                    largest = maxOf(largest, it.largestReply)
+                    cachedBars += it.cachedBars
+                    downloadedBars += it.downloadedBars
+                }
+            }
+            val status = when {
+                slices.all { it.result.status == HistoricalRangeStatus.COMPLETE } && bars.isNotEmpty() -> HistoricalRangeStatus.COMPLETE
+                bars.isNotEmpty() -> HistoricalRangeStatus.PARTIAL
+                else -> HistoricalRangeStatus.RETRY
+            }
+            val id = lastStamp ?: stamp ?: slices.lastOrNull()?.sourceRevision.orEmpty()
+            return NativeRawSlice(HistoricalRangeResult(bars, status = status), "${contract.broker.contractId}:$id:${bars.hashCode()}")
+        }
         val rows = mutableListOf<DatedFuturesBar>()
         for ((a, b) in edges.zipWithNext()) {
-            val includesTrade = if (frame.isDaily) calendar.sessions.any { nativeDateStamp(it.tradingDate) in a until b }
-                else calendar.sessions.any { it.opensAt < b && it.closesAt > a }
-            if (!includesTrade) continue
+            if (!includesTrade(CandleHistorySpan(a, b))) continue
             val owner = if (frame.isDaily) timeline.forDate(nativeUtcDate(a)) else timeline.at(a)
             if (owner == null) { missing += CandleHistorySpan(a, b); continue }
-            if (historicalTradingDate(a, frame.isDaily) < owner.expirationDate.minus(120, DateTimeUnit.DAY))
-                trace?.extendedMonth(owner)
+            val window = requireNotNull(nativeFuturesRule(owner.product.root)).historyLookbackDays
+            if (historicalTradingDate(a, frame.isDaily) < owner.expirationDate.minus(window, DateTimeUnit.DAY))
+                trace?.extendedMonth(owner, window)
             val slice = get(owner, a, b)
             val page = slice.result
             if (page.status != HistoricalRangeStatus.COMPLETE || page.candles.isEmpty()) missing += CandleHistorySpan(a, b)
@@ -313,7 +374,7 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
             val a = maxOf(start, roll.effectiveAt)
             val b = minOf(stop, roll.old.lastTradeAt)
             if (a >= b) continue
-            val page = get(roll.old, a, b).result
+            val page = get(roll.old, a, b, useContinuous = false).result
             val overlap = page.candles.filter { it.timeMs + frame.millis <= b && calendar.at(it.timeMs) != null }
             if (page.status != HistoricalRangeStatus.COMPLETE || overlap.isEmpty()) overlapMissing = true
             else retired[roll.old.broker] = overlap.sortedBy(Candle::timeMs)
@@ -323,7 +384,7 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
         val warning = (diagnostics + listOfNotNull("部分月份的历史区间缺失".takeIf { missing.isNotEmpty() },
             "旧月份重叠行情缺失，受影响仓位不会用新月份价格撮合".takeIf { overlapMissing }))
             .joinToString("；").ifEmpty { null }
-        return NativeFuturesHistory(timeline, rows.sortedBy { it.candle.timeMs }, frame, missing, records, warning,
+        return NativeFuturesHistory(timeline, trace.timed("sourceAssembly") { rows.sortedBy { it.candle.timeMs } }, frame, missing, records, warning,
             HistoricalRequestStatistics(requests, largest, cachedBars, downloadedBars), retired, CandleHistorySpan(start, stop), "$namespace/$host")
     }
 }

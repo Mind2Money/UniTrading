@@ -124,6 +124,7 @@ internal fun SettingsPage(
     var manageCandleCache by remember { mutableStateOf(false) }
     var countInput by remember { mutableStateOf("") }
     var selectedSymbols by remember { mutableStateOf(setOf<String>()) }
+    var clearContinuousOnly by remember { mutableStateOf(false) }
     var clearAllCandles by remember { mutableStateOf(false) }
     var confirmCleanCandles by remember { mutableStateOf(false) }
     var clearingCandles by remember { mutableStateOf(false) }
@@ -433,24 +434,32 @@ internal fun SettingsPage(
             }
         },
         confirmButton = { TextButton(onClick = { manageCandleCache = false }) { Text("关闭") } },
-        dismissButton = {
-            TextButton(onClick = { confirmCleanCandles = true },
+        dismissButton = { Row {
+            TextButton(onClick = { clearContinuousOnly = true; confirmCleanCandles = true },
+                enabled = !clearingCandles && (clearAllCandles || selectedSymbols.any { nativeFuturesProduct(it) != null })) {
+                Text("仅清理连续缓存")
+            }
+            TextButton(onClick = { clearContinuousOnly = false; confirmCleanCandles = true },
                 enabled = cacheSymbols.isNotEmpty() && !clearingCandles && (clearAllCandles || selectedSymbols.any { it in cacheSymbols }),
                 modifier = Modifier.testTag("candle-cache-delete")) { Text("清理所选") }
-        },
+        } },
     )
     if (confirmCleanCandles) AlertDialog(
         onDismissRequest = { confirmCleanCandles = false },
         title = { Text("确认清理缓存？") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text((if (clearAllCandles) "将清理所有品种" else "将清理 ${selectedSymbols.sorted().joinToString("、")}") +
-                "的 Tradovate 本机 K 线缓存及所有标签页中的 Tradovate 图表，包含各周期、时段和 Range。已关联的连续合约与当前月份也会一并清理，已打开的图表将重新加载。")
+                if (clearContinuousOnly) "的 Tradovate 连续合约派生缓存。实际月份行情保存在原缓存中。"
+                else "的 Tradovate 本机 K 线缓存及所有标签页中的 Tradovate 图表，包含各周期、时段和 Range。已关联的连续合约与当前月份也会一并清理，已打开的图表将重新加载。")
             candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
         } },
         confirmButton = { TextButton(onClick = { preferenceScope.launch {
             clearingCandles = true
             try {
-                if (runtime.clearCandleCache(if (clearAllCandles) null else selectedSymbols, cacheProvider, plugin.descriptor.id)) {
+                val selection = if (clearAllCandles) null else selectedSymbols
+                val cleared = if (clearContinuousOnly) runtime.clearNativeContinuousCache(selection)
+                    else runtime.clearCandleCache(selection, cacheProvider, plugin.descriptor.id)
+                if (cleared) {
                     selectedSymbols = emptySet()
                     clearAllCandles = false
                     confirmCleanCandles = false

@@ -70,6 +70,7 @@ interface BrokerPlugin {
     suspend fun relatedChartSymbols(symbols: Set<String>): Set<String> = symbols
     /** Discard in-memory chart history after its persistent cache was cleared, then reload watched charts. */
     suspend fun clearChartHistory(symbols: Set<String>?) {}
+    suspend fun clearNativeContinuousCache(symbols: Set<String>?) {}
     /** Refresh authoritative day P&L for one account when the adapter provides it. */
     suspend fun refreshDailyPnl(accountId: String) {}
     suspend fun resynchronize() {}

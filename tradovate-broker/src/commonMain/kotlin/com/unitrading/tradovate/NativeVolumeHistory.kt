@@ -31,7 +31,6 @@ internal data class NativeDailyVolumeCheck(val tradingDay: LocalDate, val months
     }.joinToString("；").ifEmpty { null }
 }
 
-private const val ROLL_TRADING_DAYS = 15
 private const val ROLL_POLICY_VERSION = "daily-close-15/v1"
 private val legacyJson = Json { ignoreUnknownKeys = true }
 
@@ -82,7 +81,7 @@ internal class NativeVolumeHistory(private val store: CandleCacheStore, private 
         }
         val window = rollSessions(directory, active).sessions.filter {
             it.tradingDate < active.expirationDate && it.closesAt < active.lastTradeAt
-        }.takeLast(ROLL_TRADING_DAYS)
+        }.takeLast(rule.rollLookbackTradingDays)
         return NativeDailyVolumeCheck(day.tradingDate, months, window.any { it.tradingDate == day.tradingDate })
     }
 
@@ -113,7 +112,8 @@ internal class NativeVolumeHistory(private val store: CandleCacheStore, private 
         val eligible = sessions.sessions.filter { it.tradingDate >= expiry.minus(100, DateTimeUnit.DAY) && it.tradingDate < expiry && it.opensAt >= after &&
             it.closesAt < minOf(old.lastTradeAt, next.lastTradeAt) }
         val trace = currentCoroutineContext()[NativeHistoryTrace]
-        var count = ROLL_TRADING_DAYS
+        val window = requireNotNull(nativeFuturesRule(old.product.root)).rollLookbackTradingDays
+        var count = window
         var firstLead: FuturesExchangeSession? = null
         while (true) {
             val days = eligible.takeLast(count).filter { it.closesAt <= minOf(at, checkThrough) }
@@ -122,8 +122,8 @@ internal class NativeVolumeHistory(private val store: CandleCacheStore, private 
             val crossover = comparisons.firstOrNull(Comparison::crossed)
             firstLead = comparisons.firstOrNull(Comparison::oldLeads)?.session
             if (crossover == null) return Review(firstLead, null)
-            if (first.crossed && count < 4 * ROLL_TRADING_DAYS && eligible.size > count) {
-                count += ROLL_TRADING_DAYS
+            if (first.crossed && count < 4 * window && eligible.size > count) {
+                count += window
                 continue
             }
             if (first.crossed || firstLead == null || comparisons.takeWhile { it != crossover }.any { !it.complete }) {
@@ -209,7 +209,7 @@ internal class NativeVolumeHistory(private val store: CandleCacheStore, private 
                         // Months far from expiry still need a verified recent starting point for the chart.
                         val today = historicalTradingDate(at)
                         val recent = scopedNativeSessions(active.product, source.calendar, today.minus(30, DateTimeUnit.DAY), today)
-                        val days = recent.sessions.filter { it.closesAt <= at && it.closesAt < active.lastTradeAt }.takeLast(ROLL_TRADING_DAYS)
+                        val days = recent.sessions.filter { it.closesAt <= at && it.closesAt < active.lastTradeAt }.takeLast(rule.rollLookbackTradingDays)
                         compare(active, next, recent, days, refresh = false).firstOrNull(Comparison::oldLeads)?.session
                     }
                     if (lead != null && lead.opensAt < firstSession.opensAt) firstSession = lead
