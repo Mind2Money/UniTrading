@@ -212,7 +212,7 @@ class TradovateTests {
             val before = range?.str("closestTimestamp")?.let { kotlin.time.Instant.parse(it).toEpochMilliseconds() } ?: Long.MAX_VALUE
             if (before < time) JsonArray(emptyList()) else Json.parseToJsonElement("""[
                 {"timestamp":"2020-04-20T18:30:00Z","open":-10,"high":1,"low":-16,"close":-12,"upVolume":2,"downVolume":3}
-            ]""")
+            ]""").jsonArray
         }
         val broker = TradovateBroker(session(), wire, backgroundScope, now = { TEST_TIME })
         broker.connect()
