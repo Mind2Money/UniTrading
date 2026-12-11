@@ -92,11 +92,15 @@ class CandleCache(private val store: CandleCacheStore?, private val namespace: S
 
     suspend fun saveChart(series: Pair<String, Timeframe>, bars: List<Candle>, now: Long) {
         val first = bars.firstOrNull() ?: return
-        merge(series, bars, CandleHistorySpan(first.timeMs, candleEnd(bars.last().timeMs, series.second)), now)
+        merge(series, bars, listOf(CandleHistorySpan(first.timeMs, candleEnd(bars.last().timeMs, series.second))), now)
     }
 
     suspend fun saveRange(series: Pair<String, Timeframe>, bars: List<Candle>, span: CandleHistorySpan, now: Long) =
-        merge(series, bars, span, now)
+        merge(series, bars, listOf(span), now)
+
+    /** Archive disjoint confirmed intervals together without claiming coverage between them. */
+    suspend fun saveRanges(series: Pair<String, Timeframe>, bars: List<Candle>, spans: List<CandleHistorySpan>, now: Long) =
+        merge(series, bars, spans, now)
 
     /** Persist the configured limit and discard coverage for candles removed from the oldest edge. */
     suspend fun trim(series: Pair<String, Timeframe>, now: Long) {
@@ -108,7 +112,7 @@ class CandleCache(private val store: CandleCacheStore?, private val namespace: S
         }
     }
 
-    private suspend fun merge(series: Pair<String, Timeframe>, bars: List<Candle>, span: CandleHistorySpan, now: Long): CachedCandleHistory? {
+    private suspend fun merge(series: Pair<String, Timeframe>, bars: List<Candle>, spans: List<CandleHistorySpan>, now: Long): CachedCandleHistory? {
         if (bars.isEmpty() || !validBars(bars, now)) return null
         var result: CachedCandleHistory? = null
         store?.updateSnapshot(key(series)) { snapshot ->
@@ -117,7 +121,7 @@ class CandleCache(private val store: CandleCacheStore?, private val namespace: S
             if (saved.candles.size >= maxBars && bars.last().timeMs < saved.candles.first().timeMs) return@updateSnapshot null
             val merged = mergeCandleHistory(saved.candles, bars, maxBars)
             val truncated = lowerBound(saved.candles, merged.first().timeMs) > 0 || bars.first().timeMs < merged.first().timeMs
-            val coverage = joinedHistorySpans(saved.coverage + span).mapNotNull {
+            val coverage = joinedHistorySpans(saved.coverage + spans).mapNotNull {
                 val start = if (truncated) maxOf(it.start, merged.first().timeMs) else it.start
                 if (start < it.end) CandleHistorySpan(start, it.end) else null
             }

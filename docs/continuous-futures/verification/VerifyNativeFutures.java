@@ -70,7 +70,7 @@ public final class VerifyNativeFutures {
             rows.add(new DatedFuturesBar(contract, candle, new LocalDate(day),
                 candle.getTimeMs() + frame.getMillis(), session, "offline-fixture", Long.MAX_VALUE));
         }
-        return new NativeFuturesHistory(schedule, rows, frame, List.of(), records, null, null, Map.of(), null);
+        return new NativeFuturesHistory(schedule, rows, frame, List.of(), records, null, null, Map.of(), null, null);
     }
 
     private static void verify(FuturesTimeline timeline, FuturesRollBoundary june, FuturesRollBoundary sep,

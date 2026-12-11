@@ -239,11 +239,15 @@ class TradovateTests {
         val position = account.state.value.positions.single()
         sourceTime = ms("2026-12-13T23:00:00Z") - testScheduler.currentTime
         assertEquals(NativeRollPhase.SWITCHING, broker.nativeStatus("MES1!")?.phase)
+        val waiting = assertNotNull(broker.nativeChartSnapshot("MES1!", Timeframe.M1, NativeFuturesMode.BACK_ADJUSTED))
+        assertFalse(waiting.version.ready)
+        assertTrue(waiting.candles.isEmpty())
         assertFalse(account.placeOrder("old-reviewed", reviewed).accepted)
         assertTrue(wire.requests.none { it.path == "order/placeoso" })
         advanceTimeBy(8_000); runCurrent()
         val after = assertNotNull(broker.nativeStatus("MES1!"))
         assertEquals(201L, after.active?.contractId, after.detail)
+        assertTrue(wire.requests.none { it.path.startsWith("order/") })
         assertEquals(5_000_000L, broker.nativeRollRecords("MES1!").single().evidence.difference)
         assertEquals("MESZ6", account.state.value.positions.single().symbol)
         wire.onOrder = { path, _ ->

@@ -36,6 +36,22 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
 
     private fun lock(key: NativeRawSeries) = locks[(key.provenance.hashCode() and Int.MAX_VALUE) % locks.size]
 
+    suspend fun archive(key: NativeRawSeries, calendar: FuturesExchangeCalendar, bars: List<Candle>, repairs: Map<Long, Candle>) = lock(key).withLock {
+        val time = now()
+        val cache = cache(key)
+        val saved = cache.history(key.series, time).candles
+        val valid = bars.filter { bar ->
+            val previous = saved.getOrNull(lowerBound(saved, bar.timeMs))?.takeIf { it.timeMs == bar.timeMs }
+            confirmed(key, calendar, bar, time) && (previous == null || previous == repairs[bar.timeMs])
+        }
+        val spans = valid.map { bar ->
+            val end = if (key.frame.isDaily) bar.timeMs + key.frame.millis else
+                minOf(bar.timeMs + key.frame.millis, requireNotNull(calendar.at(bar.timeMs)).closesAt)
+            CandleHistorySpan(bar.timeMs, end)
+        }
+        cache.saveRanges(key.series, valid, spans, time)
+    }
+
     suspend fun read(contract: DatedFuturesContract, frame: Timeframe, calendar: FuturesExchangeCalendar, span: CandleHistorySpan,
         refresh: Boolean = false): NativeRawSlice {
         require(contract.broker.brokerId == brokerId && !contract.broker.symbol.startsWith('@') &&

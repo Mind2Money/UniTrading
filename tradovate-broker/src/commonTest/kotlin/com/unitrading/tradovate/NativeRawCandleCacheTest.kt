@@ -100,4 +100,25 @@ class NativeRawCandleCacheTest {
         assertNotEquals(first.sourceRevision, repair.sourceRevision)
         assertEquals(repair, reader().read(contract(), frame, calendar, closed).let { it.copy(result = it.result.copy(requestStatistics = repair.result.requestStatistics)) })
     }
+
+    @Test fun streamingArchivesDisjointIntervalsAndRejectsAStaleRepairOfVerifiedHistory() = runTest {
+        val store = Store()
+        val now = start + 7 * step + 5_000
+        val handle = NativeRawSeries(contract(), host, frame)
+        val calls = mutableListOf<CandleHistorySpan>()
+        val fixture = NativeRawCandleCache(store, provider, { now }, { host }, host) { _, _, a, b ->
+            calls += CandleHistorySpan(a, b)
+            HistoricalRangeResult(rows(1, a, b), cacheable = true)
+        }
+        val bars = rows(1, start, start + 8 * step)
+        fixture.archive(handle, calendar, listOf(bars[0], bars[2], bars[7]), emptyMap())
+        val closed = CandleHistorySpan(start, start + 3 * step)
+        assertEquals(bars.take(3), fixture.read(contract(), frame, calendar, closed).result.candles)
+        assertEquals(listOf(CandleHistorySpan(start + step, start + 2 * step)), calls)
+        val stale = bars[0].copy(volume = 1)
+        fixture.archive(handle, calendar, listOf(stale), mapOf(stale.timeMs to stale.copy(volume = 99)))
+        assertEquals(bars.take(3), fixture.read(contract(), frame, calendar, closed).result.candles)
+        fixture.archive(handle, calendar, listOf(stale), mapOf(stale.timeMs to bars[0]))
+        assertEquals(listOf(stale) + bars.subList(1, 3), fixture.read(contract(), frame, calendar, closed).result.candles)
+    }
 }

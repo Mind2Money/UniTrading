@@ -10,6 +10,7 @@ interface NativeContinuousMarket {
     fun configureNativeFutures(mode: NativeFuturesMode, demoOrders: Boolean = false)
     fun nativeStatus(symbol: String): NativeContinuousStatus? = null
     fun nativeTimeline(symbol: String): FuturesTimeline? = null
+    fun nativeCalendar(symbol: String): FuturesExchangeCalendar? = null
     fun nativeCoverageStart(symbol: String): Long? = null
     fun nativeChartBars(symbol: String, frame: Timeframe, mode: NativeFuturesMode): List<Candle> = emptyList()
     fun nativeChartNotice(symbol: String, frame: Timeframe): String? = null
@@ -82,6 +83,7 @@ data class NativeFuturesHistory(
     val missing: List<CandleHistorySpan>, val records: List<FuturesRollRecord>, val warning: String? = null,
     val statistics: HistoricalRequestStatistics? = null, val retired: Map<BrokerFuturesId, List<Candle>> = emptyMap(),
     val coverage: CandleHistorySpan? = null,
+    val marketSource: String? = null,
 ) {
     val sourceRevisionFingerprint: Long by lazy {
         sourceBars.asSequence().map { it.sourceRevision }.distinct().fold(1125899906842597L) { hash, id -> 31L * hash + id.hashCode() }

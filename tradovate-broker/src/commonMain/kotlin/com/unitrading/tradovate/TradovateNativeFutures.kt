@@ -71,6 +71,9 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
     fun revise(root: String) { revisions.update { it + (root to ((it[root] ?: 0L) + 1L)) } }
 
     fun resetRaw(writer: CandleCacheStore) { raw.value = makeRawCache(writer) }
+    suspend fun archive(key: NativeRawSeries, calendar: FuturesExchangeCalendar, bars: List<Candle>, repairs: Map<Long, Candle>) {
+        raw.value.archive(key, calendar, bars, repairs)
+    }
 
     private suspend fun ledger(root: String) = mutex.withLock {
         ledgers.getOrPut(root) { FuturesRollLedger(store, "native-roll-v1-$namespace-$root") }
@@ -117,6 +120,7 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
         val frame = nativeSourceFrame(requested)
         val calendar = directory.calendar
         val cache = raw.value
+        val host = marketHost()
         val timeline = directory.timeline
         val first = calendar.sessions.first()
         val last = calendar.sessions.last()
@@ -130,7 +134,7 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
         val stop = minOf(end, rangeEnd, verifiedUntil, if (frame.isDaily) nativeDateStamp(nativeUtcDate(time)) + frame.millis else time)
         val records = committed ?: records(directory.registry.product.root)
         if (start >= stop) return NativeFuturesHistory(timeline, emptyList(), frame, listOf(CandleHistorySpan(from, end)), records,
-            "所选区间缺少可核实的交易日历")
+            "所选区间缺少可核实的交易日历", marketSource = "$namespace/$host")
         val missing = mutableListOf<CandleHistorySpan>()
         if (start > from) missing += CandleHistorySpan(from, start)
         if (stop < end && (stop == rangeEnd || stop == verifiedUntil)) missing += CandleHistorySpan(stop, end)
@@ -174,12 +178,12 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
             if (!page.cacheable || overlap.isEmpty()) overlapMissing = true
             else retired[roll.old.broker] = overlap.sortedBy(Candle::timeMs)
         }
-        check(cache === raw.value) { "原始月份缓存已重置" }
+        check(cache === raw.value && marketHost() == host) { "原始月份缓存或行情来源已变化" }
         val warning = (diagnostics + listOfNotNull("部分月份的历史区间缺失".takeIf { missing.isNotEmpty() },
             "旧月份重叠行情缺失，受影响仓位不会用新月份价格撮合".takeIf { overlapMissing }))
             .joinToString("；").ifEmpty { null }
         return NativeFuturesHistory(timeline, rows.sortedBy { it.candle.timeMs }, frame, missing, records, warning,
-            HistoricalRequestStatistics(requests, largest), retired, CandleHistorySpan(start, stop))
+            HistoricalRequestStatistics(requests, largest), retired, CandleHistorySpan(start, stop), "$namespace/$host")
     }
 }
 
