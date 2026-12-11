@@ -127,11 +127,17 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
         val rangeStart = if (frame.isDaily) nativeDateStamp(first.tradingDate) else first.opensAt
         val rangeEnd = if (frame.isDaily) nativeDateStamp(last.tradingDate) + frame.millis else last.closesAt
         val time = now()
+        val confirmedEnd = if (frame.isDaily) {
+            calendar.sessions.firstOrNull { it.closesAt > time }?.let { nativeDateStamp(it.tradingDate) }
+                ?: nativeDateStamp(nativeUtcDate(time)) + frame.millis
+        } else calendar.at(time)?.let { session ->
+            session.opensAt + (time - session.opensAt) / frame.millis * frame.millis
+        } ?: time
         val terminal = timeline.boundaries.lastOrNull()?.next ?: timeline.first
         val verifiedUntil = if (frame.isDaily) nativeDateStamp(cmeIndexRollDate(terminal.year, terminal.month))
             else cmeExpectedRollOpen(terminal)
         val start = maxOf(from, rangeStart)
-        val stop = minOf(end, rangeEnd, verifiedUntil, if (frame.isDaily) nativeDateStamp(nativeUtcDate(time)) + frame.millis else time)
+        val stop = minOf(end, rangeEnd, verifiedUntil, confirmedEnd)
         val records = committed ?: records(directory.registry.product.root)
         if (start >= stop) return NativeFuturesHistory(timeline, emptyList(), frame, listOf(CandleHistorySpan(from, end)), records,
             "所选区间缺少可核实的交易日历", marketSource = "$namespace/$host")
