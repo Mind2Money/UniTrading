@@ -11,7 +11,9 @@ data class HistoricalRequestStatistics(val requests: Int, val largestReply: Int)
 data class HistoricalRangeResult(val candles: List<Candle>, val warning: String? = null,
     /** True only when the broker completed the requested history read; cache is not a completeness guarantee. */
     val cacheable: Boolean = false,
-    val requestStatistics: HistoricalRequestStatistics? = null)
+    val requestStatistics: HistoricalRequestStatistics? = null,
+    /** Explicit provider retractions. A missing timestamp in a partial or sparse reply is not a retraction. */
+    val removedBarTimes: Set<Long> = emptySet())
 
 interface BrokerPlugin {
     val descriptor: BrokerDescriptor

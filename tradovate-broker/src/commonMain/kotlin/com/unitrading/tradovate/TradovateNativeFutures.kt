@@ -58,20 +58,26 @@ internal fun nativeTradovateDirectory(brokerId: String, root: String, productId:
 
 internal class TradovateNativeHistory(private val store: CandleCacheStore, private val namespace: String, private val now: () -> Long,
     private val marketHost: () -> String, private val legacyHost: String?,
+    private val publishedThrough: (NativeRawSeries) -> Long = { -1L },
     private val download: suspend (DatedFuturesContract, Timeframe, Long, Long) -> HistoricalRangeResult) {
-    private val raw = MutableStateFlow(makeRawCache(store))
     private val revisions = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val raw: MutableStateFlow<NativeRawCandleCache> = MutableStateFlow(makeRawCache(store))
     private val mutex = Mutex()
     private val ledgers = mutableMapOf<String, FuturesRollLedger>()
 
-    private fun makeRawCache(writer: CandleCacheStore) = NativeRawCandleCache(writer, namespace, now, marketHost, legacyHost,
-        historyChanged = ::revise, download = download)
+    private fun makeRawCache(writer: CandleCacheStore): NativeRawCandleCache {
+        lateinit var cache: NativeRawCandleCache
+        cache = NativeRawCandleCache(writer, namespace, now, marketHost, legacyHost, historyChanged = { change ->
+            if (raw.value === cache) revise(change.series.contract.product.root)
+        }, publishedThrough = publishedThrough, download = download)
+        return cache
+    }
 
     fun revision(root: String) = revisions.value[root] ?: 0L
     fun revise(root: String) { revisions.update { it + (root to ((it[root] ?: 0L) + 1L)) } }
 
     fun resetRaw(writer: CandleCacheStore) { raw.value = makeRawCache(writer) }
-    suspend fun archive(key: NativeRawSeries, calendar: FuturesExchangeCalendar, bars: List<Candle>, repairs: Map<Long, Candle>) {
+    suspend fun archive(key: NativeRawSeries, calendar: FuturesExchangeCalendar, bars: List<Candle>, repairs: Map<Long, Candle?>) {
         raw.value.archive(key, calendar, bars, repairs)
     }
 

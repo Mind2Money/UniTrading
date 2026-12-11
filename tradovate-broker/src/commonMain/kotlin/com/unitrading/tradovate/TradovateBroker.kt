@@ -98,7 +98,7 @@ class TradovateBroker(
     private data class NativeStream(val key: NativeRawSeries, val calendar: FuturesExchangeCalendar, val socket: TradovateSocket,
         val liveOnly: Boolean)
     private data class NativeStreamBars(val stream: NativeStream, val candles: List<Candle>, val archivedThrough: Long = -1)
-    private data class NativeArchive(val stream: NativeStream, val candles: List<Candle>, val repairs: Map<Long, Candle>)
+    private data class NativeArchive(val stream: NativeStream, val candles: List<Candle>, val repairs: Map<Long, Candle?>)
     private data class NativePublication(val routes: Map<String, NativeRoute> = emptyMap(),
         val views: Map<Pair<String, Timeframe>, NativeView> = emptyMap(),
         val live: Map<Pair<String, Timeframe>, NativeStreamBars> = emptyMap())
@@ -118,7 +118,7 @@ class TradovateBroker(
     private var nativeExtendedIntents = emptySet<Pair<String, Timeframe>>()
     private val nativeData by lazy {
         candleCacheStore?.let { store -> TradovateNativeHistory(store, descriptor.id, now, { credentials.hosts.market },
-            credentials.environment.marketHost) { month, frame, from, until ->
+            credentials.environment.marketHost, publishedThrough = ::nativePublishedThrough) { month, frame, from, until ->
             datedHistoricalRange(month.broker.symbol, frame, from, until, month.broker.contractId)
         } }
     }
@@ -3000,7 +3000,6 @@ class TradovateBroker(
                 nativeData?.archive(complete.stream.key, complete.stream.calendar, complete.candles, complete.repairs)
                 lock.withLock {
                     if (nativeDirty[key] === complete) {
-                        if (complete.repairs.isNotEmpty()) nativeData?.revise(complete.stream.key.contract.product.root)
                         nativeDirty.remove(key)
                         updateNativeRepairs()
                     }
@@ -3239,15 +3238,29 @@ class TradovateBroker(
         val before = state.live[page.series]?.takeIf {
             it.stream.socket === stream.socket && it.stream.key.provenance == stream.key.provenance
         }
-        if (before != null) {
-            val replaced = valid.mapNotNull { bar ->
-                val old = before.candles.getOrNull(lowerBound(before.candles, bar.timeMs))
-                old?.takeIf { it.timeMs == bar.timeMs && it != bar && bar.timeMs <= before.archivedThrough }?.let { bar to it }
+        val confirmed = valid.filter { nativeBarClosed(stream, it, time) }
+        if (confirmed.isNotEmpty()) {
+            val through = maxOf(before?.archivedThrough ?: -1L, nativePublishedThrough(stream.key, state))
+            val prior = before?.candles.orEmpty()
+            val late = confirmed.mapNotNull { bar ->
+                if (bar.timeMs > through) return@mapNotNull null
+                val old = prior.getOrNull(lowerBound(prior, bar.timeMs))?.takeIf { it.timeMs == bar.timeMs }
+                if (nativeCandleChange(old, bar, through, closed = true) == NativeCandleChange.NO_CHANGE) null else bar to old
             }
-            if (replaced.isNotEmpty()) queueNativeArchive(stream, replaced.map { it.first }, replaced.associate { it.first.timeMs to it.second })
+            if (late.isNotEmpty()) queueNativeArchive(stream, late.map { it.first }, late.associate { it.first.timeMs to it.second })
         }
         val live = NativeStreamBars(stream, mergeCandles(before?.candles.orEmpty(), valid, 512), before?.archivedThrough ?: -1)
         nativePublication.value = state.copy(live = state.live + (page.series to archiveClosedNativeBars(live, time)))
+    }
+
+    private fun nativePublishedThrough(key: NativeRawSeries): Long = nativePublishedThrough(key, nativePublication.value)
+
+    private fun nativePublishedThrough(key: NativeRawSeries, state: NativePublication): Long {
+        val root = key.contract.product.root
+        return state.views.asSequence()
+            .filter { (series, _) -> nativeFuturesProduct(series.first) == root && nativeSourceFrame(series.second) == key.frame }
+            .mapNotNull { (_, view) -> view.lastSourceBar }
+            .maxOrNull() ?: -1L
     }
 
     /** Caller holds the broker lock. A quiet session can close without another tick. */
@@ -3262,13 +3275,7 @@ class TradovateBroker(
 
     private fun archiveClosedNativeBars(live: NativeStreamBars, time: Long): NativeStreamBars {
         val from = lowerBound(live.candles, live.archivedThrough + 1)
-        val closed = live.candles.subList(from, live.candles.size).takeWhile { bar ->
-            nativeSession(live.stream, bar)?.let { session ->
-                val end = if (live.stream.key.frame.isDaily) session.closesAt
-                    else minOf(session.closesAt, bar.timeMs + live.stream.key.frame.millis)
-                end <= time
-            } == true
-        }
+        val closed = live.candles.subList(from, live.candles.size).takeWhile { nativeBarClosed(live.stream, it, time) }
         if (closed.isEmpty()) return live
         queueNativeArchive(live.stream, closed)
         return live.copy(archivedThrough = closed.last().timeMs)
@@ -3277,7 +3284,12 @@ class TradovateBroker(
     private fun nativeSession(stream: NativeStream, bar: Candle) = if (stream.key.frame.isDaily)
         stream.calendar.session(nativeUtcDate(bar.timeMs)) else stream.calendar.at(bar.timeMs)
 
-    private fun queueNativeArchive(stream: NativeStream, bars: List<Candle>, repairs: Map<Long, Candle> = emptyMap()) {
+    private fun nativeBarClosed(stream: NativeStream, bar: Candle, time: Long) = nativeSession(stream, bar)?.let { session ->
+        val frame = stream.key.frame
+        (if (frame.isDaily) session.closesAt else minOf(session.closesAt, bar.timeMs + frame.millis)) <= time
+    } == true
+
+    private fun queueNativeArchive(stream: NativeStream, bars: List<Candle>, repairs: Map<Long, Candle?> = emptyMap()) {
         val key = stream.key.provenance
         if (key !in nativeDirty && nativeDirty.size >= 128) {
             val oldest = nativeDirty.entries.firstOrNull { it.value.repairs.isEmpty() }?.key ?: return
@@ -3285,7 +3297,9 @@ class TradovateBroker(
         }
         val previous = nativeDirty[key]
         val merged = mergeCandles(previous?.candles.orEmpty(), bars, 1024)
-        val expected = (repairs + previous?.repairs.orEmpty()).filterKeys { time -> merged.any { it.timeMs == time } }
+        val expected = (repairs + previous?.repairs.orEmpty()).filterKeys { time ->
+            merged.getOrNull(lowerBound(merged, time))?.timeMs == time
+        }
         nativeDirty[key] = NativeArchive(stream, merged, expected)
         if (repairs.isNotEmpty()) updateNativeRepairs()
         cacheRevision++

@@ -2,8 +2,10 @@ package com.unitrading.tradovate
 
 import com.unitrading.broker.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 internal const val NATIVE_RAW_BAR_LIMIT = 150_000
 
@@ -22,10 +24,59 @@ internal data class NativeRawSeries(val contract: DatedFuturesContract, val mark
 
 internal data class NativeRawSlice(val result: HistoricalRangeResult, val sourceRevision: String)
 
+internal enum class NativeCandleChange {
+    LIVE_UPDATE, APPEND_BAR, HISTORICAL_INSERT, HISTORICAL_CORRECTION, HISTORICAL_DELETE, NO_CHANGE
+}
+
+internal fun nativeCandleChange(previous: Candle?, incoming: Candle?, historyThrough: Long, closed: Boolean): NativeCandleChange = when {
+    previous == incoming -> NativeCandleChange.NO_CHANGE
+    !closed -> NativeCandleChange.LIVE_UPDATE
+    incoming == null -> NativeCandleChange.HISTORICAL_DELETE
+    incoming.timeMs > historyThrough -> NativeCandleChange.APPEND_BAR
+    previous == null -> NativeCandleChange.HISTORICAL_INSERT
+    else -> NativeCandleChange.HISTORICAL_CORRECTION
+}
+
+internal data class NativeRawRevision(val series: NativeRawSeries, val firstAffected: Long, val lastAffected: Long,
+    val changes: Set<NativeCandleChange>, val sourceRevision: Long)
+
+private class NativeRawChangeBatch(private val series: NativeRawSeries) {
+    private val kinds = linkedSetOf<NativeCandleChange>()
+    private var first = Long.MAX_VALUE
+    private var last = -1L
+    private var revision = 0L
+
+    fun record(before: CachedCandleHistory, after: CachedCandleHistory, bars: List<Candle>, removed: Set<Long>, historyThrough: Long) {
+        if (before.sourceRevision == after.sourceRevision) return
+        val through = maxOf(historyThrough, before.candles.lastOrNull()?.timeMs ?: -1L)
+        for (bar in bars) {
+            if (after.candles.atTime(bar.timeMs) != bar) continue
+            when (val change = nativeCandleChange(before.candles.atTime(bar.timeMs), bar, through, closed = true)) {
+                NativeCandleChange.HISTORICAL_INSERT, NativeCandleChange.HISTORICAL_CORRECTION -> add(change, bar.timeMs)
+                else -> Unit
+            }
+        }
+        for (time in removed) {
+            if (before.candles.atTime(time) != null && time in after.removedBarTimes)
+                add(NativeCandleChange.HISTORICAL_DELETE, time)
+        }
+        revision = after.sourceRevision
+    }
+
+    private fun add(change: NativeCandleChange, time: Long) {
+        kinds += change
+        first = minOf(first, time)
+        last = maxOf(last, time)
+    }
+
+    fun event(): NativeRawRevision? = if (kinds.isEmpty()) null else NativeRawRevision(series, first, last, kinds.toSet(), revision)
+}
+
 /** Range reads share the existing snapshot store. A symbol alias never identifies a raw series. */
 internal class NativeRawCandleCache(private val store: CandleCacheStore, private val brokerId: String,
     private val now: () -> Long, private val marketHost: () -> String, private val legacyHost: String?,
-    private val historyChanged: (String) -> Unit = {},
+    private val historyChanged: (NativeRawRevision) -> Unit = {},
+    private val publishedThrough: (NativeRawSeries) -> Long = { -1L },
     private val download: suspend (DatedFuturesContract, Timeframe, Long, Long) -> HistoricalRangeResult) {
     // Bounded locks also coalesce overlapping chart, MTF and replay requests for the same raw series.
     private val locks = Array(32) { Mutex() }
@@ -36,20 +87,30 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
 
     private fun lock(key: NativeRawSeries) = locks[(key.provenance.hashCode() and Int.MAX_VALUE) % locks.size]
 
-    suspend fun archive(key: NativeRawSeries, calendar: FuturesExchangeCalendar, bars: List<Candle>, repairs: Map<Long, Candle>) = lock(key).withLock {
-        val time = now()
-        val cache = cache(key)
-        val saved = cache.history(key.series, time).candles
-        val valid = bars.filter { bar ->
-            val previous = saved.getOrNull(lowerBound(saved, bar.timeMs))?.takeIf { it.timeMs == bar.timeMs }
-            confirmed(key, calendar, bar, time) && (previous == null || previous == repairs[bar.timeMs])
+    suspend fun archive(key: NativeRawSeries, calendar: FuturesExchangeCalendar, bars: List<Candle>, repairs: Map<Long, Candle?>) {
+        lock(key).withLock {
+            if (marketHost() != key.marketHost) return@withLock
+            val time = now()
+            val cache = cache(key)
+            val saved = cache.history(key.series, time)
+            val valid = bars.filter { bar ->
+                val previous = saved.candles.atTime(bar.timeMs)
+                confirmed(key, calendar, bar, time) && bar.timeMs !in saved.removedBarTimes &&
+                    (previous == null || previous == repairs[bar.timeMs])
+            }
+            val spans = valid.map { bar ->
+                val end = if (key.frame.isDaily) bar.timeMs + key.frame.millis else
+                    minOf(bar.timeMs + key.frame.millis, requireNotNull(calendar.at(bar.timeMs)).closesAt)
+                CandleHistorySpan(bar.timeMs, end)
+            }
+            withContext(NonCancellable) {
+                val through = maxOf(publishedThrough(key), repairs.keys.maxOrNull() ?: -1L)
+                val after = cache.saveRanges(key.series, valid, spans, time) ?: return@withContext
+                val changes = NativeRawChangeBatch(key)
+                changes.record(saved, after, valid, emptySet(), through)
+                changes.event()?.let(historyChanged)
+            }
         }
-        val spans = valid.map { bar ->
-            val end = if (key.frame.isDaily) bar.timeMs + key.frame.millis else
-                minOf(bar.timeMs + key.frame.millis, requireNotNull(calendar.at(bar.timeMs)).closesAt)
-            CandleHistorySpan(bar.timeMs, end)
-        }
-        cache.saveRanges(key.series, valid, spans, time)
     }
 
     suspend fun read(contract: DatedFuturesContract, frame: Timeframe, calendar: FuturesExchangeCalendar, span: CandleHistorySpan,
@@ -61,47 +122,70 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
             val cache = cache(key)
             val time = now()
             var saved = cache.history(key.series, time)
-            if (!refresh && saved.coverage.isEmpty()) saved = migrate(key, cache, calendar, span, time)
+            val changes = NativeRawChangeBatch(key)
+            if (!refresh && saved.coverage.isEmpty()) {
+                val migrated = migrate(key, cache, calendar, span, time)
+                changes.record(saved, migrated, migrated.candles, emptySet(), publishedThrough(key))
+                saved = migrated
+            }
             val gaps = if (refresh) listOf(span) else rawMissingSpans(span, saved.coverage)
             var rows = saved.candles.inSpan(span).filter { confirmed(key, calendar, it, time) }
             val warnings = linkedSetOf<String>()
             var complete = true
             var requests = 0
             var largestReply = 0
-            for (gap in gaps) {
-                val response = try { download(contract, frame, gap.start, gap.end) }
-                catch (cancel: CancellationException) { throw cancel }
-                catch (_: Exception) { HistoricalRangeResult(emptyList(), "券商未提供月份历史") }
-                response.requestStatistics?.let { requests += it.requests; largestReply = maxOf(largestReply, it.largestReply) }
-                response.warning?.let(warnings::add)
-                // Never archive a forming candle, even if the broker returned it on the historical channel.
-                val received = response.candles.inSpan(gap)
-                val valid = received.filter { confirmed(key, calendar, it, time) }
-                val firstOpen = received.firstOrNull { !confirmed(key, calendar, it, time) }?.timeMs ?: gap.end
-                val unconfirmedAt = if (frame.isDaily) {
-                    calendar.sessions.firstOrNull { it.closesAt > time }?.let { nativeDateStamp(it.tradingDate) } ?: gap.end
-                } else {
-                    calendar.at(time)?.let { session ->
-                        val lastEnd = valid.lastOrNull()?.let { bar -> minOf(time, bar.timeMs + frame.millis) } ?: session.opensAt
-                        maxOf(lastEnd, time - frame.millis, session.opensAt)
-                    } ?: time
-                }
-                val verifiedEnd = minOf(gap.end, unconfirmedAt, firstOpen)
-                if (response.cacheable && valid.isNotEmpty() && marketHost() == key.marketHost) {
-                    try {
-                        if (verifiedEnd > gap.start) {
-                            val persisted = cache.saveRange(key.series, valid.filter { it.timeMs < verifiedEnd },
-                                CandleHistorySpan(gap.start, verifiedEnd), time)
-                            if (persisted != null) {
-                                if (pastCandleChanged(saved.candles, valid, verifiedEnd)) historyChanged(contract.product.root)
-                                saved = persisted
+            try {
+                for (gap in gaps) {
+                    val response = try { download(contract, frame, gap.start, gap.end) }
+                    catch (cancel: CancellationException) { throw cancel }
+                    catch (_: Exception) { HistoricalRangeResult(emptyList(), "券商未提供月份历史") }
+                    response.requestStatistics?.let { requests += it.requests; largestReply = maxOf(largestReply, it.largestReply) }
+                    response.warning?.let(warnings::add)
+                    // Never archive a forming candle, even if the broker returned it on the historical channel.
+                    val received = response.candles.inSpan(gap)
+                    val valid = received.filter { confirmed(key, calendar, it, time) }
+                    val firstOpen = received.firstOrNull { !confirmed(key, calendar, it, time) }?.timeMs ?: gap.end
+                    val unconfirmedAt = if (frame.isDaily) {
+                        calendar.sessions.firstOrNull { it.closesAt > time }?.let { nativeDateStamp(it.tradingDate) } ?: gap.end
+                    } else {
+                        calendar.at(time)?.let { session ->
+                            val lastEnd = valid.lastOrNull()?.let { bar -> minOf(time, bar.timeMs + frame.millis) } ?: session.opensAt
+                            maxOf(lastEnd, time - frame.millis, session.opensAt)
+                        } ?: time
+                    }
+                    val verifiedEnd = minOf(gap.end, unconfirmedAt, firstOpen)
+                    val removed = response.removedBarTimes.filterTo(mutableSetOf()) { stamp ->
+                        stamp in gap.start until verifiedEnd && received.atTime(stamp) == null &&
+                            saved.candles.atTime(stamp)?.let { confirmed(key, calendar, it, time) } == true
+                    }
+                    val sameSource = marketHost() == key.marketHost
+                    val verified = response.cacheable && sameSource && (valid.isNotEmpty() || removed.isNotEmpty())
+                    if (verified) {
+                        try {
+                            if (verifiedEnd > gap.start) {
+                                withContext(NonCancellable) {
+                                    val accepted = valid.filter { it.timeMs < verifiedEnd }
+                                    val persisted = cache.saveVerifiedRanges(key.series, accepted,
+                                        listOf(CandleHistorySpan(gap.start, verifiedEnd)), removed, time)
+                                    if (persisted != null) {
+                                        changes.record(saved, persisted, accepted, removed, publishedThrough(key))
+                                        saved = persisted
+                                        if (removed.isNotEmpty()) rows = rows.filterNot { it.timeMs in persisted.removedBarTimes }
+                                        rows = mergeCandleHistory(rows, accepted.filterNot { it.timeMs in persisted.removedBarTimes })
+                                    } else complete = false
+                                }
                             }
-                        }
-                    } catch (cancel: CancellationException) { throw cancel }
-                    catch (_: Exception) { warnings += "原始月份行情未能写入磁盘缓存" }
-                } else complete = false
-                if (marketHost() == key.marketHost) rows = mergeCandleHistory(rows, valid)
-                else { complete = false; warnings += "行情来源已变化，已丢弃迟到数据" }
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (_: Exception) { complete = false; warnings += "原始月份行情未能写入磁盘缓存" }
+                    } else complete = false
+                    if (marketHost() != key.marketHost) {
+                        rows = emptyList()
+                        complete = false
+                        warnings += "行情来源已变化，已丢弃迟到数据"
+                    }
+                }
+            } finally {
+                changes.event()?.let(historyChanged)
             }
             val warning = warnings.joinToString("；").ifEmpty { null }
             val stats = HistoricalRequestStatistics(requests, largestReply)
@@ -163,13 +247,7 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
     }
 }
 
-/** New candles and forming-bar ticks are ordinary updates. Replacements or inserts before the tail change history. */
-internal fun pastCandleChanged(before: List<Candle>, incoming: List<Candle>, end: Long): Boolean {
-    val latest = before.lastOrNull()?.timeMs ?: return false
-    val from = before.first().timeMs
-    return incoming.any { it.timeMs >= from && it.timeMs <= latest && it.timeMs < end &&
-        before.getOrNull(lowerBound(before, it.timeMs)) != it }
-}
+private fun List<Candle>.atTime(time: Long): Candle? = getOrNull(lowerBound(this, time))?.takeIf { it.timeMs == time }
 
 private fun List<Candle>.inSpan(span: CandleHistorySpan): List<Candle> =
     subList(lowerBound(this, span.start), lowerBound(this, span.end))

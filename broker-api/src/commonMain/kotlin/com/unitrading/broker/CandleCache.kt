@@ -24,7 +24,7 @@ interface CandleCacheStore {
 data class CandleHistorySpan(val start: Long, val end: Long)
 
 data class CachedCandleHistory(val candles: List<Candle> = emptyList(), val coverage: List<CandleHistorySpan> = emptyList(),
-    val sourceRevision: Long = 0)
+    val sourceRevision: Long = 0, val removedBarTimes: Set<Long> = emptySet())
 
 @Serializable
 data class CandleCacheSnapshot(
@@ -35,6 +35,7 @@ data class CandleCacheSnapshot(
     val priceDecimals: Int? = null,
     val provenance: String? = null,
     val sourceRevision: Long = 0,
+    val removedBarTimes: Set<Long> = emptySet(),
 )
 
 private fun decodeCandleCacheSnapshot(text: String?): CandleCacheSnapshot? =
@@ -63,14 +64,16 @@ class CandleCache(private val store: CandleCacheStore?, private val namespace: S
             (provenance != null && saved.provenance != provenance) ||
             (requireExplicitCoverage && saved.coverage == null)) return CachedCandleHistory()
         val bars = saved.candles.takeLast(maxBars)
-        val oldest = bars.firstOrNull()?.timeMs ?: return CachedCandleHistory()
-        val last = bars.last().timeMs
-        val spans = saved.coverage ?: listOf(CandleHistorySpan(oldest, candleEnd(last, frame)))
+        val oldest = bars.firstOrNull()?.timeMs
+        val spans = saved.coverage ?: oldest?.let { listOf(CandleHistorySpan(it, candleEnd(bars.last().timeMs, frame))) }.orEmpty()
         val retained = spans.mapNotNull { span ->
-            val from = if (saved.candles.size > maxBars) maxOf(span.start, oldest) else span.start
+            val from = if (saved.candles.size > maxBars && oldest != null) maxOf(span.start, oldest) else span.start
             if (from in 0 until span.end && span.end <= candleEnd(now, frame)) CandleHistorySpan(from, span.end) else null
         }
-        return CachedCandleHistory(bars, retained, saved.sourceRevision)
+        val removed = saved.removedBarTimes.filterTo(mutableSetOf()) { time ->
+            retained.any { time in it.start until it.end }
+        }
+        return CachedCandleHistory(bars, retained, saved.sourceRevision, removed)
     }
 
     suspend fun history(series: Pair<String, Timeframe>, now: Long): CachedCandleHistory = try {
@@ -102,34 +105,57 @@ class CandleCache(private val store: CandleCacheStore?, private val namespace: S
     suspend fun saveRanges(series: Pair<String, Timeframe>, bars: List<Candle>, spans: List<CandleHistorySpan>, now: Long) =
         merge(series, bars, spans, now)
 
+    suspend fun saveVerifiedRanges(series: Pair<String, Timeframe>, bars: List<Candle>, spans: List<CandleHistorySpan>,
+        removedBarTimes: Set<Long>, now: Long): CachedCandleHistory? =
+        merge(series, bars, spans, now, authoritative = true, removed = removedBarTimes)
+
     /** Persist the configured limit and discard coverage for candles removed from the oldest edge. */
     suspend fun trim(series: Pair<String, Timeframe>, now: Long) {
         store?.updateSnapshot(key(series)) { snapshot ->
             if (snapshot == null || snapshot.candles.size <= maxBars) return@updateSnapshot null
             val saved = decode(snapshot, series.second, now)
             if (saved.candles.isEmpty()) null
-            else snapshot.copy(candles = saved.candles, coverage = saved.coverage)
+            else snapshot.copy(candles = saved.candles, coverage = saved.coverage, removedBarTimes = saved.removedBarTimes)
         }
     }
 
-    private suspend fun merge(series: Pair<String, Timeframe>, bars: List<Candle>, spans: List<CandleHistorySpan>, now: Long): CachedCandleHistory? {
-        if (bars.isEmpty() || !validBars(bars, now)) return null
+    private suspend fun merge(series: Pair<String, Timeframe>, bars: List<Candle>, spans: List<CandleHistorySpan>, now: Long,
+        authoritative: Boolean = false, removed: Set<Long> = emptySet()): CachedCandleHistory? {
+        if (bars.isEmpty() && removed.isEmpty() || !validBars(bars, now)) return null
         var result: CachedCandleHistory? = null
         store?.updateSnapshot(key(series)) { snapshot ->
             val saved = try { decode(snapshot, series.second, now) } catch (_: Exception) { CachedCandleHistory() }
             result = saved
-            if (saved.candles.size >= maxBars && bars.last().timeMs < saved.candles.first().timeMs) return@updateSnapshot null
-            val merged = mergeCandleHistory(saved.candles, bars, maxBars)
-            val truncated = lowerBound(saved.candles, merged.first().timeMs) > 0 || bars.first().timeMs < merged.first().timeMs
+            val former = if (removed.isEmpty()) saved.candles else saved.candles.filterNot { it.timeMs in removed }
+            val incoming = if (!authoritative && saved.removedBarTimes.isNotEmpty())
+                bars.filterNot { it.timeMs in saved.removedBarTimes } else bars
+            if (incoming.isEmpty() && removed.isEmpty()) return@updateSnapshot null
+            if (incoming.isNotEmpty() && former.size >= maxBars && incoming.last().timeMs < former.first().timeMs)
+                return@updateSnapshot null
+            val merged = mergeCandleHistory(former, incoming, maxBars)
+            val oldest = merged.firstOrNull()?.timeMs
+            val truncated = oldest != null && merged.size == maxBars &&
+                (former.firstOrNull()?.timeMs?.let { it < oldest } == true || incoming.firstOrNull()?.timeMs?.let { it < oldest } == true)
             val coverage = joinedHistorySpans(saved.coverage + spans).mapNotNull {
-                val start = if (truncated) maxOf(it.start, merged.first().timeMs) else it.start
+                val start = if (truncated) maxOf(it.start, requireNotNull(oldest)) else it.start
                 if (start < it.end) CandleHistorySpan(start, it.end) else null
             }
-            if (provenance != null && merged == saved.candles && coverage == saved.coverage) return@updateSnapshot null
+            val knownRemovals = when {
+                !authoritative -> saved.removedBarTimes
+                saved.removedBarTimes.isEmpty() -> removed
+                else -> saved.removedBarTimes.filterTo(mutableSetOf()) { time ->
+                    incoming.getOrNull(lowerBound(incoming, time))?.timeMs != time
+                } + removed
+            }
+            val boundedRemovals = if (knownRemovals.size <= maxBars) knownRemovals
+                else knownRemovals.sortedDescending().take(maxBars)
+            val retainedRemovals = boundedRemovals.filterTo(mutableSetOf()) { time -> coverage.any { time in it.start until it.end } }
+            if (provenance != null && merged == saved.candles && coverage == saved.coverage && retainedRemovals == saved.removedBarTimes)
+                return@updateSnapshot null
             val revision = if (provenance == null) 0L else saved.sourceRevision + 1L
-            result = CachedCandleHistory(merged, coverage, revision)
+            result = CachedCandleHistory(merged, coverage, revision, retainedRemovals)
             CandleCacheSnapshot(candles = merged, coverage = coverage, priceDecimals = priceDecimals ?: snapshot?.priceDecimals,
-                provenance = provenance, sourceRevision = revision)
+                provenance = provenance, sourceRevision = revision, removedBarTimes = retainedRemovals)
         }
         return result
     }

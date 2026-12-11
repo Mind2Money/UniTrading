@@ -121,4 +121,152 @@ class NativeRawCandleCacheTest {
         fixture.archive(handle, calendar, listOf(stale), mapOf(stale.timeMs to bars[0]))
         assertEquals(listOf(stale) + bars.subList(1, 3), fixture.read(contract(), frame, calendar, closed).result.candles)
     }
+
+    private inner class Changes {
+        val store = Store()
+        val events = mutableListOf<NativeRawRevision>()
+        var source = host
+        var publishedThrough = -1L
+        val month = contract()
+        val identity = NativeRawSeries(month, host, frame)
+        val bars = rows(1, start, start + 10 * step)
+        val range = CandleHistorySpan(start, start + 10 * step)
+        var reply: suspend (DatedFuturesContract, Long, Long) -> HistoricalRangeResult = { dated, from, until ->
+            HistoricalRangeResult(rows(dated.broker.contractId, from, until), cacheable = true)
+        }
+        fun cache() = NativeRawCandleCache(store, provider, { start + 80 * step }, { source }, host,
+            { events += it }, { publishedThrough }) { dated, _, from, until -> reply(dated, from, until) }
+        val raw = cache()
+        suspend fun archive(vararg indexes: Int) {
+            raw.archive(identity, calendar, indexes.map { bars[it] }, emptyMap())
+        }
+        suspend fun repair() = raw.read(month, frame, calendar, range, refresh = true)
+    }
+
+    @Test fun formingTickChangesOnlyTheLiveColumn() {
+        val bar = rows(1, start, start + step).single()
+        assertEquals(NativeCandleChange.LIVE_UPDATE, nativeCandleChange(bar, bar.copy(volume = 18), start, closed = false))
+        assertEquals(NativeCandleChange.NO_CHANGE, nativeCandleChange(bar, bar, start, closed = false))
+    }
+
+    @Test fun ordinaryAppendDoesNotAdvanceHistoricalVersion() = runTest {
+        val fixture = Changes()
+        fixture.archive(0, 1)
+        fixture.publishedThrough = fixture.bars[1].timeMs
+        fixture.archive(2, 3)
+        assertEquals(NativeCandleChange.APPEND_BAR, nativeCandleChange(null, fixture.bars[3], fixture.bars[2].timeMs, closed = true))
+        assertTrue(fixture.events.isEmpty())
+    }
+
+    @Test fun websocketInsertBehindTheArchivedTailPublishesItsOwnRawIdentity() = runTest {
+        val f = Changes()
+        f.archive(0, 2)
+        f.raw.archive(f.identity, calendar, listOf(f.bars[1]), mapOf(f.bars[1].timeMs to null))
+        val change = f.events.single()
+        assertEquals(f.identity, change.series)
+        assertEquals(setOf(NativeCandleChange.HISTORICAL_INSERT), change.changes)
+        assertEquals(f.bars[1].timeMs, change.firstAffected)
+        assertEquals(change.firstAffected, change.lastAffected)
+        assertTrue(change.sourceRevision > 1L)
+    }
+
+    @Test fun anEarlierHistoryDownloadUpdatesThePrewarmPrefix() = runTest {
+        val f = Changes()
+        f.archive(5, 6, 7, 8, 9)
+        assertEquals(f.bars, f.raw.read(f.month, frame, calendar, f.range).result.candles)
+        assertEquals(setOf(NativeCandleChange.HISTORICAL_INSERT), f.events.single().changes)
+        assertEquals(start, f.events.single().firstAffected)
+        assertEquals(f.bars[4].timeMs, f.events.single().lastAffected)
+    }
+
+    @Test fun disjointDownloadedGapsCoalesceIntoOneHistoricalEvent() = runTest {
+        val f = Changes()
+        f.archive(0, 2, 4, 6, 8, 9)
+        assertEquals(f.bars, f.raw.read(f.month, frame, calendar, f.range).result.candles)
+        val event = f.events.single()
+        assertEquals(f.bars[1].timeMs, event.firstAffected)
+        assertEquals(f.bars[7].timeMs, event.lastAffected)
+    }
+
+    @Test fun historicalCorrectionAndInsertionInTheSameReplyAdvanceOnce() = runTest {
+        val f = Changes()
+        f.archive(0, 2, 9)
+        f.reply = { _, _, _ -> HistoricalRangeResult(f.bars.mapIndexed { i, bar -> if (i == 2) bar.copy(volume = 25) else bar },
+            cacheable = true) }
+        f.repair()
+        val event = f.events.single()
+        assertEquals(setOf(NativeCandleChange.HISTORICAL_CORRECTION, NativeCandleChange.HISTORICAL_INSERT), event.changes)
+        assertEquals(f.bars[1].timeMs, event.firstAffected)
+        assertEquals(f.bars[8].timeMs, event.lastAffected)
+    }
+
+    @Test fun duplicateHistoricalReplyDoesNotAdvanceAnyVersion() = runTest {
+        val f = Changes()
+        val original = f.repair()
+        assertEquals(original, f.repair())
+        assertTrue(f.events.isEmpty())
+    }
+
+    @Test fun confirmedRetractionSurvivesRestartAndStaleWebsocketTraffic() = runTest {
+        val f = Changes()
+        f.repair()
+        val retracted = f.bars[3].timeMs
+        val remaining = f.bars.filterNot { it.timeMs == retracted }
+        f.reply = { _, _, _ -> HistoricalRangeResult(remaining, cacheable = true, removedBarTimes = setOf(retracted)) }
+        assertEquals(remaining, f.repair().result.candles)
+        assertEquals(setOf(NativeCandleChange.HISTORICAL_DELETE), f.events.single().changes)
+        val restarted = f.cache()
+        restarted.archive(f.identity, calendar, listOf(f.bars[3]), mapOf(retracted to null))
+        assertEquals(remaining, restarted.read(f.month, frame, calendar, f.range).result.candles)
+        assertEquals(1, f.events.size)
+    }
+
+    @Test fun sparseAndIncompleteRepliesCannotRetractVerifiedBars() = runTest {
+        val f = Changes()
+        f.repair()
+        val missing = f.bars[3].timeMs
+        val sparse = f.bars.filterNot { it.timeMs == missing }
+        f.reply = { _, _, _ -> HistoricalRangeResult(sparse, cacheable = true) }
+        assertEquals(f.bars, f.repair().result.candles)
+        f.reply = { _, _, _ -> HistoricalRangeResult(sparse, removedBarTimes = setOf(missing)) }
+        assertEquals(f.bars, f.repair().result.candles)
+        assertTrue(f.events.isEmpty())
+    }
+
+    @Test fun verifiedBackfillCanRestoreAnExplicitlyRetractedBar() = runTest {
+        val f = Changes()
+        f.repair()
+        val missing = f.bars[3].timeMs
+        f.reply = { _, _, _ -> HistoricalRangeResult(emptyList(), cacheable = true, removedBarTimes = setOf(missing)) }
+        f.repair()
+        f.reply = { _, _, _ -> HistoricalRangeResult(f.bars, cacheable = true) }
+        assertEquals(f.bars, f.repair().result.candles)
+        assertEquals(listOf(NativeCandleChange.HISTORICAL_DELETE, NativeCandleChange.HISTORICAL_INSERT),
+            f.events.map { it.changes.single() })
+    }
+
+    @Test fun previouslyUncachedOldMonthIsHistoricalWhenItsProductAlreadyHasAPublishedView() = runTest {
+        val f = Changes()
+        f.archive(8, 9)
+        f.publishedThrough = f.bars[8].timeMs
+        val old = contract(21, "MESU6").copy(year = 2026, month = 9)
+        val window = CandleHistorySpan(start, start + 4 * step)
+        val backfill = f.raw.read(old, frame, calendar, window)
+        assertEquals(rows(old.broker.contractId, window.start, window.end), backfill.result.candles)
+        assertEquals(old.broker, f.events.single().series.contract.broker)
+        assertEquals(f.bars.drop(8), f.raw.read(f.month, frame, calendar, CandleHistorySpan(f.bars[8].timeMs, f.range.end)).result.candles)
+    }
+
+    @Test fun obsoleteProviderReplyCannotRevisePublishedHistory() = runTest {
+        val f = Changes()
+        f.repair()
+        f.reply = { _, _, _ ->
+            f.source = "md.new.tradovateapi.com"
+            HistoricalRangeResult(f.bars.map { it.copy(volume = 999) }, cacheable = true)
+        }
+        assertTrue(f.repair().result.candles.isEmpty())
+        assertTrue(f.events.isEmpty())
+        f.source = host
+        assertEquals(f.bars, f.raw.read(f.month, frame, calendar, f.range).result.candles)
+    }
 }
