@@ -86,8 +86,7 @@ internal class ChartPineState(private val scope: CoroutineScope) {
     }
 
     fun submit(context: Context, scripts: List<Script>, active: Set<String>, input: ChartPineInput) {
-        val enabled = scripts.filter { it.id in active }
-        if (enabled.isEmpty()) {
+        if (scripts.isEmpty()) {
             if (updates != null) clear()
             return
         }
@@ -96,13 +95,13 @@ internal class ChartPineState(private val scope: CoroutineScope) {
             current.value = Snapshot(context)
         }
         val feed = updates ?: MutableStateFlow(input).also { updates = it }
-        if (currentScripts != enabled) {
-            val removed = jobs.keys - enabled.toSet()
+        if (currentScripts != scripts) {
+            val removed = jobs.keys - scripts.toSet()
             if (removed.isNotEmpty()) {
                 removed.forEach { jobs.remove(it)?.cancel() }
                 current.update { it.copy(workers = it.workers - removed) }
             }
-            currentScripts = enabled
+            currentScripts = scripts
         }
         val previous = feed.value
         // Replay always uses the data up to its current clock, including after a restart.
@@ -111,8 +110,10 @@ internal class ChartPineState(private val scope: CoroutineScope) {
             crossFeeds = retainPendingFeeds(input.crossFeeds, previous.crossFeeds) { input.versions.cross[it] == previous.versions.cross[it] },
             warmup = input.warmup.ifEmpty { previous.warmup.takeIf { input.versions.chart == previous.versions.chart }.orEmpty() },
         )
-        for (script in enabled) {
-            if (script in jobs) continue
+        // The eye control only hides results. Configured workers retain their realtime rollbacks
+        // and subscriptions so showing the indicator again continues the same open-bar execution.
+        for (script in scripts) {
+            if (script.id !in active || script in jobs) continue
             val job = scope.launch(start = CoroutineStart.LAZY) { run(context, script, feed, coroutineContext[Job]!!) }
             jobs[script] = job
             current.update { it.copy(workers = it.workers + (script to Worker(owner = job))) }
