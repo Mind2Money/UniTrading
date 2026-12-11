@@ -42,6 +42,8 @@ class ChartPineTest {
         assertTrue(result.currentFor(input.copy(versions = original.copy(cross = original.cross + (unrelated to stamp(unrelated.first, 4)))), false))
         assertFalse(result.currentFor(input.copy(clock = 800_000L), true))
         assertFalse(result.currentFor(input.copy(versions = original.copy(cross = mapOf(requested to stamp(requested.first, 3)))), false))
+        assertFalse(result.currentFor(input.copy(versions = original.copy(cross = mapOf(requested to
+            stamp(requested.first, 2).copy(sourceRevisionFingerprint = 101L)))), false))
         assertEquals(emptyList(), retainPendingFeeds(mapOf(requested to emptyList()), input.crossFeeds) { false }[requested])
         assertEquals(candles, retainPendingFeeds(mapOf(requested to emptyList()), input.crossFeeds) { true }[requested])
     }

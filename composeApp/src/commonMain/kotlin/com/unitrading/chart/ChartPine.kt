@@ -125,7 +125,8 @@ internal class ChartPineState(private val scope: CoroutineScope) {
         fun publish(worker: Worker) {
             // Workers can finish together. Update their entries without replacing each other's results.
             current.update { snapshot ->
-                if (snapshot.workers[definition]?.owner !== job) snapshot
+                if (snapshot.workers[definition]?.owner !== job ||
+                    worker.run?.currentFor(feed.value, context.replay != null) == false) snapshot
                 else snapshot.copy(workers = snapshot.workers + (definition to worker.copy(owner = job)))
             }
         }
@@ -166,7 +167,7 @@ internal class ChartPineState(private val scope: CoroutineScope) {
                     }
                 }
             }
-            if (next.currentFor(feed.value, context.replay != null)) publish(worker.copy(run = next))
+            publish(worker.copy(run = next))
         }
     }
 }

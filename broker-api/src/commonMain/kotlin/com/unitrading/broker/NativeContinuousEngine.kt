@@ -28,10 +28,13 @@ data class NativeHistoryVersion(
     val ready: Boolean,
     val routeGeneration: Long = 0,
     val ledgerRevision: Long = 0,
+    val sourceRevisionFingerprint: Long = 0,
+    val marketSource: String? = null,
 )
 
-data class NativeChartSnapshot(val version: NativeHistoryVersion, val candles: List<Candle>, val notice: String? = null,
-    val sourceRevisionFingerprint: Long = 0)
+data class NativeChartSnapshot(val version: NativeHistoryVersion, val candles: List<Candle>, val notice: String? = null) {
+    val sourceRevisionFingerprint get() = version.sourceRevisionFingerprint
+}
 
 /** The exchange opens on a whole hour. Derived intraday frames use intervals that divide that hour. */
 fun nativeSourceFrame(requested: Timeframe): Timeframe = when {

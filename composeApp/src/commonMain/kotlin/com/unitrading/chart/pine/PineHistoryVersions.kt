@@ -10,12 +10,15 @@ data class PineHistoryVersions(
     val cross: Map<Pair<String, Timeframe>, NativeHistoryVersion> = emptyMap(),
 ) {
     fun matches(other: PineHistoryVersions, periods: Set<Timeframe>, symbols: Set<Pair<String, Timeframe>>): Boolean =
-        chart == other.chart && periods.all { local[it] == other.local[it] } && symbols.all { cross[it] == other.cross[it] }
+        this === other || chart == other.chart &&
+            (local === other.local || periods.all { local[it] == other.local[it] }) &&
+            (cross === other.cross || symbols.all { cross[it] == other.cross[it] })
 
     fun coherent(version: NativeHistoryVersion): Boolean = sequenceOf(chart).plus(local.values.asSequence())
         .plus(cross.values.asSequence()).filterNotNull().filter { it.seriesId == version.seriesId }.all { peer ->
             peer.rollGeneration == version.rollGeneration && peer.historyRevision == version.historyRevision &&
-                peer.routeGeneration == version.routeGeneration && peer.ledgerRevision == version.ledgerRevision
+                peer.routeGeneration == version.routeGeneration && peer.ledgerRevision == version.ledgerRevision &&
+                peer.marketSource == version.marketSource
         }
 }
 

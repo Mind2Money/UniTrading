@@ -31,7 +31,7 @@ class PinePhaseTwoMarketTest {
     private fun compile(code: String) = compilePine("//@version=6\nindicator(\"Phase 2 market\", overlay=true)\n" + code.trimIndent())
     private val chart = List(7) { candle(anchor + it * frame.millis, 550_000L + it * 25) }
 
-    @Test fun onlyTheRequestedMarketRevisionResetsAnMtfCheckpointEvenAtIdenticalPrices() {
+    @Test fun onlyTheRequestedRawFingerprintResetsAnMtfCheckpointEvenAtIdenticalPrices() {
         val script = compile("""
             count() =>
                 varip int n = 0
@@ -45,8 +45,8 @@ class PinePhaseTwoMarketTest {
         val key = mnq.symbol to period
         val unused = "ES1!" to period
         val rows = listOf(candle(anchor, 2_460_000), candle(anchor + period.millis, 2_460_100))
-        fun stamp(symbol: String, rev: Long, ready: Boolean = true) = NativeHistoryVersion(symbol, 2027, rev,
-            NativeFuturesMode.BACK_ADJUSTED, ready)
+        fun stamp(symbol: String, raw: Long, ready: Boolean = true) = NativeHistoryVersion(symbol, 2027, 1,
+            NativeFuturesMode.BACK_ADJUSTED, ready, sourceRevisionFingerprint = raw, marketSource = "fixture")
         val cache = PineTargetCache()
         val runtime = PineRealtimeSession(script, mes, frame, 0, 0, emptyMap())
         fun context(wanted: Long, other: Long, step: Long, ready: Boolean = true, targets: PineTargetCache = cache) = PineSecurityContext(emptyMap(),
@@ -62,6 +62,44 @@ class PinePhaseTwoMarketTest {
             .update(chart, true, false, context(2, 2, 4_000, targets = PineTargetCache())))
         assertTrue(cache.misses > oldMisses)
         assertEquals(restarted.plots.single().values.toList(), rebuilt.plots.single().values.toList())
+    }
+
+    @Test fun copiesOfPeriodsFromDifferentMarketSourcesCannotBeMixed() {
+        val period = Timeframe.M5
+        val base = NativeHistoryVersion(mes.symbol, 2027, 1, NativeFuturesMode.UNADJUSTED, true,
+            sourceRevisionFingerprint = 3L, marketSource = "demo")
+        val series = chart.filterIndexed { index, _ -> index % 5 == 0 }
+        val script = compile("""plot(request.security(syminfo.tickerid, "5", close))""")
+        fun run(version: NativeHistoryVersion) = runPine(script, chart, mes, frame,
+            security = PineSecurityContext(mapOf(period to series), versions = PineHistoryVersions(base, mapOf(period to version))))
+        assertFailsWith<PineSecurityPending> { run(base.copy(marketSource = "other")) }
+        assertTrue(run(base.copy(sourceRevisionFingerprint = 4L)).plots.single().values.any { it.isFinite() })
+    }
+
+    @Test fun anInteriorCrossSymbolCorrectionMatchesColdRecalculationAtAnIdenticalTail() {
+        val period = Timeframe.M5
+        val key = mnq.symbol to period
+        val main = List(42) { candle(anchor + it * frame.millis, 550_000L + it * 25) }
+        val original = List(9) { candle(anchor + it * period.millis, 2_460_000L + it * 25) }
+        val corrected = original.mapIndexed { i, row -> if (i == 3) row.copy(close = row.close + 25) else row }
+        val script = compile("""
+            string target = input.string("MNQZ6")
+            other = request.security(target, "5", ta.ema(close, 3))
+            plot(close - other)
+        """)
+        fun market(rows: List<Candle>, fingerprint: Long, cache: PineTargetCache) = PineSecurityContext(emptyMap(),
+            asOf = main.last().timeMs + frame.millis, instruments = listOf(mes, mnq), crossFeeds = mapOf(key to rows),
+            targetCache = cache, versions = PineHistoryVersions(cross = mapOf(key to NativeHistoryVersion(mnq.symbol,
+                2027, 1, NativeFuturesMode.BACK_ADJUSTED, true, sourceRevisionFingerprint = fingerprint))))
+        fun session() = PineRealtimeSession(script, mes, frame, 0, 0, emptyMap())
+        val runtime = session()
+        val cache = PineTargetCache()
+        val old = assertNotNull(runtime.update(main, false, true, market(original, 31, cache)))
+        val updated = assertNotNull(runtime.update(main, false, true, market(corrected, 32, cache)))
+        val cold = assertNotNull(session().update(main, false, true, market(corrected, 32, PineTargetCache())))
+        assertEquals(original.last(), corrected.last())
+        assertFalse(old.plots.single().values.toList() == updated.plots.single().values.toList())
+        assertEquals(cold.plots.single().values.toList(), updated.plots.single().values.toList())
     }
 
     @Test fun timeAndPriceInputsPairAndReloadAcrossAnAnchorEdit() = runTest {

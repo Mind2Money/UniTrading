@@ -932,9 +932,13 @@ class TradovateBroker(
                         lock.withLock {
                             if (nativeRoute(root)?.let { nativeBasis(root, it) } == basis && series in nativeChartIntents && root !in nativeRepairsPending.value) {
                                 val fresh = nativePublication.value
+                                // A routine tail rebuild can include more confirmed candles from the same source.
+                                // Historical edits (including backfill) change the basis before a view can publish.
+                                val previous = fresh.views[series]?.takeIf { it.basis == basis && it.lastSourceBar != null }
+                                val fingerprint = previous?.sourceFingerprint ?: data.sourceRevisionFingerprint
                                 val view = NativeView(basis, end,
                                     raw.candles.takeLast(keepBars), adjusted.candles.takeLast(keepBars),
-                                    adjusted.adjustmentComplete, data.warning, data.sourceRevisionFingerprint,
+                                    adjusted.adjustmentComplete, data.warning, fingerprint,
                                     data.sourceBars.lastOrNull()?.candle?.timeMs, data.missing)
                                 nativePublication.value = fresh.copy(views = fresh.views + (series to view))
                                 publish()
@@ -966,12 +970,13 @@ class TradovateBroker(
         val view = published.views[symbol to frame]?.takeIf { it.basis == basis && root !in nativeRepairsPending.value }
         val roll = route.directory.timeline.at(now())?.quarterIndex?.toLong() ?: 0L
         val version = NativeHistoryVersion(symbol, roll, basis.historyRevision, mode, view != null,
-            basis.routeGeneration, status.historyRevision)
+            basis.routeGeneration, status.historyRevision, view?.sourceFingerprint ?: 0L,
+            marketSource = credentials.hosts.market)
         val base = (if (mode == NativeFuturesMode.BACK_ADJUSTED) view?.adjusted else view?.raw).orEmpty()
         val notice = nativeChartNotice(symbol, frame)
         val candles = view?.let { nativeLiveTail(published, route, frame, it, base) } ?: base
         return if (nativeRoute(root)?.let { nativeBasis(root, it) } == basis && (view == null || root !in nativeRepairsPending.value))
-            NativeChartSnapshot(version, candles, notice, view?.sourceFingerprint ?: 0)
+            NativeChartSnapshot(version, candles, notice)
             else NativeChartSnapshot(version.copy(ready = false), emptyList(), "正在重建月份行情")
     }
 
