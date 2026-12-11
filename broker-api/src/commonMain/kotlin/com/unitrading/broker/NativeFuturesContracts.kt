@@ -1,0 +1,101 @@
+package com.unitrading.broker
+
+import kotlinx.datetime.LocalDate
+import kotlinx.serialization.Serializable
+
+enum class NativeFuturesMode { DISABLED, UNADJUSTED, BACK_ADJUSTED }
+
+private val nativeRoots = setOf("ES", "MES", "NQ", "MNQ")
+fun nativeFuturesSymbol(root: String): String? = root.takeIf { it in nativeRoots }?.let { "${it}1!" }
+fun nativeFuturesProduct(symbol: String): String? = nativeRoots.firstOrNull { nativeFuturesSymbol(it) == symbol }
+
+@Serializable
+data class FuturesProductId(val exchange: String, val root: String, val timeZone: String) {
+    init { require(exchange.isNotBlank() && root.isNotBlank() && timeZone.isNotBlank()) }
+}
+
+@Serializable
+data class BrokerFuturesId(val brokerId: String, val productId: Long, val maturityId: Long, val contractId: Long, val symbol: String) {
+    init { require(brokerId.isNotBlank() && productId > 0 && maturityId > 0 && contractId > 0 && symbol.isNotBlank()) }
+}
+
+@Serializable
+data class DatedFuturesContract(
+    val product: FuturesProductId, val broker: BrokerFuturesId, val year: Int, val month: Int,
+    val expirationDate: LocalDate, val lastTradeAt: Long, val priceDecimals: Int, val tickSize: Long,
+    val pointValue: Double, val currency: String, val tradable: Boolean,
+) {
+    val quarterIndex get() = year * 12 + month
+    init {
+        require(year in 1970..9999 && month in 1..12 && lastTradeAt > 0)
+        require(priceDecimals in 0..8 && tickSize > 0 && pointValue.isFinite() && pointValue > 0 && currency.isNotBlank())
+    }
+}
+
+class FuturesContractRegistry(val product: FuturesProductId, val brokerId: String, val revision: String,
+    val checkedAt: Long, val validUntil: Long, contracts: List<DatedFuturesContract>) {
+    val contracts = contracts.sortedBy(DatedFuturesContract::quarterIndex)
+    private val names = contracts.associateBy { it.broker.symbol }
+    init {
+        require(revision.isNotBlank() && checkedAt < validUntil && contracts.isNotEmpty())
+        val first = this.contracts.first()
+        require(contracts.all { it.product == product && it.broker.brokerId == brokerId && it.broker.productId == first.broker.productId &&
+            it.priceDecimals == first.priceDecimals && it.tickSize == first.tickSize && it.pointValue == first.pointValue && it.currency == first.currency })
+        require(names.size == contracts.size && contracts.distinctBy { it.broker.contractId }.size == contracts.size &&
+            contracts.distinctBy { it.broker.maturityId }.size == contracts.size && contracts.distinctBy { it.quarterIndex }.size == contracts.size)
+    }
+    fun bySymbol(symbol: String) = names[symbol]
+    fun isFresh(at: Long) = at in checkedAt until validUntil
+}
+
+@Serializable
+data class FuturesExchangeSession(val tradingDate: LocalDate, val opensAt: Long, val closesAt: Long) {
+    init { require(opensAt in 0 until closesAt) }
+}
+
+class FuturesExchangeCalendar(val revision: String, val sessions: List<FuturesExchangeSession>) {
+    private val byDate = sessions.associateBy { it.tradingDate }
+    init {
+        require(revision.isNotBlank() && sessions.isNotEmpty() && byDate.size == sessions.size)
+        require(sessions.zipWithNext().all { (a, b) -> a.tradingDate < b.tradingDate && a.closesAt <= b.opensAt })
+    }
+    fun session(date: LocalDate) = byDate[date]
+    fun previous(date: LocalDate) = sessions.lastOrNull { it.tradingDate < date }
+    fun at(ms: Long): FuturesExchangeSession? {
+        val i = sessions.binarySearchBy(ms, selector = FuturesExchangeSession::opensAt)
+        return sessions.getOrNull(if (i >= 0) i else -i - 2)?.takeIf { ms < it.closesAt }
+    }
+}
+
+enum class NativeRollPhase { PREPARING, SWITCHING, ACTIVE, DEGRADED }
+
+@Serializable
+data class NativeContinuousStatus(
+    val generation: Long, val phase: NativeRollPhase, val active: BrokerFuturesId? = null, val next: BrokerFuturesId? = null,
+    val nextRollAt: Long? = null, val validUntil: Long? = null, val historyRevision: Long = 0, val detail: String? = null,
+    val demoOrders: Boolean = false, val backAdjusted: Boolean = false,
+) {
+    fun executionPin(alias: String, accountId: String): NativeExecutionPin? =
+        active?.takeIf { demoOrders && phase == NativeRollPhase.ACTIVE }?.let { NativeExecutionPin(alias, accountId, it, generation) }
+}
+
+@Serializable
+data class NativeExecutionPin(val alias: String, val accountId: String, val actual: BrokerFuturesId, val generation: Long)
+
+class NativeExecutionRejected(message: String) : IllegalArgumentException(message)
+
+fun resolveNativeExecution(request: OrderRequest, status: NativeContinuousStatus?, broker: BrokerDescriptor, accountId: String,
+    now: Long, currentBrokerId: Long?, realTimeQuote: Boolean, ready: Boolean): BrokerFuturesId {
+    fun checkOrder(condition: Boolean, message: String) { if (!condition) throw NativeExecutionRejected(message) }
+    val pin = request.nativePin ?: throw NativeExecutionRejected("请重新确认自建连续合约订单")
+    val actual = status?.active ?: throw NativeExecutionRejected("当前月份尚未核实")
+    checkOrder(broker.environment == BrokerEnvironment.REMOTE_DEMO && status.demoOrders, "自建连续合约订单仅在已启用的 Demo 环境可用")
+    checkOrder(status.phase == NativeRollPhase.ACTIVE && ready && status.validUntil?.let { now < it } == true &&
+        status.nextRollAt?.let { now < it } != false, "换月映射已失效，请重新确认")
+    checkOrder(pin.actual.brokerId == broker.id && pin.accountId == accountId && nativeFuturesProduct(pin.alias) != null &&
+        request.sourceSymbol == pin.alias, "账户、券商或连续图表已变化")
+    checkOrder(pin.actual == actual && pin.generation == status.generation && currentBrokerId == actual.contractId &&
+        request.symbol == actual.symbol, "实际月份或合约 ID 已改变")
+    checkOrder(realTimeQuote, "实际月份合约的实时 Bid/Ask 不可用")
+    return actual
+}
