@@ -2,30 +2,45 @@ package com.unitrading.app
 
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.defaultNativeWatchSymbols
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+
+@Serializable
+private data class StoredWatchLists(val lists: Map<String, List<String>> = emptyMap(),
+    val nativeDefaultsAdded: Set<String> = emptySet())
 
 /** Ordered watch lists are scoped to the broker, not to the currently selected account. */
 class MarketWatchPreferences(private val store: SnapshotStore) {
-    private val state = MutableStateFlow<Map<String, List<String>>>(try {
-        store.read("market-watch-v1")?.let { Json.decodeFromString(it) } ?: emptyMap()
-    } catch (_: Exception) { emptyMap() })
+    private val saved = try {
+        store.read("market-watch-v2")?.let { Json.decodeFromString<StoredWatchLists>(it) }
+            ?: StoredWatchLists(store.read("market-watch-v1")?.let { Json.decodeFromString<Map<String, List<String>>>(it) }.orEmpty())
+    } catch (_: Exception) { StoredWatchLists() }
+    private var nativeDefaultsAdded = saved.nativeDefaultsAdded
+    private val state = MutableStateFlow(saved.lists)
     val lists = state.asStateFlow()
     val error = MutableStateFlow<String?>(null)
 
     fun initialize(broker: String, instruments: List<Instrument>, selected: String) {
-        if (broker in state.value || instruments.isEmpty()) return
-        val defaults = if (broker.startsWith("tradovate-") || broker.startsWith("rithmic-"))
+        if (instruments.isEmpty()) return
+        val tradovate = broker.startsWith("tradovate-")
+        val migrate = tradovate && broker !in nativeDefaultsAdded
+        val existing = state.value[broker]
+        if (existing != null && !migrate) return
+        val defaults = if (tradovate || broker.startsWith("rithmic-"))
             listOf("@ES", "@NQ", "@CL", "@GC", "@MES", "@MNQ", "@MCL", "@MGC")
         else instruments.filter { it.isContinuous }.ifEmpty { instruments }.take(6).map { it.symbol }
-        update(broker, (listOf(selected).filter { s -> instruments.any { it.symbol == s } } + defaults).distinct())
+        val ordered = existing ?: (listOf(selected).filter { s -> instruments.any { it.symbol == s } } + defaults)
+        if (migrate) nativeDefaultsAdded = nativeDefaultsAdded + broker
+        update(broker, if (migrate) ordered + defaultNativeWatchSymbols else ordered)
     }
 
     fun update(broker: String, symbols: List<String>) {
         state.value = state.value + (broker to symbols.distinct())
         try {
-            store.write("market-watch-v1", Json.encodeToString(state.value))
+            store.write("market-watch-v2", Json.encodeToString(StoredWatchLists(state.value, nativeDefaultsAdded)))
             error.value = null
         } catch (_: Exception) { error.value = "自选保存失败，当前列表仍有效" }
     }

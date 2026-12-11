@@ -135,7 +135,7 @@ data class ChartPreferences(
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
     val workspaceSync: Map<String, ChartSyncSettings> = emptyMap(),
     val replayTimeZone: ChartTimeZone? = null,
-    val nativeFuturesMode: NativeFuturesMode = NativeFuturesMode.DISABLED,
+    val nativeFuturesMode: NativeFuturesMode = NativeFuturesMode.BACK_ADJUSTED,
     val nativeFuturesDemoOrders: Boolean = false,
 ) {
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession

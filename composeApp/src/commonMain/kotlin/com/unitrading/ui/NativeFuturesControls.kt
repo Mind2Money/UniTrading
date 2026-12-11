@@ -41,7 +41,7 @@ internal fun NativeFuturesControls(instrument: Instrument, market: NativeContinu
                 catch (_: Exception) { emptyList() }
             }
             DropdownMenu(expanded = opened, onDismissRequest = { opened = false }) {
-                DropdownMenuItem(text = { Text(status.detail ?: if (status.demoOrders) "CME 惯例换月 · Demo 已启用" else "CME 惯例换月 · 行情分析") },
+                DropdownMenuItem(text = { Text(status.detail ?: if (status.demoOrders) "日成交量换月 · Demo 已启用" else "日成交量换月 · 行情分析") },
                     enabled = false, onClick = {})
                 status.nextRollAt?.let { next ->
                     DropdownMenuItem(text = { Text("${status.next?.symbol ?: "下一月份待核实"} · ${dateTime(next)} UTC") },
