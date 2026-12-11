@@ -18,17 +18,19 @@ import kotlinx.serialization.json.Json
 import kotlin.time.Instant
 
 private val chicago = TimeZone.of("America/Chicago")
-internal const val HISTORICAL_GLOBEX_REVISION = "cme-globex-2026-12-11.1"
-private val reviewedFrom = LocalDate(2026, 1, 1)
+internal const val HISTORICAL_GLOBEX_REVISION = "cme-globex-2026-12-12.2"
+private val reviewedFrom = LocalDate(2025, 12, 29)
 private val reviewedThrough = LocalDate(2026, 12, 31)
-private val thanksgiving = LocalDate(2026, 11, 26)
-private val thanksgivingTradingDate = LocalDate(2026, 11, 27)
+private val combinedTradeDates = mapOf(LocalDate(2026, 9, 7) to LocalDate(2026, 9, 8),
+    LocalDate(2026, 11, 26) to LocalDate(2026, 11, 27))
+private val closedTradeDates = combinedTradeDates.keys + setOf(LocalDate(2026, 1, 1), LocalDate(2026, 12, 25))
+private val christmasEve = LocalDate(2026, 12, 24)
 
 // The exchange lists these holiday windows. Unverified hours stay unknown even when a dated bar exists.
 private val unreviewedHolidayHours = setOf(
-    "2026-01-01", "2026-01-02", "2026-01-19", "2026-01-20", "2026-02-16", "2026-02-17",
+    "2026-01-19", "2026-01-20", "2026-02-16", "2026-02-17",
     "2026-04-02", "2026-04-03", "2026-05-25", "2026-05-26", "2026-06-18", "2026-06-19",
-    "2026-07-03", "2026-09-07", "2026-09-08", "2026-12-24", "2026-12-25", "2026-12-31",
+    "2026-07-03", "2026-07-06",
 ).map(LocalDate::parse).toSet()
 
 private fun weekend(date: LocalDate) = date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
@@ -61,15 +63,19 @@ internal fun NativeTradovateDirectory.requiresHistoricalCalendar(frame: Timefram
 
 internal fun reviewedGlobexSession(product: FuturesProductId, date: LocalDate): FuturesExchangeSession? {
     if (nativeFuturesRule(product.root)?.exchange != product.exchange || product.timeZone != chicago.id ||
-        date !in reviewedFrom..reviewedThrough || weekend(date) || date in unreviewedHolidayHours || date == thanksgiving) return null
+        date !in reviewedFrom..reviewedThrough || weekend(date) || date in unreviewedHolidayHours || date in closedTradeDates) return null
     val previous = date.minus(1, DateTimeUnit.DAY)
-    if (date == thanksgivingTradingDate) {
-        // CME assigns both trading windows to Friday. The dated holiday matrix gives the product-specific halts.
+    if (date in combinedTradeDates.values) {
+        // Published holiday schedules merge the shortened session into the following trade date.
         val equity = product.exchange == "CME"
+        val thanksgiving = date.month.ordinal + 1 == 11
+        val close = if (thanksgiving) localTime(date, if (equity) 12 else 13, if (equity) 15 else 45) else localTime(date, 16)
         return FuturesExchangeSession(date, localTime(previous.minus(1, DateTimeUnit.DAY), 17),
-            localTime(date, if (equity) 12 else 13, if (equity) 15 else 45),
+            close,
             listOf(CandleHistorySpan(localTime(previous, if (equity) 12 else 13, if (equity) 0 else 30), localTime(previous, 17))))
     }
+    if (date == christmasEve) return if (product.exchange == "CME")
+        FuturesExchangeSession(date, localTime(previous, 17), localTime(date, 12, 15)) else null
     return FuturesExchangeSession(date, localTime(previous, 17), localTime(date, 16))
 }
 
@@ -119,20 +125,19 @@ internal class NativeHistoricalCalendar(private val store: CandleCacheStore, pri
             while (date <= last) {
                 val exchange = reviewedGlobexSession(product, date)?.takeIf { it.closesAt <= at }
                 val official = exchange?.let { HistoricalSessionEvidence(it, "CME-Globex", HISTORICAL_GLOBEX_REVISION) }
-                val evidence = coreDates[date]?.let { HistoricalSessionEvidence(it, "Tradovate-tradingSession", "v1") } ?: when {
-                    date == thanksgiving -> null
-                    date == thanksgivingTradingDate -> official ?: observed[date]
-                    else -> observed[date] ?: official
+                val live = coreDates[date]?.let { HistoricalSessionEvidence(it, "Tradovate-tradingSession", "v1") }
+                val evidence = when {
+                    date in closedTradeDates -> null
+                    date in combinedTradeDates.values || date == christmasEve -> official ?: live ?: observed[date]
+                    else -> live ?: observed[date] ?: official
                 }
                 if (evidence != null) publicRule += evidence
-                else if (!weekend(date) && date != thanksgiving && date < historicalTradingDate(at)) unknown += date
+                else if (!weekend(date) && date !in closedTradeDates && date < historicalTradingDate(at)) unknown += date
                 date = date.plus(1, DateTimeUnit.DAY)
             }
-            // An unknown date can hide a crossover. Only the continuous chain that joins the verified live seed is extended.
-            val coreStart = core.timeline.firstSession?.tradingDate ?: core.calendar.sessions.first().tradingDate
-            val gap = unknown.lastOrNull { it < coreStart }
-            val verified = publicRule.filter { gap == null || it.session.tradingDate > gap }
-            val sessions = (verified.map { it.session } + core.calendar.sessions).associateBy(FuturesExchangeSession::tradingDate).values
+            // Keep evidence on both sides of a gap. Volume attribution decides what can join the timeline.
+            val sessions = (core.calendar.sessions.filter { it.tradingDate !in closedTradeDates } + publicRule.map { it.session })
+                .associateBy(FuturesExchangeSession::tradingDate).values
                 .sortedBy(FuturesExchangeSession::tradingDate)
             val conflicts = sessions.zipWithNext().filter { (left, right) -> left.closesAt > right.opensAt }
                 .map { (left, right) -> if (left.tradingDate in coreDates) right.tradingDate else left.tradingDate }.toSet()
@@ -144,7 +149,7 @@ internal class NativeHistoricalCalendar(private val store: CandleCacheStore, pri
             val full = FuturesContractRegistry(product, registry.brokerId, registry.revision, registry.checkedAt, registry.validUntil, bank.contracts)
             NativeTradovateDirectory(full, FuturesExchangeCalendar(HISTORICAL_GLOBEX_REVISION, proven,
                 (unknown + conflicts) - proven.map(FuturesExchangeSession::tradingDate).toSet()), directory.specifications + core.specifications,
-                core.timeline, core.volumeCheck, verified.map { "${it.source}/${it.revision}" }.distinct())
+                core.timeline, core.volumeCheck, publicRule.map { "${it.source}/${it.revision}" }.distinct())
         }
     }
 
