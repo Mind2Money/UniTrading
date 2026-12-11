@@ -27,8 +27,8 @@ class NativeRollMarkerTest {
 
     @Test fun markerProvidesContractDetailsWithoutAClickAction() {
         compose.setContent { MaterialTheme { NativeRollMarker(listOf(roll), Modifier) } }
-        compose.onNodeWithTag("native-roll-marker").assertHasNoClickAction()
-        compose.onNodeWithContentDescription("合约换月 周二 2026-12-15，ESZ6至ESH7").assertExists()
+        compose.onNodeWithTag("native-roll-marker", useUnmergedTree = true).assertHasNoClickAction()
+        compose.onNodeWithContentDescription("合约换月 周二 2026-12-15，ESZ6至ESH7", useUnmergedTree = true).assertExists()
     }
 
     @Test fun markerFollowsTheActualVisibleSessionOrItsHigherTimeframeBucket() {
