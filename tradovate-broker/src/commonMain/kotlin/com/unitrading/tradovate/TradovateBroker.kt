@@ -946,6 +946,7 @@ class TradovateBroker(
         require(maturities.size in 1..200) { "券商月份目录不完整或超出核实范围" }
         val groups = maturities.map { requireNotNull(it.long("id")) }.chunked(50)
         val contracts = groups.flatMap { rows("contract/ldeps?masterids=${it.joinToString(",")}") }.toMutableList()
+        val trace = currentCoroutineContext()[NativeHistoryTrace]
         if (olderFrom != null && olderUntil != null) {
             val first = nativeUtcDate(nativeVolumeStart(olderFrom))
             val last = nativeUtcDate(olderUntil)
@@ -955,26 +956,42 @@ class TradovateBroker(
                 if (date >= LocalDate(first.year, first.month, 1) && date.month.ordinal + 1 in rule.primaryMonths) {
                     val name = nativeDeliveryName(root, date.year, date.month.ordinal + 1)
                     if (contracts.none { row -> row.str("name") == name }) {
-                        val contract = optionalRow("contract/find?name=${name.encodeURLParameter()}")
-                        val maturityId = contract?.long("contractMaturityId")
-                        if (contract != null && maturityId != null && contract.str("name") == name && (contract.long("id") ?: 0) > 0) {
-                            val maturity = optionalRow("contractMaturity/item?id=$maturityId")
+                        try {
+                            val contract = optionalRow("contract/find?name=${name.encodeURLParameter()}")
+                            val maturityId = contract?.long("contractMaturityId")
+                            val maturity = maturityId?.let { optionalRow("contractMaturity/item?id=$it") }
                             val expiry = maturity?.str("expirationDate")?.substringBefore('T')?.let(LocalDate::parse)
-                            if (maturity != null && maturity.long("id") == maturityId && maturity.long("productId") == id &&
-                                expiry != null && expiry.year in (date.year - 1)..date.year) {
-                                if (maturities.none { it.long("id") == maturityId }) maturities += maturity
-                                contracts += contract
+                            val verified = expiry?.let { deliveryMonth(root, name, it) } == (date.year to date.month.ordinal + 1)
+                            val contractId = contract?.long("id") ?: 0L
+                            when {
+                                contract == null || maturity == null -> trace?.discoveryFailures?.put(name, "NOT_RETURNED")
+                                !verified || contract.str("name") != name || maturityId == null || maturityId <= 0 ||
+                                    maturity.long("id") != maturityId || maturity.long("productId") != id || contractId <= 0 ||
+                                    contracts.any { it.long("id") == contractId || it.long("contractMaturityId") == maturityId } ->
+                                    trace?.discoveryFailures?.put(name, "IDENTITY_MISMATCH")
+                                else -> {
+                                    if (maturities.none { it.long("id") == maturityId }) maturities += maturity
+                                    contracts += contract
+                                }
                             }
-                        }
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (remote: TradovateRemoteException) { trace?.discoveryFailures?.put(name, "HTTP_${remote.status}") }
+                        catch (_: Exception) { trace?.discoveryFailures?.put(name, "LOOKUP_FAILED") }
                     }
                 }
                 date = date.minus(1, DateTimeUnit.MONTH)
             }
         }
-        val sessions = maturities.map { requireNotNull(it.long("id")) }.chunked(50)
-            .flatMap { rows("tradingSession/ldeps?masterids=${it.joinToString(",")}") }
+        suspend fun sessions(batches: List<List<Long>>) = batches.flatMap { rows("tradingSession/ldeps?masterids=${it.joinToString(",")}") }
+        val marketSessions = try { sessions(maturities.map { requireNotNull(it.long("id")) }.chunked(50)) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) {
+            if (olderFrom == null || maturities.size == groups.sumOf { it.size }) throw error
+            trace?.directoryFailure = "RETIRED_SESSION_LOOKUP_FAILED"
+            sessions(groups)
+        }
         return nativeTradovateDirectory(descriptor.id, root, id, requireNotNull(exchange), now(), product,
-            maturities, contracts, sessions, requireNotNull(currency.str("name")))
+            maturities, contracts, marketSessions, requireNotNull(currency.str("name")))
     }
 
     private suspend fun refreshNativeTargets(force: Boolean = false) {

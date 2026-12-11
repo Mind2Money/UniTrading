@@ -2,6 +2,7 @@ package com.unitrading.tradovate
 
 import com.unitrading.broker.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.LocalDate
@@ -157,10 +158,28 @@ internal class NativeVolumeHistory(private val store: CandleCacheStore, private 
                 FuturesTimeline(first, boundaries, book.coverage)
             }
             val availabilityFrom = minOf(from, previous?.firstSession?.opensAt ?: from)
-            val (timeline, proof) = buildVolumeTimeline(full, calendar, availabilityFrom, checked, previous, now) { contract ->
+            val observed = mutableMapOf<BrokerFuturesId, Map<Long, NativeDailyVolume>>()
+            suspend fun load(contract: DatedFuturesContract) = observed.getOrPut(contract.broker) {
                 val candidates = calendar.sessions.filter { it.closesAt in (availabilityFrom + 1)..checked && it.closesAt < contract.lastTradeAt }
                 dailyVolumes(contract, market, candidates, refresh)
             }
+            var result = buildVolumeTimeline(full, calendar, availabilityFrom, checked, previous, now, ::load)
+            if (preserve != null) {
+                val trace = currentCoroutineContext()[NativeHistoryTrace]
+                val anchor = requireNotNull(preserve.firstSession)
+                var cursor = availabilityFrom
+                while (requireNotNull(result.first.firstSession).opensAt < anchor.opensAt) {
+                    val gap = missingPrefixEvidence(full, calendar, result.first, anchor, preserve.first, ::load)
+                        ?: break
+                    trace?.timelineDecision = gap.second
+                    cursor = maxOf(cursor + 1, gap.first)
+                    result = if (cursor >= anchor.opensAt) preserve to NativeVolumeCheck(false, null)
+                    else buildVolumeTimeline(full, calendar, cursor, checked, preserve, now, ::load)
+                }
+                if (trace?.timelineDecision == null) trace?.timelineDecision =
+                    if (result.first.firstSession == anchor) "RETAINED_VERIFIED_ANCHOR" else "EXTENDED_WITH_DAILY_VOLUME"
+            }
+            val (timeline, proof) = result
             check(host() == market) { "行情来源已改变，无法保存成交量换月结果" }
             if (preserve != null) {
                 val time = now()
@@ -177,6 +196,28 @@ internal class NativeVolumeHistory(private val store: CandleCacheStore, private 
             }
             source.copy(registry = full, calendar = calendar, timeline = timeline, volumeCheck = proof)
         }
+    }
+
+    /** Every newly attributed day before a crossover needs a real comparison. A missing row never counts as zero. */
+    private suspend fun missingPrefixEvidence(registry: FuturesContractRegistry, calendar: FuturesExchangeCalendar,
+        timeline: FuturesTimeline, anchor: FuturesExchangeSession, anchorContract: DatedFuturesContract,
+        load: suspend (DatedFuturesContract) -> Map<Long, NativeDailyVolume>): Pair<Long, String>? {
+        val first = requireNotNull(timeline.firstSession)
+        if (timeline.at(anchor.opensAt)?.broker != anchorContract.broker) return anchor.opensAt to "ANCHOR_MISMATCH"
+        val unknown = calendar.unknownTradingDates.filter { it >= first.tradingDate && it < anchor.tradingDate }.maxOrNull()
+        var gap = unknown?.let { historicalDayStart(it, false) to "UNKNOWN_SESSION:$it" }
+        val rule = requireNotNull(nativeFuturesRule(registry.product.root))
+        val days = calendar.sessions.filter { it.opensAt in first.opensAt until anchor.opensAt }
+        for (day in days) {
+            val active = timeline.forDate(day.tradingDate) ?: return anchor.opensAt to "UNATTRIBUTED_SESSION:${day.tradingDate}"
+            val next = registry.contracts.firstOrNull { rule.isNextMonth(active, it) }
+            val stamp = nativeDateStamp(day.tradingDate)
+            val left = load(active)[stamp]
+            val right = next?.let { load(it)[stamp] }
+            if ((left == null || right == null) && day.opensAt >= (gap?.first ?: 0L))
+                gap = day.opensAt to "MISSING_VOLUME:${active.broker.symbol}/${next?.broker?.symbol}:${day.tradingDate}"
+        }
+        return gap?.let { (at, reason) -> at + 1 to reason }
     }
 
     /** A targeted reread can revise only a historical boundary within its already confirmed chain. */

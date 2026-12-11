@@ -29,7 +29,7 @@ private val deliveryCodes = "FGHJKMNQUVXZ"
 internal fun nativeDeliveryName(root: String, year: Int, month: Int): String =
     "$root${deliveryCodes[month - 1]}${year % 10}"
 
-private fun deliveryMonth(root: String, symbol: String, expiry: LocalDate): Pair<Int, Int>? {
+internal fun deliveryMonth(root: String, symbol: String, expiry: LocalDate): Pair<Int, Int>? {
     if (!symbol.startsWith(root)) return null
     val suffix = symbol.removePrefix(root)
     val month = deliveryCodes.indexOf(suffix.firstOrNull() ?: return null) + 1
@@ -233,10 +233,12 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
         trace?.directory(directory, records)
         trace?.bounds(rangeStart, rangeEnd, verifiedUntil, confirmedEnd, start, stop)
         if (start >= stop) {
-            // The known month can supply raw evidence even when the requested portion has no verified slot.
+            // Use verified month IDs to stage evidence even without a continuous timeline for the requested dates.
             if (end <= rangeStart && end <= time) {
-                try {
-                    val page = cache.stage(timeline.first, frame, CandleHistorySpan(from, end))
+                val candidates = directory.registry.contracts.filter { it.lastTradeAt > from }.take(3)
+                for (month in candidates) try {
+                    val expiry = if (frame.isDaily) nativeDateStamp(month.expirationDate) + frame.millis else month.lastTradeAt
+                    val page = cache.stage(month, frame, CandleHistorySpan(from, minOf(end, expiry)))
                     trace?.let { it.pendingBars += page.candles.size; it.unattributed += page.candles.size }
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { /* Retry remains possible if the provider will not serve the month. */ }
