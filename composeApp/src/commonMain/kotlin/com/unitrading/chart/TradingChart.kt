@@ -298,6 +298,13 @@ fun TradingChart(
             tradingDayDividerSlots(candles, range, instrument.symbol, chrome.regularSession)
         else emptyList()
     }
+    val rollSlots = remember(candles, range, timeframe, chrome.nativeRolls) {
+        chrome.nativeRolls.mapNotNull { roll ->
+            val stamp = if (timeframe.isDaily) nativeDateStamp(roll.tradingDate) else roll.effectiveAt
+            val index = lowerBound(candles, stamp)
+            index.takeIf { it > 0 && it in range && it < candles.size }
+        }.distinct()
+    }
     val heikinCache = remember(marketDataSource, viewKey) { HeikinAshiCache() }
     val displayCandles = remember(candles, chrome.chartStyle, heikinCache) {
         if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) heikinCache.update(candles) else candles
@@ -329,7 +336,7 @@ fun TradingChart(
     val pineClock = chrome.pineReplayTime ?: quote?.timeMs
     val pineConfirmed = pineLastBarConfirmed(candles.lastOrNull(), timeframe, pineClock, pineRealtime,
         instrument, chrome.regularSession, chrome.pineElectronicSession)
-    val pineFrame = if (rangeBars == null) rememberChartPine(marketDataSource to chrome.pineHistoryRevision, instrument, timeframe, configuredIndicators, activePineIds, candles,
+    val pineFrame = if (rangeBars == null) rememberChartPine(Triple(marketDataSource, chrome.pineHistoryRevision, chrome.nativeHistoryVersions), instrument, timeframe, configuredIndicators, activePineIds, candles,
         colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed, pineRealtime, chrome.replayAxisSession,
         chrome.pineSecurityFeeds, chrome.regularSession, chrome.pineElectronicSession,
         pineClock, chrome.pineReplayPartialFrames, chrome.pineUnavailableFrames, chrome.onPineSecurityRequests,
@@ -1253,6 +1260,13 @@ fun TradingChart(
                             }
                         }
                     }
+                    for (roll in rollSlots) {
+                        val x = barX(roll - .5)
+                        if (x in left..right) {
+                            drawLine(colors.Muted.copy(alpha = .55f), Offset(x, top), Offset(x, bottom), 1.dp.toPx())
+                            text("换月", x + 3.dp.toPx(), top + 15.dp.toPx())
+                        }
+                    }
                     val drawingFrame = drawingLayer?.let { prepareLayerFrame(it) { id -> objectRanks[drawingLayerKey(id)] ?: 0L } }
                     val plotRect = Rect(left, top, right, plotBottom)
                     val priceObjects = if (showPricePane) buildList<PriceObject> {
@@ -1857,6 +1871,8 @@ class ChartChrome(
     /** Order accounts can change while the chart uses the same market feed. */
     val marketDataSource: BrokerPlugin? = null,
     val pineHistoryRevision: Long = 0,
+    val nativeHistoryVersions: Map<String, Pair<Long, Long>> = emptyMap(),
+    val nativeRolls: List<FuturesRollBoundary> = emptyList(),
     /** Additional charts keep their viewport separate, even for the same instrument and interval. */
     val chartViewId: String? = null,
 )

@@ -78,6 +78,7 @@ internal fun SettingsPage(
     val scheme = MaterialTheme.colorScheme
     val theme by runtime.theme.settings.collectAsState()
     val chartPreferences by runtime.chartPreferences.preferences.collectAsState()
+    var chooseNativeFutures by remember { mutableStateOf(false) }
     val marketTime = if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null
     val tradingPreferences by runtime.tradingPreferences.preferences.collectAsState()
     val savingTradingPreferences by runtime.tradingPreferences.saving.collectAsState()
@@ -268,6 +269,19 @@ internal fun SettingsPage(
                             manageCandleCache = true
                             preferenceScope.launch { candleSettings.refresh(cacheProvider) }
                         }, navigates = true)
+                    if (plugin.chartFeed is NativeContinuousMarket) {
+                        SettingsRow("自建连续合约", chartPreferences.nativeFuturesMode.label(), AppIcons.Candlestick,
+                            "settings-native-futures", { chooseNativeFutures = true }, navigates = true)
+                        if (plugin.descriptor.environment == BrokerEnvironment.REMOTE_DEMO && plugin.chartFeed === plugin &&
+                            chartPreferences.nativeFuturesMode != NativeFuturesMode.DISABLED) {
+                            ListItem(headlineContent = { Text("启用自建连续合约 Demo 下单") },
+                                supportingContent = { Text("订单使用已复核的实际月份合约") },
+                                trailingContent = { Switch(chartPreferences.nativeFuturesDemoOrders, onCheckedChange = null) },
+                                modifier = Modifier.toggleable(chartPreferences.nativeFuturesDemoOrders, role = Role.Switch,
+                                    onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.setNativeFuturesDemoOrders(value) } }),
+                                colors = settingsRowColors())
+                        }
+                    }
                     if (showReplayCache) ReplayCacheSettingsRow(runtime.replayHistory)
                     ListItem(headlineContent = { Text("商品代码与周期水印") },
                         supportingContent = { Text("在图表背景显示当前品种和周期") },
@@ -445,6 +459,21 @@ internal fun SettingsPage(
         } }, enabled = !clearingCandles, modifier = Modifier.testTag("candle-cache-confirm-delete")) { Text(if (clearingCandles) "正在清理…" else "确认清理") } },
         dismissButton = { TextButton(onClick = { confirmCleanCandles = false }) { Text("取消") } },
     )
+    if (chooseNativeFutures) AlertDialog(onDismissRequest = { chooseNativeFutures = false },
+        title = { Text("自建连续合约") },
+        text = {
+            Column {
+                for (mode in NativeFuturesMode.entries) {
+                    val selected = chartPreferences.nativeFuturesMode == mode
+                    Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton, onClick = {
+                        preferenceScope.launch { if (runtime.chartPreferences.setNativeFuturesMode(mode)) chooseNativeFutures = false }
+                    }), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected, onClick = null)
+                        Text(mode.label(), Modifier.padding(12.dp))
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { chooseNativeFutures = false }) { Text("关闭") } })
     if (chooseChartTimeZone) ChartTimeZoneDialog("图表时区", chartPreferences.chartTimeZone, marketTime, "settings-timezone",
         onDismiss = { chooseChartTimeZone = false },
         onSelect = runtime.chartPreferences::setChartTimeZone,

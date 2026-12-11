@@ -3,6 +3,9 @@ package com.unitrading.chart.pine
 import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorSettings
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.broker.BrokerFuturesId
+import com.unitrading.broker.NativeContinuousStatus
+import com.unitrading.broker.NativeRollPhase
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
@@ -166,4 +169,24 @@ class PinePhaseTwoMarketTest {
         val unsupported = compile("""plot(request.security(ticker.modify("MESZ6", "unknown_session"), "1", close))""")
         assertFailsWith<PineException> { runPine(unsupported, chart, mes, frame) }
     }
+
+    @Test fun nativePriceOverridesUseTheSharedRawAndAdjustedFeeds() {
+        val id = BrokerFuturesId("fixture", 400, 300, 200, "MESZ6")
+        val native = mes.copy(symbol = "MES1!", isContinuous = true, tradeSymbol = id.symbol,
+            nativeContinuous = NativeContinuousStatus(1, NativeRollPhase.ACTIVE, id, backAdjusted = true))
+        val otherMode = chart.map { it.copy(close = it.close - 500L) }
+        val rawKey = pineSessionFeedKey(native.symbol, false, false) to frame
+        val security = PineSecurityContext(emptyMap(), crossFeeds = mapOf(rawKey to otherMode), instruments = listOf(native))
+        val script = compile("""
+            rawId = ticker.modify(syminfo.tickerid, backadjustment=backadjustment.off)
+            inherited = ticker.inherit(syminfo.tickerid, "CME_MINI:MES1!")
+            plot(request.security(rawId, "1", close))
+            plot(request.security(inherited, "1", close))
+            plot(request.security(ticker.standard(syminfo.tickerid), "1", close))
+            plot(syminfo.ticker == "MES1!" and str.contains(syminfo.current_contract, "MESZ6") ? 1 : 0)
+        """)
+        assertEquals(listOf(5496.50, 5501.50, 5496.50, 1.0),
+            runPine(script, chart, native, frame, security = security).plots.map { it.values.last() })
+    }
+
 }

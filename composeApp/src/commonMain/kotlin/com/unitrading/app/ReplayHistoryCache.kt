@@ -27,12 +27,14 @@ internal data class ReplayHistoryCounts(val fromCache: Int, val fromBroker: Int,
     val fromArchive: Int = 0) {
     val total: Int get() = fromCache + fromBroker + fromArchive
 }
-internal data class ReplayLoadedHistory(val result: HistoricalRangeResult, val counts: ReplayHistoryCounts)
+internal data class ReplayLoadedHistory(val result: HistoricalRangeResult, val counts: ReplayHistoryCounts, val native: NativeFuturesHistory? = null)
 internal data class ReplayHistoryPage(
     val candles: List<Candle> = emptyList(),
     val hasMore: Boolean = false,
     val counts: ReplayHistoryCounts = ReplayHistoryCounts(0, 0, null),
     val warnings: List<String> = emptyList(),
+    val retired: Map<BrokerFuturesId, List<Candle>> = emptyMap(),
+    val timeline: FuturesTimeline? = null,
 )
 
 internal class ReplayHistorySegmentFailure(
@@ -145,13 +147,15 @@ internal class ReplayHistoryCache(
         val end = minOf(until, minuteHistoryEnd())
         val candles = mutableListOf<Candle>()
         val warnings = linkedSetOf<String>()
+        val retired = mutableMapOf<BrokerFuturesId, MutableList<Candle>>()
+        var timeline: FuturesTimeline? = null
         var counts = ReplayHistoryCounts(0, 0, null)
         var cursor = if (backward) end else from
         while (from < end && cursor in (if (backward) from + 1..end else from until end) && candles.size < limit) {
             val width = (limit - candles.size).coerceAtLeast(1_440) * Timeframe.M1.millis
             val start = if (backward) maxOf(from, cursor - width) else cursor
             val stop = if (backward) cursor else minOf(end, cursor + width)
-            val loaded = load(broker, symbol, Timeframe.M1, start, stop, cacheEnabled, useCache, progress)
+            val loaded = load(broker, symbol, Timeframe.M1, start, stop, cacheEnabled, useCache, includeRetired = !backward, progress = progress)
             val remaining = limit - candles.size
             val page = loaded.result.candles
             if (backward) candles.addAll(page.takeLast(remaining).asReversed())
@@ -161,13 +165,18 @@ internal class ReplayHistoryCache(
             cursor = if (page.size > remaining) {
                 if (backward) candles.last().timeMs else candles.last().timeMs + Timeframe.M1.millis
             } else if (backward) start else stop
+            loaded.native?.let { data ->
+                require(timeline?.matches(data.timeline) != false) { "月份时间线已更新，请重新准备回放" }
+                timeline = data.timeline
+                data.retired.forEach { (id, bars) -> retired.getOrPut(id) { mutableListOf() }.addAll(bars.filter { it.timeMs < cursor }) }
+            }
         }
         return ReplayHistoryPage(if (backward) candles.asReversed() else candles,
-            if (backward) cursor > from else cursor < end, counts, warnings.toList())
+            if (backward) cursor > from else cursor < end, counts, warnings.toList(), retired, timeline)
     }
 
     suspend fun load(broker: BrokerPlugin, symbol: String, frame: Timeframe, from: Long, until: Long,
-        cacheEnabled: Boolean = true, useCache: Boolean = true,
+        cacheEnabled: Boolean = true, useCache: Boolean = true, includeRetired: Boolean = false,
         progress: (finished: Int, total: Int, local: Int) -> Unit = { _, _, _ -> }): ReplayLoadedHistory {
         require(from >= 0 && from < until) { "历史数据日期范围无效" }
         val asOf = now()
@@ -180,6 +189,14 @@ internal class ReplayHistoryCache(
         if (start >= end) {
             progress(0, 0, 0)
             return ReplayLoadedHistory(HistoricalRangeResult(emptyList()), ReplayHistoryCounts(0, 0, null))
+        }
+        if (broker is NativeContinuousMarket && nativeFuturesProduct(symbol) != null) {
+            val raw = broker.nativeHistory(symbol, frame, start, end, includeRetired)
+                ?: error("自建连续合约的月份映射或原始数据不可用")
+            val candles = raw.project(frame, NativeFuturesMode.UNADJUSTED, asOf).candles
+            progress(1, 1, 0)
+            return ReplayLoadedHistory(HistoricalRangeResult(candles, raw.warning, requestStatistics = raw.statistics),
+                ReplayHistoryCounts(0, candles.size, raw.statistics), raw)
         }
         val instrument = broker.catalog.value.instruments.firstOrNull { it.symbol == symbol }
         val priceDecimals = instrument?.priceDecimals

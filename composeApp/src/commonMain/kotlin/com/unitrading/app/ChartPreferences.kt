@@ -1,6 +1,7 @@
 package com.unitrading.app
 
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.NativeFuturesMode
 import com.unitrading.chart.DEFAULT_INDICATOR_GUIDE_COLOR
 import com.unitrading.chart.IndicatorLinePattern
 import com.unitrading.chart.IndicatorLineStyle
@@ -134,6 +135,8 @@ data class ChartPreferences(
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
     val workspaceSync: Map<String, ChartSyncSettings> = emptyMap(),
     val replayTimeZone: ChartTimeZone? = null,
+    val nativeFuturesMode: NativeFuturesMode = NativeFuturesMode.DISABLED,
+    val nativeFuturesDemoOrders: Boolean = false,
 ) {
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession
     fun styleForChart(chartId: String): ChartStyle = chartStyles[chartId] ?: ChartStyle.CANDLES
@@ -331,6 +334,14 @@ class ChartPreferencesController(private val store: SnapshotStore) {
 
     suspend fun setReplayTimeZone(zone: ChartTimeZone): Boolean = saveMutex.withLock {
         preferences.value.replayTimeZone == zone || persist(preferences.value.copy(replayTimeZone = zone))
+    }
+
+    suspend fun setNativeFuturesMode(mode: NativeFuturesMode): Boolean = saveMutex.withLock {
+        preferences.value.nativeFuturesMode == mode || persist(preferences.value.copy(nativeFuturesMode = mode))
+    }
+
+    suspend fun setNativeFuturesDemoOrders(allowed: Boolean): Boolean = saveMutex.withLock {
+        preferences.value.nativeFuturesDemoOrders == allowed || persist(preferences.value.copy(nativeFuturesDemoOrders = allowed))
     }
 
     suspend fun setChartWatermark(visible: Boolean): Boolean = saveMutex.withLock {
