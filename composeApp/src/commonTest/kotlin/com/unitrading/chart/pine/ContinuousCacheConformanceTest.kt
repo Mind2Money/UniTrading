@@ -146,4 +146,121 @@ class ContinuousCacheConformanceTest {
             assertEquals(expected.drawings, result.drawings)
         }
     }
+
+    @Test fun sevenIndependentPathsConvergeOnPricesActualMonthsPineSignalsAndDrawings() = runTest {
+        val raw = candles()
+        val revisions = evidence(0).let { evidence ->
+            evidence.copy(next = evidence.next.copy(price = evidence.next.price + 500, sourceRevision = "verified-correction",
+                availableAt = opens[2] + 1))
+        }
+        val instrument = Instrument("MES1!", "MES", "Futures", 2, 25, 1)
+        val peer = instrument.copy(symbol = "MNQZ6")
+        val targetFrame = Timeframe.M5
+        val targetKey = peer.symbol to targetFrame
+        fun writer(store: Snapshots) = CandleCache(store, "seven-paths", provenance = "dated-fixture", requireExplicitCoverage = true)
+        fun ledger(store: Snapshots) = FuturesRollLedger(store, "rolls")
+        fun runtime() = PineRealtimeSession(indicator, instrument, frame, 0, 0, emptyMap())
+        suspend fun load(store: Snapshots, index: Int, rows: List<Candle> = raw[index]) {
+            val span = CandleHistorySpan(raw[index].first().timeMs, raw[index].last().timeMs + frame.millis)
+            writer(store).saveRange(months[index].broker.symbol to frame, rows, span, effectiveEnd)
+        }
+        suspend fun join(store: Snapshots): NativeFuturesHistory {
+            val cache = writer(store)
+            val bars = months.flatMapIndexed { i, month ->
+                val snapshot = cache.history(month.broker.symbol to frame, effectiveEnd)
+                snapshot.candles.map { candle -> DatedFuturesBar(month.broker, candle, days[i],
+                    candle.timeMs + frame.millis, opens[i], "${month.broker.contractId}/${snapshot.sourceRevision}") }
+            }
+            return NativeFuturesHistory(timeline, bars, frame, emptyList(), ledger(store).snapshot())
+        }
+        suspend fun finish(store: Snapshots) {
+            for (i in months.indices) load(store, i)
+            ledger(store).commit(listOf(revisions, evidence(1)), effectiveEnd)
+        }
+        fun target(data: NativeFuturesHistory, before: Long) = data.project(targetFrame, NativeFuturesMode.UNADJUSTED, before)
+            .candles.map { c -> c.copy(open = 3 * c.open, high = 3 * c.high, low = 3 * c.low, close = 3 * c.close) }
+        fun evaluate(data: NativeFuturesHistory, at: Long, session: PineRealtimeSession, cache: PineTargetCache,
+            targetBars: List<Candle> = target(data, at), fingerprint: Long = 13L): PineResult {
+            val version = NativeHistoryVersion(instrument.symbol, 1L, 0L, NativeFuturesMode.BACK_ADJUSTED, true,
+                ledgerRevision = timeline.priceBasis(data.records, NativeFuturesMode.BACK_ADJUSTED, at).ledgerFingerprint,
+                sourceRevisionFingerprint = data.sourceRevisionFingerprint)
+            val context = PineSecurityContext(emptyMap(), asOf = at, instruments = listOf(instrument, peer),
+                crossFeeds = mapOf(targetKey to targetBars), targetCache = cache, versions = PineHistoryVersions(version,
+                    cross = mapOf(targetKey to version.copy(seriesId = peer.symbol, sourceRevisionFingerprint = fingerprint))))
+            val chart = data.project(frame, NativeFuturesMode.BACK_ADJUSTED, at).candles
+            return assertNotNull(session.update(chart, realtime = false, lastConfirmed = true, security = context))
+        }
+        val cold = Snapshots().also { finish(it) }
+        val reference = join(cold)
+        val expected = evaluate(reference, effectiveEnd, runtime(), PineTargetCache())
+        fun checkPath(name: String, current: NativeFuturesHistory, result: PineResult) {
+            assertEquals(reference.sourceBars.map { it.contract to it.candle }, current.sourceBars.map { it.contract to it.candle }, name)
+            for (period in listOf(frame, Timeframe.M5, Timeframe.M15, Timeframe.H1)) {
+                for (mode in listOf(NativeFuturesMode.UNADJUSTED, NativeFuturesMode.BACK_ADJUSTED)) {
+                    val wanted = reference.project(period, mode, effectiveEnd)
+                    val actual = current.project(period, mode, effectiveEnd)
+                    assertEquals(wanted.candles, actual.candles, "$name $period $mode")
+                    assertEquals(wanted.active, actual.active, name)
+                    assertEquals(wanted.adjustmentComplete, actual.adjustmentComplete, name)
+                }
+            }
+            val adjusted = timeline.priceBasis(current.records, NativeFuturesMode.BACK_ADJUSTED, effectiveEnd)
+            assertEquals(listOf(3_750L, -750L, 0L), months.map { adjusted.offset(it.broker) }, name)
+            assertEquals(expected.plots.map { it.values.toList() }, result.plots.map { it.values.toList() }, name)
+            assertEquals(expected.drawings, result.drawings, name)
+        }
+        checkPath("A cold", reference, expected)
+
+        val warm = Snapshots()
+        load(warm, 0)
+        load(warm, 1)
+        ledger(warm).record(evidence(0), opens[1])
+        val live = runtime()
+        val targets = PineTargetCache()
+        evaluate(join(warm), opens[1] + 181 * frame.millis, live, targets)
+        load(warm, 2)
+        ledger(warm).commit(listOf(revisions, evidence(1)), effectiveEnd)
+        val rolled = join(warm)
+        checkPath("B warm rollover", rolled, evaluate(rolled, effectiveEnd, live, targets))
+        val restarted = join(warm)
+        checkPath("C restart", restarted, evaluate(restarted, effectiveEnd, runtime(), PineTargetCache()))
+
+        val incomplete = Snapshots()
+        load(incomplete, 0, raw[0].filterIndexed { i, _ -> i != 17 && i > 2 })
+        load(incomplete, 1)
+        load(incomplete, 2)
+        ledger(incomplete).commit(listOf(revisions, evidence(1)), effectiveEnd)
+        val backfillRuntime = runtime()
+        val backfillCache = PineTargetCache()
+        evaluate(join(incomplete), effectiveEnd, backfillRuntime, backfillCache)
+        load(incomplete, 0)
+        val backfilled = join(incomplete)
+        checkPath("D backfill", backfilled, evaluate(backfilled, effectiveEnd, backfillRuntime, backfillCache))
+
+        val prior = Snapshots()
+        for (i in months.indices) load(prior, i)
+        ledger(prior).commit(boundaries.indices.map(::evidence), effectiveEnd)
+        val priorRuntime = runtime()
+        val priorCache = PineTargetCache()
+        evaluate(join(prior), effectiveEnd, priorRuntime, priorCache)
+        ledger(prior).record(revisions, effectiveEnd)
+        val revised = join(prior)
+        checkPath("E older reference revised", revised, evaluate(revised, effectiveEnd, priorRuntime, priorCache))
+
+        val interrupted = Snapshots()
+        for (i in months.indices) load(interrupted, i)
+        interrupted.interruptLedger = true
+        assertFailsWith<IllegalStateException> { ledger(interrupted).commit(listOf(revisions, evidence(1)), effectiveEnd) }
+        assertTrue(ledger(interrupted).snapshot().isEmpty())
+        interrupted.interruptLedger = false
+        ledger(interrupted).commit(listOf(revisions, evidence(1)), effectiveEnd)
+        val recovered = join(interrupted)
+        checkPath("F crash recovery", recovered, evaluate(recovered, effectiveEnd, runtime(), PineTargetCache()))
+
+        val peerRuntime = runtime()
+        val peerCache = PineTargetCache()
+        val before = target(reference, effectiveEnd).mapIndexed { i, bar -> if (i == 4) bar.copy(close = bar.close + 10) else bar }
+        evaluate(reference, effectiveEnd, peerRuntime, peerCache, before, fingerprint = 12L)
+        checkPath("G peer history revision", reference, evaluate(reference, effectiveEnd, peerRuntime, peerCache))
+    }
 }
