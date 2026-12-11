@@ -25,6 +25,7 @@ internal data class NativeRawSlice(val result: HistoricalRangeResult, val source
 /** Range reads share the existing snapshot store. A symbol alias never identifies a raw series. */
 internal class NativeRawCandleCache(private val store: CandleCacheStore, private val brokerId: String,
     private val now: () -> Long, private val marketHost: () -> String, private val legacyHost: String?,
+    private val historyChanged: (String) -> Unit = {},
     private val download: suspend (DatedFuturesContract, Timeframe, Long, Long) -> HistoricalRangeResult) {
     // Bounded locks also coalesce overlapping chart, MTF and replay requests for the same raw series.
     private val locks = Array(32) { Mutex() }
@@ -75,7 +76,10 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                         if (verifiedEnd > gap.start) {
                             val persisted = cache.saveRange(key.series, valid.filter { it.timeMs < verifiedEnd },
                                 CandleHistorySpan(gap.start, verifiedEnd), time)
-                            if (persisted != null) saved = persisted
+                            if (persisted != null) {
+                                if (pastCandleChanged(saved.candles, valid, verifiedEnd)) historyChanged(contract.product.root)
+                                saved = persisted
+                            }
                         }
                     } catch (cancel: CancellationException) { throw cancel }
                     catch (_: Exception) { warnings += "原始月份行情未能写入磁盘缓存" }
@@ -141,6 +145,14 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
         return session != null && bar.timeMs < key.contract.lastTradeAt &&
             (if (key.frame.isDaily) session.closesAt else minOf(session.closesAt, bar.timeMs + key.frame.millis)) <= at
     }
+}
+
+/** New candles and forming-bar ticks are ordinary updates. Replacements or inserts before the tail change history. */
+internal fun pastCandleChanged(before: List<Candle>, incoming: List<Candle>, end: Long): Boolean {
+    val latest = before.lastOrNull()?.timeMs ?: return false
+    val from = before.first().timeMs
+    return incoming.any { it.timeMs >= from && it.timeMs <= latest && it.timeMs < end &&
+        before.getOrNull(lowerBound(before, it.timeMs)) != it }
 }
 
 private fun List<Candle>.inSpan(span: CandleHistorySpan): List<Candle> =

@@ -2,6 +2,7 @@ package com.unitrading.tradovate
 
 import com.unitrading.broker.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.LocalDate
@@ -59,22 +60,34 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
     private val marketHost: () -> String, private val legacyHost: String?,
     private val download: suspend (DatedFuturesContract, Timeframe, Long, Long) -> HistoricalRangeResult) {
     private val raw = MutableStateFlow(makeRawCache(store))
+    private val revisions = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val mutex = Mutex()
     private val ledgers = mutableMapOf<String, FuturesRollLedger>()
 
-    private fun makeRawCache(writer: CandleCacheStore) = NativeRawCandleCache(writer, namespace, now, marketHost, legacyHost, download)
+    private fun makeRawCache(writer: CandleCacheStore) = NativeRawCandleCache(writer, namespace, now, marketHost, legacyHost,
+        historyChanged = ::revise, download = download)
+
+    fun revision(root: String) = revisions.value[root] ?: 0L
+    fun revise(root: String) { revisions.update { it + (root to ((it[root] ?: 0L) + 1L)) } }
 
     fun resetRaw(writer: CandleCacheStore) { raw.value = makeRawCache(writer) }
 
     private suspend fun ledger(root: String) = mutex.withLock {
         ledgers.getOrPut(root) { FuturesRollLedger(store, "native-roll-v1-$namespace-$root") }
     }
-    suspend fun records(root: String) = ledger(root).snapshot()
+    private fun recordsFromSource(records: List<FuturesRollRecord>, host: String) = records.filter { row ->
+        val quote = row.evidence.old
+        quote.dataSource == host || host == legacyHost && quote.dataSource == null && quote.sourceRevision == "tradovate-DailyBar"
+    }
+
+    suspend fun records(root: String) = recordsFromSource(ledger(root).snapshot(), marketHost())
 
     suspend fun refreshLedger(directory: NativeTradovateDirectory, through: Long, refreshLatest: Boolean): List<FuturesRollRecord> {
         val book = ledger(directory.registry.product.root)
         val cache = raw.value
-        val existing = book.snapshot()
+        val host = marketHost()
+        val existing = recordsFromSource(book.snapshot(), host)
+        val candidates = mutableListOf<FuturesRollEvidence>()
         val eligible = directory.timeline.boundaries.filter {
             it.effectiveAt <= through && directory.calendar.session(it.referenceDate)?.closesAt?.let { end -> end <= now() } == true
         }
@@ -85,26 +98,23 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
             suspend fun close(contract: DatedFuturesContract): FuturesReferenceQuote? {
                 val slice = cache.read(contract, Timeframe.D1, directory.calendar,
                     CandleHistorySpan(stamp, stamp + Timeframe.D1.millis), repair)
-                val price = slice.result.takeIf { it.cacheable }?.candles?.singleOrNull { it.timeMs == stamp }?.close ?: return null
+                val bar = slice.result.takeIf { it.cacheable }?.candles?.singleOrNull { it.timeMs == stamp } ?: return null
                 return FuturesReferenceQuote(contract.broker, roll.referenceDate, FuturesReferencePriceType.DAILY_CLOSE,
-                    price, "ETH", "tradovate-DailyBar/${marketHost()}", now())
+                    bar.close, "ETH", "tradovate-DailyBar:${bar.hashCode()}", now(), host)
             }
             val a = close(roll.old) ?: continue
             val b = close(roll.next) ?: continue
-            if (cache !== raw.value || a.sourceRevision != b.sourceRevision) continue
-            book.record(FuturesRollEvidence(roll, a, b), now())
+            if (cache !== raw.value || marketHost() != host) continue
+            candidates += FuturesRollEvidence(roll, a, b)
         }
-        return book.snapshot()
+        if (cache === raw.value && marketHost() == host) book.commit(candidates, now())
+        return recordsFromSource(book.snapshot(), host)
     }
 
     suspend fun history(directory: NativeTradovateDirectory, requested: Timeframe, from: Long, end: Long,
-        includeRetired: Boolean): NativeFuturesHistory {
+        includeRetired: Boolean, committed: List<FuturesRollRecord>? = null): NativeFuturesHistory {
         require(from in 0 until end)
-        val frame = when {
-            requested.isDaily -> Timeframe.D1
-            requested.seconds > Timeframe.HOUR -> Timeframe.M1
-            else -> requested
-        }
+        val frame = nativeSourceFrame(requested)
         val calendar = directory.calendar
         val cache = raw.value
         val timeline = directory.timeline
@@ -118,7 +128,7 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
             else cmeExpectedRollOpen(terminal)
         val start = maxOf(from, rangeStart)
         val stop = minOf(end, rangeEnd, verifiedUntil, if (frame.isDaily) nativeDateStamp(nativeUtcDate(time)) + frame.millis else time)
-        val records = records(directory.registry.product.root)
+        val records = committed ?: records(directory.registry.product.root)
         if (start >= stop) return NativeFuturesHistory(timeline, emptyList(), frame, listOf(CandleHistorySpan(from, end)), records,
             "所选区间缺少可核实的交易日历")
         val missing = mutableListOf<CandleHistorySpan>()
@@ -150,7 +160,7 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
                 if (session == null || bar.timeMs >= owner.lastTradeAt) continue
                 val available = if (frame.isDaily) session.closesAt else minOf(bar.timeMs + frame.millis, session.closesAt)
                 if (available > time) continue
-                rows += DatedFuturesBar(owner.broker, bar, session.tradingDate, available, session.opensAt, slice.sourceRevision)
+                rows += DatedFuturesBar(owner.broker, bar, session.tradingDate, available, session.opensAt, slice.sourceRevision, session.closesAt)
             }
         }
         var overlapMissing = false
@@ -169,7 +179,7 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
             "旧月份重叠行情缺失，受影响仓位不会用新月份价格撮合".takeIf { overlapMissing }))
             .joinToString("；").ifEmpty { null }
         return NativeFuturesHistory(timeline, rows.sortedBy { it.candle.timeMs }, frame, missing, records, warning,
-            HistoricalRequestStatistics(requests, largest), retired)
+            HistoricalRequestStatistics(requests, largest), retired, CandleHistorySpan(start, stop))
     }
 }
 

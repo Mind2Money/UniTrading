@@ -3,6 +3,7 @@ package com.unitrading.broker
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.minus
+import kotlinx.datetime.plus
 
 /** A native feed exposes a dated market and never derives the month from a continuous price. */
 interface NativeContinuousMarket {
@@ -12,19 +13,45 @@ interface NativeContinuousMarket {
     fun nativeCoverageStart(symbol: String): Long? = null
     fun nativeChartBars(symbol: String, frame: Timeframe, mode: NativeFuturesMode): List<Candle> = emptyList()
     fun nativeChartNotice(symbol: String, frame: Timeframe): String? = null
+    fun nativeChartSnapshot(symbol: String, frame: Timeframe, mode: NativeFuturesMode): NativeChartSnapshot? = null
     suspend fun nativeRollRecords(symbol: String): List<FuturesRollRecord> = emptyList()
     suspend fun nativeHistory(symbol: String, frame: Timeframe, from: Long, until: Long, includeRetired: Boolean = false): NativeFuturesHistory? = null
 }
 
+/** Market history versions change independently of live ticks and the order-confirmation route token. */
+data class NativeHistoryVersion(
+    val seriesId: String,
+    val rollGeneration: Long,
+    val historyRevision: Long,
+    val adjustmentMode: NativeFuturesMode,
+    val ready: Boolean,
+    val routeGeneration: Long = 0,
+    val ledgerRevision: Long = 0,
+)
+
+data class NativeChartSnapshot(val version: NativeHistoryVersion, val candles: List<Candle>, val notice: String? = null,
+    val sourceRevisionFingerprint: Long = 0)
+
+/** The exchange opens on a whole hour. Derived intraday frames use intervals that divide that hour. */
+fun nativeSourceFrame(requested: Timeframe): Timeframe = when {
+    requested.isDaily -> Timeframe.D1
+    Timeframe.HOUR % requested.seconds == 0 -> requested
+    requested.seconds % Timeframe.HOUR == 0 -> Timeframe.H1
+    requested.seconds % Timeframe.M15.seconds == 0 -> Timeframe.M15
+    requested.seconds % Timeframe.MINUTE == 0 -> Timeframe.M1
+    else -> Timeframe.ofSeconds(1)
+}
+
 data class DatedFuturesBar(val contract: BrokerFuturesId, val candle: Candle, val tradingDate: LocalDate,
-    val availableAt: Long, val sessionOpen: Long, val sourceRevision: String) {
+    val availableAt: Long, val sessionOpen: Long, val sourceRevision: String, val sessionClose: Long = Long.MAX_VALUE) {
     init { require(availableAt >= candle.timeMs && sourceRevision.isNotBlank()) }
 }
 
 class NativeFuturesBasis(val active: DatedFuturesContract?, val revision: Long, private val offsets: Map<BrokerFuturesId, Long>?) {
     fun covers(id: BrokerFuturesId) = offsets == null || id in offsets
+    fun offset(id: BrokerFuturesId): Long? = if (offsets == null) 0 else offsets[id]
     fun apply(id: BrokerFuturesId, bar: Candle): Candle? {
-        val delta = if (offsets == null) 0 else offsets[id] ?: return null
+        val delta = offset(id) ?: return null
         return if (delta == 0L) bar else bar.copy(open = checkedAdd(bar.open, delta), high = checkedAdd(bar.high, delta),
             low = checkedAdd(bar.low, delta), close = checkedAdd(bar.close, delta))
     }
@@ -54,7 +81,12 @@ data class NativeFuturesHistory(
     val timeline: FuturesTimeline, val sourceBars: List<DatedFuturesBar>, val sourceFrame: Timeframe,
     val missing: List<CandleHistorySpan>, val records: List<FuturesRollRecord>, val warning: String? = null,
     val statistics: HistoricalRequestStatistics? = null, val retired: Map<BrokerFuturesId, List<Candle>> = emptyMap(),
+    val coverage: CandleHistorySpan? = null,
 ) {
+    val sourceRevisionFingerprint: Long by lazy {
+        sourceBars.asSequence().map { it.sourceRevision }.distinct().fold(1125899906842597L) { hash, id -> 31L * hash + id.hashCode() }
+    }
+
     fun origin(bar: Candle): DatedFuturesContract? =
         if (sourceFrame.isDaily) timeline.forDate(nativeUtcDate(bar.timeMs)) else timeline.at(bar.timeMs)
 
@@ -64,6 +96,9 @@ data class NativeFuturesHistory(
         val output = ArrayList<Candle>()
         var complete = true
         var last = Long.MIN_VALUE
+        val gaps = missing.sortedBy { it.start }
+        var gap = 0
+        var rejectedStart = Long.MIN_VALUE
         for (row in sourceBars) {
             val bar = row.candle
             if (row.availableAt > asOf || bar.timeMs == last || origin(bar)?.broker != row.contract) continue
@@ -71,20 +106,43 @@ data class NativeFuturesHistory(
             if (priced == null) { complete = false; continue }
             last = bar.timeMs
             if (frame == sourceFrame) { output.add(priced); continue }
-            val start = when {
-                !frame.isDaily -> row.sessionOpen + (bar.timeMs - row.sessionOpen) / frame.millis * frame.millis
-                frame == Timeframe.D1 -> nativeDateStamp(row.tradingDate)
-                frame.seconds == 7 * Timeframe.DAY -> nativeDateStamp(row.tradingDate.minus(row.tradingDate.dayOfWeek.ordinal, DateTimeUnit.DAY))
-                else -> nativeDateStamp(row.tradingDate) / frame.millis * frame.millis
+            val start = nativeBucketStart(frame, bar.timeMs, row.tradingDate, row.sessionOpen)
+            if (start == rejectedStart) continue
+            if (output.lastOrNull()?.timeMs != start) {
+                val end = if (frame.isDaily) nativeCalendarBucketEnd(frame, start) else minOf(start + frame.millis, row.sessionClose)
+                while (gap < gaps.size && gaps[gap].end <= start) gap++
+                if (coverage?.start?.let { start < it } == true ||
+                    gaps.getOrNull(gap)?.let { it.start < end && it.start < minOf(asOf, coverage?.end ?: asOf) } == true) {
+                    rejectedStart = start
+                    continue
+                }
             }
-            val before = output.lastOrNull()
-            if (before?.timeMs != start) output.add(priced.copy(timeMs = start))
-            else {
-                val volume = if (before.volume != null && priced.volume != null) checkedAdd(before.volume, priced.volume) else null
-                output[output.lastIndex] = before.copy(high = maxOf(before.high, priced.high), low = minOf(before.low, priced.low),
-                    close = priced.close, volume = volume)
-            }
+            addNativeBar(output, start, priced)
         }
         return NativeFuturesProjection(output, complete, basis.active, basis.revision)
+    }
+}
+
+private const val NATIVE_WEEK = 7 * Timeframe.DAY
+private const val NATIVE_MONTH = 30 * Timeframe.DAY
+
+fun nativeBucketStart(frame: Timeframe, time: Long, date: LocalDate, sessionOpen: Long): Long = when {
+    !frame.isDaily -> sessionOpen + (time - sessionOpen) / frame.millis * frame.millis
+    frame == Timeframe.D1 -> nativeDateStamp(date)
+    frame.seconds == NATIVE_WEEK -> nativeDateStamp(date.minus(date.dayOfWeek.ordinal, DateTimeUnit.DAY))
+    frame.seconds == NATIVE_MONTH -> nativeDateStamp(LocalDate(date.year, date.month, 1))
+    else -> nativeDateStamp(date) / frame.millis * frame.millis
+}
+
+private fun nativeCalendarBucketEnd(frame: Timeframe, start: Long): Long =
+    if (frame.seconds == NATIVE_MONTH) nativeDateStamp(nativeUtcDate(start).plus(1, DateTimeUnit.MONTH)) else start + frame.millis
+
+fun addNativeBar(output: MutableList<Candle>, start: Long, priced: Candle) {
+    val before = output.lastOrNull()
+    if (before?.timeMs != start) output.add(if (priced.timeMs == start) priced else priced.copy(timeMs = start))
+    else {
+        val volume = if (before.volume != null && priced.volume != null) checkedAdd(before.volume, priced.volume) else null
+        output[output.lastIndex] = before.copy(high = maxOf(before.high, priced.high), low = minOf(before.low, priced.low),
+            close = priced.close, volume = volume)
     }
 }

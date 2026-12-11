@@ -12,7 +12,7 @@ enum class FuturesReferencePriceType { DAILY_CLOSE, SETTLEMENT }
 
 @Serializable
 data class FuturesReferenceQuote(val contract: BrokerFuturesId, val tradingDate: LocalDate, val type: FuturesReferencePriceType,
-    val price: Long, val session: String, val sourceRevision: String, val availableAt: Long) {
+    val price: Long, val session: String, val sourceRevision: String, val availableAt: Long, val dataSource: String? = null) {
     init { require(session.isNotBlank() && sourceRevision.isNotBlank() && availableAt >= 0) }
 }
 
@@ -23,7 +23,7 @@ data class FuturesRollEvidence(val boundary: FuturesRollBoundary, val old: Futur
     val availableAt get() = maxOf(old.availableAt, next.availableAt)
     init {
         require(old.contract == boundary.old.broker && next.contract == boundary.next.broker && old.tradingDate == boundary.referenceDate &&
-            old.tradingDate == next.tradingDate && old.type == next.type && old.session == next.session)
+            old.tradingDate == next.tradingDate && old.type == next.type && old.session == next.session && old.dataSource == next.dataSource)
         difference
     }
 }
@@ -42,33 +42,53 @@ class FuturesRollLedger(private val store: CandleCacheStore, private val key: St
 
     private suspend fun records(): List<FuturesRollRecord> {
         loaded?.let { return it }
-        val saved = store.read(key)?.let { Json.decodeFromString<StoredFuturesLedger>(it) }
+        return decode(store.read(key)).also { loaded = it }
+    }
+
+    private fun decode(value: String?): List<FuturesRollRecord> {
+        val saved = value?.let { Json.decodeFromString<StoredFuturesLedger>(it) }
         val records = saved?.records.orEmpty()
         require(saved?.version?.let { it == 1 } != false && records.withIndex().all { it.value.generation == it.index + 1L }) {
             "换月账本版本校验失败"
         }
-        return records.also { loaded = it }
+        return records
     }
 
     suspend fun snapshot(): List<FuturesRollRecord> = mutex.withLock { records() }
 
     /** Publish after atomic storage. A repeated download retains the original observation timestamp. */
-    suspend fun record(evidence: FuturesRollEvidence, recordedAt: Long): FuturesRollRecord = mutex.withLock {
-        val before = records()
-        val previous = before.lastOrNull { it.evidence.id == evidence.id }
-        if (previous != null) {
-            val prior = previous.evidence
-            fun same(a: FuturesReferenceQuote, b: FuturesReferenceQuote) = a.copy(availableAt = b.availableAt) == b
-            if (prior.boundary.matches(evidence.boundary) && same(prior.old, evidence.old) && same(prior.next, evidence.next))
-                return@withLock previous
-            require(evidence.availableAt >= prior.availableAt && recordedAt >= previous.recordedAt)
-        }
-        val row = FuturesRollRecord(before.size + 1L, evidence, recordedAt)
-        val next = before + row
+    suspend fun record(evidence: FuturesRollEvidence, recordedAt: Long): FuturesRollRecord =
+        commit(listOf(evidence), recordedAt).single()
+
+    /** A crash may leave the preceding journal or the full batch. Readers never see a partially appended batch. */
+    suspend fun commit(evidence: List<FuturesRollEvidence>, recordedAt: Long): List<FuturesRollRecord> = mutex.withLock {
+        if (evidence.isEmpty()) return@withLock emptyList()
+        var records: List<FuturesRollRecord>? = null
+        val committed = ArrayList<FuturesRollRecord>(evidence.size)
         withContext(NonCancellable) {
-            store.write(key, Json.encodeToString(StoredFuturesLedger(records = next)))
-            loaded = next
+            store.update(key) { saved ->
+                val before = decode(saved)
+                val rows = before.toMutableList()
+                for (candidate in evidence) {
+                    val previous = rows.lastOrNull { it.evidence.id == candidate.id }
+                    if (previous != null && previous.evidence.samePrices(candidate)) {
+                        committed += previous
+                        continue
+                    }
+                    require(previous == null || candidate.availableAt >= previous.evidence.availableAt && recordedAt >= previous.recordedAt)
+                    val record = FuturesRollRecord(rows.size + 1L, candidate, recordedAt)
+                    rows += record
+                    committed += record
+                }
+                records = rows.toList()
+                if (rows.size == before.size) null else Json.encodeToString(StoredFuturesLedger(records = rows))
+            }
+            loaded = checkNotNull(records) { "换月账本写入会话已失效" }
         }
-        row
+        committed
     }
 }
+
+private fun FuturesRollEvidence.samePrices(other: FuturesRollEvidence): Boolean =
+    boundary.matches(other.boundary) && old.copy(availableAt = other.old.availableAt) == other.old &&
+        next.copy(availableAt = other.next.availableAt) == other.next

@@ -104,6 +104,45 @@ class NativeFuturesTest {
         assertEquals(before, show(second.effectiveAt - 1))
     }
 
+    @Test fun calendarBucketsUseRebasedComponentsAndDoNotHideMissingRanges() {
+        val records = listOf(record(1, first, 6_225), record(2, second, -2_500), record(3, third, 500))
+        val end = ms("2026-12-16T18:00:00Z")
+        val month = Timeframe.ofSeconds(30 * Timeframe.DAY)
+        val week = Timeframe.ofSeconds(7 * Timeframe.DAY)
+        val history = NativeFuturesHistory(timeline, daily, Timeframe.D1, emptyList(), records)
+        val september = history.project(month, NativeFuturesMode.BACK_ADJUSTED, end).candles[1]
+        assertEquals(nativeDateStamp(date("2026-09-01")), september.timeMs)
+        assertEquals(Candle(september.timeMs, 608_000, 612_525, 607_975, 612_500, 25), september)
+        val weeks = history.project(week, NativeFuturesMode.BACK_ADJUSTED, end).candles
+        assertEquals(listOf("2026-06-08", "2026-09-07", "2026-09-14", "2026-12-14").map { nativeDateStamp(date(it)) }, weeks.map { it.timeMs })
+        val gap = CandleHistorySpan(nativeDateStamp(date("2026-09-12")), nativeDateStamp(date("2026-09-14")))
+        assertEquals(2, history.copy(missing = listOf(gap)).project(month, NativeFuturesMode.BACK_ADJUSTED, end).candles.size)
+        assertEquals(daily.map { it.candle }, history.project(Timeframe.D1, NativeFuturesMode.UNADJUSTED, end).candles)
+    }
+
+    @Test fun supportedIntradayFramesFollowTheDatedExchangeOpenAndEarlyClose() {
+        val session = ms("2026-12-13T23:00:00Z")
+        val earlyClose = session + 4 * Timeframe.HOUR * 1000L + 30_000L
+        val rows = List(24) { index ->
+            val time = session + index * Timeframe.M1.millis
+            DatedFuturesBar(march.broker, Candle(time, 600_000L + index, 600_020L + index, 599_975L - index, 600_005L + index, 3),
+                third.tradingDate, time + Timeframe.M1.millis, session, "fixture", earlyClose)
+        }
+        val history = NativeFuturesHistory(timeline, rows, Timeframe.M1, emptyList(), listOf(record(1, third, 500)))
+        val unchanged = history.project(Timeframe.M1, NativeFuturesMode.BACK_ADJUSTED, earlyClose).candles
+        assertEquals(rows.map { it.candle }, unchanged)
+        for (minutes in listOf(5, 15, 60, 240)) {
+            val bucket = Timeframe.ofMinutes(minutes)
+            val expected = rows.chunked(minutes).map { batch -> Candle(batch.first().candle.timeMs,
+                batch.first().candle.open, batch.maxOf { it.candle.high }, batch.minOf { it.candle.low }, batch.last().candle.close,
+                batch.sumOf { it.candle.volume ?: 0 }) }
+            assertEquals(expected, history.project(bucket, NativeFuturesMode.BACK_ADJUSTED, earlyClose).candles)
+        }
+        assertEquals(Timeframe.H1, nativeSourceFrame(Timeframe.ofMinutes(240)))
+        assertEquals(Timeframe.M15, nativeSourceFrame(Timeframe.ofMinutes(45)))
+        assertEquals(Timeframe.ofSeconds(1), nativeSourceFrame(Timeframe.ofSeconds(7)))
+    }
+
     @Test fun restartAndRepeatedEvidenceDoNotAccumulateTheAdjustment() = runTest {
         val store = object : CandleCacheStore {
             val values = mutableMapOf<String, String>()
@@ -129,6 +168,32 @@ class NativeFuturesTest {
         assertEquals(listOf(one, two), FuturesRollLedger(store, "ES").snapshot())
         assertFailsWith<IllegalArgumentException> { one.evidence.copy(next = one.evidence.next.copy(contract = march.broker)) }
         assertFailsWith<IllegalArgumentException> { one.evidence.copy(next = one.evidence.next.copy(type = FuturesReferencePriceType.SETTLEMENT)) }
+    }
+
+    @Test fun rollBatchHasOneCommitPointAndSeparateWritersKeepEarlierRows() = runTest {
+        val store = object : CandleCacheStore {
+            var document: String? = null
+            var fail = false
+            override suspend fun read(key: String) = document
+            override suspend fun write(key: String, value: String) {
+                check(!fail)
+                document = value
+            }
+        }
+        val a = FuturesRollLedger(store, "ES")
+        val b = FuturesRollLedger(store, "ES")
+        assertTrue(b.snapshot().isEmpty())
+        val firstRecord = record(1, first, 40)
+        val nextRecords = listOf(record(2, second, 50), record(3, third, -50))
+        a.record(firstRecord.evidence, firstRecord.recordedAt)
+        val cutoff = third.effectiveAt
+        store.fail = true
+        assertFailsWith<IllegalStateException> { b.commit(nextRecords.map { it.evidence }, cutoff) }
+        assertEquals(listOf(firstRecord), FuturesRollLedger(store, "ES").snapshot())
+        store.fail = false
+        val committed = b.commit(nextRecords.map { it.evidence }, cutoff)
+        assertEquals(listOf(2L, 3L), committed.map { it.generation })
+        assertEquals(listOf(firstRecord) + committed, FuturesRollLedger(store, "ES").snapshot())
     }
 
     @Test fun anyStaleAccountMonthGenerationQuoteOrProductionRouteIsRefused() {
