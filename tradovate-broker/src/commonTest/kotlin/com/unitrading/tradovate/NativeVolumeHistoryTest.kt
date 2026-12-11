@@ -204,4 +204,47 @@ class NativeVolumeHistoryTest {
         println("OFFLINE_PRODUCT_RULES CL=${cl.broker.symbol}/${cl.expirationDate}/${cl.tickSize} " +
             "GC=${gc.broker.symbol}/${gc.expirationDate}/${gc.tickSize}/ordersBefore=${gc.newOrderUntil}")
     }
+
+    @Test fun fourNativeProductsUseTheSameDatedPaginationAndSettlementProjection() = runTest {
+        for ((root, venue, nextMonth) in listOf(Triple("ES", "CME", 3), Triple("NQ", "CME", 3),
+            Triple("GC", "COMEX", 2), Triple("CL", "NYMEX", 1))) {
+            val rule = assertNotNull(nativeFuturesRule(root))
+            val product = FuturesProductId(venue, root, "America/Chicago")
+            val old = december.copy(product = product, broker = december.broker.copy(symbol = "${root}Z6"))
+            val next = march.copy(product = product, broker = march.broker.copy(symbol = nativeDeliveryName(root, 2027, nextMonth)), month = nextMonth)
+            assertTrue(rule.isNextMonth(old, next))
+            val at = decemberDays.last().closesAt + 1
+            val registry = FuturesContractRegistry(product, "demo-fixture", "fixture", at, at + 300_000, listOf(old, next))
+            val calendar = FuturesExchangeCalendar("fixture", decemberDays)
+            val reader = TradovateNativeHistory(store, "demo-fixture", { at }, { market }, market,
+                settlements = FuturesSettlementSource { month, date ->
+                    FuturesReferenceQuote(month.broker, date, FuturesReferencePriceType.SETTLEMENT,
+                        if (month.broker == old.broker) 900 else 1_100, "ETH", "fixture-settlement", at, "fixture")
+                }) { month, frame, low, high ->
+                val rows = decemberDays.mapIndexedNotNull { i, day ->
+                    val stamp = if (frame.isDaily) nativeDateStamp(day.tradingDate) else day.opensAt
+                    if (stamp !in low until high) return@mapIndexedNotNull null
+                    val first = month.broker == old.broker
+                    val size = if (first == (i < 4)) 100L else 40L
+                    val price = if (first) 1_000L else 1_100L
+                    Candle(stamp, price, price, price, price, size)
+                }
+                HistoricalRangeResult(rows, cacheable = true)
+            }
+            val directory = reader.checkVolumes(NativeTradovateDirectory(registry, calendar, emptyMap(),
+                FuturesTimeline(old, emptyList())), decemberDays.first().opensAt, false)
+            val cut = directory.timeline.boundaries.single()
+            assertEquals(decemberDays[5].opensAt, cut.effectiveAt, root)
+            val ledger = reader.refreshLedger(directory, at, false)
+            val history = reader.history(directory, Timeframe.M1, decemberDays[1].opensAt, at, false, ledger)
+            val raw = history.project(Timeframe.M1, NativeFuturesMode.UNADJUSTED, at)
+            val adjusted = history.project(Timeframe.M1, NativeFuturesMode.BACK_ADJUSTED, at)
+            assertTrue(adjusted.adjustmentComplete, root)
+            assertEquals(listOf(old.broker, next.broker), history.sourceBars.map(DatedFuturesBar::contract).distinct(), root)
+            assertEquals(raw.candles.size, adjusted.candles.size, root)
+            assertEquals(200L, adjusted.candles.first().open - raw.candles.first().open, root)
+            assertEquals(raw.candles.last(), adjusted.candles.last(), root)
+            println("OFFLINE_PRODUCT $root $venue pages=${history.sourceBars.size} roll=${cut.tradingDate} delta=${ledger.single().evidence.difference}")
+        }
+    }
 }
