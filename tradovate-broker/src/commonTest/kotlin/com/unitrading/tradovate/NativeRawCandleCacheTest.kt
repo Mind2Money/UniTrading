@@ -203,7 +203,11 @@ class NativeRawCandleCacheTest {
     @Test fun duplicateHistoricalReplyDoesNotAdvanceAnyVersion() = runTest {
         val f = Changes()
         val original = f.repair()
-        assertEquals(original, f.repair())
+        val again = f.repair()
+        assertEquals(original.sourceRevision, again.sourceRevision)
+        assertEquals(original.result.copy(requestStatistics = null), again.result.copy(requestStatistics = null))
+        assertEquals(0, original.result.requestStatistics?.cachedBars)
+        assertEquals(original.result.candles.size, again.result.requestStatistics?.cachedBars)
         assertTrue(f.events.isEmpty())
     }
 
