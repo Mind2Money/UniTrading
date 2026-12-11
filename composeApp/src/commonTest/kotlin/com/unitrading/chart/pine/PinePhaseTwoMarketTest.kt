@@ -113,6 +113,41 @@ class PinePhaseTwoMarketTest {
         assertEquals(cold.plots.single().values.toList(), updated.plots.single().values.toList())
     }
 
+    @Test fun anOpenSameTimeframePeerOnlyReevaluatesTheOpenChartBar() {
+        val key = mnq.symbol to frame
+        val main = List(24) { candle(anchor + it * frame.millis, 550_000L + it * 25) }
+        val original = List(24) { candle(anchor + it * frame.millis, 2_460_000L + it * 25) }
+        val changed = original.dropLast(1) + original.last().let { it.copy(close = it.close + 25, high = it.high + 25) }
+        val repaired = changed.mapIndexed { index, bar -> if (index == 12) bar.copy(close = bar.close - 25) else bar }
+        val stamp = NativeHistoryVersion(mnq.symbol, 2027, 1L, NativeFuturesMode.UNADJUSTED, true)
+        val script = compile("""
+            [peerHigh, peerClose] = request.security("MNQZ6", timeframe.period, [high, close])
+            plot(ta.ema(peerHigh + peerClose + close, 3))
+        """)
+        fun session() = PineRealtimeSession(script, mes, frame, 0, 0, emptyMap())
+        fun market(rows: List<Candle>, version: NativeHistoryVersion = stamp, at: Long = main.last().timeMs + 500,
+            cache: PineTargetCache = PineTargetCache(), meter: PineExecutionMetrics = PineExecutionMetrics()) =
+            PineSecurityContext(emptyMap(), asOf = at, instruments = listOf(mes, mnq), crossFeeds = mapOf(key to rows),
+                targetCache = cache, versions = PineHistoryVersions(cross = mapOf(key to version))).also { it.executionMetrics = meter }
+        val running = session()
+        val meter = PineExecutionMetrics()
+        val cache = PineTargetCache()
+        val warm = assertNotNull(running.update(main, true, false, market(original, cache = cache, meter = meter)))
+        val firstCount = meter.chartBars
+        val openUpdate = assertNotNull(running.update(main, true, false, market(changed, cache = cache, meter = meter)))
+        val newCold = assertNotNull(session().update(main, true, false, market(changed)))
+        assertEquals(firstCount + 1, meter.chartBars)
+        assertEquals(newCold.plots.single().values.toList(), openUpdate.plots.single().values.toList())
+        assertTrue(warm.plots.single().values.last() != openUpdate.plots.single().values.last())
+        assertEquals(warm.plots.single().values.dropLast(1), openUpdate.plots.single().values.dropLast(1))
+
+        val closedRevision = stamp.copy(historyRevision = 2L)
+        val afterRepair = assertNotNull(running.update(main, true, false, market(repaired, closedRevision, cache = cache, meter = meter)))
+        val repairedCold = assertNotNull(session().update(main, true, false, market(repaired, closedRevision)))
+        assertEquals(firstCount + 1 + main.size, meter.chartBars)
+        assertEquals(repairedCold.plots.single().values.toList(), afterRepair.plots.single().values.toList())
+    }
+
     @Test fun timeAndPriceInputsPairAndReloadAcrossAnAnchorEdit() = runTest {
         val script = compile("""
             enabled = input.bool(true, "Enable")

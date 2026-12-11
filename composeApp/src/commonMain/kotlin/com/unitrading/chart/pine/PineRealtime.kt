@@ -236,7 +236,7 @@ internal class PineRealtimeSession(
             val frame = key.second
             if (!live || !open || !realtime || next.replay || usesLower || previous.usesNestedRequests ||
                 usesFootprint || script.usesWallClock || executionFrame != null || sample.size != bars.size ||
-                sample.last().timeMs != bars.last().timeMs || frame.seconds <= timeframe.seconds || frame.isDaily ||
+                sample.last().timeMs != bars.last().timeMs || frame.seconds < timeframe.seconds || frame.isDaily ||
                 previous.previousBarsCanSeeDeveloping(frame) || before.isNullOrEmpty() || after.isNullOrEmpty() ||
                 before.size != after.size || before.last().timeMs != after.last().timeMs ||
                 (0 until before.lastIndex).any { before[it] != after[it] }) return SecurityUpdate.HISTORY
@@ -244,7 +244,7 @@ internal class PineRealtimeSession(
             val now = next.asOf ?: return SecurityUpdate.HISTORY
             val changed = pineSecurityWindow(after.last(), frame, targetInstrument, next.regular, next.electronic)
             // The final target candle must have already started and remain open in both snapshots.
-            // Confirmed chart values cannot depend on this changed candle with historical lookahead off.
+            // This applies to equal intervals as well when the target ends after the last committed chart bar.
             if (beforeClock < changed.start || now < beforeClock || now >= changed.end ||
                 sample.size > 1 && changed.end <= next.chartWindow(sample, sample.lastIndex - 1, timeframe, instrument).end)
                 return SecurityUpdate.HISTORY
