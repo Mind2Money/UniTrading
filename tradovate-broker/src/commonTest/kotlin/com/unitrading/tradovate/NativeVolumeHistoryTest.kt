@@ -3,6 +3,9 @@ package com.unitrading.tradovate
 import com.unitrading.broker.*
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.*
@@ -207,11 +210,20 @@ class NativeVolumeHistoryTest {
 
     @Test fun fourNativeProductsUseTheSameDatedPaginationAndSettlementProjection() = runTest {
         for ((root, venue, nextMonth) in listOf(Triple("ES", "CME", 3), Triple("NQ", "CME", 3),
-            Triple("GC", "COMEX", 2), Triple("CL", "NYMEX", 1))) {
+            Triple("GC", "COMEX", 2), Triple("CL", "NYMEX", 2))) {
             val rule = assertNotNull(nativeFuturesRule(root))
             val product = FuturesProductId(venue, root, "America/Chicago")
-            val old = december.copy(product = product, broker = december.broker.copy(symbol = "${root}Z6"))
-            val next = march.copy(product = product, broker = march.broker.copy(symbol = nativeDeliveryName(root, 2027, nextMonth)), month = nextMonth)
+            fun spec(contract: DatedFuturesContract, year: Int, month: Int, expiry: String): DatedFuturesContract {
+                val end = LocalDate.parse(expiry)
+                val cutoff = LocalDateTime(end, rule.lastTradeTime).toInstant(TimeZone.of(product.timeZone)).toEpochMilliseconds()
+                return contract.copy(product = product, broker = contract.broker.copy(symbol = nativeDeliveryName(root, year, month)),
+                    year = year, month = month, expirationDate = end, lastTradeAt = cutoff, newOrderUntil = cutoff)
+            }
+            val (old, next) = when (root) {
+                "CL" -> spec(december, 2027, 1, "2026-12-21") to spec(march, 2027, nextMonth, "2027-01-20")
+                "GC" -> spec(december, 2026, 12, "2026-12-29") to spec(march, 2027, nextMonth, "2027-02-24")
+                else -> spec(december, 2026, 12, "2026-12-18") to spec(march, 2027, nextMonth, "2027-03-19")
+            }
             assertTrue(rule.isNextMonth(old, next))
             val at = decemberDays.last().closesAt + 1
             val registry = FuturesContractRegistry(product, "demo-fixture", "fixture", at, at + 300_000, listOf(old, next))
