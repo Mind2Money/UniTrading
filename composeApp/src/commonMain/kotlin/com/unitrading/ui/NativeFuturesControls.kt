@@ -35,7 +35,7 @@ internal fun NativeFuturesControls(instrument: Instrument, market: NativeContinu
         AssistChip(onClick = { opened = true }, label = { Text(status.active?.symbol ?: "月份待确认") },
             modifier = Modifier.testTag("native-contract-status"))
         if (opened) {
-            val records by produceState(emptyList<FuturesRollRecord>(), market, instrument.symbol, status.historyRevision) {
+            val records by produceState(emptyList<FuturesRollRecord>(), market, instrument.symbol, status.historyRevision, status.generation) {
                 value = try { market.nativeRollRecords(instrument.symbol) }
                 catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { emptyList() }

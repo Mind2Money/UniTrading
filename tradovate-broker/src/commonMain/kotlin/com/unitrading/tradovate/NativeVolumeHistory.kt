@@ -181,7 +181,8 @@ internal class NativeVolumeHistory(private val store: CandleCacheStore, private 
             val timeline = directory.timeline
             val index = timeline.boundaries.indexOfFirst { it.effectiveAt == effectiveAt }
             val old = timeline.boundaries.getOrNull(index) ?: return@withLock directory
-            if (old.volume == null || effectiveAt > time) return@withLock directory
+            val savedCounts = old.volume ?: return@withLock directory
+            if (effectiveAt > time) return@withLock directory
             val start = timeline.boundaries.getOrNull(index - 1)?.effectiveAt ?: checkNotNull(timeline.firstSession).opensAt
             val days = directory.calendar.sessions.filter { it.opensAt >= start && it.closesAt <= time &&
                 it.closesAt < minOf(old.old.lastTradeAt, old.next.lastTradeAt) }
@@ -208,7 +209,7 @@ internal class NativeVolumeHistory(private val store: CandleCacheStore, private 
                 ?: error("未发现可复核的成交量交叉，保留原换月证据")
             val counts = checkNotNull(replacement.volume)
             if (old.effectiveAt == replacement.effectiveAt && old.referenceDate == replacement.referenceDate &&
-                old.volume.oldVolume == counts.oldVolume && old.volume.newVolume == counts.newVolume) return@withLock directory
+                savedCounts.oldVolume == counts.oldVolume && savedCounts.newVolume == counts.newVolume) return@withLock directory
             val following = timeline.boundaries.getOrNull(index + 1)
             require(replacement.effectiveAt in (start + 1)..time &&
                 (following == null || replacement.effectiveAt < following.effectiveAt)) { "历史修订超出已确认的主力区段" }
