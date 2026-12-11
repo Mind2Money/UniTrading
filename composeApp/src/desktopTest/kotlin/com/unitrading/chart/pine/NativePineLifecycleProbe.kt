@@ -156,13 +156,15 @@ internal object NativePineLifecycleProbe {
                 }
                 delay(120)
             } while (elapsed() < durationSeconds)
-            val jobs = active.flatMap { it.snapshot.value.workers.values.mapNotNull { worker -> worker.owner } }
+            val jobs = active.flatMap { it.snapshot.value.workers.values.mapNotNull { worker -> worker.owner } }.toMutableList()
             for (chart in active) {
                 val before = chart.snapshot.value
                 chart.clear()
                 recordRetirements(before, chart.snapshot.value)
             }
             for (job: Job in jobs) withTimeout(15_000) { job.join() }
+            jobs.clear()
+            delay(100)
             check(active.all { it.snapshot.value.workers.isEmpty() } && startedJobs == retiredJobs && retiredJobs == cancelledJobs)
             sample()
         }
