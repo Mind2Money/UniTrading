@@ -161,6 +161,7 @@ tasks.register<JavaExec>("tradovateReadOnlyLoginProbe") {
     classpath = files(desktopTestCompilation.output.allOutputs, desktopTestCompilation.runtimeDependencyFiles)
     mainClass.set("com.unitrading.TradovateReadOnlyProbeKt")
     args(when {
+        providers.gradleProperty("probeNativeV2HistoryReadOnly").orNull == "true" -> "--demo-native-v2-history-read-only"
         providers.gradleProperty("probeDailyDiagnostic").orNull == "true" -> "--demo-daily-diagnostic-read-only"
         providers.gradleProperty("probeSavedContinuous").orNull == "true" -> "--demo-continuous-read-only"
         providers.gradleProperty("probeChartHistory").orNull == "true" -> "--demo-chart-history-read-only"

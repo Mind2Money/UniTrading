@@ -1,11 +1,13 @@
 package com.unitrading
 
-import com.unitrading.broker.Timeframe
+import com.unitrading.broker.*
 import com.unitrading.tradovate.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Clock
+import kotlin.time.Instant
 
 /** Explicit diagnostics only. Trading writes are always refused, including when dryrun is enabled. */
 internal class ReadOnlyProbeWire(private val allowCapacityChecks: Boolean = false, private val captureDailyEvidence: Boolean = false, private val logChartPages: Boolean = false) : TradovateWire {
@@ -91,7 +93,7 @@ internal class ReadOnlyProbeWire(private val allowCapacityChecks: Boolean = fals
     override suspend fun request(hosts: TradovateHosts, token: String, method: String, path: String, body: JsonObject?): JsonElement {
         check(hosts == TradovateEnvironment.DEMO.defaultHosts)
         val endpoint = path.substringBefore('?')
-        val allowed = method == "GET" && endpoint in setOf("auth/me", "auth/renewaccesstoken", "account/list", "contract/item", "contract/suggest", "contract/ldeps", "contractMaturity/item", "contractMaturity/items", "contractMaturity/deps", "tradingSession/ldeps", "product/item", "currency/item", "fillPair/list", "fill/items", "order/items", "fillFee/deps") ||
+        val allowed = method == "GET" && endpoint in setOf("auth/me", "auth/renewaccesstoken", "account/list", "contract/item", "contract/find", "contract/suggest", "contract/ldeps", "contractMaturity/item", "contractMaturity/items", "contractMaturity/deps", "tradingSession/ldeps", "product/item", "product/find", "currency/item", "fillPair/list", "fill/items", "order/items", "fillFee/deps") ||
             method == "POST" && endpoint == "cashBalance/getcashbalancesnapshot" ||
             allowCapacityChecks && (method == "POST" && endpoint == "order/dryrun" || method == "GET" && endpoint == "order/list")
         if (!allowed) { refusedWrites++; error("Read-only diagnostic rejected a non-read request") }
@@ -356,7 +358,74 @@ private suspend fun historyPreload(): Boolean {
     return verified
 }
 
+private suspend fun nativeV2History(): Boolean {
+    val wire = ReadOnlyProbeWire()
+    var connected: TradovateBroker? = null
+    try {
+        val store = object : CandleCacheStore {
+            private val snapshots = ConcurrentHashMap<String, String>()
+            override suspend fun read(key: String) = snapshots[key]
+            override suspend fun write(key: String, value: String) { snapshots[key] = value }
+        }
+        val broker = TradovateBroker(savedDemoSession(), wire, candleCacheStore = store)
+        connected = broker
+        withTimeout(90_000) { broker.connect() }
+        broker.configureNativeFutures(NativeFuturesMode.UNADJUSTED, false)
+        broker.watchQuotes(defaultNativeWatchSymbols.toSet())
+        val connections = withTimeoutOrNull(240_000) {
+            while (defaultNativeWatchSymbols.any { broker.nativeStatus(it)?.active == null }) delay(500)
+            true
+        } ?: false
+        val start = Instant.parse("2026-12-07T00:00:00Z").toEpochMilliseconds()
+        val until = Instant.parse("2026-12-10T00:00:00Z").toEpochMilliseconds()
+        val before = Instant.parse("2026-12-08T00:00:00Z").toEpochMilliseconds()
+        var verified = connections
+        for (symbol in defaultNativeWatchSymbols) {
+            val page = withTimeoutOrNull(180_000) { broker.nativeHistory(symbol, Timeframe.M1, start, until) }
+            val projection = page?.project(Timeframe.M1, NativeFuturesMode.BACK_ADJUSTED, Clock.System.now().toEpochMilliseconds())
+            val original = page?.project(Timeframe.M1, NativeFuturesMode.UNADJUSTED, Clock.System.now().toEpochMilliseconds())
+            val status = broker.nativeStatus(symbol)
+            val paging = withTimeoutOrNull(60_000) { broker.historicalRange(symbol, Timeframe.M1, start, until).status.name }
+            verified = verified && status?.active != null && original?.candles?.any { it.timeMs < before } == true &&
+                page?.missing?.isEmpty() == true && projection?.adjustmentComplete == true
+            println("NATIVE_V2_HISTORY " + asciiJson(buildJsonObject {
+                put("symbol", symbol)
+                put("activeContractId", status?.active?.contractId)
+                put("from", start)
+                put("until", until)
+                put("firstBar", original?.candles?.firstOrNull()?.timeMs)
+                put("lastBar", original?.candles?.lastOrNull()?.timeMs)
+                put("rawBars", original?.candles?.size)
+                put("adjustedBars", projection?.candles?.size)
+                put("cachedBars", page?.statistics?.cachedBars)
+                put("downloadedBars", page?.statistics?.downloadedBars)
+                put("requests", page?.statistics?.requests)
+                put("calendarFrom", broker.nativeCalendar(symbol)?.sessions?.firstOrNull()?.opensAt)
+                put("calendarThrough", broker.nativeCalendar(symbol)?.sessions?.lastOrNull()?.closesAt)
+                put("rolls", page?.timeline?.boundaries?.size)
+                put("settlementEvents", page?.records?.count { it.evidence.old.type == FuturesReferencePriceType.SETTLEMENT })
+                put("missingSpans", page?.missing?.size)
+                put("adjustmentComplete", projection?.adjustmentComplete)
+                put("pagingState", paging)
+                put("warning", page?.warning ?: status?.detail)
+                put("refusedWriteRequests", wire.refusedWrites)
+                put("sentOrderRequests", 0)
+            }))
+        }
+        return verified && wire.refusedWrites == 0
+    } catch (error: Exception) {
+        println("NATIVE_V2_HISTORY_ERROR type=${error.javaClass.simpleName} refusedWriteRequests=${wire.refusedWrites}")
+        return false
+    } finally {
+        connected?.disconnect() ?: wire.close()
+    }
+}
+
 fun main(args: Array<String>) = runBlocking {
+    if (args.contentEquals(arrayOf("--demo-native-v2-history-read-only"))) {
+        if (!nativeV2History()) kotlin.system.exitProcess(2)
+        return@runBlocking
+    }
     if (args.contentEquals(arrayOf("--demo-history-preload-read-only"))) {
         if (!historyPreload()) kotlin.system.exitProcess(2)
         return@runBlocking

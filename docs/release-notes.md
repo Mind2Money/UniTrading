@@ -2,23 +2,25 @@
 
 ## 简体中文
 
-- Tradovate 增加 ES1!、MES1!、NQ1! 和 MNQ1! 自建连续合约。图表可切换原价和 B-ADJ，显示实际月份、计划换月和复权参考值。
+- Tradovate 自建连续合约按完整交易日成交量换月，支持按需加载更早月份。ES1!、NQ1!、GC1!、CL1! 默认加入自选，保留 MES1!、MNQ1!。
+- 图表可切换原价与正式结算价 B-ADJ。缺少正式结算价时提示可用区间。时间轴底部的换月标记显示日期和新旧月份。
 - Pine 和历史回放共用月份行情与账本。换月按历史时点可取得的证据复权，模拟订单始终使用对应月份原始价格。
 - Tradovate 按数值合约 ID 缓存已确认月份行情。连续行情和 Pine 计算在内存中重建，跨品种指标按实际行情依赖失效。
 - 迟到补柱和 OHLCV 修订会更新连续图、聚合周期及 Pine 的相关依赖。支持按账本记录复核旧月份参考价，回放拒绝混用不同原始历史版本。
 - 同周期跨品种指标在确认柱历史仍有效时，只随对照品种的盘中末柱变化重算主图末柱。
 - 复权历史区段的图表价格不能直接提交为真实订单价。换月后，仍有持仓或活动挂单的旧月份继续接收实际报价。
-- 自建入口默认关闭。Tradovate Demo 需显式启用新增订单入口，换月后重新确认。实盘仍待验收。
+- 新自建图表默认选择 B-ADJ。Tradovate Demo 需显式启用新增订单入口，换月后重新确认。实盘仍待验收。
 
 ## English
 
-- Tradovate adds native ES1!, MES1!, NQ1!, and MNQ1! series with dated-contract identity, CME calendar rolls, and optional back adjustment.
+- Tradovate native futures roll after a confirmed daily volume crossover and load earlier dated contracts on demand. New watch-list defaults are ES1!, NQ1!, GC1!, and CL1!. MES1! and MNQ1! remain available.
+- Charts switch between raw and settlement-based prices. An incomplete settlement chain is reported on the chart. The time-axis marker shows the trading date and both delivery months.
 - Pine and replay share dated market data and the rollover ledger. Replay applies evidence as available at its clock time and matches simulated orders against the corresponding raw contracts.
 - Tradovate caches confirmed candles by numeric contract ID. Continuous history and Pine calculations rebuild in memory, and cross-symbol indicators track the revisions of their actual data dependencies.
 - Late candles and OHLCV corrections update continuous charts, aggregated periods, and affected Pine dependencies. An individual ledger entry can be revalidated, and replay keeps its raw-history revision consistent.
 - Same-timeframe cross-symbol indicators reuse the completed chart history when a developing peer candle changes within its current interval.
 - Orders priced from back-adjusted history require a price from the active execution month. Quotes for prior months stay subscribed while positions or working orders still need them.
-- Native charts are opt-in. Native order entry is gated to explicitly enabled Tradovate Demo sessions, with renewed confirmation when the month changes.
+- New native charts default to back-adjusted prices. Native order entry requires an explicitly enabled Tradovate Demo session and renewed confirmation when the month changes.
 
 # v1.9.2
 
