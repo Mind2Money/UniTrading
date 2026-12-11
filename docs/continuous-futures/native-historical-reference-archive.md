@@ -22,7 +22,7 @@ B-ADJ 的差值取确认日新月份日线 Close 减去旧月份日线 Close。�
 Start-Process -FilePath .\UniTrading.exe -Wait -PassThru -ArgumentList '--export-native-history','".\native-history-report.json"'
 ```
 
-诊断包括 UTC、芝加哥交易所时区和导出时选定的图表时区，记录真实月份 ID、每对月份比较的日线窗口、换月确认日期、两份 Close、单次和累计差值、行情请求及过滤计数。每日三个月份的数据在 `directory.dailyVolumeCheck` 查阅。
+诊断包括 UTC、芝加哥交易所时区和导出时选定的图表时区，记录真实月份 ID、每对月份比较的日线窗口、换月确认日期、两份 Close、单次和累计差值、行情请求及过滤计数。每日三个月份的数据在 `reference.dailyVolumeCheck` 查阅。
 
 图表分页事件位于 `chartPaging`。按 `requestId` 对照 `requested`、`returned` 和 `committed`，使用 `loaderId` 核对图表加载器是否被替换。`returnedBars` 是返回数量，`committedBars` 和 `earliestDisplayedBefore/After` 记录提交及显示边界。`notCommitted`、`cancelled` 和 `loaderDisposed` 分别记录未提交、取消和释放原因。分页时间字段为 UTC Unix 毫秒。
 

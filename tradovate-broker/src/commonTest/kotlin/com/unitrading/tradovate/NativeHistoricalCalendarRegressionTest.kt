@@ -2,6 +2,9 @@ package com.unitrading.tradovate
 
 import com.unitrading.broker.*
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -162,6 +165,14 @@ class NativeHistoricalCalendarRegressionTest {
                 stamp("2026-10-15T00:00:00Z")) }
             advanceTimeBy(20_000)
             assertTrue(firstPage.await().candles.isNotEmpty())
+            // The broker projects on a real dispatcher while the fixture clock is virtual.
+            // Give both schedulers a bounded opportunity to publish the corrected recent view.
+            var checks = 0
+            while (broker.nativeChartSnapshot(market.alias, Timeframe.H1, mode)?.version?.ready != true && checks++ < 120) {
+                advanceTimeBy(1_000)
+                runCurrent()
+                withContext(Dispatchers.Default) { delay(5) }
+            }
             val recent = assertNotNull(broker.nativeChartSnapshot(market.alias, Timeframe.H1, mode))
             assertTrue(recent.version.ready)
             assertTrue(recent.candles.isNotEmpty())
