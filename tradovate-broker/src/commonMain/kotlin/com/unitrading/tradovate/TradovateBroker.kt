@@ -125,7 +125,8 @@ class TradovateBroker(
     private val nativeData by lazy {
         candleCacheStore?.let { store -> TradovateNativeHistory(store, descriptor.id, now, { credentials.hosts.market },
             credentials.environment.marketHost, publishedThrough = ::nativePublishedThrough,
-            onHistoryChanged = ::publishNativeHistoryChange, settlements = nativeSettlementSource) { month, frame, from, until ->
+            publishedFrom = ::nativePublishedFrom, onHistoryChanged = ::publishNativeHistoryChange,
+            settlements = nativeSettlementSource) { month, frame, from, until ->
             datedHistoricalRange(month.broker.symbol, frame, from, until, month.broker.contractId)
         } }
     }
@@ -851,9 +852,17 @@ class TradovateBroker(
         val route = nativeRoute(root) ?: return null
         if (root in nativeRepairsPending.value) return null
         val basis = nativeBasis(root, route)
-        val result = data.history(route.directory, frame, from, until, includeRetired, route.records)
-        return result.takeIf { nativeRoute(root)?.let { nativeBasis(root, it) } == basis && root !in nativeRepairsPending.value }
-            ?.copy(rawHistoryRevision = basis.historyRevision, warning = expansionWarning ?: result.warning)
+        suspend fun read(current: NativeViewBasis): NativeFuturesHistory? {
+            val result = data.history(route.directory, frame, from, until, includeRetired, route.records)
+            return result.takeIf { nativeRoute(root)?.let { nativeBasis(root, it) } == current && root !in nativeRepairsPending.value }
+                ?.copy(rawHistoryRevision = current.historyRevision, warning = expansionWarning ?: result.warning)
+        }
+        val firstRead = read(basis)
+        if (firstRead != null) return firstRead
+        // A read may itself repair a known interval. Retry from the now-cached rows under the new raw version.
+        if (nativeRoute(root) !== route || root in nativeRepairsPending.value) return null
+        val updated = nativeBasis(root, route)
+        return if (updated.historyRevision != basis.historyRevision) read(updated) else null
     }
 
     private fun nativeBasis(root: String, route: NativeRoute) =
@@ -886,6 +895,12 @@ class TradovateBroker(
         val currency = rest("GET", "currency/item?id=$currencyId").jsonObject
         require(currency.long("id") == currencyId)
         suspend fun rows(path: String) = rest("GET", path).jsonArray.map { it.jsonObject }
+        suspend fun optionalRow(path: String): JsonObject? = try {
+            val value = rest("GET", path)
+            if (value == JsonNull) null else value.jsonObject
+        } catch (error: TradovateRemoteException) {
+            if (error.status == 404) null else throw error
+        }
         val maturities = rows("contractMaturity/deps?masterid=$id").toMutableList()
         require(maturities.size in 1..200) { "券商月份目录不完整或超出核实范围" }
         val groups = maturities.map { requireNotNull(it.long("id")) }.chunked(50)
@@ -898,18 +913,19 @@ class TradovateBroker(
             repeat(14) {
                 if (date >= LocalDate(first.year, first.month, 1) && date.month.ordinal + 1 in rule.primaryMonths) {
                     val name = nativeDeliveryName(root, date.year, date.month.ordinal + 1)
-                    if (contracts.none { row -> row.str("name") == name }) try {
-                        val contract = rest("GET", "contract/find?name=${name.encodeURLParameter()}").jsonObject
-                        val maturityId = requireNotNull(contract.long("contractMaturityId"))
-                        val maturity = rest("GET", "contractMaturity/item?id=$maturityId").jsonObject
-                        val expiry = maturity.str("expirationDate")?.substringBefore('T')?.let(LocalDate::parse)
-                        if (contract.str("name") == name && (contract.long("id") ?: 0) > 0 && maturity.long("id") == maturityId &&
-                            maturity.long("productId") == id && expiry != null && expiry.year in (date.year - 1)..date.year) {
-                            if (maturities.none { it.long("id") == maturityId }) maturities += maturity
-                            contracts += contract
+                    if (contracts.none { row -> row.str("name") == name }) {
+                        val contract = optionalRow("contract/find?name=${name.encodeURLParameter()}")
+                        val maturityId = contract?.long("contractMaturityId")
+                        if (contract != null && maturityId != null && contract.str("name") == name && (contract.long("id") ?: 0) > 0) {
+                            val maturity = optionalRow("contractMaturity/item?id=$maturityId")
+                            val expiry = maturity?.str("expirationDate")?.substringBefore('T')?.let(LocalDate::parse)
+                            if (maturity != null && maturity.long("id") == maturityId && maturity.long("productId") == id &&
+                                expiry != null && expiry.year in (date.year - 1)..date.year) {
+                                if (maturities.none { it.long("id") == maturityId }) maturities += maturity
+                                contracts += contract
+                            }
                         }
-                    } catch (cancel: CancellationException) { throw cancel }
-                    catch (error: TradovateRemoteException) { if (error.status != 404) throw error }
+                    }
                 }
                 date = date.minus(1, DateTimeUnit.MONTH)
             }
@@ -1999,7 +2015,7 @@ class TradovateBroker(
             result.candles.isNotEmpty() -> HistoricalRangeStatus.PARTIAL
             else -> HistoricalRangeStatus.RETRY
         }
-        return HistoricalRangeResult(result.candles, "部分历史缺少经验证的复权依据".takeIf { status == HistoricalRangeStatus.MISSING_ADJUSTMENT }
+        return HistoricalRangeResult(result.candles, "$symbol · 缺少同日正式结算价，较早月份暂无法复权".takeIf { status == HistoricalRangeStatus.MISSING_ADJUSTMENT }
             ?: data.warning, requestStatistics = data.statistics, status = status)
     }
 
@@ -2008,29 +2024,52 @@ class TradovateBroker(
         require(startMs >= 0 && startMs < endMs) { "历史数据日期范围无效" }
         check(marketReady && !stopped) { "券商行情尚未连接" }
         val socket = checkNotNull(marketSocket)
-        val source = symbol
         val load = ChartLoad(emptyList(), startMs, extended = true, maxFreshPages = Int.MAX_VALUE, requireRangeCoverage = true)
         var before = endMs - 1
         var requests = 0
         var largestReply = 0
-        while (true) {
-            lock.withLock { load.beginPage() }
-            preloadPage(source to timeframe, load, chartBackfillRange(startMs, before), historyOnly = true,
-                strictHistory = actualContractId != null, actualContractId = actualContractId, expectedSocket = socket)
-            val next = lock.withLock {
-                check(marketReady && marketSocket === socket) { "行情连接已重新建立，请重新读取月份历史" }
-                check(!load.failed) { "券商历史数据读取失败，请重试" }
+        var completed = emptyList<Candle>()
+        val failure = try {
+            while (true) {
+                lock.withLock { load.beginPage() }
                 requests++
-                largestReply = maxOf(largestReply, load.pageBarCount)
-                if (load.complete) null else checkNotNull(load.nextPageBefore) { "券商历史分页未完成" }
-            } ?: break
-            check(next <= before && next > startMs) { "券商历史分页未向前推进" }
-            before = next - 1
+                preloadPage(symbol to timeframe, load, chartBackfillRange(startMs, before), historyOnly = true,
+                    strictHistory = actualContractId != null, actualContractId = actualContractId, expectedSocket = socket)
+                val next = lock.withLock {
+                    check(marketReady && marketSocket === socket) { "行情连接已重新建立，请重新读取月份历史" }
+                    largestReply = maxOf(largestReply, load.pageBarCount)
+                    check(!load.failed) { "券商未确认本页或未返回更早的 K 线" }
+                    val edge = if (load.complete) null else checkNotNull(load.nextPageBefore) { "券商历史分页未完成" }
+                    check(edge == null || edge <= before && edge > startMs) { "券商历史分页未向前推进" }
+                    completed = load.candles
+                    edge
+                } ?: break
+                before = next - 1
+            }
+            null
+        } catch (timeout: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            "券商历史请求超时"
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            safeMessage(error.message ?: "券商历史请求失败")
         }
-        val bars = lock.withLock { load.candles.filter { it.timeMs in startMs until endMs } }
-        val warning = if (symbol.startsWith("@")) "券商连续历史的拼接或复权规则未确认" else null
-        return HistoricalRangeResult(bars, warning, cacheable = true,
-            requestStatistics = HistoricalRequestStatistics(requests, largestReply))
+        check(marketReady && marketSocket === socket) { "行情连接已重新建立，请重新读取月份历史" }
+        val bars = completed.filter { it.timeMs in startMs until endMs }
+        val warning = when {
+            failure != null -> "$symbol · $failure"
+            bars.isEmpty() -> "$symbol · 券商未返回所请求区间的 K 线"
+            symbol.startsWith("@") -> "券商连续历史的拼接或复权规则未确认"
+            else -> null
+        }
+        val status = when {
+            failure == null -> HistoricalRangeStatus.COMPLETE
+            bars.isNotEmpty() -> HistoricalRangeStatus.PARTIAL
+            else -> HistoricalRangeStatus.RETRY
+        }
+        return HistoricalRangeResult(bars, warning, cacheable = status == HistoricalRangeStatus.COMPLETE,
+            requestStatistics = HistoricalRequestStatistics(requests, largestReply), status = status)
     }
     override fun watch(symbol: String, timeframe: Timeframe) = watchAll(listOf(symbol to timeframe))
 
@@ -3309,12 +3348,14 @@ class TradovateBroker(
         preloadCharts[subscription]?.let { page ->
             // Nothing of a background read reaches the chart or the cache before its last page has ended.
             if (page.ended.isCompleted) return
-            if (page.strictHistory && (subscription != page.historicalKey || chart.str("s") == "s")) return
-            val incoming = chartBars(chart, page.series, page.strictHistory)
             val endOfHistory = chart.bool("eoh") == true
+            if (page.historyOnly && page.historicalKey != null && subscription != page.historicalKey) return
+            val live = page.strictHistory && chart.str("s") == "s"
+            if (live && !endOfHistory) return
+            val incoming = if (live) emptyList() else chartBars(chart, page.series, page.strictHistory)
             val historical = page.historyOnly || endOfHistory ||
                 if (page.shared) chart.str("s") !in listOf("", "s") else subscription == page.historicalKey
-            page.load.accept(incoming, historical, endOfHistory, incoming.size == chart.array("bars").size)
+            page.load.accept(incoming, historical, endOfHistory, live || incoming.size == chart.array("bars").size)
             if (endOfHistory || page.load.failed) page.ended.complete(Unit)
             return
         }
@@ -3407,6 +3448,11 @@ class TradovateBroker(
 
     private fun nativePublishedThrough(key: NativeRawSeries): Long = nativePublishedThrough(key, nativePublication.value)
 
+    private fun nativePublishedFrom(key: NativeRawSeries): Long = nativePublication.value.views.asSequence()
+        .filter { (series, _) -> nativeFuturesProduct(series.first) == key.contract.product.root && nativeSourceFrame(series.second) == key.frame }
+        .mapNotNull { (_, view) -> view.raw.firstOrNull()?.timeMs }
+        .minOrNull() ?: Long.MAX_VALUE
+
     private fun publishNativeHistoryChange(change: NativeRawRevision) {
         scope.launch {
             val root = change.series.contract.product.root
@@ -3498,7 +3544,9 @@ class TradovateBroker(
     private fun chartBars(chart: JsonObject, series: Pair<String, Timeframe>, confirmed: Boolean): List<Candle> {
         val signedPrices = nativeFuturesRule(futuresProductCode(series.first))?.allowsNonPositiveHistory == true
         return chart.array("bars").mapNotNull { bar ->
-            val time = bar.str("timestamp")?.let(::timestamp) ?: return@mapNotNull null
+            val stamp = bar.str("timestamp")?.let(::timestamp) ?: return@mapNotNull null
+            val time = if (confirmed && series.second.isDaily)
+                runCatching { dailyBarDateStamp(chart, bar, stamp) }.getOrNull() ?: return@mapNotNull null else stamp
             val o = bar.priceValue("open") ?: return@mapNotNull null
             val h = bar.priceValue("high") ?: return@mapNotNull null
             val l = bar.priceValue("low") ?: return@mapNotNull null

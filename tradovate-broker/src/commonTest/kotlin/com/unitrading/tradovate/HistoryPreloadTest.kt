@@ -3,6 +3,7 @@ package com.unitrading.tradovate
 import com.unitrading.broker.BrokerPlugin
 import com.unitrading.broker.Candle
 import com.unitrading.broker.CandleHistorySpan
+import com.unitrading.broker.HistoricalRangeStatus
 import com.unitrading.broker.Timeframe
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -65,6 +66,7 @@ class HistoryPreloadTest {
         var serverBars = CHART_BARS + 500
         var pageLimit = 700
         var sameId = false
+        var ignorePageEnd = false
         val refused = mutableSetOf<String>()
         var refusals = 0
         /** Series whose pages are acknowledged and then never arrive. */
@@ -115,7 +117,7 @@ class HistoryPreloadTest {
                     if (symbol to Timeframe.ofMinutes(minutes.toInt()) in stalled || stallPage?.invoke(chart) == true) return
                     val step = minutes * 60_000
                     val start = range.str("asFarAsTimestamp")?.let { Instant.parse(it).toEpochMilliseconds() } ?: 0
-                    val end = range.str("closestTimestamp")?.let { Instant.parse(it).toEpochMilliseconds() } ?: NOW
+                    val end = if (ignorePageEnd) lastBar else range.str("closestTimestamp")?.let { Instant.parse(it).toEpochMilliseconds() } ?: NOW
                     val count = minOf(range.long("asMuchAsElements")?.toInt() ?: Int.MAX_VALUE, pageLimit)
                     val latest = latestBarByPeriod?.invoke(step) ?: lastBar
                     val times = List(serverBars) { latest - it * step }.filter { it in start..end }.sorted().takeLast(count)
@@ -192,6 +194,22 @@ class HistoryPreloadTest {
         assertEquals(end - Timeframe.M1.millis, bars.last().timeMs)
         assertTrue(wire.of(Timeframe.M1).size > 10)
         assertEquals(live, broker.history("MESZ6", M5))
+        assertTrue(wire.of(Timeframe.M1).flatMap { it.ids }.all { it in wire.cancelled })
+    }
+
+    @Test fun datedMonthKeepsCompletedBarsWhenTheBrokerRepeatsTheSamePage() = runTest {
+        val newest = Instant.parse("2026-12-09T18:00:00Z").toEpochMilliseconds()
+        val wire = Wire().apply { lastBar = newest; pageLimit = 300; ignorePageEnd = true }
+        val broker = ready(wire)
+        val result = async { broker.historicalRange("MESZ6", Timeframe.M1, newest - 600 * Timeframe.M1.millis, newest + 1) }
+        runCurrent()
+        val partial = result.await()
+        assertEquals(HistoricalRangeStatus.PARTIAL, partial.status)
+        assertFalse(partial.cacheable)
+        assertEquals(300, partial.candles.size)
+        assertEquals(newest, partial.candles.last().timeMs)
+        assertContains(assertNotNull(partial.warning), "MESZ6")
+        assertEquals(2, wire.of(Timeframe.M1).size)
         assertTrue(wire.of(Timeframe.M1).flatMap { it.ids }.all { it in wire.cancelled })
     }
 

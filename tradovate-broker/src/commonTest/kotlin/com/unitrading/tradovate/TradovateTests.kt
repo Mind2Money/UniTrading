@@ -3,7 +3,9 @@ package com.unitrading.tradovate
 import com.unitrading.broker.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
+import kotlinx.datetime.LocalDate
 import kotlinx.serialization.json.*
 import kotlin.io.encoding.Base64
 import kotlin.test.*
@@ -42,6 +44,7 @@ internal class MockTradovateWire : TradovateWire {
     val historyItems = mutableMapOf<String, JsonArray>()
     val referenceFixtures = mutableMapOf<String, JsonElement>()
     var chartFixture: ((JsonObject) -> JsonArray)? = null
+    var chartEndsWithStreamMarker = false
     var quoteFixture: ((JsonObject) -> Pair<Long, Long>)? = null
     val balanceSnapshots = mutableMapOf<Long, JsonObject>()
     val deferredBalances = mutableMapOf<Long, CompletableDeferred<JsonObject>>()
@@ -133,7 +136,9 @@ internal class MockTradovateWire : TradovateWire {
             if (route == "md/getChart") {
                 chartFixture?.let { fixture ->
                     val bars = fixture(obj(bodies.getValue(route)))
-                    queue.send("""a[{"e":"chart","d":{"charts":[{"id":$historyId,"eoh":true,"bars":$bars}]}}]""")
+                    if (chartEndsWithStreamMarker) {
+                        queue.send("""a[{"e":"chart","d":{"charts":[{"id":$historyId,"s":"db","bars":$bars},{"id":$historyId,"s":"s","eoh":true}]}}]""")
+                    } else queue.send("""a[{"e":"chart","d":{"charts":[{"id":$historyId,"eoh":true,"bars":$bars}]}}]""")
                     return
                 }
                 val stamp = when {
@@ -219,6 +224,93 @@ class TradovateTests {
         val bars = broker.historicalRange("CLK0", Timeframe.M1, time, time + Timeframe.M1.millis).candles
         assertEquals(Candle(time, -10_000_000, 1_000_000, -16_000_000, -12_000_000, 5), bars.single())
         assertTrue(wire.requests.none { it.path.startsWith("order/") })
+    }
+
+    @Test fun crudeOilCanPageAcrossAnExpiredMonthWithLabeledDailyBars() = runTest {
+        fun ms(value: String) = kotlin.time.Instant.parse(value).toEpochMilliseconds()
+        val at = ms("2026-12-11T22:30:00Z")
+        fun clock() = at + testScheduler.currentTime
+        val hour = Timeframe.H1.millis
+        val past = listOf(16, 17, 18, 19).map { LocalDate(2026, 11, it) }
+        val recent = listOf(8, 9, 10, 11).map { LocalDate(2026, 12, it) }
+        fun instant(time: Long) = kotlin.time.Instant.fromEpochMilliseconds(time)
+        fun sessionRow(day: LocalDate): JsonObject {
+            val stamp = nativeDateStamp(day)
+            val month = day.month.ordinal + 1
+            val maturity = if (day in past) 600 else 601
+            return obj("""{"contractMaturityId":$maturity,"tradeDate":{"year":2026,"month":$month,"day":${day.day}},
+                "startTime":"${instant(stamp - hour)}","endTime":"${instant(stamp + 22 * hour)}"}""")
+        }
+        val old = obj("""{"id":503,"name":"CLZ6","contractMaturityId":600}""")
+        val active = obj("""{"id":501,"name":"CLF7","contractMaturityId":601}""")
+        val next = obj("""{"id":502,"name":"CLG7","contractMaturityId":602}""")
+        val wire = MockTradovateWire().apply {
+            chartEndsWithStreamMarker = true
+            referenceFixtures.putAll(mapOf(
+                "product/find?name=CL" to obj("""{"id":500,"name":"CL"}"""),
+                "product/item?id=500" to obj("""{"id":500,"name":"CL","exchange":"NYMEX","currencyId":1,"productType":"Futures","tickSize":0.01,"valuePerPoint":1000}"""),
+                "currency/item?id=1" to obj("""{"id":1,"name":"USD"}"""),
+                "contractMaturity/deps?masterid=500" to Json.parseToJsonElement("""[
+                    {"id":601,"productId":500,"expirationDate":"2026-12-21"},
+                    {"id":602,"productId":500,"expirationDate":"2027-01-20"}]"""),
+                "contract/ldeps?masterids=601,602" to JsonArray(listOf(active, next)),
+                "tradingSession/ldeps?masterids=601,602" to JsonArray(recent.map(::sessionRow)),
+                "contract/find?name=CLF7" to active,
+                "contract/find?name=CLZ6" to old,
+                "contractMaturity/item?id=600" to obj("""{"id":600,"productId":500,"expirationDate":"2026-11-20"}"""),
+                "tradingSession/ldeps?masterids=601,602,600" to JsonArray((past + recent).map(::sessionRow)),
+            ))
+            for (code in "XVUQN") referenceFixtures["contract/find?name=CL${code}6"] = JsonNull
+            quoteFixture = { 501L to clock() }
+            chartFixture = { request ->
+                val id = request.long("symbol") ?: 501L
+                val daily = request.getValue("chartDescription").jsonObject.str("underlyingType") == "DailyBar"
+                val range = request.getValue("timeRange").jsonObject
+                val from = range.str("asFarAsTimestamp")?.let(::ms) ?: 0L
+                val until = range.str("closestTimestamp")?.let(::ms) ?: clock()
+                JsonArray((if (id == 503L) past else past + recent).mapNotNull { day ->
+                    val date = nativeDateStamp(day)
+                    val index = if (daily) date else date + 20 * hour
+                    if (index !in from..until) return@mapNotNull null
+                    val time = if (daily) date - hour else index
+                    val volume = when (id) {
+                        503L -> if (day == past.first()) 100 else 10
+                        501L -> if (day == past.first()) 10 else 100
+                        else -> 1
+                    }
+                    val price = if (id == 503L) 70 else 71
+                    val td = if (daily) "\"td\":${day.toString().replace("-", "")}," else ""
+                    obj("""{$td"timestamp":"${instant(time)}","open":$price,"high":$price,"low":$price,"close":$price,"upVolume":$volume,"downVolume":0}""")
+                })
+            }
+        }
+        val store = object : CandleCacheStore {
+            private val values = mutableMapOf<String, String>()
+            override suspend fun read(key: String) = values[key]
+            override suspend fun write(key: String, value: String) { values[key] = value }
+        }
+        val broker = TradovateBroker(session(), wire, backgroundScope, now = ::clock, candleCacheStore = store, chartCacheBars = 100)
+        broker.connect()
+        broker.configureNativeFutures(NativeFuturesMode.UNADJUSTED, false)
+        broker.watch("CL1!", Timeframe.M1)
+        advanceTimeBy(8_000); runCurrent()
+        fun snapshot() = broker.nativeChartSnapshot("CL1!", Timeframe.M1, NativeFuturesMode.UNADJUSTED)
+        withContext(Dispatchers.Default) {
+            withTimeoutOrNull(5_000) { broker.market.first { snapshot()?.version?.ready == true } }
+        }
+        val tail = assertNotNull(snapshot())
+        assertTrue(tail.version.ready, tail.notice)
+        assertEquals(501L, broker.nativeStatus("CL1!")?.active?.contractId)
+        val before = tail.candles.first().timeMs
+        val earlier = async { broker.nativeHistory("CL1!", Timeframe.M1, nativeDateStamp(past[1]), before) }
+        advanceTimeBy(15_000); runCurrent()
+        val page = assertNotNull(earlier.await())
+        assertEquals(listOf("CLZ6", "CLF7"), page.sourceBars.map { it.contract.symbol }.distinct(), page.warning)
+        assertEquals(nativeDateStamp(past[1]) + 20 * hour, page.sourceBars.first().candle.timeMs)
+        assertEquals("CLF7", page.timeline.at(at)?.broker?.symbol)
+        assertEquals(tail.version, snapshot()?.version)
+        assertTrue(wire.requests.any { it.path == "contract/find?name=CLX6" })
+        assertFalse(page.project(Timeframe.M1, NativeFuturesMode.BACK_ADJUSTED, clock()).adjustmentComplete)
     }
 
     @Test fun nativeSwitchPinsTheReviewedOrderAndHandlesTheOldPositionByContractId() = runTest {

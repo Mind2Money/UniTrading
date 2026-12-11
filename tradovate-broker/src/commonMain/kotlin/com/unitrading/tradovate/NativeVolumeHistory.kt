@@ -47,7 +47,9 @@ internal suspend fun buildVolumeTimeline(registry: FuturesContractRegistry, cale
     var first = previous?.first
     // An earlier request may establish an older seed. The known forward chain must still join it.
     if (start == null || from < start.opensAt) for ((old, next) in months.zipWithNext()) {
-        if (!rule.isNextMonth(old, next) || start?.let { old.quarterIndex >= checkNotNull(first).quarterIndex } == true) continue
+        if (!rule.isNextMonth(old, next)) continue
+        val initial = first
+        if (initial != null && old.quarterIndex >= initial.quarterIndex && old.broker != initial.broker) continue
         val a = series(old)
         val b = series(next)
         val seed = completed.firstNotNullOfOrNull { day ->

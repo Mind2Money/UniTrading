@@ -46,13 +46,15 @@ private class NativeRawChangeBatch(private val series: NativeRawSeries) {
     private var last = -1L
     private var revision = 0L
 
-    fun record(before: CachedCandleHistory, after: CachedCandleHistory, bars: List<Candle>, removed: Set<Long>, historyThrough: Long) {
+    fun record(before: CachedCandleHistory, after: CachedCandleHistory, bars: List<Candle>, removed: Set<Long>, historyThrough: Long,
+        newPrefix: Boolean = false) {
         if (before.sourceRevision == after.sourceRevision) return
         val through = maxOf(historyThrough, before.candles.lastOrNull()?.timeMs ?: -1L)
         for (bar in bars) {
             if (after.candles.atTime(bar.timeMs) != bar) continue
             when (val change = nativeCandleChange(before.candles.atTime(bar.timeMs), bar, through, closed = true)) {
-                NativeCandleChange.HISTORICAL_INSERT, NativeCandleChange.HISTORICAL_CORRECTION -> add(change, bar.timeMs)
+                NativeCandleChange.HISTORICAL_INSERT -> if (!newPrefix) add(change, bar.timeMs)
+                NativeCandleChange.HISTORICAL_CORRECTION -> add(change, bar.timeMs)
                 else -> Unit
             }
         }
@@ -77,6 +79,7 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
     private val now: () -> Long, private val marketHost: () -> String, private val legacyHost: String?,
     private val historyChanged: (NativeRawRevision) -> Unit = {},
     private val publishedThrough: (NativeRawSeries) -> Long = { -1L },
+    private val publishedFrom: (NativeRawSeries) -> Long = { 0L },
     private val download: suspend (DatedFuturesContract, Timeframe, Long, Long) -> HistoricalRangeResult) {
     // Bounded locks also coalesce overlapping chart, MTF and replay requests for the same raw series.
     private val locks = Array(32) { Mutex() }
@@ -123,9 +126,16 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
             val time = now()
             var saved = cache.history(key.series, time)
             val changes = NativeRawChangeBatch(key)
+            fun recordRead(before: CachedCandleHistory, after: CachedCandleHistory, candles: List<Candle>, removed: Set<Long>, downloadedUntil: Long) {
+                val firstBar = minOf(publishedFrom(key), before.candles.firstOrNull()?.timeMs ?: Long.MAX_VALUE)
+                val firstCoverage = before.coverage.firstOrNull()?.start ?: Long.MAX_VALUE
+                // Extending before any known rows changes the disk snapshot without invalidating the visible tail.
+                val newPrefix = !refresh && span.end <= firstBar && downloadedUntil <= firstCoverage
+                changes.record(before, after, candles, removed, publishedThrough(key), newPrefix = newPrefix)
+            }
             if (!refresh && saved.coverage.isEmpty()) {
                 val migrated = migrate(key, cache, calendar, span, time)
-                changes.record(saved, migrated, migrated.candles, emptySet(), publishedThrough(key))
+                recordRead(saved, migrated, migrated.candles, emptySet(), span.end)
                 saved = migrated
             }
             val gaps = if (refresh) listOf(span) else rawMissingSpans(span, saved.coverage)
@@ -140,7 +150,8 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                 for (gap in gaps) {
                     val response = try { download(contract, frame, gap.start, gap.end) }
                     catch (cancel: CancellationException) { throw cancel }
-                    catch (_: Exception) { HistoricalRangeResult(emptyList(), "券商未提供月份历史") }
+                    catch (error: Exception) { HistoricalRangeResult(emptyList(),
+                        "${key.contract.broker.symbol} 历史读取失败 · ${safeMessage(error.message ?: "请重试")}") }
                     response.requestStatistics?.let { requests += it.requests; largestReply = maxOf(largestReply, it.largestReply) }
                     response.warning?.let(warnings::add)
                     // Never archive a forming candle, even if the broker returned it on the historical channel.
@@ -163,6 +174,9 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                     }
                     val sameSource = marketHost() == key.marketHost
                     val verified = response.cacheable && sameSource && (valid.isNotEmpty() || removed.isNotEmpty())
+                    if (response.status == HistoricalRangeStatus.PARTIAL && sameSource) {
+                        rows = mergeCandleHistory(rows, valid.filter { it.timeMs < verifiedEnd && it.timeMs !in saved.removedBarTimes })
+                    }
                     if (verified) {
                         try {
                             if (verifiedEnd > gap.start) {
@@ -171,7 +185,7 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                                     val persisted = cache.saveVerifiedRanges(key.series, accepted,
                                         listOf(CandleHistorySpan(gap.start, verifiedEnd)), removed, time)
                                     if (persisted != null) {
-                                        changes.record(saved, persisted, accepted, removed, publishedThrough(key))
+                                        recordRead(saved, persisted, accepted, removed, verifiedEnd)
                                         saved = persisted
                                         if (removed.isNotEmpty()) rows = rows.filterNot { it.timeMs in persisted.removedBarTimes }
                                         rows = mergeCandleHistory(rows, accepted.filterNot { it.timeMs in persisted.removedBarTimes })

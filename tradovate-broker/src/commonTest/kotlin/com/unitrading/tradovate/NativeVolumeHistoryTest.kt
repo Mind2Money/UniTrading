@@ -71,6 +71,25 @@ class NativeVolumeHistoryTest {
         assertNull(volumeRoll(december, march, calendar, emptyList(), 1))
     }
 
+    @Test fun newDailyEvidenceCanExtendTheAlreadyVerifiedStartingMonth() = runTest {
+        val at = decemberDays.last().closesAt + 1
+        val source = directory(listOf(december, march), decemberDays, at)
+        suspend fun build(from: Long, previous: FuturesTimeline? = null) =
+            buildVolumeTimeline(source.registry, source.calendar, from, at, previous) { contract ->
+                decemberDays.associate { day ->
+                    val decemberLeads = day.tradingDate < decemberDays[4].tradingDate
+                    val volume = if ((contract == december) == decemberLeads) 100L else 10L
+                    nativeDateStamp(day.tradingDate) to NativeDailyVolume(volume, day.closesAt)
+                }
+            }.first
+        val initial = build(decemberDays[1].opensAt)
+        assertEquals(decemberDays[2], initial.firstSession)
+        val older = build(decemberDays.first().opensAt, initial)
+        assertEquals(decemberDays[1], older.firstSession)
+        assertEquals(initial.first.broker, older.first.broker)
+        assertEquals(initial.boundaries, older.boundaries)
+    }
+
     @Test fun anEarlierPageExtendsMonthVolumeAndSettlementHistoryWithoutRewritingTheRecentRoll() = runTest {
         val days = septemberDays + decemberDays
         val at = decemberDays.last().closesAt + 10

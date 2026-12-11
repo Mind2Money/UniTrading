@@ -87,6 +87,7 @@ internal fun nativeTradovateDirectory(brokerId: String, root: String, productId:
 internal class TradovateNativeHistory(private val store: CandleCacheStore, private val namespace: String, private val now: () -> Long,
     private val marketHost: () -> String, private val legacyHost: String?,
     private val publishedThrough: (NativeRawSeries) -> Long = { -1L },
+    private val publishedFrom: (NativeRawSeries) -> Long = { 0L },
     private val onHistoryChanged: (NativeRawRevision) -> Unit = {},
     private val settlements: FuturesSettlementSource? = null,
     private val download: suspend (DatedFuturesContract, Timeframe, Long, Long) -> HistoricalRangeResult) {
@@ -103,7 +104,7 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
                 revise(change.series.contract.product.root)
                 onHistoryChanged(change)
             }
-        }, publishedThrough = publishedThrough, download = download)
+        }, publishedThrough = publishedThrough, publishedFrom = publishedFrom, download = download)
         return cache
     }
 

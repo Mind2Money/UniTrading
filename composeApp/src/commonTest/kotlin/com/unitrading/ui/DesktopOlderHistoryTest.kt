@@ -109,6 +109,26 @@ class DesktopOlderHistoryTest {
         assertNull(loader.notice)
     }
 
+    @Test fun anotherDragScansBeyondThreeConfirmedEmptyWindows() = runTest {
+        val before = 1_000_000_000L
+        val windows = mutableListOf<CandleHistorySpan>()
+        val loader = DesktopOlderHistory(Broker(), "MESZ6", Timeframe.M1, false, backgroundScope,
+            fetchRange = { _, from, until ->
+                windows += CandleHistorySpan(from, until)
+                val bars = if (windows.size <= 3) emptyList() else listOf(bar(until - 60_000))
+                HistoricalRangeResult(bars, cacheable = true)
+            })
+        loader.request(before)
+        runCurrent()
+        assertEquals(3, windows.size)
+        assertContains(assertNotNull(loader.notice), "继续向左拖动")
+        loader.request(before)
+        runCurrent()
+        assertEquals(4, windows.size)
+        assertEquals(windows[2].start, windows[3].end)
+        assertEquals(windows[3].end - 60_000, loader.older.single().timeMs)
+    }
+
     @Test fun boundedHistoryKeepsTheNearestOlderBarsAndReportsTheApplicationLimit() = runTest {
         val broker = Broker()
         val before = 1_000_000_000L

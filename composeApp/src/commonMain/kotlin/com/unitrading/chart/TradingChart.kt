@@ -1085,9 +1085,10 @@ fun TradingChart(
                             var labelDragOffset = 0f
                             var requestedAtLeftEdge = false
                             fun panHistory(amount: Float) {
-                                navigateTo(viewport.pan(amount, plotWidth, currentTotal))
-                                // A short warmup can fit completely on screen, so its offset is clamped to zero.
-                                if (chrome.replayAxisSession != null && amount > 0f && viewport.offset == 0.0 && !requestedAtLeftEdge) {
+                                val next = viewport.pan(amount, plotWidth, currentTotal)
+                                navigateTo(next)
+                                // The oldest bar can already be visible while the viewport is clamped.
+                                if (amount > 0f && next.range(currentTotal).first == 0 && !requestedAtLeftEdge) {
                                     currentCandles.firstOrNull()?.let {
                                         requestedAtLeftEdge = true
                                         currentEarlierHistory?.invoke(it.timeMs)

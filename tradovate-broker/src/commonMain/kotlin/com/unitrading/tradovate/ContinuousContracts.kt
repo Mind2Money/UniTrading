@@ -1,5 +1,6 @@
 package com.unitrading.tradovate
 
+import com.unitrading.broker.Timeframe
 import com.unitrading.broker.checkedAdd
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -169,6 +170,19 @@ internal fun dailyBarTimestamp(day: Long): Long {
     return Instant.parse("${text.take(4)}-${text.substring(4, 6)}-${text.takeLast(2)}T00:00:00Z").toEpochMilliseconds()
 }
 
+internal fun dailyBarDateStamp(packet: JsonObject, bar: JsonObject, time: Long): Long {
+    val dates = listOf(packet, bar).filter { "td" in it }.map {
+        dailyBarTimestamp(requireNotNull(it.long("td")) { "日线交易日期无效" })
+    }.distinct()
+    require(dates.size <= 1) { "日线交易日期不匹配" }
+    val labeled = dates.singleOrNull()
+    if (time % Timeframe.D1.millis == 0L) {
+        require(labeled == null || labeled == time) { "日线交易日期不匹配" }
+        return time
+    }
+    return requireNotNull(labeled) { "日线缺少明确的交易日期" }
+}
+
 internal fun dailyVolumeRange(session: CompletedSession) = buildJsonObject {
     val start = dailyBarTimestamp(session.day)
     put("asFarAsTimestamp", Instant.fromEpochMilliseconds(start).toString())
@@ -203,14 +217,7 @@ internal class DailyVolumeHistory(private val day: Long, private val allowEmpty:
             for (value in (values as? JsonArray).orEmpty()) {
                 val bar = requireNotNull(value as? JsonObject) { "日线数据格式无效" }
                 val time = requireNotNull(bar.str("timestamp")?.let(::timestamp))
-                val labels = listOf(packet, bar).filter { "td" in it }.map { requireNotNull(it.long("td")) { "日线交易日期不匹配或无效" } }.distinct()
-                require(labels.size <= 1) { "日线交易日期不匹配或无效" }
-                // A labelled bar stamped at another date's UTC midnight contradicts itself.
-                labels.singleOrNull()?.let { td -> require(time % 86_400_000 != 0L || time == dailyBarTimestamp(td)) { "日线交易日期不匹配或无效" } }
-                // Real DailyBar packets omit td; do not infer their date from the device
-                // calendar or accept an arbitrary intraday timestamp as daily evidence.
-                if (labels.isEmpty()) require(time % 86_400_000 == 0L) { "日线交易日期不匹配或缺失" }
-                val date = labels.singleOrNull()?.let(::dailyBarTimestamp) ?: time
+                val date = dailyBarDateStamp(packet, bar, time)
                 // A month that did not trade on the date can return its latest older bar.
                 if (date < dailyBarTimestamp(day)) continue
                 // Shared history/realtime channels can deliver the still-forming daily bar.

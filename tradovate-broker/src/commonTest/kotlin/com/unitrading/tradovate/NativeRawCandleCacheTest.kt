@@ -127,6 +127,7 @@ class NativeRawCandleCacheTest {
         val events = mutableListOf<NativeRawRevision>()
         var source = host
         var publishedThrough = -1L
+        var publishedFrom = 0L
         val month = contract()
         val identity = NativeRawSeries(month, host, frame)
         val bars = rows(1, start, start + 10 * step)
@@ -135,7 +136,7 @@ class NativeRawCandleCacheTest {
             HistoricalRangeResult(rows(dated.broker.contractId, from, until), cacheable = true)
         }
         fun cache() = NativeRawCandleCache(store, provider, { start + 80 * step }, { source }, host,
-            { events += it }, { publishedThrough }) { dated, _, from, until -> reply(dated, from, until) }
+            { events += it }, { publishedThrough }, { publishedFrom }) { dated, _, from, until -> reply(dated, from, until) }
         val raw = cache()
         suspend fun archive(vararg indexes: Int) {
             raw.archive(identity, calendar, indexes.map { bars[it] }, emptyMap())
@@ -177,6 +178,20 @@ class NativeRawCandleCacheTest {
         assertEquals(setOf(NativeCandleChange.HISTORICAL_INSERT), f.events.single().changes)
         assertEquals(start, f.events.single().firstAffected)
         assertEquals(f.bars[4].timeMs, f.events.single().lastAffected)
+    }
+
+    @Test fun aDisjointPageBeforeTheVisiblePrefixKeepsTheCurrentChartVersion() = runTest {
+        val f = Changes()
+        f.archive(5, 7, 8, 9)
+        f.publishedThrough = f.bars.last().timeMs
+        f.publishedFrom = f.bars[5].timeMs
+        val prefix = CandleHistorySpan(start, f.publishedFrom)
+        assertEquals(f.bars.take(5), f.raw.read(f.month, frame, calendar, prefix).result.candles)
+        assertTrue(f.events.isEmpty())
+        assertEquals(0, f.raw.read(f.month, frame, calendar, prefix).result.requestStatistics?.requests)
+
+        assertEquals(f.bars, f.raw.read(f.month, frame, calendar, f.range).result.candles)
+        assertEquals(f.bars[6].timeMs, f.events.single().firstAffected)
     }
 
     @Test fun disjointDownloadedGapsCoalesceIntoOneHistoricalEvent() = runTest {

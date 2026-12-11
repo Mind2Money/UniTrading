@@ -33,6 +33,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
     private var previous = emptyList<Candle>()
     private var job: Job? = null
     private var attempted: Long? = null
+    private var emptySearch: Pair<Long, Long>? = null
 
     /** Keep bars evicted by the rolling recent window while a user is looking at older pages. */
     fun retainDisplaced(current: List<Candle>) {
@@ -75,7 +76,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                 val source = if (regularIntraday) if (frame.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1 else frame
                 val day = 86_400_000L
                 val window = if (regularIntraday) (if (frame.isSeconds) day else 14 * day) else (frame.millis * 3_000L).coerceIn(day, 180 * day)
-                var end = before
+                var end = emptySearch?.takeIf { it.first == before }?.second ?: before
                 var found = emptyList<Candle>()
                 var attempts = 0
                 while (found.isEmpty() && end > earliest && attempts++ < 3) {
@@ -111,11 +112,16 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                         return@launch
                     }
                     end = start
+                    emptySearch = if (found.isEmpty()) before to end else null
                 }
-                if (found.isEmpty()) notice = "券商未返回更早的历史 K 线。"
-                else {
+                if (found.isNotEmpty()) {
                     prepend(found)
                     notice = null
+                } else if (end > earliest) {
+                    attempted = null
+                    notice = "已查询的区间未返回 K 线，继续向左拖动可查询更早日期。"
+                } else {
+                    notice = "已查询至可用日期范围起点，未返回更多 K 线。"
                 }
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) { attempted = null; notice = "更早历史加载失败，请稍后重新拖动重试。" }
