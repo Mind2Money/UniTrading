@@ -757,15 +757,30 @@ class TradovateBroker(
         return directory?.timeline?.firstSession?.opensAt ?: directory?.calendar?.sessions?.firstOrNull()?.opensAt
     }
 
-    override suspend fun nativeRollRecords(symbol: String): List<FuturesRollRecord> =
-        nativeFuturesProduct(symbol)?.let { nativeData?.records(it, volumeOnly = true) }.orEmpty()
+    override suspend fun nativeRollRecords(symbol: String): List<FuturesRollRecord> {
+        val root = nativeFuturesProduct(symbol) ?: return emptyList()
+        val boundaries = nativeRoute(root)?.directory?.timeline?.boundaries ?: return emptyList()
+        return nativeData?.records(root, volumeOnly = true).orEmpty().filter { record ->
+            boundaries.any(record.evidence.boundary::matches)
+        }
+    }
 
     override suspend fun nativeRevalidateRoll(symbol: String, effectiveAt: Long): FuturesRollRecord? {
         val root = nativeFuturesProduct(symbol) ?: return null
         val route = nativeRoute(root) ?: return null
-        val records = nativeData?.refreshLedger(route.directory, now(), refreshLatest = false, revalidateAt = effectiveAt)
-            ?: return null
-        val record = records.lastOrNull { it.evidence.boundary.effectiveAt == effectiveAt } ?: return null
+        val engine = nativeData ?: return null
+        val index = route.directory.timeline.boundaries.indexOfFirst { it.effectiveAt == effectiveAt }
+        if (index < 0) return null
+        val directory = nativeFetchSlots.withPermit { engine.revalidateVolume(route.directory, effectiveAt) }
+        val boundary = directory.timeline.boundaries[index]
+        val changed = !route.directory.timeline.matches(directory.timeline)
+        val records = try { engine.refreshLedger(directory, now(), refreshLatest = false, revalidateAt = boundary.effectiveAt) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) {
+            if (!changed) throw error
+            engine.records(root, volumeOnly = true)
+        }
+        val record = records.lastOrNull { it.evidence.boundary.matches(boundary) }
         val applied = commandLock.withLock {
             lock.withLock publishRevision@{
                 val current = nativeRoute(root)?.takeIf { it.status.generation == route.status.generation && it.socket === route.socket }
@@ -773,9 +788,15 @@ class TradovateBroker(
                 val checked = now()
                 val revision = records.asSequence().filter { it.evidence.boundary.effectiveAt <= checked && it.evidence.availableAt <= checked }
                     .maxOfOrNull { it.generation } ?: 0L
-                if (revision <= current.status.historyRevision) return@publishRevision false
+                if (!changed && revision <= current.status.historyRevision) return@publishRevision false
+                if (!current.directory.timeline.matches(route.directory.timeline)) return@publishRevision false
                 val state = nativePublication.value
-                val updated = current.copy(status = current.status.copy(historyRevision = revision), records = records)
+                val updated = current.copy(directory = directory, status = current.status.copy(
+                    generation = if (changed) ++nativeGeneration else current.status.generation,
+                    historyRevision = maxOf(revision, current.status.historyRevision),
+                    demoOrders = current.status.demoOrders && !changed,
+                    detail = if (changed && record == null) "历史换月已复核，结算价待核实" else current.status.detail),
+                    records = records)
                 nativePublication.value = state.copy(routes = state.routes + (root to updated),
                     views = state.views.filterKeys { nativeFuturesProduct(it.first) != root })
                 rebuild()

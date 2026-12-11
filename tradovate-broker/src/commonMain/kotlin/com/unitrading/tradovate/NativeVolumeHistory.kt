@@ -20,7 +20,11 @@ private data class ObservedVolumes(val provenance: String, val days: Map<Long, N
 
 @Serializable
 private data class StoredVolumeRolls(val market: String, val coverage: FuturesExchangeSession, val first: BrokerFuturesId,
-    val boundaries: List<FuturesRollBoundary>, val contracts: List<DatedFuturesContract>, val sessions: List<FuturesExchangeSession>)
+    val boundaries: List<FuturesRollBoundary>, val contracts: List<DatedFuturesContract>, val sessions: List<FuturesExchangeSession>,
+    val revisions: List<VolumeRollRevision> = emptyList())
+
+@Serializable
+private data class VolumeRollRevision(val previous: FuturesRollBoundary, val reviewed: FuturesRollBoundary, val observedAt: Long)
 
 /** Choose the first evidenced leader and advance only through successive eligible delivery months. */
 internal suspend fun buildVolumeTimeline(registry: FuturesContractRegistry, calendar: FuturesExchangeCalendar, from: Long, at: Long,
@@ -116,14 +120,18 @@ internal class NativeVolumeHistory(private val store: CandleCacheStore, private 
     private val download: suspend (DatedFuturesContract, Timeframe, Long, Long) -> HistoricalRangeResult) {
     private val guard = Array(8) { Mutex() }
 
+    private fun mutex(root: String) = guard[(root.hashCode() and Int.MAX_VALUE) % guard.size]
+    private fun key(registry: FuturesContractRegistry, market: String) =
+        "native-volume-roll-v2-${registry.brokerId}-${market.hashCode().toUInt().toString(16)}-${registry.product.root}"
+
     suspend fun review(source: NativeTradovateDirectory, from: Long, refresh: Boolean,
         preserve: FuturesTimeline? = null): NativeTradovateDirectory {
         val registry = source.registry
         val checked = now()
         val market = host()
         val root = registry.product.root
-        val key = "native-volume-roll-v2-${registry.brokerId}-${market.hashCode().toUInt().toString(16)}-$root"
-        return guard[(root.hashCode() and Int.MAX_VALUE) % guard.size].withLock {
+        val key = key(registry, market)
+        return mutex(root).withLock {
             val saved = store.read(key)?.let { Json.decodeFromString<StoredVolumeRolls>(it) }?.takeIf { it.market == market }
             val contracts = registry.contracts.associateBy { it.broker }.toMutableMap()
             saved?.contracts?.forEach { old ->
@@ -158,9 +166,62 @@ internal class NativeVolumeHistory(private val store: CandleCacheStore, private 
                 }
             }
             val accepted = StoredVolumeRolls(market, checkNotNull(timeline.firstSession), timeline.first.broker,
-                timeline.boundaries, full.contracts, calendar.sessions)
+                timeline.boundaries, full.contracts, calendar.sessions, saved?.revisions.orEmpty())
             if (saved != accepted) store.write(key, Json.encodeToString(accepted))
             source.copy(registry = full, calendar = calendar, timeline = timeline, volumeCheck = proof)
+        }
+    }
+
+    /** A targeted reread can revise only a historical boundary within its already confirmed chain. */
+    suspend fun revalidate(directory: NativeTradovateDirectory, effectiveAt: Long): NativeTradovateDirectory {
+        val market = host()
+        val key = key(directory.registry, market)
+        return mutex(directory.registry.product.root).withLock {
+            val time = now()
+            val timeline = directory.timeline
+            val index = timeline.boundaries.indexOfFirst { it.effectiveAt == effectiveAt }
+            val old = timeline.boundaries.getOrNull(index) ?: return@withLock directory
+            if (old.volume == null || effectiveAt > time) return@withLock directory
+            val start = timeline.boundaries.getOrNull(index - 1)?.effectiveAt ?: checkNotNull(timeline.firstSession).opensAt
+            val days = directory.calendar.sessions.filter { it.opensAt >= start && it.closesAt <= time &&
+                it.closesAt < minOf(old.old.lastTradeAt, old.next.lastTradeAt) }
+            if (days.isEmpty()) return@withLock directory
+            val from = nativeDateStamp(days.first().tradingDate)
+            val until = nativeDateStamp(days.last().tradingDate) + Timeframe.D1.millis
+            suspend fun volumes(month: DatedFuturesContract): Map<Long, Long> {
+                val result = download(month, Timeframe.D1, from, until)
+                require(result.cacheable) { "券商未确认被复核月份的完整日线响应" }
+                return result.candles.mapNotNull { bar -> bar.volume?.takeIf { it >= 0 }?.let { bar.timeMs to it } }.toMap()
+            }
+            val before = volumes(old.old)
+            val after = volumes(old.next)
+            val reviewedAt = now()
+            val originalStamp = nativeDateStamp(old.referenceDate)
+            require(originalStamp in before && originalStamp in after) { "原成交量交叉日缺少有效复核数据" }
+            val values = days.mapNotNull { day ->
+                val stamp = nativeDateStamp(day.tradingDate)
+                val a = before[stamp] ?: return@mapNotNull null
+                val b = after[stamp] ?: return@mapNotNull null
+                ConfirmedFuturesVolume(day.tradingDate, a, b, day.closesAt, reviewedAt)
+            }
+            val replacement = volumeRoll(old.old, old.next, directory.calendar, values, 1, start)
+                ?: error("未发现可复核的成交量交叉，保留原换月证据")
+            val counts = checkNotNull(replacement.volume)
+            if (old.effectiveAt == replacement.effectiveAt && old.referenceDate == replacement.referenceDate &&
+                old.volume.oldVolume == counts.oldVolume && old.volume.newVolume == counts.newVolume) return@withLock directory
+            val following = timeline.boundaries.getOrNull(index + 1)
+            require(replacement.effectiveAt in (start + 1)..time &&
+                (following == null || replacement.effectiveAt < following.effectiveAt)) { "历史修订超出已确认的主力区段" }
+            val revised = timeline.copy(boundaries = timeline.boundaries.toMutableList().also { it[index] = replacement })
+            require(revised.at(time)?.broker == timeline.at(time)?.broker) { "历史修订会改变当前实际月份" }
+            store.update(key) { prior ->
+                val saved = checkNotNull(prior?.let { Json.decodeFromString<StoredVolumeRolls>(it) })
+                require(saved.market == market && host() == market &&
+                    saved.boundaries.getOrNull(index)?.matches(old) == true) { "券商来源或已保存的换月证据已变化" }
+                Json.encodeToString(saved.copy(boundaries = revised.boundaries,
+                    revisions = saved.revisions + VolumeRollRevision(old, replacement, reviewedAt)))
+            }
+            directory.copy(timeline = revised)
         }
     }
 

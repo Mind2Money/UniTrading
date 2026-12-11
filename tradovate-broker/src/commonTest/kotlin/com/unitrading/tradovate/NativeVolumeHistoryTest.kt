@@ -208,6 +208,38 @@ class NativeVolumeHistoryTest {
             "GC=${gc.broker.symbol}/${gc.expirationDate}/${gc.tickSize}/ordersBefore=${gc.newOrderUntil}")
     }
 
+    @Test fun targetedVolumeCorrectionRevisesOnePastCutAndPreservesTheActualCurrentMonth() = runTest {
+        var at = decemberDays.last().closesAt + 1
+        var revised = false
+        val source = directory(listOf(december, march), decemberDays, at)
+        val requests = mutableListOf<BrokerFuturesId>()
+        fun history() = TradovateNativeHistory(store, "demo-fixture", { at }, { market }, market) { month, _, low, high ->
+            requests += month.broker
+            val rows = decemberDays.mapIndexedNotNull { i, session ->
+                val stamp = nativeDateStamp(session.tradingDate)
+                if (stamp !in low until high) return@mapIndexedNotNull null
+                val oldLeads = i < if (revised) 5 else 4
+                Candle(stamp, 2, 2, 2, 2, if ((month.broker == december.broker) == oldLeads) 200 else 100)
+            }
+            HistoricalRangeResult(rows, cacheable = true)
+        }
+        val reader = history()
+        val original = reader.checkVolumes(source, decemberDays.first().opensAt, false)
+        val first = original.timeline.boundaries.single()
+        assertEquals(decemberDays[5].opensAt, first.effectiveAt)
+        revised = true
+        at += 60_000
+        requests.clear()
+        val reviewed = reader.revalidateVolume(original, first.effectiveAt)
+        val next = reviewed.timeline.boundaries.single()
+        assertEquals(listOf(december.broker, march.broker), requests)
+        assertEquals(decemberDays[6].opensAt, next.effectiveAt)
+        assertEquals(march.broker, reviewed.timeline.at(at)?.broker)
+        assertNull(reviewed.timeline.observedContract(at - 1))
+        assertEquals(reviewed, reader.revalidateVolume(reviewed, next.effectiveAt))
+        assertTrue(reviewed.timeline.matches(history().checkVolumes(source, decemberDays.first().opensAt, false).timeline))
+    }
+
     @Test fun fourNativeProductsUseTheSameDatedPaginationAndSettlementProjection() = runTest {
         for ((root, venue, nextMonth) in listOf(Triple("ES", "CME", 3), Triple("NQ", "CME", 3),
             Triple("GC", "COMEX", 2), Triple("CL", "NYMEX", 2))) {

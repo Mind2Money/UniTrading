@@ -111,6 +111,7 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
     fun revise(root: String) { revisions.update { it + (root to ((it[root] ?: 0L) + 1L)) } }
     suspend fun checkVolumes(directory: NativeTradovateDirectory, from: Long, refresh: Boolean,
         preserve: FuturesTimeline? = null) = volumes.review(directory, from, refresh, preserve)
+    suspend fun revalidateVolume(directory: NativeTradovateDirectory, at: Long) = volumes.revalidate(directory, at)
 
     fun resetRaw(writer: CandleCacheStore) { raw.value = makeRawCache(writer) }
     suspend fun archive(key: NativeRawSeries, calendar: FuturesExchangeCalendar, bars: List<Candle>, repairs: Map<Long, Candle?>) {
