@@ -212,9 +212,18 @@ class NativeHistoricalCalendarRegressionTest {
             // Let the queued persistence finish outside the measured paint interval before reopening the store.
             repeat(4) { advanceTimeBy(100); withContext(Dispatchers.Default) { delay(2) }; runCurrent() }
             if (backfill) {
-                val work = async { broker.historicalRange(market.alias, frame, stamp("2026-08-13T00:00:00Z"), stamp("2026-10-15T00:00:00Z")) }
-                advanceTimeBy(35_000)
-                assertTrue(work.await().candles.size >= 500)
+                val from = stamp("2026-08-13T00:00:00Z")
+                val until = stamp("2026-10-15T00:00:00Z")
+                var page: HistoricalRangeResult? = null
+                repeat(4) {
+                    if ((page?.candles?.size ?: 0) < 500) {
+                        // Like the chart, keep the requested range if an in-flight source repair changes the basis.
+                        val work = async { broker.historicalRange(market.alias, frame, from, until) }
+                        advanceTimeBy(35_000)
+                        page = work.await()
+                    }
+                }
+                assertTrue((page?.candles?.size ?: 0) >= 500, "benchmark backfill: ${page?.status} ${page?.warning}")
                 repeat(4) { advanceTimeBy(100); withContext(Dispatchers.Default) { delay(2) }; runCurrent() }
             }
             broker.disconnect()
