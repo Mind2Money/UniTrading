@@ -26,6 +26,7 @@ import com.unitrading.ui.WindowsTitleBar
 import com.unitrading.app.AnalyticsTradeCache
 import com.unitrading.app.ChartPreferencesController
 import com.unitrading.app.LicenseController
+import com.unitrading.app.NATIVE_CHART_PAGING_DIAGNOSTICS
 import com.unitrading.app.jvmReplayArchive
 import com.unitrading.app.jvmReplayCache
 import com.unitrading.app.CheckOnlyUpdateTarget
@@ -99,7 +100,9 @@ fun main(args: Array<String>) {
 private fun nativeHistoryFileCommand(args: Array<String>) {
     val disk = DesktopSnapshotStore()
     require(args.size == 2) { "--export-native-history <new-json-file>" }
-    val rows = disk.read(NATIVE_HISTORY_DIAGNOSTICS) ?: error("尚无历史诊断，请先打开自建连续图表并加载历史")
+    val rows = disk.read(NATIVE_HISTORY_DIAGNOSTICS)
+    val paging = disk.read(NATIVE_CHART_PAGING_DIAGNOSTICS)
+    require(rows != null || paging != null) { "尚无历史诊断，请先打开自建连续图表并加载历史" }
     val zone = ZoneId.of(ChartPreferencesController(disk).preferences.value.chartTimeZone.zoneId)
     fun withDisplayTime(value: JsonElement): JsonElement = when (value) {
         is JsonArray -> JsonArray(value.map(::withDisplayTime))
@@ -112,7 +115,8 @@ private fun nativeHistoryFileCommand(args: Array<String>) {
     }
     val report = buildJsonObject {
         put("chartTimeZoneAtExport", zone.id)
-        put("rows", withDisplayTime(Json.parseToJsonElement(rows)))
+        put("rows", withDisplayTime(rows?.let(Json::parseToJsonElement) ?: JsonArray(emptyList())))
+        put("chartPaging", paging?.let(Json::parseToJsonElement) ?: JsonArray(emptyList()))
     }
     Files.writeString(Path.of(args[1]), report.toString(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
 }

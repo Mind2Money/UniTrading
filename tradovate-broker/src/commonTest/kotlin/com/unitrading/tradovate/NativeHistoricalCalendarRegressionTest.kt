@@ -29,7 +29,8 @@ class NativeHistoricalCalendarRegressionTest {
     }
 
     private inner class Market(private val scope: TestScope, val root: String = "ES", val store: Store = Store(),
-        private val multiRoll: Boolean = false, private val missingVolume: LocalDate? = null) {
+        private val multiRoll: Boolean = false, private val missingVolume: LocalDate? = null,
+        private val earlierQuarter: Boolean = false) {
         val alias = "${root}1!"
         private val exchange = requireNotNull(nativeFuturesRule(root)).exchange
         val active = if (multiRoll) "${root}H7" else when (root) { "CL" -> "CLF7"; "GC" -> "GCG7"; else -> "${root}Z6" }
@@ -37,7 +38,7 @@ class NativeHistoricalCalendarRegressionTest {
         private val expiry = if (multiRoll) "2027-03-19" else when (root) { "CL" -> "2026-12-21"; "GC" -> "2027-02-24"; else -> "2026-12-18" }
         private val nextExpiry = if (multiRoll) "2027-06-18" else when (root) { "CL" -> "2027-01-20"; "GC" -> "2027-04-28"; else -> "2027-03-19" }
         private val product = FuturesProductId(exchange, root, "America/Chicago")
-        private val historyDays = if (multiRoll) generateSequence(LocalDate(2026, 8, 10)) { it.plus(1, DateTimeUnit.DAY) }
+        private val historyDays = if (multiRoll) generateSequence(if (earlierQuarter) LocalDate(2026, 5, 27) else LocalDate(2026, 8, 10)) { it.plus(1, DateTimeUnit.DAY) }
             .takeWhile { it <= LocalDate(2026, 12, 16) }.filter { reviewedGlobexSession(product, it) != null }.toList()
         else listOf(1, 2, 3, 4, 7, 8, 9, 10).map { LocalDate(2026, 12, it) }
         private val hour = Timeframe.H1.millis
@@ -79,6 +80,11 @@ class NativeHistoricalCalendarRegressionTest {
                 "contractMaturity/item?id=604" to month(604, "2026-09-18"),
                 "tradingSession/ldeps?masterids=601,602,603,604" to hours,
             ))
+            if (earlierQuarter) {
+                referenceFixtures["contract/find?name=${root}M6"] = contract(505, "${root}M6", 605)
+                referenceFixtures["contractMaturity/item?id=605"] = month(605, "2026-06-19")
+                referenceFixtures["tradingSession/ldeps?masterids=601,602,603,604,605"] = hours
+            }
             quoteFixture = { 501L to now() }
             chartFixture = { request ->
                 val symbol = request.str("symbol").orEmpty()
@@ -99,6 +105,7 @@ class NativeHistoricalCalendarRegressionTest {
                     }
                     val expected = when {
                         !multiRoll -> "501"
+                        earlierQuarter && day < LocalDate(2026, 6, 12) -> "505"
                         day < LocalDate(2026, 9, 15) -> "504"
                         day < LocalDate(2026, 12, 11) -> "503"
                         else -> "501"
@@ -140,6 +147,40 @@ class NativeHistoricalCalendarRegressionTest {
         assertEquals(stamp("2026-12-03T18:00:00Z"), page.candles.first().timeMs)
         assertEquals("ESZ6", broker.nativeStatus(market.alias)?.active?.symbol)
         assertTrue(market.wire.requests.none { it.path.startsWith("order/") })
+    }
+
+    @Test fun esAndNqOlderLedgerExpansionKeepsCurrentChartAndMonth() = runTest {
+        for (root in listOf("ES", "NQ")) {
+            val market = Market(this, root, multiRoll = true, earlierQuarter = true)
+            val broker = market.connect()
+            val mode = NativeFuturesMode.UNADJUSTED
+            val route = assertNotNull(broker.nativeStatus(market.alias))
+            val liveChecksBefore = market.wire.requests.count { it.path.startsWith("contractMaturity/deps") }
+            // First confirm the recent cut. Its discovery can legitimately correct bars
+            // which were previously shown under the provisional timeline.
+            val firstPage = async { broker.historicalRange(market.alias, Timeframe.H1, stamp("2026-09-10T00:00:00Z"),
+                stamp("2026-10-15T00:00:00Z")) }
+            advanceTimeBy(20_000)
+            assertTrue(firstPage.await().candles.isNotEmpty())
+            val recent = assertNotNull(broker.nativeChartSnapshot(market.alias, Timeframe.H1, mode))
+            assertTrue(recent.version.ready)
+            assertTrue(recent.candles.isNotEmpty())
+            val page = async { broker.historicalRange(market.alias, Timeframe.H1, stamp("2026-08-13T00:00:00Z"),
+                stamp("2026-08-25T00:00:00Z")) }
+            advanceTimeBy(20_000)
+            val result = page.await()
+            val updated = assertNotNull(broker.nativeChartSnapshot(market.alias, Timeframe.H1, mode))
+            assertTrue(result.candles.firstOrNull()?.timeMs?.let { it < stamp("2026-08-14T00:00:00Z") } == true, result.warning)
+            assertTrue(updated.version.ready)
+            assertTrue(updated.version.ledgerRevision > recent.version.ledgerRevision)
+            assertEquals(recent.candles, updated.candles)
+            assertEquals(recent.sourceRevisionFingerprint, updated.sourceRevisionFingerprint)
+            assertEquals(route.active, broker.nativeStatus(market.alias)?.active)
+            assertEquals(route.generation, broker.nativeStatus(market.alias)?.generation)
+            assertEquals(liveChecksBefore, market.wire.requests.count { it.path.startsWith("contractMaturity/deps") })
+            broker.disconnect()
+            runCurrent()
+        }
     }
 
     @Test fun nqGoldAndCrudeRecoverDecemberHistoryAndReuseItAfterRestart() = runTest {

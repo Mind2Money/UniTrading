@@ -10,15 +10,21 @@ B-ADJ 的差值取确认日新月份日线 Close 减去旧月份日线 Close。�
 
 时段优先采用 Tradovate 已核实的交易时段。历史普通时段依据 CME 公布的芝加哥标准小时，异常节假日需要相应证据。单个未知交易日只会影响该日期以及依赖该日期的换月验证。 [CME Globex 时段](https://www.cmegroup.com/trading-hours) · [2026 劳动节时段](https://www.ironbeam.com/labor-day-trading-schedule-2026/) · [2026 感恩节时段](https://www.paragonglobalmarkets.com/wp-content/uploads/2026/11/PGM_Thanksgiving-Holiday-Schedule_2026.pdf)
 
+每日主力检查单独记录上一完整交易日当前及之后两个交割月的成交量和实际 ID。后第二个月成交量最高、下一月提前反超或日线缺失时会报告具体情况。有效切换继续使用已核实的相邻月换月窗口。
+
+向左分页沿用同一个图表加载器。新增仅影响早期区间的换月记录时继续显示最近 K 线。价格依据发生修订时，图表保留上一份完整显示，取得统一价格依据的历史和近期行情后再一起更新。
+
 ## Windows 只读诊断
 
-打开 MES1! 或 ES1! 的 1 小时图，分别在原价与 B-ADJ 下向左分页。导出最近 80 条诊断记录，目标文件需使用新文件名。
+打开 MES1! 或 ES1! 的 1 小时图，分别在原价与 B-ADJ 下向左分页。导出最近 80 条行情记录和最多 256 条图表分页事件，目标文件需使用新文件名。
 
 ```powershell
 Start-Process -FilePath .\UniTrading.exe -Wait -PassThru -ArgumentList '--export-native-history','".\native-history-report.json"'
 ```
 
-诊断包括 UTC、芝加哥交易所时区和导出时选定的图表时区，记录真实月份 ID、每对月份比较的日线窗口、换月确认日期、两份 Close、单次和累计差值、行情请求及过滤计数。
+诊断包括 UTC、芝加哥交易所时区和导出时选定的图表时区，记录真实月份 ID、每对月份比较的日线窗口、换月确认日期、两份 Close、单次和累计差值、行情请求及过滤计数。每日三个月份的数据在 `directory.dailyVolumeCheck` 查阅。
+
+图表分页事件位于 `chartPaging`。按 `requestId` 对照 `requested`、`returned` 和 `committed`，使用 `loaderId` 核对图表加载器是否被替换。`returnedBars` 是返回数量，`committedBars` 和 `earliestDisplayedBefore/After` 记录提交及显示边界。`notCommitted`、`cancelled` 和 `loaderDisposed` 分别记录未提交、取消和释放原因。分页时间字段为 UTC Unix 毫秒。
 
 持有授权 Tradovate Demo 行情的操作人员可运行只读探针。探针检查实际月份、官方连续对照和自建连续的两个价格模式，拒绝所有订单写入。
 

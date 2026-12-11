@@ -39,6 +39,7 @@ class NativeVolumeHistoryTest {
         val store = Store()
         var now = stamp(start)
         var missingDate: LocalDate? = null
+        val dailyVolumes = mutableMapOf<Pair<Long, LocalDate>, Long>()
         val lookup = mutableListOf<NativeDelivery>()
         val requests = mutableListOf<Triple<DatedFuturesContract, Long, Long>>()
         private fun cross(month: DatedFuturesContract) = month.expirationDate.minus(7 + earlyCross, DateTimeUnit.DAY)
@@ -64,18 +65,20 @@ class NativeVolumeHistoryTest {
             val index = months.indexOfFirst { it.broker == contract.broker }
             val bars = generateSequence(nativeUtcDate(from).minus(1, DateTimeUnit.DAY)) { it.plus(1, DateTimeUnit.DAY) }
                 .takeWhile { it <= nativeUtcDate(until) && it <= contract.expirationDate }
-                .mapNotNull { date ->
-                    val session = reviewedGlobexSession(product, date) ?: return@mapNotNull null
-                    val time = if (frame.isDaily) nativeDateStamp(date) else session.opensAt + Timeframe.H1.millis
-                    if (time !in from until until || time >= contract.lastTradeAt || session.closesAt > now) return@mapNotNull null
-                    if (frame.isDaily && date == missingDate && index % 2 == 0) return@mapNotNull null
+                .flatMap { date ->
+                    val session = reviewedGlobexSession(product, date) ?: return@flatMap emptySequence()
+                    if (session.closesAt > now || frame.isDaily && date == missingDate && index % 2 == 0) return@flatMap emptySequence()
                     val owner = months.indexOfFirst { date < cross(it) }
-                    val count = when {
+                    val count = dailyVolumes[contract.broker.contractId to date] ?: when {
                         date == months.getOrNull(index - 1)?.let(::cross)?.minus(1, DateTimeUnit.DAY) -> 100L
                         index == owner -> 500L
                         else -> 100L
                     }
-                    Candle(time, price(contract), price(contract) + 250_000, price(contract) - 250_000, price(contract), count)
+                    val times = if (frame.isDaily) sequenceOf(nativeDateStamp(date)) else
+                        generateSequence(session.opensAt) { it + frame.millis }.takeWhile { it < session.closesAt }.filter(session::contains)
+                    times.filter { it in from until until && it < contract.lastTradeAt }.map { time ->
+                        Candle(time, price(contract), price(contract) + 250_000, price(contract) - 250_000, price(contract), count)
+                    }
                 }.toList()
             HistoricalRangeResult(bars, cacheable = true)
         }
@@ -98,6 +101,8 @@ class NativeVolumeHistoryTest {
             val raw = page.project(Timeframe.H1, NativeFuturesMode.UNADJUSTED, market.now)
             val adjusted = page.project(Timeframe.H1, NativeFuturesMode.BACK_ADJUSTED, market.now)
             assertTrue(raw.candles.first().timeMs < stamp("2024-09-06T00:00:00Z"), page.warning)
+            assertTrue(raw.candles.size >= 12_000, "full-density hourly backfill")
+            assertTrue(page.sourceBars.groupingBy { it.tradingDate }.eachCount().values.any { it >= 22 })
             assertEquals(raw.candles.map { it.timeMs to it.volume }, adjusted.candles.map { it.timeMs to it.volume })
             assertTrue(page.sourceBars.all { bar -> page.timeline.at(bar.candle.timeMs)?.broker == bar.contract })
             assertTrue(adjusted.adjustmentComplete)
@@ -117,6 +122,26 @@ class NativeVolumeHistoryTest {
             assertTrue(past.timeline.matches(again.timeline))
             println("OFFLINE_NATIVE_BACKFILL $root raw=${raw.candles.size} adjusted=${adjusted.candles.size} first=${raw.candles.first().timeMs} pairedRolls=${ledger.size} maximumDailyRequestDays=${market.requests.maxOf { (_, a, b) -> (b-a) / Timeframe.D1.millis }}")
         }
+    }
+
+    @Test fun dailyVolumeCheckUsesAllThreeMonthsWithoutAuthorizingAnEarlyOrSkippedRoll() = runTest {
+        val market = Market("MES", "2026-07-10T22:40:00Z")
+        val day = LocalDate(2026, 7, 10)
+        val months = market.months.filter { it.lastTradeAt > market.now }.take(3)
+        months.zip(listOf(100L, 500L, 1_000L)).forEach { (month, volume) ->
+            market.dailyVolumes[month.broker.contractId to day] = volume
+        }
+        val directory = market.reader().liveVolumes(market.reference(), false, market.find)
+        val check = assertNotNull(directory.volumeCheck?.daily)
+        assertEquals(day, check.tradingDay)
+        assertEquals(months.map { it.broker.contractId }, check.months.map { it.contractId })
+        assertEquals(listOf(100L, 500L, 1_000L), check.months.map { it.volume })
+        assertTrue(check.secondNextLeads)
+        assertTrue(check.adjacentLeadsEarly)
+        assertFalse(check.withinRollWindow)
+        assertTrue(directory.timeline.boundaries.isEmpty())
+        assertEquals(months.first().broker, directory.timeline.at(market.now)?.broker)
+        assertEquals(check, market.reader().liveVolumes(market.reference(), false, market.find).volumeCheck?.daily)
     }
 
     @Test fun earlyCrossoverWidensOnlyThatPairAndHashBoundariesStayPointInTime() = runTest {

@@ -74,6 +74,7 @@ import com.unitrading.chart.pine.PineHistoryVersions
 import com.unitrading.chart.pine.pineSessionFeed
 import com.unitrading.tradovate.TradovateLogin
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -102,8 +103,11 @@ private class SessionResult(val candles: List<Candle>, val notice: String?, val 
 private data class TabHistoryKey(val symbol: String, val timeframe: Timeframe, val regular: Boolean, val revision: Long,
     val nativeVersion: NativeHistoryVersion?)
 
+private data class ChartHistoryIdentity(val feed: BrokerPlugin, val symbol: String, val timeframe: Timeframe,
+    val regular: Boolean, val resetRevision: Long)
+
 private class OpenChartData(val pine: ChartPineState) {
-    var history: Pair<TabHistoryKey, DesktopOlderHistory>? = null
+    var history: Pair<ChartHistoryIdentity, DesktopOlderHistory>? = null
     val warmup = PineWarmupCache()
 
     fun release() {
@@ -1620,40 +1624,53 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         key(request, frame) { displayedChartHistory(chartFeed, feed?.symbol ?: request, frame,
                             feed?.regular ?: regularSession, sourceMarket.revision, feed?.backAdjusted) }
                     }
-                    val pineVersions = PineHistoryVersions(sessionResult.version,
-                        localSecurity.mapNotNull { (period, value) -> value.version?.let { period to it } }.toMap(),
-                        crossSecurity.mapNotNull { (target, value) -> value.version?.let { target to it } }.toMap())
                     val historyKey = TabHistoryKey(shownInstrument.symbol, shownTimeframe, regularSession, resetRevision,
                         sessionResult.version)
-                    val pageKey = historyKey.copy(nativeVersion = sessionResult.version?.paginationVersion())
+                    val pageKey = ChartHistoryIdentity(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, resetRevision)
                     val historyReady = sessionResult.version?.ready != false
-                    val olderHistory = if (rangeBars != null) null else remember(chartData, pageKey, historyReady) {
+                    val continuous = nativeMarket?.takeIf { nativeFuturesProduct(shownInstrument.symbol) != null }
+                    val olderHistory = if (rangeBars != null) null else remember(chartData, pageKey) {
                         chartData.history?.takeIf { it.first == pageKey }?.second
-                            ?: if (historyReady) DesktopOlderHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, scope,
-                                useCache = cacheProvider == CandleCacheProvider.TRADOVATE && nativeFuturesProduct(shownInstrument.symbol) == null, writeCache = { span, bars, regular ->
-                                runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
-                                    chartFeed.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
-                                }
-                            }, barLimit = if (nativeFuturesProduct(shownInstrument.symbol) == null) Int.MAX_VALUE else runtime.candleCacheSettings.maximum) else null
+                            ?: DesktopOlderHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, scope,
+                                useCache = cacheProvider == CandleCacheProvider.TRADOVATE && nativeFuturesProduct(shownInstrument.symbol) == null,
+                                writeCache = { span, bars, regular ->
+                                    runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
+                                        chartFeed.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
+                                    }
+                                }, barLimit = if (continuous == null) Int.MAX_VALUE else runtime.candleCacheSettings.maximum,
+                                native = continuous?.let { market ->
+                                    NativePagingFeed("$chartId/$chartSourceId/${shownInstrument.symbol}/${shownTimeframe.id}/$regularSession/$resetRevision",
+                                        version = { market.nativeHistoryVersion(shownInstrument.symbol) }) { event ->
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) { runtime.recordNativeChartPaging(event) }
+                                    }
+                                })
                     }
                     SideEffect {
                         if (chartData.history?.second !== olderHistory) {
-                            chartData.history?.second?.dispose()
+                            chartData.history?.second?.dispose(if (rangeBars != null) "range_mode" else "chart_identity_changed")
                             chartData.history = olderHistory?.let { pageKey to it }
                         }
-                        olderHistory?.retainDisplaced(sessionResult.candles)
+                        olderHistory?.observeRecent(sessionResult.candles, sessionResult.version)
                     }
-                    val shownCandles = remember(sessionResult.candles, olderHistory, olderHistory?.older) {
-                        olderHistory?.displayed(sessionResult.candles) ?: sessionResult.candles
+                    val displayedVersion = if (olderHistory == null) sessionResult.version else olderHistory.displayedVersion(sessionResult.version)
+                    val shownCandles = remember(CandleSnapshotKey(sessionResult.candles), sessionResult.version, olderHistory,
+                        olderHistory?.older, displayedVersion) {
+                        olderHistory?.displayed(sessionResult.candles, sessionResult.version) ?: sessionResult.candles
                     }
-                    val pineWarmup = rememberPineWarmup(chartFeed.takeIf { sourceMarket.connected }?.let { it to historyKey },
+                    val pineVersions = PineHistoryVersions(displayedVersion,
+                        localSecurity.mapNotNull { (period, value) -> value.version?.let { period to it } }.toMap(),
+                        crossSecurity.mapNotNull { (target, value) -> value.version?.let { target to it } }.toMap())
+                    val pineWarmup = rememberPineWarmup(chartFeed.takeIf { sourceMarket.connected &&
+                        displayedVersion?.priceBasis() == sessionResult.version?.priceBasis() }?.let { it to historyKey },
                         shownInstrument.symbol, shownTimeframe, regularSession, pineWarmupLimits[chartId] ?: 0, shownCandles, chartData.warmup) { frame, from, until ->
                         chartFeed.historicalRange(shownInstrument.symbol, frame, from, until)
                     }
                     val pineTape = if (active && pineFootprintCharts[chartId] == true) chartFeed.orderFlow?.collectAsState()?.value else null
                     val requestOlder = remember(olderHistory, olderRange, recentRange, sessionResult.notice, historyReady) {
                         if (olderRange != null && rangeIssue == null) { _: Long -> olderRange.request(recentRange) }
-                        else olderHistory?.takeIf { historyReady && (!regularSession || sessionResult.notice == null || sessionResult.version?.ready == true) }
+                        else olderHistory?.takeIf {
+                            continuous != null || historyReady && (!regularSession || sessionResult.notice == null || sessionResult.version?.ready == true)
+                        }
                             ?.let { loader -> { before: Long -> loader.request(before) } }
                     }
                     /** A step that belongs to the active chart. On any other chart it only makes that chart the active one, and the user repeats the step. */
@@ -1776,7 +1793,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             statusQuote = shownInstrument.priceSymbol?.let { market.quotes[it] },
                             showWatermark = chartPreferences.showChartWatermark,
                             tradingDayDivider = chartPreferences.tradingDayDivider,
-                            chartTimeZone = chartPreferences.chartTimeZone, sessionNotice = sessionResult.notice,
+                            chartTimeZone = chartPreferences.chartTimeZone,
+                            sessionNotice = sessionResult.notice.takeUnless { continuous != null && !historyReady && shownCandles.isNotEmpty() },
                             historyNotice = rangeNotice ?: olderHistory?.notice,
                             onNeedEarlierHistory = requestOlder,
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),

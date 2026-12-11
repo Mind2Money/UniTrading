@@ -47,6 +47,7 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
     var mode: NativeFuturesMode? = null
     var directoryFailure: String? = null
     var timelineDecision: String? = null
+    var dailyEvaluated = false
     private val volumeWindows = mutableListOf<JsonObject>()
     private val extendedMonths = linkedSetOf<Long>()
     val discoveryFailures = linkedMapOf<String, String>()
@@ -68,6 +69,19 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
         val rolls = value.timeline.boundaries
         val missing = value.calendar.unknownTradingDates.sorted()
         reference = buildJsonObject {
+            value.volumeCheck?.daily?.let { check ->
+                put("dailyVolumeCheck", buildJsonObject {
+                    put("tradeDate", check.tradingDay.toString())
+                    put("withinRollWindow", check.withinRollWindow)
+                    put("secondNextLeads", check.secondNextLeads)
+                    put("adjacentLeadsEarly", check.adjacentLeadsEarly)
+                    put("months", buildJsonArray { check.months.forEach { month ->
+                        add(buildJsonObject {
+                            put("delivery", month.delivery); put("contractId", month.contractId); put("volume", month.volume)
+                        })
+                    } })
+                })
+            }
             put("firstMonth", value.registry.contracts.first().broker.symbol)
             put("lastMonth", value.registry.contracts.last().broker.symbol)
             put("months", buildJsonArray { for (month in value.registry.contracts) add(buildJsonObject {

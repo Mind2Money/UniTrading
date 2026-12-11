@@ -15,6 +15,8 @@ interface NativeContinuousMarket {
     fun nativeChartBars(symbol: String, frame: Timeframe, mode: NativeFuturesMode): List<Candle> = emptyList()
     fun nativeChartNotice(symbol: String, frame: Timeframe): String? = null
     fun nativeChartSnapshot(symbol: String, frame: Timeframe, mode: NativeFuturesMode): NativeChartSnapshot? = null
+    /** Current basis, also available during a temporary chart rebuild. */
+    fun nativeHistoryVersion(symbol: String): NativeHistoryVersion? = null
     suspend fun nativeRollRecords(symbol: String): List<FuturesRollRecord> = emptyList()
     suspend fun nativeRevalidateRoll(symbol: String, effectiveAt: Long): FuturesRollRecord? = null
     suspend fun nativeHistory(symbol: String, frame: Timeframe, from: Long, until: Long, includeRetired: Boolean = false): NativeFuturesHistory? = null
@@ -31,7 +33,15 @@ data class NativeHistoryVersion(
     val ledgerRevision: Long = 0,
     val sourceRevisionFingerprint: Long = 0,
     val marketSource: String? = null,
-)
+    val coverageStart: Long? = null,
+) {
+    fun priceBasis() = NativeHistoryPriceBasis(seriesId, marketSource, rollGeneration,
+        historyRevision, ledgerRevision, adjustmentMode)
+}
+
+/** Coverage can grow while a chart session and its existing price projection are still valid. */
+data class NativeHistoryPriceBasis(val seriesId: String, val marketSource: String?, val rollGeneration: Long,
+    val historyRevision: Long, val ledgerRevision: Long, val adjustmentMode: NativeFuturesMode)
 
 data class NativeChartSnapshot(val version: NativeHistoryVersion, val candles: List<Candle>, val notice: String? = null) {
     val sourceRevisionFingerprint get() = version.sourceRevisionFingerprint
@@ -92,6 +102,7 @@ data class NativeFuturesHistory(
     val coverage: CandleHistorySpan? = null,
     val marketSource: String? = null,
     val rawHistoryRevision: Long = 0L,
+    val nativeVersion: NativeHistoryVersion? = null,
 ) {
     val sourceRevisionFingerprint: Long by lazy {
         sourceBars.asSequence().map { it.sourceRevision }.distinct().fold(1125899906842597L) { hash, id -> 31L * hash + id.hashCode() }

@@ -54,9 +54,9 @@ class DesktopOlderHistoryTest {
         val original = NativeHistoryVersion("ES1!", 24_324, 7, NativeFuturesMode.UNADJUSTED, true,
             routeGeneration = 3, ledgerRevision = 1, sourceRevisionFingerprint = 987, marketSource = "fixture")
         val rebuilding = original.copy(ready = false, routeGeneration = 4, sourceRevisionFingerprint = 0)
-        assertEquals(original.paginationVersion(), rebuilding.paginationVersion())
-        assertNotEquals(original.paginationVersion(), rebuilding.copy(historyRevision = 8).paginationVersion())
-        assertNotEquals(original.paginationVersion(), rebuilding.copy(adjustmentMode = NativeFuturesMode.BACK_ADJUSTED).paginationVersion())
+        assertEquals(original.priceBasis(), rebuilding.copy(coverageStart = 42).priceBasis())
+        assertNotEquals(original.priceBasis(), rebuilding.copy(historyRevision = 8).priceBasis())
+        assertNotEquals(original.priceBasis(), rebuilding.copy(adjustmentMode = NativeFuturesMode.BACK_ADJUSTED).priceBasis())
 
         val loader = DesktopOlderHistory(Broker(), "ES1!", Timeframe.M1, false, backgroundScope, useCache = false)
         val recent = listOf(bar(1_000_000_000), bar(1_000_060_000))

@@ -24,7 +24,9 @@ data class HistoricalRangeResult(val candles: List<Candle>, val warning: String?
     /** Explicit provider retractions. A missing timestamp in a partial or sparse reply is not a retraction. */
     val removedBarTimes: Set<Long> = emptySet(),
     /** A verified in-memory projection can be complete even when it must never be persisted. */
-    val status: HistoricalRangeStatus = if (cacheable) HistoricalRangeStatus.COMPLETE else HistoricalRangeStatus.RETRY)
+    val status: HistoricalRangeStatus = if (cacheable) HistoricalRangeStatus.COMPLETE else HistoricalRangeStatus.RETRY,
+    /** Version of the native projection that produced these candles. */
+    val nativeVersion: NativeHistoryVersion? = null)
 
 interface BrokerPlugin {
     val descriptor: BrokerDescriptor

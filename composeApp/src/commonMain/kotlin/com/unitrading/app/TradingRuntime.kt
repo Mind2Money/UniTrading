@@ -11,6 +11,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlin.random.Random
 
 interface SnapshotStore {
@@ -40,8 +44,25 @@ internal data class CandleResetRevision(val generation: Long = 0, val all: Map<C
     }
 }
 
+internal const val NATIVE_CHART_PAGING_DIAGNOSTICS = "native-chart-paging-diagnostics-v1"
+
 class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 10_000, chartCacheMaximum: Int = 50_000, automaticHistoryLimit: Int = Int.MAX_VALUE, replayStore: SnapshotStore = store) {
     val candleCacheSettings = CandleCacheSettings(store, chartCacheBars, chartCacheMaximum)
+    private val chartPagingLogLock = Mutex()
+
+    internal suspend fun recordNativeChartPaging(event: JsonObject) = withContext(NonCancellable) {
+        chartPagingLogLock.withLock {
+            withContext(Dispatchers.Default) {
+                runCatching {
+                    val previous = store.read(NATIVE_CHART_PAGING_DIAGNOSTICS)?.let { raw ->
+                        runCatching { Json.parseToJsonElement(raw).jsonArray }.getOrNull()
+                    }.orEmpty()
+                    store.write(NATIVE_CHART_PAGING_DIAGNOSTICS, JsonArray((previous + event).takeLast(256)).toString())
+                }
+            }
+        }
+        Unit
+    }
     internal var startupUpdateAttempted = false
     internal var startupUpdateWaiting = false
     internal val startupUpdateRelease = MutableStateFlow<AppRelease?>(null)

@@ -107,7 +107,8 @@ class TradovateBroker(
             chartDirectory.timeline.boundaries.any(record.evidence.boundary::matches)
         }.maxOfOrNull { it.generation } ?: 0L
     }
-    private data class NativeViewBasis(val routeGeneration: Long, val historyRevision: Long, val ledgerRevision: Long)
+    private data class NativeViewBasis(val routeGeneration: Long, val historyRevision: Long, val ledgerRevision: Long,
+        val coverageStart: Long?)
     private data class NativeView(val basis: NativeViewBasis, val builtAt: Long, val raw: List<Candle>, val adjusted: List<Candle>,
         val adjustmentComplete: Boolean, val warning: String?, val sourceFingerprint: Long,
         val lastSourceBar: Long?, val missing: List<CandleHistorySpan>)
@@ -811,7 +812,7 @@ class TradovateBroker(
             catch (cancel: CancellationException) { trace.outcome = "CANCELLED"; throw cancel }
             catch (error: Exception) { trace.outcome = "FAILED"; throw error }
             finally {
-                if (stage != "live-check" || trace.requestsSent > 0 || trace.outcome == "FAILED")
+                if (stage != "live-check" || trace.requestsSent > 0 || trace.dailyEvaluated || trace.outcome == "FAILED")
                     withContext(NonCancellable) { runCatching { nativeHistoryLogs.save(trace) } }
             }
         }
@@ -867,8 +868,19 @@ class TradovateBroker(
                     if (nativeRoute(root) !== current || root in nativeRepairsPending.value) return@publishExtension
                     val state = nativePublication.value
                     val updated = current.copy(past = NativePast(reviewed, records))
-                    nativePublication.value = state.copy(routes = state.routes + (root to updated))
-                    rebuild()
+                    val previousBasis = nativeBasis(root, current)
+                    val nextBasis = nativeBasis(root, updated)
+                    val views = state.views.mapValues { (series, view) ->
+                        val firstBar = view.raw.firstOrNull()?.timeMs
+                        if (nativeFuturesProduct(series.first) == root && view.basis == previousBasis && firstBar != null &&
+                            previous.boundaries.filter { it.effectiveAt > firstBar } == expanded.boundaries.filter { it.effectiveAt > firstBar } &&
+                            current.chartRecords.filter { it.evidence.boundary.effectiveAt > firstBar } ==
+                            records.filter { it.evidence.boundary.effectiveAt > firstBar }) view.copy(basis = nextBasis)
+                        else view
+                    }
+                    // Prepending an older interval cannot change recent bars after the added cuts.
+                    nativePublication.value = state.copy(routes = state.routes + (root to updated), views = views)
+                    publish()
                 }
             }
         }
@@ -876,11 +888,12 @@ class TradovateBroker(
         if (root in nativeRepairsPending.value) return null
         val basis = nativeBasis(root, route)
         suspend fun read(current: NativeViewBasis): NativeFuturesHistory? {
+            val version = nativeVersion(symbol, route, current, route.mode, true)
             val result = nativeFetchSlots.withPermit {
                 data.history(route.chartDirectory, frame, from, until, includeRetired, route.chartRecords)
             }
             return result.takeIf { nativeRoute(root)?.let { nativeBasis(root, it) } == current && root !in nativeRepairsPending.value }
-                ?.copy(rawHistoryRevision = current.historyRevision, warning = expansionWarning ?: result.warning)
+                ?.copy(rawHistoryRevision = current.historyRevision, warning = expansionWarning ?: result.warning, nativeVersion = version)
         }
         val firstRead = read(basis)
         if (firstRead != null) return firstRead
@@ -891,7 +904,22 @@ class TradovateBroker(
     }
 
     private fun nativeBasis(root: String, route: NativeRoute) =
-        NativeViewBasis(route.status.generation, nativeData?.revision(root) ?: 0L, route.chartLedgerRevision)
+        NativeViewBasis(route.status.generation, nativeData?.revision(root) ?: 0L, route.chartLedgerRevision,
+            route.chartDirectory.timeline.firstSession?.opensAt)
+
+    private fun nativeVersion(symbol: String, route: NativeRoute, basis: NativeViewBasis,
+        mode: NativeFuturesMode, ready: Boolean, fingerprint: Long = 0) =
+        NativeHistoryVersion(symbol, route.status.active?.let { active ->
+            route.directory.registry.contracts.firstOrNull { it.broker == active }?.quarterIndex?.toLong()
+        }
+            ?: 0L, basis.historyRevision, mode, ready, basis.routeGeneration, basis.ledgerRevision, fingerprint,
+            credentials.hosts.market, basis.coverageStart)
+
+    override fun nativeHistoryVersion(symbol: String): NativeHistoryVersion? {
+        val root = nativeFuturesProduct(symbol) ?: return null
+        val route = nativeRoute(root) ?: return null
+        return nativeVersion(symbol, route, nativeBasis(root, route), route.mode, root !in nativeRepairsPending.value)
+    }
 
     override fun nativeChartNotice(symbol: String, frame: Timeframe): String? {
         val root = nativeFuturesProduct(symbol) ?: return null
@@ -1034,6 +1062,7 @@ class TradovateBroker(
         val records = data.refreshLedger(directory, checked, force)
         trace.route(active?.broker)
         trace.directory(directory, records, checked)
+        trace.dailyEvaluated = directory.volumeCheck?.dailyEvaluated == true
         trace.outcome = if (directory.volumeCheck?.complete == true) "LIVE_REVIEWED" else "LATEST_VOLUME_UNVERIFIED"
         val recent = timeline.boundaries.lastOrNull { it.effectiveAt <= checked }
         val referenceIsKnown = recent == null || records.any { it.evidence.boundary.matches(recent) && it.evidence.availableAt <= now() }
@@ -1047,7 +1076,8 @@ class TradovateBroker(
         val revision = records.filter { it.evidence.boundary.effectiveAt <= checked && it.evidence.availableAt <= now() }
             .maxOfOrNull { it.generation } ?: 0L
         val fresh = NativeContinuousStatus(0L, if (routeProblem == null) NativeRollPhase.ACTIVE else NativeRollPhase.DEGRADED,
-            active?.broker, following?.next?.broker, cut, allowedUntil, revision, routeProblem ?: adjustmentWarning,
+            active?.broker, following?.next?.broker, cut, allowedUntil, revision,
+            listOfNotNull(routeProblem ?: adjustmentWarning, directory.volumeCheck?.daily?.notice).joinToString("；").ifEmpty { null },
             demoOrders = config.demoOrders && routeProblem == null && orderEligible && referenceIsKnown && directory.calendar.at(checked) != null,
             backAdjusted = config.mode == NativeFuturesMode.BACK_ADJUSTED)
         val applied = commandLock.withLock {
@@ -1178,10 +1208,7 @@ class TradovateBroker(
         }
         val basis = nativeBasis(root, route)
         val view = published.views[symbol to frame]?.takeIf { it.basis == basis && root !in nativeRepairsPending.value }
-        val roll = route.directory.timeline.at(now())?.quarterIndex?.toLong() ?: 0L
-        val version = NativeHistoryVersion(symbol, roll, basis.historyRevision, mode, view != null,
-            basis.routeGeneration, basis.ledgerRevision, view?.sourceFingerprint ?: 0L,
-            marketSource = credentials.hosts.market)
+        val version = nativeVersion(symbol, route, basis, mode, view != null, view?.sourceFingerprint ?: 0L)
         val base = (if (mode == NativeFuturesMode.BACK_ADJUSTED) view?.adjusted else view?.raw).orEmpty()
         val notice = nativeChartNotice(symbol, frame)
         val candles = view?.let { nativeLiveTail(published, route, frame, it, base) } ?: base
@@ -2074,23 +2101,30 @@ class TradovateBroker(
     override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult {
         if (nativeFuturesProduct(symbol) == null) return datedHistoricalRange(symbol, timeframe, startMs, endMs)
         return traceHistory(symbol, timeframe, startMs, endMs, "page") { trace ->
-            val mode = nativeConfig.value.mode
-            trace.mode = mode
-            val data = nativeHistory(symbol, timeframe, startMs, endMs)
-                ?: return@traceHistory HistoricalRangeResult(emptyList(), "月份历史尚未核实")
-            val result = data.project(timeframe, mode, now())
-            val status = when {
-                !result.adjustmentComplete -> HistoricalRangeStatus.MISSING_ADJUSTMENT
-                data.missing.isEmpty() -> HistoricalRangeStatus.COMPLETE
-                result.candles.isNotEmpty() -> HistoricalRangeStatus.PARTIAL
-                else -> HistoricalRangeStatus.RETRY
+            repeat(3) {
+                val data = nativeHistory(symbol, timeframe, startMs, endMs) ?: return@repeat
+                val version = data.nativeVersion ?: return@repeat
+                trace.mode = version.adjustmentMode
+                val result = withContext(Dispatchers.Default) { data.project(timeframe, version.adjustmentMode, now()) }
+                val current = nativeHistoryVersion(symbol)
+                if (current?.ready != true || current.priceBasis() != version.priceBasis() ||
+                    current.coverageStart != version.coverageStart) return@repeat
+                val status = when {
+                    !result.adjustmentComplete -> HistoricalRangeStatus.MISSING_ADJUSTMENT
+                    data.missing.isEmpty() -> HistoricalRangeStatus.COMPLETE
+                    result.candles.isNotEmpty() -> HistoricalRangeStatus.PARTIAL
+                    else -> HistoricalRangeStatus.RETRY
+                }
+                trace.unattributed += result.unmatchedContractBars
+                trace.adjustmentFiltered = result.missingAdjustmentBars
+                trace.published = result.candles.size
+                trace.outcome = status.name
+                return@traceHistory HistoricalRangeResult(result.candles,
+                    "$symbol · 缺少换月确认日的收盘价，较早月份暂无法复权".takeIf { status == HistoricalRangeStatus.MISSING_ADJUSTMENT }
+                        ?: data.warning, requestStatistics = data.statistics, status = status, nativeVersion = version)
             }
-            trace.unattributed += result.unmatchedContractBars
-            trace.adjustmentFiltered = result.missingAdjustmentBars
-            trace.published = result.candles.size
-            trace.outcome = status.name
-            HistoricalRangeResult(result.candles, "$symbol · 缺少换月确认日的收盘价，较早月份暂无法复权".takeIf { status == HistoricalRangeStatus.MISSING_ADJUSTMENT }
-                ?: data.warning, requestStatistics = data.statistics, status = status)
+            trace.outcome = "BASIS_REBUILDING"
+            HistoricalRangeResult(emptyList(), "正在核实并重建月份历史")
         }
     }
 
