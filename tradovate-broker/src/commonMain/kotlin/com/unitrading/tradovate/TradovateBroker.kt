@@ -108,6 +108,9 @@ class TradovateBroker(
         val mode: NativeFuturesMode, val status: NativeContinuousStatus, val records: List<FuturesRollRecord>, val past: NativePast? = null) {
         val chartDirectory get() = past?.directory ?: directory
         val chartRecords get() = past?.records ?: records
+        val chartLedgerRevision = chartRecords.filter { record ->
+            chartDirectory.timeline.boundaries.any(record.evidence.boundary::matches)
+        }.maxOfOrNull { it.generation } ?: 0L
     }
     private data class NativeViewBasis(val routeGeneration: Long, val historyRevision: Long, val ledgerRevision: Long)
     private data class NativeView(val basis: NativeViewBasis, val builtAt: Long, val raw: List<Candle>, val adjusted: List<Candle>,
@@ -879,7 +882,10 @@ class TradovateBroker(
                 if (expanded.firstSession?.opensAt?.let { it <= (previous.firstSession?.opensAt ?: 0L) } != true ||
                     expanded.at(checked)?.broker != previous.at(checked)?.broker ||
                     previous.boundaries.any { old -> expanded.boundaries.none(old::matches) } ||
-                    expanded.upcoming(checked)?.let { previous.upcoming(checked)?.matches(it) != true } == true) return@withLock
+                    expanded.upcoming(checked)?.let { previous.upcoming(checked)?.matches(it) != true } == true) {
+                    trace.timelineDecision = "EXPANSION_WOULD_CHANGE_CONFIRMED_CHAIN"
+                    return@withLock
+                }
                 val records = data.refreshLedger(reviewed, checked, refreshLatest = false)
                 lock.withLock publishExtension@{
                     if (nativeRoute(root) !== current || root in nativeRepairsPending.value) return@publishExtension
@@ -907,17 +913,22 @@ class TradovateBroker(
     }
 
     private fun nativeBasis(root: String, route: NativeRoute) =
-        NativeViewBasis(route.status.generation, nativeData?.revision(root) ?: 0L, route.status.historyRevision)
+        NativeViewBasis(route.status.generation, nativeData?.revision(root) ?: 0L, route.chartLedgerRevision)
 
     override fun nativeChartNotice(symbol: String, frame: Timeframe): String? {
         val root = nativeFuturesProduct(symbol) ?: return null
         val route = nativeRoute(root) ?: return nativeStatus(symbol)?.detail
         if (root in nativeRepairsPending.value) return "正在确认历史修订"
         val view = nativePublication.value.views[symbol to frame]?.takeIf { it.basis == nativeBasis(root, route) }
-        return route.status.detail ?: view?.warning ?: when {
+        return when {
             view == null -> "正在读取实际月份行情"
-            route.mode == NativeFuturesMode.BACK_ADJUSTED && !view.adjustmentComplete -> "较早的月份缺少已核实的日结算价"
-            else -> null
+            route.mode == NativeFuturesMode.BACK_ADJUSTED && !view.adjustmentComplete -> {
+                val missing = route.chartDirectory.timeline.observedRolls(now()).filter { roll ->
+                    route.chartRecords.none { it.evidence.boundary.matches(roll) }
+                }.joinToString("、") { "${it.old.broker.symbol}→${it.next.broker.symbol} ${it.referenceDate}" }
+                "较早的月份缺少已核实的日结算价" + missing.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+            }
+            else -> view.warning ?: route.status.detail
         }
     }
 
@@ -965,7 +976,7 @@ class TradovateBroker(
                             val contractId = contract?.long("id") ?: 0L
                             when {
                                 contract == null || maturity == null -> trace?.discoveryFailures?.put(name, "NOT_RETURNED")
-                                !verified || contract.str("name") != name || maturityId == null || maturityId <= 0 ||
+                                !verified || contract.str("name") != name || maturityId <= 0 ||
                                     maturity.long("id") != maturityId || maturity.long("productId") != id || contractId <= 0 ||
                                     contracts.any { it.long("id") == contractId || it.long("contractMaturityId") == maturityId } ->
                                     trace?.discoveryFailures?.put(name, "IDENTITY_MISMATCH")
@@ -1117,7 +1128,7 @@ class TradovateBroker(
             for (series in targets) {
                 val root = nativeFuturesProduct(series.first) ?: continue
                 val route = nativeRoute(root) ?: continue
-                val store = nativeData ?: continue
+                if (nativeData == null) continue
                 val frame = series.second
                 val basis = nativeBasis(root, route)
                 val current = retained[series]?.takeIf { it.basis == basis }
@@ -1132,11 +1143,17 @@ class TradovateBroker(
                     try {
                         val end = now()
                         val maxSpan = NATIVE_RAW_BAR_LIMIT.toLong() * nativeSourceFrame(frame).millis
-                        val start = (end - minOf(maxSpan, frame.millis * keepBars * 3L)).coerceAtLeast(0L)
+                        val start = (end - minOf(maxSpan, frame.millis * keepBars * 3L, 120 * Timeframe.D1.millis)).coerceAtLeast(0L)
                         traceHistory(series.first, frame, start, end, "recent") { trace ->
                             trace.route(route.status.active)
                             trace.mode = route.mode
-                            val data = nativeFetchSlots.withPermit { store.history(route.chartDirectory, frame, start, end, false, route.chartRecords) }
+                            val data = readNativeHistory(series.first, frame, start, end, false, trace) ?: return@traceHistory
+                            val currentRoute = nativeRoute(root)?.takeIf {
+                                it.status.generation == route.status.generation && it.chartDirectory.timeline === data.timeline &&
+                                    it.chartRecords === data.records
+                            } ?: return@traceHistory
+                            val renderedBasis = nativeBasis(root, currentRoute)
+                            if (renderedBasis.historyRevision != data.rawHistoryRevision) return@traceHistory
                             val (raw, adjusted) = withContext(Dispatchers.Default) {
                                 data.project(frame, NativeFuturesMode.UNADJUSTED, end) to data.project(frame, NativeFuturesMode.BACK_ADJUSTED, end)
                             }
@@ -1146,13 +1163,13 @@ class TradovateBroker(
                             trace.unattributed += projection.unmatchedContractBars
                             trace.outcome = "STALE_VIEW"
                             lock.withLock {
-                                if (nativeRoute(root)?.let { nativeBasis(root, it) } == basis && series in nativeChartIntents && root !in nativeRepairsPending.value) {
+                                if (nativeRoute(root)?.let { nativeBasis(root, it) } == renderedBasis && series in nativeChartIntents && root !in nativeRepairsPending.value) {
                                     val fresh = nativePublication.value
                                     // A routine tail rebuild can include more confirmed candles from the same source.
                                     // Historical edits (including backfill) change the basis before a view can publish.
-                                    val previous = fresh.views[series]?.takeIf { it.basis == basis && it.lastSourceBar != null }
+                                    val previous = fresh.views[series]?.takeIf { it.basis == renderedBasis && it.lastSourceBar != null }
                                     val fingerprint = previous?.sourceFingerprint ?: data.sourceRevisionFingerprint
-                                    val view = NativeView(basis, end,
+                                    val view = NativeView(renderedBasis, end,
                                         raw.candles.takeLast(keepBars), adjusted.candles.takeLast(keepBars),
                                         adjusted.adjustmentComplete, data.warning, fingerprint,
                                         data.sourceBars.lastOrNull()?.candle?.timeMs, data.missing)
@@ -1193,7 +1210,7 @@ class TradovateBroker(
         val view = published.views[symbol to frame]?.takeIf { it.basis == basis && root !in nativeRepairsPending.value }
         val roll = route.directory.timeline.at(now())?.quarterIndex?.toLong() ?: 0L
         val version = NativeHistoryVersion(symbol, roll, basis.historyRevision, mode, view != null,
-            basis.routeGeneration, status.historyRevision, view?.sourceFingerprint ?: 0L,
+            basis.routeGeneration, basis.ledgerRevision, view?.sourceFingerprint ?: 0L,
             marketSource = credentials.hosts.market)
         val base = (if (mode == NativeFuturesMode.BACK_ADJUSTED) view?.adjusted else view?.raw).orEmpty()
         val notice = nativeChartNotice(symbol, frame)
