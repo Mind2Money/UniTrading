@@ -1628,7 +1628,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val olderHistory = if (rangeBars != null || sessionResult.version?.ready == false) null else remember(chartData, historyKey) {
                         chartData.history?.takeIf { it.first == historyKey }?.second
                             ?: DesktopOlderHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, scope,
-                                useCache = cacheProvider == CandleCacheProvider.TRADOVATE, writeCache = { span, bars, regular ->
+                                useCache = cacheProvider == CandleCacheProvider.TRADOVATE && nativeFuturesProduct(shownInstrument.symbol) == null, writeCache = { span, bars, regular ->
                                 runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
                                     chartFeed.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
                                 }
@@ -1651,7 +1651,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val pineTape = if (active && pineFootprintCharts[chartId] == true) chartFeed.orderFlow?.collectAsState()?.value else null
                     val requestOlder = remember(olderHistory, olderRange, recentRange, sessionResult.notice) {
                         if (olderRange != null && rangeIssue == null) { _: Long -> olderRange.request(recentRange) }
-                        else olderHistory?.takeIf { !regularSession || sessionResult.notice == null }?.let { loader -> { before: Long -> loader.request(before) } }
+                        else olderHistory?.takeIf { !regularSession || sessionResult.notice == null || sessionResult.version?.ready == true }
+                            ?.let { loader -> { before: Long -> loader.request(before) } }
                     }
                     /** A step that belongs to the active chart. On any other chart it only makes that chart the active one, and the user repeats the step. */
                     fun onActive(block: () -> Unit) {

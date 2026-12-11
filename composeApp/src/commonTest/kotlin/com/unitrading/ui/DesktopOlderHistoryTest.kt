@@ -78,6 +78,37 @@ class DesktopOlderHistoryTest {
         assertNotNull(loader.notice)
     }
 
+    @Test fun aVerifiedContinuousPageBeforeDecemberEightIsUsableWithoutDiskCache() = runTest {
+        val broker = Broker()
+        val before = nativeDateStamp(kotlinx.datetime.LocalDate(2026, 12, 8))
+        val loader = DesktopOlderHistory(broker, "ES1!", Timeframe.M1, false, backgroundScope,
+            fetchRange = { _, _, until -> HistoricalRangeResult(listOf(bar(until - 60_000)), status = HistoricalRangeStatus.COMPLETE) })
+        loader.request(before)
+        runCurrent()
+        assertEquals(listOf(before - 60_000), loader.older.map(Candle::timeMs))
+        assertEquals(0, broker.writes)
+        assertNull(loader.notice)
+    }
+
+    @Test fun missingAdjustmentDoesNotBlockRetryOrPretendThatHistoryHasEnded() = runTest {
+        val broker = Broker()
+        val before = 1_000_000_000L
+        var available = false
+        val loader = DesktopOlderHistory(broker, "ES1!", Timeframe.M1, false, backgroundScope,
+            fetchRange = { _, _, until -> if (available)
+                HistoricalRangeResult(listOf(bar(until - 60_000)), status = HistoricalRangeStatus.COMPLETE)
+            else HistoricalRangeResult(emptyList(), status = HistoricalRangeStatus.MISSING_ADJUSTMENT) })
+        loader.request(before)
+        runCurrent()
+        assertTrue(loader.older.isEmpty())
+        assertContains(assertNotNull(loader.notice), "换月参考价")
+        available = true
+        loader.request(before)
+        runCurrent()
+        assertEquals(before - 60_000, loader.older.single().timeMs)
+        assertNull(loader.notice)
+    }
+
     @Test fun disposingAnOlderPageDuringClearCancelsItsWriteAndDisplay() = runTest {
         val broker = Broker().apply { gate = CompletableDeferred() }
         val loader = DesktopOlderHistory(broker, "@ES", Timeframe.M1, false, backgroundScope)

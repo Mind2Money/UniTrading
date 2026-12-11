@@ -1895,8 +1895,14 @@ class TradovateBroker(
         if (nativeFuturesProduct(symbol) == null) return datedHistoricalRange(symbol, timeframe, startMs, endMs)
         val data = nativeHistory(symbol, timeframe, startMs, endMs) ?: return HistoricalRangeResult(emptyList(), "月份历史尚未核实")
         val result = data.project(timeframe, nativeConfig.value.mode, now())
-        return HistoricalRangeResult(result.candles, data.warning ?: "部分历史缺少经验证的复权依据".takeUnless { result.adjustmentComplete },
-            requestStatistics = data.statistics)
+        val status = when {
+            !result.adjustmentComplete -> HistoricalRangeStatus.MISSING_ADJUSTMENT
+            data.missing.isEmpty() -> HistoricalRangeStatus.COMPLETE
+            result.candles.isNotEmpty() -> HistoricalRangeStatus.PARTIAL
+            else -> HistoricalRangeStatus.RETRY
+        }
+        return HistoricalRangeResult(result.candles, "部分历史缺少经验证的复权依据".takeIf { status == HistoricalRangeStatus.MISSING_ADJUSTMENT }
+            ?: data.warning, requestStatistics = data.statistics, status = status)
     }
 
     private suspend fun datedHistoricalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long,

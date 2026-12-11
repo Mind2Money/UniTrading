@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import com.unitrading.broker.BrokerPlugin
 import com.unitrading.broker.CandleHistorySpan
 import com.unitrading.broker.HistoricalRangeResult
+import com.unitrading.broker.HistoricalRangeStatus
 import com.unitrading.broker.lowerBound
 import com.unitrading.broker.mergeCandleHistory
 import com.unitrading.broker.regularBucketEnd
@@ -75,20 +76,34 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                 while (found.isEmpty() && end > earliest && attempts++ < 3) {
                     val start = (end - window).coerceAtLeast(0L).let { if (regularIntraday) it / day * day else it }.coerceAtLeast(earliest)
                     val response = fetchRange(source, start, end)
-                    check(response.cacheable) { response.warning ?: "数据源无法确认更早历史" }
+                    if (response.status == HistoricalRangeStatus.RETRY || response.status == HistoricalRangeStatus.SOURCE_LIMIT) {
+                        if (response.status == HistoricalRangeStatus.RETRY) attempted = null
+                        notice = response.warning ?: if (response.status == HistoricalRangeStatus.SOURCE_LIMIT)
+                            "已到达券商可提供的历史范围。" else "数据源无法确认更早历史，请稍后重新拖动重试。"
+                        return@launch
+                    }
                     found = if (regularIntraday) aggregateRegularMinutes(symbol, frame, response.candles, start)
                         else response.candles
                     found = found.filter { it.timeMs in start until end }.distinctBy(Candle::timeMs).sortedBy(Candle::timeMs)
                     if (found.isNotEmpty()) {
                         val closed = if (regularIntraday) found.filter { regularBucketEnd(it.timeMs, frame) <= end } else found
                         if (regularIntraday) found = closed
-                        if (useCache) try {
+                        if (useCache && response.cacheable) try {
                             val span = CandleHistorySpan(start, end)
                             if (writeCache != null) writeCache.invoke(span, closed, regularIntraday)
                             else broker.cacheHistory(symbol, frame, span, closed, regularIntraday)
                         }
                         catch (cancel: CancellationException) { throw cancel }
                         catch (_: Exception) { /* The page can still be displayed. */ }
+                    }
+                    if (response.status != HistoricalRangeStatus.COMPLETE) {
+                        if (found.isNotEmpty()) older = mergeCandleHistory(found, older)
+                        attempted = null
+                        notice = response.warning ?: when (response.status) {
+                            HistoricalRangeStatus.MISSING_ADJUSTMENT -> "更早的历史缺少已核实的换月参考价。"
+                            else -> "更早的历史仅部分可用，请稍后重试。"
+                        }
+                        return@launch
                     }
                     end = start
                 }

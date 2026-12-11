@@ -7,13 +7,23 @@ import kotlinx.coroutines.flow.emptyFlow
 /** Completed requests and the largest number of decoded bars in a single broker reply or history subscription. */
 data class HistoricalRequestStatistics(val requests: Int, val largestReply: Int)
 
+enum class HistoricalRangeStatus {
+    COMPLETE,
+    PARTIAL,
+    MISSING_ADJUSTMENT,
+    SOURCE_LIMIT,
+    RETRY,
+}
+
 /** A separate, bounded replay download. End is exclusive; no live order account is involved. */
 data class HistoricalRangeResult(val candles: List<Candle>, val warning: String? = null,
-    /** True only when the broker completed the requested history read; cache is not a completeness guarantee. */
+    /** Whether this result may populate the caller's persistent cache. */
     val cacheable: Boolean = false,
     val requestStatistics: HistoricalRequestStatistics? = null,
     /** Explicit provider retractions. A missing timestamp in a partial or sparse reply is not a retraction. */
-    val removedBarTimes: Set<Long> = emptySet())
+    val removedBarTimes: Set<Long> = emptySet(),
+    /** A verified in-memory projection can be complete even when it must never be persisted. */
+    val status: HistoricalRangeStatus = if (cacheable) HistoricalRangeStatus.COMPLETE else HistoricalRangeStatus.RETRY)
 
 interface BrokerPlugin {
     val descriptor: BrokerDescriptor
