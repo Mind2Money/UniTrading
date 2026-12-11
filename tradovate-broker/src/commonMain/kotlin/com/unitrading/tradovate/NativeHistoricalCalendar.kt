@@ -1,10 +1,6 @@
 package com.unitrading.tradovate
 
 import com.unitrading.broker.*
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalDate
@@ -15,14 +11,10 @@ import kotlinx.datetime.minus
 import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import kotlin.time.Instant
 
 private val chicago = TimeZone.of("America/Chicago")
-internal const val HISTORICAL_GLOBEX_REVISION = "cme-globex-2026-12-12.2"
-private val reviewedFrom = LocalDate(2025, 12, 29)
-private val reviewedThrough = LocalDate(2026, 12, 31)
+private const val HISTORICAL_GLOBEX_REVISION = "globex-standard-hours-v1"
 private val combinedTradeDates = mapOf(LocalDate(2026, 9, 7) to LocalDate(2026, 9, 8),
     LocalDate(2026, 11, 26) to LocalDate(2026, 11, 27))
 private val closedTradeDates = combinedTradeDates.keys + setOf(LocalDate(2026, 1, 1), LocalDate(2026, 12, 25))
@@ -48,24 +40,10 @@ internal fun historicalTradingDate(time: Long, daily: Boolean = false): LocalDat
 internal fun historicalDayStart(date: LocalDate, daily: Boolean): Long =
     if (daily) nativeDateStamp(date) else localTime(date.minus(1, DateTimeUnit.DAY), 17)
 
-internal fun NativeTradovateDirectory.requiresHistoricalCalendar(frame: Timeframe, from: Long, until: Long): Boolean {
-    val first = calendar.sessions.first()
-    val seed = timeline.firstSession ?: first
-    val verifiedFrom = if (frame.isDaily) nativeDateStamp(maxOf(first.tradingDate, seed.tradingDate)) else maxOf(first.opensAt, seed.opensAt)
-    if (from < verifiedFrom) return true
-    var date = historicalTradingDate(from, frame.isDaily)
-    val end = minOf(historicalTradingDate(until - 1, frame.isDaily), calendar.sessions.last().tradingDate)
-    while (date <= end) {
-        if (calendar.session(date) == null && (date in calendar.unknownTradingDates || reviewedGlobexSession(registry.product, date) != null))
-            return true
-        date = date.plus(1, DateTimeUnit.DAY)
-    }
-    return false
-}
-
 internal fun reviewedGlobexSession(product: FuturesProductId, date: LocalDate): FuturesExchangeSession? {
     if (nativeFuturesRule(product.root)?.exchange != product.exchange || product.timeZone != chicago.id ||
-        date !in reviewedFrom..reviewedThrough || weekend(date) || date in unreviewedHolidayHours || date in closedTradeDates) return null
+        weekend(date) || date in closedTradeDates || unverifiedHoliday(date) &&
+        date !in combinedTradeDates.values && date != christmasEve) return null
     val previous = date.minus(1, DateTimeUnit.DAY)
     if (date in combinedTradeDates.values) {
         // Published holiday schedules merge the shortened session into the following trade date.
@@ -81,107 +59,68 @@ internal fun reviewedGlobexSession(product: FuturesProductId, date: LocalDate): 
     return FuturesExchangeSession(date, localTime(previous, 17), localTime(date, 16))
 }
 
-@Serializable
-private data class HistoricalSessionEvidence(val session: FuturesExchangeSession, val source: String, val revision: String)
-
-@Serializable
-private data class HistoricalCalendarFile(val host: String, val sessions: List<HistoricalSessionEvidence>,
-    val contracts: List<DatedFuturesContract>)
-
-/** Historical evidence is separate from the directory and hours used for live streams and orders. */
-internal class NativeHistoricalCalendar(private val store: CandleCacheStore, private val host: () -> String,
-    private val now: () -> Long, private val archive: ArchivedNativeReferences = ArchivedNativeReferences(store)) {
-    private val locks = Array(8) { Mutex() }
-
-    private fun key(registry: FuturesContractRegistry, market: String) =
-        "native-historical-calendar-v1-${registry.brokerId}-${market.hashCode().toUInt().toString(16)}-${registry.product.root}"
-
-    private suspend fun stored(registry: FuturesContractRegistry, market: String): HistoricalCalendarFile? =
-        store.read(key(registry, market))?.let { runCatching { Json.decodeFromString<HistoricalCalendarFile>(it) }.getOrNull() }
-            ?.takeIf { it.host == market }
-
-    suspend fun remember(directory: NativeTradovateDirectory) {
-        val registry = directory.registry
-        val market = host()
-        locks[(registry.product.root.hashCode() and Int.MAX_VALUE) % locks.size].withLock {
-            val old = stored(registry, market)
-            val bank = merge(registry, market, old, directory.calendar.sessions)
-            if (bank != old && host() == market) store.write(key(registry, market), Json.encodeToString(bank))
-        }
+/** Apply standard product hours across years and leave exceptional hours to dated evidence. */
+private fun unverifiedHoliday(date: LocalDate): Boolean {
+    if (date in unreviewedHolidayHours) return true
+    val day = date.day
+    val weekday = date.dayOfWeek
+    val mon = weekday == DayOfWeek.MONDAY
+    val tue = weekday == DayOfWeek.TUESDAY
+    val fri = weekday == DayOfWeek.FRIDAY
+    return when (date.month.ordinal + 1) {
+        1 -> day == 1 || day == 2 && mon || mon && day in 15..21 || tue && day in 16..22
+        2 -> mon && day in 15..21 || tue && day in 16..22
+        3, 4 -> date in easter(date.year).minus(3, DateTimeUnit.DAY)..easter(date.year).minus(2, DateTimeUnit.DAY)
+        5 -> mon && day >= 25 || tue && day >= 26
+        6 -> day == 19 || day == 18 && fri || day == 20 && mon
+        7 -> day == 4 || day == 3 && (fri || weekday == DayOfWeek.THURSDAY) || day == 5 && mon
+        9 -> mon && day <= 7 || tue && day in 2..8
+        11 -> weekday == DayOfWeek.THURSDAY && day in 22..28 || fri && day in 23..29
+        12 -> day in 24..25 || day == 26 && mon || day == 31 && fri
+        else -> false
     }
+}
 
-    suspend fun expand(directory: NativeTradovateDirectory, core: NativeTradovateDirectory, from: Long): NativeTradovateDirectory {
-        val registry = directory.registry
-        val market = host()
-        return locks[(registry.product.root.hashCode() and Int.MAX_VALUE) % locks.size].withLock {
-            val previous = stored(registry, market)
-            val bank = merge(registry, market, previous, core.calendar.sessions + directory.calendar.sessions)
-            val product = registry.product
-            val at = now()
-            val imported = try { archive.hours(product).associateBy { it.date } }
-            catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) {
-                currentCoroutineContext()[NativeHistoryTrace]?.directoryFailure = "HISTORICAL_ARCHIVE_INVALID"
-                emptyMap()
-            }
-            val closed = closedTradeDates + imported.values.filter { it.session == null }.map { it.date } -
-                imported.values.filter { it.session != null }.map { it.date }.toSet()
-            val observed = bank.sessions.associateBy { it.session.tradingDate }
-            val coreDates = core.calendar.sessions.associateBy(FuturesExchangeSession::tradingDate)
-            val publicRule = mutableListOf<HistoricalSessionEvidence>()
-            val unknown = linkedSetOf<LocalDate>()
-            val first = historicalTradingDate(from).minus(1, DateTimeUnit.DAY)
-            val last = maxOf(core.calendar.sessions.last().tradingDate, historicalTradingDate(at))
-            var date = first
-            while (date <= last) {
-                val exchange = reviewedGlobexSession(product, date)?.takeIf { it.closesAt <= at }
-                val official = exchange?.let { HistoricalSessionEvidence(it, "CME-Globex", HISTORICAL_GLOBEX_REVISION) }
-                val live = coreDates[date]?.let { HistoricalSessionEvidence(it, "Tradovate-tradingSession", "v1") }
-                val archived = imported[date]?.let { row ->
-                    row.session?.let { HistoricalSessionEvidence(it, "CME-Globex-Official", row.revision) }
-                }
-                val evidence = when {
-                    date in closed -> null
-                    archived != null -> archived
-                    date in combinedTradeDates.values || date == christmasEve -> official ?: live ?: observed[date]
-                    else -> live ?: observed[date] ?: official
-                }
-                if (evidence != null) publicRule += evidence
-                else if (!weekend(date) && date !in closed && date < historicalTradingDate(at)) unknown += date
-                date = date.plus(1, DateTimeUnit.DAY)
-            }
-            // Keep evidence on both sides of a gap. Volume attribution decides what can join the timeline.
-            val sessions = (core.calendar.sessions.filter { it.tradingDate !in closed } + publicRule.map { it.session })
-                .associateBy(FuturesExchangeSession::tradingDate).values
-                .sortedBy(FuturesExchangeSession::tradingDate)
-            val conflicts = sessions.zipWithNext().filter { (left, right) -> left.closesAt > right.opensAt }
-                .map { (left, right) -> if (left.tradingDate in coreDates) right.tradingDate else left.tradingDate }.toSet()
-            val proven = sessions.filter { it.tradingDate !in conflicts }
-            val archive = bank.copy(sessions = (bank.sessions + publicRule).associateBy { it.session.tradingDate }.values
-                .sortedBy { it.session.tradingDate })
-            check(host() == market) { "历史日历读取期间行情来源已变化" }
-            if (archive != previous) store.write(key(registry, market), Json.encodeToString(archive))
-            val full = FuturesContractRegistry(product, registry.brokerId, registry.revision, registry.checkedAt, registry.validUntil, bank.contracts)
-            NativeTradovateDirectory(full, FuturesExchangeCalendar(HISTORICAL_GLOBEX_REVISION, proven,
-                (unknown + conflicts) - proven.map(FuturesExchangeSession::tradingDate).toSet()), directory.specifications + core.specifications,
-                core.timeline, core.volumeCheck, publicRule.map { "${it.source}/${it.revision}" }.distinct())
-        }
-    }
+private fun easter(year: Int): LocalDate {
+    val cycle = year % 19
+    val century = year / 100
+    val withinCentury = year % 100
+    val moon = (19 * cycle + century - century / 4 - (century - (century + 8) / 25 + 1) / 3 + 15) % 30
+    val sunday = (32 + 2 * (century % 4) + 2 * (withinCentury / 4) - moon - withinCentury % 4) % 7
+    val correction = (cycle + 11 * moon + 22 * sunday) / 451
+    val date = moon + sunday - 7 * correction + 114
+    return LocalDate(year, date / 31, date % 31 + 1)
+}
 
-    private fun merge(registry: FuturesContractRegistry, market: String, stored: HistoricalCalendarFile?,
-        sessions: List<FuturesExchangeSession>): HistoricalCalendarFile {
-        val contracts = registry.contracts.associateBy(DatedFuturesContract::quarterIndex).toMutableMap()
-        val first = registry.contracts.first()
-        for (known in stored?.contracts.orEmpty()) {
-            if (known.product == registry.product && known.broker.brokerId == registry.brokerId && known.broker.productId == first.broker.productId &&
-                known.priceDecimals == first.priceDecimals && known.tickSize == first.tickSize && known.pointValue == first.pointValue &&
-                known.currency == first.currency && contracts.values.none { it.broker.contractId == known.broker.contractId || it.broker.maturityId == known.broker.maturityId }) {
-                contracts.putIfAbsent(known.quarterIndex, known.copy(tradable = false))
-            }
+/** Materialize only a chart page or roll window. Orders still use the broker directory. */
+internal fun scopedNativeSessions(product: FuturesProductId, reference: FuturesExchangeCalendar,
+    first: LocalDate, last: LocalDate): FuturesExchangeCalendar {
+    val reported = reference.sessions.filter { it.tradingDate in first..last }.associateBy { it.tradingDate }
+    val sessions = mutableListOf<FuturesExchangeSession>()
+    val unknown = linkedSetOf<LocalDate>()
+    var day = first
+    while (day <= last) {
+        val standard = reviewedGlobexSession(product, day)
+        val observed = reported[day]
+        val candidate = when {
+            day in closedTradeDates -> null
+            day in combinedTradeDates.values || day == christmasEve -> standard ?: observed
+            day in reference.unknownTradingDates -> observed
+            else -> observed ?: standard
         }
-        val checked = stored?.sessions.orEmpty().filter { it.source == "Tradovate-tradingSession" || it.revision == HISTORICAL_GLOBEX_REVISION }
-        val incoming = sessions.filter { it.closesAt <= now() }.map { HistoricalSessionEvidence(it, "Tradovate-tradingSession", "v1") }
-        val merged = (checked + incoming).associateBy { it.session.tradingDate }.values.sortedBy { it.session.tradingDate }
-        return HistoricalCalendarFile(market, merged, contracts.values.sortedBy(DatedFuturesContract::quarterIndex))
+        if (candidate == null) {
+            if (!weekend(day) && day !in closedTradeDates) unknown += day
+        } else {
+            val conflict = sessions.lastOrNull()?.takeIf { it.closesAt > candidate.opensAt }
+            if (conflict == null) sessions += candidate
+            else if (observed != null && conflict.tradingDate !in reported) {
+                sessions.removeAt(sessions.lastIndex)
+                unknown += conflict.tradingDate
+                sessions += candidate
+            } else unknown += day
+        }
+        day = day.plus(1, DateTimeUnit.DAY)
     }
+    val known = sessions.ifEmpty { reference.sessions }
+    return FuturesExchangeCalendar(HISTORICAL_GLOBEX_REVISION, known, unknown - known.map { it.tradingDate }.toSet())
 }

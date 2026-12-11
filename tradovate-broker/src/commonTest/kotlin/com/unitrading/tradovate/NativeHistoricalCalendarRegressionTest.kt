@@ -37,7 +37,7 @@ class NativeHistoricalCalendarRegressionTest {
         private val expiry = if (multiRoll) "2027-03-19" else when (root) { "CL" -> "2026-12-21"; "GC" -> "2027-02-24"; else -> "2026-12-18" }
         private val nextExpiry = if (multiRoll) "2027-06-18" else when (root) { "CL" -> "2027-01-20"; "GC" -> "2027-04-28"; else -> "2027-03-19" }
         private val product = FuturesProductId(exchange, root, "America/Chicago")
-        private val historyDays = if (multiRoll) generateSequence(LocalDate(2026, 9, 1)) { it.plus(1, DateTimeUnit.DAY) }
+        private val historyDays = if (multiRoll) generateSequence(LocalDate(2026, 8, 10)) { it.plus(1, DateTimeUnit.DAY) }
             .takeWhile { it <= LocalDate(2026, 12, 16) }.filter { reviewedGlobexSession(product, it) != null }.toList()
         else listOf(1, 2, 3, 4, 7, 8, 9, 10).map { LocalDate(2026, 12, it) }
         private val hour = Timeframe.H1.millis
@@ -60,7 +60,9 @@ class NativeHistoricalCalendarRegressionTest {
                 val stop = Instant.fromEpochMilliseconds(session.closesAt)
                 json("""{"contractMaturityId":601,"tradeDate":{"year":2026,"month":12,"day":${date.day}},"startTime":"$start","endTime":"$stop"}""")
             })
-            for (year in 2025..2027) for (month in 1..12) referenceFixtures["contract/find?name=${nativeDeliveryName(root, year, month)}"] = JsonNull
+            for (year in 2025..2027) for (month in 1..12) for (name in NativeDelivery(year, month).names(root)) {
+                referenceFixtures["contract/find?name=$name"] = JsonNull
+            }
             referenceFixtures.putAll(mapOf(
                 "product/find?name=$root" to json("""{"id":500,"name":"$root"}"""),
                 "product/item?id=500" to json("""{"id":500,"name":"$root","exchange":"$exchange","currencyId":1,"productType":"Futures","tickSize":0.25,"valuePerPoint":50}"""),
@@ -172,21 +174,14 @@ class NativeHistoricalCalendarRegressionTest {
             assertFalse(trace.toString().contains("synthetic-calendar-fixture-token"))
             val left = async { connection.historicalRange(market.alias, Timeframe.H1, stamp("2026-12-01T00:00:00Z"), from) }
             advanceTimeBy(20_000)
-            assertEquals(stamp("2026-12-02T18:00:00Z"), left.await().candles.first().timeMs)
+            assertEquals(stamp("2026-12-01T18:00:00Z"), left.await().candles.first().timeMs)
             connection.disconnect()
             runCurrent()
         }
     }
 
-    @Test fun retiredEsMonthsJoinTwoVolumeRollsAndKnownSettlementsWithoutChangingTheLiveMonth() = runTest {
-        val market = Market(this, multiRoll = true)
-        importNativeHistoryReferences(market.store, """{
-          "schema":1,"revision":"fixture-final","settlementSource":"CME-DataMine-Final","settlements":[
-            {"exchange":"CME","root":"ES","year":2026,"month":9,"date":"2026-09-15","priceMicros":5900000000,"publishedAt":${stamp("2026-09-15T21:00:00Z")}},
-            {"exchange":"CME","root":"ES","year":2026,"month":12,"date":"2026-09-15","priceMicros":5910000000,"publishedAt":${stamp("2026-09-15T21:00:00Z")}},
-            {"exchange":"CME","root":"ES","year":2026,"month":12,"date":"2026-12-11","priceMicros":5910000000,"publishedAt":${stamp("2026-12-11T22:00:00Z")}},
-            {"exchange":"CME","root":"ES","year":2027,"month":3,"date":"2026-12-11","priceMicros":5925000000,"publishedAt":${stamp("2026-12-11T22:00:00Z")}}
-          ]}""", "a".repeat(64), market.now())
+    @Test fun retiredMesMonthsPassBothSeptemberBoundariesWithSameDayCloses() = runTest {
+        val market = Market(this, root = "MES", multiRoll = true)
         val broker = market.connect()
         val live = broker.nativeStatus(market.alias)
         val from = stamp("2026-09-03T00:00:00Z")
@@ -194,10 +189,11 @@ class NativeHistoricalCalendarRegressionTest {
         val query = async { broker.nativeHistory(market.alias, Timeframe.H1, from, end) }
         advanceTimeBy(35_000)
         val page = assertNotNull(query.await())
-        assertEquals(listOf("ESU6", "ESZ6", "ESH7"), page.sourceBars.map { it.contract.symbol }.distinct(), page.warning)
+        assertEquals(listOf("MESU6", "MESZ6", "MESH7"), page.sourceBars.map { it.contract.symbol }.distinct(), page.warning)
         assertEquals(2, page.timeline.boundaries.size)
         assertEquals(listOf(10_000_000L, 15_000_000L), page.records.map { it.evidence.difference })
-        assertTrue(page.records.all { it.evidence.old.dataSource?.endsWith("/CME-DataMine-Final") == true })
+        assertTrue(page.records.all { it.evidence.old.type == FuturesReferencePriceType.DAILY_CLOSE &&
+            it.evidence.old.tradingDate == it.evidence.boundary.referenceDate })
         val raw = page.project(Timeframe.H1, NativeFuturesMode.UNADJUSTED, market.now())
         val adjusted = page.project(Timeframe.H1, NativeFuturesMode.BACK_ADJUSTED, market.now())
         assertTrue(adjusted.adjustmentComplete)
@@ -230,7 +226,8 @@ class NativeHistoricalCalendarRegressionTest {
         assertTrue(page.missing.any { it.start == from })
         assertEquals("MESH7", broker.nativeStatus(market.alias)?.active?.symbol)
         val logs = assertNotNull(market.store.rows[NATIVE_HISTORY_DIAGNOSTICS])
-        assertContains(logs, "MISSING_VOLUME:MESU6/MESZ6:2026-09-11")
+        assertContains(logs, "volumeWindows")
+        assertTrue(page.timeline.boundaries.none { it.old.broker.symbol == "MESU6" })
     }
 
     @Test fun exchangeHoursUseChicagoDstAndThePublishedThanksgivingSessions() {

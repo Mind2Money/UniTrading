@@ -235,7 +235,9 @@ class TradovateTests {
         val recent = listOf(8, 9, 10, 11).map { LocalDate(2026, 12, it) }
         val product = FuturesProductId("NYMEX", "CL", "America/Chicago")
         val intermediate = (20..30).map { LocalDate(2026, 11, it) } + (1..7).map { LocalDate(2026, 12, it) }
-        val days = past + intermediate.filter { reviewedGlobexSession(product, it) != null } + recent
+        val early = (20..31).map { LocalDate(2026, 10, it) } + (1..15).map { LocalDate(2026, 11, it) }
+        val verifiedEarly = early.filter { reviewedGlobexSession(product, it) != null }
+        val days = verifiedEarly + past + intermediate.filter { reviewedGlobexSession(product, it) != null } + recent
         fun instant(time: Long) = kotlin.time.Instant.fromEpochMilliseconds(time)
         fun sessionRow(day: LocalDate): JsonObject {
             val stamp = nativeDateStamp(day)
@@ -271,14 +273,14 @@ class TradovateTests {
                 val range = request.getValue("timeRange").jsonObject
                 val from = range.str("asFarAsTimestamp")?.let(::ms) ?: 0L
                 val until = range.str("closestTimestamp")?.let(::ms) ?: clock()
-                JsonArray((if (id == 503L) past else days).mapNotNull { day ->
+                JsonArray((if (id == 503L) verifiedEarly + past else days).mapNotNull { day ->
                     val date = nativeDateStamp(day)
                     val index = if (daily) date else date + 20 * hour
                     if (index !in from..until) return@mapNotNull null
                     val time = if (daily) date - hour else index
                     val volume = when (id) {
-                        503L -> if (day == past.first()) 100 else 10
-                        501L -> if (day == past.first()) 10 else 100
+                        503L -> if (day <= past.first()) 100 else 10
+                        501L -> if (day <= past.first()) 10 else 100
                         else -> 1
                     }
                     val price = if (id == 503L) 70 else 71
@@ -296,7 +298,7 @@ class TradovateTests {
         broker.connect()
         broker.configureNativeFutures(NativeFuturesMode.UNADJUSTED, false)
         broker.watch("CL1!", Timeframe.M1)
-        advanceTimeBy(8_000); runCurrent()
+        advanceTimeBy(20_000); runCurrent()
         fun snapshot() = broker.nativeChartSnapshot("CL1!", Timeframe.M1, NativeFuturesMode.UNADJUSTED)
         withContext(Dispatchers.Default) {
             withTimeoutOrNull(5_000) { broker.market.first { snapshot()?.version?.ready == true } }
@@ -311,9 +313,13 @@ class TradovateTests {
         assertEquals(listOf("CLZ6", "CLF7"), page.sourceBars.map { it.contract.symbol }.distinct(), page.warning)
         assertEquals(nativeDateStamp(past[1]) + 20 * hour, page.sourceBars.first().candle.timeMs)
         assertEquals("CLF7", page.timeline.at(at)?.broker?.symbol)
-        assertEquals(tail.version, snapshot()?.version)
-        assertTrue(wire.requests.any { it.path == "contract/find?name=CLX6" })
-        assertFalse(page.project(Timeframe.M1, NativeFuturesMode.BACK_ADJUSTED, clock()).adjustmentComplete)
+        val afterBackfill = assertNotNull(snapshot())
+        assertEquals(tail.version.routeGeneration, afterBackfill.version.routeGeneration)
+        assertTrue(afterBackfill.version.ledgerRevision > tail.version.ledgerRevision)
+        assertTrue(wire.requests.any { it.path == "contract/find?name=CLZ6" })
+        val adjusted = page.project(Timeframe.M1, NativeFuturesMode.BACK_ADJUSTED, clock())
+        assertTrue(adjusted.adjustmentComplete)
+        assertEquals(page.sourceBars.first().candle.close + 1_000_000L, adjusted.candles.first().close)
     }
 
     @Test fun nativeSwitchPinsTheReviewedOrderAndHandlesTheOldPositionByContractId() = runTest {
@@ -342,13 +348,17 @@ class TradovateTests {
             val daily = (request["chartDescription"] as? JsonObject)?.str("underlyingType") == "DailyBar"
             val newMonth = request.str("symbol") == "MESH7" || request.long("symbol") == 201L
             val price = if (newMonth) 5505 else 5500
-            val dates = if (daily) listOf("2026-12-09T00:00:00Z", "2026-12-10T00:00:00Z", "2026-12-11T00:00:00Z")
+            val dates = if (daily) {
+                val product = FuturesProductId("CME", "MES", "America/Chicago")
+                ((23..30).map { LocalDate(2026, 11, it) } + (1..14).map { LocalDate(2026, 12, it) })
+                    .filter { reviewedGlobexSession(product, it) != null }.map { "${it}T00:00:00Z" }
+            }
                 else listOf("2026-12-11T21:55:00Z")
             val range = request["timeRange"] as? JsonObject
             val through = range?.str("closestTimestamp")?.let(::ms) ?: Long.MAX_VALUE
             val from = range?.str("asFarAsTimestamp")?.let(::ms) ?: 0L
             JsonArray(dates.filter { ms(it) in from..through }.map { time ->
-                val up = if (newMonth == time.startsWith("2026-12-11")) 10 else 2
+                val up = if (newMonth == (time >= "2026-12-11T00:00:00Z")) 10 else 2
                 obj("""{"timestamp":"$time","open":$price,"high":$price,"low":$price,"close":$price,"upVolume":$up,"downVolume":3}""")
             })
         }
@@ -358,14 +368,7 @@ class TradovateTests {
             override suspend fun read(key: String) = rows[key]
             override suspend fun write(key: String, value: String) { rows[key] = value }
         }
-        val settlement = FuturesSettlementSource { month, date ->
-            if (date.toString() != "2026-12-11" || clock() < ms("2026-12-11T22:00:00Z")) null else
-                FuturesReferenceQuote(month.broker, date, FuturesReferencePriceType.SETTLEMENT,
-                    if (month.broker.contractId == 201L) 5_505_000_000 else 5_500_000_000,
-                    "ETH", "fixture", clock(), "fixture-exchange")
-        }
-        val broker = TradovateBroker(session(), wire, backgroundScope, now = ::clock, candleCacheStore = store, chartCacheBars = 100,
-            nativeSettlementSource = settlement)
+        val broker = TradovateBroker(session(), wire, backgroundScope, now = ::clock, candleCacheStore = store, chartCacheBars = 100)
         broker.connect()
         broker.configureNativeFutures(NativeFuturesMode.UNADJUSTED, true)
         broker.watch("MES1!", Timeframe.M1)
@@ -390,8 +393,8 @@ class TradovateTests {
         val position = account.state.value.positions.single()
         sourceTime = ms("2026-12-11T22:02:00Z") - testScheduler.currentTime
         broker.refreshContinuousQuotes(setOf("MES1!"))
-        advanceTimeBy(6_000); runCurrent()
-        assertEquals(ms("2026-12-13T23:00:00Z"), broker.nativeStatus("MES1!")?.nextRollAt)
+        advanceTimeBy(20_000); runCurrent()
+        assertEquals(ms("2026-12-13T23:00:00Z"), broker.nativeStatus("MES1!")?.nextRollAt, broker.nativeStatus("MES1!").toString())
         sourceTime = ms("2026-12-13T23:00:00Z") - testScheduler.currentTime
         assertEquals(NativeRollPhase.SWITCHING, broker.nativeStatus("MES1!")?.phase)
         val waiting = assertNotNull(broker.nativeChartSnapshot("MES1!", Timeframe.M1, NativeFuturesMode.BACK_ADJUSTED))

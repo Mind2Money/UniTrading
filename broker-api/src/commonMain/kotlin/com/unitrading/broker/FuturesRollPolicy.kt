@@ -14,6 +14,8 @@ import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
 import kotlin.time.Instant
 
+const val DAILY_CLOSE_VOLUME_ROLL = "VOLUME_DAILY_CLOSE"
+
 @Serializable
 data class FuturesRollBoundary(val old: DatedFuturesContract, val next: DatedFuturesContract,
     val effectiveAt: Long, val tradingDate: LocalDate, val referenceDate: LocalDate, val policy: String, val policyVersion: String,
@@ -45,13 +47,16 @@ data class FuturesTimeline(val first: DatedFuturesContract, val boundaries: List
             .takeIf { date <= it.expirationDate && firstSession?.let { start -> date < start.tradingDate } != true }
     fun upcoming(at: Long) = boundaries.firstOrNull { it.effectiveAt > at }
     fun observedRolls(at: Long): List<FuturesRollBoundary> =
-        boundaries.takeWhile { it.effectiveAt <= at && (it.volume?.usableAt ?: 0L) <= at }
+        boundaries.takeWhile { it.effectiveAt <= at && it.knowledgeTime() <= at }
     fun observedContract(at: Long): DatedFuturesContract? =
-        at(at)?.takeIf { boundaries.none { it.effectiveAt <= at && (it.volume?.usableAt ?: 0L) > at } }
+        at(at)?.takeIf { boundaries.none { it.effectiveAt <= at && it.knowledgeTime() > at } }
     fun matches(other: FuturesTimeline): Boolean = first.broker == other.first.broker &&
         firstSession == other.firstSession &&
         boundaries.size == other.boundaries.size && boundaries.zip(other.boundaries).all { (a, b) -> a.matches(b) }
 }
+
+internal fun FuturesRollBoundary.knowledgeTime(): Long =
+    if (policy == DAILY_CLOSE_VOLUME_ROLL) volume?.availableAt ?: 0L else volume?.usableAt ?: 0L
 
 fun nativeUtcDate(ms: Long): LocalDate = Instant.fromEpochMilliseconds(ms).toLocalDateTime(TimeZone.UTC).date
 fun nativeDateStamp(date: LocalDate): Long = date.atStartOfDayIn(TimeZone.UTC).toEpochMilliseconds()

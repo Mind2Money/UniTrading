@@ -36,9 +36,12 @@ data class FuturesRollEvidence(val boundary: FuturesRollBoundary, val old: Futur
     val difference get() = checkedAdd(next.price, checkedMultiply(old.price, -1))
     val availableAt get() = maxOf(old.availableAt, next.availableAt)
     init {
-        val validReferenceDay = if (boundary.volume != null)
-            old.type == FuturesReferencePriceType.SETTLEMENT && old.tradingDate < boundary.tradingDate
-        else old.tradingDate == boundary.referenceDate
+        val validReferenceDay = when {
+            boundary.policy == DAILY_CLOSE_VOLUME_ROLL -> old.type == FuturesReferencePriceType.DAILY_CLOSE &&
+                boundary.volume != null && old.tradingDate == boundary.referenceDate
+            boundary.volume != null -> old.type == FuturesReferencePriceType.SETTLEMENT && old.tradingDate < boundary.tradingDate
+            else -> old.tradingDate == boundary.referenceDate
+        }
         require(old.contract == boundary.old.broker && next.contract == boundary.next.broker && validReferenceDay &&
             old.tradingDate == next.tradingDate && old.type == next.type && old.session == next.session && old.dataSource == next.dataSource)
         difference
@@ -49,7 +52,7 @@ data class FuturesRollEvidence(val boundary: FuturesRollBoundary, val old: Futur
 data class FuturesRollRecord(val generation: Long, val evidence: FuturesRollEvidence, val recordedAt: Long,
     val supersedes: Long? = null) {
     val pointInTimeAvailableAt get() = maxOf(evidence.old.usableAt(supersedes != null), evidence.next.usableAt(supersedes != null),
-        evidence.boundary.volume?.usableAt ?: 0)
+        evidence.boundary.knowledgeTime())
 
     init {
         require(generation > 0 && recordedAt >= evidence.availableAt)

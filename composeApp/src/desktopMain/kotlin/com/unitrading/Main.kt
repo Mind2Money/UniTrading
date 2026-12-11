@@ -10,7 +10,6 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import androidx.compose.ui.window.Window
@@ -35,9 +34,7 @@ import com.unitrading.rithmic.RithmicCredentials
 import com.unitrading.app.updateBlock
 import com.unitrading.app.TradingRuntime
 import com.unitrading.app.SnapshotStore
-import com.unitrading.app.SnapshotCandleCacheStore
 import com.unitrading.tradovate.NATIVE_HISTORY_DIAGNOSTICS
-import com.unitrading.tradovate.importNativeHistoryReferences
 import com.unitrading.ui.AppIcons
 import com.unitrading.ui.LicenseGate
 import com.unitrading.ui.TradingScreen
@@ -47,10 +44,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
-import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
-import java.util.HexFormat
 import kotlin.system.exitProcess
 
 class DesktopSnapshotStore(private val directory: Path = defaultDataDirectory()) : SnapshotStore {
@@ -88,7 +83,7 @@ fun main(args: Array<String>) {
     if (System.getProperty("java.net.useSystemProxies") == null) System.setProperty("java.net.useSystemProxies", "true")
     // An update starts the copy it unpacked with this argument to check it, so it comes before anything else.
     if ("--version" in args) { println(System.getProperty("jpackage.app-version") ?: "source"); return }
-    if (args.firstOrNull() in setOf("--import-native-history", "--export-native-history")) {
+    if (args.firstOrNull() == "--export-native-history") {
         val result = runCatching { nativeHistoryFileCommand(args) }
         result.exceptionOrNull()?.let { error ->
             System.err.println(error.message ?: "历史数据文件处理失败")
@@ -103,39 +98,23 @@ fun main(args: Array<String>) {
 
 private fun nativeHistoryFileCommand(args: Array<String>) {
     val disk = DesktopSnapshotStore()
-    when (args[0]) {
-        "--import-native-history" -> {
-            require(args.size == 3) { "--import-native-history <json> <trusted-sha256>" }
-            val file = Path.of(args[1])
-            require(Files.size(file) in 1..16_777_216L) { "历史参考文件大小超出范围" }
-            val bytes = Files.readAllBytes(file)
-            val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
-            require(digest.equals(args[2], ignoreCase = true)) { "历史参考文件 SHA-256 不匹配" }
-            runBlocking {
-                importNativeHistoryReferences(SnapshotCandleCacheStore(disk), bytes.decodeToString(throwOnInvalidSequence = true),
-                    digest, System.currentTimeMillis())
-            }
+    require(args.size == 2) { "--export-native-history <new-json-file>" }
+    val rows = disk.read(NATIVE_HISTORY_DIAGNOSTICS) ?: error("尚无历史诊断，请先打开自建连续图表并加载历史")
+    val zone = ZoneId.of(ChartPreferencesController(disk).preferences.value.chartTimeZone.zoneId)
+    fun withDisplayTime(value: JsonElement): JsonElement = when (value) {
+        is JsonArray -> JsonArray(value.map(::withDisplayTime))
+        is JsonObject -> {
+            val time = (value["utc"] as? JsonPrimitive)?.takeIf { "exchange" in value }?.contentOrNull
+            if (time != null) JsonObject(value + ("display" to JsonPrimitive(Instant.parse(time).atZone(zone).toString())))
+            else JsonObject(value.mapValues { withDisplayTime(it.value) })
         }
-        "--export-native-history" -> {
-            require(args.size == 2) { "--export-native-history <new-json-file>" }
-            val rows = disk.read(NATIVE_HISTORY_DIAGNOSTICS) ?: error("尚无历史诊断，请先打开自建连续图表并加载历史")
-            val zone = ZoneId.of(ChartPreferencesController(disk).preferences.value.chartTimeZone.zoneId)
-            fun withDisplayTime(value: JsonElement): JsonElement = when (value) {
-                is JsonArray -> JsonArray(value.map(::withDisplayTime))
-                is JsonObject -> {
-                    val time = (value["utc"] as? JsonPrimitive)?.takeIf { "exchange" in value }?.contentOrNull
-                    if (time != null) JsonObject(value + ("display" to JsonPrimitive(Instant.parse(time).atZone(zone).toString())))
-                    else JsonObject(value.mapValues { withDisplayTime(it.value) })
-                }
-                else -> value
-            }
-            val report = buildJsonObject {
-                put("chartTimeZoneAtExport", zone.id)
-                put("rows", withDisplayTime(Json.parseToJsonElement(rows)))
-            }
-            Files.writeString(Path.of(args[1]), report.toString(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
-        }
+        else -> value
     }
+    val report = buildJsonObject {
+        put("chartTimeZoneAtExport", zone.id)
+        put("rows", withDisplayTime(Json.parseToJsonElement(rows)))
+    }
+    Files.writeString(Path.of(args[1]), report.toString(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
 }
 
 private fun desktopApplication(args: Array<String>) = application {

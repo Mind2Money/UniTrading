@@ -365,10 +365,9 @@ private suspend fun nativeV2History(): Boolean {
     val wire = ReadOnlyProbeWire()
     var connected: TradovateBroker? = null
     try {
-        val referenceArchive = DesktopSnapshotStore().read(NATIVE_HISTORY_REFERENCE_ARCHIVE)
         val store = object : CandleCacheStore {
             private val snapshots = ConcurrentHashMap<String, String>()
-            override suspend fun read(key: String) = if (key == NATIVE_HISTORY_REFERENCE_ARCHIVE) referenceArchive else snapshots[key]
+            override suspend fun read(key: String) = snapshots[key]
             override suspend fun write(key: String, value: String) { snapshots[key] = value }
         }
         val broker = TradovateBroker(savedDemoSession(), wire, candleCacheStore = store)
@@ -433,7 +432,7 @@ private suspend fun nativeV2History(): Boolean {
                 put("calendarFrom", broker.nativeCalendar(symbol)?.sessions?.firstOrNull()?.opensAt)
                 put("calendarThrough", broker.nativeCalendar(symbol)?.sessions?.lastOrNull()?.closesAt)
                 put("rolls", page?.timeline?.boundaries?.size)
-                put("settlementEvents", page?.records?.count { it.evidence.old.type == FuturesReferencePriceType.SETTLEMENT })
+                put("dailyCloseEvents", page?.records?.count { it.evidence.old.type == FuturesReferencePriceType.DAILY_CLOSE })
                 put("missingSpans", page?.missing?.size)
                 put("adjustmentComplete", projection?.adjustmentComplete)
                 put("pagingState", paging)

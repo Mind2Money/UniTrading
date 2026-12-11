@@ -1,9 +1,5 @@
 package com.unitrading.tradovate
 
-import kotlinx.datetime.DateTimeUnit
-import kotlinx.datetime.LocalDate
-import kotlinx.datetime.minus
-import kotlinx.datetime.plus
 import com.unitrading.broker.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.*
@@ -40,7 +36,6 @@ class TradovateBroker(
     private val chartCacheCapacity: Int = chartCacheBars,
     private val automaticHistoryLimit: Int = Int.MAX_VALUE,
     private val sharedHistoryScheduler: HistoryReplayScheduler? = null,
-    private val nativeSettlementSource: FuturesSettlementSource? = null,
 ) : BrokerPlugin, RegularChartHistory, RangeChartFeed, ContinuousContractBinding, NativeContinuousMarket {
     override val descriptor = BrokerDescriptor("tradovate-${credentials.environment.wire}-${credentials.userId}",
         "Tradovate ${credentials.environment.wire.replaceFirstChar(Char::uppercaseChar)}", "服务器行情与净额期货账户", credentials.environment == TradovateEnvironment.DEMO,
@@ -142,8 +137,7 @@ class TradovateBroker(
     private val nativeData by lazy {
         candleCacheStore?.let { store -> TradovateNativeHistory(store, descriptor.id, now, { credentials.hosts.market },
             credentials.environment.marketHost, publishedThrough = ::nativePublishedThrough,
-            publishedFrom = ::nativePublishedFrom, onHistoryChanged = ::publishNativeHistoryChange,
-            settlements = nativeSettlementSource) { month, frame, from, until ->
+            publishedFrom = ::nativePublishedFrom, onHistoryChanged = ::publishNativeHistoryChange) { month, frame, from, until ->
             datedHistoricalRange(month.broker.symbol, frame, from, until, month.broker.contractId)
         } }
     }
@@ -778,7 +772,7 @@ class TradovateBroker(
     override suspend fun nativeRollRecords(symbol: String): List<FuturesRollRecord> {
         val root = nativeFuturesProduct(symbol) ?: return emptyList()
         val boundaries = nativeRoute(root)?.chartDirectory?.timeline?.boundaries ?: return emptyList()
-        return nativeData?.records(root, volumeOnly = true).orEmpty().filter { record ->
+        return nativeData?.records(root).orEmpty().filter { record ->
             boundaries.any(record.evidence.boundary::matches)
         }
     }
@@ -787,42 +781,25 @@ class TradovateBroker(
         val root = nativeFuturesProduct(symbol) ?: return null
         val route = nativeRoute(root) ?: return null
         val engine = nativeData ?: return null
-        val index = route.directory.timeline.boundaries.indexOfFirst { it.effectiveAt == effectiveAt }
+        val older = route.chartDirectory
+        val index = older.timeline.boundaries.indexOfFirst { it.effectiveAt == effectiveAt }
         if (index < 0) return null
-        val directory = nativeFetchSlots.withPermit { engine.revalidateVolume(route.directory, effectiveAt) }
-        val boundary = directory.timeline.boundaries[index]
-        val changed = !route.directory.timeline.matches(directory.timeline)
-        val records = try { engine.refreshLedger(directory, now(), refreshLatest = false, revalidateAt = boundary.effectiveAt) }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (error: Exception) {
-            if (!changed) throw error
-            engine.records(root, volumeOnly = true)
+        val (directory, records) = nativeFetchSlots.withPermit {
+            val revised = engine.revalidateVolume(older, effectiveAt)
+            val cut = revised.timeline.boundaries[index]
+            revised to engine.refreshLedger(revised, now(), refreshLatest = false, revalidateAt = cut.effectiveAt)
         }
-        val record = records.lastOrNull { it.evidence.boundary.matches(boundary) }
-        val applied = commandLock.withLock {
-            lock.withLock publishRevision@{
-                val current = nativeRoute(root)?.takeIf { it.status.generation == route.status.generation && it.socket === route.socket }
-                    ?: return@publishRevision false
-                val checked = now()
-                val revision = records.asSequence().filter { it.evidence.boundary.effectiveAt <= checked && it.evidence.availableAt <= checked }
-                    .maxOfOrNull { it.generation } ?: 0L
-                if (!changed && revision <= current.status.historyRevision) return@publishRevision false
-                if (!current.directory.timeline.matches(route.directory.timeline)) return@publishRevision false
-                val state = nativePublication.value
-                val updated = current.copy(directory = directory, status = current.status.copy(
-                    generation = if (changed) ++nativeGeneration else current.status.generation,
-                    historyRevision = maxOf(revision, current.status.historyRevision),
-                    demoOrders = current.status.demoOrders && !changed,
-                    detail = if (changed && record == null) "历史换月已复核，结算价待核实" else current.status.detail),
-                    records = records)
-                nativePublication.value = state.copy(routes = state.routes + (root to updated),
-                    views = state.views.filterKeys { nativeFuturesProduct(it.first) != root })
-                rebuild()
-                true
-            }
+        val cut = directory.timeline.boundaries[index]
+        lock.withLock {
+            if (nativeRoute(root) !== route || root in nativeRepairsPending.value) return null
+            val publication = nativePublication.value
+            val revised = route.copy(past = NativePast(directory, records))
+            nativePublication.value = publication.copy(routes = publication.routes + (root to revised),
+                views = publication.views.filterKeys { nativeFuturesProduct(it.first) != root })
+            rebuild()
         }
-        if (applied) refreshNativeViews()
-        return record
+        refreshNativeViews()
+        return records.lastOrNull { it.evidence.boundary.matches(cut) }
     }
 
     private suspend fun <T> traceHistory(symbol: String, frame: Timeframe, from: Long, until: Long, stage: String,
@@ -833,7 +810,10 @@ class TradovateBroker(
             try { action(trace) }
             catch (cancel: CancellationException) { trace.outcome = "CANCELLED"; throw cancel }
             catch (error: Exception) { trace.outcome = "FAILED"; throw error }
-            finally { withContext(NonCancellable) { runCatching { nativeHistoryLogs.save(trace) } } }
+            finally {
+                if (stage != "live-check" || trace.requestsSent > 0 || trace.outcome == "FAILED")
+                    withContext(NonCancellable) { runCatching { nativeHistoryLogs.save(trace) } }
+            }
         }
     }
 
@@ -856,24 +836,20 @@ class TradovateBroker(
         val first = nativeRoute(root) ?: return null
         trace.route(first.status.active)
         var expansionWarning: String? = null
-        if (first.chartDirectory.requiresHistoricalCalendar(frame, from, until) && root !in nativeRepairsPending.value) {
+        fun needsEarlier(directory: NativeTradovateDirectory): Boolean = directory.timeline.firstSession?.let { day ->
+            from < if (frame.isDaily) nativeDateStamp(day.tradingDate) else day.opensAt
+        } == true
+        if (needsEarlier(first.chartDirectory) && root !in nativeRepairsPending.value) {
             val mutex = nativeHistoryExpansion[(root.hashCode() and Int.MAX_VALUE) % nativeHistoryExpansion.size]
             mutex.withLock {
                 val current = nativeRoute(root) ?: return@withLock
-                val newerStart = current.chartDirectory.timeline.firstSession?.let {
-                    if (frame.isDaily) nativeDateStamp(it.tradingDate) else it.opensAt
-                } ?: return@withLock
-                if (!current.chartDirectory.requiresHistoricalCalendar(frame, from, until)) return@withLock
+                if (!needsEarlier(current.chartDirectory)) return@withLock
                 val reviewed = try { nativeFetchSlots.withPermit {
-                    val discovered = try { nativeDirectory(root, from, if (from < newerStart) newerStart else minOf(until, now())) }
-                    catch (cancel: CancellationException) { throw cancel }
-                    catch (_: Exception) { trace.directoryFailure = "HISTORICAL_DIRECTORY_UNAVAILABLE"; current.directory }
-                    val calendar = data.extendCalendar(discovered, current.directory, nativeVolumeStart(from))
-                    data.checkVolumes(calendar, nativeVolumeStart(from), false, current.chartDirectory.timeline)
+                    data.historicalVolumes(current.chartDirectory, frame, from, ::nativeLookupMonth)
                 } } catch (cancel: CancellationException) { throw cancel }
                 catch (error: Exception) {
                     trace.directoryFailure = "HISTORICAL_EVIDENCE_INCOMPLETE"
-                    expansionWarning = "更早月份或交易日历待核实 · ${safeMessage(error.message ?: "请稍后重新拖动重试")}"
+                    expansionWarning = "更早月份或换月证据待核实 · ${safeMessage(error.message ?: "请稍后重新拖动重试")}"
                     return@withLock
                 }
                 val expanded = reviewed.timeline
@@ -928,15 +904,13 @@ class TradovateBroker(
                 val missing = route.chartDirectory.timeline.observedRolls(now()).filter { roll ->
                     route.chartRecords.none { it.evidence.boundary.matches(roll) }
                 }.joinToString("、") { "${it.old.broker.symbol}→${it.next.broker.symbol} ${it.referenceDate}" }
-                "较早的月份缺少已核实的日结算价" + missing.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+                "较早的月份缺少已核实的日收盘价" + missing.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
             }
             else -> view.warning ?: route.status.detail
         }
     }
 
-    private fun nativeVolumeStart(at: Long) = (at - 120 * Timeframe.D1.millis).coerceAtLeast(0)
-
-    private suspend fun nativeDirectory(root: String, olderFrom: Long? = null, olderUntil: Long? = null): NativeTradovateDirectory {
+    private suspend fun nativeDirectory(root: String): NativeTradovateDirectory {
         var marketProduct = lock.withLock { continuousRoutes["@$root"]?.productId }
         if (marketProduct == null) {
             val product = rest("GET", "product/find?name=${root.encodeURLParameter()}").jsonObject
@@ -949,62 +923,44 @@ class TradovateBroker(
         val currency = rest("GET", "currency/item?id=$currencyId").jsonObject
         require(currency.long("id") == currencyId)
         suspend fun rows(path: String) = rest("GET", path).jsonArray.map { it.jsonObject }
-        suspend fun optionalRow(path: String): JsonObject? = try {
-            val value = rest("GET", path)
-            if (value == JsonNull) null else value.jsonObject
-        } catch (error: TradovateRemoteException) {
-            if (error.status == 404) null else throw error
-        }
-        val maturities = rows("contractMaturity/deps?masterid=$id").toMutableList()
+        val maturities = rows("contractMaturity/deps?masterid=$id")
         require(maturities.size in 1..200) { "券商月份目录不完整或超出核实范围" }
         val groups = maturities.map { requireNotNull(it.long("id")) }.chunked(50)
-        val contracts = groups.flatMap { rows("contract/ldeps?masterids=${it.joinToString(",")}") }.toMutableList()
-        val trace = currentCoroutineContext()[NativeHistoryTrace]
-        if (olderFrom != null && olderUntil != null) {
-            val first = nativeUtcDate(nativeVolumeStart(olderFrom))
-            val last = nativeUtcDate(olderUntil)
-            var date = LocalDate(last.year, last.month, 1).plus(1, DateTimeUnit.MONTH)
-            val rule = requireNotNull(nativeFuturesRule(root))
-            repeat(14) {
-                if (date >= LocalDate(first.year, first.month, 1) && date.month.ordinal + 1 in rule.primaryMonths) {
-                    val name = nativeDeliveryName(root, date.year, date.month.ordinal + 1)
-                    if (contracts.none { row -> row.str("name") == name }) {
-                        try {
-                            val contract = optionalRow("contract/find?name=${name.encodeURLParameter()}")
-                            val maturityId = contract?.long("contractMaturityId")
-                            val maturity = maturityId?.let { optionalRow("contractMaturity/item?id=$it") }
-                            val expiry = maturity?.str("expirationDate")?.substringBefore('T')?.let(LocalDate::parse)
-                            val verified = expiry?.let { deliveryMonth(root, name, it) } == (date.year to date.month.ordinal + 1)
-                            val contractId = contract?.long("id") ?: 0L
-                            when {
-                                contract == null || maturity == null -> trace?.discoveryFailures?.put(name, "NOT_RETURNED")
-                                !verified || contract.str("name") != name || maturityId <= 0 ||
-                                    maturity.long("id") != maturityId || maturity.long("productId") != id || contractId <= 0 ||
-                                    contracts.any { it.long("id") == contractId || it.long("contractMaturityId") == maturityId } ->
-                                    trace?.discoveryFailures?.put(name, "IDENTITY_MISMATCH")
-                                else -> {
-                                    if (maturities.none { it.long("id") == maturityId }) maturities += maturity
-                                    contracts += contract
-                                }
-                            }
-                        } catch (cancel: CancellationException) { throw cancel }
-                        catch (remote: TradovateRemoteException) { trace?.discoveryFailures?.put(name, "HTTP_${remote.status}") }
-                        catch (_: Exception) { trace?.discoveryFailures?.put(name, "LOOKUP_FAILED") }
-                    }
-                }
-                date = date.minus(1, DateTimeUnit.MONTH)
-            }
-        }
-        suspend fun sessions(batches: List<List<Long>>) = batches.flatMap { rows("tradingSession/ldeps?masterids=${it.joinToString(",")}") }
-        val marketSessions = try { sessions(maturities.map { requireNotNull(it.long("id")) }.chunked(50)) }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (error: Exception) {
-            if (olderFrom == null || maturities.size == groups.sumOf { it.size }) throw error
-            trace?.directoryFailure = "RETIRED_SESSION_LOOKUP_FAILED"
-            sessions(groups)
-        }
+        val contracts = groups.flatMap { rows("contract/ldeps?masterids=${it.joinToString(",")}") }
+        val marketSessions = groups.flatMap { rows("tradingSession/ldeps?masterids=${it.joinToString(",")}") }
         return nativeTradovateDirectory(descriptor.id, root, id, requireNotNull(exchange), now(), product,
             maturities, contracts, marketSessions, requireNotNull(currency.str("name")))
+    }
+
+    private suspend fun nativeLookupMonth(directory: NativeTradovateDirectory, delivery: NativeDelivery): NativeTradovateDirectory {
+        if (directory.registry.contracts.any { it.delivery == delivery }) return directory
+        val trace = currentCoroutineContext()[NativeHistoryTrace]
+        val reference = directory.reference ?: return directory
+        val product = directory.registry.product
+        val productId = directory.registry.contracts.first().broker.productId
+        for (name in delivery.names(product.root)) {
+            try {
+                val reply = rest("GET", "contract/find?name=${name.encodeURLParameter()}")
+                val contract = reply as? JsonObject
+                val maturityId = contract?.long("contractMaturityId")?.takeIf { it > 0 }
+                if (contract == null || maturityId == null) {
+                    trace?.discoveryFailures?.put(name, "NOT_RETURNED")
+                    continue
+                }
+                val maturity = rest("GET", "contractMaturity/item?id=$maturityId").jsonObject
+                val found = nativeTradovateMonth(product, descriptor.id, productId, now(), reference, maturity, contract)
+                if (found == null || found.first.delivery != delivery ||
+                    directory.registry.contracts.any { it.broker.contractId == found.first.broker.contractId ||
+                        it.broker.maturityId == found.first.broker.maturityId }) {
+                    trace?.discoveryFailures?.put(name, "IDENTITY_MISMATCH")
+                    continue
+                }
+                return directory.withMonth(found.first, found.second)
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: TradovateRemoteException) { trace?.discoveryFailures?.put(name, "HTTP_${error.status}") }
+            catch (_: Exception) { trace?.discoveryFailures?.put(name, "LOOKUP_FAILED") }
+        }
+        return directory
     }
 
     private suspend fun refreshNativeTargets(force: Boolean = false) {
@@ -1032,7 +988,14 @@ class TradovateBroker(
                 if (crossed) rebuild()
                 nativeRetry[root] = now() + 60_000L
                 nativeReviews[root] = scope.launch {
-                    try { nativeFetchSlots.withPermit { prepareNative(root, socket, config, force) } }
+                    try { nativeFetchSlots.withPermit {
+                        val end = now()
+                        traceHistory(requireNotNull(nativeFuturesSymbol(root)), Timeframe.D1,
+                            (end - 30 * Timeframe.D1.millis).coerceAtLeast(0), end, "live-check") { trace ->
+                            trace.mode = config.mode
+                            prepareNative(root, socket, config, force, trace)
+                        }
+                    } }
                     catch (cancel: CancellationException) { throw cancel }
                     catch (error: Exception) {
                         lock.withLock {
@@ -1054,13 +1017,11 @@ class TradovateBroker(
         refreshNativeViews()
     }
 
-    private suspend fun prepareNative(root: String, socket: TradovateSocket, config: NativeConfig, force: Boolean) {
+    private suspend fun prepareNative(root: String, socket: TradovateSocket, config: NativeConfig, force: Boolean,
+        trace: NativeHistoryTrace) {
         val data = requireNotNull(nativeData) { "持久化行情缓存不可用" }
         val reference = nativeDirectory(root)
-        try { data.rememberCalendar(reference) }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { /* The broker's current directory is still available. */ }
-        val directory = data.checkVolumes(reference, nativeVolumeStart(now()), force)
+        val directory = data.liveVolumes(reference, force, ::nativeLookupMonth)
         val checked = now()
         val timeline = directory.timeline
         val active = timeline.observedContract(checked)
@@ -1071,6 +1032,9 @@ class TradovateBroker(
             active?.newOrderUntil?.takeIf { config.demoOrders && orderEligible },
             directory.calendar.sessions.firstOrNull { it.closesAt > checked }?.closesAt).min()
         val records = data.refreshLedger(directory, checked, force)
+        trace.route(active?.broker)
+        trace.directory(directory, records, checked)
+        trace.outcome = if (directory.volumeCheck?.complete == true) "LIVE_REVIEWED" else "LATEST_VOLUME_UNVERIFIED"
         val recent = timeline.boundaries.lastOrNull { it.effectiveAt <= checked }
         val referenceIsKnown = recent == null || records.any { it.evidence.boundary.matches(recent) && it.evidence.availableAt <= now() }
         val routeProblem = when {
@@ -1079,7 +1043,7 @@ class TradovateBroker(
             !orderEligible && config.demoOrders -> "实际月份已达到交易限制或缺少交割限制日期"
             else -> null
         }
-        val adjustmentWarning = "较早月份缺少已核实的日结算价".takeIf { !referenceIsKnown && config.mode == NativeFuturesMode.BACK_ADJUSTED }
+        val adjustmentWarning = "较早月份缺少已核实的日收盘价".takeIf { !referenceIsKnown && config.mode == NativeFuturesMode.BACK_ADJUSTED }
         val revision = records.filter { it.evidence.boundary.effectiveAt <= checked && it.evidence.availableAt <= now() }
             .maxOfOrNull { it.generation } ?: 0L
         val fresh = NativeContinuousStatus(0L, if (routeProblem == null) NativeRollPhase.ACTIVE else NativeRollPhase.DEGRADED,
@@ -1145,7 +1109,11 @@ class TradovateBroker(
                     try {
                         val end = now()
                         val maxSpan = NATIVE_RAW_BAR_LIMIT.toLong() * nativeSourceFrame(frame).millis
-                        val start = (end - minOf(maxSpan, frame.millis * keepBars * 3L, 120 * Timeframe.D1.millis)).coerceAtLeast(0L)
+                        val requestedStart = (end - minOf(maxSpan, frame.millis * keepBars * 3L, 120 * Timeframe.D1.millis)).coerceAtLeast(0L)
+                        val firstKnown = route.chartDirectory.timeline.firstSession?.let {
+                            if (frame.isDaily) nativeDateStamp(it.tradingDate) else it.opensAt
+                        } ?: requestedStart
+                        val start = maxOf(requestedStart, firstKnown).coerceAtMost(end - 1)
                         traceHistory(series.first, frame, start, end, "recent") { trace ->
                             trace.route(route.status.active)
                             trace.mode = route.mode
@@ -1161,7 +1129,7 @@ class TradovateBroker(
                             }
                             val projection = if (route.mode == NativeFuturesMode.BACK_ADJUSTED) adjusted else raw
                             trace.rawBars = data.sourceBars.size
-                            trace.settlementFiltered = projection.missingAdjustmentBars
+                            trace.adjustmentFiltered = projection.missingAdjustmentBars
                             trace.unattributed += projection.unmatchedContractBars
                             trace.outcome = "STALE_VIEW"
                             lock.withLock {
@@ -2118,10 +2086,10 @@ class TradovateBroker(
                 else -> HistoricalRangeStatus.RETRY
             }
             trace.unattributed += result.unmatchedContractBars
-            trace.settlementFiltered = result.missingAdjustmentBars
+            trace.adjustmentFiltered = result.missingAdjustmentBars
             trace.published = result.candles.size
             trace.outcome = status.name
-            HistoricalRangeResult(result.candles, "$symbol · 缺少同日正式结算价，较早月份暂无法复权".takeIf { status == HistoricalRangeStatus.MISSING_ADJUSTMENT }
+            HistoricalRangeResult(result.candles, "$symbol · 缺少换月确认日的收盘价，较早月份暂无法复权".takeIf { status == HistoricalRangeStatus.MISSING_ADJUSTMENT }
                 ?: data.warning, requestStatistics = data.statistics, status = status)
         }
     }

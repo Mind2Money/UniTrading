@@ -1,302 +1,242 @@
 package com.unitrading.tradovate
 
 import com.unitrading.broker.*
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.minus
+import kotlinx.datetime.plus
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-@Serializable
-internal data class NativeDailyVolume(val count: Long, val observedAt: Long) {
-    init { require(count >= 0 && observedAt >= 0) }
-}
-
 internal data class NativeVolumeCheck(val complete: Boolean, val checkedDay: LocalDate?)
 
-@Serializable
-private data class ObservedVolumes(val provenance: String, val days: Map<Long, NativeDailyVolume> = emptyMap())
+private const val ROLL_TRADING_DAYS = 15
+private const val ROLL_POLICY_VERSION = "daily-close-15/v1"
+private val legacyJson = Json { ignoreUnknownKeys = true }
 
 @Serializable
-private data class StoredVolumeRolls(val market: String, val coverage: FuturesExchangeSession, val first: BrokerFuturesId,
-    val boundaries: List<FuturesRollBoundary>, val contracts: List<DatedFuturesContract>, val sessions: List<FuturesExchangeSession>,
-    val revisions: List<VolumeRollRevision> = emptyList())
+private data class SavedNativeRoute(val source: String, val active: BrokerFuturesId, val months: List<DatedFuturesContract>,
+    val first: BrokerFuturesId, val start: FuturesExchangeSession, val boundaries: List<FuturesRollBoundary>,
+    val checkedDay: LocalDate? = null)
 
 @Serializable
-private data class VolumeRollRevision(val previous: FuturesRollBoundary, val reviewed: FuturesRollBoundary, val observedAt: Long)
+private data class SavedHistoricalMonth(val source: String, val month: DatedFuturesContract,
+    val firstLead: FuturesExchangeSession, val next: BrokerFuturesId)
 
-/** Choose the first evidenced leader and advance only through successive eligible delivery months. */
-internal suspend fun buildVolumeTimeline(registry: FuturesContractRegistry, calendar: FuturesExchangeCalendar, from: Long, at: Long,
-    previous: FuturesTimeline? = null, observedThrough: () -> Long = { at },
-    volume: suspend (DatedFuturesContract) -> Map<Long, NativeDailyVolume>): Pair<FuturesTimeline, NativeVolumeCheck> {
-    val rule = requireNotNull(nativeFuturesRule(registry.product.root))
-    val months = registry.contracts.filter { it.month in rule.primaryMonths && it.lastTradeAt > from }
-    val days = calendar.sessions
-    val completed = days.filter { it.closesAt in (from + 1)..at }
-    val volumes = mutableMapOf<BrokerFuturesId, Map<Long, NativeDailyVolume>>()
-    suspend fun series(contract: DatedFuturesContract) = volumes.getOrPut(contract.broker) { volume(contract) }
-    fun availability(day: FuturesExchangeSession, observed: Long): Long {
-        val next = days.firstOrNull { it.tradingDate > day.tradingDate }
-        // A completed historical day can reconstruct the series. Preserve the separate observation
-        // cutoff so Replay cannot see an inferred roll before the evidence was actually acquired.
-        return if (next != null && next.closesAt <= observed) day.closesAt else observed
-    }
+@Serializable
+private data class LegacyNativeRoute(val market: String, val contracts: List<DatedFuturesContract>,
+    val first: BrokerFuturesId, val boundaries: List<FuturesRollBoundary>)
 
-    var start = previous?.firstSession
-    var first = previous?.first
-    // An earlier request may establish an older seed. The known forward chain must still join it.
-    if (start == null || from < start.opensAt) for ((old, next) in months.zipWithNext()) {
-        if (!rule.isNextMonth(old, next)) continue
-        val initial = first
-        if (initial != null && old.quarterIndex >= initial.quarterIndex && old.broker != initial.broker) continue
-        val a = series(old)
-        val b = series(next)
-        val seed = completed.firstNotNullOfOrNull { day ->
-            if (day.closesAt >= minOf(old.lastTradeAt, next.lastTradeAt)) return@firstNotNullOfOrNull null
-            val stamp = nativeDateStamp(day.tradingDate)
-            val left = a[stamp] ?: return@firstNotNullOfOrNull null
-            val right = b[stamp] ?: return@firstNotNullOfOrNull null
-            val observed = maxOf(left.observedAt, right.observedAt)
-            if (left.count <= right.count || observed !in day.closesAt..observedThrough()) return@firstNotNullOfOrNull null
-            days.firstOrNull { it.tradingDate > day.tradingDate && it.opensAt in availability(day, observed) until old.lastTradeAt }
-                ?.takeIf { following -> calendar.unknownTradingDates.none { it > day.tradingDate && it <= following.tradingDate } }
-        } ?: continue
-        if (seed.opensAt >= (start?.opensAt ?: Long.MAX_VALUE)) continue
-        first = old
-        start = seed
-        break
-    }
-    val seed = requireNotNull(first) { "缺少同一完整交易日的有效主力成交量" }
-    val coveredFrom = requireNotNull(start)
-    val committed = previous?.boundaries.orEmpty().associateBy { it.old.broker }
-    val rolls = mutableListOf<FuturesRollBoundary>()
-    var active = seed
-    var activeSince = coveredFrom.opensAt
-    var checkedDay: LocalDate? = null
-    for (next in months.filter { it.quarterIndex > seed.quarterIndex }) {
-        if (!rule.isNextMonth(active, next)) break
-        val preserved = committed[active.broker]
-        if (preserved != null) {
-            if (preserved.next.broker != next.broker || preserved.effectiveAt <= activeSince ||
-                preserved.effectiveAt >= minOf(active.lastTradeAt, next.lastTradeAt)) break
-            rolls += preserved.copy(old = active, next = next)
-            checkedDay = preserved.volume?.tradingDate ?: checkedDay
-            if (preserved.effectiveAt > at) {
-                break
-            }
-            active = next
-            activeSince = preserved.effectiveAt
-            continue
-        }
-        val a = series(active)
-        val b = series(next)
-        val observed = completed.mapNotNull { session ->
-            if (session.opensAt < activeSince || session.closesAt >= minOf(active.lastTradeAt, next.lastTradeAt)) return@mapNotNull null
-            val stamp = nativeDateStamp(session.tradingDate)
-            val left = a[stamp] ?: return@mapNotNull null
-            val right = b[stamp] ?: return@mapNotNull null
-            val seen = maxOf(left.observedAt, right.observedAt)
-            if (seen !in session.closesAt..observedThrough()) return@mapNotNull null
-            ConfirmedFuturesVolume(session.tradingDate, left.count, right.count, availability(session, seen), seen)
-        }
-        checkedDay = observed.lastOrNull()?.tradingDate ?: checkedDay
-        val roll = volumeRoll(active, next, calendar, observed, 1, after = activeSince) ?: break
-        rolls += roll
-        if (roll.effectiveAt > at) break
-        active = next
-        activeSince = roll.effectiveAt
-    }
-    val timeline = FuturesTimeline(seed, rolls, coveredFrom)
-    val previousActive = previous?.at(at)
-    val currentActive = timeline.at(at)
-    if (previous != null && previousActive != null && (currentActive == null || currentActive.quarterIndex < previousActive.quarterIndex))
-        return previous to NativeVolumeCheck(false, null)
-    if (previous != null && previous.boundaries.any { saved -> timeline.boundaries.none(saved::matches) })
-        return previous to NativeVolumeCheck(false, null)
-    return timeline to NativeVolumeCheck(checkedDay != null && checkedDay == completed.lastOrNull()?.tradingDate, checkedDay)
-}
+internal typealias NativeMonthLookup = suspend (NativeTradovateDirectory, NativeDelivery) -> NativeTradovateDirectory
 
-/** Volume evidence and mapping decisions survive restarts independently of the price reference journal. */
+/** Each pair owns its own short verification window. History can prepend pairs without updating the live route. */
 internal class NativeVolumeHistory(private val store: CandleCacheStore, private val now: () -> Long,
     private val host: () -> String,
-    private val download: suspend (DatedFuturesContract, Timeframe, Long, Long) -> HistoricalRangeResult) {
-    private val guard = Array(8) { Mutex() }
+    private val daily: suspend (DatedFuturesContract, FuturesExchangeCalendar, CandleHistorySpan, Boolean) -> List<Candle>) {
 
-    private fun mutex(root: String) = guard[(root.hashCode() and Int.MAX_VALUE) % guard.size]
-    private fun key(registry: FuturesContractRegistry, market: String) =
-        "native-volume-roll-v2-${registry.brokerId}-${market.hashCode().toUInt().toString(16)}-${registry.product.root}"
-
-    suspend fun review(source: NativeTradovateDirectory, from: Long, refresh: Boolean,
-        preserve: FuturesTimeline? = null): NativeTradovateDirectory {
-        val registry = source.registry
-        val checked = now()
-        val market = host()
-        val root = registry.product.root
-        val key = key(registry, market)
-        return mutex(root).withLock {
-            val saved = store.read(key)?.let { Json.decodeFromString<StoredVolumeRolls>(it) }?.takeIf { it.market == market }
-            val contracts = registry.contracts.associateBy { it.broker }.toMutableMap()
-            saved?.contracts?.forEach { old ->
-                if (old.product == registry.product && old.broker.productId == registry.contracts.first().broker.productId &&
-                    contracts.values.none { it.quarterIndex == old.quarterIndex || it.broker.contractId == old.broker.contractId })
-                    contracts[old.broker] = old.copy(tradable = false)
-            }
-            val full = FuturesContractRegistry(registry.product, registry.brokerId, registry.revision, registry.checkedAt, registry.validUntil,
-                contracts.values.toList())
-            val calendar = if (preserve != null) source.calendar else {
-                val sessions = (saved?.sessions.orEmpty() + source.calendar.sessions).associateBy { it.tradingDate }.values.sortedBy { it.tradingDate }
-                FuturesExchangeCalendar(source.calendar.revision, sessions)
-            }
-            val previous = preserve ?: saved?.let { book ->
-                val first = contracts[book.first] ?: error("已保存的成交量主力身份与券商目录不一致")
-                val boundaries = book.boundaries.map { boundary ->
-                    boundary.copy(old = contracts[boundary.old.broker] ?: error("已保存的换月旧合约身份已变化"),
-                        next = contracts[boundary.next.broker] ?: error("已保存的换月新合约身份已变化"))
-                }
-                FuturesTimeline(first, boundaries, book.coverage)
-            }
-            val availabilityFrom = minOf(from, previous?.firstSession?.opensAt ?: from)
-            val observed = mutableMapOf<BrokerFuturesId, Map<Long, NativeDailyVolume>>()
-            suspend fun load(contract: DatedFuturesContract) = observed.getOrPut(contract.broker) {
-                val candidates = calendar.sessions.filter { it.closesAt in (availabilityFrom + 1)..checked && it.closesAt < contract.lastTradeAt }
-                dailyVolumes(contract, market, candidates, refresh)
-            }
-            var result = buildVolumeTimeline(full, calendar, availabilityFrom, checked, previous, now, ::load)
-            if (preserve != null) {
-                val trace = currentCoroutineContext()[NativeHistoryTrace]
-                val anchor = requireNotNull(preserve.firstSession)
-                var cursor = availabilityFrom
-                while (requireNotNull(result.first.firstSession).opensAt < anchor.opensAt) {
-                    val gap = missingPrefixEvidence(full, calendar, result.first, anchor, preserve.first, ::load)
-                        ?: break
-                    trace?.timelineDecision = gap.second
-                    cursor = maxOf(cursor + 1, gap.first)
-                    result = if (cursor >= anchor.opensAt) preserve to NativeVolumeCheck(false, null)
-                    else buildVolumeTimeline(full, calendar, cursor, checked, preserve, now, ::load)
-                }
-                if (trace?.timelineDecision == null) trace?.timelineDecision =
-                    if (result.first.firstSession == anchor) "RETAINED_VERIFIED_ANCHOR" else "EXTENDED_WITH_DAILY_VOLUME"
-            }
-            val (timeline, proof) = result
-            check(host() == market) { "行情来源已改变，无法保存成交量换月结果" }
-            if (preserve != null) {
-                val time = now()
-                check(timeline.at(time)?.broker == preserve.at(time)?.broker &&
-                    preserve.boundaries.all { old -> timeline.boundaries.any(old::matches) } &&
-                    timeline.upcoming(time)?.let { preserve.upcoming(time)?.matches(it) == true } != false) {
-                    "更早时间线暂时无法连接到当前已确认的主力月份"
-                }
-            }
-            if (preserve == null) {
-                val accepted = StoredVolumeRolls(market, checkNotNull(timeline.firstSession), timeline.first.broker,
-                    timeline.boundaries, full.contracts, calendar.sessions, saved?.revisions.orEmpty())
-                if (saved != accepted) store.write(key, Json.encodeToString(accepted))
-            }
-            source.copy(registry = full, calendar = calendar, timeline = timeline, volumeCheck = proof)
-        }
+    private data class Comparison(val session: FuturesExchangeSession, val old: Candle?, val next: Candle?) {
+        val oldVolume get() = old?.volume
+        val nextVolume get() = next?.volume
+        val complete get() = oldVolume != null && nextVolume != null
+        val crossed get() = complete && requireNotNull(nextVolume) > requireNotNull(oldVolume)
+        val oldLeads get() = complete && requireNotNull(oldVolume) > 0 && !crossed
     }
+    private data class Review(val firstLead: FuturesExchangeSession?, val evidence: FuturesRollEvidence?,
+        val unresolvedCrossover: Boolean = false)
 
-    /** Every newly attributed day before a crossover needs a real comparison. A missing row never counts as zero. */
-    private suspend fun missingPrefixEvidence(registry: FuturesContractRegistry, calendar: FuturesExchangeCalendar,
-        timeline: FuturesTimeline, anchor: FuturesExchangeSession, anchorContract: DatedFuturesContract,
-        load: suspend (DatedFuturesContract) -> Map<Long, NativeDailyVolume>): Pair<Long, String>? {
-        val first = requireNotNull(timeline.firstSession)
-        if (timeline.at(anchor.opensAt)?.broker != anchorContract.broker) return anchor.opensAt to "ANCHOR_MISMATCH"
-        val unknown = calendar.unknownTradingDates.filter { it >= first.tradingDate && it < anchor.tradingDate }.maxOrNull()
-        var gap = unknown?.let { historicalDayStart(it, false) to "UNKNOWN_SESSION:$it" }
-        val rule = requireNotNull(nativeFuturesRule(registry.product.root))
-        val days = calendar.sessions.filter { it.opensAt in first.opensAt until anchor.opensAt }
-        for (day in days) {
-            val active = timeline.forDate(day.tradingDate) ?: return anchor.opensAt to "UNATTRIBUTED_SESSION:${day.tradingDate}"
-            val next = registry.contracts.firstOrNull { rule.isNextMonth(active, it) }
+    private fun key(directory: NativeTradovateDirectory, market: String) =
+        "${directory.registry.brokerId}-${market.hashCode().toUInt().toString(16)}-${directory.registry.product.root}"
+
+    private suspend fun compare(old: DatedFuturesContract, next: DatedFuturesContract,
+        sessions: FuturesExchangeCalendar, days: List<FuturesExchangeSession>,
+        refresh: Boolean): List<Comparison> {
+        if (days.isEmpty()) return emptyList()
+        val span = CandleHistorySpan(nativeDateStamp(days.first().tradingDate), nativeDateStamp(days.last().tradingDate) + Timeframe.D1.millis)
+        val observedHost = host()
+        val left = daily(old, sessions, span, refresh).associateBy(Candle::timeMs)
+        val right = daily(next, sessions, span, refresh).associateBy(Candle::timeMs)
+        check(observedHost == host()) { "换月核实时行情服务器已变化" }
+        currentCoroutineContext()[NativeHistoryTrace]?.volumeWindow(old, next, days.size, span)
+        return days.map { day ->
             val stamp = nativeDateStamp(day.tradingDate)
-            val left = load(active)[stamp]?.takeIf { it.observedAt >= day.closesAt }
-            val right = next?.let { load(it)[stamp]?.takeIf { row -> row.observedAt >= day.closesAt } }
-            if ((left == null || right == null) && day.opensAt >= (gap?.first ?: 0L))
-                gap = day.opensAt to "MISSING_VOLUME:${active.broker.symbol}/${next?.broker?.symbol}:${day.tradingDate}"
+            Comparison(day, left[stamp], right[stamp])
         }
-        return gap?.let { (at, reason) -> at + 1 to reason }
     }
 
-    /** A targeted reread can revise only a historical boundary within its already confirmed chain. */
-    suspend fun revalidate(directory: NativeTradovateDirectory, effectiveAt: Long): NativeTradovateDirectory {
+    private suspend fun review(directory: NativeTradovateDirectory, old: DatedFuturesContract, next: DatedFuturesContract,
+        after: Long, refresh: Boolean, checkThrough: Long): Review {
+        val at = now()
+        val expiry = old.expirationDate
+        val sessions = scopedNativeSessions(old.product, directory.calendar, expiry.minus(100, DateTimeUnit.DAY), expiry)
+        val eligible = sessions.sessions.filter { it.tradingDate >= expiry.minus(100, DateTimeUnit.DAY) && it.tradingDate < expiry && it.opensAt >= after &&
+            it.closesAt < minOf(old.lastTradeAt, next.lastTradeAt) }
+        val trace = currentCoroutineContext()[NativeHistoryTrace]
+        var count = ROLL_TRADING_DAYS
+        var firstLead: FuturesExchangeSession? = null
+        while (true) {
+            val days = eligible.takeLast(count).filter { it.closesAt <= minOf(at, checkThrough) }
+            val comparisons = compare(old, next, sessions, days, refresh)
+            val first = comparisons.firstOrNull(Comparison::complete) ?: return Review(firstLead, null)
+            val crossover = comparisons.firstOrNull(Comparison::crossed)
+            firstLead = comparisons.firstOrNull(Comparison::oldLeads)?.session
+            if (crossover == null) return Review(firstLead, null)
+            if (first.crossed && count < 4 * ROLL_TRADING_DAYS && eligible.size > count) {
+                count += ROLL_TRADING_DAYS
+                continue
+            }
+            if (first.crossed || firstLead == null || comparisons.takeWhile { it != crossover }.any { !it.complete }) {
+                trace?.timelineDecision = "ROLL_WINDOW_INCOMPLETE:${old.broker.symbol}/${next.broker.symbol}"
+                return Review(firstLead?.takeIf { it.opensAt < crossover.session.opensAt }, null, unresolvedCrossover = true)
+            }
+            val day = crossover.session
+            val cut = sessions.sessions.firstOrNull { it.tradingDate > day.tradingDate && it.opensAt >= day.closesAt }
+                ?.takeIf { it.opensAt < minOf(old.lastTradeAt, next.lastTradeAt) &&
+                    sessions.unknownTradingDates.none { unknown -> unknown > day.tradingDate && unknown <= it.tradingDate } }
+                ?: return Review(firstLead, null, unresolvedCrossover = true)
+            val found = now()
+            val counts = ConfirmedFuturesVolume(day.tradingDate, requireNotNull(crossover.oldVolume),
+                requireNotNull(crossover.nextVolume), day.closesAt, found)
+            val boundary = FuturesRollBoundary(old, next, cut.opensAt, cut.tradingDate, day.tradingDate,
+                DAILY_CLOSE_VOLUME_ROLL, ROLL_POLICY_VERSION, counts)
+            fun quote(month: DatedFuturesContract, bar: Candle) = FuturesReferenceQuote(month.broker, day.tradingDate,
+                FuturesReferencePriceType.DAILY_CLOSE, bar.close, "ETH", "tradovate-DailyBar:${bar.hashCode()}", found, host(), day.closesAt)
+            return Review(firstLead, FuturesRollEvidence(boundary, quote(old, requireNotNull(crossover.old)),
+                quote(next, requireNotNull(crossover.next))))
+        }
+    }
+
+    suspend fun live(source: NativeTradovateDirectory, refresh: Boolean, lookup: NativeMonthLookup): NativeTradovateDirectory {
         val market = host()
-        val key = key(directory.registry, market)
-        return mutex(directory.registry.product.root).withLock {
-            val time = now()
-            val timeline = directory.timeline
-            val index = timeline.boundaries.indexOfFirst { it.effectiveAt == effectiveAt }
-            val old = timeline.boundaries.getOrNull(index) ?: return@withLock directory
-            val savedCounts = old.volume ?: return@withLock directory
-            if (effectiveAt > time) return@withLock directory
-            val start = timeline.boundaries.getOrNull(index - 1)?.effectiveAt ?: checkNotNull(timeline.firstSession).opensAt
-            val days = directory.calendar.sessions.filter { it.opensAt >= start && it.closesAt <= time &&
-                it.closesAt < minOf(old.old.lastTradeAt, old.next.lastTradeAt) }
-            if (days.isEmpty()) return@withLock directory
-            val from = nativeDateStamp(days.first().tradingDate)
-            val until = nativeDateStamp(days.last().tradingDate) + Timeframe.D1.millis
-            suspend fun volumes(month: DatedFuturesContract): Map<Long, Long> {
-                val result = download(month, Timeframe.D1, from, until)
-                require(result.cacheable) { "券商未确认被复核月份的完整日线响应" }
-                return result.candles.mapNotNull { bar -> bar.volume?.takeIf { it >= 0 }?.let { bar.timeMs to it } }.toMap()
-            }
-            val before = volumes(old.old)
-            val after = volumes(old.next)
-            val reviewedAt = now()
-            val originalStamp = nativeDateStamp(old.referenceDate)
-            require(originalStamp in before && originalStamp in after) { "原成交量交叉日缺少有效复核数据" }
-            val values = days.mapNotNull { day ->
-                val stamp = nativeDateStamp(day.tradingDate)
-                val a = before[stamp] ?: return@mapNotNull null
-                val b = after[stamp] ?: return@mapNotNull null
-                ConfirmedFuturesVolume(day.tradingDate, a, b, day.closesAt, reviewedAt)
-            }
-            val replacement = volumeRoll(old.old, old.next, directory.calendar, values, 1, start)
-                ?: error("未发现可复核的成交量交叉，保留原换月证据")
-            val counts = checkNotNull(replacement.volume)
-            if (old.effectiveAt == replacement.effectiveAt && old.referenceDate == replacement.referenceDate &&
-                savedCounts.oldVolume == counts.oldVolume && savedCounts.newVolume == counts.newVolume) return@withLock directory
-            val following = timeline.boundaries.getOrNull(index + 1)
-            require(replacement.effectiveAt in (start + 1)..time &&
-                (following == null || replacement.effectiveAt < following.effectiveAt)) { "历史修订超出已确认的主力区段" }
-            val revised = timeline.copy(boundaries = timeline.boundaries.toMutableList().also { it[index] = replacement })
-            require(revised.at(time)?.broker == timeline.at(time)?.broker) { "历史修订会改变当前实际月份" }
-            store.update(key) { prior ->
-                val saved = checkNotNull(prior?.let { Json.decodeFromString<StoredVolumeRolls>(it) })
-                require(saved.market == market && host() == market &&
-                    saved.boundaries.getOrNull(index)?.matches(old) == true) { "券商来源或已保存的换月证据已变化" }
-                Json.encodeToString(saved.copy(boundaries = revised.boundaries,
-                    revisions = saved.revisions + VolumeRollRevision(old, replacement, reviewedAt)))
-            }
-            directory.copy(timeline = revised)
+        val key = key(source, market)
+        val stored = store.read("native-daily-route-v1-$key")?.let { Json.decodeFromString<SavedNativeRoute>(it) }
+            ?.takeIf { it.source == market }
+        val legacy = if (stored == null) store.read("native-volume-roll-v2-$key")?.let {
+            runCatching { legacyJson.decodeFromString<LegacyNativeRoute>(it) }.getOrNull()
+        }?.takeIf { it.market == market } else null
+        var directory = source
+        val liveId = stored?.active ?: legacy?.boundaries?.lastOrNull { it.effectiveAt <= now() }?.next?.broker ?: legacy?.first
+        val savedMonths = stored?.months ?: legacy?.contracts.orEmpty()
+        for (month in savedMonths) {
+            if (directory.registry.contracts.none { it.delivery == month.delivery })
+                directory = directory.withMonth(month.copy(tradable = false))
         }
+        val at = now()
+        val rule = requireNotNull(nativeFuturesRule(source.registry.product.root))
+        val months = directory.registry.contracts.associateBy { it.broker }
+        val anchor = liveId?.let { requireNotNull(months[it]) { "保存的主力身份与当前券商目录冲突" } }
+            ?: months.values.firstOrNull { it.lastTradeAt > at } ?: error("没有已核实的未到期合约")
+        val existing = stored?.boundaries.orEmpty().map { cut ->
+            cut.copy(old = requireNotNull(months[cut.old.broker]), next = requireNotNull(months[cut.next.broker]))
+        }
+        val first = stored?.first?.let { requireNotNull(months[it]) } ?: anchor
+        var firstSession = stored?.start ?: source.calendar.sessions.lastOrNull { it.closesAt <= at }
+            ?: source.calendar.sessions.first()
+        val cuts = existing.toMutableList()
+        var active = cuts.lastOrNull()?.next ?: anchor
+        var since = cuts.lastOrNull()?.effectiveAt ?: 0L
+        val evidence = mutableListOf<FuturesRollEvidence>()
+        val completed = source.calendar.sessions.lastOrNull { it.closesAt <= at }
+        val crossedWhileAway = !refresh && stored != null &&
+            stored.boundaries.any { it.old.broker == stored.active && it.effectiveAt <= at }
+        var checked = stored?.checkedDay
+        if (since <= at && (refresh || completed?.tradingDate != checked || crossedWhileAway)) {
+            while (true) {
+                val wanted = active.delivery.step(rule, 1)
+                directory = lookup(directory, wanted)
+                val next = directory.registry.contracts.firstOrNull { it.delivery == wanted } ?: break
+                val third = wanted.step(rule, 1)
+                directory = lookup(directory, third)
+                val day = completed
+                if (day != null && day.closesAt < active.lastTradeAt && (refresh || checked != day.tradingDate)) {
+                    val comparison = compare(active, next, source.calendar, listOf(day), refresh).single()
+                    checked = day.tradingDate.takeIf { comparison.complete }
+                    directory.registry.contracts.firstOrNull { it.delivery == third }?.let { after ->
+                        compare(next, after, source.calendar, listOf(day), refresh = false)
+                    }
+                }
+                val result = review(directory, active, next, since, refresh = false, checkThrough = at)
+                if (result.unresolvedCrossover) checked = null
+                if (stored == null && cuts.isEmpty()) {
+                    val lead = result.firstLead ?: run {
+                        // Months far from expiry still need a verified recent starting point for the chart.
+                        val today = historicalTradingDate(at)
+                        val recent = scopedNativeSessions(active.product, source.calendar, today.minus(30, DateTimeUnit.DAY), today)
+                        val days = recent.sessions.filter { it.closesAt <= at && it.closesAt < active.lastTradeAt }.takeLast(ROLL_TRADING_DAYS)
+                        compare(active, next, recent, days, refresh = false).firstOrNull(Comparison::oldLeads)?.session
+                    }
+                    if (lead != null && lead.opensAt < firstSession.opensAt) firstSession = lead
+                }
+                val roll = result.evidence ?: break
+                cuts += roll.boundary
+                evidence += roll
+                since = roll.boundary.effectiveAt
+                active = next
+                if (since > at) break
+            }
+        } else if (since > at) checked = existing.lastOrNull()?.referenceDate
+        val timeline = FuturesTimeline(first, cuts, firstSession)
+        val confirmed = timeline.at(at)
+        check(host() == market) { "保存主力时行情服务器已变化" }
+        if (confirmed != null) {
+            val saved = SavedNativeRoute(market, confirmed.broker, directory.registry.contracts, first.broker, firstSession, cuts, checked)
+            if (saved != stored) store.write("native-daily-route-v1-$key", Json.encodeToString(saved))
+        }
+        val last = source.calendar.sessions.lastOrNull { it.closesAt <= at }?.tradingDate
+        return directory.copy(timeline = timeline, volumeCheck = NativeVolumeCheck(checked != null && checked == last, checked),
+            closeEvidence = evidence)
     }
 
-    private suspend fun dailyVolumes(contract: DatedFuturesContract, market: String, sessions: List<FuturesExchangeSession>,
-        refresh: Boolean): Map<Long, NativeDailyVolume> {
-        if (sessions.isEmpty()) return emptyMap()
-        val series = NativeRawSeries(contract, market, Timeframe.D1)
-        val key = "volume-${series.namespace}"
-        val saved = store.read(key)?.let { Json.decodeFromString<ObservedVolumes>(it) }
-            ?.takeIf { it.provenance == series.provenance }
-        val rows = saved?.days.orEmpty()
-        val dates = sessions.associateBy { nativeDateStamp(it.tradingDate) }
-        val needed = dates.keys.filter { it !in rows || refresh && it == dates.keys.last() }
-        if (needed.isEmpty()) return rows
-        val reply = try { download(contract, Timeframe.D1, needed.first(), needed.last() + Timeframe.D1.millis) }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { return rows }
-        if (!reply.cacheable || market != host()) return rows
-        val seen = now()
-        val updated = reply.candles.mapNotNull { bar ->
-            val session = dates[bar.timeMs] ?: return@mapNotNull null
-            val count = bar.volume?.takeIf { it >= 0 && session.closesAt <= seen } ?: return@mapNotNull null
-            bar.timeMs to (rows[bar.timeMs]?.takeIf { it.count == count } ?: NativeDailyVolume(count, seen))
-        }.toMap()
-        val next = rows + updated
-        if (rows != next) store.write(key, Json.encodeToString(ObservedVolumes(series.provenance, next)))
-        return next
+    suspend fun history(source: NativeTradovateDirectory, frame: Timeframe, from: Long, known: List<FuturesRollRecord>,
+        lookup: NativeMonthLookup): NativeTradovateDirectory {
+        val trace = currentCoroutineContext()[NativeHistoryTrace]
+        val rule = requireNotNull(nativeFuturesRule(source.registry.product.root))
+        var directory = source
+        var first = source.timeline.first
+        var start = requireNotNull(source.timeline.firstSession)
+        val boundaries = source.timeline.boundaries.toMutableList()
+        val references = mutableListOf<FuturesRollEvidence>()
+        val market = host()
+        val key = key(source, market)
+        while (from < if (frame.isDaily) nativeDateStamp(start.tradingDate) else start.opensAt) {
+            val wanted = first.delivery.step(rule, -1)
+            if (wanted.year < 1970) break
+            val storage = "native-daily-month-v1-$key-${wanted.year}-${wanted.month}"
+            val saved = store.read(storage)?.let { Json.decodeFromString<SavedHistoricalMonth>(it) }
+                ?.takeIf { it.source == market && it.month.delivery == wanted && it.next == first.broker }
+            directory = if (saved == null || directory.registry.contracts.any { it.delivery == wanted }) lookup(directory, wanted)
+                else directory.withMonth(saved.month.copy(tradable = false))
+            val old = directory.registry.contracts.firstOrNull { it.delivery == wanted } ?: break
+            val recorded = known.lastOrNull { it.evidence.boundary.old.broker == old.broker && it.evidence.boundary.next.broker == first.broker }
+            val reusable = recorded?.evidence?.takeIf { saved?.month?.broker == old.broker }
+            val checked = if (reusable != null) Review(saved?.firstLead, reusable) else review(directory, old, first, 0L, false, now())
+            val evidence = checked.evidence ?: break
+            val boundary = evidence.boundary.copy(old = old, next = first)
+            if (boundaries.firstOrNull()?.let { it.effectiveAt <= boundary.effectiveAt } == true) break
+            val lead = checked.firstLead ?: break
+            check(host() == market) { "保存历史月份时行情服务器已变化" }
+            if (reusable == null) store.write(storage, Json.encodeToString(SavedHistoricalMonth(market, old, lead, first.broker)))
+            first = old
+            start = lead
+            boundaries.add(0, boundary)
+            references += evidence.copy(boundary = boundary)
+        }
+        if (first != source.timeline.first) trace?.timelineDecision = "EXTENDED_WITH_ADJACENT_DAILY_CLOSE"
+        return directory.copy(timeline = FuturesTimeline(first, boundaries, start), closeEvidence = source.closeEvidence + references)
+    }
+
+    suspend fun revalidate(directory: NativeTradovateDirectory, effectiveAt: Long): NativeTradovateDirectory {
+        val index = directory.timeline.boundaries.indexOfFirst { it.effectiveAt == effectiveAt }
+        if (index < 0 || effectiveAt > now()) return directory
+        val boundaries = directory.timeline.boundaries.toMutableList()
+        val old = boundaries[index]
+        val since = boundaries.getOrNull(index - 1)?.effectiveAt ?: 0L
+        val result = review(directory, old.old, old.next, since, true, now()).evidence ?: error("日线证据不足，保留已核实换月")
+        boundaries[index] = result.boundary
+        val timeline = directory.timeline.copy(boundaries = boundaries)
+        require(timeline.at(now())?.broker == directory.timeline.at(now())?.broker) { "复核不能改变当前订单月份" }
+        return directory.copy(timeline = timeline, closeEvidence = directory.closeEvidence.filterNot {
+            it.boundary.old.broker == old.old.broker && it.boundary.next.broker == old.next.broker
+        } + result)
     }
 }

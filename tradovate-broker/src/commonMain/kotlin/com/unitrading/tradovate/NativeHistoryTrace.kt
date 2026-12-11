@@ -38,7 +38,7 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
     var rawReturned = 0
     var calendarFiltered = 0
     var unattributed = 0
-    var settlementFiltered = 0
+    var adjustmentFiltered = 0
     var published = 0
     var outcome = "NO_CONFIRMED_ROUTE"
     var rawBars = 0
@@ -47,11 +47,21 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
     var mode: NativeFuturesMode? = null
     var directoryFailure: String? = null
     var timelineDecision: String? = null
-    var settlementSource: String? = null
-    val settlementMissing = linkedSetOf<String>()
+    private val volumeWindows = mutableListOf<JsonObject>()
+    private val extendedMonths = linkedSetOf<Long>()
     val discoveryFailures = linkedMapOf<String, String>()
 
     fun route(id: BrokerFuturesId?) { active = id }
+
+    fun volumeWindow(old: DatedFuturesContract, next: DatedFuturesContract, days: Int, span: CandleHistorySpan) {
+        if (volumeWindows.size >= 128) return
+        volumeWindows += buildJsonObject {
+            put("oldId", old.broker.contractId); put("newId", next.broker.contractId)
+            put("days", days); put("from", historyTime(span.start)); put("until", historyTime(span.end))
+        }
+    }
+
+    fun extendedMonth(month: DatedFuturesContract) { extendedMonths += month.broker.contractId }
 
     fun directory(value: NativeTradovateDirectory, records: List<FuturesRollRecord>, asOf: Long) {
         val sessions = value.calendar.sessions
@@ -82,11 +92,13 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
             }) })
             val ledger = rolls.mapNotNull { roll -> records.lastOrNull { it.evidence.boundary.matches(roll) } }
             val basis = value.timeline.priceBasis(ledger, NativeFuturesMode.BACK_ADJUSTED, asOf)
-            put("settlements", buildJsonArray { for (record in ledger) add(buildJsonObject {
+            put("closeAdjustments", buildJsonArray { for (record in ledger) add(buildJsonObject {
                 val evidence = record.evidence
                 put("old", evidence.old.contract.symbol); put("new", evidence.next.contract.symbol)
                 put("tradeDate", evidence.old.tradingDate.toString())
                 put("source", evidence.old.dataSource); put("revision", record.generation)
+                put("referenceType", evidence.old.type.name); put("oldCloseMicros", evidence.old.price)
+                put("newCloseMicros", evidence.next.price)
                 put("deltaMicros", evidence.difference)
                 put("cumulativeMicros", basis.offset(evidence.old.contract))
             }) })
@@ -119,12 +131,13 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
         put("mode", mode?.name); put("activeContract", active?.symbol); put("activeContractId", active?.contractId)
         put("reference", reference ?: JsonNull); put("bounds", limits ?: JsonNull)
         put("directoryFailure", directoryFailure)
-        put("timelineDecision", timelineDecision); put("settlementSource", settlementSource)
-        put("settlementMissing", JsonArray(settlementMissing.map(::JsonPrimitive)))
+        put("timelineDecision", timelineDecision); put("adjustmentBasis", "DAILY_CLOSE")
+        put("volumeWindows", JsonArray(volumeWindows))
+        put("extended120DayMonthIds", JsonArray(extendedMonths.map(::JsonPrimitive)))
         put("monthFailures", JsonObject(discoveryFailures.mapValues { JsonPrimitive(it.value) }))
         put("mdGetChartSent", requestsSent > 0); put("mdGetChartRequests", requestsSent); put("requestDetails", JsonArray(downloads))
         put("rawReturned", rawReturned); put("rawBars", rawBars); put("pendingBars", pendingBars); put("cachedBars", cachedBars)
-        put("calendarFiltered", calendarFiltered); put("unattributed", unattributed); put("settlementFiltered", settlementFiltered)
+        put("calendarFiltered", calendarFiltered); put("unattributed", unattributed); put("adjustmentFiltered", adjustmentFiltered)
         put("published", published); put("outcome", outcome)
     }
 }

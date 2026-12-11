@@ -55,16 +55,18 @@ data class DatedFuturesContract(
 class FuturesContractRegistry(val product: FuturesProductId, val brokerId: String, val revision: String,
     val checkedAt: Long, val validUntil: Long, contracts: List<DatedFuturesContract>) {
     val contracts = contracts.sortedBy(DatedFuturesContract::quarterIndex)
-    private val names = contracts.associateBy { it.broker.symbol }
+    private val names = contracts.groupBy { it.broker.symbol }
     init {
         require(revision.isNotBlank() && checkedAt < validUntil && contracts.isNotEmpty())
         val first = this.contracts.first()
         require(contracts.all { it.product == product && it.broker.brokerId == brokerId && it.broker.productId == first.broker.productId &&
             it.priceDecimals == first.priceDecimals && it.tickSize == first.tickSize && it.pointValue == first.pointValue && it.currency == first.currency })
-        require(names.size == contracts.size && contracts.distinctBy { it.broker.contractId }.size == contracts.size &&
+        require(contracts.distinctBy { it.broker.contractId }.size == contracts.size &&
             contracts.distinctBy { it.broker.maturityId }.size == contracts.size && contracts.distinctBy { it.quarterIndex }.size == contracts.size)
     }
-    fun bySymbol(symbol: String) = names[symbol]
+    fun bySymbol(symbol: String) = names[symbol]?.let { matches ->
+        matches.singleOrNull() ?: matches.singleOrNull { it.tradable && checkedAt < it.lastTradeAt }
+    }
     fun isFresh(at: Long) = at in checkedAt until validUntil
 }
 

@@ -54,6 +54,11 @@ internal class IndicatorLibrary(
     })
     val settings = current.asStateFlow()
 
+    suspend fun toggleNativeFavorite(kind: IndicatorKind): Boolean = change { settings ->
+        val favorites = settings.favorites
+        settings.copy(favorites = if (kind in favorites) favorites - kind else favorites + kind)
+    }
+
     suspend fun toggleFavorite(scriptId: String): Boolean = change { settings ->
         settings.copy(scripts = settings.scripts.map { if (it.id == scriptId) it.copy(favorite = !it.favorite) else it })
     }
