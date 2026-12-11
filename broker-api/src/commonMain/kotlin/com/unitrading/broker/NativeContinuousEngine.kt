@@ -64,7 +64,7 @@ class NativeFuturesBasis(val active: DatedFuturesContract?, val revision: Long, 
 }
 
 fun FuturesTimeline.priceBasis(records: List<FuturesRollRecord>, mode: NativeFuturesMode, asOf: Long): NativeFuturesBasis {
-    val active = at(asOf)
+    val active = observedContract(asOf)
     if (mode != NativeFuturesMode.BACK_ADJUSTED) return NativeFuturesBasis(active, 0L, null)
     val observed = records.filter { it.pointInTimeAvailableAt <= asOf && it.evidence.boundary.effectiveAt <= asOf }
         .groupBy { it.evidence.boundary.effectiveAt }
@@ -72,7 +72,7 @@ fun FuturesTimeline.priceBasis(records: List<FuturesRollRecord>, mode: NativeFut
     var revision = 0L
     var fingerprint = 0L
     if (active != null) offsets[active.broker] = 0L
-    for (roll in boundaries.asReversed()) {
+    for (roll in observedRolls(asOf).asReversed()) {
         val current = offsets[roll.next.broker] ?: continue
         val row = observed[roll.effectiveAt]?.filter { it.evidence.boundary.matches(roll) }?.maxByOrNull { it.generation } ?: continue
         offsets[roll.old.broker] = checkedAdd(current, row.evidence.difference)

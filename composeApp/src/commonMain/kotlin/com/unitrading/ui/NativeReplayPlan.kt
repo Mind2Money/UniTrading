@@ -8,7 +8,8 @@ internal class NativeReplayPlan(val timeline: FuturesTimeline, private val recor
     val mode: NativeFuturesMode, val calendar: FuturesExchangeCalendar? = null, private val marketSource: String? = null,
     private val rawHistoryRevision: Long? = null) {
     val contracts = listOf(timeline.first) + timeline.boundaries.map { it.next }
-    private val changePoints = (listOf(0L) + timeline.boundaries.map { it.effectiveAt } + contracts.map { it.lastTradeAt } +
+    private val changePoints = (listOf(0L, timeline.firstSession?.opensAt ?: 0L) +
+        timeline.boundaries.flatMap { listOf(it.effectiveAt, maxOf(it.effectiveAt, it.volume?.usableAt ?: 0L)) } + contracts.map { it.lastTradeAt } +
         records.map { maxOf(it.pointInTimeAvailableAt, it.evidence.boundary.effectiveAt) }).distinct().sorted()
     private val bases = changePoints.map { from -> lazy { timeline.priceBasis(records, NativeFuturesMode.BACK_ADJUSTED, from) } }
 
@@ -58,7 +59,7 @@ internal class NativeReplayPlan(val timeline: FuturesTimeline, private val recor
     }
 
     fun display(instrument: Instrument, at: Long): Instrument {
-        val effective = timeline.at(at)
+        val effective = timeline.observedContract(at)
         val (id, revision) = version(at)
         return instrument.copy(tradeSymbol = effective?.broker?.symbol, quoteSymbol = null,
             nativeContinuous = requireNotNull(instrument.nativeContinuous).copy(active = effective?.broker, demoOrders = false,
@@ -66,12 +67,17 @@ internal class NativeReplayPlan(val timeline: FuturesTimeline, private val recor
     }
 
     fun rebase(bars: List<Candle>, frame: Timeframe, at: Long, adjustmentOverride: Boolean? = null): List<Candle> {
-        if (!(adjustmentOverride ?: (mode == NativeFuturesMode.BACK_ADJUSTED))) return bars
+        val unobserved = timeline.boundaries.firstOrNull { it.effectiveAt <= at && (it.volume?.usableAt ?: 0L) > at }
+        val visible = if (unobserved == null) bars else {
+            val cut = if (frame.isDaily) nativeDateStamp(unobserved.tradingDate) else unobserved.effectiveAt
+            bars.subList(0, lowerBound(bars, cut))
+        }
+        if (!(adjustmentOverride ?: (mode == NativeFuturesMode.BACK_ADJUSTED))) return visible
         val basis = basis(at)
         fun owner(bar: Candle) = if (frame.isDaily) timeline.forDate(nativeUtcDate(bar.timeMs)) else timeline.at(bar.timeMs)
-        val start = bars.indexOfFirst { owner(it)?.broker?.let(basis::covers) == true }
+        val start = visible.indexOfFirst { owner(it)?.broker?.let(basis::covers) == true }
         if (start < 0) return emptyList()
-        val suffix = bars.subList(start, bars.size)
+        val suffix = visible.subList(start, visible.size)
         val gap = suffix.indexOfFirst { owner(it)?.broker?.let(basis::covers) != true }
         return object : AbstractList<Candle>() {
             override val size get() = if (gap < 0) suffix.size else gap

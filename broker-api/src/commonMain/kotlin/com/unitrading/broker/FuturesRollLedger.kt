@@ -10,6 +10,11 @@ import kotlinx.serialization.json.Json
 
 enum class FuturesReferencePriceType { DAILY_CLOSE, SETTLEMENT }
 
+/** A provider of dated, same-contract exchange settlements with source and observation evidence. */
+fun interface FuturesSettlementSource {
+    suspend fun quote(contract: DatedFuturesContract, tradingDate: LocalDate): FuturesReferenceQuote?
+}
+
 @Serializable
 data class FuturesReferenceQuote(val contract: BrokerFuturesId, val tradingDate: LocalDate, val type: FuturesReferencePriceType,
     val price: Long, val session: String, val sourceRevision: String, val availableAt: Long, val dataSource: String? = null,
@@ -27,11 +32,14 @@ data class FuturesReferenceQuote(val contract: BrokerFuturesId, val tradingDate:
 
 @Serializable
 data class FuturesRollEvidence(val boundary: FuturesRollBoundary, val old: FuturesReferenceQuote, val next: FuturesReferenceQuote) {
-    val id get() = "${old.contract.brokerId}/${old.contract.productId}/${old.contract.maturityId}/${next.contract.maturityId}/${boundary.effectiveAt}"
+    val id get() = "${old.contract.brokerId}/${old.contract.productId}/${old.contract.maturityId}/${next.contract.maturityId}/${boundary.effectiveAt}/${boundary.policy}/${old.type}"
     val difference get() = checkedAdd(next.price, checkedMultiply(old.price, -1))
     val availableAt get() = maxOf(old.availableAt, next.availableAt)
     init {
-        require(old.contract == boundary.old.broker && next.contract == boundary.next.broker && old.tradingDate == boundary.referenceDate &&
+        val validReferenceDay = if (boundary.volume != null)
+            old.type == FuturesReferencePriceType.SETTLEMENT && old.tradingDate < boundary.tradingDate
+        else old.tradingDate == boundary.referenceDate
+        require(old.contract == boundary.old.broker && next.contract == boundary.next.broker && validReferenceDay &&
             old.tradingDate == next.tradingDate && old.type == next.type && old.session == next.session && old.dataSource == next.dataSource)
         difference
     }
@@ -40,7 +48,8 @@ data class FuturesRollEvidence(val boundary: FuturesRollBoundary, val old: Futur
 @Serializable
 data class FuturesRollRecord(val generation: Long, val evidence: FuturesRollEvidence, val recordedAt: Long,
     val supersedes: Long? = null) {
-    val pointInTimeAvailableAt get() = maxOf(evidence.old.usableAt(supersedes != null), evidence.next.usableAt(supersedes != null))
+    val pointInTimeAvailableAt get() = maxOf(evidence.old.usableAt(supersedes != null), evidence.next.usableAt(supersedes != null),
+        evidence.boundary.volume?.usableAt ?: 0)
 
     init {
         require(generation > 0 && recordedAt >= evidence.availableAt)

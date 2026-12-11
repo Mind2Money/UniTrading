@@ -16,30 +16,40 @@ import kotlin.time.Instant
 
 @Serializable
 data class FuturesRollBoundary(val old: DatedFuturesContract, val next: DatedFuturesContract,
-    val effectiveAt: Long, val tradingDate: LocalDate, val referenceDate: LocalDate, val policy: String, val policyVersion: String) {
+    val effectiveAt: Long, val tradingDate: LocalDate, val referenceDate: LocalDate, val policy: String, val policyVersion: String,
+    val volume: ConfirmedFuturesVolume? = null) {
     init {
         require(old.product == next.product && old.broker.brokerId == next.broker.brokerId && old.broker.productId == next.broker.productId)
         require(old.quarterIndex < next.quarterIndex && effectiveAt in 0 until old.lastTradeAt && effectiveAt < next.lastTradeAt)
         require(referenceDate < tradingDate && policy.isNotBlank() && policyVersion.isNotBlank())
+        require(volume?.let { it.tradingDate == referenceDate && it.availableAt <= effectiveAt && it.newVolume > it.oldVolume } != false)
     }
     fun matches(other: FuturesRollBoundary) = old.broker == other.old.broker && next.broker == other.next.broker &&
         effectiveAt == other.effectiveAt && tradingDate == other.tradingDate && referenceDate == other.referenceDate &&
-        policy == other.policy && policyVersion == other.policyVersion
+        policy == other.policy && policyVersion == other.policyVersion && volume == other.volume
 }
 
-data class FuturesTimeline(val first: DatedFuturesContract, val boundaries: List<FuturesRollBoundary>) {
+data class FuturesTimeline(val first: DatedFuturesContract, val boundaries: List<FuturesRollBoundary>,
+    val firstSession: FuturesExchangeSession? = null) {
     init {
         require(boundaries.firstOrNull()?.old?.let { it == first } != false)
         require(boundaries.zipWithNext().all { (a, b) -> a.next == b.old && a.effectiveAt < b.effectiveAt && a.tradingDate < b.tradingDate })
     }
     fun at(at: Long): DatedFuturesContract? {
+        if (firstSession?.let { at < it.opensAt } == true) return null
         val i = boundaries.binarySearchBy(at, selector = FuturesRollBoundary::effectiveAt)
         return (boundaries.getOrNull(if (i >= 0) i else -i - 2)?.next ?: first).takeIf { at < it.lastTradeAt }
     }
     fun forDate(date: LocalDate): DatedFuturesContract? =
-        (boundaries.lastOrNull { it.tradingDate <= date }?.next ?: first).takeIf { date <= it.expirationDate }
+        (boundaries.lastOrNull { it.tradingDate <= date }?.next ?: first)
+            .takeIf { date <= it.expirationDate && firstSession?.let { start -> date < start.tradingDate } != true }
     fun upcoming(at: Long) = boundaries.firstOrNull { it.effectiveAt > at }
+    fun observedRolls(at: Long): List<FuturesRollBoundary> =
+        boundaries.takeWhile { it.effectiveAt <= at && (it.volume?.usableAt ?: 0L) <= at }
+    fun observedContract(at: Long): DatedFuturesContract? =
+        at(at)?.takeIf { boundaries.none { it.effectiveAt <= at && (it.volume?.usableAt ?: 0L) > at } }
     fun matches(other: FuturesTimeline): Boolean = first.broker == other.first.broker &&
+        firstSession == other.firstSession &&
         boundaries.size == other.boundaries.size && boundaries.zip(other.boundaries).all { (a, b) -> a.matches(b) }
 }
 
@@ -88,20 +98,31 @@ fun fixedTradingDaysRoll(old: DatedFuturesContract, next: DatedFuturesContract,
     return calendar.sessions.getOrNull(expiry - tradingDays)?.let { calendarBoundary(old, next, it, calendar, "FIXED_TRADING_DAYS") }
 }
 
-data class ConfirmedFuturesVolume(val tradingDate: LocalDate, val oldVolume: Long, val newVolume: Long, val availableAt: Long) {
-    init { require(oldVolume >= 0 && newVolume >= 0 && availableAt >= 0) }
+@Serializable
+data class ConfirmedFuturesVolume(val tradingDate: LocalDate, val oldVolume: Long, val newVolume: Long, val availableAt: Long,
+    val observedAt: Long = availableAt) {
+    /** Historical DailyBar data can reconstruct the roll but cannot prove its original publication time. */
+    val usableAt get() = observedAt
+    init { require(oldVolume >= 0 && newVolume >= 0 && availableAt in 0..observedAt) }
 }
 
 fun volumeRoll(old: DatedFuturesContract, next: DatedFuturesContract, calendar: FuturesExchangeCalendar,
-    confirmations: List<ConfirmedFuturesVolume>, consecutiveDays: Int): FuturesRollBoundary? {
+    confirmations: List<ConfirmedFuturesVolume>, consecutiveDays: Int, after: Long = 0L): FuturesRollBoundary? {
     require(consecutiveDays > 0)
     val dates = confirmations.associateBy { it.tradingDate }
     require(dates.size == confirmations.size)
-    return calendar.sessions.indices.asSequence().drop(consecutiveDays).mapNotNull { i ->
-        val session = calendar.sessions[i]
-        val completed = calendar.sessions.subList(i - consecutiveDays, i).all { day ->
-            dates[day.tradingDate]?.let { it.newVolume > it.oldVolume && it.availableAt in day.closesAt..session.opensAt } == true
+    return calendar.sessions.indices.asSequence().drop(consecutiveDays - 1).mapNotNull { i ->
+        val days = calendar.sessions.subList(i - consecutiveDays + 1, i + 1)
+        val evidence = days.map { day ->
+            dates[day.tradingDate]?.takeIf { day.opensAt >= after && it.newVolume > it.oldVolume &&
+                it.availableAt >= day.closesAt && day.closesAt < minOf(old.lastTradeAt, next.lastTradeAt) }
+                ?: return@mapNotNull null
         }
-        if (completed) calendarBoundary(old, next, session, calendar, "CONFIRMED_VOLUME") else null
-    }.firstOrNull()
+        val available = evidence.maxOf { it.availableAt }
+        val session = calendar.sessions.firstOrNull { it.tradingDate > days.last().tradingDate && it.opensAt >= available }
+            ?: return@mapNotNull null
+        if (session.opensAt >= minOf(old.lastTradeAt, next.lastTradeAt)) return@mapNotNull null
+        FuturesRollBoundary(old, next, session.opensAt, session.tradingDate, evidence.last().tradingDate,
+            "VOLUME_ROLL", "${calendar.revision}/volume-v2", evidence.last())
+    }.minWithOrNull(compareBy(FuturesRollBoundary::effectiveAt, { it.volume?.availableAt }, FuturesRollBoundary::referenceDate))
 }
