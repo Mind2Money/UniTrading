@@ -4,6 +4,7 @@ import com.unitrading.broker.CachedCandleHistory
 import com.unitrading.broker.CandleHistorySpan
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.nativeFuturesProduct
 
 private val replayArchiveProducts = setOf("ES", "NQ", "GC", "CL", "MES", "MNQ", "MGC", "MCL")
 
@@ -15,7 +16,8 @@ internal fun Instrument.hasReplayProduct(): Boolean = isContinuous && replayArch
 
 internal fun replayChartPeriodAvailable(symbol: String, frame: Timeframe, minuteReplay: Boolean): Boolean =
     !minuteReplay || !frame.isSeconds &&
-        (frame.seconds < Timeframe.DAY || frame == Timeframe.D1 && replayArchiveProduct(symbol) != null)
+        (frame.seconds < Timeframe.DAY || frame == Timeframe.D1 && replayArchiveProduct(symbol) != null ||
+            nativeFuturesProduct(symbol) != null && frame.seconds in listOf(7 * Timeframe.DAY, 30 * Timeframe.DAY))
 
 internal fun interface ReplayHistoryArchive {
     suspend fun read(symbol: String, frame: Timeframe, priceDecimals: Int, range: CandleHistorySpan): ArchivedReplayHistory

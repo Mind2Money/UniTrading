@@ -60,7 +60,9 @@ internal class PineRealtimeSession(
             bars = sample
             return result
         }
-        val sample = if (executionWindows == null || initialHistoryLimit < availableHistoryLimit)
+        val versionChanged = lastSecurity?.versions?.chart != security?.versions?.chart
+        val sample = if (versionChanged) pineReplaySample(candles, initialHistoryLimit)
+        else if (executionWindows == null || initialHistoryLimit < availableHistoryLimit)
             liveSample(candles, realtime, lastConfirmed, canCarryPrefix = executionWindows == null)
         else pineReplaySample(candles, historyLimit)
         val windows = executionWindows?.let { it.subList(it.size - sample.size, it.size) }
@@ -90,7 +92,7 @@ internal class PineRealtimeSession(
         priorFootprintFeeds = footprintFeeds
         priorFootprintTape = tape
         priorFootprintClock = clock
-        if (context != lastChart) return rebuild(sample, realtime, lastConfirmed, security, windows, context)
+        if (context != lastChart || versionChanged) return rebuild(sample, realtime, lastConfirmed, security, windows, context)
         val requestUpdate = if (script.securityTypes.isEmpty()) SecurityUpdate.UNCHANGED
             else securityUpdate(security, sample, realtime)
         if (changedFootprintHistory || requestUpdate == SecurityUpdate.HISTORY)
@@ -212,8 +214,9 @@ internal class PineRealtimeSession(
         val usesLower = lastRequested.any { it.seconds < timeframe.seconds } || lastCrossRequested.any { it.second.seconds < timeframe.seconds }
         val clockChanged = previous.asOf?.div(1_000L) != next.asOf?.div(1_000L)
         if (previous.regular != next.regular || previous.electronic != next.electronic || previous.replay != next.replay ||
-            previous.replayPartialFrames != next.replayPartialFrames || previous.instruments != next.instruments ||
-            previous.replayCrossPartialFrames != next.replayCrossPartialFrames ||
+            lastRequested.any { (it in previous.replayPartialFrames) != (it in next.replayPartialFrames) } ||
+            lastCrossRequested.any { (it in previous.replayCrossPartialFrames) != (it in next.replayCrossPartialFrames) } ||
+            !previous.versions.matches(next.versions, lastRequested, lastCrossRequested) ||
             (next.replay && previous.usesMappedRequests && previous.asOf != next.asOf) ||
             (usesLower || previous.usesNestedRequests) && clockChanged ||
             previous.nestedRequestsUseChartSource && sample != bars) {
@@ -222,10 +225,14 @@ internal class PineRealtimeSession(
         var update = SecurityUpdate.UNCHANGED
         for (key in lastCrossRequested) {
             if (previous.crossUnavailable[key] != next.crossUnavailable[key]) return SecurityUpdate.HISTORY
+            val symbol = pineSessionFeed(key.first)?.symbol ?: key.first
+            val targetInstrument = next.instruments.firstOrNull { it.symbol == symbol }
+            if (previous.instruments.firstOrNull { it.symbol == symbol }?.pineHistoryInstrument() != targetInstrument?.pineHistoryInstrument())
+                return SecurityUpdate.HISTORY
             val before = previous.crossFeeds[key]
             val after = next.crossFeeds[key]
             if (before == after) continue
-            val targetInstrument = next.instruments.firstOrNull { it.symbol == key.first } ?: return SecurityUpdate.HISTORY
+            if (targetInstrument == null) return SecurityUpdate.HISTORY
             val frame = key.second
             if (!live || !open || !realtime || next.replay || usesLower || previous.usesNestedRequests ||
                 usesFootprint || script.usesWallClock || executionFrame != null || sample.size != bars.size ||

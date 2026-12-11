@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.unitrading.chart.pine.pineSessionFeed
 import com.unitrading.chart.pine.PineInputAnchor
+import com.unitrading.chart.pine.PineHistoryVersions
 import com.unitrading.chart.indicatorTitle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -1129,7 +1130,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             (frame.seconds < Timeframe.DAY || frame == sourceFrame || cellRegular && frame.seconds == Timeframe.DAY) &&
                             (!electronic || Timeframe.HOUR % sourceFrame.seconds == 0) &&
                             (!cellRegular || sourceFrame == chartSessionSource(instrument.symbol, frame, true))
-                        val brokerFrame = chartSessionSource(instrument.symbol, frame, cellRegular)
+                        val brokerFrame = if (native != null && !cellRegular && frame.isDaily) Timeframe.D1
+                            else chartSessionSource(instrument.symbol, frame, cellRegular)
                         val dayMs = Timeframe.D1.millis
                         val firstDaily = window?.let { it.firstDaily ?: it.bounds.start / dayMs * dayMs }
                         val dailyStart = firstDaily?.let { maxOf(it, product.bars.first().timeMs / dayMs * dayMs - 93 * dayMs) }
@@ -1190,9 +1192,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     }
                                 }
                                 daily?.let { data ->
-                                    val closed = replayCompletedBrokerBars(data.candles, Timeframe.D1, replayEnd, true, symbol)
-                                    val displayed = requireNotNull(other.native).rebase(closed, Timeframe.D1, replayEnd, feed?.backAdjusted)
-                                    replaySecurityDailyBars(displayed, raw, symbol, replayEnd)
+                                    val plan = requireNotNull(other.native)
+                                    val closed = plan.completed(data.candles, Timeframe.D1, replayEnd)
+                                    val displayed = plan.rebase(closed, Timeframe.D1, replayEnd, feed?.backAdjusted)
+                                    replaySecurityDailyBars(displayed, raw, symbol, replayEnd, plan.calendar)
                                 }
                             } else runCatching {
                                 replayChartBars(raw, raw.lastIndex, sourceFrame, target, symbol, targetRegular, electronicTarget)
@@ -1249,9 +1252,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                         pineUnavailable[target] = history.warning ?: "回放日线读取失败"
                                     else {
                                         val closed = if (native == null) history.candles else native.rebase(
-                                            replayCompletedBrokerBars(history.candles, Timeframe.D1, replayEnd, true, instrument.symbol),
+                                            native.completed(history.candles, Timeframe.D1, replayEnd),
                                             Timeframe.D1, replayEnd)
-                                        val daily = replaySecurityDailyBars(closed, pineRevealed, instrument.symbol, replayEnd)
+                                        val daily = replaySecurityDailyBars(closed, pineRevealed, instrument.symbol, replayEnd, native?.calendar)
                                         if (daily == null) pineUnavailable[target] = "回放当前日线缺少开盘前数据，请先向左加载历史"
                                         else { pineFeeds[target] = daily; pinePartial.add(target) }
                                     }
@@ -1269,10 +1272,12 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 replayChartBars(revealed, revealed.lastIndex, sourceFrame, frame, instrument.symbol, cellRegular, electronic)
                             }.getOrElse { emptyList() }
                             else {
-                                val raw = replayCompletedBrokerBars(brokerBars, brokerFrame, replayEnd, electronicFutures, instrument.symbol)
+                                val raw = native?.completed(brokerBars, brokerFrame, replayEnd)
+                                    ?: replayCompletedBrokerBars(brokerBars, brokerFrame, replayEnd, electronicFutures, instrument.symbol)
                                 val completed = native?.rebase(raw, brokerFrame, replayEnd) ?: raw
                                 if (cellRegular && frame.seconds <= Timeframe.DAY)
                                     runCatching { chartSessionCandles(completed, instrument.symbol, frame, true).first }.getOrElse { emptyList() }
+                                else if (native != null && brokerFrame == Timeframe.D1 && frame.isDaily) native.calendarBars(completed, frame)
                                 else completed
                             }
                         }
@@ -1296,6 +1301,16 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         val shown = remember(visible, olderHistory?.older) {
                             if (visible.isEmpty()) visible else olderHistory?.displayed(visible) ?: visible
                         }
+                        val replayVersions = PineHistoryVersions(
+                            native?.historyVersion(instrument.symbol, replayEnd, product.historyRevision, shown.isNotEmpty()),
+                            pineFrames.mapNotNull { period -> native?.historyVersion(instrument.symbol, replayEnd,
+                                product.historyRevision, !pineFeeds[period].isNullOrEmpty())?.let { period to it } }.toMap(),
+                            pineCrossRequests.mapNotNull { target ->
+                                val feed = pineSessionFeed(target.first)
+                                val series = products.firstOrNull { it.instrument.symbol == (feed?.symbol ?: target.first) }
+                                series?.native?.historyVersion(series.instrument.symbol, replayEnd, series.historyRevision,
+                                    !pineCrossFeeds[target].isNullOrEmpty(), feed?.backAdjusted)?.let { target to it }
+                            }.toMap())
                         val requestEarlier by rememberUpdatedState { loadEarlier(product) }
                         val earlier: ((Long) -> Unit)? = if (window != null && useSource)
                             remember(product) { { _: Long -> requestEarlier() } }
@@ -1360,7 +1375,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     onNeedEarlierHistory = earlier, historyNotice = rollNotice ?: if (window != null && useSource) product.earlierNotice else olderHistory?.notice,
                                     replayAxisSession = "$recordId:$cellRegular",
                                     pineReplayTime = replayEnd,
-                                    nativeHistoryVersions = products.mapNotNull { track -> track.native?.version(replayEnd)?.let { track.instrument.symbol to it } }.toMap(),
+                                    pineHistoryVersions = replayVersions,
                                     nativeRolls = native?.timeline?.boundaries?.filter { it.effectiveAt <= replayEnd }.orEmpty(),
                                     pineSecurityFeeds = pineFeeds, pineReplayPartialFrames = pinePartial, pineUnavailableFrames = pineUnavailable,
                                     pineLibraries = pineLibraries,

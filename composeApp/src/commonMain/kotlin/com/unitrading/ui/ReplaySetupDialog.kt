@@ -385,7 +385,8 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                                             val timeline = requireNotNull(after.timeline) { "$symbol 缺少经验证的月份时间线" }
                                             val mode = if (instrument.nativeContinuous?.backAdjusted == true) NativeFuturesMode.BACK_ADJUSTED
                                                 else NativeFuturesMode.UNADJUSTED
-                                            NativeReplayPlan(timeline, requireNotNull(nativeProvider).nativeRollRecords(symbol), mode)
+                                            val provider = requireNotNull(nativeProvider)
+                                            NativeReplayPlan(timeline, provider.nativeRollRecords(symbol), mode, provider.nativeCalendar(symbol), after.marketSource)
                                                 .also { it.checkPage(before) }
                                         } else null
                                         val firstDaily = if (coverage[symbol] != null) nativeDateStamp(nativeUtcDate(from)) else cache.firstDaily(symbol)

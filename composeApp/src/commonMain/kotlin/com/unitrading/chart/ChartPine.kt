@@ -19,6 +19,7 @@ import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.MAX_PINE_BARS
 import com.unitrading.chart.pine.PineChartContext
 import com.unitrading.chart.pine.PineException
+import com.unitrading.chart.pine.PineHistoryVersions
 import com.unitrading.chart.pine.PinePlot
 import com.unitrading.chart.pine.PinePriceScale
 import com.unitrading.chart.pine.PineResult
@@ -27,6 +28,7 @@ import com.unitrading.chart.pine.PineSecurityContext
 import com.unitrading.chart.pine.PineSecurityPending
 import com.unitrading.chart.pine.PineTargetCache
 import com.unitrading.chart.pine.pineCompileCache
+import com.unitrading.chart.pine.pineHistoryInstrument
 import com.unitrading.chart.pine.pinePriceFactor
 import com.unitrading.chart.pine.pineReplaySample
 import com.unitrading.chart.pine.pineSecurityWindow
@@ -47,12 +49,17 @@ import kotlin.math.roundToLong
 
 internal data class ChartPineRun(val result: PineResult? = null, val error: String? = null,
     val candles: List<Candle> = emptyList(), val requests: Set<Timeframe> = emptySet(),
-    val crossRequests: Set<Pair<String, Timeframe>> = emptySet())
+    val crossRequests: Set<Pair<String, Timeframe>> = emptySet(), val versions: PineHistoryVersions = PineHistoryVersions(),
+    val replayClock: Long? = null) {
+    fun currentFor(input: ChartPineInput, replay: Boolean) = (!replay || replayClock == input.clock) &&
+        versions.matches(input.versions, requests, crossRequests)
+}
 internal data class ChartPineInput(val bars: List<Candle>, val confirmed: Boolean, val live: Boolean,
     val feeds: Map<Timeframe, List<Candle>>, val clock: Long?, val replayPartialFrames: Set<Timeframe>, val unavailable: Map<Timeframe, String>,
     val crossInstruments: List<Instrument>, val crossFeeds: Map<Pair<String, Timeframe>, List<Candle>>,
     val crossUnavailable: Map<Pair<String, Timeframe>, String>, val warmup: List<Candle>, val tape: OrderFlowSnapshot?,
-    val replayCrossPartialFrames: Set<Pair<String, Timeframe>>, val chart: PineChartContext)
+    val replayCrossPartialFrames: Set<Pair<String, Timeframe>>, val chart: PineChartContext,
+    val versions: PineHistoryVersions = PineHistoryVersions())
 
 internal val LocalChartPineState = staticCompositionLocalOf<ChartPineState?> { null }
 
@@ -79,7 +86,8 @@ internal class ChartPineState(private val scope: CoroutineScope) {
     }
 
     fun submit(context: Context, scripts: List<Script>, active: Set<String>, input: ChartPineInput) {
-        if (scripts.isEmpty()) {
+        val enabled = scripts.filter { it.id in active }
+        if (enabled.isEmpty()) {
             if (updates != null) clear()
             return
         }
@@ -88,23 +96,23 @@ internal class ChartPineState(private val scope: CoroutineScope) {
             current.value = Snapshot(context)
         }
         val feed = updates ?: MutableStateFlow(input).also { updates = it }
-        if (currentScripts != scripts) {
-            val removed = jobs.keys - scripts.toSet()
+        if (currentScripts != enabled) {
+            val removed = jobs.keys - enabled.toSet()
             if (removed.isNotEmpty()) {
                 removed.forEach { jobs.remove(it)?.cancel() }
                 current.update { it.copy(workers = it.workers - removed) }
             }
-            currentScripts = scripts
+            currentScripts = enabled
         }
         val previous = feed.value
         // Replay always uses the data up to its current clock, including after a restart.
         feed.value = if (context.replay != null) input else input.copy(
-            feeds = retainPendingFeeds(input.feeds, previous.feeds),
-            crossFeeds = retainPendingFeeds(input.crossFeeds, previous.crossFeeds),
-            warmup = input.warmup.ifEmpty { previous.warmup },
+            feeds = retainPendingFeeds(input.feeds, previous.feeds) { input.versions.local[it] == previous.versions.local[it] },
+            crossFeeds = retainPendingFeeds(input.crossFeeds, previous.crossFeeds) { input.versions.cross[it] == previous.versions.cross[it] },
+            warmup = input.warmup.ifEmpty { previous.warmup.takeIf { input.versions.chart == previous.versions.chart }.orEmpty() },
         )
-        for (script in scripts) {
-            if (script.id !in active || script in jobs) continue
+        for (script in enabled) {
+            if (script in jobs) continue
             val job = scope.launch(start = CoroutineStart.LAZY) { run(context, script, feed, coroutineContext[Job]!!) }
             jobs[script] = job
             current.update { it.copy(workers = it.workers + (script to Worker(owner = job))) }
@@ -127,7 +135,8 @@ internal class ChartPineState(private val scope: CoroutineScope) {
                     definition.inputs, checkCancelled = { job.ensureActive() })
             }
         } catch (error: PineException) {
-            publish(Worker(run = ChartPineRun(error = error.message)))
+            val input = feed.value
+            publish(Worker(run = ChartPineRun(error = error.message, versions = input.versions, replayClock = input.clock)))
             return
         }
         val limit = session.historyLimit
@@ -142,9 +151,10 @@ internal class ChartPineState(private val scope: CoroutineScope) {
                     val security = PineSecurityContext(input.feeds, context.regular, context.electronic, context.replay != null, input.clock,
                         input.replayPartialFrames, input.unavailable, instruments = input.crossInstruments,
                         crossFeeds = input.crossFeeds, crossUnavailable = input.crossUnavailable, footprintTape = input.tape,
-                        targetCache = targetCache, replayCrossPartialFrames = input.replayCrossPartialFrames)
+                        targetCache = targetCache, replayCrossPartialFrames = input.replayCrossPartialFrames, versions = input.versions)
                     fun outcome(result: PineResult? = null, message: String? = null) =
-                        ChartPineRun(result, message, session.evaluatedBars, security.requested.toSet(), security.crossRequested.toSet())
+                        ChartPineRun(result, message, session.evaluatedBars, security.requested.toSet(), security.crossRequested.toSet(),
+                            input.versions, input.clock.takeIf { context.replay != null })
                     try {
                         outcome(session.update(history, input.live, input.confirmed, security, chart = input.chart))
                     } catch (pending: PineSecurityPending) {
@@ -155,14 +165,14 @@ internal class ChartPineState(private val scope: CoroutineScope) {
                     }
                 }
             }
-            publish(worker.copy(run = next))
+            if (next.currentFor(feed.value, context.replay != null)) publish(worker.copy(run = next))
         }
     }
 }
 
-private fun <K> retainPendingFeeds(incoming: Map<K, List<Candle>>, previous: Map<K, List<Candle>>): Map<K, List<Candle>> =
+internal fun <K> retainPendingFeeds(incoming: Map<K, List<Candle>>, previous: Map<K, List<Candle>>, sameVersion: (K) -> Boolean): Map<K, List<Candle>> =
     if (incoming.values.none { it.isEmpty() }) incoming
-    else incoming.mapValues { (key, bars) -> bars.ifEmpty { previous[key].orEmpty() } }
+    else incoming.mapValues { (key, bars) -> bars.ifEmpty { if (sameVersion(key)) previous[key].orEmpty() else emptyList() } }
 
 @Composable
 internal fun rememberChartPine(
@@ -179,14 +189,15 @@ internal fun rememberChartPine(
     libraries: Map<String, String> = emptyMap(),
     replayCrossPartialFrames: Set<Pair<String, Timeframe>> = emptySet(),
     chartContext: PineChartContext = PineChartContext.wholeFeed(candles),
+    versions: PineHistoryVersions = PineHistoryVersions(),
 ): Map<String, ChartPineRun> {
-    val context = ChartPineState.Context(marketDataSource, instrument, timeframe, chartForeground, chartBackground, sessionKey, regular, electronic)
+    val context = ChartPineState.Context(marketDataSource, instrument.pineHistoryInstrument(), timeframe, chartForeground, chartBackground, sessionKey, regular, electronic)
     val scripts = remember(settings, libraries) { settings.filter { it.kind == IndicatorKind.PINE }.map { config ->
         val source = config.pineSource ?: DEFAULT_PINE_SOURCE
         ChartPineState.Script(config.id, source, config.pineInputs, libraries.takeIf { source.contains("import") }.orEmpty())
     } }
     val input = ChartPineInput(candles, lastBarConfirmed, realtime, securityFeeds, asOf, replayPartialFrames, unavailable,
-        crossInstruments, crossFeeds, crossUnavailable, warmup, footprintTape, replayCrossPartialFrames, chartContext)
+        crossInstruments, crossFeeds, crossUnavailable, warmup, footprintTape, replayCrossPartialFrames, chartContext, versions)
     val localScope = rememberCoroutineScope()
     val state = LocalChartPineState.current ?: remember(localScope) { ChartPineState(localScope) }
     val snapshot by state.snapshot.collectAsState()
@@ -208,7 +219,9 @@ internal fun rememberChartPine(
         reportWarmup?.invoke(historyLimit.takeIf { it > MAX_PINE_BARS } ?: 0)
         reportFootprint?.invoke(needsFootprint)
     }
-    return runs
+    return runs.mapValues { (_, run) ->
+        if (run.currentFor(input, sessionKey != null)) run else run.copy(result = null, error = "正在重算当前行情版本的指标")
+    }
 }
 
 /** The displayed feed is authoritative where it overlaps a warm-up fetch. */

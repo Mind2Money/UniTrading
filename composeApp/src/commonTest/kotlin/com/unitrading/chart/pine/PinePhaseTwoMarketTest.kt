@@ -6,6 +6,8 @@ import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.broker.BrokerFuturesId
 import com.unitrading.broker.NativeContinuousStatus
 import com.unitrading.broker.NativeRollPhase
+import com.unitrading.broker.NativeHistoryVersion
+import com.unitrading.broker.NativeFuturesMode
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
@@ -28,6 +30,39 @@ class PinePhaseTwoMarketTest {
     private fun candle(time: Long, close: Long) = Candle(time, close, close + 50, close - 50, close, 10)
     private fun compile(code: String) = compilePine("//@version=6\nindicator(\"Phase 2 market\", overlay=true)\n" + code.trimIndent())
     private val chart = List(7) { candle(anchor + it * frame.millis, 550_000L + it * 25) }
+
+    @Test fun onlyTheRequestedMarketRevisionResetsAnMtfCheckpointEvenAtIdenticalPrices() {
+        val script = compile("""
+            count() =>
+                varip int n = 0
+                if barstate.isnew
+                    n := 0
+                n += 1
+                n
+            plot(request.security("MNQZ6", "5", count()))
+        """)
+        val period = Timeframe.M5
+        val key = mnq.symbol to period
+        val unused = "ES1!" to period
+        val rows = listOf(candle(anchor, 2_460_000), candle(anchor + period.millis, 2_460_100))
+        fun stamp(symbol: String, rev: Long, ready: Boolean = true) = NativeHistoryVersion(symbol, 2027, rev,
+            NativeFuturesMode.BACK_ADJUSTED, ready)
+        val cache = PineTargetCache()
+        val runtime = PineRealtimeSession(script, mes, frame, 0, 0, emptyMap())
+        fun context(wanted: Long, other: Long, step: Long, ready: Boolean = true, targets: PineTargetCache = cache) = PineSecurityContext(emptyMap(),
+            asOf = chart.last().timeMs + step, instruments = listOf(mes, mnq), crossFeeds = mapOf(key to rows), targetCache = targets,
+            versions = PineHistoryVersions(cross = mapOf(key to stamp(mnq.symbol, wanted, ready), unused to stamp(unused.first, other))))
+        val before = assertNotNull(runtime.update(chart, true, false, context(1, 1, 1_000)))
+        val same = assertNotNull(runtime.update(chart, true, false, context(1, 2, 2_000)))
+        assertTrue(before === same)
+        val oldMisses = cache.misses
+        assertFailsWith<PineSecurityPending> { runtime.update(chart, true, false, context(2, 2, 3_000, false)) }
+        val rebuilt = assertNotNull(runtime.update(chart, true, false, context(2, 2, 4_000)))
+        val restarted = assertNotNull(PineRealtimeSession(script, mes, frame, 0, 0, emptyMap())
+            .update(chart, true, false, context(2, 2, 4_000, targets = PineTargetCache())))
+        assertTrue(cache.misses > oldMisses)
+        assertEquals(restarted.plots.single().values.toList(), rebuilt.plots.single().values.toList())
+    }
 
     @Test fun timeAndPriceInputsPairAndReloadAcrossAnAnchorEdit() = runTest {
         val script = compile("""

@@ -63,6 +63,7 @@ import com.unitrading.app.ChartStyle
 import com.unitrading.app.TradingDayDividerSettings
 import com.unitrading.chart.drawing.*
 import com.unitrading.chart.pine.PineChartContext
+import com.unitrading.chart.pine.PineHistoryVersions
 import com.unitrading.chart.pine.PineChartType
 import com.unitrading.chart.pine.pinePriceFactor
 import com.unitrading.ui.*
@@ -336,7 +337,7 @@ fun TradingChart(
     val pineClock = chrome.pineReplayTime ?: quote?.timeMs
     val pineConfirmed = pineLastBarConfirmed(candles.lastOrNull(), timeframe, pineClock, pineRealtime,
         instrument, chrome.regularSession, chrome.pineElectronicSession)
-    val pineFrame = if (rangeBars == null) rememberChartPine(Triple(marketDataSource, chrome.pineHistoryRevision, chrome.nativeHistoryVersions), instrument, timeframe, configuredIndicators, activePineIds, candles,
+    val pineFrame = if (rangeBars == null) rememberChartPine(Triple(marketDataSource, chrome.pineHistoryRevision, chrome.pineHistoryVersions.chart), instrument, timeframe, configuredIndicators, activePineIds, candles,
         colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed, pineRealtime, chrome.replayAxisSession,
         chrome.pineSecurityFeeds, chrome.regularSession, chrome.pineElectronicSession,
         pineClock, chrome.pineReplayPartialFrames, chrome.pineUnavailableFrames, chrome.onPineSecurityRequests,
@@ -344,7 +345,7 @@ fun TradingChart(
         chrome.pineWarmup, chrome.onPineWarmupRequest, chrome.pineFootprintTape, chrome.onPineFootprintRequest,
         chrome.pineLibraries, chrome.pineReplayCrossPartialFrames,
         PineChartContext(if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) PineChartType.HEIKIN_ASHI else PineChartType.STANDARD,
-            visible.firstOrNull()?.timeMs, visible.lastOrNull()?.timeMs)) else {
+            visible.firstOrNull()?.timeMs, visible.lastOrNull()?.timeMs), chrome.pineHistoryVersions) else {
         val state = LocalChartPineState.current
         SideEffect { state?.clear() }
         emptyMap()
@@ -1871,7 +1872,7 @@ class ChartChrome(
     /** Order accounts can change while the chart uses the same market feed. */
     val marketDataSource: BrokerPlugin? = null,
     val pineHistoryRevision: Long = 0,
-    val nativeHistoryVersions: Map<String, Pair<Long, Long>> = emptyMap(),
+    val pineHistoryVersions: PineHistoryVersions = PineHistoryVersions(),
     val nativeRolls: List<FuturesRollBoundary> = emptyList(),
     /** Additional charts keep their viewport separate, even for the same instrument and interval. */
     val chartViewId: String? = null,

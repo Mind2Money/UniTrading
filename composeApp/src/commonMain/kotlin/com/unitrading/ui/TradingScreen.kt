@@ -70,6 +70,7 @@ import com.unitrading.chart.RangeIntervalOptions
 import com.unitrading.chart.TradingChart
 import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.PineInputAnchor
+import com.unitrading.chart.pine.PineHistoryVersions
 import com.unitrading.chart.pine.pineSessionFeed
 import com.unitrading.tradovate.TradovateLogin
 import kotlinx.coroutines.CancellationException
@@ -97,8 +98,9 @@ private class CandleSnapshotKey(private val candles: List<Candle>) {
     override fun equals(other: Any?) = other is CandleSnapshotKey && candles === other.candles
     override fun hashCode() = 0
 }
-private class SessionResult(val candles: List<Candle>, val notice: String?)
-private data class TabHistoryKey(val symbol: String, val timeframe: Timeframe, val regular: Boolean, val revision: Long, val nativeGeneration: Long?)
+private class SessionResult(val candles: List<Candle>, val notice: String?, val version: NativeHistoryVersion? = null)
+private data class TabHistoryKey(val symbol: String, val timeframe: Timeframe, val regular: Boolean, val revision: Long,
+    val nativeVersion: NativeHistoryVersion?)
 
 private class OpenChartData(val pine: ChartPineState) {
     var history: Pair<TabHistoryKey, DesktopOlderHistory>? = null
@@ -124,20 +126,23 @@ private fun displayedChartHistory(feed: BrokerPlugin, symbol: String, timeframe:
         }
     }
     val source = chartSessionSource(symbol, timeframe, regular)
-    val raw = remember(feed, symbol, source, revision, backAdjusted) {
-        if (native != null && backAdjusted != null) native.nativeChartBars(symbol, source,
-            if (backAdjusted) NativeFuturesMode.BACK_ADJUSTED else NativeFuturesMode.UNADJUSTED)
-        else feed.history(symbol, source)
+    val current = remember(feed, symbol, source, revision, backAdjusted) {
+        val mode = if ((backAdjusted ?: native?.nativeStatus(symbol)?.backAdjusted) == true)
+            NativeFuturesMode.BACK_ADJUSTED else NativeFuturesMode.UNADJUSTED
+        val snapshot = native?.nativeChartSnapshot(symbol, source, mode)
+        if (snapshot != null) SessionResult(snapshot.candles, snapshot.notice, snapshot.version)
+        else SessionResult(feed.history(symbol, source), native?.nativeChartNotice(symbol, source))
     }
-    if (!regular) return SessionResult(raw, native?.nativeChartNotice(symbol, source))
+    if (!regular || current.version?.ready == false) return current
     return key(feed, symbol, timeframe) {
-        val result by produceState(SessionResult(emptyList(), null), CandleSnapshotKey(raw)) {
+        val result by produceState(SessionResult(emptyList(), null), CandleSnapshotKey(current.candles), current.version) {
             val (bars, notice) = withContext(Dispatchers.Default) {
-                chartSessionCandles(raw, symbol, timeframe, true) { coroutineContext.ensureActive() }
+                chartSessionCandles(current.candles, symbol, timeframe, true) { coroutineContext.ensureActive() }
             }
-            value = SessionResult(bars, notice)
+            value = SessionResult(bars, notice, current.version)
         }
-        SessionResult(result.candles, native?.nativeChartNotice(symbol, source) ?: result.notice)
+        if (result.version != current.version) SessionResult(emptyList(), "正在重建常规时段行情", current.version?.copy(ready = false))
+        else SessionResult(result.candles, current.notice ?: result.notice, result.version)
     }
 }
 
@@ -1607,22 +1612,20 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val regularSession = rangeTicks == null && chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
                     val sessionResult = if (rangeBars == null) displayedChartHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, sourceMarket.revision)
                     else SessionResult(remember(rangeBars) { rangeBars.map(RangeCandle::asCandle) }, rangeNotice)
-                    val pineSecurityFeeds = pineSecurityRequests[chartId].orEmpty().sortedBy { it.seconds }.associateWith { frame ->
-                        key(frame) { displayedChartHistory(chartFeed, shownInstrument.symbol, frame, regularSession, sourceMarket.revision).candles }
+                    val localSecurity = pineSecurityRequests[chartId].orEmpty().sortedBy { it.seconds }.associateWith { frame ->
+                        key(frame) { displayedChartHistory(chartFeed, shownInstrument.symbol, frame, regularSession, sourceMarket.revision) }
                     }
-                    val pineCrossFeeds = pineCrossRequests[chartId].orEmpty().associateWith { (request, frame) ->
+                    val crossSecurity = pineCrossRequests[chartId].orEmpty().associateWith { (request, frame) ->
                         val feed = pineSessionFeed(request)
                         key(request, frame) { displayedChartHistory(chartFeed, feed?.symbol ?: request, frame,
-                            feed?.regular ?: regularSession, sourceMarket.revision, feed?.backAdjusted).candles }
+                            feed?.regular ?: regularSession, sourceMarket.revision, feed?.backAdjusted) }
                     }
-                    val nativeVersions = (pineCrossRequests[chartId].orEmpty().map { (request, _) ->
-                        pineSessionFeed(request)?.symbol ?: request
-                    } + shownInstrument.symbol).distinct().mapNotNull { name ->
-                        nativeMarket?.nativeStatus(name)?.let { name to (it.generation to it.historyRevision) }
-                    }.toMap()
+                    val pineVersions = PineHistoryVersions(sessionResult.version,
+                        localSecurity.mapNotNull { (period, value) -> value.version?.let { period to it } }.toMap(),
+                        crossSecurity.mapNotNull { (target, value) -> value.version?.let { target to it } }.toMap())
                     val historyKey = TabHistoryKey(shownInstrument.symbol, shownTimeframe, regularSession, resetRevision,
-                        shownInstrument.nativeContinuous?.generation)
-                    val olderHistory = if (rangeBars != null) null else remember(chartData, historyKey) {
+                        sessionResult.version)
+                    val olderHistory = if (rangeBars != null || sessionResult.version?.ready == false) null else remember(chartData, historyKey) {
                         chartData.history?.takeIf { it.first == historyKey }?.second
                             ?: DesktopOlderHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, scope,
                                 useCache = cacheProvider == CandleCacheProvider.TRADOVATE, writeCache = { span, bars, regular ->
@@ -1777,9 +1780,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             regularSession = regularSession,
                             marketDataSource = chartFeed,
                             pineHistoryRevision = resetRevision,
-                            nativeHistoryVersions = nativeVersions,
+                            pineHistoryVersions = pineVersions,
                             nativeRolls = nativeMarket?.nativeTimeline(shownInstrument.symbol)?.boundaries.orEmpty(),
-                            pineSecurityFeeds = pineSecurityFeeds,
+                            pineSecurityFeeds = localSecurity.mapValues { it.value.candles },
                             pineLibraries = pineLibraries,
                             pineWarmup = pineWarmup,
                             onPineWarmupRequest = { limit ->
@@ -1790,7 +1793,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 if (enabled) pineFootprintCharts[chartId] = true else pineFootprintCharts.remove(chartId)
                             },
                             pineCrossInstruments = catalog.instruments,
-                            pineCrossFeeds = pineCrossFeeds,
+                            pineCrossFeeds = crossSecurity.mapValues { it.value.candles },
                             onPineCrossRequests = { requests ->
                                 if (pineCrossRequests[chartId].orEmpty() != requests) {
                                     if (requests.isEmpty()) pineCrossRequests.remove(chartId) else pineCrossRequests[chartId] = requests

@@ -11,11 +11,25 @@ import kotlinx.coroutines.Job
 
 /** The loaded pages for a product are shared by its chart cells. Only advancing the replay updates its mark. */
 internal class ReplaySeries(val instrument: Instrument, val initialBars: List<Candle>, val window: ReplayMinuteWindow?) {
-    var bars by mutableStateOf(initialBars)
+    private var loadedBars by mutableStateOf(initialBars)
+    var historyRevision by mutableStateOf(0L)
+        private set
+    var bars: List<Candle>
+        get() = loadedBars
+        set(value) {
+            if (loadedBars !== value) historyRevision++
+            loadedBars = value
+        }
     var mark by mutableStateOf<Candle?>(null)
     var moreAhead by mutableStateOf(window?.after?.hasMore == true)
         private set
-    var earlier by mutableStateOf(emptyList<Candle>())
+    private var earlierBars by mutableStateOf(emptyList<Candle>())
+    var earlier: List<Candle>
+        get() = earlierBars
+        set(value) {
+            if (earlierBars !== value) historyRevision++
+            earlierBars = value
+        }
     var earlierNotice by mutableStateOf<String?>(null)
     var earlierExhausted = false
     var earlierJob: Job? = null
