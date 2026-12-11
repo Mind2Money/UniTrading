@@ -5,7 +5,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 
 /** Completed requests and the largest number of decoded bars in a single broker reply or history subscription. */
-data class HistoricalRequestStatistics(val requests: Int, val largestReply: Int)
+data class HistoricalRequestStatistics(val requests: Int, val largestReply: Int,
+    val cachedBars: Int = 0, val downloadedBars: Int = 0)
 
 enum class HistoricalRangeStatus {
     COMPLETE,

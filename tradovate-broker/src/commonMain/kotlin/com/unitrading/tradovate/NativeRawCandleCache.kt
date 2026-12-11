@@ -130,10 +130,12 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
             }
             val gaps = if (refresh) listOf(span) else rawMissingSpans(span, saved.coverage)
             var rows = saved.candles.inSpan(span).filter { confirmed(key, calendar, it, time) }
+            val cachedBars = rows.size
             val warnings = linkedSetOf<String>()
             var complete = true
             var requests = 0
             var largestReply = 0
+            var downloadedBars = 0
             try {
                 for (gap in gaps) {
                     val response = try { download(contract, frame, gap.start, gap.end) }
@@ -143,6 +145,7 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                     response.warning?.let(warnings::add)
                     // Never archive a forming candle, even if the broker returned it on the historical channel.
                     val received = response.candles.inSpan(gap)
+                    downloadedBars += received.size
                     val valid = received.filter { confirmed(key, calendar, it, time) }
                     val firstOpen = received.firstOrNull { !confirmed(key, calendar, it, time) }?.timeMs ?: gap.end
                     val unconfirmedAt = if (frame.isDaily) {
@@ -188,7 +191,7 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                 changes.event()?.let(historyChanged)
             }
             val warning = warnings.joinToString("；").ifEmpty { null }
-            val stats = HistoricalRequestStatistics(requests, largestReply)
+            val stats = HistoricalRequestStatistics(requests, largestReply, cachedBars, downloadedBars)
             NativeRawSlice(HistoricalRangeResult(rows, warning, complete && rows.isNotEmpty(), stats),
                 "${key.provenance}:${saved.sourceRevision}:${rows.hashCode()}")
         }

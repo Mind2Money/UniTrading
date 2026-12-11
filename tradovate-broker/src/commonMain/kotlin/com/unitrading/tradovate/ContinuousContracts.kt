@@ -179,6 +179,12 @@ internal fun dailyVolumeRange(session: CompletedSession) = buildJsonObject {
     // A last-N limit can replace this window with the still-forming current bar.
 }
 
+internal fun completedBarVolume(bar: JsonObject): Long? {
+    fun count(key: String): Long? = decimalUnits(bar.str(key), 6)
+        ?.takeIf { it >= 0 && it % 1_000_000 == 0L }?.div(1_000_000)
+    return checkedAdd(count("upVolume") ?: return null, count("downVolume") ?: return null)
+}
+
 /** Collects a fixed-date history. Only RealTime with explicit history end may imply zero volume. */
 internal class DailyVolumeHistory(private val day: Long, private val allowEmpty: Boolean = false, private val requireClose: Boolean = false) {
     val result = CompletableDeferred<Long>()
@@ -210,12 +216,7 @@ internal class DailyVolumeHistory(private val day: Long, private val allowEmpty:
                 // Shared history/realtime channels can deliver the still-forming daily bar.
                 // Its presence and volume say nothing about the completed date's ranking.
                 if (date > dailyBarTimestamp(day)) continue
-                fun count(key: String): Long {
-                    val value = requireNotNull(decimalUnits(bar.str(key), 6)) { "日成交量缺失" }
-                    require(value >= 0 && value % 1_000_000 == 0L) { "日成交量无效" }
-                    return value / 1_000_000
-                }
-                bars[time] = checkedAdd(count("upVolume"), count("downVolume"))
+                bars[time] = requireNotNull(completedBarVolume(bar)) { "日成交量缺失或无效" }
                 if (requireClose) closes[time] = requireNotNull(bar.priceValue("close")?.takeIf { it > 0 }) { "日线收盘价缺失" }
             }
             if (result.isCompleted) {

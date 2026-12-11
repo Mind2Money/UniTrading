@@ -204,6 +204,23 @@ class TradovateTests {
         return broker to wire
     }
 
+    @Test fun negativeCrudeOilHistorySurvivesTheNormalBrokerReader() = runTest {
+        val wire = MockTradovateWire()
+        val time = kotlin.time.Instant.parse("2020-04-20T18:30:00Z").toEpochMilliseconds()
+        wire.chartFixture = { request ->
+            val range = request["timeRange"] as? JsonObject
+            val before = range?.str("closestTimestamp")?.let { kotlin.time.Instant.parse(it).toEpochMilliseconds() } ?: Long.MAX_VALUE
+            if (before < time) JsonArray(emptyList()) else Json.parseToJsonElement("""[
+                {"timestamp":"2020-04-20T18:30:00Z","open":-10,"high":1,"low":-16,"close":-12,"upVolume":2,"downVolume":3}
+            ]""")
+        }
+        val broker = TradovateBroker(session(), wire, backgroundScope, now = { TEST_TIME })
+        broker.connect()
+        val bars = broker.historicalRange("CLK0", Timeframe.M1, time, time + Timeframe.M1.millis).candles
+        assertEquals(Candle(time, -10_000_000, 1_000_000, -16_000_000, -12_000_000, 5), bars.single())
+        assertTrue(wire.requests.none { it.path.startsWith("order/") })
+    }
+
     @Test fun nativeSwitchPinsTheReviewedOrderAndHandlesTheOldPositionByContractId() = runTest {
         fun ms(value: String) = kotlin.time.Instant.parse(value).toEpochMilliseconds()
         var sourceTime = ms("2026-12-11T21:58:00Z")
@@ -219,6 +236,8 @@ class TradovateTests {
                 {"id":301,"productId":400,"expirationDate":"2027-03-19"}]"""),
             "contract/ldeps?masterids=300,301" to JsonArray(listOf(old, next)),
             "tradingSession/ldeps?masterids=300,301" to Json.parseToJsonElement("""[
+                {"contractMaturityId":300,"tradeDate":{"year":2026,"month":12,"day":9},"startTime":"2026-12-08T23:00:00Z","endTime":"2026-12-09T22:00:00Z"},
+                {"contractMaturityId":300,"tradeDate":{"year":2026,"month":12,"day":10},"startTime":"2026-12-09T23:00:00Z","endTime":"2026-12-10T22:00:00Z"},
                 {"contractMaturityId":300,"tradeDate":{"year":2026,"month":12,"day":11},"startTime":"2026-12-10T23:00:00Z","endTime":"2026-12-11T22:00:00Z"},
                 {"contractMaturityId":301,"tradeDate":{"year":2026,"month":12,"day":14},"startTime":"2026-12-13T23:00:00Z","endTime":"2026-12-14T22:00:00Z"},
                 {"contractMaturityId":301,"tradeDate":{"year":2026,"month":12,"day":15},"startTime":"2026-12-14T23:00:00Z","endTime":"2026-12-15T22:00:00Z"}]"""),
@@ -226,9 +245,17 @@ class TradovateTests {
         ))
         wire.chartFixture = { request ->
             val daily = (request["chartDescription"] as? JsonObject)?.str("underlyingType") == "DailyBar"
-            val price = if (request.str("symbol") == "MESH7" || request.long("symbol") == 201L) 5505 else 5500
-            val time = if (daily) "2026-12-11T00:00:00Z" else "2026-12-11T21:55:00Z"
-            JsonArray(listOf(obj("""{"timestamp":"$time","open":$price,"high":$price,"low":$price,"close":$price,"upVolume":2,"downVolume":3}""")))
+            val newMonth = request.str("symbol") == "MESH7" || request.long("symbol") == 201L
+            val price = if (newMonth) 5505 else 5500
+            val dates = if (daily) listOf("2026-12-09T00:00:00Z", "2026-12-10T00:00:00Z", "2026-12-11T00:00:00Z")
+                else listOf("2026-12-11T21:55:00Z")
+            val range = request["timeRange"] as? JsonObject
+            val through = range?.str("closestTimestamp")?.let(::ms) ?: Long.MAX_VALUE
+            val from = range?.str("asFarAsTimestamp")?.let(::ms) ?: 0L
+            JsonArray(dates.filter { ms(it) in from..through }.map { time ->
+                val up = if (newMonth == time.startsWith("2026-12-11")) 10 else 2
+                obj("""{"timestamp":"$time","open":$price,"high":$price,"low":$price,"close":$price,"upVolume":$up,"downVolume":3}""")
+            })
         }
         wire.quoteFixture = { body -> (if (body.str("symbol") == "MESH7") 201L else 200L) to clock() }
         val store = object : CandleCacheStore {
@@ -236,7 +263,14 @@ class TradovateTests {
             override suspend fun read(key: String) = rows[key]
             override suspend fun write(key: String, value: String) { rows[key] = value }
         }
-        val broker = TradovateBroker(session(), wire, backgroundScope, now = ::clock, candleCacheStore = store, chartCacheBars = 100)
+        val settlement = FuturesSettlementSource { month, date ->
+            if (date.toString() != "2026-12-11" || clock() < ms("2026-12-11T22:00:00Z")) null else
+                FuturesReferenceQuote(month.broker, date, FuturesReferencePriceType.SETTLEMENT,
+                    if (month.broker.contractId == 201L) 5_505_000_000 else 5_500_000_000,
+                    "ETH", "fixture", clock(), "fixture-exchange")
+        }
+        val broker = TradovateBroker(session(), wire, backgroundScope, now = ::clock, candleCacheStore = store, chartCacheBars = 100,
+            nativeSettlementSource = settlement)
         broker.connect()
         broker.configureNativeFutures(NativeFuturesMode.UNADJUSTED, true)
         broker.watch("MES1!", Timeframe.M1)
@@ -259,6 +293,10 @@ class TradovateTests {
         listOf(workingVersion, stopVersion, targetVersion).forEach { wire.account.entity("orderVersion", it) }
         runCurrent()
         val position = account.state.value.positions.single()
+        sourceTime = ms("2026-12-11T22:02:00Z") - testScheduler.currentTime
+        broker.refreshContinuousQuotes(setOf("MES1!"))
+        advanceTimeBy(6_000); runCurrent()
+        assertEquals(ms("2026-12-13T23:00:00Z"), broker.nativeStatus("MES1!")?.nextRollAt)
         sourceTime = ms("2026-12-13T23:00:00Z") - testScheduler.currentTime
         assertEquals(NativeRollPhase.SWITCHING, broker.nativeStatus("MES1!")?.phase)
         val waiting = assertNotNull(broker.nativeChartSnapshot("MES1!", Timeframe.M1, NativeFuturesMode.BACK_ADJUSTED))

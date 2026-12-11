@@ -109,6 +109,20 @@ class DesktopOlderHistoryTest {
         assertNull(loader.notice)
     }
 
+    @Test fun boundedHistoryKeepsTheNearestOlderBarsAndReportsTheApplicationLimit() = runTest {
+        val broker = Broker()
+        val before = 1_000_000_000L
+        val loader = DesktopOlderHistory(broker, "ES1!", Timeframe.M1, false, backgroundScope, barLimit = 2)
+        loader.retainDisplaced(listOf(bar(before)))
+        loader.request(before)
+        runCurrent()
+        assertEquals(before - 60_000, loader.older.single().timeMs)
+        loader.request(loader.older.single().timeMs)
+        runCurrent()
+        assertContains(assertNotNull(loader.notice), "数量上限")
+        assertEquals(1, broker.calls)
+    }
+
     @Test fun disposingAnOlderPageDuringClearCancelsItsWriteAndDisplay() = runTest {
         val broker = Broker().apply { gate = CompletableDeferred() }
         val loader = DesktopOlderHistory(broker, "@ES", Timeframe.M1, false, backgroundScope)

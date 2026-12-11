@@ -25,7 +25,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
         broker.historicalRange(symbol, source, from, until)
     },
     private val writeCache: (suspend (CandleHistorySpan, List<Candle>, Boolean) -> Unit)? = null,
-    private val earliest: Long = 0L) {
+    private val earliest: Long = 0L, private val barLimit: Int = Int.MAX_VALUE) {
     var older by mutableStateOf(emptyList<Candle>())
         private set
     var notice by mutableStateOf<String?>(null)
@@ -40,6 +40,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
         if (older.isNotEmpty() && previous.isNotEmpty() && first > previous.first().timeMs) {
             val displaced = previous.takeWhile { it.timeMs < first }
             if (displaced.isNotEmpty()) older = mergeCandleHistory(older, displaced)
+                .takeLast((barLimit - current.size).coerceAtLeast(0))
         }
         previous = current
     }
@@ -51,6 +52,10 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
 
     fun request(before: Long) {
         if (before <= earliest || job?.isActive == true || attempted == before) return
+        if (older.size >= barLimit - previous.size) {
+            notice = "已达到图表可保留的历史 K 线数量上限。"
+            return
+        }
         attempted = before
         notice = "正在读取更早的历史 K 线…"
         job = scope.launch {
@@ -62,7 +67,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                     val until = lowerBound(saved.candles, before)
                     val from = maxOf(0, until - 3_000, lowerBound(saved.candles, connected.start))
                     if (from < until) {
-                        older = mergeCandleHistory(saved.candles.subList(from, until), older)
+                        prepend(saved.candles.subList(from, until))
                         notice = null
                         return@launch
                     }
@@ -97,7 +102,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                         catch (_: Exception) { /* The page can still be displayed. */ }
                     }
                     if (response.status != HistoricalRangeStatus.COMPLETE) {
-                        if (found.isNotEmpty()) older = mergeCandleHistory(found, older)
+                        if (found.isNotEmpty()) prepend(found)
                         attempted = null
                         notice = response.warning ?: when (response.status) {
                             HistoricalRangeStatus.MISSING_ADJUSTMENT -> "更早的历史缺少已核实的换月参考价。"
@@ -109,7 +114,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                 }
                 if (found.isEmpty()) notice = "券商未返回更早的历史 K 线。"
                 else {
-                    older = mergeCandleHistory(found, older)
+                    prepend(found)
                     notice = null
                 }
             } catch (cancel: CancellationException) { throw cancel }
@@ -119,4 +124,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
 
     fun dispose() { job?.cancel() }
 
+    private fun prepend(page: List<Candle>) {
+        older = mergeCandleHistory(page, older).takeLast((barLimit - previous.size).coerceAtLeast(0))
+    }
 }

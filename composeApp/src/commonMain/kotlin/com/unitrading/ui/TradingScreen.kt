@@ -1632,7 +1632,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
                                     chartFeed.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
                                 }
-                            })
+                            }, barLimit = if (nativeFuturesProduct(shownInstrument.symbol) == null) Int.MAX_VALUE else runtime.candleCacheSettings.maximum)
                     }
                     SideEffect {
                         if (chartData.history?.second !== olderHistory) {
