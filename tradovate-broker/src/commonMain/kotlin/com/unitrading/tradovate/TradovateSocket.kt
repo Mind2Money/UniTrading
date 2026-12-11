@@ -55,12 +55,15 @@ internal class TradovateSocket(
         heartbeat = scope.launch { while (isActive) { delay(2_500); sendLock.withLock { wire.send("[]") } } }
     }
     suspend fun request(route: String, body: JsonObject): JsonObject = rawRequest(route, body.toString())
+    suspend fun requestChart(body: JsonObject, onSent: (() -> Unit)?): JsonObject = rawRequest("md/getChart", body.toString(), onSent = onSent)
     suspend fun probeUser(userId: Long) { rawRequest("user/item", body = "", query = "id=$userId", rejectPenalty = true) }
-    private suspend fun rawRequest(route: String, body: String, query: String = "", rejectPenalty: Boolean = false): JsonObject {
+    private suspend fun rawRequest(route: String, body: String, query: String = "", rejectPenalty: Boolean = false,
+        onSent: (() -> Unit)? = null): JsonObject {
         val waiter = CompletableDeferred<JsonObject>()
         val id = lock.withLock { ++sequence; pending[sequence] = waiter; sequence }
         return try {
             sendLock.withLock { wire.send("$route\n$id\n$query\n$body") }
+            onSent?.invoke()
             val frame = withTimeout(15_000) { waiter.await() }
             val status = frame.long("s")?.toInt() ?: 0
             val data = frame["d"] as? JsonObject ?: buildJsonObject {}

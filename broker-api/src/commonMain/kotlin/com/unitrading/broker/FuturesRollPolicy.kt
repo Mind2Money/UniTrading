@@ -121,6 +121,7 @@ fun volumeRoll(old: DatedFuturesContract, next: DatedFuturesContract, calendar: 
         val available = evidence.maxOf { it.availableAt }
         val session = calendar.sessions.firstOrNull { it.tradingDate > days.last().tradingDate && it.opensAt >= available }
             ?: return@mapNotNull null
+        if (calendar.unknownTradingDates.any { it > days.first().tradingDate && it <= session.tradingDate }) return@mapNotNull null
         if (session.opensAt >= minOf(old.lastTradeAt, next.lastTradeAt)) return@mapNotNull null
         FuturesRollBoundary(old, next, session.opensAt, session.tradingDate, evidence.last().tradingDate,
             "VOLUME_ROLL", "${calendar.revision}/volume-v2", evidence.last())

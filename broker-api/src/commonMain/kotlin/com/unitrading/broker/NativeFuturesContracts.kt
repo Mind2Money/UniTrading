@@ -69,21 +69,33 @@ class FuturesContractRegistry(val product: FuturesProductId, val brokerId: Strin
 }
 
 @Serializable
-data class FuturesExchangeSession(val tradingDate: LocalDate, val opensAt: Long, val closesAt: Long) {
-    init { require(opensAt in 0 until closesAt) }
+data class FuturesExchangeSession(val tradingDate: LocalDate, val opensAt: Long, val closesAt: Long,
+    val pauses: List<CandleHistorySpan> = emptyList()) {
+    init {
+        require(opensAt in 0 until closesAt)
+        require(pauses.all { it.start > opensAt && it.end in (it.start + 1) until closesAt })
+        require(pauses.zipWithNext().all { (left, right) -> left.end <= right.start })
+    }
+
+    fun contains(time: Long) = time in opensAt until closesAt && pauses.none { time in it.start until it.end }
+
+    fun candleEnd(start: Long, duration: Long) = minOf(start + duration, closesAt,
+        pauses.firstOrNull { it.start > start }?.start ?: closesAt)
 }
 
-class FuturesExchangeCalendar(val revision: String, val sessions: List<FuturesExchangeSession>) {
+class FuturesExchangeCalendar(val revision: String, val sessions: List<FuturesExchangeSession>,
+    val unknownTradingDates: Set<LocalDate> = emptySet()) {
     private val byDate = sessions.associateBy { it.tradingDate }
     init {
         require(revision.isNotBlank() && sessions.isNotEmpty() && byDate.size == sessions.size)
         require(sessions.zipWithNext().all { (a, b) -> a.tradingDate < b.tradingDate && a.closesAt <= b.opensAt })
+        require(unknownTradingDates.none(byDate::containsKey))
     }
     fun session(date: LocalDate) = byDate[date]
     fun previous(date: LocalDate) = sessions.lastOrNull { it.tradingDate < date }
     fun at(ms: Long): FuturesExchangeSession? {
         val i = sessions.binarySearchBy(ms, selector = FuturesExchangeSession::opensAt)
-        return sessions.getOrNull(if (i >= 0) i else -i - 2)?.takeIf { ms < it.closesAt }
+        return sessions.getOrNull(if (i >= 0) i else -i - 2)?.takeIf { it.contains(ms) }
     }
 }
 

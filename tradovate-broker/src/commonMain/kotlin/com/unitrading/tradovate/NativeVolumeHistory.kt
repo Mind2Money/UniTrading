@@ -60,6 +60,7 @@ internal suspend fun buildVolumeTimeline(registry: FuturesContractRegistry, cale
             val observed = maxOf(left.observedAt, right.observedAt)
             if (left.count <= right.count || observed !in day.closesAt..observedThrough()) return@firstNotNullOfOrNull null
             days.firstOrNull { it.tradingDate > day.tradingDate && it.opensAt in availability(day, observed) until old.lastTradeAt }
+                ?.takeIf { following -> calendar.unknownTradingDates.none { it > day.tradingDate && it <= following.tradingDate } }
         } ?: continue
         if (seed.opensAt >= (start?.opensAt ?: Long.MAX_VALUE)) continue
         first = old
@@ -143,9 +144,11 @@ internal class NativeVolumeHistory(private val store: CandleCacheStore, private 
             }
             val full = FuturesContractRegistry(registry.product, registry.brokerId, registry.revision, registry.checkedAt, registry.validUntil,
                 contracts.values.toList())
-            val sessions = (saved?.sessions.orEmpty() + source.calendar.sessions).associateBy { it.tradingDate }.values.sortedBy { it.tradingDate }
-            val calendar = FuturesExchangeCalendar(source.calendar.revision, sessions)
-            val previous = saved?.let { book ->
+            val calendar = if (preserve != null) source.calendar else {
+                val sessions = (saved?.sessions.orEmpty() + source.calendar.sessions).associateBy { it.tradingDate }.values.sortedBy { it.tradingDate }
+                FuturesExchangeCalendar(source.calendar.revision, sessions)
+            }
+            val previous = preserve ?: saved?.let { book ->
                 val first = contracts[book.first] ?: error("已保存的成交量主力身份与券商目录不一致")
                 val boundaries = book.boundaries.map { boundary ->
                     boundary.copy(old = contracts[boundary.old.broker] ?: error("已保存的换月旧合约身份已变化"),
@@ -167,9 +170,11 @@ internal class NativeVolumeHistory(private val store: CandleCacheStore, private 
                     "更早时间线暂时无法连接到当前已确认的主力月份"
                 }
             }
-            val accepted = StoredVolumeRolls(market, checkNotNull(timeline.firstSession), timeline.first.broker,
-                timeline.boundaries, full.contracts, calendar.sessions, saved?.revisions.orEmpty())
-            if (saved != accepted) store.write(key, Json.encodeToString(accepted))
+            if (preserve == null) {
+                val accepted = StoredVolumeRolls(market, checkNotNull(timeline.firstSession), timeline.first.broker,
+                    timeline.boundaries, full.contracts, calendar.sessions, saved?.revisions.orEmpty())
+                if (saved != accepted) store.write(key, Json.encodeToString(accepted))
+            }
             source.copy(registry = full, calendar = calendar, timeline = timeline, volumeCheck = proof)
         }
     }

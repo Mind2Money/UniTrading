@@ -7,6 +7,7 @@ import com.unitrading.broker.BrokerPlugin
 import com.unitrading.broker.CandleHistorySpan
 import com.unitrading.broker.HistoricalRangeResult
 import com.unitrading.broker.HistoricalRangeStatus
+import com.unitrading.broker.NativeHistoryVersion
 import com.unitrading.broker.lowerBound
 import com.unitrading.broker.mergeCandleHistory
 import com.unitrading.broker.regularBucketEnd
@@ -17,6 +18,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+/** A recent snapshot can rebuild without changing any prices in pages already on screen. */
+internal fun NativeHistoryVersion.paginationVersion() = copy(ready = true, routeGeneration = 0, sourceRevisionFingerprint = 0)
 
 /** Additional pages are temporary: the broker's recent, bounded cache stays anchored to the latest bars. */
 internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val symbol: String, private val frame: Timeframe,

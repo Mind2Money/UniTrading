@@ -55,6 +55,30 @@ class NativeRawCandleCacheTest {
         assertEquals(3, store.values.keys.count { "native-dated-v2" in it })
     }
 
+    @Test fun stagedAndCachedBarsNeedTheTradingCalendarEvenAfterRestart() = runTest {
+        val store = Store()
+        val span = CandleHistorySpan(start, start + 5 * step)
+        val other = LocalDate(2026, 12, 14)
+        val later = nativeDateStamp(other)
+        val missing = FuturesExchangeCalendar("later-broker-only", listOf(FuturesExchangeSession(other, later, later + 100 * step)), setOf(day))
+        var downloads = 0
+        fun cache() = NativeRawCandleCache(store, provider, { later + 200 * step }, { host }, host) { month, _, from, until ->
+            downloads++
+            HistoricalRangeResult(rows(month.broker.contractId, from, until), cacheable = true)
+        }
+        val raw = cache()
+        val staged = raw.stage(contract(), frame, span)
+        assertEquals(5, staged.candles.size)
+        assertTrue(raw.read(contract(), frame, missing, span).result.candles.isEmpty())
+        assertEquals(1, downloads)
+
+        val reopened = cache()
+        assertEquals(staged.candles, reopened.read(contract(), frame, calendar, span).result.candles)
+        assertTrue(reopened.read(contract(), frame, missing, span).result.candles.isEmpty())
+        assertEquals(staged.candles, cache().read(contract(), frame, calendar, span).result.candles)
+        assertEquals(1, downloads)
+    }
+
     @Test fun onlyVerifiedLegacyNativeOverlapMigratesAndOriginalFileRemains() = runTest {
         val range = CandleHistorySpan(start, start + 5 * step)
         for (match in listOf(true, false)) {

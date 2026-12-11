@@ -1625,19 +1625,21 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         crossSecurity.mapNotNull { (target, value) -> value.version?.let { target to it } }.toMap())
                     val historyKey = TabHistoryKey(shownInstrument.symbol, shownTimeframe, regularSession, resetRevision,
                         sessionResult.version)
-                    val olderHistory = if (rangeBars != null || sessionResult.version?.ready == false) null else remember(chartData, historyKey) {
-                        chartData.history?.takeIf { it.first == historyKey }?.second
-                            ?: DesktopOlderHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, scope,
+                    val pageKey = historyKey.copy(nativeVersion = sessionResult.version?.paginationVersion())
+                    val historyReady = sessionResult.version?.ready != false
+                    val olderHistory = if (rangeBars != null) null else remember(chartData, pageKey, historyReady) {
+                        chartData.history?.takeIf { it.first == pageKey }?.second
+                            ?: if (historyReady) DesktopOlderHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, scope,
                                 useCache = cacheProvider == CandleCacheProvider.TRADOVATE && nativeFuturesProduct(shownInstrument.symbol) == null, writeCache = { span, bars, regular ->
                                 runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
                                     chartFeed.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
                                 }
-                            }, barLimit = if (nativeFuturesProduct(shownInstrument.symbol) == null) Int.MAX_VALUE else runtime.candleCacheSettings.maximum)
+                            }, barLimit = if (nativeFuturesProduct(shownInstrument.symbol) == null) Int.MAX_VALUE else runtime.candleCacheSettings.maximum) else null
                     }
                     SideEffect {
                         if (chartData.history?.second !== olderHistory) {
                             chartData.history?.second?.dispose()
-                            chartData.history = olderHistory?.let { historyKey to it }
+                            chartData.history = olderHistory?.let { pageKey to it }
                         }
                         olderHistory?.retainDisplaced(sessionResult.candles)
                     }
@@ -1649,9 +1651,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         chartFeed.historicalRange(shownInstrument.symbol, frame, from, until)
                     }
                     val pineTape = if (active && pineFootprintCharts[chartId] == true) chartFeed.orderFlow?.collectAsState()?.value else null
-                    val requestOlder = remember(olderHistory, olderRange, recentRange, sessionResult.notice) {
+                    val requestOlder = remember(olderHistory, olderRange, recentRange, sessionResult.notice, historyReady) {
                         if (olderRange != null && rangeIssue == null) { _: Long -> olderRange.request(recentRange) }
-                        else olderHistory?.takeIf { !regularSession || sessionResult.notice == null || sessionResult.version?.ready == true }
+                        else olderHistory?.takeIf { historyReady && (!regularSession || sessionResult.notice == null || sessionResult.version?.ready == true) }
                             ?.let { loader -> { before: Long -> loader.request(before) } }
                     }
                     /** A step that belongs to the active chart. On any other chart it only makes that chart the active one, and the user repeats the step. */

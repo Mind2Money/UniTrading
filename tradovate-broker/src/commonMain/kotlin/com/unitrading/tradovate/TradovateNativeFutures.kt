@@ -1,12 +1,16 @@
 package com.unitrading.tradovate
 
 import com.unitrading.broker.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.plus
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlinx.serialization.json.JsonObject
@@ -17,6 +21,7 @@ internal data class NativeTradovateDirectory(
     val specifications: Map<Long, Instrument>,
     val timeline: FuturesTimeline = cmeCalendarTimeline(registry, calendar),
     val volumeCheck: NativeVolumeCheck? = null,
+    val calendarSources: List<String> = listOf("Tradovate-tradingSession/v1"),
 )
 
 private val deliveryCodes = "FGHJKMNQUVXZ"
@@ -94,6 +99,7 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
     private val revisions = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val raw: MutableStateFlow<NativeRawCandleCache> = MutableStateFlow(makeRawCache(store))
     private val volumes = NativeVolumeHistory(store, now, marketHost, download)
+    private val historicalCalendar = NativeHistoricalCalendar(store, marketHost, now)
     private val mutex = Mutex()
     private val ledgers = mutableMapOf<String, FuturesRollLedger>()
 
@@ -112,6 +118,9 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
     fun revise(root: String) { revisions.update { it + (root to ((it[root] ?: 0L) + 1L)) } }
     suspend fun checkVolumes(directory: NativeTradovateDirectory, from: Long, refresh: Boolean,
         preserve: FuturesTimeline? = null) = volumes.review(directory, from, refresh, preserve)
+    suspend fun rememberCalendar(directory: NativeTradovateDirectory) = historicalCalendar.remember(directory)
+    suspend fun extendCalendar(discovered: NativeTradovateDirectory, live: NativeTradovateDirectory, from: Long) =
+        historicalCalendar.expand(discovered, live, from)
     suspend fun revalidateVolume(directory: NativeTradovateDirectory, at: Long) = volumes.revalidate(directory, at)
 
     fun resetRaw(writer: CandleCacheStore) { raw.value = makeRawCache(writer) }
@@ -197,6 +206,7 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
         includeRetired: Boolean, committed: List<FuturesRollRecord>? = null): NativeFuturesHistory {
         require(from in 0 until end)
         val frame = nativeSourceFrame(requested)
+        val trace = currentCoroutineContext()[NativeHistoryTrace]
         val calendar = directory.calendar
         val cache = raw.value
         val host = marketHost()
@@ -204,7 +214,7 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
         val first = calendar.sessions.first()
         val last = calendar.sessions.last()
         val coveredFirst = timeline.firstSession ?: first
-        val rangeStart = if (frame.isDaily) nativeDateStamp(coveredFirst.tradingDate) else coveredFirst.opensAt
+        val rangeStart = if (frame.isDaily) nativeDateStamp(maxOf(coveredFirst.tradingDate, first.tradingDate)) else maxOf(first.opensAt, coveredFirst.opensAt)
         val rangeEnd = if (frame.isDaily) nativeDateStamp(last.tradingDate) + frame.millis else last.closesAt
         val time = now()
         val confirmedEnd = if (frame.isDaily) {
@@ -220,11 +230,28 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
         val start = maxOf(from, rangeStart)
         val stop = minOf(end, rangeEnd, verifiedUntil, confirmedEnd)
         val records = committed ?: records(directory.registry.product.root)
-        if (start >= stop) return NativeFuturesHistory(timeline, emptyList(), frame, listOf(CandleHistorySpan(from, end)), records,
-            "所选区间缺少可核实的交易日历", marketSource = "$namespace/$host")
+        trace?.directory(directory, records)
+        trace?.bounds(rangeStart, rangeEnd, verifiedUntil, confirmedEnd, start, stop)
+        if (start >= stop) {
+            // The known month can supply raw evidence even when the requested portion has no verified slot.
+            if (end <= rangeStart && end <= time) {
+                try {
+                    val page = cache.stage(timeline.first, frame, CandleHistorySpan(from, end))
+                    trace?.let { it.pendingBars += page.candles.size; it.unattributed += page.candles.size }
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { /* Retry remains possible if the provider will not serve the month. */ }
+            }
+            return NativeFuturesHistory(timeline, emptyList(), frame, listOf(CandleHistorySpan(from, end)), records,
+                "所选区间缺少可核实的交易日历", marketSource = "$namespace/$host")
+        }
         val missing = mutableListOf<CandleHistorySpan>()
         if (start > from) missing += CandleHistorySpan(from, start)
         if (stop < end && (stop == rangeEnd || stop == verifiedUntil)) missing += CandleHistorySpan(stop, end)
+        for (date in calendar.unknownTradingDates) {
+            val gapStart = maxOf(start, historicalDayStart(date, frame.isDaily))
+            val gapEnd = minOf(stop, historicalDayStart(date.plus(1, DateTimeUnit.DAY), frame.isDaily))
+            if (gapStart < gapEnd) missing += CandleHistorySpan(gapStart, gapEnd)
+        }
         val edges = listOf(start) + timeline.boundaries.map {
             if (frame.isDaily) nativeDateStamp(it.tradingDate) else it.effectiveAt
         }.filter { it > start && it < stop } + stop
@@ -252,13 +279,15 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
             if (owner == null) { missing += CandleHistorySpan(a, b); continue }
             val slice = get(owner, a, b)
             val page = slice.result
-            if (!page.cacheable || page.candles.isEmpty()) missing += CandleHistorySpan(a, b)
+            if (page.status != HistoricalRangeStatus.COMPLETE || page.candles.isEmpty()) missing += CandleHistorySpan(a, b)
             for (bar in page.candles) {
                 val session = if (frame.isDaily) days[bar.timeMs] else calendar.at(bar.timeMs)
-                if (session == null || bar.timeMs >= owner.lastTradeAt) continue
-                val available = if (frame.isDaily) session.closesAt else minOf(bar.timeMs + frame.millis, session.closesAt)
+                if (session == null) { trace?.let { it.calendarFiltered++ }; continue }
+                if (bar.timeMs >= owner.lastTradeAt) { trace?.let { it.unattributed++ }; continue }
+                val available = minOf(owner.lastTradeAt, if (frame.isDaily) session.closesAt else session.candleEnd(bar.timeMs, frame.millis))
                 if (available > time) continue
-                rows += DatedFuturesBar(owner.broker, bar, session.tradingDate, available, session.opensAt, slice.sourceRevision, session.closesAt)
+                rows += DatedFuturesBar(owner.broker, bar, session.tradingDate, available, session.opensAt, slice.sourceRevision,
+                    minOf(owner.lastTradeAt, session.closesAt))
             }
         }
         var overlapMissing = false
@@ -269,10 +298,11 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
             if (a >= b) continue
             val page = get(roll.old, a, b).result
             val overlap = page.candles.filter { it.timeMs + frame.millis <= b && calendar.at(it.timeMs) != null }
-            if (!page.cacheable || overlap.isEmpty()) overlapMissing = true
+            if (page.status != HistoricalRangeStatus.COMPLETE || overlap.isEmpty()) overlapMissing = true
             else retired[roll.old.broker] = overlap.sortedBy(Candle::timeMs)
         }
         check(cache === raw.value && marketHost() == host) { "原始月份缓存或行情来源已变化" }
+        trace?.cachedBars = cachedBars
         val warning = (diagnostics + listOfNotNull("部分月份的历史区间缺失".takeIf { missing.isNotEmpty() },
             "旧月份重叠行情缺失，受影响仓位不会用新月份价格撮合".takeIf { overlapMissing }))
             .joinToString("；").ifEmpty { null }

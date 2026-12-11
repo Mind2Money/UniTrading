@@ -50,6 +50,27 @@ class DesktopOlderHistoryTest {
         assertTrue(loader.displayed(recent).zipWithNext().all { (a, b) -> a.timeMs < b.timeMs })
     }
 
+    @Test fun aRecentViewRebuildRetainsPagesOnTheSamePriceBasis() = runTest {
+        val original = NativeHistoryVersion("ES1!", 24_324, 7, NativeFuturesMode.UNADJUSTED, true,
+            routeGeneration = 3, ledgerRevision = 1, sourceRevisionFingerprint = 987, marketSource = "fixture")
+        val rebuilding = original.copy(ready = false, routeGeneration = 4, sourceRevisionFingerprint = 0)
+        assertEquals(original.paginationVersion(), rebuilding.paginationVersion())
+        assertNotEquals(original.paginationVersion(), rebuilding.copy(historyRevision = 8).paginationVersion())
+        assertNotEquals(original.paginationVersion(), rebuilding.copy(adjustmentMode = NativeFuturesMode.BACK_ADJUSTED).paginationVersion())
+
+        val loader = DesktopOlderHistory(Broker(), "ES1!", Timeframe.M1, false, backgroundScope, useCache = false)
+        val recent = listOf(bar(1_000_000_000), bar(1_000_060_000))
+        loader.retainDisplaced(recent)
+        loader.request(recent.first().timeMs)
+        runCurrent()
+        val expected = loader.displayed(recent)
+        loader.retainDisplaced(emptyList())
+        assertEquals(expected, loader.displayed(emptyList()))
+        val updated = recent.drop(1) + bar(1_000_120_000)
+        loader.retainDisplaced(updated)
+        assertEquals(expected + updated.last(), loader.displayed(updated))
+    }
+
     @Test fun panningReadsTheLocalPageBeforeRequestingMoreFromTheBroker() = runTest {
         val before = 1_000_000_000L
         val earliest = before - 120_000

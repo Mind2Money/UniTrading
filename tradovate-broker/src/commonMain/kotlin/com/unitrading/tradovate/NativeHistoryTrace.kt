@@ -1,0 +1,119 @@
+package com.unitrading.tradovate
+
+import com.unitrading.broker.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.offsetAt
+import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.json.*
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.time.Instant
+
+internal const val NATIVE_HISTORY_DIAGNOSTICS = "native-history-diagnostics-v1"
+private val chicago = TimeZone.of("America/Chicago")
+
+private fun historyTime(time: Long?): JsonElement {
+    if (time == null) return JsonNull
+    val instant = Instant.fromEpochMilliseconds(time)
+    return buildJsonObject {
+        put("utc", instant.toString())
+        put("exchange", "${instant.toLocalDateTime(chicago)}${chicago.offsetAt(instant)}[${chicago.id}]")
+    }
+}
+
+/** Holds only public market identifiers and counts. Socket payloads and exception text never enter the log. */
+internal class NativeHistoryTrace(private val symbol: String, private val frame: Timeframe, private val from: Long,
+    private val until: Long, private val stage: String, market: String) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<NativeHistoryTrace>
+
+    private val source = market.takeIf { it.matches(Regex("[A-Za-z0-9.-]{1,120}")) } ?: "Tradovate"
+    private var reference: JsonObject? = null
+    private var limits: JsonObject? = null
+    private var active: BrokerFuturesId? = null
+    private val downloads = mutableListOf<JsonObject>()
+    var requestsSent = 0
+        private set
+    var rawReturned = 0
+    var calendarFiltered = 0
+    var unattributed = 0
+    var settlementFiltered = 0
+    var published = 0
+    var outcome = "NO_CONFIRMED_ROUTE"
+    var rawBars = 0
+    var pendingBars = 0
+    var cachedBars = 0
+    var mode: NativeFuturesMode? = null
+    var directoryFailure: String? = null
+
+    fun route(id: BrokerFuturesId?) { active = id }
+
+    fun directory(value: NativeTradovateDirectory, records: List<FuturesRollRecord>) {
+        val sessions = value.calendar.sessions
+        val rolls = value.timeline.boundaries
+        val missing = value.calendar.unknownTradingDates.sorted()
+        reference = buildJsonObject {
+            put("firstMonth", value.registry.contracts.first().broker.symbol)
+            put("lastMonth", value.registry.contracts.last().broker.symbol)
+            put("calendarSources", JsonArray(value.calendarSources.map(::JsonPrimitive)))
+            put("calendarRevision", value.calendar.revision)
+            put("calendarCount", sessions.size)
+            put("calendarFirstDate", sessions.first().tradingDate.toString())
+            put("calendarLastDate", sessions.last().tradingDate.toString())
+            put("calendarFirstOpen", historyTime(sessions.first().opensAt))
+            put("calendarLastClose", historyTime(sessions.last().closesAt))
+            put("calendarUnknownDates", JsonArray(missing.map { JsonPrimitive(it.toString()) }))
+            put("timelineFrom", historyTime(value.timeline.firstSession?.opensAt))
+            put("volumeRolls", rolls.size)
+            put("ledgerRows", records.size)
+            put("ledgerFrom", historyTime(records.minOfOrNull { it.evidence.boundary.effectiveAt }))
+            put("ledgerThrough", historyTime(records.maxOfOrNull { it.evidence.boundary.effectiveAt }))
+        }
+    }
+
+    fun bounds(rangeStart: Long, rangeEnd: Long, verifiedUntil: Long, confirmedEnd: Long, start: Long, stop: Long) {
+        limits = buildJsonObject {
+            put("rangeStart", historyTime(rangeStart)); put("rangeEnd", historyTime(rangeEnd))
+            put("verifiedUntil", historyTime(verifiedUntil)); put("confirmedEnd", historyTime(confirmedEnd))
+            put("start", historyTime(start)); put("stop", historyTime(stop))
+        }
+    }
+
+    fun sent(id: Long?, from: Long?, through: Long?, period: String?) {
+        requestsSent++
+        if (downloads.size >= 128) return
+        downloads += buildJsonObject {
+            put("contractId", id); put("period", period)
+            put("from", historyTime(from)); put("through", historyTime(through))
+        }
+    }
+
+    fun json() = buildJsonObject {
+        put("stage", stage); put("symbol", symbol); put("timeframe", frame.id)
+        put("from", historyTime(from)); put("until", historyTime(until)); put("marketHost", source)
+        put("mode", mode?.name); put("activeContract", active?.symbol); put("activeContractId", active?.contractId)
+        put("reference", reference ?: JsonNull); put("bounds", limits ?: JsonNull)
+        put("directoryFailure", directoryFailure)
+        put("mdGetChartSent", requestsSent > 0); put("mdGetChartRequests", requestsSent); put("requestDetails", JsonArray(downloads))
+        put("rawReturned", rawReturned); put("rawBars", rawBars); put("pendingBars", pendingBars); put("cachedBars", cachedBars)
+        put("calendarFiltered", calendarFiltered); put("unattributed", unattributed); put("settlementFiltered", settlementFiltered)
+        put("published", published); put("outcome", outcome)
+    }
+}
+
+internal class NativeHistoryLogs(private val store: CandleCacheStore?) {
+    private val lock = Mutex()
+    private var rows: List<JsonElement>? = null
+
+    suspend fun save(trace: NativeHistoryTrace) = lock.withLock {
+        val item = trace.json()
+        println("NATIVE_HISTORY $item")
+        val previous = rows ?: store?.read(NATIVE_HISTORY_DIAGNOSTICS)?.let {
+            runCatching { Json.parseToJsonElement(it).jsonArray.toList() }.getOrNull()
+        }.orEmpty()
+        val saved = (previous + item).takeLast(80)
+        rows = saved
+        store?.write(NATIVE_HISTORY_DIAGNOSTICS, JsonArray(saved).toString())
+    }
+}

@@ -83,7 +83,7 @@ fun FuturesTimeline.priceBasis(records: List<FuturesRollRecord>, mode: NativeFut
 }
 
 data class NativeFuturesProjection(val candles: List<Candle>, val adjustmentComplete: Boolean, val active: DatedFuturesContract?,
-    val historyRevision: Long)
+    val historyRevision: Long, val missingAdjustmentBars: Int = 0, val unmatchedContractBars: Int = 0)
 
 data class NativeFuturesHistory(
     val timeline: FuturesTimeline, val sourceBars: List<DatedFuturesBar>, val sourceFrame: Timeframe,
@@ -105,15 +105,18 @@ data class NativeFuturesHistory(
         val basis = timeline.priceBasis(records, mode, asOf)
         val output = ArrayList<Candle>()
         var complete = true
+        var adjustmentMissing = 0
+        var ownershipMissing = 0
         var last = Long.MIN_VALUE
         val gaps = missing.sortedBy { it.start }
         var gap = 0
         var rejectedStart = Long.MIN_VALUE
         for (row in sourceBars) {
             val bar = row.candle
-            if (row.availableAt > asOf || bar.timeMs == last || origin(bar)?.broker != row.contract) continue
+            if (row.availableAt > asOf || bar.timeMs == last) continue
+            if (origin(bar)?.broker != row.contract) { ownershipMissing++; continue }
             val priced = basis.apply(row.contract, bar)
-            if (priced == null) { complete = false; continue }
+            if (priced == null) { complete = false; adjustmentMissing++; continue }
             last = bar.timeMs
             if (frame == sourceFrame) { output.add(priced); continue }
             val start = nativeBucketStart(frame, bar.timeMs, row.tradingDate, row.sessionOpen)
@@ -129,7 +132,7 @@ data class NativeFuturesHistory(
             }
             addNativeBar(output, start, priced)
         }
-        return NativeFuturesProjection(output, complete, basis.active, basis.revision)
+        return NativeFuturesProjection(output, complete, basis.active, basis.revision, adjustmentMissing, ownershipMissing)
     }
 }
 

@@ -3,6 +3,7 @@ package com.unitrading.tradovate
 import com.unitrading.broker.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -88,7 +89,16 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
     private fun cache(key: NativeRawSeries) = CandleCache(store, key.namespace, NATIVE_RAW_BAR_LIMIT,
         key.contract.priceDecimals, key.provenance, requireExplicitCoverage = true)
 
+    private fun pending(key: NativeRawSeries) = CandleCache(store, "${key.namespace}-pending", NATIVE_RAW_BAR_LIMIT,
+        key.contract.priceDecimals, "${key.provenance}/pending-v1", requireExplicitCoverage = true)
+
     private fun lock(key: NativeRawSeries) = locks[(key.provenance.hashCode() and Int.MAX_VALUE) % locks.size]
+
+    private fun datedSeries(contract: DatedFuturesContract, frame: Timeframe): NativeRawSeries {
+        require(contract.broker.brokerId == brokerId && !contract.broker.symbol.startsWith('@') &&
+            nativeFuturesProduct(contract.broker.symbol) == null)
+        return NativeRawSeries(contract, marketHost(), frame)
+    }
 
     suspend fun archive(key: NativeRawSeries, calendar: FuturesExchangeCalendar, bars: List<Candle>, repairs: Map<Long, Candle?>) {
         lock(key).withLock {
@@ -103,7 +113,7 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
             }
             val spans = valid.map { bar ->
                 val end = if (key.frame.isDaily) bar.timeMs + key.frame.millis else
-                    minOf(bar.timeMs + key.frame.millis, requireNotNull(calendar.at(bar.timeMs)).closesAt)
+                    requireNotNull(calendar.at(bar.timeMs)).candleEnd(bar.timeMs, key.frame.millis)
                 CandleHistorySpan(bar.timeMs, end)
             }
             withContext(NonCancellable) {
@@ -116,11 +126,34 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
         }
     }
 
+    suspend fun stage(contract: DatedFuturesContract, frame: Timeframe, span: CandleHistorySpan): HistoricalRangeResult {
+        val key = datedSeries(contract, frame)
+        return lock(key).withLock {
+            val at = now()
+            staged(key, span, at) ?: download(contract, frame, span.start, span.end).also { reply ->
+                savePending(key, span, at, reply)
+            }
+        }
+    }
+
+    private suspend fun staged(key: NativeRawSeries, span: CandleHistorySpan, at: Long): HistoricalRangeResult? {
+        val saved = pending(key).history(key.series, at)
+        if (saved.coverage.none { it.start <= span.start && it.end >= span.end }) return null
+        return HistoricalRangeResult(saved.candles.inSpan(span), cacheable = true)
+    }
+
+    private suspend fun savePending(key: NativeRawSeries, span: CandleHistorySpan, at: Long, response: HistoricalRangeResult) {
+        val bars = response.candles.inSpan(span)
+        if (!response.cacheable || bars.isEmpty() || marketHost() != key.marketHost) return
+        try { pending(key).saveRange(key.series, bars, span, at) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { /* An unfinished store write cannot certify these rows. */ }
+    }
+
     suspend fun read(contract: DatedFuturesContract, frame: Timeframe, calendar: FuturesExchangeCalendar, span: CandleHistorySpan,
         refresh: Boolean = false): NativeRawSlice {
-        require(contract.broker.brokerId == brokerId && !contract.broker.symbol.startsWith('@') &&
-            nativeFuturesProduct(contract.broker.symbol) == null)
-        val key = NativeRawSeries(contract, marketHost(), frame)
+        val key = datedSeries(contract, frame)
+        val trace = currentCoroutineContext()[NativeHistoryTrace]
         return lock(key).withLock {
             val cache = cache(key)
             val time = now()
@@ -139,16 +172,20 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                 saved = migrated
             }
             val gaps = if (refresh) listOf(span) else rawMissingSpans(span, saved.coverage)
-            var rows = saved.candles.inSpan(span).filter { confirmed(key, calendar, it, time) }
+            val cached = saved.candles.inSpan(span)
+            var rows = cached.filter { confirmed(key, calendar, it, time) }
+            trace?.let { it.calendarFiltered += cached.count { session(key, calendar, it) == null } }
             val cachedBars = rows.size
             val warnings = linkedSetOf<String>()
-            var complete = true
+            var complete = rows.size == cached.size
+            var persistedComplete = true
             var requests = 0
             var largestReply = 0
             var downloadedBars = 0
             try {
                 for (gap in gaps) {
-                    val response = try { download(contract, frame, gap.start, gap.end) }
+                    val staged = if (refresh) null else staged(key, gap, time)
+                    val response = try { staged ?: download(contract, frame, gap.start, gap.end) }
                     catch (cancel: CancellationException) { throw cancel }
                     catch (error: Exception) { HistoricalRangeResult(emptyList(),
                         "${key.contract.broker.symbol} 历史读取失败 · ${safeMessage(error.message ?: "请重试")}") }
@@ -156,7 +193,14 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                     response.warning?.let(warnings::add)
                     // Never archive a forming candle, even if the broker returned it on the historical channel.
                     val received = response.candles.inSpan(gap)
-                    downloadedBars += received.size
+                    if (staged == null) downloadedBars += received.size
+                    val noSession = received.count { session(key, calendar, it) == null }
+                    trace?.let {
+                        it.calendarFiltered += noSession
+                        it.unattributed += received.count { it.timeMs >= key.contract.lastTradeAt }
+                        if (staged != null) it.pendingBars += received.size
+                    }
+                    if (noSession > 0 && staged == null) savePending(key, gap, time, response)
                     val valid = received.filter { confirmed(key, calendar, it, time) }
                     val firstOpen = received.firstOrNull { !confirmed(key, calendar, it, time) }?.timeMs ?: gap.end
                     val unconfirmedAt = if (frame.isDaily) {
@@ -174,9 +218,10 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                     }
                     val sameSource = marketHost() == key.marketHost
                     val verified = response.cacheable && sameSource && (valid.isNotEmpty() || removed.isNotEmpty())
-                    if (response.status == HistoricalRangeStatus.PARTIAL && sameSource) {
-                        rows = mergeCandleHistory(rows, valid.filter { it.timeMs < verifiedEnd && it.timeMs !in saved.removedBarTimes })
+                    if (sameSource && (verified || response.status == HistoricalRangeStatus.PARTIAL)) {
+                        rows = mergeCandleHistory(rows, valid.filter { it.timeMs < unconfirmedAt && it.timeMs !in saved.removedBarTimes })
                     }
+                    if (noSession > 0) complete = false
                     if (verified) {
                         try {
                             if (verifiedEnd > gap.start) {
@@ -189,11 +234,11 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                                         saved = persisted
                                         if (removed.isNotEmpty()) rows = rows.filterNot { it.timeMs in persisted.removedBarTimes }
                                         rows = mergeCandleHistory(rows, accepted.filterNot { it.timeMs in persisted.removedBarTimes })
-                                    } else complete = false
+                                    } else persistedComplete = false
                                 }
                             }
                         } catch (cancel: CancellationException) { throw cancel }
-                        catch (_: Exception) { complete = false; warnings += "原始月份行情未能写入磁盘缓存" }
+                        catch (_: Exception) { persistedComplete = false; warnings += "原始月份行情未能写入磁盘缓存" }
                     } else complete = false
                     if (marketHost() != key.marketHost) {
                         rows = emptyList()
@@ -206,7 +251,9 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
             }
             val warning = warnings.joinToString("；").ifEmpty { null }
             val stats = HistoricalRequestStatistics(requests, largestReply, cachedBars, downloadedBars)
-            NativeRawSlice(HistoricalRangeResult(rows, warning, complete && rows.isNotEmpty(), stats),
+            val status = if (complete && rows.isNotEmpty()) HistoricalRangeStatus.COMPLETE
+                else if (rows.isNotEmpty()) HistoricalRangeStatus.PARTIAL else HistoricalRangeStatus.RETRY
+            NativeRawSlice(HistoricalRangeResult(rows, warning, status == HistoricalRangeStatus.COMPLETE && persistedComplete, stats, status = status),
                 "${key.provenance}:${saved.sourceRevision}:${rows.hashCode()}")
         }
     }
@@ -257,10 +304,13 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
         catch (_: Exception) { /* A diagnostic failure is not a validation decision. */ }
     }
 
+    private fun session(key: NativeRawSeries, calendar: FuturesExchangeCalendar, bar: Candle) =
+        if (key.frame.isDaily) calendar.session(nativeUtcDate(bar.timeMs)) else calendar.at(bar.timeMs)
+
     private fun confirmed(key: NativeRawSeries, calendar: FuturesExchangeCalendar, bar: Candle, at: Long): Boolean {
-        val session = if (key.frame.isDaily) calendar.session(nativeUtcDate(bar.timeMs)) else calendar.at(bar.timeMs)
-        return session != null && bar.timeMs < key.contract.lastTradeAt &&
-            (if (key.frame.isDaily) session.closesAt else minOf(session.closesAt, bar.timeMs + key.frame.millis)) <= at
+        val session = session(key, calendar, bar) ?: return false
+        return bar.timeMs < key.contract.lastTradeAt &&
+            minOf(key.contract.lastTradeAt, if (key.frame.isDaily) session.closesAt else session.candleEnd(bar.timeMs, key.frame.millis)) <= at
     }
 }
 

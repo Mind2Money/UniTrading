@@ -379,24 +379,39 @@ private suspend fun nativeV2History(): Boolean {
             while (defaultNativeWatchSymbols.any { broker.nativeStatus(it)?.active == null }) delay(500)
             true
         } ?: false
-        val start = Instant.parse("2026-12-07T00:00:00Z").toEpochMilliseconds()
-        val until = Instant.parse("2026-12-10T00:00:00Z").toEpochMilliseconds()
+        val start = Instant.parse("2026-12-01T00:00:00Z").toEpochMilliseconds()
+        val until = Instant.parse("2026-12-11T00:00:00Z").toEpochMilliseconds()
         val before = Instant.parse("2026-12-08T00:00:00Z").toEpochMilliseconds()
+        val frame = Timeframe.H1
         var verified = connections
+        for (symbol in listOf("ESZ6", "@ES")) {
+            val series = withTimeoutOrNull(180_000) { broker.historicalRange(symbol, frame, start, until) }
+            val first = series?.candles?.firstOrNull()?.timeMs
+            verified = verified && first != null && first < before
+            println("NATIVE_CALENDAR_COMPARISON " + asciiJson(buildJsonObject {
+                put("symbol", symbol); put("period", frame.id)
+                put("firstBar", first); put("lastBar", series?.candles?.lastOrNull()?.timeMs)
+                put("bars", series?.candles?.size); put("status", series?.status?.name)
+                put("requests", series?.requestStatistics?.requests)
+                put("sentOrderRequests", 0)
+            }))
+        }
         for (symbol in defaultNativeWatchSymbols) {
-            val page = withTimeoutOrNull(180_000) { broker.nativeHistory(symbol, Timeframe.M1, start, until) }
-            val projection = page?.project(Timeframe.M1, NativeFuturesMode.BACK_ADJUSTED, Clock.System.now().toEpochMilliseconds())
-            val original = page?.project(Timeframe.M1, NativeFuturesMode.UNADJUSTED, Clock.System.now().toEpochMilliseconds())
+            val page = withTimeoutOrNull(180_000) { broker.nativeHistory(symbol, frame, start, until) }
+            val projection = page?.project(frame, NativeFuturesMode.BACK_ADJUSTED, Clock.System.now().toEpochMilliseconds())
+            val original = page?.project(frame, NativeFuturesMode.UNADJUSTED, Clock.System.now().toEpochMilliseconds())
             val status = broker.nativeStatus(symbol)
-            val paging = withTimeoutOrNull(60_000) { broker.historicalRange(symbol, Timeframe.M1, start, until).status.name }
+            val paging = withTimeoutOrNull(60_000) { broker.historicalRange(symbol, frame, start, until).status.name }
             verified = verified && status?.active != null && original?.candles?.any { it.timeMs < before } == true &&
                 page?.missing?.isEmpty() == true && projection?.adjustmentComplete == true
             println("NATIVE_V2_HISTORY " + asciiJson(buildJsonObject {
                 put("symbol", symbol)
+                put("period", frame.id)
                 put("activeContractId", status?.active?.contractId)
                 put("from", start)
                 put("until", until)
                 put("firstBar", original?.candles?.firstOrNull()?.timeMs)
+                put("firstAdjustedBar", projection?.candles?.firstOrNull()?.timeMs)
                 put("lastBar", original?.candles?.lastOrNull()?.timeMs)
                 put("rawBars", original?.candles?.size)
                 put("adjustedBars", projection?.candles?.size)
@@ -410,7 +425,6 @@ private suspend fun nativeV2History(): Boolean {
                 put("missingSpans", page?.missing?.size)
                 put("adjustmentComplete", projection?.adjustmentComplete)
                 put("pagingState", paging)
-                put("warning", page?.warning ?: status?.detail)
                 put("refusedWriteRequests", wire.refusedWrites)
                 put("sentOrderRequests", 0)
             }))
