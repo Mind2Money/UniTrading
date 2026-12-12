@@ -416,15 +416,31 @@ class NativeHistoricalCalendarRegressionTest {
         val inactive = broker.nativeChartSnapshot(alias, Timeframe.H1, mode)
         assertTrue(inactive?.candles.isNullOrEmpty())
         val before = wireHistory(market.wire).size
+        val diskStart = TimeSource.Monotonic.markNow()
         broker.watch(alias, Timeframe.H1)
         settle { broker.nativeChartSnapshot(alias, Timeframe.H1, mode)?.candles?.isNotEmpty() == true }
         val restored = broker.nativeChartSnapshot(alias, Timeframe.H1, mode)
-        assertNotNull(restored?.version?.cachedThrough)
+        val diskUs = diskStart.elapsedNow().inWholeMicroseconds
+        val visible = assertNotNull(restored)
+        // A disk snapshot and a revalidated memory view can both publish between two UI samples.
+        // Check the actual disk publication and its range in either case.
+        val cutoff = stamp("2026-12-11T00:00:00Z")
+        settle { trace(disk).any { it.str("stage") == "continuous-preview" && it.str("outcome") == "CONTINUOUS_CACHE_FIRST_DISPLAY" } }
+        val published = trace(disk).last { it.str("stage") == "continuous-preview" && it.str("outcome") == "CONTINUOUS_CACHE_FIRST_DISPLAY" }
+        val proof = requireNotNull(published["chartEvidence"]).jsonObject
+        assertNotNull(proof.long("cachedThroughMs"))
+        assertTrue(requireNotNull(proof.long("earliestSnapshotMs")) < cutoff)
+        assertEquals(0L, published.long("mdGetChartRequests"))
         assertEquals(before, wireHistory(market.wire).size)
-        assertTrue(restored.candles.first().timeMs < stamp("2026-12-11T00:00:00Z"), "mixed official portion should survive the LRU and disk round trip")
+        if (visible.cacheOrigin == NativeChartCacheOrigin.DISK) {
+            assertNotNull(visible.version.cachedThrough)
+            assertTrue(visible.candles.first().timeMs < cutoff)
+        }
         settle { broker.nativeChartSnapshot(alias, Timeframe.H1, mode)?.version?.ready == true }
         val oldPositionStart = wireHistory(market.wire).size
+        val viewportStart = TimeSource.Monotonic.markNow()
         val anchored = complete { broker.nativeRestoreViewport(alias, Timeframe.H1, point, 140) }
+        val viewportUs = viewportStart.elapsedNow().inWholeMicroseconds
         assertTrue(anchored.candles.any { it.timeMs == point }, anchored.warning)
         assertEquals(oldPositionStart, wireHistory(market.wire).size, "restoring a dated viewport must use the index")
         broker.configureNativeFutures(NativeFuturesMode.BACK_ADJUSTED, false)
@@ -459,10 +475,11 @@ class NativeHistoricalCalendarRegressionTest {
         })
 
         println("LIFECYCLE_DISK " + buildJsonObject {
+            put("restoreUs", diskUs); put("viewportUs", viewportUs)
             put("firstVisibleRequests", trace(disk).firstOrNull { it.str("demand") == "FIRST_VISIBLE" }?.long("mdGetChartRequests"))
             put("olderBars", first.candles.size); put("olderFirstUTC", Instant.fromEpochMilliseconds(first.candles.first().timeMs).toString())
             put("olderRequestsMade", requests - completed); put("viewportRestoredBars", anchored.candles.size)
-            put("repeatNetworkRequests", 0); put("diskRestoredFirstBars", restored.candles.size)
+            put("repeatNetworkRequests", 0); put("diskRestoredFirstBars", published.long("published"))
         })
         assertTrue(market.wire.requests.none { it.path.startsWith("order/") })
         broker.disconnect(); runCurrent()
@@ -691,8 +708,9 @@ class NativeHistoricalCalendarRegressionTest {
         broker.disconnect(); runCurrent()
     }
 
-    fun controlledMiddleGap(newDisk: () -> CandleCacheStore, pause: (Long) -> Unit) = runTest {
-        for (round in 1..5) {
+    fun controlledMiddleGap(newDisk: () -> CandleCacheStore, pause: (Long) -> Unit, rounds: Int = 5,
+        inspect: (List<Candle>, List<Candle>, List<Candle>) -> Unit = { _, _, _ -> }) = runTest {
+        for (round in 1..rounds) {
             val m = Market(this, store = Store(newDisk()), multiRoll = true, earlierQuarter = true,
                 includeDatedFront = true, capacity = 10_000, visibleBars = 256, dense = true)
             m.addOfficialHistory(LocalDate(2018, 1, 2))
@@ -740,12 +758,14 @@ class NativeHistoricalCalendarRegressionTest {
             val cached = TimeSource.Monotonic.markNow()
             assertEquals(expected, page().candles)
             val diskUs = cached.elapsedNow().inWholeMicroseconds
+            inspect(broken.candles, repaired.candles, expected)
             assertEquals(count, m.wire.chartPayloads.size)
             assertEquals(route, broker.nativeStatus(m.alias)?.active)
             assertTrue(m.wire.requests.none { it.path.startsWith("order/") })
             println("CONTINUITY_GAP " + buildJsonObject {
                 put("round", round); put("brokenUs", firstUs); put("repairUs", fixUs); put("cachedUs", diskUs)
                 put("brokenBars", broken.candles.size); put("repairedBars", repaired.candles.size)
+                put("fullBarMatch", repaired.candles == expected); put("statusBefore", broken.status.name)
                 put("cursor", broken.nextBefore); put("gapStart", hole.start); put("gapEnd", hole.end)
                 put("cachedRequests", m.wire.chartPayloads.size - count)
             })
@@ -937,6 +957,45 @@ class NativeHistoricalCalendarRegressionTest {
         assertEquals(cold.active, connection.nativeStatus(reopened.alias)?.active?.symbol)
         assertTrue(reopened.wire.requests.none { it.path.startsWith("order/") })
         connection.disconnect()
+    }
+
+    @Test fun completeOfficialHistoryCannotMaskAHoleInsideTheActiveDatedSuffix() = runTest {
+        val market = Market(this, multiRoll = true, earlierQuarter = true, includeDatedFront = true,
+            capacity = 10_000, visibleBars = 256, dense = true)
+        market.addOfficialHistory(LocalDate(2025, 1, 1))
+        val product = FuturesProductId("CME", "ES", "America/Chicago")
+        fun session(day: Int) = requireNotNull(reviewedGlobexSession(product, LocalDate(2026, 12, day)))
+        val hole = session(15)
+        val right = session(16)
+        val wire = requireNotNull(market.wire.chartFixture)
+        var interrupted = true
+        market.wire.chartFixture = { query ->
+            val reply = wire(query)
+            val active = query.str("symbol") in setOf("501", market.active)
+            if (interrupted && active && query.getValue("chartDescription").jsonObject.str("underlyingType") != "DailyBar")
+                JsonArray(reply.filterNot { hole.contains(stamp(requireNotNull(it.jsonObject.str("timestamp")))) })
+            else reply
+        }
+        val broker = market.connect()
+        suspend fun suffix() = broker.nativeChartPage(market.alias, Timeframe.H1, session(9).opensAt,
+            right.closesAt, NativeChartDemand.LEFT_PAGE)
+        try {
+            assertEquals("ESH7", broker.nativeStatus(market.alias)?.active?.symbol)
+            val broken = suffix()
+            assertEquals(HistoricalRangeStatus.PARTIAL, broken.status)
+            assertTrue(broken.missingCoverage.any { it.start < hole.closesAt && it.end > hole.opensAt })
+            val hours = generateSequence(right.opensAt) { it + Timeframe.H1.millis }.takeWhile { it < right.closesAt }.toList()
+            assertEquals(hours, broken.candles.map { it.timeMs })
+            assertTrue(broken.candles.all { it.close == 5_925_000_000L && it.volume == 100L })
+            interrupted = false
+            val repaired = suffix()
+            assertEquals(HistoricalRangeStatus.COMPLETE, repaired.status, repaired.warning)
+            val restored = repaired.candles.filter { hole.contains(it.timeMs) }
+            assertEquals(generateSequence(hole.opensAt) { it + Timeframe.H1.millis }.takeWhile { it < hole.closesAt }.toList(), restored.map { it.timeMs })
+            assertTrue(restored.all { it.close == 5_925_000_000L && it.volume == 100L })
+            assertEquals(broken.candles, repaired.candles.takeLast(hours.size))
+            assertEquals(501L, broker.nativeStatus(market.alias)?.active?.contractId)
+        } finally { broker.disconnect() }
     }
 
     @Test fun archivedCrudeUsesOfficialChartPagesButNeverOfficialOrdersOrReplayOwners() = runTest {

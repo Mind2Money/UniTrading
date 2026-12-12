@@ -898,59 +898,71 @@ class TradovateBroker(
         NativeCacheSeries(descriptor.id, "${credentials.hosts.api}/${credentials.hosts.market}", symbol, frame)
 
     override fun prepareNativeChartPreview(symbol: String, frame: Timeframe) {
+        scope.launch { readChartPreview(symbol, frame) }
+    }
+
+    private suspend fun readChartPreview(symbol: String, frame: Timeframe) {
         if (nativeFuturesProduct(symbol) == null || stopped) return
         val mode = nativeConfig.value.mode
         if (mode == NativeFuturesMode.DISABLED) return
         val engine = nativeData ?: return
         val key = symbol to frame
         val source = nativeCacheSeries(symbol, frame)
-        scope.launch {
-            val attempt = key to mode
-            val reading = lock.withLock {
-                val published = nativePublication.value
-                val memory = published.views[key]?.takeIf { it.basis.market == source.market }
-                val preview = published.previews[key]?.takeIf { it.series == source && it.preview.mode == mode.name }
-                if (nativeConfig.value.mode != mode || memory != null || preview != null ||
-                    now() < (nativePreviewMiss[attempt] ?: 0L) || attempt in nativePreviewReads) null else
-                    CompletableDeferred<Unit>().also { nativePreviewReads[attempt] = it }
-            } ?: return@launch
-            try {
-                val end = now()
-                traceHistory(symbol, frame, (end - frame.millis * NATIVE_PREVIEW_BARS).coerceAtLeast(0), end, "continuous-preview") { trace ->
-                    trace.mode = mode
-                    val cycle = engine.cacheCycle(source)
-                    val index = cycle.index
-                    val preview = index?.let { cycle.cache.preview(it, mode, end) }
-                    trace.outcome = "CONTINUOUS_CACHE_MISS"
-                    if (index == null || preview == null) {
-                        lock.withLock {
-                            if (engine.isCurrent(cycle)) {
-                                nativePreviewMiss[attempt] = now() + 5_000L
-                                if (nativePreviewMiss.size > 96) nativePreviewMiss.remove(nativePreviewMiss.keys.first())
-                            }
-                        }
-                        return@traceHistory
-                    }
+        val attempt = key to mode
+        val (reading, owner) = lock.withLock {
+            val published = nativePublication.value
+            val memory = published.views[key]?.takeIf { it.basis.market == source.market }
+            val preview = published.previews[key]?.takeIf { it.series == source && it.preview.mode == mode.name }
+            if (nativeConfig.value.mode != mode || memory != null || preview != null ||
+                now() < (nativePreviewMiss[attempt] ?: 0L)) return
+            val pending = nativePreviewReads[attempt]
+            if (pending != null) pending to false else
+                CompletableDeferred<Unit>().also { nativePreviewReads[attempt] = it } to true
+        }
+        if (!owner) {
+            reading.await()
+            return
+        }
+        try {
+            val end = now()
+            traceHistory(symbol, frame, (end - frame.millis * NATIVE_PREVIEW_BARS).coerceAtLeast(0), end, "continuous-preview") { trace ->
+                trace.mode = mode
+                val cycle = engine.cacheCycle(source)
+                val index = cycle.index
+                val preview = index?.let { cycle.cache.preview(it, mode, end) }
+                trace.outcome = "CONTINUOUS_CACHE_MISS"
+                if (index == null || preview == null) {
                     lock.withLock {
-                        if (stopped || nativeConfig.value.mode != mode || nativeCacheSeries(symbol, frame) != source ||
-                            !engine.isCurrent(cycle) || cacheResetState.value.active || nativePublication.value.views.containsKey(key)) return@withLock
-                        val state = nativePublication.value
-                        val previews = state.previews + (key to CachedNativeView(source, index.active, preview))
-                        nativePublication.value = state.copy(previews = previews.entries.sortedBy {
-                            if (it.key in nativeChartIntents) Long.MAX_VALUE else nativeRecentlyUsed[it.key] ?: 0L
-                        }.takeLast(32).associate { it.toPair() })
-                        displayHistory(symbol, preview.candles, cached = true, reference = preview.reference)
-                        trace.published = preview.candles.size
-                        trace.outcome = "CONTINUOUS_CACHE_FIRST_DISPLAY"
-                        trace.diskSnapshotHit = true
-                        nativeOpenStage(key, "chart-first-disk", preview.candles.size)
-                        if (instruments.none { it.symbol == symbol }) rebuild() else publish()
+                        if (engine.isCurrent(cycle)) {
+                            nativePreviewMiss[attempt] = now() + 5_000L
+                            if (nativePreviewMiss.size > 96) nativePreviewMiss.remove(nativePreviewMiss.keys.first())
+                        }
                     }
+                    return@traceHistory
                 }
-            } finally {
-                reading.complete(Unit)
-                withContext(NonCancellable) { lock.withLock { if (nativePreviewReads[attempt] === reading) nativePreviewReads.remove(attempt) } }
+                lock.withLock {
+                    if (stopped || nativeConfig.value.mode != mode || nativeCacheSeries(symbol, frame) != source ||
+                        !engine.isCurrent(cycle) || cacheResetState.value.active || nativePublication.value.views.containsKey(key)) return@withLock
+                    val state = nativePublication.value
+                    val previews = state.previews + (key to CachedNativeView(source, index.active, preview))
+                    nativePublication.value = state.copy(previews = previews.entries.sortedBy {
+                        if (it.key in nativeChartIntents) Long.MAX_VALUE else nativeRecentlyUsed[it.key] ?: 0L
+                    }.takeLast(32).associate { it.toPair() })
+                    displayHistory(symbol, preview.candles, cached = true, reference = preview.reference)
+                    trace.published = preview.candles.size
+                    trace.outcome = "CONTINUOUS_CACHE_FIRST_DISPLAY"
+                    trace.diskSnapshotHit = true
+                    trace.chartEvidence = buildJsonObject {
+                        put("earliestSnapshotMs", preview.candles.first().timeMs)
+                        put("cachedThroughMs", preview.until)
+                    }
+                    nativeOpenStage(key, "chart-first-disk", preview.candles.size)
+                    if (instruments.none { it.symbol == symbol }) rebuild() else publish()
+                }
             }
+        } finally {
+            reading.complete(Unit)
+            withContext(NonCancellable) { lock.withLock { if (nativePreviewReads[attempt] === reading) nativePreviewReads.remove(attempt) } }
         }
     }
 
@@ -1208,6 +1220,23 @@ class TradovateBroker(
 
     /** Establish the dated suffix from the present owner. An older island cannot extend it across an unproved session. */
     private suspend fun readHybridChart(route: NativeRoute, data: TradovateNativeHistory, symbol: String,
+        frame: Timeframe, from: Long, until: Long, trace: NativeHistoryTrace, cycle: NativeCacheCycle?,
+        allowOfficial: Boolean): NativeFuturesHistory? {
+        val root = requireNotNull(nativeFuturesProduct(symbol))
+        val before = nativeBasis(root, route)
+        val result = readHybridChartOnce(route, data, symbol, frame, from, until, trace, cycle, allowOfficial)
+        if (result != null) return result
+        // Filling an L1 hole can itself advance the raw revision. Re-read the same range from the
+        // repaired facts within the original wire budget, provided the execution and price identity agree.
+        val latest = nativeRoute(root) ?: return null
+        val after = nativeBasis(root, latest)
+        if (latest.mode != route.mode || latest.socket !== route.socket || before.historyRevision == after.historyRevision ||
+            !before.copy(historyRevision = after.historyRevision).samePrices(after) || repairing(root, frame) ||
+            cacheResetState.value.active) return null
+        return readHybridChartOnce(latest, data, symbol, frame, from, until, trace, cycle, allowOfficial)
+    }
+
+    private suspend fun readHybridChartOnce(route: NativeRoute, data: TradovateNativeHistory, symbol: String,
         frame: Timeframe, from: Long, until: Long, trace: NativeHistoryTrace, cycle: NativeCacheCycle?,
         allowOfficial: Boolean): NativeFuturesHistory? {
         val root = requireNotNull(nativeFuturesProduct(symbol))
@@ -1893,7 +1922,7 @@ class TradovateBroker(
         val target = minOf(chartCacheBars, CHART_BARS).coerceAtLeast(1)
         val initial = minOf(INITIAL_VISIBLE_BARS, target)
         val route = nativeRoute(root) ?: return
-        lock.withLock { nativePreviewReads[series to route.mode] }?.await()
+        readChartPreview(symbol, frame)
         val end = now()
         val basis = nativeBasis(root, route)
         val prior = nativePublication.value.views[series]?.takeIf { it.matches(series, basis) }
@@ -2070,8 +2099,18 @@ class TradovateBroker(
                     },
                     if (page.status == HistoricalRangeStatus.SOURCE_LIMIT) span.end else older?.sourceLimit,
                     mergedReference, proof)
-                nativePublication.value = state.copy(views = trimNativeViews(state.views + (series to view)), previews = state.previews - series)
                 val shown = if (latest.mode == NativeFuturesMode.BACK_ADJUSTED) newAdjusted else newRaw
+                val disk = state.previews[series]?.preview
+                // A verified small tail may publish within the same UI frame as the larger disk snapshot.
+                // Retain the read-only first screen while that exact tail is independently being extended.
+                val retainDisk = disk != null && disk.mode == latest.mode.name && disk.priceBasis == renderedBasis.active &&
+                    (disk.reference == null || disk.reference.fingerprint == renderedBasis.official) &&
+                    shown.isNotEmpty() && disk.candles.size > shown.size && disk.candles.takeLast(shown.size) == shown &&
+                    cycle.changedStamps.isEmpty() && cycle.damagedChunks.isEmpty() && page.missingCoverage.none {
+                        it.start <= disk.candles.last().timeMs && it.end > disk.candles.first().timeMs
+                    }
+                nativePublication.value = state.copy(views = trimNativeViews(state.views + (series to view)),
+                    previews = if (retainDisk) state.previews else state.previews - series)
                 if (shown.isNotEmpty()) nativeOpenStage(series, "chart-first-candles", shown.size)
                 if (shown.size >= minOf(INITIAL_VISIBLE_BARS, default)) nativeOpenStage(series, "chart-visible-ready", shown.size)
                 displayHistory(symbol, shown, reference = view.official)
@@ -2144,6 +2183,8 @@ class TradovateBroker(
         val basis = nativeBasis(root, route)
         val view = memory?.takeIf { it.matches(symbol to frame, basis) && !repairing(root, frame) }
         if (view == null) (held() ?: cacheSnapshot())?.let { return it }
+        if (view != null && view.defaultState == null &&
+            cached?.preview?.priceBasis == route.status.active) cacheSnapshot()?.let { return it }
         val version = nativeVersion(symbol, route, basis, mode, view != null, view?.sourceFingerprint ?: 0L)
         val base = (if (mode == NativeFuturesMode.BACK_ADJUSTED) view?.adjusted else view?.raw).orEmpty()
         val notice = nativeChartNotice(symbol, frame)

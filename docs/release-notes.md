@@ -2,7 +2,7 @@
 
 ## 简体中文
 
-- 混合连续图表、指标和分页共享可核实的连续历史边界。官方参考日、实际月份、原价及各项复权偏移可按品种和日期导出。升级时重新验证派生快照并保留原始行情。
+- 混合连续图表、指标和分页共享可核实的连续历史边界。官方参考日、实际月份、原价及各项复权偏移可按品种和日期导出。升级时重新验证派生快照并保留原始行情。实际月份补回缺失交易日后，当前分页会在同一预算内重新读取已修复的数据。
 
 - 连续合约切换周期或品种时保留已加载的 K 线、分页和浏览位置。首屏读内存和磁盘，默认历史按需补齐，向左翻页单独计量。移除图表的历史换月标识。
 
@@ -23,6 +23,7 @@
 
 ## English
 
+- A page that fills a missing trading session in the active contract re-reads the repaired bars within its original request budget.
 - Hybrid futures charts, indicators and paging share a verified continuous range. A read-only daily comparison exports contract identities, original prices and each adjustment component. Derived snapshots are revalidated on upgrade.
 
 - Futures charts retain loaded candles, history pages and viewport settings when switching intervals or symbols. Initial display reuses memory or disk, and default backfill and scrolling have separate request budgets. Removed historical rollover markers.

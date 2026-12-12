@@ -39,8 +39,10 @@ class NativeChartSwitchPerformanceTest {
     @Test fun degreeOfRetentionIsIndependentOfTransportAndLocalDiskCanRestoreTheOldViewport() {
         val scratch = Files.createTempDirectory(Files.createDirectories(Path.of("build", "native-switch")), "disk-")
         try {
-            NativeHistoricalCalendarRegressionTest().diskLifecycle(
-                { SnapshotCandleCacheStore(DesktopSnapshotStore(Files.createTempDirectory(scratch, "series-"))) }, Thread::sleep)
+            repeat(5) {
+                NativeHistoricalCalendarRegressionTest().diskLifecycle(
+                    { SnapshotCandleCacheStore(DesktopSnapshotStore(Files.createTempDirectory(scratch, "series-"))) }, Thread::sleep)
+            }
 
         } finally {
             scratch.toFile().deleteRecursively()
