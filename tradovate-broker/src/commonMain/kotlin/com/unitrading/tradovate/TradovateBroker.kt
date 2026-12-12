@@ -1613,6 +1613,14 @@ class TradovateBroker(
         return result
     }
 
+    private fun nativeChartPriority(series: Pair<String, Timeframe>, warmup: Boolean = false): Int {
+        if (series !in nativeChartIntents) return 2
+        val focus = focusedHistory.value
+        val focused = if (focus == null) nativeChartIntents.firstOrNull() == series else
+            focus.range == null && focus.symbol == series.first && focus.timeframe == series.second
+        return if (!warmup && focused && foregroundHistory.value) 0 else 1
+    }
+
     private suspend fun refreshNativeViews() {
         lock.withLock {
             val targets = nativeChartIntents.filter { nativeFuturesProduct(it.first) != null }.take(64)
@@ -1638,7 +1646,7 @@ class TradovateBroker(
                     continue
                 }
                 nativeViewRetry[series] = basis to (now() + 8_000L)
-                nativeBuilders[series] = scope.launch {
+                nativeBuilders[series] = scope.launch(HistoryRequestContext { nativeChartPriority(series) }) {
                     try { fillNativeChart(engine, series, root, uncovered || buffered > 384) }
                     catch (cancel: CancellationException) { throw cancel }
                     catch (_: Exception) { /* Retry a missing first view on a later chart demand. */ }
@@ -2782,7 +2790,8 @@ class TradovateBroker(
         if (nativeFuturesProduct(symbol) == null) return historicalRange(symbol, frame, from, until)
         val target = targetBars.coerceIn(1, NATIVE_HISTORY_PAGE_BARS)
         val span = chartPageSpan(frame, from, until, target)
-        return withContext(NativeChartBudget(demand, target)) {
+        val priority = HistoryRequestContext { nativeChartPriority(symbol to frame, demand == NativeChartDemand.PINE_WARMUP) }
+        return withContext(NativeChartBudget(demand, target) + priority) {
             traceHistory(symbol, frame, span.start, span.end, "chart-page") { trace ->
                 trace.demand = demand.name
                 trace.targetBars = target
@@ -4399,7 +4408,7 @@ class TradovateBroker(
         val historical = page.historyOnly || endOfHistory ||
             if (channel.shared) chart.str("s") == "db" || (chart.str("s") !in listOf("", "s") && !page.ended) else channel.historical
         if (page.native != null && !page.historyOnly && incoming.size == chart.array("bars").size &&
-            (!historical || page.native.liveOnly && chart.bool("eoh") == true)) acceptNativeCandles(page, incoming)
+            (!historical || page.native.liveOnly && chart.bool("eoh") == true)) acceptNativeCandles(page, incoming, historical)
         if (page.native?.liveOnly == true) return
         if (!historical && chart.str("s") != "db" && incoming.isNotEmpty() && incoming.size == chart.array("bars").size && key.first in continuousRoutes) {
             continuousChartProgress[key] = now()
@@ -4443,7 +4452,7 @@ class TradovateBroker(
     }
 
     /** This live tail is populated only by the actual numerical-ID subscription attached to the current socket. */
-    private fun acceptNativeCandles(page: ChartPage, incoming: List<Candle>) {
+    private fun acceptNativeCandles(page: ChartPage, incoming: List<Candle>, historical: Boolean) {
         val request = page.native ?: return
         val stream = nativeStreams.value[page.series] ?: return
         if (!page.verifiedLiveSource || stream.key.provenance != request.key.provenance ||
@@ -4471,7 +4480,7 @@ class TradovateBroker(
         for (series in nativeChartIntents) {
             val root = nativeFuturesProduct(series.first) ?: continue
             if (nativeSourceFrame(series.second) == stream.key.frame && nativeRoute(root)?.status?.active == stream.key.contract.broker)
-                nativeOpenStage(series, "chart-first-live", valid.size)
+                nativeOpenStage(series, if (historical) "chart-stream-seeded" else "chart-first-live", valid.size)
         }
         nativePublication.value = state.copy(live = state.live + (page.series to archiveClosedNativeBars(live, time)))
     }
