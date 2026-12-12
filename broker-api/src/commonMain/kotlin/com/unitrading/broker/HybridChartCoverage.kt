@@ -40,11 +40,14 @@ fun NativeFuturesHistory.chartGaps(mode: NativeFuturesMode, asOf: Long): List<Ca
     return joinedHistorySpans(invalid)
 }
 
-fun NativeFuturesHistory.chartProjection(frame: Timeframe, mode: NativeFuturesMode, asOf: Long): NativeFuturesProjection {
+fun NativeFuturesHistory.chartProjection(frame: Timeframe, mode: NativeFuturesMode, asOf: Long,
+    lastAvailableForDisplay: Boolean = false): NativeFuturesProjection {
     val invalid = chartGaps(mode, asOf)
     val available = coverage?.let { withoutHistoryGaps(it, invalid) }.orEmpty()
-    val suffix = coverage?.let { connectedHistorySuffix(available, it.end) }
     val projection = (if (invalid == missing) this else copy(missing = invalid)).project(frame, mode, asOf)
+    val suffix = if (lastAvailableForDisplay) available.lastOrNull { span ->
+        lowerBound(projection.candles, span.start) < lowerBound(projection.candles, span.end)
+    } else coverage?.let { connectedHistorySuffix(available, it.end) }
     val bars = if (suffix == null) emptyList() else projection.candles.subList(
         lowerBound(projection.candles, suffix.start), lowerBound(projection.candles, suffix.end))
     return projection.copy(candles = bars, verifiedCoverage = available, connected = suffix, gaps = invalid)

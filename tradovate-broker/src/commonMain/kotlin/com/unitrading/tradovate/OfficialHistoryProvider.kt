@@ -199,10 +199,10 @@ internal class OfficialHistoryProvider(private val store: CandleCacheStore, priv
             val source = series.copy(frame = frame, sourceFrame = frame)
             val indexKey = source.manifestKey.replace("index-", "official-index-")
             val blobKey = { hash: String -> source.chunkKey(hash).replace(NATIVE_CONTINUOUS_CACHE_PREFIX, OFFICIAL_RAW_CACHE_PREFIX) }
-            val rawIndexKey = indexKey.replace(NATIVE_CONTINUOUS_CACHE_PREFIX, OFFICIAL_INDEX_CACHE_PREFIX)
+            val rawIndexKey = source.chunkKey(basis).replace(NATIVE_CONTINUOUS_CACHE_PREFIX, OFFICIAL_INDEX_CACHE_PREFIX)
             // Preserve the raw index even when the derivative index or its price anchor is replaced.
-            val previousIndex = load<OfficialIndex>(indexKey) ?: load<OfficialIndex>(rawIndexKey + "-" + basis)
-            val index = previousIndex?.takeIf { it.basis == basis } ?: load<OfficialIndex>(rawIndexKey + "-" + basis)?.takeIf { it.basis == basis }
+            val previousIndex = load<OfficialIndex>(indexKey) ?: load<OfficialIndex>(rawIndexKey)
+            val index = previousIndex?.takeIf { it.basis == basis } ?: load<OfficialIndex>(rawIndexKey)?.takeIf { it.basis == basis }
             val references = index?.blocks.orEmpty().toMutableList()
             val wanted = CandleHistorySpan(from, until)
             val spans = mutableListOf<CandleHistorySpan>()
@@ -242,10 +242,10 @@ internal class OfficialHistoryProvider(private val store: CandleCacheStore, priv
             if (previousIndex != null && index == null && references.isNotEmpty() && current()) {
                 val migrated = OfficialIndex(basis, references.toList())
                 save(indexKey, migrated, current)
-                save(rawIndexKey + "-" + basis, migrated, current)
+                save(rawIndexKey, migrated, current)
             }
             val emptySessions = unobservedSessions(calendar, frame, wanted, rows, now())
-            val gaps = rawMissingSpans(wanted, coverageWithout(spans, emptySessions))
+            val gaps = joinSessionOutages(rawMissingSpans(wanted, coverageWithout(spans, emptySessions)), calendar, frame)
             var status = HistoricalRangeStatus.COMPLETE
             var notice: String? = null
             var limit = index?.limitBefore
@@ -384,7 +384,7 @@ internal class OfficialHistoryProvider(private val store: CandleCacheStore, priv
                                 if (bytes + ref.bytes > 32L * 1024 * 1024) false else { bytes += ref.bytes; true }
                             }
                             save(indexKey, OfficialIndex(basis, retained, limit, limitChecked), current)
-                            save(rawIndexKey + "-" + basis, OfficialIndex(basis, retained, limit, limitChecked), current)
+                            save(rawIndexKey, OfficialIndex(basis, retained, limit, limitChecked), current)
                         }
                     }
                 }

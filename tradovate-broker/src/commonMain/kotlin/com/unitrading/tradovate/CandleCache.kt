@@ -11,7 +11,7 @@ typealias CandleCacheStore = com.unitrading.broker.CandleCacheStore
 internal typealias CandleCache = com.unitrading.broker.CandleCache
 
 /** Enough bars for the first visible viewport before older pages arrive. */
-internal const val INITIAL_VISIBLE_BARS = 256
+internal const val INITIAL_VISIBLE_BARS = com.unitrading.broker.NATIVE_INITIAL_VISIBLE_BARS
 /** Upper bound for the first recent time-bar gap, before paging towards the cached anchor. */
 internal const val RECENT_GAP_BARS = 2_000
 

@@ -308,7 +308,22 @@ class NativeHistoricalCalendarRegressionTest {
     private fun trace(disk: Store) =
         disk.rows[NATIVE_HISTORY_DIAGNOSTICS]?.let { Json.parseToJsonElement(it).jsonArray.map { it.jsonObject } }.orEmpty()
 
-    private fun Market.addOfficialHistory(since: LocalDate) {
+    private fun Market.addOfficialHistory(since: LocalDate, specialSessions: List<FuturesExchangeSession> = emptyList()) {
+        val special = specialSessions.associateBy { it.tradingDate }
+        if (special.isNotEmpty()) {
+            val hours = specialSessions.map { session ->
+                val d = session.tradingDate
+                buildJsonObject {
+                    put("contractMaturityId", 601)
+                    put("tradeDate", buildJsonObject { put("year", d.year); put("month", d.month.ordinal + 1); put("day", d.day) })
+                    put("startTime", Instant.fromEpochMilliseconds(session.opensAt).toString())
+                    put("endTime", Instant.fromEpochMilliseconds(session.closesAt).toString())
+                }
+            }
+            for (path in wire.referenceFixtures.keys.filter { it.startsWith("tradingSession/ldeps") }) {
+                wire.referenceFixtures[path] = JsonArray(wire.referenceFixtures.getValue(path).jsonArray + hours)
+            }
+        }
         val name = "@$root"
         val official = json("""{"id":901,"name":"$name","contractMaturityId":902}""")
         wire.referenceFixtures["contract/find?name=%40$root"] = official
@@ -329,7 +344,7 @@ class NativeHistoricalCalendarRegressionTest {
                 val first = maxOf(since, historicalTradingDate(from, daily).plus(-1, DateTimeUnit.DAY))
                 val rows = generateSequence(last) { it.plus(-1, DateTimeUnit.DAY) }.takeWhile { it >= first }
                     .flatMap { date ->
-                        val day = reviewedGlobexSession(product, date) ?: return@flatMap emptySequence()
+                        val day = special[date] ?: reviewedGlobexSession(product, date) ?: return@flatMap emptySequence()
                         if (daily) sequenceOf(nativeDateStamp(date)) else {
                             val start = day.opensAt + ((minOf(until, day.closesAt - 1) - day.opensAt) / source.millis) * source.millis
                             generateSequence(start) { it - source.millis }.takeWhile { it >= maxOf(from, day.opensAt) }
@@ -358,7 +373,15 @@ class NativeHistoricalCalendarRegressionTest {
         val mode = NativeFuturesMode.UNADJUSTED
         val market = Market(this, "ES", disk, multiRoll = true, earlierQuarter = true, includeDatedFront = true,
             capacity = 50_000, visibleBars = 2500, dense = true, residentSeries = 1)
-        market.addOfficialHistory(LocalDate(2013, 1, 2))
+        // This retention case requires a documented uninterrupted source. Supply the fixture's
+        // exceptional sessions independently of its price stream.
+        val dates = listOf("2025-01-01", "2025-01-20", "2025-01-21", "2025-02-17", "2025-02-18",
+            "2024-09-02", "2024-09-03", "2024-08-30").map(LocalDate::parse)
+        val special = dates.map { d ->
+            val open = historicalDayStart(d, false)
+            FuturesExchangeSession(d, open, open + 19 * Timeframe.H1.millis)
+        }
+        market.addOfficialHistory(LocalDate(2013, 1, 2), special)
         market.wire.chartLatencyMs = 5
         market.wire.chartPause = pause
         val broker = market.open()
@@ -448,6 +471,7 @@ class NativeHistoricalCalendarRegressionTest {
     fun offscreenBarsAndRoll(newDisk: () -> CandleCacheStore, pause: (Long) -> Unit) = runTest {
         val market = Market(this, store = Store(newDisk()), multiRoll = true, earlierQuarter = true,
             dayOfMonth = 10, includeDatedFront = true, capacity = 50_000, visibleBars = 256, dense = true)
+        market.addOfficialHistory(LocalDate(2018, 1, 2))
         market.wire.chartLatencyMs = 5
         market.wire.chartPause = pause
         val broker = market.open()
@@ -474,6 +498,7 @@ class NativeHistoricalCalendarRegressionTest {
         runCurrent()
 
         val post = Market(this, multiRoll = true, earlierQuarter = true, dayOfMonth = 16, includeDatedFront = true, dense = true)
+        post.addOfficialHistory(LocalDate(2018, 1, 2))
         market.wire.referenceFixtures.putAll(post.wire.referenceFixtures)
         market.wire.chartFixture = post.wire.chartFixture
         market.clockShift = 6 * Timeframe.D1.millis
@@ -644,7 +669,12 @@ class NativeHistoricalCalendarRegressionTest {
                     JsonArray(reply.filterNot { row -> stamp(requireNotNull(row.jsonObject.str("timestamp"))) in hole.start until hole.end })
                 else reply
             }
-            val broker = m.connect()
+            val broker = m.open()
+            broker.watch(m.alias, Timeframe.H1)
+            var spins = 0
+            while (broker.nativeStatus(m.alias)?.active == null && spins++ < 1200) {
+                runCurrent(); advanceTimeBy(100); pause(2)
+            }
             val route = requireNotNull(broker.nativeStatus(m.alias)?.active)
             suspend fun page() = broker.nativeChartPage(m.alias, Timeframe.H1, range.start, range.end, NativeChartDemand.LEFT_PAGE)
             val before = TimeSource.Monotonic.markNow()
@@ -662,7 +692,7 @@ class NativeHistoricalCalendarRegressionTest {
             val repairing = TimeSource.Monotonic.markNow()
             val repaired = page()
             val fixUs = repairing.elapsedNow().inWholeMicroseconds
-            assertEquals(HistoricalRangeStatus.COMPLETE, repaired.status, repaired.warning)
+            assertEquals(HistoricalRangeStatus.COMPLETE, repaired.status, "warning=${repaired.warning} intervals=${repaired.missingCoverage} diagnostics=${trace(m.store).lastOrNull()?.get("requestDetails")}")
             assertEquals(expected, repaired.candles)
             val count = m.wire.chartPayloads.size
             val cached = TimeSource.Monotonic.markNow()
@@ -903,6 +933,10 @@ class NativeHistoricalCalendarRegressionTest {
         advanceTimeBy(12_000); runCurrent()
         val adjusted = broker.historicalRange(market.alias, Timeframe.H1, from, until)
         assertEquals(raw.candles.map { it.shiftPrices(5_925_000_000L - 71_000_000L) }, adjusted.candles)
+        // Let the independent default-history task drain before counting traffic from strict Replay.
+        // Its chart subscription can be released without changing the last verified execution route.
+        broker.watchAll(emptyList())
+        runCurrent()
         val prefixRequests = officialCharts
         val strict = assertNotNull(broker.nativeHistory(market.alias, Timeframe.H1, from, until, true))
         assertNull(strict.official)

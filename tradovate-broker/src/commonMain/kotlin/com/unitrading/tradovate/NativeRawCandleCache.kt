@@ -219,7 +219,7 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
             }
             val absent = unobservedSessions(calendar, frame, span, saved.candles, time, noTrade)
             val savedProof = coverageWithout(clipSpans(saved.coverage, span), absent)
-            val gaps = if (refresh) listOf(span) else rawMissingSpans(span, savedProof)
+            val gaps = if (refresh) listOf(span) else joinSessionOutages(rawMissingSpans(span, savedProof), calendar, frame)
             var wireCoverage = emptyList<CandleHistorySpan>()
             val cached = saved.candles.inSpan(span)
             var rows = cached.filter { confirmed(key, calendar, it, time) }

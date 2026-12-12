@@ -1713,6 +1713,17 @@ private fun TradingScreenContent(runtime: TradingRuntime, login: TradovateLogin?
                             })
                         }
                     }
+                    val viewportReady = shownCandles.size >= com.unitrading.broker.NATIVE_INITIAL_VISIBLE_BARS
+                    LaunchedEffect(olderHistory, viewportReady) {
+                        if (continuous != null && viewportReady) {
+                            withFrameNanos { }
+                            runtime.recordNativeChartPaging(buildJsonObject {
+                                put("event", "nativeVisibleChartFrame")
+                                put("symbol", shownInstrument.symbol); put("timeframe", shownTimeframe.id)
+                                put("bars", shownCandles.size); put("durationUs", firstPaintStarted.elapsedNow().inWholeMicroseconds)
+                            })
+                        }
+                    }
                     val pineVersions = PineHistoryVersions(displayedVersion,
                         localSecurity.mapNotNull { (period, value) -> value.version?.let { period to it } }.toMap(),
                         crossSecurity.mapNotNull { (target, value) -> value.version?.let { target to it } }.toMap())
@@ -1869,6 +1880,7 @@ private fun TradingScreenContent(runtime: TradingRuntime, login: TradovateLogin?
                                     val active = nativeMarket?.nativeStatus(shownInstrument.symbol)?.active
                                     val currentBasis = nativeMarket?.nativeHistoryVersion(shownInstrument.symbol)
                                     val sameDisplayedBasis = currentBasis?.ready == true && displayedVersion?.ready == true &&
+                                        displayedVersion.cachedThrough == null &&
                                         displayedVersion.priceBasis() == currentBasis.priceBasis()
                                     val allowed = active != null && active == shown.active && sameDisplayedBasis &&
                                         nativeChartPriceUsesExecutionMonth(
