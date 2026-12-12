@@ -50,6 +50,27 @@ class DesktopOlderHistoryTest {
         assertTrue(loader.displayed(recent).zipWithNext().all { (a, b) -> a.timeMs < b.timeMs })
     }
 
+    @Test fun aRecentViewRebuildRetainsPagesOnTheSamePriceBasis() = runTest {
+        val original = NativeHistoryVersion("ES1!", 24_324, 7, NativeFuturesMode.UNADJUSTED, true,
+            routeGeneration = 3, ledgerRevision = 1, sourceRevisionFingerprint = 987, marketSource = "fixture")
+        val rebuilding = original.copy(ready = false, routeGeneration = 4, sourceRevisionFingerprint = 0)
+        assertEquals(original.priceBasis(), rebuilding.copy(coverageStart = 42).priceBasis())
+        assertNotEquals(original.priceBasis(), rebuilding.copy(historyRevision = 8).priceBasis())
+        assertNotEquals(original.priceBasis(), rebuilding.copy(adjustmentMode = NativeFuturesMode.BACK_ADJUSTED).priceBasis())
+
+        val loader = DesktopOlderHistory(Broker(), "ES1!", Timeframe.M1, false, backgroundScope, useCache = false)
+        val recent = listOf(bar(1_000_000_000), bar(1_000_060_000))
+        loader.retainDisplaced(recent)
+        loader.request(recent.first().timeMs)
+        runCurrent()
+        val expected = loader.displayed(recent)
+        loader.retainDisplaced(emptyList())
+        assertEquals(expected, loader.displayed(emptyList()))
+        val updated = recent.drop(1) + bar(1_000_120_000)
+        loader.retainDisplaced(updated)
+        assertEquals(expected + updated.last(), loader.displayed(updated))
+    }
+
     @Test fun panningReadsTheLocalPageBeforeRequestingMoreFromTheBroker() = runTest {
         val before = 1_000_000_000L
         val earliest = before - 120_000
@@ -76,6 +97,71 @@ class DesktopOlderHistoryTest {
         runCurrent()
         assertTrue(loader.older.isEmpty())
         assertNotNull(loader.notice)
+    }
+
+    @Test fun aVerifiedContinuousPageBeforeDecemberEightIsUsableWithoutDiskCache() = runTest {
+        val broker = Broker()
+        val before = nativeDateStamp(kotlinx.datetime.LocalDate(2026, 12, 8))
+        val loader = DesktopOlderHistory(broker, "ES1!", Timeframe.M1, false, backgroundScope,
+            fetchRange = { _, _, until -> HistoricalRangeResult(listOf(bar(until - 60_000)), status = HistoricalRangeStatus.COMPLETE) })
+        loader.request(before)
+        runCurrent()
+        assertEquals(listOf(before - 60_000), loader.older.map(Candle::timeMs))
+        assertEquals(0, broker.writes)
+        assertNull(loader.notice)
+    }
+
+    @Test fun missingAdjustmentDoesNotBlockRetryOrPretendThatHistoryHasEnded() = runTest {
+        val broker = Broker()
+        val before = 1_000_000_000L
+        var available = false
+        val loader = DesktopOlderHistory(broker, "ES1!", Timeframe.M1, false, backgroundScope,
+            fetchRange = { _, _, until -> if (available)
+                HistoricalRangeResult(listOf(bar(until - 60_000)), status = HistoricalRangeStatus.COMPLETE)
+            else HistoricalRangeResult(emptyList(), status = HistoricalRangeStatus.MISSING_ADJUSTMENT) })
+        loader.request(before)
+        runCurrent()
+        assertTrue(loader.older.isEmpty())
+        assertContains(assertNotNull(loader.notice), "换月参考价")
+        available = true
+        loader.request(before)
+        runCurrent()
+        assertEquals(before - 60_000, loader.older.single().timeMs)
+        assertNull(loader.notice)
+    }
+
+    @Test fun anotherDragScansBeyondThreeConfirmedEmptyWindows() = runTest {
+        val before = 1_000_000_000L
+        val windows = mutableListOf<CandleHistorySpan>()
+        val loader = DesktopOlderHistory(Broker(), "MESZ6", Timeframe.M1, false, backgroundScope,
+            fetchRange = { _, from, until ->
+                windows += CandleHistorySpan(from, until)
+                val bars = if (windows.size <= 3) emptyList() else listOf(bar(until - 60_000))
+                HistoricalRangeResult(bars, cacheable = true)
+            })
+        loader.request(before)
+        runCurrent()
+        assertEquals(3, windows.size)
+        assertContains(assertNotNull(loader.notice), "继续向左拖动")
+        loader.request(before)
+        runCurrent()
+        assertEquals(4, windows.size)
+        assertEquals(windows[2].start, windows[3].end)
+        assertEquals(windows[3].end - 60_000, loader.older.single().timeMs)
+    }
+
+    @Test fun boundedHistoryKeepsTheNearestOlderBarsAndReportsTheApplicationLimit() = runTest {
+        val broker = Broker()
+        val before = 1_000_000_000L
+        val loader = DesktopOlderHistory(broker, "ES1!", Timeframe.M1, false, backgroundScope, barLimit = 2)
+        loader.retainDisplaced(listOf(bar(before)))
+        loader.request(before)
+        runCurrent()
+        assertEquals(before - 60_000, loader.older.single().timeMs)
+        loader.request(loader.older.single().timeMs)
+        runCurrent()
+        assertContains(assertNotNull(loader.notice), "数量上限")
+        assertEquals(1, broker.calls)
     }
 
     @Test fun disposingAnOlderPageDuringClearCancelsItsWriteAndDisplay() = runTest {

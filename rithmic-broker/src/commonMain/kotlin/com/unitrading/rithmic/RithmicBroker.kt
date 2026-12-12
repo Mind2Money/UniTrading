@@ -2607,6 +2607,7 @@ class RithmicBroker(
     }
 
     private fun estimate(accountId: String, request: OrderRequest, modifying: Boolean = false, restingOnly: Boolean = false): OrderPreview = try {
+        require(request.nativePin == null && request.sourceSymbol?.let(::nativeFuturesProduct) == null) { "该券商没有已核实的自建合约映射" }
         require(!request.symbol.startsWith("@")) { "连续合约不能直接下单，请等待主力合约解析" }
         request.sourceSymbol?.let { source ->
             val route = continuousRoutes[source] ?: errorArgument("连续合约映射尚未加载")

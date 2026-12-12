@@ -1,6 +1,7 @@
 package com.unitrading.tradovate
 
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
@@ -25,6 +26,8 @@ internal class TradovateSocket(
     private var reader: Job? = null
     private var heartbeat: Job? = null
     private var intentionallyClosed = false
+    private val authorized = MutableStateFlow(false)
+    val available get() = authorized.value && wire.isOpen
 
     suspend fun authorize(token: String) {
         reader = scope.launch {
@@ -43,6 +46,7 @@ internal class TradovateSocket(
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* Never expose raw socket frames or credentials. */ }
             finally {
+                authorized.value = false
                 val error = TradovateRemoteException(0, "Tradovate 连接已断开")
                 opened.completeExceptionally(error)
                 lock.withLock { pending.values.forEach { it.completeExceptionally(error) }; pending.clear() }
@@ -52,15 +56,19 @@ internal class TradovateSocket(
         }
         withTimeout(15_000) { opened.await() }
         rawRequest("authorize", token)
+        authorized.value = reader?.isActive == true
         heartbeat = scope.launch { while (isActive) { delay(2_500); sendLock.withLock { wire.send("[]") } } }
     }
     suspend fun request(route: String, body: JsonObject): JsonObject = rawRequest(route, body.toString())
+    suspend fun requestChart(body: JsonObject, onSent: (() -> Unit)?): JsonObject = rawRequest("md/getChart", body.toString(), onSent = onSent)
     suspend fun probeUser(userId: Long) { rawRequest("user/item", body = "", query = "id=$userId", rejectPenalty = true) }
-    private suspend fun rawRequest(route: String, body: String, query: String = "", rejectPenalty: Boolean = false): JsonObject {
+    private suspend fun rawRequest(route: String, body: String, query: String = "", rejectPenalty: Boolean = false,
+        onSent: (() -> Unit)? = null): JsonObject {
         val waiter = CompletableDeferred<JsonObject>()
         val id = lock.withLock { ++sequence; pending[sequence] = waiter; sequence }
         return try {
             sendLock.withLock { wire.send("$route\n$id\n$query\n$body") }
+            onSent?.invoke()
             val frame = withTimeout(15_000) { waiter.await() }
             val status = frame.long("s")?.toInt() ?: 0
             val data = frame["d"] as? JsonObject ?: buildJsonObject {}
@@ -75,6 +83,7 @@ internal class TradovateSocket(
     }
     suspend fun close() {
         intentionallyClosed = true
+        authorized.value = false
         heartbeat?.cancel()
         wire.close()
         reader?.cancel()

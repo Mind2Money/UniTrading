@@ -11,6 +11,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -78,6 +79,7 @@ internal fun SettingsPage(
     val scheme = MaterialTheme.colorScheme
     val theme by runtime.theme.settings.collectAsState()
     val chartPreferences by runtime.chartPreferences.preferences.collectAsState()
+    var chooseNativeFutures by remember { mutableStateOf(false) }
     val marketTime = if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null
     val tradingPreferences by runtime.tradingPreferences.preferences.collectAsState()
     val savingTradingPreferences by runtime.tradingPreferences.saving.collectAsState()
@@ -123,6 +125,7 @@ internal fun SettingsPage(
     var manageCandleCache by remember { mutableStateOf(false) }
     var countInput by remember { mutableStateOf("") }
     var selectedSymbols by remember { mutableStateOf(setOf<String>()) }
+    var clearContinuousOnly by remember { mutableStateOf(false) }
     var clearAllCandles by remember { mutableStateOf(false) }
     var confirmCleanCandles by remember { mutableStateOf(false) }
     var clearingCandles by remember { mutableStateOf(false) }
@@ -163,6 +166,9 @@ internal fun SettingsPage(
             }
             Column(Modifier.weight(1f).verticalScroll(scroll).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                Surface(shape = MaterialTheme.shapes.large, color = scheme.surfaceContainer) {
+                    InterfaceLanguagePicker(runtime.tradingPreferences, settingsRow = true)
+                }
                 SettingsSection("账户与连接", GuideTarget.SETTINGS_ACCOUNT) {
                     val ready = market.connected && market.tradingReady
                     val status = if (localDemo) { if (paused) "模拟已暂停" else "模拟运行中" }
@@ -268,6 +274,19 @@ internal fun SettingsPage(
                             manageCandleCache = true
                             preferenceScope.launch { candleSettings.refresh(cacheProvider) }
                         }, navigates = true)
+                    if (plugin.chartFeed is NativeContinuousMarket) {
+                        SettingsRow("自建连续合约", chartPreferences.nativeFuturesMode.label(), AppIcons.Candlestick,
+                            "settings-native-futures", { chooseNativeFutures = true }, navigates = true)
+                        if (plugin.descriptor.environment == BrokerEnvironment.REMOTE_DEMO && plugin.chartFeed === plugin &&
+                            chartPreferences.nativeFuturesMode != NativeFuturesMode.DISABLED) {
+                            ListItem(headlineContent = { Text("启用自建连续合约 Demo 下单") },
+                                supportingContent = { Text("订单使用已复核的实际月份合约") },
+                                trailingContent = { Switch(chartPreferences.nativeFuturesDemoOrders, onCheckedChange = null) },
+                                modifier = Modifier.toggleable(chartPreferences.nativeFuturesDemoOrders, role = Role.Switch,
+                                    onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.setNativeFuturesDemoOrders(value) } }),
+                                colors = settingsRowColors())
+                        }
+                    }
                     if (showReplayCache) ReplayCacheSettingsRow(runtime.replayHistory)
                     ListItem(headlineContent = { Text("商品代码与周期水印") },
                         supportingContent = { Text("在图表背景显示当前品种和周期") },
@@ -419,24 +438,32 @@ internal fun SettingsPage(
             }
         },
         confirmButton = { TextButton(onClick = { manageCandleCache = false }) { Text("关闭") } },
-        dismissButton = {
-            TextButton(onClick = { confirmCleanCandles = true },
+        dismissButton = { Row {
+            TextButton(onClick = { clearContinuousOnly = true; confirmCleanCandles = true },
+                enabled = !clearingCandles && (clearAllCandles || selectedSymbols.any { nativeFuturesProduct(it) != null })) {
+                Text("仅清理连续缓存")
+            }
+            TextButton(onClick = { clearContinuousOnly = false; confirmCleanCandles = true },
                 enabled = cacheSymbols.isNotEmpty() && !clearingCandles && (clearAllCandles || selectedSymbols.any { it in cacheSymbols }),
                 modifier = Modifier.testTag("candle-cache-delete")) { Text("清理所选") }
-        },
+        } },
     )
     if (confirmCleanCandles) AlertDialog(
         onDismissRequest = { confirmCleanCandles = false },
         title = { Text("确认清理缓存？") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text((if (clearAllCandles) "将清理所有品种" else "将清理 ${selectedSymbols.sorted().joinToString("、")}") +
-                "的 Tradovate 本机 K 线缓存及所有标签页中的 Tradovate 图表，包含各周期、时段和 Range。已关联的连续合约与当前月份也会一并清理，已打开的图表将重新加载。")
+                if (clearContinuousOnly) "的 Tradovate 连续合约派生缓存。实际月份行情保存在原缓存中。"
+                else "的 Tradovate 本机 K 线缓存及所有标签页中的 Tradovate 图表，包含各周期、时段和 Range。已关联的连续合约与当前月份也会一并清理，已打开的图表将重新加载。")
             candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
         } },
         confirmButton = { TextButton(onClick = { preferenceScope.launch {
             clearingCandles = true
             try {
-                if (runtime.clearCandleCache(if (clearAllCandles) null else selectedSymbols, cacheProvider, plugin.descriptor.id)) {
+                val selection = if (clearAllCandles) null else selectedSymbols
+                val cleared = if (clearContinuousOnly) runtime.clearNativeContinuousCache(selection)
+                    else runtime.clearCandleCache(selection, cacheProvider, plugin.descriptor.id)
+                if (cleared) {
                     selectedSymbols = emptySet()
                     clearAllCandles = false
                     confirmCleanCandles = false
@@ -445,6 +472,21 @@ internal fun SettingsPage(
         } }, enabled = !clearingCandles, modifier = Modifier.testTag("candle-cache-confirm-delete")) { Text(if (clearingCandles) "正在清理…" else "确认清理") } },
         dismissButton = { TextButton(onClick = { confirmCleanCandles = false }) { Text("取消") } },
     )
+    if (chooseNativeFutures) AlertDialog(onDismissRequest = { chooseNativeFutures = false },
+        title = { Text("自建连续合约") },
+        text = {
+            Column {
+                for (mode in NativeFuturesMode.entries) {
+                    val selected = chartPreferences.nativeFuturesMode == mode
+                    Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton, onClick = {
+                        preferenceScope.launch { if (runtime.chartPreferences.setNativeFuturesMode(mode)) chooseNativeFutures = false }
+                    }), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected, onClick = null)
+                        Text(mode.label(), Modifier.padding(12.dp))
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { chooseNativeFutures = false }) { Text("关闭") } })
     if (chooseChartTimeZone) ChartTimeZoneDialog("图表时区", chartPreferences.chartTimeZone, marketTime, "settings-timezone",
         onDismiss = { chooseChartTimeZone = false },
         onSelect = runtime.chartPreferences::setChartTimeZone,

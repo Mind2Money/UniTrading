@@ -133,6 +133,7 @@ internal fun DrawScope.drawIndicatorPanes(
     pineTooltip: PineTooltipHover? = null,
     pineTableTooltip: PineTooltipHover? = pineTooltip,
     pineClick: PineClickRequest? = null,
+    translateScriptText: Boolean = true,
     x: (Double) -> Float,
 ) {
     val labelPadding = 3.dp.toPx()
@@ -163,9 +164,9 @@ internal fun DrawScope.drawIndicatorPanes(
                     drawPineVisuals(pine.result, localRange, pine.local(slots), candles, periodMs,
                         left, right, valueTop, valueBottom, step, textMeasurer,
                         barOrigin = pine.offset, textBudget = pineTextBudget, geometryBudget = PineGeometryBudget(pineGeometryLimit),
-                        tooltip = pineTooltip, hit = hit, x = localX, y = ::y)
+                        tooltip = pineTooltip, hit = hit, translateScriptText = translateScriptText, x = localX, y = ::y)
                 }
-                drawPineTables(pine.result.paneTables, left, right, valueTop, valueBottom, textMeasurer, pineTableTooltip, hit)
+                drawPineTables(pine.result.paneTables, left, right, valueTop, valueBottom, textMeasurer, pineTableTooltip, hit, translateScriptText)
                 pineClick?.record(item.config.id, pine.title, hit)
             }
             item.series.forEach { s ->

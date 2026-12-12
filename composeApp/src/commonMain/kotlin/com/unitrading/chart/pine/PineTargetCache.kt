@@ -2,6 +2,8 @@ package com.unitrading.chart.pine
 
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
+import com.unitrading.broker.NativeHistoryVersion
+import com.unitrading.broker.Timeframe
 
 internal typealias PineTargetSeries = Pair<List<PineSecurityWindow>, List<Any?>>
 
@@ -20,7 +22,7 @@ internal data class PineTargetSite(
 internal data class PineTargetSignature(
     val script: PineScript, val instrument: Instrument, val regular: Boolean, val electronic: Boolean,
     val confirmed: Boolean, val foreground: Int, val background: Int, val inputs: Map<String, String>, val replay: Boolean,
-    val mainTickerId: String, val mainPeriod: String,
+    val mainTickerId: String, val mainPeriod: String, val historyVersion: NativeHistoryVersion? = null,
 )
 
 /** A single chart script owns this cache, and accesses it from its sequential background worker. */
@@ -57,6 +59,14 @@ internal class PineTargetCache(private val checkpointBudgetBytes: Long = 8L * 10
         planScript = null
         used = 0L
         checkpointBytes = 0L
+    }
+
+    fun invalidateFeed(symbol: String, frame: Timeframe) {
+        for (site in entries.keys.filter { it.symbol == symbol && it.resolution.sourceFrame == frame }) {
+            val entry = entries.remove(site) ?: continue
+            used -= entry.cost
+            checkpointBytes -= entry.evaluation.checkpoint?.estimatedBytes ?: 0L
+        }
     }
 
     fun series(site: PineTargetSite, signature: PineTargetSignature, candles: List<Candle>, asOf: Long?,

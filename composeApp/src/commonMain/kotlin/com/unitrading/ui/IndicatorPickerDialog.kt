@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,7 +33,9 @@ import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorLibrary
 import com.unitrading.app.IndicatorSettings
 import com.unitrading.app.PineIndicatorPack
+import com.unitrading.app.newIndicatorId
 import com.unitrading.chart.IndicatorConfig
+import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
 import com.unitrading.chart.pine.PineException
@@ -188,6 +191,11 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                             }
                             key(section) {
                                 val search = query.trim()
+                                val volume = IndicatorKind.VOLUME
+                                val volumeFavorite = volume in shelf.favorites
+                                val showVolume = (section == IndicatorSection.BUILT_IN ||
+                                    section == IndicatorSection.FAVORITES && volumeFavorite) &&
+                                    (volume.title.contains(search, ignoreCase = true) || "VOL Volume".contains(search, ignoreCase = true))
                                 val scripts = shelf.scripts.filter {
                                     (section == IndicatorSection.PINE || section == IndicatorSection.FAVORITES && it.favorite) &&
                                         it.title.contains(search, ignoreCase = true)
@@ -203,6 +211,22 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                 LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("indicator-catalog-results"),
                                     contentPadding = PaddingValues(vertical = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (showVolume) item(key = "native-volume") {
+                                        val existing = chart.indicators.any { it.kind == volume }
+                                        IndicatorPickerRow("成交量 (VOL)", volumeFavorite, "favorite-native-volume", "add-native-volume",
+                                            canAdd = !working && (!chartFull || existing), canFavorite = !working,
+                                            onFavorite = { perform { if (library.toggleNativeFavorite(volume)) null else "收藏保存失败，请重试。" } },
+                                            onAdd = {
+                                                perform("已显示成交量。") {
+                                                    val added = controller.update { indicators ->
+                                                        if (indicators.any { it.kind == volume }) indicators.map { config ->
+                                                            if (config.kind == volume) config.copy(visible = true) else config
+                                                        } else indicators + IndicatorConfig(newIndicatorId(), volume)
+                                                    }
+                                                    if (added) null else controller.error.value ?: "添加成交量失败，请重试。"
+                                                }
+                                            })
+                                    }
                                     if (editingSource && search.isEmpty()) item {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             if (editingLibrary) {
@@ -263,7 +287,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                         val emptyMessage = when {
                                             failure != null -> failure.message
                                             catalog == null -> "正在加载指标…"
-                                            scripts.isNotEmpty() || bundled.isNotEmpty() -> null
+                                            showVolume || scripts.isNotEmpty() || bundled.isNotEmpty() -> null
                                             search.isNotEmpty() -> "没有匹配的指标"
                                             section == IndicatorSection.FAVORITES -> "尚未收藏指标"
                                             section == IndicatorSection.BUILT_IN -> "暂无内置指标"

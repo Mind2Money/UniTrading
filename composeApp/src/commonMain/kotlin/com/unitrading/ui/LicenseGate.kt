@@ -6,6 +6,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,6 +24,7 @@ import com.unitrading.app.LicenseController
 import com.unitrading.app.LicenseState
 import com.unitrading.app.LicenseStatus
 import com.unitrading.app.ThemeController
+import com.unitrading.app.TradingPreferencesController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -31,7 +33,17 @@ import kotlinx.coroutines.launch
  * [license] is active. Platform entry points wrap the trading screen in it.
  */
 @Composable
-fun LicenseGate(license: LicenseController, theme: ThemeController, content: @Composable () -> Unit) {
+fun LicenseGate(
+    license: LicenseController, theme: ThemeController, preferences: TradingPreferencesController? = null,
+    content: @Composable () -> Unit,
+) {
+    if (preferences == null) LicenseContent(license, theme, null, content)
+    else ProvideInterfaceLanguage(preferences) { LicenseContent(license, theme, preferences, content) }
+}
+
+@Composable
+private fun LicenseContent(license: LicenseController, theme: ThemeController, preferences: TradingPreferencesController?,
+    content: @Composable () -> Unit) {
     val state by license.state.collectAsState()
     val settings by theme.settings.collectAsState()
     LaunchedEffect(license) { license.load() }
@@ -43,11 +55,11 @@ fun LicenseGate(license: LicenseController, theme: ThemeController, content: @Co
                     confirmButton = { TextButton(license::dismissNotice, Modifier.testTag("license-notice-ok")) { Text("知道了") } })
             }
         }
-    } else TradingTheme(settings) { LicenseScreen(license, state) }
+    } else TradingTheme(settings) { LicenseScreen(license, state, preferences) }
 }
 
 @Composable
-private fun LicenseScreen(license: LicenseController, state: LicenseState) {
+private fun LicenseScreen(license: LicenseController, state: LicenseState, preferences: TradingPreferencesController?) {
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
@@ -104,6 +116,7 @@ private fun LicenseScreen(license: LicenseController, state: LicenseState) {
                         Text(if (verifying) "正在验证…" else "验证并进入")
                     }
                     if (verifying) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (preferences != null) InterfaceLanguagePicker(preferences)
                 }
             }
         }

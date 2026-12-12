@@ -66,6 +66,8 @@ data class FuturesContractSpec(
     val pointValue: Double,
     /** Expiration date reported by broker reference data, in the exchange calendar. */
     val expirationDate: LocalDate? = null,
+    /** Verified delivery YYYYMM can differ from the month of the final trade. */
+    val deliveryYearMonth: Int? = null,
 )
 
 @Serializable
@@ -96,6 +98,7 @@ data class Instrument(
     val quoteSymbol: String? = null,
     /** Broker contract metadata. Older snapshots retain their price/quantity encoding. */
     val futures: FuturesContractSpec? = null,
+    val nativeContinuous: NativeContinuousStatus? = null,
 ) {
     val isFutures: Boolean get() = futures != null || isContinuous ||
         category.substringBefore('·').trim().lowercase() in futuresCategories
@@ -203,6 +206,7 @@ data class OrderRequest(
     val sourceSymbol: String? = null,
     /** Local origin used by the account risk guard; never sent to a broker order endpoint. */
     val fromPositionDrawing: Boolean = false,
+    val nativePin: NativeExecutionPin? = null,
 )
 @Serializable
 data class OrderPreview(

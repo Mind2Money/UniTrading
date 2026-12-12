@@ -1,0 +1,12 @@
+allprojects {
+    if (path == ':composeApp') {
+        tasks.register('hardeningDesktopClasspath') {
+            dependsOn('desktopTestClasses')
+            doLast {
+                def output = file(providers.gradleProperty('hardeningClasspathFile').get())
+                output.parentFile.mkdirs()
+                output.text = tasks.named('pineProductionBenchmark').get().classpath.asPath
+            }
+        }
+    }
+}

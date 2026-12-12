@@ -1,5 +1,7 @@
 package com.unitrading.ui
 
+import kotlin.time.TimeSource
+
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateDpAsState
@@ -12,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -70,9 +73,13 @@ import com.unitrading.chart.RangeIntervalOptions
 import com.unitrading.chart.TradingChart
 import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.PineInputAnchor
+import com.unitrading.chart.pine.PineHistoryVersions
 import com.unitrading.chart.pine.pineSessionFeed
 import com.unitrading.tradovate.TradovateLogin
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -97,11 +104,13 @@ private class CandleSnapshotKey(private val candles: List<Candle>) {
     override fun equals(other: Any?) = other is CandleSnapshotKey && candles === other.candles
     override fun hashCode() = 0
 }
-private class SessionResult(val candles: List<Candle>, val notice: String?)
-private data class TabHistoryKey(val symbol: String, val timeframe: Timeframe, val regular: Boolean, val revision: Long)
+private class SessionResult(val candles: List<Candle>, val notice: String?, val version: NativeHistoryVersion? = null,
+    val defaultHistoryReady: Boolean = true, val cacheOrigin: NativeChartCacheOrigin? = null)
+private data class TabHistoryKey(val symbol: String, val timeframe: Timeframe, val regular: Boolean, val revision: Long,
+    val nativeVersion: NativeHistoryVersion?)
 
 private class OpenChartData(val pine: ChartPineState) {
-    var history: Pair<TabHistoryKey, DesktopOlderHistory>? = null
+    var history: Pair<ChartHistoryIdentity, DesktopOlderHistory>? = null
     val warmup = PineWarmupCache()
 
     fun release() {
@@ -113,8 +122,9 @@ private class OpenChartData(val pine: ChartPineState) {
 }
 
 @Composable
-private fun displayedChartHistory(feed: BrokerPlugin, symbol: String, timeframe: Timeframe, regular: Boolean, revision: Long): SessionResult {
-    if (regular && feed is RegularChartHistory && supportsRegularHistory(symbol, timeframe)) {
+private fun displayedChartHistory(feed: BrokerPlugin, symbol: String, timeframe: Timeframe, regular: Boolean, revision: Long, backAdjusted: Boolean? = null): SessionResult {
+    val native = (feed as? NativeContinuousMarket)?.takeIf { nativeFuturesProduct(symbol) != null }
+    if (regular && feed is RegularChartHistory && native == null && supportsRegularHistory(symbol, timeframe)) {
         return key(feed, symbol, timeframe) {
             val series = symbol to timeframe
             val updates = remember { feed.regularHistory.map { it[series].orEmpty() }.distinctUntilChanged { a, b -> a === b } }
@@ -123,16 +133,23 @@ private fun displayedChartHistory(feed: BrokerPlugin, symbol: String, timeframe:
         }
     }
     val source = chartSessionSource(symbol, timeframe, regular)
-    val raw = remember(feed, symbol, source, revision) { feed.history(symbol, source) }
-    if (!regular) return SessionResult(raw, null)
+    val current = remember(feed, symbol, source, revision, backAdjusted) {
+        val mode = if ((backAdjusted ?: native?.nativeStatus(symbol)?.backAdjusted) == true)
+            NativeFuturesMode.BACK_ADJUSTED else NativeFuturesMode.UNADJUSTED
+        val snapshot = native?.nativeChartSnapshot(symbol, source, mode)
+        if (snapshot != null) SessionResult(snapshot.candles, snapshot.notice, snapshot.version, snapshot.defaultHistoryReady, snapshot.cacheOrigin)
+        else SessionResult(feed.history(symbol, source), native?.nativeChartNotice(symbol, source))
+    }
+    if (!regular || current.version?.ready == false && current.version.cachedThrough == null) return current
     return key(feed, symbol, timeframe) {
-        val result by produceState(SessionResult(emptyList(), null), CandleSnapshotKey(raw)) {
+        val result by produceState(SessionResult(emptyList(), null), CandleSnapshotKey(current.candles), current.version) {
             val (bars, notice) = withContext(Dispatchers.Default) {
-                chartSessionCandles(raw, symbol, timeframe, true) { coroutineContext.ensureActive() }
+                chartSessionCandles(current.candles, symbol, timeframe, true) { coroutineContext.ensureActive() }
             }
-            value = SessionResult(bars, notice)
+            value = SessionResult(bars, notice, current.version, current.defaultHistoryReady, current.cacheOrigin)
         }
-        result
+        if (result.version != current.version) SessionResult(emptyList(), "正在重建常规时段行情", current.version?.copy(ready = false))
+        else SessionResult(result.candles, current.notice ?: result.notice, result.version, current.defaultHistoryReady, current.cacheOrigin)
     }
 }
 
@@ -143,7 +160,11 @@ fun UniTradingApp(store: SnapshotStore, login: TradovateLogin? = null) {
 }
 
 @Composable
-fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundPlayer: TradeSoundPlayer? = null, updates: AppUpdates? = null) {
+fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundPlayer: TradeSoundPlayer? = null, updates: AppUpdates? = null) =
+    ProvideInterfaceLanguage(runtime.tradingPreferences) { TradingScreenContent(runtime, login, soundPlayer, updates) }
+
+@Composable
+private fun TradingScreenContent(runtime: TradingRuntime, login: TradovateLogin?, soundPlayer: TradeSoundPlayer?, updates: AppUpdates?) {
     val player = remember(soundPlayer) { soundPlayer ?: platformTradeSoundPlayer() }
     LaunchedEffect(runtime, player) {
         val enabled = runtime.tradingPreferences.preferences.map { it.tradeSounds }.stateIn(this)
@@ -269,6 +290,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         searchError?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
                         ListSubheader("连接")
                         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            InterfaceLanguagePicker(runtime.tradingPreferences, settingsRow = true)
                             OutlinedButton({ showConnection = true }, Modifier.fillMaxWidth()) { Text("连接 / 重新登录 Tradovate") }
                             connectRithmic?.let { OutlinedButton(it, Modifier.fillMaxWidth()) { Text("连接 / 重新登录 Rithmic") } }
                             TextButton({ disconnectCurrent() }, Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("断开连接") }
@@ -532,6 +554,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val tradingPreferences by runtime.tradingPreferences.preferences.collectAsState()
         val skipConfirmation = tradingPreferences.skipConfirmation
         val chartPreferences by runtime.chartPreferences.preferences.collectAsState()
+        val nativeMarket = chartFeed as? NativeContinuousMarket
+        LaunchedEffect(nativeMarket, chartPreferences.nativeFuturesMode, chartPreferences.nativeFuturesDemoOrders, plugin,
+            restoring, savedChart.lastTimeframe) {
+            nativeMarket?.configureNativeFutures(chartPreferences.nativeFuturesMode,
+                chartPreferences.nativeFuturesDemoOrders && chartFeed === plugin)
+            restoring?.let { nativeMarket?.prepareNativeChartPreview(it, savedChart.lastTimeframe ?: Timeframe.M5) }
+        }
         val rangeFeed = chartFeed as? RangeChartFeed
         var showRangeDiagnostics by remember(plugin) { mutableStateOf(false) }
         var showRangeRthNotice by remember(plugin) { mutableStateOf(false) }
@@ -580,9 +609,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             takeProfitEnabled = draft.takeProfitEnabled && !brackets.controls(false))
         val builtOrder = runCatching {
             val input = when {
-                !sizeByRisk -> orderInput.request(instrument)
+                !sizeByRisk -> orderInput.request(instrument, accountId = accountId)
                 // A reduction has no use for the stop that sizes an entry, and takes off no more than the position.
-                reducible > 0 -> orderInput.copy(stopLossEnabled = false).request(instrument)?.also { order ->
+                reducible > 0 -> orderInput.copy(stopLossEnabled = false).request(instrument, accountId = accountId)?.also { order ->
                     // Only a quantity outside 1..reducible makes it an opening order, which needs the stop this branch leaves out.
                     require(!orderRule.bracketsApply(account, hedging, order)) {
                         if (order.lotsHundredths <= 0) "请输入有效的减仓数量"
@@ -594,7 +623,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 else -> {
                     require(instrument.parsePrice(orderInput.stopLoss)?.let { it > 0 } == true) { "请输入有效止损价 SL" }
-                    orderInput.copy(stopLossEnabled = true).request(instrument, quantityOverride = instrument.minLotsHundredths)
+                    orderInput.copy(stopLossEnabled = true).request(instrument, quantityOverride = instrument.minLotsHundredths, accountId = accountId)
                 }
             }
             input?.let { bracketed(it, quote, serverCapacity.maximum) }
@@ -604,7 +633,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val chartDraft = request ?: if (sizeByRisk && reducible == 0L) orderInput.copy(
             stopLossEnabled = instrument.parsePrice(orderInput.stopLoss)?.let { it > 0 } == true,
             takeProfitEnabled = orderInput.takeProfitEnabled && instrument.parsePrice(orderInput.takeProfit)?.let { it > 0 } == true,
-        ).request(instrument, quantityOverride = 0L) else null
+        ).request(instrument, quantityOverride = 0L, accountId = accountId) else null
         val bracketError = builtOrder.exceptionOrNull()?.message
         // An order against the position goes without the account's brackets and the sizing stop; the minimized bar shows them off.
         val reduction = request != null && brackets.enabled && !orderRule.bracketsApply(account, hedging, request)
@@ -652,6 +681,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val pineCrossRequests = remember(chartFeed) { mutableStateMapOf<String, Set<Pair<String, Timeframe>>>() }
         val pineWarmupLimits = remember(chartFeed) { mutableStateMapOf<String, Int>() }
         val pineFootprintCharts = remember(chartFeed) { mutableStateMapOf<String, Boolean>() }
+        val chartSeries = runtime.chartSeries
         val openChartData = remember(chartFeed) { mutableMapOf<String, OpenChartData>() }
         val openChartIds = (listOf(MAIN_CHART) + chartOrder).flatMap(::splitIds).toSet()
         LaunchedEffect(chartFeed, openChartIds) {
@@ -1474,7 +1504,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         openChartOrderEditor(activeChart)
                         return
                     }
-                    val order = OrderDraft(side, kind, draft.quantity, entry).request(instrument)
+                    val order = OrderDraft(side, kind, draft.quantity, entry).request(instrument, accountId = accountId)
                     if (order == null) {
                         showNotice(if (instrument.executionSymbol == null) "${instrument.executionLabel}，暂不可下单" else "请先在下单面板输入有效数量", attention = true)
                         return
@@ -1499,7 +1529,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val currentQuote = instrument.executionSymbol?.let { plugin.market.value.quotes[it] } ?: quote
                     val candidate = try {
                         requireNotNull(currentQuote) { "当前报价不可用，请等待有效行情" }
-                        com.unitrading.chart.drawing.positionDrawingOrder(drawing, instrument, currentQuote)
+                        val pin = instrument.nativeContinuous?.let {
+                            requireNotNull(it.executionPin(instrument.symbol, accountId)) { "自建连续图表的月份或 Demo 订单尚未就绪" }
+                        }
+                        com.unitrading.chart.drawing.positionDrawingOrder(drawing, instrument, currentQuote).copy(nativePin = pin)
                     } catch (error: IllegalArgumentException) { showNotice(error.message ?: "无法从绘图创建挂单", attention = true); return }
                     if (candidate.kind !in plugin.capabilities.orderKinds) { showNotice("当前交易商不支持此类型的挂单", attention = true); return }
                     val checked = placePreview(candidate)
@@ -1538,7 +1571,19 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val layerStates = remember(plugin) { mutableMapOf<String, ChartLayerState>() }
                 fun layersFor(id: String) = layerStates.getOrPut(id) { ChartLayerState(historyVisible) }
                 val chartView: @Composable (String, Modifier, Boolean) -> Unit = { chartId, m, shared ->
-                    val chartData = remember(openChartData, chartId) { openChartData.getOrPut(chartId) { OpenChartData(ChartPineState(scope)) } }
+                    val chartData = remember(openChartData, chartId) {
+                        openChartData.getOrPut(chartId) {
+                            OpenChartData(ChartPineState(scope) { nativeSymbol, nativeFrame, count, duration, cached ->
+                                scope.launch {
+                                    runtime.recordNativeChartPaging(buildJsonObject {
+                                        put("event", "nativeFirstPine")
+                                        put("symbol", nativeSymbol); put("timeframe", nativeFrame.id)
+                                        put("bars", count); put("durationUs", duration); put("cached", cached)
+                                    })
+                                }
+                            })
+                        }
+                    }
                     val active = chartId == workingChart
                     val chartWorkspace = workspaceOf(chartId)
                     val synchronization = if (shared && layoutOf(chartWorkspace).count > 1) {
@@ -1594,42 +1639,108 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val regularSession = rangeTicks == null && chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
                     val sessionResult = if (rangeBars == null) displayedChartHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, sourceMarket.revision)
                     else SessionResult(remember(rangeBars) { rangeBars.map(RangeCandle::asCandle) }, rangeNotice)
-                    val pineSecurityFeeds = pineSecurityRequests[chartId].orEmpty().sortedBy { it.seconds }.associateWith { frame ->
-                        key(frame) { displayedChartHistory(chartFeed, shownInstrument.symbol, frame, regularSession, sourceMarket.revision).candles }
+                    val localSecurity = pineSecurityRequests[chartId].orEmpty().sortedBy { it.seconds }.associateWith { frame ->
+                        key(frame) { displayedChartHistory(chartFeed, shownInstrument.symbol, frame, regularSession, sourceMarket.revision) }
                     }
-                    val pineCrossFeeds = pineCrossRequests[chartId].orEmpty().associateWith { (request, frame) ->
+                    val crossSecurity = pineCrossRequests[chartId].orEmpty().associateWith { (request, frame) ->
                         val feed = pineSessionFeed(request)
                         key(request, frame) { displayedChartHistory(chartFeed, feed?.symbol ?: request, frame,
-                            feed?.regular ?: regularSession, sourceMarket.revision).candles }
+                            feed?.regular ?: regularSession, sourceMarket.revision, feed?.backAdjusted) }
                     }
-                    val historyKey = TabHistoryKey(shownInstrument.symbol, shownTimeframe, regularSession, resetRevision)
-                    val olderHistory = if (rangeBars != null) null else remember(chartData, historyKey) {
-                        chartData.history?.takeIf { it.first == historyKey }?.second
+                    val historyKey = TabHistoryKey(shownInstrument.symbol, shownTimeframe, regularSession, resetRevision,
+                        sessionResult.version)
+                    val historyReady = sessionResult.version?.ready != false
+                    val continuous = nativeMarket?.takeIf { nativeFuturesProduct(shownInstrument.symbol) != null }
+                    val pageKey = ChartHistoryIdentity(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, resetRevision,
+                        chartPreferences.nativeFuturesMode.takeIf { continuous != null })
+                    val olderHistory = if (rangeBars != null) null else remember(chartData, pageKey) {
+                        chartData.history?.takeIf { it.first == pageKey }?.second
                             ?: DesktopOlderHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, scope,
-                                useCache = cacheProvider == CandleCacheProvider.TRADOVATE, writeCache = { span, bars, regular ->
-                                runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
-                                    chartFeed.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
-                                }
-                            })
+                                useCache = cacheProvider == CandleCacheProvider.TRADOVATE && continuous == null,
+                                fetchRange = { frame, from, until ->
+                                    continuous?.nativeChartPage(shownInstrument.symbol, frame, from, until, NativeChartDemand.LEFT_PAGE)
+                                        ?: chartFeed.historicalRange(shownInstrument.symbol, frame, from, until)
+                                },
+                                writeCache = { span, bars, regular ->
+                                    runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
+                                        chartFeed.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
+                                    }
+                                }, barLimit = if (continuous == null) Int.MAX_VALUE else runtime.candleCacheSettings.maximum,
+                                native = continuous?.let { market ->
+                                    NativePagingFeed("$chartId/$chartSourceId/${shownInstrument.symbol}/${shownTimeframe.id}/$regularSession/$resetRevision",
+                                        version = { market.nativeChartHistoryVersion(shownInstrument.symbol, chartSessionSource(shownInstrument.symbol, shownTimeframe, regularSession)) },
+                                        shared = chartSeries.series(pageKey),
+                                        restore = { at, bars -> market.nativeRestoreViewport(shownInstrument.symbol, shownTimeframe, at, bars) },
+                                        priceShift = { before, after, start, end ->
+                                            market.nativeChartPriceShift(shownInstrument.symbol, shownTimeframe, before, after, start, end)
+                                        },
+                                        repairRange = { before, after, start, end ->
+                                            market.nativeChartRepairRange(shownInstrument.symbol, shownTimeframe, before, after, start, end)
+                                        }) { event ->
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) { runtime.recordNativeChartPaging(event) }
+                                    }
+                                })
                     }
                     SideEffect {
+                        chartSeries.invalidate(chartFeed, shownInstrument.symbol, resetRevision)
                         if (chartData.history?.second !== olderHistory) {
-                            chartData.history?.second?.dispose()
-                            chartData.history = olderHistory?.let { historyKey to it }
+                            chartData.history?.second?.dispose(if (rangeBars != null) "range_mode" else "chart_identity_changed")
+                            chartData.history = olderHistory?.let { pageKey to it }
                         }
-                        olderHistory?.retainDisplaced(sessionResult.candles)
+                        olderHistory?.observeRecent(sessionResult.candles, sessionResult.version)
                     }
-                    val shownCandles = remember(sessionResult.candles, olderHistory, olderHistory?.older) {
-                        olderHistory?.displayed(sessionResult.candles) ?: sessionResult.candles
+                    val displayedVersion = if (olderHistory == null) sessionResult.version else olderHistory.displayedVersion(sessionResult.version)
+                    val shownCandles = remember(CandleSnapshotKey(sessionResult.candles), sessionResult.version, olderHistory,
+                        olderHistory?.older, displayedVersion) {
+                        olderHistory?.displayed(sessionResult.candles, sessionResult.version) ?: sessionResult.candles
                     }
-                    val pineWarmup = rememberPineWarmup(chartFeed.takeIf { sourceMarket.connected }?.let { it to resetRevision },
+                    val memoryOnOpen = remember(olderHistory) {
+                        shownCandles.isNotEmpty() && (sessionResult.cacheOrigin == NativeChartCacheOrigin.MEMORY || olderHistory?.older?.isNotEmpty() == true)
+                    }
+                    val diskOnOpen = remember(olderHistory) { sessionResult.cacheOrigin == NativeChartCacheOrigin.DISK }
+                    val firstPaintStarted = remember(olderHistory) { TimeSource.Monotonic.markNow() }
+                    var firstPaintLogged by remember(olderHistory) { mutableStateOf(false) }
+                    LaunchedEffect(olderHistory, shownCandles.isNotEmpty()) {
+                        if (continuous != null && !firstPaintLogged && shownCandles.isNotEmpty()) {
+                            withFrameNanos { }
+                            firstPaintLogged = true
+                            runtime.recordNativeChartPaging(buildJsonObject {
+                                put("event", "nativeFirstChartFrame")
+                                put("symbol", shownInstrument.symbol); put("timeframe", shownTimeframe.id)
+                                put("bars", shownCandles.size); put("durationUs", firstPaintStarted.elapsedNow().inWholeMicroseconds)
+                                put("memoryHit", memoryOnOpen)
+                                put("diskSnapshotHit", diskOnOpen || sessionResult.cacheOrigin == NativeChartCacheOrigin.DISK)
+                            })
+                        }
+                    }
+                    val viewportReady = shownCandles.size >= com.unitrading.broker.NATIVE_INITIAL_VISIBLE_BARS
+                    LaunchedEffect(olderHistory, viewportReady) {
+                        if (continuous != null && viewportReady) {
+                            withFrameNanos { }
+                            runtime.recordNativeChartPaging(buildJsonObject {
+                                put("event", "nativeVisibleChartFrame")
+                                put("symbol", shownInstrument.symbol); put("timeframe", shownTimeframe.id)
+                                put("bars", shownCandles.size); put("durationUs", firstPaintStarted.elapsedNow().inWholeMicroseconds)
+                            })
+                        }
+                    }
+                    val pineVersions = PineHistoryVersions(displayedVersion,
+                        localSecurity.mapNotNull { (period, value) -> value.version?.let { period to it } }.toMap(),
+                        crossSecurity.mapNotNull { (target, value) -> value.version?.let { target to it } }.toMap())
+                    val pineWarmup = rememberPineWarmup(chartFeed.takeIf { sourceMarket.connected && sessionResult.defaultHistoryReady &&
+                        displayedVersion?.priceBasis() == sessionResult.version?.priceBasis() }?.let { it to historyKey },
                         shownInstrument.symbol, shownTimeframe, regularSession, pineWarmupLimits[chartId] ?: 0, shownCandles, chartData.warmup) { frame, from, until ->
-                        chartFeed.historicalRange(shownInstrument.symbol, frame, from, until)
+                        continuous?.fetchNativePineWarmup(shownInstrument.symbol, frame, from, until,
+                            (pineWarmupLimits[chartId] ?: 0) - shownCandles.size)
+                            ?: chartFeed.historicalRange(shownInstrument.symbol, frame, from, until)
                     }
                     val pineTape = if (active && pineFootprintCharts[chartId] == true) chartFeed.orderFlow?.collectAsState()?.value else null
-                    val requestOlder = remember(olderHistory, olderRange, recentRange, sessionResult.notice) {
+                    val requestOlder = remember(olderHistory, olderRange, recentRange, sessionResult.notice, historyReady) {
                         if (olderRange != null && rangeIssue == null) { _: Long -> olderRange.request(recentRange) }
-                        else olderHistory?.takeIf { !regularSession || sessionResult.notice == null }?.let { loader -> { before: Long -> loader.request(before) } }
+                        else olderHistory?.takeIf {
+                            continuous != null || historyReady && (!regularSession || sessionResult.notice == null || sessionResult.version?.ready == true)
+                        }
+                            ?.let { loader -> { before: Long -> loader.request(before) } }
                     }
                     /** A step that belongs to the active chart. On any other chart it only makes that chart the active one, and the user repeats the step. */
                     fun onActive(block: () -> Unit) {
@@ -1751,14 +1862,34 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             statusQuote = shownInstrument.priceSymbol?.let { market.quotes[it] },
                             showWatermark = chartPreferences.showChartWatermark,
                             tradingDayDivider = chartPreferences.tradingDayDivider,
-                            chartTimeZone = chartPreferences.chartTimeZone, sessionNotice = sessionResult.notice,
+                            chartTimeZone = chartPreferences.chartTimeZone,
+                            sessionNotice = sessionResult.notice.takeUnless {
+                                continuous != null && !historyReady && sessionResult.version?.cachedThrough == null && shownCandles.isNotEmpty()
+                            },
                             historyNotice = rangeNotice ?: olderHistory?.notice,
                             onNeedEarlierHistory = requestOlder,
+                            onReturnToLatest = olderHistory?.let { it::returnToLatest },
+                            onRestoreHistory = if (continuous == null || olderHistory == null) null else olderHistory::restore,
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
                             regularSession = regularSession,
                             marketDataSource = chartFeed,
                             pineHistoryRevision = resetRevision,
-                            pineSecurityFeeds = pineSecurityFeeds,
+                            pineHistoryVersions = pineVersions,
+                            checkOrderPriceAt = shownInstrument.nativeContinuous?.let { shown ->
+                                { time ->
+                                    val active = nativeMarket?.nativeStatus(shownInstrument.symbol)?.active
+                                    val currentBasis = nativeMarket?.nativeHistoryVersion(shownInstrument.symbol)
+                                    val sameDisplayedBasis = currentBasis?.ready == true && displayedVersion?.ready == true &&
+                                        displayedVersion.cachedThrough == null &&
+                                        displayedVersion.priceBasis() == currentBasis.priceBasis()
+                                    val allowed = active != null && active == shown.active && sameDisplayedBasis &&
+                                        nativeChartPriceUsesExecutionMonth(
+                                            nativeMarket?.nativeTimeline(shownInstrument.symbol), active, shownTimeframe, time)
+                                    if (!allowed) showNotice("请选择当前月份的未调整价格，或在下单面板确认实际合约后输入价格。", attention = true)
+                                    allowed
+                                }
+                            },
+                            pineSecurityFeeds = localSecurity.mapValues { it.value.candles },
                             pineLibraries = pineLibraries,
                             pineWarmup = pineWarmup,
                             onPineWarmupRequest = { limit ->
@@ -1769,7 +1900,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 if (enabled) pineFootprintCharts[chartId] = true else pineFootprintCharts.remove(chartId)
                             },
                             pineCrossInstruments = catalog.instruments,
-                            pineCrossFeeds = pineCrossFeeds,
+                            pineCrossFeeds = crossSecurity.mapValues { it.value.candles },
                             onPineCrossRequests = { requests ->
                                 if (pineCrossRequests[chartId].orEmpty() != requests) {
                                     if (requests.isEmpty()) pineCrossRequests.remove(chartId) else pineCrossRequests[chartId] = requests
@@ -1832,6 +1963,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             locked = chartPreferences.chartLocked && !chartCompact,
                             onLocked = if (chartCompact) null else { locked: Boolean -> scope.launch { runtime.chartPreferences.setChartLocked(locked) }; Unit }, toolbarEnd = {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (!shared) NativeFuturesControls(shownInstrument, nativeMarket) { mode ->
+                                        scope.launch { runtime.chartPreferences.setNativeFuturesMode(mode) }
+                                    }
                                     if (!shared && rangeTicks != null) ChartSessionControls(ChartSession.ELECTRONIC,
                                         onSession = { value -> selectChartSession(chartId, value) })
                                     if (compact && orderFlowSupported) ActionIcon(AppIcons.TrendingUp, "订单流分析", "open-order-flow") {
@@ -1897,6 +2031,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }
                         },
                         additionalControls = {
+                            NativeFuturesControls(selectedInstrument, nativeMarket) { mode ->
+                                scope.launch { runtime.chartPreferences.setNativeFuturesMode(mode) }
+                            }
                             ChartLayoutMenu(layoutOf(workspace), syncSettings(workspace), { changeChartSync(workspace, it) }) {
                                 selectSplitLayout(workspace, it)
                             }
@@ -1959,8 +2096,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     desktopStyle, ready.useCache, limit)
                             },
                             replayHistoryRange = { symbol, frame, from, until ->
-                                runtime.replayHistory.load(chartFeed, symbol, frame, from, until,
-                                    cacheEnabled = desktopStyle, useCache = ready.useCache).result
+                                val loaded = runtime.replayHistory.load(chartFeed, symbol, frame, from, until,
+                                    cacheEnabled = desktopStyle, useCache = ready.useCache)
+                                ready.windows[symbol]?.native?.let { plan ->
+                                    require(loaded.native?.timeline?.let(plan.timeline::matches) == true || loaded.result.candles.isEmpty()) {
+                                        "券商月份时间线已修订，请重新开始回放"
+                                    }
+                                }
+                                loaded.result
                             },
                             onDismiss = { replayPrepared = null; replayInput = null; forceReplayGuide = false })
                     }

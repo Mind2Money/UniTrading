@@ -1324,8 +1324,14 @@ internal class PineRuntime(
         return value
     }
 
+    private fun chartTickerId(): String = instrument.nativeContinuous?.let {
+        PineTicker(instrument.symbol, "us_regular".takeIf { sessionRegular },
+            backadjustment = if (it.backAdjusted) "on" else "off").id()
+    } ?: instrument.symbol
+
     private fun market(name: String, index: Int): Any? = when (name) {
-        "syminfo.ticker", "syminfo.tickerid" -> instrument.symbol.take(MAX_PINE_TEXT)
+        "syminfo.ticker" -> instrument.symbol.take(MAX_PINE_TEXT)
+        "syminfo.tickerid" -> chartTickerId().take(MAX_PINE_TEXT)
         "syminfo.main_tickerid" -> (requestOrigin?.instrument ?: instrument).symbol.take(MAX_PINE_TEXT)
         "syminfo.root" -> marketContext.root.take(MAX_PINE_TEXT)
         "syminfo.prefix" -> marketContext.prefix.take(MAX_PINE_TEXT)
@@ -1767,7 +1773,7 @@ internal class PineRuntime(
             in pineTickerFunctions -> {
                 val prefix = marketContext.prefix
                 val standard = if (prefix.isEmpty() || ':' in instrument.symbol) instrument.symbol else "$prefix:${instrument.symbol}"
-                return pineTickerCall(name, args, instrument.symbol, pineNamedSession(), standard)
+                return pineTickerCall(name, args, instrument.symbol, pineNamedSession(), standard, instrument.nativeContinuous?.backAdjusted)
             }
             "request.earnings", "request.dividends", "request.splits" ->
                 throw PineException("当前行情源不提供财报、分红或拆股数据，无法使用此锚点", call.line)
@@ -1890,26 +1896,36 @@ internal class PineRuntime(
                 throw PineException("calc_bars_count 需要非负整数", call.line)
             count.toInt()
         } ?: 0
-        val requestedInstrument = symbols[symbol] ?: pineResolveSymbol(symbol, instrument, security?.instruments.orEmpty())?.also {
+        val catalogueInstrument = symbols[symbol] ?: pineResolveSymbol(symbol, instrument, security?.instruments.orEmpty())?.also {
             if (symbols.size < 128) symbols[symbol] = it
         }
-        if (requestedInstrument == null) {
+        if (catalogueInstrument == null) {
             val ignore = argument("ignore_invalid_symbol")?.let { pineTruth(eval(it, scope), call.line) } ?: false
             if (!ignore) throw PineException("当前券商品种目录中找不到 $symbol", call.line)
             return if (lower) intrabarArrays(call, scope, emptyList(), invalid = true)
                 else script.securityTypes["${scope.key}:${call.id}"].pineMissingValue()
         }
-        ticker.validatePrices(requestedInstrument, target, call.line)
+        ticker.validatePrices(catalogueInstrument, target, call.line)
+        val native = catalogueInstrument.nativeContinuous
+        val desired = native?.let { ticker.backadjustment?.let { option -> option == "on" } ?: it.backAdjusted }
+        val requestedInstrument = if (native == null || desired == native.backAdjusted) catalogueInstrument
+            else catalogueInstrument.copy(nativeContinuous = native.copy(backAdjusted = desired == true))
+        val priceOverride = desired?.takeIf {
+            val providerMode = if (requestDepth > 0 && catalogueInstrument.symbol == instrument.symbol)
+                security?.instruments?.firstOrNull { it.symbol == catalogueInstrument.symbol }?.nativeContinuous?.backAdjusted
+            else null
+            it != (providerMode ?: native?.backAdjusted)
+        }
         val inheritedRegular = sessionRegular && (':' !in symbol || symbol == instrument.symbol)
         val targetRegular = ticker.regular(requestedInstrument, inheritedRegular, call.line)
-        val alternateFeed = if (targetRegular != (security?.regular ?: sessionRegular))
-            pineSessionFeedKey(requestedInstrument.symbol, targetRegular) else null
+        val alternateFeed = if (priceOverride != null || targetRegular != (security?.regular ?: sessionRegular))
+            pineSessionFeedKey(requestedInstrument.symbol, targetRegular, priceOverride) else null
         val gaps = argument("gaps")?.let { eval(it, scope) } ?: PineBarMerge.GAPS_OFF
         val lookahead = argument("lookahead")?.let { eval(it, scope) } ?: PineBarMerge.LOOKAHEAD_OFF
         if ((gaps != PineBarMerge.GAPS_ON && gaps != PineBarMerge.GAPS_OFF) ||
             (lookahead != PineBarMerge.LOOKAHEAD_ON && lookahead != PineBarMerge.LOOKAHEAD_OFF))
             throw PineException("request.security 的 gaps 或 lookahead 参数无效", call.line)
-        val same = requestedInstrument.symbol == instrument.symbol && targetRegular == sessionRegular &&
+        val same = requestedInstrument.symbol == instrument.symbol && targetRegular == sessionRegular && desired == instrument.nativeContinuous?.backAdjusted &&
             (target == currentResolution || frameResolution == null && !target.aggregated && target.nominalFrame == timeframe)
         if (script.dynamicRequests && !lower && same && barsCount == 0) return eval(expression, scope)
         if (requestDepth >= MAX_PINE_REQUEST_DEPTH) throw PineException("跨周期请求嵌套层数超过限制", call.line)

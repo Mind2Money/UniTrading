@@ -1,3 +1,48 @@
+# Unreleased
+
+## 简体中文
+
+- 混合连续图表、指标和分页共享可核实的连续历史边界。官方参考日、实际月份、原价及各项复权偏移可按品种和日期导出。升级时重新验证派生快照并保留原始行情。实际月份补回缺失交易日后，当前分页会在同一预算内重新读取已修复的数据。
+
+- 连续合约切换周期或品种时保留已加载的 K 线、分页和浏览位置。首屏读内存和磁盘，默认历史按需补齐，向左翻页单独计量。移除图表的历史换月标识。
+
+- 六个自建连续品种首先加载经过核实的当前实际月份。券商允许时，向左分页可读取官方连续参考历史。原价显示券商返回价，混合 B-ADJ 用同一交易日收盘价衔接，后续再累计自建换月价差。图表标明历史来源；严格回放和交易映射使用已核实的实际月份。
+- 品种搜索支持描述、交易所和完整交割年月。近期主力核实只展开相关月份，可分别保存两种价格模式的首屏并恢复上次浏览位置。
+
+- 可在设置、授权和登录界面切换简体中文与英文。语言选择会保存在本机，切换即时应用于工作区、图表、订单和回放界面。
+- Tradovate 自建连续合约按完整交易日成交量换月，支持按需加载更早月份。ES1!、NQ1!、GC1!、CL1! 默认加入自选，保留 MES1!、MNQ1!。
+- 图表拖到最早 K 线后可继续请求历史。Tradovate 月份历史分页中断时保留已完成的 K 线并显示原因，CL 等品种按日线交易日期读取成交量。
+- 自建连续合约依据独立历史日历向前加载月份行情，记录缺失时段、实际下载和复权结果。
+- 图表可切换原价与同一交易日日线收盘价 B-ADJ。缺少已核实的收盘价时提示可用区间。
+- Pine 和历史回放共用月份行情与账本。换月按历史时点可取得的证据复权，模拟订单始终使用对应月份原始价格。
+- Tradovate 磁盘缓存按数值合约 ID 保留已确认月份行情和连续分段。打开图表可先看缓存行情，再补齐缺口及核实实时主力。Pine 计算结果保存在内存。
+- 迟到补柱和 OHLCV 修订会更新连续图、聚合周期及 Pine 的相关依赖。支持按账本记录复核旧月份参考价，回放拒绝混用不同原始历史版本。
+- 同周期跨品种指标在确认柱历史仍有效时，只随对照品种的盘中末柱变化重算主图末柱。
+- 复权历史区段的图表价格不能直接提交为真实订单价。换月后，仍有持仓或活动挂单的旧月份继续接收实际报价。
+- 新自建图表默认选择 B-ADJ。Tradovate Demo 需显式启用新增订单入口，换月后重新确认。实盘仍待验收。
+
+## English
+
+- A page that fills a missing trading session in the active contract re-reads the repaired bars within its original request budget.
+- Hybrid futures charts, indicators and paging share a verified continuous range. A read-only daily comparison exports contract identities, original prices and each adjustment component. Derived snapshots are revalidated on upgrade.
+
+- Futures charts retain loaded candles, history pages and viewport settings when switching intervals or symbols. Initial display reuses memory or disk, and default backfill and scrolling have separate request budgets. Removed historical rollover markers.
+
+- All six native continuous symbols open with a verified dated contract. Where the broker permits access, scrolling left can load official continuous reference history. Raw mode displays broker-returned prices. Hybrid B-ADJ bridges same-session daily closes and accumulates subsequent native roll differences. The chart identifies the source. Strict replay and execution use verified dated contracts.
+- Find listed contracts by description, exchange or full delivery month. Verification looks up nearby candidates. Both price modes can retain a first-screen snapshot and restore the previous viewport.
+
+- Switch between Simplified Chinese and English in Settings or before signing in. The app remembers your language and updates the workspace, chart, order and replay controls immediately.
+- Tradovate native futures roll after a confirmed daily volume crossover and load earlier dated contracts on demand. New watch-list defaults are ES1!, NQ1!, GC1!, and CL1!. MES1! and MNQ1! remain available.
+- Dragging at the oldest candle can request an earlier page. Interrupted Tradovate requests retain completed pages and show the cause. Daily volume for CL and other native futures uses the verified trading date.
+- Native continuous futures can page using a separate historical calendar. Request logs record the verified hours, raw downloads and available adjusted bars.
+- Charts switch between raw prices and prices adjusted using same-day daily closes. The chart reports gaps in verified closes.
+- Pine and replay share dated market data and the rollover ledger. Replay applies evidence as available at its clock time and matches simulated orders against the corresponding raw contracts.
+- Tradovate stores confirmed dated candles and continuous segments on disk. Charts can show cached history while the app confirms the current month and fills gaps. Pine results stay in memory.
+- Late candles and OHLCV corrections update continuous charts, aggregated periods, and affected Pine dependencies. An individual ledger entry can be revalidated, and replay keeps its raw-history revision consistent.
+- Same-timeframe cross-symbol indicators reuse the completed chart history when a developing peer candle changes within its current interval.
+- Orders priced from back-adjusted history require a price from the active execution month. Quotes for prior months stay subscribed while positions or working orders still need them.
+- New native charts default to back-adjusted prices. Native order entry requires an explicitly enabled Tradovate Demo session and renewed confirmation when the month changes.
+
 # v1.9.2
 
 ## 简体中文

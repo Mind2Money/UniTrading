@@ -17,6 +17,15 @@ enum class TradingKeys(val buy: String, val sell: String) { LETTERS("W", "S"), A
 @Serializable
 enum class InterfaceGuide { WORKSPACE, SETTINGS, REPLAY_SETUP, REPLAY_CONTROLS }
 
+enum class InterfaceLanguage(val tag: String, val nativeName: String) {
+    CHINESE("zh-Hans", "简体中文"),
+    ENGLISH("en", "English");
+
+    companion object {
+        fun fromTag(tag: String) = entries.firstOrNull { it.tag == tag } ?: CHINESE
+    }
+}
+
 /**
  * The order page of phones and compact windows; [summary] is the line the settings show under [label]. [SHEET] slides
  * up over the chart, [DOCKED] takes its own space below the chart, or beside it in landscape, and [POPUP] is a dialog
@@ -51,7 +60,10 @@ data class TradingPreferences(
     val saveWorkspaceOnExit: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val viewedGuides: Set<InterfaceGuide> = emptySet(),
-)
+    val languageTag: String = InterfaceLanguage.CHINESE.tag,
+) {
+    val language: InterfaceLanguage get() = InterfaceLanguage.fromTag(languageTag)
+}
 
 /** Device-wide trading interaction preferences, independent of account snapshots. */
 class TradingPreferencesController(private val store: SnapshotStore) {
@@ -75,6 +87,7 @@ class TradingPreferencesController(private val store: SnapshotStore) {
     suspend fun setTradeSounds(enabled: Boolean): Boolean = update { it.copy(tradeSounds = enabled) }
     suspend fun setSaveWorkspaceOnExit(enabled: Boolean): Boolean = update { it.copy(saveWorkspaceOnExit = enabled) }
     suspend fun setAutoCheckUpdates(enabled: Boolean): Boolean = update { it.copy(autoCheckUpdates = enabled) }
+    suspend fun setLanguage(language: InterfaceLanguage): Boolean = update { it.copy(languageTag = language.tag) }
     suspend fun finishGuide(guide: InterfaceGuide): Boolean =
         guide in current.value.viewedGuides || update { it.copy(viewedGuides = it.viewedGuides + guide) }
 

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -73,10 +74,11 @@ internal fun ActionIcon(
     icon: ImageVector, label: String, tag: String? = null, modifier: Modifier = Modifier, enabled: Boolean = true,
     tint: Color = Color.Unspecified, iconSize: Dp = 24.dp, onClick: () -> Unit,
 ) {
+    val displayedLabel = interfaceText(label)
     // Not focusable: a focusable tooltip shown by hover would swallow the click on the button under it.
-    TooltipBox(TooltipDefaults.rememberPlainTooltipPositionProvider(), { PlainTooltip { Text(label) } }, rememberTooltipState(), focusable = false) {
+    TooltipBox(TooltipDefaults.rememberPlainTooltipPositionProvider(), { PlainTooltip { Text(displayedLabel) } }, rememberTooltipState(), focusable = false) {
         IconButton(onClick, modifier.then(if (tag != null) Modifier.testTag(tag) else Modifier), enabled = enabled) {
-            Icon(icon, contentDescription = label, Modifier.size(iconSize), tint = if (tint == Color.Unspecified) LocalContentColor.current else tint)
+            Icon(icon, contentDescription = displayedLabel, Modifier.size(iconSize), tint = if (tint == Color.Unspecified) LocalContentColor.current else tint)
         }
     }
 }
@@ -140,9 +142,10 @@ internal fun Metric(label: String, value: String, modifier: Modifier = Modifier,
 /** Section subhead of a list; [count] sits beside it so the title stays scannable. */
 @Composable
 internal fun ListSubheader(title: String, modifier: Modifier = Modifier, count: Int? = null) {
+    val displayedTitle = interfaceText(title)
     Row(modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 16.dp).semantics(mergeDescendants = true) { heading() },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(if (count != null) "$title $count" else title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+        Text(if (count != null) "$displayedTitle $count" else displayedTitle, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
     }
 }
 

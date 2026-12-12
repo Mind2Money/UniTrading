@@ -52,9 +52,10 @@ class ThemeSettingsTest {
             override fun write(key: String, value: String) = error("Must not overwrite")
         }
         val runtime = TradingRuntime(store)
-        // The analytics cache is read in the background to trim it; a broken one is left as it is.
+        // The cache limit falls back to the default. The background analytics trim leaves corrupt data intact.
         runtime.analyticsTrim.join()
-        assertEquals(listOf("theme-v1", "analytics-trades-v1"), reads)
+        assertEquals(listOf(CandleCacheSettings.KEY, "theme-v1", "analytics-trades-v1"), reads)
+        assertEquals(runtime.candleCacheSettings.minimum, runtime.candleCacheSettings.size.value)
         assertNull(runtime.startupError.value)
         assertNotNull(runtime.theme.error.value)
     }

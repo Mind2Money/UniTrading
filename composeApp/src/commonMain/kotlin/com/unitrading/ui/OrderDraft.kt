@@ -55,13 +55,16 @@ internal data class OrderDraft(
         )
     }
 
-    fun request(instrument: Instrument, quantityOverride: Long? = null): OrderRequest? {
+    fun request(instrument: Instrument, quantityOverride: Long? = null, accountId: String? = null): OrderRequest? {
         val lots = quantityOverride ?: instrument.parseQuantity(quantity) ?: return null
         val price = if (kind == OrderKind.MARKET) null else instrument.parsePrice(entry) ?: return null
         val sl = if (!stopLossEnabled) null else instrument.parsePrice(stopLoss) ?: return null
         val tp = if (!takeProfitEnabled) null else instrument.parsePrice(takeProfit) ?: return null
+        val pin = instrument.nativeContinuous?.let { status ->
+            status.executionPin(instrument.symbol, accountId ?: return null) ?: return null
+        }
         return OrderRequest(instrument.executionSymbol ?: return null, side, kind, lots, price, sl, tp,
-            sourceSymbol = instrument.symbol.takeIf { instrument.isContinuous })
+            sourceSymbol = instrument.symbol.takeIf { instrument.isContinuous }, nativePin = pin)
     }
 
     fun withReferenceProtection(instrument: Instrument, quote: Quote?): OrderDraft {

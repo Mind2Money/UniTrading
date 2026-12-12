@@ -1,6 +1,8 @@
 package com.unitrading.chart
 
 import com.unitrading.broker.Candle
+import com.unitrading.broker.FuturesExchangeCalendar
+import com.unitrading.broker.nativeUtcDate
 import com.unitrading.broker.Timeframe
 import com.unitrading.broker.aggregateCmeElectronicBars
 import com.unitrading.broker.aggregateRegularMinutes
@@ -60,18 +62,25 @@ internal fun replayCompletedBrokerBars(bars: List<Candle>, frame: Timeframe, rep
     }.sortedBy(Candle::timeMs).toList()
 
 /** Final daily bars come from the archive. A developing day is built only from revealed minutes. */
-internal fun replaySecurityDailyBars(native: List<Candle>, revealed: List<Candle>, symbol: String, replayEnd: Long): List<Candle>? {
-    val completed = native.filter { pineSecurityWindow(it, Timeframe.D1, symbol, false, false).end <= replayEnd }
-    val session = pineCmeSessionAt(symbol, replayEnd - 1) ?: return completed
-    val holiday = pineCmeSchedule(symbol)?.affectedAt(replayEnd - 1)
-    val openMs = holiday?.daily?.start ?: session.openMs
-    val closeMs = holiday?.daily?.end ?: session.closeMs
+internal fun replaySecurityDailyBars(native: List<Candle>, revealed: List<Candle>, symbol: String, replayEnd: Long,
+    calendar: FuturesExchangeCalendar? = null): List<Candle>? {
+    val completed = native.filter {
+        val end = if (calendar == null) pineSecurityWindow(it, Timeframe.D1, symbol, false, false).end
+            else calendar.session(nativeUtcDate(it.timeMs))?.closesAt ?: Long.MAX_VALUE
+        end <= replayEnd
+    }
+    val supplied = calendar?.at(replayEnd - 1)
+    if (calendar != null && supplied == null) return completed
+    val fallback = if (supplied == null) pineCmeSessionAt(symbol, replayEnd - 1) ?: return completed else null
+    val holiday = if (supplied == null) pineCmeSchedule(symbol)?.affectedAt(replayEnd - 1) else null
+    val openMs = supplied?.opensAt ?: holiday?.daily?.start ?: requireNotNull(fallback).openMs
+    val closeMs = supplied?.closesAt ?: holiday?.daily?.end ?: requireNotNull(fallback).closeMs
     if (replayEnd >= closeMs) return completed
     val today = revealed.filter { it.timeMs >= openMs && it.timeMs < replayEnd }
     if (today.isEmpty()) return completed
     // A partial input beginning after the session open cannot establish the true daily high/low/open.
     if (revealed.first().timeMs > openMs) return null
-    val date = holiday?.tradeDate ?: Instant.fromEpochMilliseconds(closeMs).toLocalDateTime(TimeZone.of("America/Chicago")).date
+    val date = supplied?.tradingDate ?: holiday?.tradeDate ?: Instant.fromEpochMilliseconds(closeMs).toLocalDateTime(TimeZone.of("America/Chicago")).date
     val stamp = LocalDateTime(date, LocalTime(0, 0)).toInstant(TimeZone.UTC).toEpochMilliseconds()
     var volume: Long? = 0
     for (bar in today) {

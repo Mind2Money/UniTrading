@@ -3,7 +3,9 @@ package com.unitrading.tradovate
 import com.unitrading.broker.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
+import kotlinx.datetime.LocalDate
 import kotlinx.serialization.json.*
 import kotlin.io.encoding.Base64
 import kotlin.test.*
@@ -20,8 +22,11 @@ internal class MockTradovateWire : TradovateWire {
     /** REST calls to these hosts get the redirect a moved organisation's users get from the default hosts. */
     var redirecting: TradovateHosts? = null
     val socketUrls = mutableListOf<String>()
-    val account = MockSocket(false)
-    val market = MockSocket(true)
+    var account = MockSocket(false)
+        private set
+    var market = MockSocket(true)
+        private set
+    var reopenClosedSockets = false
     var failWrite = false
     var rejectWrite = false
     var probeStatus = 200
@@ -37,6 +42,13 @@ internal class MockTradovateWire : TradovateWire {
     var renewal = obj("""{"accessToken":"renewed-test-token-1234567890","expirationTime":"2100-01-01T00:00:00Z"}""")
     val feeResponses = mutableMapOf<Long, JsonArray>()
     val historyItems = mutableMapOf<String, JsonArray>()
+    val referenceFixtures = mutableMapOf<String, JsonElement>()
+    var chartFixture: ((JsonObject) -> JsonArray)? = null
+    var chartLatencyMs = 0L
+    var chartPause: ((Long) -> Unit)? = null
+    val chartPayloads = mutableListOf<JsonObject>()
+    var chartEndsWithStreamMarker = false
+    var quoteFixture: ((JsonObject) -> Pair<Long, Long>)? = null
     val balanceSnapshots = mutableMapOf<Long, JsonObject>()
     val deferredBalances = mutableMapOf<Long, CompletableDeferred<JsonObject>>()
     var snapshot = obj("""{
@@ -51,6 +63,7 @@ internal class MockTradovateWire : TradovateWire {
     override suspend fun request(hosts: TradovateHosts, token: String, method: String, path: String, body: JsonObject?): JsonElement {
         requests.add(Request(method, path, body))
         requestHosts.add(hosts)
+        referenceFixtures[path]?.let { return it }
         if (hosts == redirecting && !path.startsWith("auth/")) throw TradovateRemoteException(307, "Tradovate HTTP 307")
         if (path == "order/dryrun") return capacityCheck(requireNotNull(body))
         if (path == "fillPair/list") return snapshot["fillPairs"] ?: JsonArray(emptyList())
@@ -75,22 +88,34 @@ internal class MockTradovateWire : TradovateWire {
     }
     override suspend fun socket(url: String): TradovateWireSocket {
         socketUrls.add(url)
-        return if (url.contains("md")) market else account
+        if (url.contains("md")) {
+            if (reopenClosedSockets && market.closed) market = MockSocket(true)
+            return market
+        }
+        if (reopenClosedSockets && account.closed) account = MockSocket(false)
+        return account
     }
     override fun close() { account.queue.close(); market.queue.close() }
 
     inner class MockSocket(private val md: Boolean) : TradovateWireSocket {
+        var closed = false
+            private set
+        override val isOpen get() = !closed
         val queue = Channel<String>(Channel.UNLIMITED).apply { trySend("o") }
         val sent = mutableListOf<String>()
         val bodies = mutableMapOf<String, String>()
         val queries = mutableMapOf<String, String>()
+        val quoteActions = mutableListOf<Pair<String, String>>()
         override suspend fun send(text: String) {
             if (text == "[]") return
             val parts = text.split('\n')
             val route = parts[0]; val id = parts[1].toInt()
+            val historyId = if (chartFixture == null) 12 else 10_000 + id * 2
             sent.add(route)
             queries[route] = parts.getOrElse(2) { "" }
             bodies[route] = text.substringAfter("\n\n")
+            if (route == "md/subscribequote" || route == "md/unsubscribequote")
+                obj(bodies.getValue(route)).str("symbol")?.let { quoteActions += route to it }
             if (route == "user/item" && probeStatus != 200) {
                 queue.send("""a[{"s":$probeStatus,"i":$id,"d":{}}]""")
                 return
@@ -104,12 +129,28 @@ internal class MockTradovateWire : TradovateWire {
                     else obj("""{"accounts":[],"orders":[],"orderVersions":[],"positions":[],"fills":[]}""")
                 }
                 "md/subscribequote" -> if (rejectMarket) obj("""{"errorCode":"AccessDenied","errorText":"No market entitlement"}""") else obj("""{"mode":"RealTime"}""")
-                "md/getChart" -> if (fractionalChartId) obj("""{"historicalId":12.5,"realtimeId":13.5}""") else obj("""{"historicalId":12,"realtimeId":13}""")
+                "md/getChart" -> if (fractionalChartId) obj("""{"historicalId":12.5,"realtimeId":13.5}""") else obj("""{"historicalId":$historyId,"realtimeId":${historyId + 1}}""")
                 else -> obj("{}")
             }
             queue.send("a[${buildJsonObject { put("s", 200); put("i", id); put("d", data) }}]")
-            if (route == "md/subscribequote" && !rejectMarket) quote()
+            if (route == "md/subscribequote" && !rejectMarket) {
+                val fixture = quoteFixture?.invoke(obj(bodies.getValue(route)))
+                if (fixture == null) quote() else quote(time = fixture.second, contract = fixture.first)
+            }
             if (route == "md/getChart") {
+                val payload = obj(bodies.getValue(route))
+                chartPayloads += payload
+                if (chartLatencyMs > 0) {
+                    val pause = chartPause
+                    if (pause != null) pause(chartLatencyMs) else delay(chartLatencyMs)
+                }
+                chartFixture?.let { fixture ->
+                    val bars = fixture(payload)
+                    if (chartEndsWithStreamMarker) {
+                        queue.send("""a[{"e":"chart","d":{"charts":[{"id":$historyId,"s":"db","bars":$bars},{"id":$historyId,"s":"s","eoh":true}]}}]""")
+                    } else queue.send("""a[{"e":"chart","d":{"charts":[{"id":$historyId,"eoh":true,"bars":$bars}]}}]""")
+                    return
+                }
                 val stamp = when {
                     reducedPrecisionChartTime -> "\"2026-10-28T12:35Z\""
                     numericChartTime -> TEST_TIME.toString()
@@ -120,12 +161,12 @@ internal class MockTradovateWire : TradovateWire {
                 queue.send("""a[{$correlation"e":"chart","d":{"charts":[{"id":$chartId,"bars":[{"timestamp":$stamp,"open":5500,"high":5501,"low":5499.75,"close":5500.25,"upVolume":3,"downVolume":2}]}]}}]""")
             }
         }
-        suspend fun quote(bid: String = "5500", ask: String = "5500.25", time: Long = TEST_TIME) {
-            queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"${kotlin.time.Instant.fromEpochMilliseconds(time)}","entries":{"Bid":{"price":$bid},"Offer":{"price":$ask}}}]}}]""")
+        suspend fun quote(bid: String = "5500", ask: String = "5500.25", time: Long = TEST_TIME, contract: Long = 200L) {
+            queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":$contract,"timestamp":"${kotlin.time.Instant.fromEpochMilliseconds(time)}","entries":{"Bid":{"price":$bid},"Offer":{"price":$ask}}}]}}]""")
         }
         suspend fun entity(type: String, data: JsonObject) { queue.send("a[${buildJsonObject { put("e", "props"); putJsonObject("d") { put("entityType", type); put("eventType", "Updated"); put("entity", data) } }}]") }
         override suspend fun receive() = queue.receiveCatching().getOrNull()
-        override suspend fun close() { queue.close() }
+        override suspend fun close() { closed = true; queue.close() }
     }
 }
 
@@ -176,6 +217,304 @@ class TradovateTests {
         runCurrent()
         assertTrue(broker.market.value.quotes.containsKey("MESZ6"))
         return broker to wire
+    }
+
+    @Test fun negativeCrudeOilHistorySurvivesTheNormalBrokerReader() = runTest {
+        val wire = MockTradovateWire()
+        val time = kotlin.time.Instant.parse("2020-04-20T18:30:00Z").toEpochMilliseconds()
+        wire.chartFixture = { request ->
+            val range = request["timeRange"] as? JsonObject
+            val before = range?.str("closestTimestamp")?.let { kotlin.time.Instant.parse(it).toEpochMilliseconds() } ?: Long.MAX_VALUE
+            if (before < time) JsonArray(emptyList()) else Json.parseToJsonElement("""[
+                {"timestamp":"2020-04-20T18:30:00Z","open":-10,"high":1,"low":-16,"close":-12,"upVolume":2,"downVolume":3}
+            ]""").jsonArray
+        }
+        val broker = TradovateBroker(session(), wire, backgroundScope, now = { TEST_TIME })
+        broker.connect()
+        val bars = broker.historicalRange("CLK0", Timeframe.M1, time, time + Timeframe.M1.millis).candles
+        assertEquals(Candle(time, -10_000_000, 1_000_000, -16_000_000, -12_000_000, 5), bars.single())
+        assertTrue(wire.requests.none { it.path.startsWith("order/") })
+    }
+
+    @Test fun crudeOilCanPageAcrossAnExpiredMonthWithLabeledDailyBars() = runTest {
+        fun ms(value: String) = kotlin.time.Instant.parse(value).toEpochMilliseconds()
+        val at = ms("2026-12-11T22:30:00Z")
+        fun clock() = at + testScheduler.currentTime
+        val hour = Timeframe.H1.millis
+        val past = listOf(16, 17, 18, 19).map { LocalDate(2026, 11, it) }
+        val recent = listOf(8, 9, 10, 11).map { LocalDate(2026, 12, it) }
+        val product = FuturesProductId("NYMEX", "CL", "America/Chicago")
+        val intermediate = (20..30).map { LocalDate(2026, 11, it) } + (1..7).map { LocalDate(2026, 12, it) }
+        val early = (20..31).map { LocalDate(2026, 10, it) } + (1..15).map { LocalDate(2026, 11, it) }
+        val verifiedEarly = early.filter { reviewedGlobexSession(product, it) != null }
+        val days = verifiedEarly + past + intermediate.filter { reviewedGlobexSession(product, it) != null } + recent
+        fun instant(time: Long) = kotlin.time.Instant.fromEpochMilliseconds(time)
+        fun sessionRow(day: LocalDate): JsonObject {
+            val stamp = nativeDateStamp(day)
+            val month = day.month.ordinal + 1
+            val maturity = if (day in past) 600 else 601
+            return obj("""{"contractMaturityId":$maturity,"tradeDate":{"year":2026,"month":$month,"day":${day.day}},
+                "startTime":"${instant(stamp - hour)}","endTime":"${instant(stamp + 22 * hour)}"}""")
+        }
+        val old = obj("""{"id":503,"name":"CLZ6","contractMaturityId":600}""")
+        val active = obj("""{"id":501,"name":"CLF7","contractMaturityId":601}""")
+        val next = obj("""{"id":502,"name":"CLG7","contractMaturityId":602}""")
+        val wire = MockTradovateWire().apply {
+            chartEndsWithStreamMarker = true
+            referenceFixtures.putAll(mapOf(
+                "product/find?name=CL" to obj("""{"id":500,"name":"CL"}"""),
+                "product/item?id=500" to obj("""{"id":500,"name":"CL","exchange":"NYMEX","currencyId":1,"productType":"Futures","tickSize":0.01,"valuePerPoint":1000}"""),
+                "currency/item?id=1" to obj("""{"id":1,"name":"USD"}"""),
+                "contractMaturity/deps?masterid=500" to Json.parseToJsonElement("""[
+                    {"id":601,"productId":500,"expirationDate":"2026-12-21"},
+                    {"id":602,"productId":500,"expirationDate":"2027-01-20"}]"""),
+                "contract/ldeps?masterids=601,602" to JsonArray(listOf(active, next)),
+                "tradingSession/ldeps?masterids=601,602" to JsonArray(recent.map(::sessionRow)),
+                "contract/find?name=CLF7" to active,
+                "contract/find?name=CLZ6" to old,
+                "contractMaturity/item?id=600" to obj("""{"id":600,"productId":500,"expirationDate":"2026-11-20"}"""),
+                "tradingSession/ldeps?masterids=601,602,600" to JsonArray((past + recent).map(::sessionRow)),
+            ))
+            for (code in "XVUQN") referenceFixtures["contract/find?name=CL${code}6"] = JsonNull
+            quoteFixture = { 501L to clock() }
+            chartFixture = { request ->
+                val id = request.long("symbol") ?: 501L
+                val daily = request.getValue("chartDescription").jsonObject.str("underlyingType") == "DailyBar"
+                val range = request.getValue("timeRange").jsonObject
+                val from = range.str("asFarAsTimestamp")?.let(::ms) ?: 0L
+                val until = range.str("closestTimestamp")?.let(::ms) ?: clock()
+                JsonArray((if (id == 503L) verifiedEarly + past else days).mapNotNull { day ->
+                    val date = nativeDateStamp(day)
+                    val index = if (daily) date else date + 20 * hour
+                    if (index !in from..until) return@mapNotNull null
+                    val time = if (daily) date - hour else index
+                    val volume = when (id) {
+                        503L -> if (day <= past.first()) 100 else 10
+                        501L -> if (day <= past.first()) 10 else 100
+                        else -> 1
+                    }
+                    val price = if (id == 503L) 70 else 71
+                    val td = if (daily) "\"td\":${day.toString().replace("-", "")}," else ""
+                    obj("""{$td"timestamp":"${instant(time)}","open":$price,"high":$price,"low":$price,"close":$price,"upVolume":$volume,"downVolume":0}""")
+                })
+            }
+        }
+        val store = object : CandleCacheStore {
+            private val values = mutableMapOf<String, String>()
+            override suspend fun read(key: String) = values[key]
+            override suspend fun write(key: String, value: String) { values[key] = value }
+        }
+        val broker = TradovateBroker(session(), wire, backgroundScope, now = ::clock, candleCacheStore = store, chartCacheBars = 100)
+        broker.connect()
+        broker.configureNativeFutures(NativeFuturesMode.UNADJUSTED, false)
+        broker.watch("CL1!", Timeframe.M1)
+        advanceTimeBy(20_000); runCurrent()
+        fun snapshot() = broker.nativeChartSnapshot("CL1!", Timeframe.M1, NativeFuturesMode.UNADJUSTED)
+        withContext(Dispatchers.Default) {
+            withTimeoutOrNull(5_000) { broker.market.first { snapshot()?.version?.ready == true } }
+        }
+        val tail = assertNotNull(snapshot())
+        assertTrue(tail.version.ready, tail.notice)
+        assertEquals(501L, broker.nativeStatus("CL1!")?.active?.contractId)
+        val before = tail.candles.first().timeMs
+        val earlier = async { broker.nativeHistory("CL1!", Timeframe.M1, nativeDateStamp(past[1]), before) }
+        advanceTimeBy(15_000); runCurrent()
+        val page = assertNotNull(earlier.await())
+        assertEquals(listOf("CLZ6", "CLF7"), page.sourceBars.map { it.contract.symbol }.distinct(), page.warning)
+        assertEquals(nativeDateStamp(past[1]) + 20 * hour, page.sourceBars.first().candle.timeMs)
+        assertEquals("CLF7", page.timeline.at(at)?.broker?.symbol)
+        val afterBackfill = assertNotNull(snapshot())
+        assertEquals(tail.version.routeGeneration, afterBackfill.version.routeGeneration)
+        assertTrue(afterBackfill.version.ledgerRevision > tail.version.ledgerRevision)
+        assertTrue(wire.requests.any { it.path == "contract/find?name=CLZ6" })
+        val adjusted = page.project(Timeframe.M1, NativeFuturesMode.BACK_ADJUSTED, clock())
+        assertTrue(adjusted.adjustmentComplete)
+        assertEquals(page.sourceBars.first().candle.close + 1_000_000L, adjusted.candles.first().close)
+    }
+
+    @Test fun nativeSwitchPinsTheReviewedOrderAndHandlesTheOldPositionByContractId() = runTest {
+        fun ms(value: String) = kotlin.time.Instant.parse(value).toEpochMilliseconds()
+        var sourceTime = ms("2026-12-11T21:58:00Z")
+        fun clock() = sourceTime + testScheduler.currentTime
+        val wire = MockTradovateWire()
+        val old = obj("""{"id":200,"name":"MESZ6","contractMaturityId":300}""")
+        val next = obj("""{"id":201,"name":"MESH7","contractMaturityId":301}""")
+        wire.referenceFixtures.putAll(mapOf(
+            "product/item?id=400" to obj("""{"id":400,"name":"MES","exchange":"CME","currencyId":1,"productType":"Futures","tickSize":0.25,"valuePerPoint":5}"""),
+            "currency/item?id=1" to obj("""{"id":1,"name":"USD"}"""),
+            "contractMaturity/deps?masterid=400" to Json.parseToJsonElement("""[
+                {"id":300,"productId":400,"expirationDate":"2026-12-18"},
+                {"id":301,"productId":400,"expirationDate":"2027-03-19"}]"""),
+            "contract/ldeps?masterids=300,301" to JsonArray(listOf(old, next)),
+            "tradingSession/ldeps?masterids=300,301" to Json.parseToJsonElement("""[
+                {"contractMaturityId":300,"tradeDate":{"year":2026,"month":12,"day":9},"startTime":"2026-12-08T23:00:00Z","endTime":"2026-12-09T22:00:00Z"},
+                {"contractMaturityId":300,"tradeDate":{"year":2026,"month":12,"day":10},"startTime":"2026-12-09T23:00:00Z","endTime":"2026-12-10T22:00:00Z"},
+                {"contractMaturityId":300,"tradeDate":{"year":2026,"month":12,"day":11},"startTime":"2026-12-10T23:00:00Z","endTime":"2026-12-11T22:00:00Z"},
+                {"contractMaturityId":301,"tradeDate":{"year":2026,"month":12,"day":14},"startTime":"2026-12-13T23:00:00Z","endTime":"2026-12-14T22:00:00Z"},
+                {"contractMaturityId":301,"tradeDate":{"year":2026,"month":12,"day":15},"startTime":"2026-12-14T23:00:00Z","endTime":"2026-12-15T22:00:00Z"}]"""),
+            "contract/find?name=MESH7" to next,
+        ))
+        wire.chartFixture = { request ->
+            val daily = (request["chartDescription"] as? JsonObject)?.str("underlyingType") == "DailyBar"
+            val newMonth = request.str("symbol") == "MESH7" || request.long("symbol") == 201L
+            val price = if (newMonth) 5505 else 5500
+            val dates = if (daily) {
+                val product = FuturesProductId("CME", "MES", "America/Chicago")
+                ((23..30).map { LocalDate(2026, 11, it) } + (1..14).map { LocalDate(2026, 12, it) })
+                    .filter { reviewedGlobexSession(product, it) != null }.map { "${it}T00:00:00Z" }
+            }
+                else listOf("2026-12-11T21:55:00Z")
+            val range = request["timeRange"] as? JsonObject
+            val through = range?.str("closestTimestamp")?.let(::ms) ?: Long.MAX_VALUE
+            val from = range?.str("asFarAsTimestamp")?.let(::ms) ?: 0L
+            JsonArray(dates.filter { ms(it) in from..through }.map { time ->
+                val up = if (newMonth == (time >= "2026-12-11T00:00:00Z")) 10 else 2
+                obj("""{"timestamp":"$time","open":$price,"high":$price,"low":$price,"close":$price,"upVolume":$up,"downVolume":3}""")
+            })
+        }
+        wire.quoteFixture = { body -> (if (body.str("symbol") == "MESH7") 201L else 200L) to clock() }
+        val store = object : CandleCacheStore {
+            val rows = mutableMapOf<String, String>()
+            override suspend fun read(key: String) = rows[key]
+            override suspend fun write(key: String, value: String) { rows[key] = value }
+        }
+        val broker = TradovateBroker(session(), wire, backgroundScope, now = ::clock, candleCacheStore = store, chartCacheBars = 100)
+        broker.connect()
+        broker.configureNativeFutures(NativeFuturesMode.UNADJUSTED, true)
+        broker.watch("MES1!", Timeframe.M1)
+        broker.watchQuotes(setOf("MES1!"))
+        advanceTimeBy(6_000); runCurrent()
+        val account = broker.openSession("100")
+        val before = assertNotNull(broker.nativeStatus("MES1!"))
+        assertEquals(200L, before.active?.contractId, before.detail)
+        val reviewed = OrderRequest("MESZ6", Side.BUY, OrderKind.LIMIT, 100, 5_490_000_000, 5_480_000_000, 5_510_000_000,
+            sourceSymbol = "MES1!", nativePin = assertNotNull(before.executionPin("MES1!", "100")))
+        val heldPosition = obj("""{"id":900,"accountId":100,"contractId":200,"netPos":1,"netPrice":5500,"timestamp":"$TEST_INSTANT"}""")
+        val workingOrder = obj("""{"id":710,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"Working","timestamp":"$TEST_INSTANT"}""")
+        val workingVersion = obj("""{"id":1110,"orderId":710,"orderQty":1,"orderType":"Stop","stopPrice":5510}""")
+        val stopOrder = obj("""{"id":701,"accountId":100,"contractId":200,"action":"Sell","ordStatus":"Working","parentId":700,"ocoId":702,"timestamp":"$TEST_INSTANT"}""")
+        val targetOrder = obj("""{"id":702,"accountId":100,"contractId":200,"action":"Sell","ordStatus":"Working","parentId":700,"ocoId":701,"timestamp":"$TEST_INSTANT"}""")
+        val stopVersion = obj("""{"id":1701,"orderId":701,"orderQty":1,"orderType":"Stop","stopPrice":5490}""")
+        val targetVersion = obj("""{"id":1702,"orderId":702,"orderQty":1,"orderType":"Limit","price":5515}""")
+        wire.account.entity("position", heldPosition)
+        listOf(workingOrder, stopOrder, targetOrder).forEach { wire.account.entity("order", it) }
+        listOf(workingVersion, stopVersion, targetVersion).forEach { wire.account.entity("orderVersion", it) }
+        runCurrent()
+        val position = account.state.value.positions.single()
+        sourceTime = ms("2026-12-11T22:02:00Z") - testScheduler.currentTime
+        broker.refreshContinuousQuotes(setOf("MES1!"))
+        advanceTimeBy(20_000); runCurrent()
+        assertEquals(ms("2026-12-13T23:00:00Z"), broker.nativeStatus("MES1!")?.nextRollAt, broker.nativeStatus("MES1!").toString())
+        sourceTime = ms("2026-12-13T23:00:00Z") - testScheduler.currentTime
+        assertEquals(NativeRollPhase.SWITCHING, broker.nativeStatus("MES1!")?.phase)
+        val waiting = assertNotNull(broker.nativeChartSnapshot("MES1!", Timeframe.M1, NativeFuturesMode.BACK_ADJUSTED))
+        assertFalse(waiting.version.ready)
+        assertTrue(waiting.candles.isEmpty())
+        assertFalse(account.placeOrder("old-reviewed", reviewed).accepted)
+        assertTrue(wire.requests.none { it.path == "order/placeoso" })
+        // The server can deliver an OCO version while the new month is still being checked.
+        val targetRevision = obj("""{"id":2702,"orderId":702,"orderQty":1,"orderType":"Limit","price":5516}""")
+        wire.account.entity("orderVersion", targetRevision)
+        advanceTimeBy(8_000); runCurrent()
+        val after = assertNotNull(broker.nativeStatus("MES1!"))
+        assertEquals(201L, after.active?.contractId, after.detail)
+        assertTrue(wire.requests.none { it.path.startsWith("order/") })
+        assertEquals(5_000_000L, broker.nativeRollRecords("MES1!").single().evidence.difference)
+        val held = account.state.value.positions.single()
+        assertEquals(listOf(position.symbol, position.id), listOf(held.symbol, held.id))
+        assertEquals(position.lotsHundredths, held.lotsHundredths)
+        assertEquals(position.entryPrice, held.entryPrice)
+        assertEquals("MESZ6", account.state.value.orders.single { it.id == "710" }.request.symbol)
+        assertEquals("701", held.stopLossOrderId)
+        assertEquals("702", held.takeProfitOrderId)
+        assertEquals(5_490_000_000L, held.stopLoss)
+        assertEquals(5_516_000_000L, held.takeProfit)
+        assertTrue(wire.market.quoteActions.none { it == ("md/unsubscribequote" to "MESZ6") })
+        wire.market.quote("5499.75", "5500", clock(), 200L)
+        runCurrent()
+        val oldQuote = assertNotNull(broker.market.value.quotes["MESZ6"])
+        wire.market.quote("5700", "5700.25", clock(), 201L)
+        runCurrent()
+        assertEquals(oldQuote, broker.market.value.quotes["MESZ6"])
+        val datedInstrument = broker.instruments.single { it.symbol == held.symbol }
+        assertEquals(-1_250_000L, positionPnl(datedInstrument, held, oldQuote))
+
+        // The account stream restores old risk exposure from the server on each new socket.
+        wire.reopenClosedSockets = true
+        wire.snapshot = JsonObject(wire.snapshot + mapOf(
+            "contracts" to JsonArray(listOf(old, next)),
+            "positions" to JsonArray(listOf(heldPosition)),
+            "orders" to JsonArray(listOf(workingOrder, stopOrder, targetOrder)),
+            "orderVersions" to JsonArray(listOf(workingVersion, stopVersion, targetVersion, targetRevision)),
+        ))
+        var lastGeneration = after.generation
+        repeat(3) { round ->
+            val previousSocket = wire.market
+            previousSocket.close()
+            runCurrent()
+            assertNull(broker.nativeStatus("MES1!")?.executionPin("MES1!", "100"))
+            advanceTimeBy(30_000)
+            runCurrent()
+            assertNotSame(previousSocket, wire.market)
+            val reconnected = assertNotNull(broker.nativeStatus("MES1!"))
+            assertEquals(201L, reconnected.active?.contractId,
+                "reconnect ${round + 1}, ${reconnected.detail}, last queries: ${wire.requests.takeLast(12).map { it.path }}")
+            assertNotEquals(lastGeneration, reconnected.generation)
+            lastGeneration = reconnected.generation
+            assertEquals(held, account.state.value.positions.single())
+            assertEquals(setOf("701", "702", "710"), account.state.value.orders.map { it.id }.toSet())
+            assertEquals(1, wire.market.quoteActions.count { it == ("md/subscribequote" to "MESZ6") }, "reconnect ${round + 1}")
+            assertTrue(wire.market.quoteActions.none { it == ("md/unsubscribequote" to "MESZ6") })
+            assertEquals(1, broker.nativeRollRecords("MES1!").size)
+            assertTrue(wire.requests.none { it.path.startsWith("order/") })
+        }
+        wire.onOrder = { path, body ->
+            if (path == "order/modifyorder") when (body?.long("orderId")) {
+                701L -> wire.account.entity("orderVersion", obj("""{"id":2701,"orderId":701,"orderQty":1,"orderType":"Stop","stopPrice":5491}"""))
+                710L -> wire.account.entity("orderVersion", obj("""{"id":1111,"orderId":710,"orderQty":1,"orderType":"Stop","stopPrice":5511}"""))
+            }
+            if (path == "order/cancelorder")
+                wire.account.entity("order", obj("""{"id":710,"ordStatus":"Canceled"}"""))
+        }
+        wire.market.quote("5499.75", "5500", clock(), 200L)
+        runCurrent()
+        val protection = account.modifyProtection("protect-old-month", held.id, held.version, 5_491_000_000L, held.takeProfit)
+        assertTrue(protection.accepted, protection.message)
+        runCurrent()
+        assertEquals(5_491_000_000L, account.state.value.positions.single().stopLoss)
+        assertEquals(5_516_000_000L, account.state.value.positions.single().takeProfit)
+        assertEquals(701L, wire.requests.single { it.path == "order/modifyorder" }.body?.long("orderId"))
+        val modification = account.modifyOrder("modify-retired", "710", 1110, 5_511_000_000L)
+        assertTrue(modification.accepted, modification.message)
+        assertEquals(710L, wire.requests.last { it.path == "order/modifyorder" }.body?.long("orderId"))
+        runCurrent()
+        assertTrue(account.cancelOrder("cancel-retired", "710").accepted)
+        assertEquals(710L, wire.requests.single { it.path == "order/cancelorder" }.body?.long("orderId"))
+        runCurrent()
+        wire.onOrder = { path, _ ->
+            if (path == "order/liquidateposition") wire.account.entity("position",
+                obj("""{"id":900,"accountId":100,"contractId":200,"netPos":0,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        }
+        val exit = account.closePosition("close-old-month", position.id)
+        assertTrue(exit.accepted, exit.message)
+        assertEquals(200L, wire.requests.single { it.path == "order/liquidateposition" }.body?.long("contractId"))
+        runCurrent()
+        val restored = assertNotNull(broker.nativeStatus("MES1!"))
+        val order = reviewed.copy(symbol = "MESH7", nativePin = assertNotNull(restored.executionPin("MES1!", "100")))
+        wire.market.quote(time = clock(), contract = 201L); runCurrent()
+        wire.referenceFixtures["contract/find?name=MESH7"] = JsonObject(next + ("id" to JsonPrimitive(999)))
+        assertFalse(account.placeOrder("different-numeric-id", order).accepted)
+        wire.referenceFixtures["contract/find?name=MESH7"] = next
+        val sent = account.placeOrder("verified-oso", order)
+        assertTrue(sent.accepted, sent.message)
+        assertTrue(account.placeOrder("verified-oso", order).accepted)
+        val body = requireNotNull(wire.requests.single { it.path == "order/placeoso" }.body)
+        assertEquals("MESH7", body.str("symbol"))
+        assertEquals(100L, body.long("accountId"))
+        assertEquals(1L, body.long("orderQty"))
+        assertEquals("5490.000000", body.str("price"))
+        assertEquals("5480.000000", (body["bracket1"] as JsonObject).str("stopPrice"))
+        assertEquals("5510.000000", (body["bracket2"] as JsonObject).str("price"))
     }
 
     @Test fun latencyProbeMeasuresAccountSocketAndClearsOnDisconnect() = runTest {

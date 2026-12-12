@@ -1,13 +1,15 @@
 package com.unitrading.chart.pine
 
 import com.sun.management.ThreadMXBean
-import com.unitrading.broker.Candle
-import com.unitrading.broker.Instrument
-import com.unitrading.broker.Timeframe
+import com.unitrading.DesktopSnapshotStore
+import com.unitrading.broker.*
 import java.io.File
 import java.lang.management.ManagementFactory
 import java.lang.management.MemoryType
 import java.lang.ref.Reference
+import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.LocalDate
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -15,6 +17,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.math.ceil
 import kotlin.random.Random
+import kotlin.time.Instant
 
 internal object PineProductionBenchmark {
     private const val seed = 3603
@@ -126,9 +129,109 @@ internal object PineProductionBenchmark {
         return (after - before) / readers.size
     }
 
+    private fun nativeStartup(count: Int) = buildJsonObject {
+        val raw = market(count).bars
+        val product = FuturesProductId("CME", "ES", "America/Chicago")
+        val entries = listOf("ESM6" to "2026-06-19", "ESU6" to "2026-09-18", "ESZ6" to "2026-12-18")
+        val contracts = entries.mapIndexed { i, (symbol, expiry) ->
+            val day = LocalDate.parse(expiry)
+            val id = i + 1L
+            DatedFuturesContract(product, BrokerFuturesId("local-benchmark", 1, id, id, symbol), day.year,
+                day.month.ordinal + 1, day, cmeIndexLastTradeAt(day), 2, 25, 50.0, "USD", true)
+        }
+        val dates = listOf("2026-06-09", "2026-06-15", "2026-09-14").map(LocalDate::parse)
+        val opens = listOf("2026-06-08T22:00:00Z", "2026-06-14T22:00:00Z", "2026-09-13T22:00:00Z")
+            .map { Instant.parse(it).toEpochMilliseconds() }
+        val borders = (1..2).map { i -> FuturesRollBoundary(contracts[i - 1], contracts[i], opens[i], dates[i],
+            LocalDate.parse(if (i == 1) "2026-06-12" else "2026-09-11"), "CME_CALENDAR", "benchmark") }
+        val timeline = FuturesTimeline(contracts[0], borders)
+        val rows = raw.chunked((count + 2) / 3).mapIndexed { i, batch ->
+            val first = batch.first().timeMs
+            batch.map { bar -> bar.copy(timeMs = opens[i] + bar.timeMs - first) }
+        }
+        val close = rows.last().last().timeMs + minute.millis
+        val evidence = borders.mapIndexed { i, cut ->
+            fun quote(id: BrokerFuturesId, value: Long) = FuturesReferenceQuote(id, cut.referenceDate,
+                FuturesReferencePriceType.DAILY_CLOSE, value, "ETH", "benchmark", cut.effectiveAt - 1)
+            FuturesRollEvidence(cut, quote(cut.old.broker, 500_000), quote(cut.next.broker, 500_000L + if (i == 0) 5_000 else -2_000))
+        }
+        val location = Files.createTempDirectory("unitrading-native-benchmark-").toFile()
+        try {
+            val files = DesktopSnapshotStore(location.toPath())
+            val disk = object : CandleCacheStore {
+                override suspend fun read(key: String) = files.read(key)
+                override suspend fun write(key: String, value: String) = files.write(key, value)
+            }
+            fun writer() = CandleCache(disk, "benchmark-dated", maxBars = count, provenance = "benchmark", requireExplicitCoverage = true)
+            fun restore() = runBlocking {
+                val cache = writer()
+                val records = FuturesRollLedger(disk, "ledger").snapshot()
+                val dated = contracts.flatMapIndexed { i, contract ->
+                    cache.history(contract.broker.symbol to minute, close).candles.map { candle ->
+                        DatedFuturesBar(contract.broker, candle, dates[i], candle.timeMs + minute.millis, opens[i], "benchmark")
+                    }
+                }
+                check(dated.size == count)
+                NativeFuturesHistory(timeline, dated, minute, emptyList(), records)
+            }
+            put("input_bars", count)
+            put("cold_raw_and_ledger_write", sample(6) {
+                files.keys().forEach(files::delete)
+                runBlocking {
+                    val cache = writer()
+                    for ((i, contract) in contracts.withIndex()) {
+                        val key = contract.broker.symbol to minute
+                        check(cache.history(key, close).candles.isEmpty())
+                        val batch = rows[i]
+                        cache.saveRange(key, batch, CandleHistorySpan(batch.first().timeMs, batch.last().timeMs + minute.millis), close)
+                    }
+                    FuturesRollLedger(disk, "ledger").commit(evidence, close)
+                }
+            })
+            put("raw_files_bytes", location.listFiles().orEmpty().sumOf { it.length() })
+            put("fixture_cold_fetches", contracts.size)
+            put("fixture_warm_fetches", 0)
+            put("fixture_warm_hits", contracts.size)
+            put("warm_raw_and_ledger_read", sample(8) { restore() })
+            val saved = restore()
+            put("continuous_raw_and_adjusted", sample(12) {
+                for (mode in listOf(NativeFuturesMode.UNADJUSTED, NativeFuturesMode.BACK_ADJUSTED))
+                    check(saved.project(minute, mode, close).candles.size == count)
+            })
+            put("four_hour_projection", sample(12) {
+                check(saved.project(Timeframe.ofMinutes(240), NativeFuturesMode.BACK_ADJUSTED, close).candles.isNotEmpty())
+            })
+            val scripts = listOf(compilePine(source(count)), compilePine("//@version=6\nindicator(\"Other\", calc_bars_count=$count)\nplot(ta.rsi(close, 14))"))
+            fun compute(history: NativeFuturesHistory) {
+                val chart = history.project(minute, NativeFuturesMode.BACK_ADJUSTED, close).candles
+                val feed = history.project(target, NativeFuturesMode.UNADJUSTED, close).candles
+                for (chartInstrument in listOf(instrument, peer)) for (script in scripts) {
+                    val context = PineSecurityContext(mapOf(target to feed), asOf = close, instruments = listOf(instrument, peer),
+                        crossFeeds = mapOf((peer.symbol to target) to feed), targetCache = PineTargetCache())
+                    check(runPine(script, chart, chartInstrument, minute, security = context).plots.single().values.isNotEmpty())
+                }
+            }
+            put("warm_start_two_charts_four_indicators", sample(6) { compute(restore()) })
+            put("roll_rebuild_two_charts_four_indicators", sample(6) { compute(saved) })
+        } finally {
+            location.deleteRecursively()
+        }
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
-        require(args.size == 2) { "pineProductionBenchmark <tested revision> <output JSON>" }
+        require(args.size == 2 || args.size == 3 && args[2] == "continuous-cache") {
+            "pineProductionBenchmark <tested revision> <output JSON> [continuous-cache]"
+        }
+        if (args.size == 3) {
+            val report = buildJsonObject {
+                put("source_revision", args[0])
+                put("seed", seed)
+                put("workloads", buildJsonArray { listOf(5000, 10_000, 20_000).forEach { add(nativeStartup(it)) } })
+            }
+            File(args[1]).apply { parentFile?.mkdirs(); writeText("$report\n") }
+            return
+        }
         val report = buildJsonObject {
             put("source_revision", args[0])
             put("seed", seed)

@@ -41,17 +41,35 @@ class MarketWatchPreferencesTest {
         assertTrue(preloads.contains("@ES" to Timeframe.M5))
     }
 
-    @Test fun futuresDefaultsAreAddedOnlyForANewBrokerList() {
+    @Test fun tradovateFuturesDefaultsAreAddedAndCanBeRemoved() {
         val store = MemorySnapshotStore()
         val prefs = MarketWatchPreferences(store)
         prefs.initialize("tradovate-demo-1", listOf(spec), "@MES")
-        assertEquals(setOf("@ES", "@NQ", "@CL", "@GC", "@MES", "@MNQ", "@MCL", "@MGC"), prefs.lists.value.getValue("tradovate-demo-1").toSet())
+        assertEquals(listOf("@MES", "@ES", "@NQ", "@CL", "@GC", "@MNQ", "@MCL", "@MGC", "ES1!", "NQ1!", "GC1!", "CL1!"),
+            prefs.lists.value.getValue("tradovate-demo-1"))
         prefs.update("tradovate-demo-1", listOf("@GC"))
         val restored = MarketWatchPreferences(store)
         restored.initialize("tradovate-demo-1", listOf(spec), "@MES")
         assertEquals(listOf("@GC"), restored.lists.value.getValue("tradovate-demo-1"))
     }
 
+    @Test fun upgradeAppendsMissingNativeProductsOnceAndPreservesOrderAndOtherBrokers() {
+        val store = MemorySnapshotStore()
+        store.write("market-watch-v1", """{"tradovate-live-1":["@GC","NQ1!","@ES"],"rithmic-live-1":["@CL"]}""")
+        val initial = MarketWatchPreferences(store)
+        initial.initialize("tradovate-live-1", listOf(spec), "@MES")
+        initial.initialize("rithmic-live-1", listOf(spec), "@MES")
+        val migrated = listOf("@GC", "NQ1!", "@ES", "ES1!", "GC1!", "CL1!")
+        assertEquals(migrated, initial.lists.value.getValue("tradovate-live-1"))
+        assertEquals(listOf("@CL"), initial.lists.value.getValue("rithmic-live-1"))
+        val reopened = MarketWatchPreferences(store)
+        reopened.initialize("tradovate-live-1", listOf(spec), "@MES")
+        assertEquals(migrated, reopened.lists.value.getValue("tradovate-live-1"))
+        reopened.update("tradovate-live-1", emptyList())
+        val empty = MarketWatchPreferences(store)
+        empty.initialize("tradovate-live-1", listOf(spec), "@MES")
+        assertTrue(empty.lists.value.getValue("tradovate-live-1").isEmpty())
+    }
     @Test fun emptyStartupCatalogDoesNotPermanentlyInitializeAnEmptyList() {
         val prefs = MarketWatchPreferences(MemorySnapshotStore())
         prefs.initialize("demo", emptyList(), "@MES")

@@ -5,13 +5,35 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 
 /** Completed requests and the largest number of decoded bars in a single broker reply or history subscription. */
-data class HistoricalRequestStatistics(val requests: Int, val largestReply: Int)
+data class HistoricalRequestStatistics(val requests: Int, val largestReply: Int,
+    val cachedBars: Int = 0, val downloadedBars: Int = 0)
+
+enum class HistoricalRangeStatus {
+    COMPLETE,
+    PARTIAL,
+    MISSING_ADJUSTMENT,
+    SOURCE_LIMIT,
+    RETRY,
+}
 
 /** A separate, bounded replay download. End is exclusive; no live order account is involved. */
 data class HistoricalRangeResult(val candles: List<Candle>, val warning: String? = null,
-    /** True only when the broker completed the requested history read; cache is not a completeness guarantee. */
+    /** Whether this result may populate the caller's persistent cache. */
     val cacheable: Boolean = false,
-    val requestStatistics: HistoricalRequestStatistics? = null)
+    val requestStatistics: HistoricalRequestStatistics? = null,
+    /** Explicit provider retractions. A missing timestamp in a partial or sparse reply is not a retraction. */
+    val removedBarTimes: Set<Long> = emptySet(),
+    /** A verified in-memory projection can be complete even when it must never be persisted. */
+    val status: HistoricalRangeStatus = if (cacheable) HistoricalRangeStatus.COMPLETE else HistoricalRangeStatus.RETRY,
+    /** Version of the native projection that produced these candles. */
+    val nativeVersion: NativeHistoryVersion? = null,
+    /** Broker-confirmed time intervals within a bounded result, including confirmed empty intervals. */
+    val verifiedCoverage: List<CandleHistorySpan> = emptyList(),
+    /** Exclusive edge for continuing a bounded chart read. Null leaves retry/termination to the status. */
+    val nextBefore: Long? = null,
+    /** Known or unverified gaps in the requested chart interval, distinct from exchange closures. */
+    val missingCoverage: List<CandleHistorySpan> = emptyList(),
+    val connectedCoverage: CandleHistorySpan? = null)
 
 interface BrokerPlugin {
     val descriptor: BrokerDescriptor
@@ -55,6 +77,7 @@ interface BrokerPlugin {
     suspend fun relatedChartSymbols(symbols: Set<String>): Set<String> = symbols
     /** Discard in-memory chart history after its persistent cache was cleared, then reload watched charts. */
     suspend fun clearChartHistory(symbols: Set<String>?) {}
+    suspend fun clearNativeContinuousCache(symbols: Set<String>?) {}
     /** Refresh authoritative day P&L for one account when the adapter provides it. */
     suspend fun refreshDailyPnl(accountId: String) {}
     suspend fun resynchronize() {}

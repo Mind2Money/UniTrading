@@ -1,5 +1,6 @@
 package com.unitrading.app
 
+import com.unitrading.ui.MarketSeriesRepository
 import com.unitrading.broker.BrokerRegistry
 import com.unitrading.demo.DemoBroker
 import com.unitrading.demo.DemoConfigs
@@ -11,10 +12,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlin.random.Random
 
 interface SnapshotStore {
     fun read(key: String): String?
+    fun tail(key: String, limit: Int): String? = read(key)?.takeLast(limit)
+    val atomicConcurrentReads: Boolean get() = false
     fun write(key: String, value: String)
     fun keys(): List<String> = emptyList()
     fun sizeBytes(key: String): Long? = read(key)?.encodeToByteArray()?.size?.toLong()
@@ -40,8 +47,26 @@ internal data class CandleResetRevision(val generation: Long = 0, val all: Map<C
     }
 }
 
+internal const val NATIVE_CHART_PAGING_DIAGNOSTICS = "native-chart-paging-diagnostics-v1"
+
 class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 10_000, chartCacheMaximum: Int = 50_000, automaticHistoryLimit: Int = Int.MAX_VALUE, replayStore: SnapshotStore = store) {
     val candleCacheSettings = CandleCacheSettings(store, chartCacheBars, chartCacheMaximum)
+    private val chartPagingLogLock = Mutex()
+
+    internal suspend fun recordNativeChartPaging(event: JsonObject) = withContext(NonCancellable) {
+        chartPagingLogLock.withLock {
+            withContext(Dispatchers.Default) {
+                runCatching {
+                    val previous = store.read(NATIVE_CHART_PAGING_DIAGNOSTICS)?.let { raw ->
+                        runCatching { Json.parseToJsonElement(raw).jsonArray }.getOrNull()
+                    }.orEmpty()
+                    store.write(NATIVE_CHART_PAGING_DIAGNOSTICS, JsonArray((previous + event).takeLast(256)).toString())
+                }
+            }
+        }
+        Unit
+    }
+    internal val chartSeries by lazy { MarketSeriesRepository() }
     internal var startupUpdateAttempted = false
     internal var startupUpdateWaiting = false
     internal val startupUpdateRelease = MutableStateFlow<AppRelease?>(null)
@@ -168,7 +193,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
                         val before = related
                         for (plugin in plugins) related = plugin.relatedChartSymbols(related)
                     } while (related != before)
-                    related
+                    candleCacheSettings.cacheStore.relatedNativeCacheSymbols(related)
                 }
                 if (!candleCacheSettings.clear(effective, provider)) return@withStableConnections false
                 candleResetRevision.value = candleResetRevision.value.next(effective, provider)
@@ -182,6 +207,18 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
             }
         }
     }
+    suspend fun clearNativeContinuousCache(selection: Set<String>?): Boolean = candleReset.withLock {
+        withContext(NonCancellable) {
+            savedLogins.withStableConnections {
+                if (!candleCacheSettings.clearContinuous(selection)) return@withStableConnections false
+                candleResetRevision.value = candleResetRevision.value.next(selection, CandleCacheProvider.TRADOVATE)
+                registry.plugins.filter { candleCacheProviderForBroker(it.descriptor.id) == CandleCacheProvider.TRADOVATE }
+                    .forEach { it.clearNativeContinuousCache(selection) }
+                true
+            }
+        }
+    }
+
     /**
      * Trims the trades cached for the analytics page as the runtime is created, in the background, whatever the start
      * shows next: the license screen, the login page or a login that never updates the cache. Declared last, so the file

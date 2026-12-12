@@ -3,6 +3,11 @@ package com.unitrading.chart.pine
 import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorSettings
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.broker.BrokerFuturesId
+import com.unitrading.broker.NativeContinuousStatus
+import com.unitrading.broker.NativeRollPhase
+import com.unitrading.broker.NativeHistoryVersion
+import com.unitrading.broker.NativeFuturesMode
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
@@ -25,6 +30,123 @@ class PinePhaseTwoMarketTest {
     private fun candle(time: Long, close: Long) = Candle(time, close, close + 50, close - 50, close, 10)
     private fun compile(code: String) = compilePine("//@version=6\nindicator(\"Phase 2 market\", overlay=true)\n" + code.trimIndent())
     private val chart = List(7) { candle(anchor + it * frame.millis, 550_000L + it * 25) }
+
+    @Test fun onlyTheRequestedMarketRevisionResetsAnMtfCheckpointEvenAtIdenticalPrices() {
+        assertOnlyRequestedTargetResets { symbol, revision, ready ->
+            NativeHistoryVersion(symbol, 2027, revision, NativeFuturesMode.BACK_ADJUSTED, ready)
+        }
+    }
+
+    @Test fun onlyTheRequestedRawFingerprintResetsAnMtfCheckpointEvenAtIdenticalPrices() {
+        assertOnlyRequestedTargetResets { symbol, raw, ready ->
+            NativeHistoryVersion(symbol, 2027, 1, NativeFuturesMode.BACK_ADJUSTED, ready,
+                sourceRevisionFingerprint = raw, marketSource = "fixture")
+        }
+    }
+
+    private fun assertOnlyRequestedTargetResets(stamp: (String, Long, Boolean) -> NativeHistoryVersion) {
+        val script = compile("""
+            count() =>
+                varip int n = 0
+                if barstate.isnew
+                    n := 0
+                n += 1
+                n
+            plot(request.security("MNQZ6", "5", count()))
+        """)
+        val period = Timeframe.M5
+        val key = mnq.symbol to period
+        val unused = "ES1!" to period
+        val rows = listOf(candle(anchor, 2_460_000), candle(anchor + period.millis, 2_460_100))
+        val cache = PineTargetCache()
+        val runtime = PineRealtimeSession(script, mes, frame, 0, 0, emptyMap())
+        fun context(wanted: Long, other: Long, step: Long, ready: Boolean = true, targets: PineTargetCache = cache) = PineSecurityContext(emptyMap(),
+            asOf = chart.last().timeMs + step, instruments = listOf(mes, mnq), crossFeeds = mapOf(key to rows), targetCache = targets,
+            versions = PineHistoryVersions(cross = mapOf(key to stamp(mnq.symbol, wanted, ready), unused to stamp(unused.first, other, true))))
+        val before = assertNotNull(runtime.update(chart, true, false, context(1, 1, 1_000)))
+        val same = assertNotNull(runtime.update(chart, true, false, context(1, 2, 2_000)))
+        assertTrue(before === same)
+        val oldMisses = cache.misses
+        assertFailsWith<PineSecurityPending> { runtime.update(chart, true, false, context(2, 2, 3_000, false)) }
+        val rebuilt = assertNotNull(runtime.update(chart, true, false, context(2, 2, 4_000)))
+        val restarted = assertNotNull(PineRealtimeSession(script, mes, frame, 0, 0, emptyMap())
+            .update(chart, true, false, context(2, 2, 4_000, targets = PineTargetCache())))
+        assertTrue(cache.misses > oldMisses)
+        assertEquals(restarted.plots.single().values.toList(), rebuilt.plots.single().values.toList())
+    }
+
+    @Test fun copiesOfPeriodsFromDifferentMarketSourcesCannotBeMixed() {
+        val period = Timeframe.M5
+        val base = NativeHistoryVersion(mes.symbol, 2027, 1, NativeFuturesMode.UNADJUSTED, true,
+            sourceRevisionFingerprint = 3L, marketSource = "demo")
+        val series = chart.filterIndexed { index, _ -> index % 5 == 0 }
+        val script = compile("""plot(request.security(syminfo.tickerid, "5", close))""")
+        fun run(version: NativeHistoryVersion) = runPine(script, chart, mes, frame,
+            security = PineSecurityContext(mapOf(period to series), versions = PineHistoryVersions(base, mapOf(period to version))))
+        assertFailsWith<PineSecurityPending> { run(base.copy(marketSource = "other")) }
+        assertTrue(run(base.copy(sourceRevisionFingerprint = 4L)).plots.single().values.any { it.isFinite() })
+    }
+
+    @Test fun anInteriorCrossSymbolCorrectionMatchesColdRecalculationAtAnIdenticalTail() {
+        val period = Timeframe.M5
+        val key = mnq.symbol to period
+        val main = List(42) { candle(anchor + it * frame.millis, 550_000L + it * 25) }
+        val original = List(9) { candle(anchor + it * period.millis, 2_460_000L + it * 25) }
+        val corrected = original.mapIndexed { i, row -> if (i == 3) row.copy(close = row.close + 25) else row }
+        val script = compile("""
+            string target = input.string("MNQZ6")
+            other = request.security(target, "5", ta.ema(close, 3))
+            plot(close - other)
+        """)
+        fun market(rows: List<Candle>, fingerprint: Long, cache: PineTargetCache) = PineSecurityContext(emptyMap(),
+            asOf = main.last().timeMs + frame.millis, instruments = listOf(mes, mnq), crossFeeds = mapOf(key to rows),
+            targetCache = cache, versions = PineHistoryVersions(cross = mapOf(key to NativeHistoryVersion(mnq.symbol,
+                2027, 1, NativeFuturesMode.BACK_ADJUSTED, true, sourceRevisionFingerprint = fingerprint))))
+        fun session() = PineRealtimeSession(script, mes, frame, 0, 0, emptyMap())
+        val runtime = session()
+        val cache = PineTargetCache()
+        val old = assertNotNull(runtime.update(main, false, true, market(original, 31, cache)))
+        val updated = assertNotNull(runtime.update(main, false, true, market(corrected, 32, cache)))
+        val cold = assertNotNull(session().update(main, false, true, market(corrected, 32, PineTargetCache())))
+        assertEquals(original.last(), corrected.last())
+        assertFalse(old.plots.single().values.toList() == updated.plots.single().values.toList())
+        assertEquals(cold.plots.single().values.toList(), updated.plots.single().values.toList())
+    }
+
+    @Test fun anOpenSameTimeframePeerOnlyReevaluatesTheOpenChartBar() {
+        val key = mnq.symbol to frame
+        val main = List(24) { candle(anchor + it * frame.millis, 550_000L + it * 25) }
+        val original = List(24) { candle(anchor + it * frame.millis, 2_460_000L + it * 25) }
+        val changed = original.dropLast(1) + original.last().let { it.copy(close = it.close + 25, high = it.high + 25) }
+        val repaired = changed.mapIndexed { index, bar -> if (index == 12) bar.copy(close = bar.close - 25) else bar }
+        val stamp = NativeHistoryVersion(mnq.symbol, 2027, 1L, NativeFuturesMode.UNADJUSTED, true)
+        val script = compile("""
+            [peerHigh, peerClose] = request.security("MNQZ6", timeframe.period, [high, close])
+            plot(ta.ema(peerHigh + peerClose + close, 3))
+        """)
+        fun session() = PineRealtimeSession(script, mes, frame, 0, 0, emptyMap())
+        fun market(rows: List<Candle>, version: NativeHistoryVersion = stamp, at: Long = main.last().timeMs + 500,
+            cache: PineTargetCache = PineTargetCache(), meter: PineExecutionMetrics = PineExecutionMetrics()) =
+            PineSecurityContext(emptyMap(), asOf = at, instruments = listOf(mes, mnq), crossFeeds = mapOf(key to rows),
+                targetCache = cache, versions = PineHistoryVersions(cross = mapOf(key to version))).also { it.executionMetrics = meter }
+        val running = session()
+        val meter = PineExecutionMetrics()
+        val cache = PineTargetCache()
+        val warm = assertNotNull(running.update(main, true, false, market(original, cache = cache, meter = meter)))
+        val firstCount = meter.chartBars
+        val openUpdate = assertNotNull(running.update(main, true, false, market(changed, cache = cache, meter = meter)))
+        val newCold = assertNotNull(session().update(main, true, false, market(changed)))
+        assertEquals(firstCount + 1, meter.chartBars)
+        assertEquals(newCold.plots.single().values.toList(), openUpdate.plots.single().values.toList())
+        assertTrue(warm.plots.single().values.last() != openUpdate.plots.single().values.last())
+        assertEquals(warm.plots.single().values.dropLast(1), openUpdate.plots.single().values.dropLast(1))
+
+        val closedRevision = stamp.copy(historyRevision = 2L)
+        val afterRepair = assertNotNull(running.update(main, true, false, market(repaired, closedRevision, cache = cache, meter = meter)))
+        val repairedCold = assertNotNull(session().update(main, true, false, market(repaired, closedRevision)))
+        assertEquals(firstCount + 1 + main.size, meter.chartBars)
+        assertEquals(repairedCold.plots.single().values.toList(), afterRepair.plots.single().values.toList())
+    }
 
     @Test fun timeAndPriceInputsPairAndReloadAcrossAnAnchorEdit() = runTest {
         val script = compile("""
@@ -166,4 +288,24 @@ class PinePhaseTwoMarketTest {
         val unsupported = compile("""plot(request.security(ticker.modify("MESZ6", "unknown_session"), "1", close))""")
         assertFailsWith<PineException> { runPine(unsupported, chart, mes, frame) }
     }
+
+    @Test fun nativePriceOverridesUseTheSharedRawAndAdjustedFeeds() {
+        val id = BrokerFuturesId("fixture", 400, 300, 200, "MESZ6")
+        val native = mes.copy(symbol = "MES1!", isContinuous = true, tradeSymbol = id.symbol,
+            nativeContinuous = NativeContinuousStatus(1, NativeRollPhase.ACTIVE, id, backAdjusted = true))
+        val otherMode = chart.map { it.copy(close = it.close - 500L) }
+        val rawKey = pineSessionFeedKey(native.symbol, false, false) to frame
+        val security = PineSecurityContext(emptyMap(), crossFeeds = mapOf(rawKey to otherMode), instruments = listOf(native))
+        val script = compile("""
+            rawId = ticker.modify(syminfo.tickerid, backadjustment=backadjustment.off)
+            inherited = ticker.inherit(syminfo.tickerid, "CME_MINI:MES1!")
+            plot(request.security(rawId, "1", close))
+            plot(request.security(inherited, "1", close))
+            plot(request.security(ticker.standard(syminfo.tickerid), "1", close))
+            plot(syminfo.ticker == "MES1!" and str.contains(syminfo.current_contract, "MESZ6") ? 1 : 0)
+        """)
+        assertEquals(listOf(5496.50, 5501.50, 5496.50, 1.0),
+            runPine(script, chart, native, frame, security = security).plots.map { it.values.last() })
+    }
+
 }

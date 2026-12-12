@@ -1,25 +1,51 @@
 package com.unitrading.ui
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.unitrading.app.REPLAY_MINUTE_BATCH
 import com.unitrading.app.ReplayHistoryPage
-import com.unitrading.broker.Candle
-import com.unitrading.broker.Instrument
-import com.unitrading.broker.lowerBound
+import com.unitrading.broker.*
 import kotlinx.coroutines.Job
 
 /** The loaded pages for a product are shared by its chart cells. Only advancing the replay updates its mark. */
 internal class ReplaySeries(val instrument: Instrument, val initialBars: List<Candle>, val window: ReplayMinuteWindow?) {
-    var bars by mutableStateOf(initialBars)
+    private var loadedBars by mutableStateOf(initialBars)
+    var historyRevision by mutableStateOf(0L)
+        private set
+    var bars: List<Candle>
+        get() = loadedBars
+        set(value) {
+            if (loadedBars !== value) historyRevision++
+            loadedBars = value
+        }
     var mark by mutableStateOf<Candle?>(null)
     var moreAhead by mutableStateOf(window?.after?.hasMore == true)
         private set
-    var earlier by mutableStateOf(emptyList<Candle>())
+    private var earlierBars by mutableStateOf(emptyList<Candle>())
+    var earlier: List<Candle>
+        get() = earlierBars
+        set(value) {
+            if (earlierBars !== value) historyRevision++
+            earlierBars = value
+        }
     var earlierNotice by mutableStateOf<String?>(null)
     var earlierExhausted = false
     var earlierJob: Job? = null
+    val native get() = window?.native
+    val actualMarks = mutableStateMapOf<BrokerFuturesId, Candle>()
+    private var retired by mutableStateOf(window?.after?.retired.orEmpty())
+
+    fun nextRetired(id: BrokerFuturesId, from: Long): Candle? {
+        val rows = retired[id].orEmpty()
+        return rows.getOrNull(lowerBound(rows, from))
+    }
+
+    fun displayed(until: Long, adjustmentOverride: Boolean? = null): List<Candle> {
+        val plan = native ?: return revealed(until)
+        return plan.rebase(revealed(until - Timeframe.M1.millis + 1), Timeframe.M1, until, adjustmentOverride)
+    }
 
     fun next(from: Long): Candle? = bars.getOrNull(lowerBound(bars, from))
 
@@ -38,6 +64,8 @@ internal class ReplaySeries(val instrument: Instrument, val initialBars: List<Ca
     fun aheadLimit(replayEnd: Long): Int = REPLAY_MINUTE_BATCH - (bars.size - lowerBound(bars, replayEnd))
 
     fun append(page: ReplayHistoryPage) {
+        native?.checkPage(page)
+        retired = retired + page.retired.mapValues { (id, rows) -> retired[id].orEmpty() + rows }
         if (page.candles.isNotEmpty()) {
             bars = bars + page.candles
         }
@@ -56,6 +84,8 @@ internal class ReplaySeries(val instrument: Instrument, val initialBars: List<Ca
         clearEarlier()
         bars = initialBars
         mark = initialMark
+        actualMarks.clear()
+        retired = window?.after?.retired.orEmpty()
         moreAhead = window?.after?.hasMore == true
     }
 }

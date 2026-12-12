@@ -2,6 +2,7 @@ package com.unitrading.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -40,10 +41,11 @@ internal fun MobileNavigationRail(selected: Int, onSelect: (Int) -> Unit, modifi
         Spacer(Modifier.weight(1f))
         destinations.forEach { destination ->
             val index = destination.id
+            val label = interfaceText(destination.label)
             NavigationRailItem(selected == index, { onSelect(index) }, {
-                Icon(if (selected == index) destination.selectedIcon() else destination.icon(), contentDescription = destination.label)
+                Icon(if (selected == index) destination.selectedIcon() else destination.icon(), contentDescription = label)
             }, Modifier.testTag("nav-$index").then(if (index == 0) Modifier.guideAnchor(GuideTarget.PANELS) else Modifier),
-                label = if (dense) null else { { Text(destination.label) } }, alwaysShowLabel = !dense)
+                label = if (dense) null else { { Text(label) } }, alwaysShowLabel = !dense)
         }
         Spacer(Modifier.weight(1f))
     }

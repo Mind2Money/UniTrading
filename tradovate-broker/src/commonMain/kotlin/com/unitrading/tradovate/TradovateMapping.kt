@@ -92,15 +92,21 @@ internal fun mapInstrument(contract: JsonObject, maturity: JsonObject, product: 
     require(tickValue > 0)
     val tickText = formatFixed(tick, 6).trimEnd('0').trimEnd('.')
     val digits = tickText.substringAfter('.', "").length
+    val expirationDate = maturity.str("expirationDate")?.substringBefore('T')?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    val root = product.str("name")
+    val reported = maturity.long("expirationMonth")?.takeIf { it / 100 in 1900..2099 && it % 100 in 1..12 }?.toInt()
+    val delivery = if (expirationDate == null) null else if (root != null && nativeFuturesRule(root) != null)
+        listedDelivery(root, contract.str("name").orEmpty(), expirationDate, reported?.toLong())?.let { it.year * 100 + it.month }
+        else reported
     Instrument(requireNotNull(contract.str("name")), product.str("description") ?: product.str("name") ?: "期货合约",
-        "期货 · ${maturity.str("expirationMonth") ?: ""}", 6, tick, tickValue,
+        "期货 · ${delivery ?: reported ?: ""}", 6, tick, tickValue,
         // Protocol bound only; the ticket's usable maximum comes from the account's dry-run risk checks.
         minLotsHundredths = 100, maxLotsHundredths = Int.MAX_VALUE.toLong() * 100, lotStepHundredths = 100,
         minStopTicks = 1, currency = currency, quantityUnit = "张", quantityDecimals = 0,
         displayPriceDecimals = digits, estimatesIncludeFees = false,
         futures = FuturesContractSpec(product.str("name")?.trim()?.takeIf { it.isNotEmpty() }, null,
             point.toDouble() / MICROS_PER_USD,
-            maturity.str("expirationDate")?.substringBefore('T')?.let { runCatching { LocalDate.parse(it) }.getOrNull() }))
+            expirationDate, delivery))
 }.getOrNull()
 
 internal fun activeOrder(order: JsonObject) = order.str("ordStatus") in setOf("Working", "Suspended", "PendingNew", "PendingReplace", "PendingCancel")

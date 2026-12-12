@@ -1,11 +1,16 @@
 package com.unitrading
 
+import com.unitrading.broker.FuturesReferencePriceType
+import com.unitrading.broker.NativeFuturesMode
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.defaultNativeWatchSymbols
 import com.unitrading.tradovate.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Clock
+import kotlin.time.Instant
 
 /** Explicit diagnostics only. Trading writes are always refused, including when dryrun is enabled. */
 internal class ReadOnlyProbeWire(private val allowCapacityChecks: Boolean = false, private val captureDailyEvidence: Boolean = false, private val logChartPages: Boolean = false) : TradovateWire {
@@ -91,7 +96,7 @@ internal class ReadOnlyProbeWire(private val allowCapacityChecks: Boolean = fals
     override suspend fun request(hosts: TradovateHosts, token: String, method: String, path: String, body: JsonObject?): JsonElement {
         check(hosts == TradovateEnvironment.DEMO.defaultHosts)
         val endpoint = path.substringBefore('?')
-        val allowed = method == "GET" && endpoint in setOf("auth/me", "auth/renewaccesstoken", "account/list", "contract/item", "contract/suggest", "contract/ldeps", "contractMaturity/item", "contractMaturity/items", "contractMaturity/deps", "tradingSession/ldeps", "product/item", "currency/item", "fillPair/list", "fill/items", "order/items", "fillFee/deps") ||
+        val allowed = method == "GET" && endpoint in setOf("auth/me", "auth/renewaccesstoken", "account/list", "contract/item", "contract/find", "contract/suggest", "contract/finds", "contract/deps", "contract/ldeps", "contractMaturity/item", "contractMaturity/items", "contractMaturity/deps", "tradingSession/ldeps", "tradingSession/deps", "product/item", "product/find", "product/list", "product/suggest", "exchange/list", "exchange/item", "currency/item", "fillPair/list", "fill/items", "order/items", "fillFee/deps") ||
             method == "POST" && endpoint == "cashBalance/getcashbalancesnapshot" ||
             allowCapacityChecks && (method == "POST" && endpoint == "order/dryrun" || method == "GET" && endpoint == "order/list")
         if (!allowed) { refusedWrites++; error("Read-only diagnostic rejected a non-read request") }
@@ -110,7 +115,7 @@ internal class ReadOnlyProbeWire(private val allowCapacityChecks: Boolean = fals
         check(url in setOf(TradovateEnvironment.DEMO.socketUrl, TradovateEnvironment.DEMO.marketUrl))
         val socket = delegate.socket(url)
         val dailyRequests = ConcurrentHashMap<String, JsonObject>()
-        return object : TradovateWireSocket {
+        return object : TradovateWireSocket by socket {
             override suspend fun send(text: String) {
                 val route = text.substringBefore('\n')
                 if (route !in setOf("[]", "authorize", "user/syncrequest", "md/subscribequote", "md/unsubscribequote", "md/getChart", "md/cancelChart")) {
@@ -356,7 +361,181 @@ private suspend fun historyPreload(): Boolean {
     return verified
 }
 
+private suspend fun nativeV2History(): Boolean {
+    val wire = ReadOnlyProbeWire()
+    var connected: TradovateBroker? = null
+    try {
+        val store = object : CandleCacheStore {
+            private val snapshots = ConcurrentHashMap<String, String>()
+            override suspend fun read(key: String) = snapshots[key]
+            override suspend fun write(key: String, value: String) { snapshots[key] = value }
+        }
+        val broker = TradovateBroker(savedDemoSession(), wire, candleCacheStore = store)
+        connected = broker
+        withTimeout(90_000) { broker.connect() }
+        broker.configureNativeFutures(NativeFuturesMode.UNADJUSTED, false)
+        val aliases = defaultNativeWatchSymbols + listOf("MES1!", "MNQ1!")
+        broker.watchQuotes(aliases.toSet())
+        val connections = withTimeoutOrNull(240_000) {
+            while (aliases.any { broker.nativeStatus(it)?.active == null }) delay(500)
+            true
+        } ?: false
+        val start = Instant.parse("2026-12-01T00:00:00Z").toEpochMilliseconds()
+        val september = Instant.parse("2026-09-01T00:00:00Z").toEpochMilliseconds()
+        val septemberBefore = Instant.parse("2026-09-10T00:00:00+08:00").toEpochMilliseconds()
+        val until = minOf(Clock.System.now().toEpochMilliseconds(), Instant.parse("2026-12-21T00:00:00Z").toEpochMilliseconds())
+        val before = Instant.parse("2026-12-08T00:00:00Z").toEpochMilliseconds()
+        val frame = Timeframe.H1
+        var verified = connections
+        fun time(epochMs: Long?) = epochMs?.let { Instant.fromEpochMilliseconds(it).toString() }
+        for (symbol in listOf("ESZ6", "@ES", "MESZ6", "MESU6", "MESM6", "@MES")) {
+            val from = if (symbol == "MESM6") Instant.parse("2026-06-01T00:00:00Z").toEpochMilliseconds()
+                else if ("MES" in symbol) september else start
+            val series = withTimeoutOrNull(180_000) { broker.historicalRange(symbol, frame, from, until) }
+            val first = series?.candles?.firstOrNull()?.timeMs
+            val target = if (symbol in setOf("MESU6", "MESM6")) septemberBefore else before
+            verified = verified && first != null && first < target
+            println("NATIVE_CALENDAR_COMPARISON " + asciiJson(buildJsonObject {
+                put("symbol", symbol); put("period", frame.id)
+                put("fromUtc", time(from)); put("throughUtc", time(until))
+                put("firstBarUtc", time(first)); put("lastBarUtc", time(series?.candles?.lastOrNull()?.timeMs))
+                put("bars", series?.candles?.size); put("status", series?.status?.name)
+                put("requests", series?.requestStatistics?.requests)
+                put("sentOrderRequests", 0)
+            }))
+        }
+        for (symbol in aliases) {
+            val from = if (symbol == "MES1!") september else start
+            val target = if (symbol == "MES1!") septemberBefore else before
+            val page = withTimeoutOrNull(180_000) { broker.nativeHistory(symbol, frame, from, until) }
+            val projection = page?.project(frame, NativeFuturesMode.BACK_ADJUSTED, Clock.System.now().toEpochMilliseconds())
+            val original = page?.project(frame, NativeFuturesMode.UNADJUSTED, Clock.System.now().toEpochMilliseconds())
+            val status = broker.nativeStatus(symbol)
+            val paging = withTimeoutOrNull(60_000) { broker.historicalRange(symbol, frame, from, until).status.name }
+            verified = verified && status?.active != null && original?.candles?.any { it.timeMs < target } == true &&
+                projection?.candles?.any { it.timeMs < target } == true &&
+                page?.missing?.isEmpty() == true && projection?.adjustmentComplete == true
+            println("NATIVE_V2_HISTORY " + asciiJson(buildJsonObject {
+                put("symbol", symbol)
+                put("period", frame.id)
+                put("activeContractId", status?.active?.contractId)
+                put("from", start)
+                put("until", until)
+                put("firstBar", original?.candles?.firstOrNull()?.timeMs)
+                put("firstAdjustedBar", projection?.candles?.firstOrNull()?.timeMs)
+                put("lastBar", original?.candles?.lastOrNull()?.timeMs)
+                put("rawBars", original?.candles?.size)
+                put("adjustedBars", projection?.candles?.size)
+                put("cachedBars", page?.statistics?.cachedBars)
+                put("downloadedBars", page?.statistics?.downloadedBars)
+                put("requests", page?.statistics?.requests)
+                put("calendarFrom", broker.nativeCalendar(symbol)?.sessions?.firstOrNull()?.opensAt)
+                put("calendarThrough", broker.nativeCalendar(symbol)?.sessions?.lastOrNull()?.closesAt)
+                put("rolls", page?.timeline?.boundaries?.size)
+                put("dailyCloseEvents", page?.records?.count { it.evidence.old.type == FuturesReferencePriceType.DAILY_CLOSE })
+                put("missingSpans", page?.missing?.size)
+                put("adjustmentComplete", projection?.adjustmentComplete)
+                put("pagingState", paging)
+                put("refusedWriteRequests", wire.refusedWrites)
+                put("sentOrderRequests", 0)
+            }))
+        }
+        for (symbol in listOf("MES1!", "ES1!")) {
+            var through = september + Timeframe.D1.millis
+            for (date in listOf("2026-08-01", "2026-06-01", "2026-03-01", "2025-12-01")) {
+                val from = Instant.parse("${date}T00:00:00Z").toEpochMilliseconds()
+                val page = withTimeoutOrNull(180_000) { broker.nativeHistory(symbol, frame, from, through) }
+                val raw = page?.project(frame, NativeFuturesMode.UNADJUSTED, Clock.System.now().toEpochMilliseconds())
+                val adjusted = page?.project(frame, NativeFuturesMode.BACK_ADJUSTED, Clock.System.now().toEpochMilliseconds())
+                val first = raw?.candles?.firstOrNull()?.timeMs
+                verified = verified && first != null && page?.missing?.isEmpty() == true && adjusted?.adjustmentComplete == true
+                println("NATIVE_V2_DEEP_PAGE " + asciiJson(buildJsonObject {
+                    put("symbol", symbol); put("period", frame.id); put("fromUtc", time(from)); put("throughUtc", time(through))
+                    put("firstBarUtc", time(first)); put("firstAdjustedBarUtc", time(adjusted?.candles?.firstOrNull()?.timeMs))
+                    put("lastBarUtc", time(raw?.candles?.lastOrNull()?.timeMs))
+                    put("rawBars", raw?.candles?.size); put("adjustedBars", adjusted?.candles?.size)
+                    put("missingSpans", page?.missing?.size); put("adjustmentComplete", adjusted?.adjustmentComplete)
+                    put("status", if (page == null) "ROUTE_UNAVAILABLE_OR_TIMEOUT" else page.warning)
+                }))
+                through = from + Timeframe.D1.millis
+            }
+        }
+        return verified && wire.refusedWrites == 0
+    } catch (error: Exception) {
+        println("NATIVE_V2_HISTORY_ERROR type=${error.javaClass.simpleName} refusedWriteRequests=${wire.refusedWrites}")
+        return false
+    } finally {
+        connected?.disconnect() ?: wire.close()
+    }
+}
+
+/** Run explicitly on a machine with a saved Demo session. The transport rejects order writes. */
+private suspend fun hybridHistoryProbe(): Boolean {
+    val session = try { savedDemoSession() } catch (_: Exception) {
+        println("HYBRID_READ_ONLY status=BLOCKED phase=saved-demo-session reason=NO_USABLE_DEMO_SESSION sentOrderRequests=0")
+        return false
+    }
+    val wire = ReadOnlyProbeWire()
+    val store = object : CandleCacheStore {
+        private val values = ConcurrentHashMap<String, String>()
+        override suspend fun read(key: String) = values[key]
+        override suspend fun write(key: String, value: String) { values[key] = value }
+    }
+    val broker = TradovateBroker(session, wire, candleCacheStore = store)
+    var verified = true
+    try {
+        withTimeout(90_000) { broker.connect() }
+        broker.configureNativeFutures(NativeFuturesMode.UNADJUSTED, false)
+        val end = Clock.System.now().toEpochMilliseconds()
+        for (root in listOf("ES", "MES", "NQ", "MNQ", "GC", "CL")) {
+            val native = "${root}1!"
+            val official = "@$root"
+            broker.watch(native, Timeframe.H1)
+            val active = withTimeoutOrNull(120_000) {
+                while (broker.nativeStatus(native)?.active == null) delay(500)
+                broker.nativeStatus(native)?.active
+            }
+            for (frame in listOf(Timeframe.M1, Timeframe.H1, Timeframe.D1)) {
+                val width = if (frame == Timeframe.M1) 2 else if (frame == Timeframe.D1) 90 else 14
+                val stop = end - 120L * Timeframe.D1.millis
+                for (page in 0..1) {
+                    val until = stop - page * width * Timeframe.D1.millis
+                    val from = until - width * Timeframe.D1.millis
+                    val reply = withTimeoutOrNull(120_000) { broker.historicalRange(official, frame, from, until) }
+                    val bars = reply?.candles.orEmpty()
+                    println("HYBRID_READ_ONLY " + asciiJson(buildJsonObject {
+                        put("symbol", official); put("frameSeconds", frame.seconds); put("page", page)
+                        put("fromUTC", Instant.fromEpochMilliseconds(from).toString()); put("untilUTC", Instant.fromEpochMilliseconds(until).toString())
+                        put("bars", bars.size); put("earliestUTC", bars.firstOrNull()?.let { Instant.fromEpochMilliseconds(it.timeMs).toString() })
+                        put("status", reply?.status?.name ?: "TIMEOUT"); put("activeDatedContractId", active?.contractId)
+                    }))
+                    if (bars.isEmpty()) verified = false
+                }
+            }
+            val from = end - 180L * Timeframe.D1.millis
+            val hybrid = withTimeoutOrNull(120_000) { broker.historicalRange(native, Timeframe.H1, from, from + 5L * Timeframe.D1.millis) }
+            val source = broker.nativeDisplayedHistory(native)?.officialSymbol
+            println("HYBRID_DATED_ROUTE root=$root active=${active?.symbol} officialSource=$source hybridBars=${hybrid?.candles?.size}")
+            if (active == null || source != official || hybrid?.candles.isNullOrEmpty()) verified = false
+        }
+        return verified && wire.refusedWrites == 0
+    } catch (error: Exception) {
+        println("HYBRID_READ_ONLY status=BLOCKED phase=broker reason=${error.javaClass.simpleName} sentOrderRequests=0")
+        return false
+    } finally {
+        broker.disconnect()
+    }
+}
+
 fun main(args: Array<String>) = runBlocking {
+    if (args.contentEquals(arrayOf("--demo-hybrid-history-read-only"))) {
+        if (!hybridHistoryProbe()) kotlin.system.exitProcess(2)
+        return@runBlocking
+    }
+    if (args.contentEquals(arrayOf("--demo-native-v2-history-read-only"))) {
+        if (!nativeV2History()) kotlin.system.exitProcess(2)
+        return@runBlocking
+    }
     if (args.contentEquals(arrayOf("--demo-history-preload-read-only"))) {
         if (!historyPreload()) kotlin.system.exitProcess(2)
         return@runBlocking

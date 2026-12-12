@@ -2,6 +2,7 @@ package com.unitrading.chart.pine
 
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.usesCmeElectronicSession
+import com.unitrading.broker.nativeFuturesProduct
 
 private const val TICKER_SEPARATOR = '\u001f'
 private const val SESSION_FEED_PREFIX = "\u001e"
@@ -34,9 +35,9 @@ internal data class PineTicker(
     fun validatePrices(instrument: Instrument, target: PineResolution, line: Int) {
         if (adjustment != null && (adjustment != "none" || !instrument.isFutures))
             throw PineException("当前行情源不提供所请求的分红或拆股调整序列", line)
-        if (backadjustment != null && (instrument.isContinuous || !instrument.isFutures))
+        if (backadjustment != null && instrument.nativeContinuous == null && (instrument.isContinuous || !instrument.isFutures))
             throw PineException("当前行情源不提供可切换回溯调整的连续合约序列", line)
-        if (settlement != null && !target.isIntraday)
+        if (settlement != null && !target.isIntraday && !(settlement == "off" && instrument.nativeContinuous != null))
             throw PineException("当前行情源不提供独立的结算价与收盘价切换", line)
     }
 }
@@ -49,14 +50,16 @@ internal fun pineTicker(id: String): PineTicker {
         parts[3].ifEmpty { null }, parts[4].ifEmpty { null })
 }
 
-internal fun pineTickerCall(name: String, args: PineArgs, chartTicker: String, chartSession: String, standardTicker: String): String {
+internal fun pineTickerCall(name: String, args: PineArgs, chartTicker: String, chartSession: String, standardTicker: String,
+    chartAdjustment: Boolean? = null): String {
     fun plain(value: String): String {
         if (TICKER_SEPARATOR in value || value.length > 128) args.error("无效的品种代码")
         return value
     }
     fun context(id: String): PineTicker = pineTicker(id).let { parsed ->
-        if (parsed.symbol == chartTicker && parsed.session == null && chartSession == "us_regular") parsed.copy(session = chartSession)
-        else parsed
+        if (parsed.symbol != chartTicker && (chartAdjustment == null || parsed.symbol != standardTicker)) return@let parsed
+        parsed.copy(session = parsed.session ?: chartSession.takeIf { it == "us_regular" },
+            backadjustment = parsed.backadjustment ?: chartAdjustment?.let { if (it) "on" else "off" })
     }
     fun option(name: String, supported: Set<String>, previous: String?): String? {
         val value = args.text(name, "inherit")
@@ -68,7 +71,10 @@ internal fun pineTickerCall(name: String, args: PineArgs, chartTicker: String, c
         "ticker.standard" -> {
             val id = args.text("symbol", standardTicker)
             val symbol = pineTicker(id).symbol
-            if (symbol == chartTicker && TICKER_SEPARATOR in id) standardTicker else symbol
+            val standard = if (symbol == chartTicker && TICKER_SEPARATOR in id) standardTicker else symbol
+            if (chartAdjustment != null && nativeFuturesProduct(standard.substringAfter(':')) != null)
+                PineTicker(standard, "regular", backadjustment = "off").id()
+            else standard
         }
         "ticker.inherit" -> context(args.text("from_tickerid")).copy(symbol = plain(pineTicker(args.text("symbol")).symbol)).id()
         else -> {
@@ -89,12 +95,25 @@ internal fun pineTickerCall(name: String, args: PineArgs, chartTicker: String, c
     }
 }
 
-internal data class PineSessionFeed(val symbol: String, val regular: Boolean)
+internal data class PineSessionFeed(val symbol: String, val regular: Boolean, val backAdjusted: Boolean? = null)
 
-internal fun pineSessionFeedKey(symbol: String, regular: Boolean): String = SESSION_FEED_PREFIX + (if (regular) "r:" else "e:") + symbol
+internal fun pineSessionFeedKey(symbol: String, regular: Boolean, backAdjusted: Boolean? = null): String =
+    SESSION_FEED_PREFIX + (if (regular) "r:" else "e:") + when (backAdjusted) {
+        true -> "+:$symbol"
+        false -> "-:$symbol"
+        null -> symbol
+    }
 
-internal fun pineSessionFeed(key: String): PineSessionFeed? = when {
-    key.startsWith(SESSION_FEED_PREFIX + "r:") -> PineSessionFeed(key.substring(3), true)
-    key.startsWith(SESSION_FEED_PREFIX + "e:") -> PineSessionFeed(key.substring(3), false)
-    else -> null
+internal fun pineSessionFeed(key: String): PineSessionFeed? {
+    val regular = when {
+        key.startsWith(SESSION_FEED_PREFIX + "r:") -> true
+        key.startsWith(SESSION_FEED_PREFIX + "e:") -> false
+        else -> return null
+    }
+    val symbol = key.substring(3)
+    return when {
+        symbol.startsWith("+:") -> PineSessionFeed(symbol.substring(2), regular, true)
+        symbol.startsWith("-:") -> PineSessionFeed(symbol.substring(2), regular, false)
+        else -> PineSessionFeed(symbol, regular)
+    }
 }

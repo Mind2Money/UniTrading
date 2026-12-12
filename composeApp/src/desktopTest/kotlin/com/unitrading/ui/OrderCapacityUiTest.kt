@@ -63,11 +63,16 @@ class OrderCapacityUiTest {
         compose.waitForIdle()
     }
 
+    private fun awaitSettledLimit(maximum: Long) {
+        // The cache can publish the server's answer before the refresh coroutine clears the loading state.
+        compose.waitUntil(5_000) { state.maximum == maximum && !state.loading }
+    }
+
     @Test fun theLastLimitStaysUntilTheServerAnswersDifferently() {
         render()
         compose.runOnIdle { assertEquals(QuantityCapacityState(message = "正在确认可下单数量", loading = true), state) }
         awaitChecks(1)
-        compose.waitUntil(5_000) { state.maximum == 500L }
+        awaitSettledLimit(500L)
         assertFalse(state.loading)
         session.answer = OrderCapacity(message = "账户状态已变化，请刷新数量上限")
         compose.runOnIdle { refresh!!() }
@@ -80,7 +85,7 @@ class OrderCapacityUiTest {
         session.answer = OrderCapacity(300)
         compose.runOnIdle { refresh!!() }
         awaitChecks(3)
-        compose.waitUntil(5_000) { state.maximum == 300L }
+        awaitSettledLimit(300L)
         assertEquals(CachedCapacity(300), OrderCapacityCache(store).entries.value.values.single(), "The next launch starts from it")
     }
 
@@ -108,7 +113,7 @@ class OrderCapacityUiTest {
         session.answer = OrderCapacity(0, "券商试算拒绝 1 张（MaxPosLimitReached）")
         render()
         awaitChecks(1)
-        compose.waitUntil(5_000) { state.maximum == 0L }
+        awaitSettledLimit(0L)
         session.answer = OrderCapacity(message = "报价不可用")
         compose.runOnIdle { refresh!!() }
         awaitChecks(2)
@@ -118,7 +123,7 @@ class OrderCapacityUiTest {
         session.answer = OrderCapacity(100)
         compose.runOnIdle { refresh!!() }
         awaitChecks(3)
-        compose.waitUntil(5_000) { state.maximum == 100L }
+        awaitSettledLimit(100L)
         assertNull(state.message)
     }
 

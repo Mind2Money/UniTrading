@@ -4,6 +4,7 @@ import androidx.compose.ui.test.*
 import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorLibrary
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.indicatorTitle
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -21,6 +22,22 @@ class IndicatorPickerUiTest {
         setContent { TradingTheme { IndicatorPickerDialog(chart, library) { } } }
         onNodeWithText("指标", useUnmergedTree = true).assertIsDisplayed()
         onNodeWithTag("indicator-section-favorites").assertIsSelected()
+    }
+
+    @Test fun nativeVolumeCanBeAddedAndFavoritedWithoutLoadingPine() = runDesktopComposeUiTest(width = 780, height = 660) {
+        openPicker()
+        onNodeWithTag("indicator-section-built-in").performClick()
+        onNodeWithTag("indicator-search").performTextReplacement("VOL")
+        onNodeWithTag("add-native-volume").assertIsDisplayed().performClick()
+        waitUntil(timeoutMillis = 5_000) { chart.settings.value.indicators.singleOrNull()?.kind == IndicatorKind.VOLUME }
+        onNodeWithTag("favorite-native-volume").performClick()
+        waitUntil(timeoutMillis = 5_000) { IndicatorKind.VOLUME in library.settings.value.favorites }
+        onNodeWithTag("indicator-section-favorites").performClick()
+        onNodeWithTag("add-native-volume").assertIsDisplayed().performClick()
+        waitForIdle()
+        val restored = IndicatorController(store).settings.value.indicators.single()
+        assertEquals(IndicatorKind.VOLUME, restored.kind)
+        assertEquals(null, restored.pineSource)
     }
 
     @Test fun phoneCanPasteCompileAndPersistWithoutASeparateSave() = runDesktopComposeUiTest(width = 360, height = 640) {

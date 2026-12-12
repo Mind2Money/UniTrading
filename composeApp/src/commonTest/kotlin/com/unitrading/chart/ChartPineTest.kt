@@ -2,8 +2,13 @@ package com.unitrading.chart
 
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
+import com.unitrading.broker.NativeFuturesMode
+import com.unitrading.broker.NativeHistoryVersion
+import com.unitrading.broker.Timeframe
 import com.unitrading.chart.pine.MAX_PINE_BARS
 import com.unitrading.chart.pine.PinePlot
+import com.unitrading.chart.pine.PineChartContext
+import com.unitrading.chart.pine.PineHistoryVersions
 import com.unitrading.chart.pine.PinePlotStyle
 import com.unitrading.chart.pine.PineResult
 import com.unitrading.chart.pine.PineWorkers
@@ -17,11 +22,31 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ChartPineTest {
     private fun bar(time: Long) = Candle(time, 10_000, 10_100, 9_900, 10_000)
     private val candles = (1L..8).map { bar(it * 60_000) }
+
+    @Test fun staleVersionsAndReplayClockCannotPublishPortfolioIndicatorOutput() {
+        val requested = "MNQ1!" to Timeframe.M5
+        val unrelated = "NQ1!" to Timeframe.M5
+        fun stamp(symbol: String, rev: Long) = NativeHistoryVersion(symbol, 30, rev, NativeFuturesMode.BACK_ADJUSTED, true)
+        val main = stamp("MES1!", 1)
+        val original = PineHistoryVersions(main, cross = mapOf(requested to stamp(requested.first, 2)))
+        val result = ChartPineRun(crossRequests = setOf(requested), versions = original, replayClock = 900_000L)
+        val input = ChartPineInput(candles, true, false, emptyMap(), 900_000L, emptySet(), emptyMap(), emptyList(),
+            mapOf(requested to candles), emptyMap(), emptyList(), null, emptySet(), PineChartContext(), original)
+        assertTrue(result.currentFor(input.copy(versions = original.copy(cross = original.cross + (unrelated to stamp(unrelated.first, 4)))), false))
+        assertFalse(result.currentFor(input.copy(clock = 800_000L), true))
+        assertFalse(result.currentFor(input.copy(versions = original.copy(cross = mapOf(requested to stamp(requested.first, 3)))), false))
+        assertFalse(result.currentFor(input.copy(versions = original.copy(cross = mapOf(requested to
+            stamp(requested.first, 2).copy(sourceRevisionFingerprint = 101L)))), false))
+        assertEquals(emptyList(), retainPendingFeeds(mapOf(requested to emptyList()), input.crossFeeds) { false }[requested])
+        assertEquals(candles, retainPendingFeeds(mapOf(requested to emptyList()), input.crossFeeds) { true }[requested])
+    }
 
     @Test fun pineWorkersReserveACoreAndCapConcurrencyByPlatform() {
         assertEquals(1, pineWorkerParallelism(1, ChartPlatform.DESKTOP))

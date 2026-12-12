@@ -116,15 +116,17 @@ class DesktopLayoutTest {
 
     @Test fun rapidSavesEndWithTheLatestDimensionsAndLoadingIsLazy() = runTest {
         val reads = mutableListOf<String>()
-        val delegate = MemorySnapshotStore()
+        val delegate = MemorySnapshotStore().apply { write(CandleCacheSettings.KEY, "25000") }
         val runtime = TradingRuntime(object : SnapshotStore {
             override fun read(key: String): String? { reads += key; return delegate.read(key) }
             override fun write(key: String, value: String) = delegate.write(key, value)
         })
-        // Besides the theme, only the analytics cache is read at start, in the background, to trim it.
+        // Restore the cache limit and theme at startup. Trim analytics in the background.
         runtime.analyticsTrim.join()
-        assertEquals(listOf("theme-v1", "analytics-trades-v1"), reads)
+        assertEquals(listOf(CandleCacheSettings.KEY, "theme-v1", "analytics-trades-v1"), reads)
+        assertEquals(25_000, runtime.candleCacheSettings.size.value)
         val layout = runtime.desktopLayout
+        assertEquals(listOf(CandleCacheSettings.KEY, "theme-v1", "analytics-trades-v1", "desktop-layout-v1"), reads)
         layout.update(DesktopLayoutPreferences(sidebarWidth = 280f))
         val first = launch { layout.save() }
         val latest = DesktopLayoutPreferences(sidebarWidth = 340f, orderWidth = 400f)

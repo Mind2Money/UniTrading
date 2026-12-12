@@ -65,6 +65,26 @@ class ChartHistoryLoadingTest {
         assertEquals(bars.first().timeMs, requests.last())
     }
 
+    @Test fun aShortLiveChartCanRequestAnOlderPageWhileClamped() {
+        val requests = mutableListOf<Long>()
+        val bars = bars(2_000..2_003)
+        render(bars, onEarlier = { requests.add(it) })
+        assertTrue(requests.isEmpty())
+        val chart = compose.onNodeWithTag("trading-chart")
+        val size = chart.fetchSemanticsNode().size
+        repeat(2) { drag ->
+            chart.performMouseInput {
+                moveTo(Offset(size.width * .3f, size.height * .45f))
+                press()
+                repeat(3) { moveBy(Offset(size.width * .08f, 0f)) }
+                release()
+            }
+            compose.waitForIdle()
+            assertEquals(0.0, offset())
+            assertEquals(List(drag + 1) { bars.first().timeMs }, requests)
+        }
+    }
+
     @Test fun olderPagesLeaveTheNewestBarsOnScreen() {
         render(bars(2_000..2_129))
         loadOlderPages(20) { assertEquals(0.0, offset()) }

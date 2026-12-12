@@ -5,7 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -85,7 +85,7 @@ private object DesktopPanelWindows : PanelWindowHost {
             }
         }
         val customTitle = header != null && System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
-        Window(onCloseRequest = onClose, state = state, title = title, undecorated = customTitle, icon = rememberVectorPainter(AppIcons.LogoTile)) {
+        Window(onCloseRequest = onClose, state = state, title = interfaceText(title), undecorated = customTitle, icon = rememberVectorPainter(AppIcons.LogoTile)) {
             if (header == null) content() else Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().height(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .testTag("detached-title-toolbar-$id"), verticalAlignment = Alignment.CenterVertically) {

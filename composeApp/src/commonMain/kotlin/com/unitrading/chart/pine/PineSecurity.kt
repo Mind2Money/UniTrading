@@ -61,6 +61,7 @@ internal class PineSecurityContext(
     private val targetCache: PineTargetCache? = null,
     /** Developing candles reconstructed from revealed replay bars, keyed by broker symbol and source frame. */
     val replayCrossPartialFrames: Set<Pair<String, Timeframe>> = emptySet(),
+    val versions: PineHistoryVersions = PineHistoryVersions(),
 ) {
     private class TargetResult(val chartSource: List<Candle>?, val series: PineTargetSeries)
 
@@ -256,6 +257,11 @@ internal class PineSecurityContext(
         }
         val message = if (cross) crossUnavailable[key] else unavailable[source]
         message?.let { throw PineException(it, line) }
+        val version = if (cross) versions.cross[key] else versions.local[source]
+        if (version != null && (!version.ready || !versions.coherent(version))) {
+            targetCache?.invalidateFeed(symbol, source)
+            throw PineSecurityPending(source, symbol.takeIf { cross })
+        }
         val feed = if (cross) crossFeeds[key] else feeds[source]
         return feed?.takeIf { it.isNotEmpty() } ?: throw PineSecurityPending(source, symbol.takeIf { cross })
     }
@@ -334,9 +340,10 @@ internal class PineSecurityContext(
             }
             targetCache != null && !target.aggregated && !script.usesWallClock && !plan.nested && supplied == null -> {
                 val confirmed = asOf == null || data.lastInterval.end <= asOf
-                val signature = PineTargetSignature(origin.script, instrument, targetRegular, electronic, confirmed,
+                val signature = PineTargetSignature(origin.script, instrument.pineHistoryInstrument(), targetRegular, electronic, confirmed,
                     foreground, background, inputs, replay,
-                    mainTickerId = origin.instrument.symbol, mainPeriod = origin.resolution.period)
+                    mainTickerId = origin.instrument.symbol, mainPeriod = origin.resolution.period,
+                    historyVersion = if (localSource != null) versions.chart else if (routed) versions.cross[feedSymbol to source] else versions.local[source])
                 targetCache.series(site, signature, data.candles, asOf, checkpointLost = {
                     targetWarnings.add("跨周期盘中状态超过缓存预算或已淘汰，后续更新会从可用历史重建 varip 状态。")
                 }) { previous ->

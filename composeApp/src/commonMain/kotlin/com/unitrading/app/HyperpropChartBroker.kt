@@ -254,6 +254,7 @@ internal class HyperpropChartBroker(
     }
 
     private fun entryError(account: AccountInfo, request: OrderRequest): String? {
+        if (request.nativePin != null || request.sourceSymbol?.let(::nativeFuturesProduct) != null) return "该券商没有已核实的自建合约映射"
         if (account.readOnly) return "当前密钥没有交易权限"
         if (personal.check.accounts.firstOrNull { it.id == account.id }?.onlyPerpetualMarkets == true)
             return "当前账户没有期货市场权限，请选择 CME 期货账户"

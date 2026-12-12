@@ -7,6 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,7 +80,7 @@ internal fun randomReplayDates(limit: ClosedRange<LocalDate>, random: Random = R
 }
 
 internal data class ReplayMinuteWindow(val bounds: CandleHistorySpan, val before: ReplayHistoryPage, val after: ReplayHistoryPage,
-    val firstDaily: Long? = null) {
+    val firstDaily: Long? = null, val native: NativeReplayPlan? = null) {
     val candles = before.candles + after.candles
 }
 
@@ -139,11 +140,18 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
     var chooseStartTime by remember { mutableStateOf(false) }
     var chooseTimeZone by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    val selected = remember { mutableStateMapOf<String, Instrument>().also { if (initial.hasReplayProduct()) it[initial.symbol] = initial } }
+    val nativeProvider = broker as? NativeContinuousMarket
+    fun supports(instrument: Instrument): Boolean = instrument.hasReplayProduct() ||
+        instrument.isFutures && !instrument.isContinuous && nativeProvider?.nativeCoverageStart(instrument.symbol) != null
+    val selected = remember { mutableStateMapOf<String, Instrument>().also { if (supports(initial)) it[initial.symbol] = initial } }
     val selectedSymbols = selected.keys.toSet()
     var firstMinutes by remember(cache, selectedSymbols) { mutableStateOf<Map<String, Long?>?>(null) }
-    LaunchedEffect(cache, selectedSymbols) {
-        firstMinutes = selectedSymbols.associateWith { cache.firstMinute(it) }
+    val coverage = selectedSymbols.associateWith { nativeProvider?.nativeCoverageStart(it) }
+    LaunchedEffect(cache, selectedSymbols, coverage) {
+        firstMinutes = selectedSymbols.associateWith { symbol ->
+            if (nativeProvider != null && nativeFuturesProduct(symbol) != null) coverage[symbol]
+            else coverage[symbol] ?: cache.firstMinute(symbol)
+        }
     }
     val missingArchives = firstMinutes?.entries.orEmpty().filter { it.value == null }.map { it.key }.sorted()
     val earliestDate = firstMinutes?.values?.filterNotNull()?.maxOrNull()?.let {
@@ -170,7 +178,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
         }
     }
     val choices = (listOf(initial) + instruments + selected.values).distinctBy { it.symbol }
-        .filter { it.hasReplayProduct() && (it.symbol.contains(query, true) || it.name.contains(query, true)) }
+        .filter { supports(it) && (it.symbol.contains(query, true) || it.name.contains(query, true)) }
     Dialog(onDismissRequest = { if (!loading) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.widthIn(max = if (tablet) 650.dp else 760.dp).fillMaxWidth(.94f).testTag("replay-setup"), shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surface) {
@@ -259,11 +267,11 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                         }
                     }
                     when {
-                        missingArchives.isNotEmpty() -> Text("${missingArchives.joinToString("、")} 的 1 分钟 KXZ 缺失或无法读取，请检查 replay-data。",
+                        missingArchives.isNotEmpty() -> Text("${missingArchives.joinToString("、")} 缺少已验证的 1 分钟行情起始日期，请检查券商目录或本地回放数据。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         dateLimit != null -> Text("最早可选 ${dateLimit.start}",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        selectedSymbols.isNotEmpty() && firstMinutes == null -> Text("正在读取 KXZ 日期…", style = MaterialTheme.typography.bodySmall)
+                        selectedSymbols.isNotEmpty() && firstMinutes == null -> Text("正在读取历史起始日期…", style = MaterialTheme.typography.bodySmall)
                         earliestDate != null -> Text("当前日期早于所选品种的 KXZ 历史。", color = MaterialTheme.colorScheme.error)
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -374,7 +382,17 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                                         val after = page(maxOf(range.start, first), until, backward = false)
                                         check(after.candles.isNotEmpty()) { "$symbol 在所选时段内没有已收线的 1 分钟数据" }
                                         val before = page(from, range.start, backward = true)
-                                        symbol to ReplayMinuteWindow(CandleHistorySpan(first, until), before, after, cache.firstDaily(symbol))
+                                        val native = if (instrument.nativeContinuous != null) {
+                                            val timeline = requireNotNull(after.timeline) { "$symbol 缺少经验证的月份时间线" }
+                                            val mode = if (instrument.nativeContinuous?.backAdjusted == true) NativeFuturesMode.BACK_ADJUSTED
+                                                else NativeFuturesMode.UNADJUSTED
+                                            val provider = requireNotNull(nativeProvider)
+                                            NativeReplayPlan(timeline, provider.nativeRollRecords(symbol), mode, provider.nativeCalendar(symbol),
+                                                after.marketSource, after.rawHistoryRevision)
+                                                .also { it.checkPage(before) }
+                                        } else null
+                                        val firstDaily = if (coverage[symbol] != null) nativeDateStamp(nativeUtcDate(from)) else cache.firstDaily(symbol)
+                                        symbol to ReplayMinuteWindow(CandleHistorySpan(first, until), before, after, firstDaily, native)
                                     } }.awaitAll().toMap() }
                                     val warnings = windows.flatMap { (symbol, window) ->
                                         (window.before.warnings + window.after.warnings).map { "$symbol：$it" }
