@@ -305,6 +305,9 @@ class NativeHistoricalCalendarRegressionTest {
             else previousQuote(body) }
     }
 
+    private fun trace(disk: Store) =
+        disk.rows[NATIVE_HISTORY_DIAGNOSTICS]?.let { Json.parseToJsonElement(it).jsonArray.map { it.jsonObject } }.orEmpty()
+
     private fun Market.addOfficialHistory(since: LocalDate) {
         val name = "@$root"
         val official = json("""{"id":901,"name":"$name","contractMaturityId":902}""")
@@ -351,7 +354,6 @@ class NativeHistoricalCalendarRegressionTest {
             assertTrue(condition(), "chart did not settle within the controlled fixture")
         }
         fun wireHistory(wire: MockTradovateWire) = wire.chartPayloads.filter { it.getValue("timeRange").jsonObject.str("asFarAsTimestamp") != null }
-        fun trace(disk: Store) = disk.rows[NATIVE_HISTORY_DIAGNOSTICS]?.let { Json.parseToJsonElement(it).jsonArray.map { row -> row.jsonObject } }.orEmpty()
         val disk = Store(newDisk())
         val mode = NativeFuturesMode.UNADJUSTED
         val market = Market(this, "ES", disk, multiRoll = true, earlierQuarter = true, includeDatedFront = true,
