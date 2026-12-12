@@ -525,7 +525,10 @@ class NativeHistoricalCalendarRegressionTest {
                 val wire = boundedHistory(market)
                 assertTrue(wire.none { it.str("symbol") == "@ES" })
                 assertTrue(first.candles.size <= 257, "$frame first page returned ${first.candles.size}")
-                settle { broker.nativeChartSnapshot(market.alias, frame, mode)?.defaultHistoryReady == true }
+                settle { broker.nativeChartSnapshot(market.alias, frame, mode)?.defaultState != null }
+                val paused = requireNotNull(broker.nativeChartSnapshot(market.alias, frame, mode))
+                assertTrue(!paused.defaultHistoryReady || paused.candles.size >= 2500 ||
+                    paused.defaultState == NativeDefaultHistoryState.CONFIRMED_SOURCE_LIMIT)
                 val stage = trace(store).first { it.str("demand") == "FIRST_VISIBLE" }
                 val queriedRanges = stage["requestDetails"]!!.jsonArray.map { it.jsonObject }
                 fun timestamp(row: JsonObject, key: String) = stamp(requireNotNull(row[key]?.jsonObject?.str("utc")))
@@ -618,6 +621,115 @@ class NativeHistoricalCalendarRegressionTest {
             open("ES1!", Timeframe.M1, "product-return")
             open("ES1!", Timeframe.D1, "cold-d1")
             broker.disconnect(); runCurrent()
+        }
+    }
+
+    fun controlledMiddleGap(newDisk: () -> CandleCacheStore, pause: (Long) -> Unit) = runTest {
+        for (round in 1..5) {
+            val m = Market(this, store = Store(newDisk()), multiRoll = true, earlierQuarter = true,
+                includeDatedFront = true, capacity = 10_000, visibleBars = 256, dense = true)
+            m.addOfficialHistory(LocalDate(2018, 1, 2))
+            m.wire.chartLatencyMs = 12
+            m.wire.chartPause = pause
+            val product = FuturesProductId("CME", "ES", "America/Chicago")
+            val sessions = (1..23).mapNotNull { reviewedGlobexSession(product, LocalDate(2026, 10, it)) }
+            val range = CandleHistorySpan(sessions.first().opensAt, sessions.last().opensAt)
+            val hole = CandleHistorySpan(sessions[6].opensAt, sessions[11].opensAt)
+            val wire = requireNotNull(m.wire.chartFixture)
+            var interrupted = true
+            m.wire.chartFixture = { query ->
+                val reply = wire(query)
+                if (interrupted && query.str("symbol") == "@ES" &&
+                    query.getValue("chartDescription").jsonObject.str("underlyingType") != "DailyBar")
+                    JsonArray(reply.filterNot { row -> stamp(requireNotNull(row.jsonObject.str("timestamp"))) in hole.start until hole.end })
+                else reply
+            }
+            val broker = m.connect()
+            val route = requireNotNull(broker.nativeStatus(m.alias)?.active)
+            suspend fun page() = broker.nativeChartPage(m.alias, Timeframe.H1, range.start, range.end, NativeChartDemand.LEFT_PAGE)
+            val before = TimeSource.Monotonic.markNow()
+            val broken = page()
+            val firstUs = before.elapsedNow().inWholeMicroseconds
+            assertTrue(broken.status == HistoricalRangeStatus.PARTIAL, broken.warning)
+            assertTrue(broken.missingCoverage.isNotEmpty())
+            assertTrue(requireNotNull(broken.nextBefore) >= sessions[10].closesAt)
+            val expected = sessions.flatMap { day -> generateSequence(day.opensAt) { it + Timeframe.H1.millis }
+                .takeWhile { it < minOf(day.closesAt, range.end) }.filter(day::contains).map { t ->
+                    Candle(t, 5_921_000_000L, 5_922_000_000L, 5_920_000_000L, 5_921_000_000L, 50)
+                }.toList() }
+            assertEquals(expected.filter { it.timeMs >= requireNotNull(broken.nextBefore) }, broken.candles)
+            interrupted = false
+            val repairing = TimeSource.Monotonic.markNow()
+            val repaired = page()
+            val fixUs = repairing.elapsedNow().inWholeMicroseconds
+            assertEquals(HistoricalRangeStatus.COMPLETE, repaired.status, repaired.warning)
+            assertEquals(expected, repaired.candles)
+            val count = m.wire.chartPayloads.size
+            val cached = TimeSource.Monotonic.markNow()
+            assertEquals(expected, page().candles)
+            val diskUs = cached.elapsedNow().inWholeMicroseconds
+            assertEquals(count, m.wire.chartPayloads.size)
+            assertEquals(route, broker.nativeStatus(m.alias)?.active)
+            assertTrue(m.wire.requests.none { it.path.startsWith("order/") })
+            println("CONTINUITY_GAP " + buildJsonObject {
+                put("round", round); put("brokenUs", firstUs); put("repairUs", fixUs); put("cachedUs", diskUs)
+                put("brokenBars", broken.candles.size); put("repairedBars", repaired.candles.size)
+                put("cursor", broken.nextBefore); put("gapStart", hole.start); put("gapEnd", hole.end)
+                put("cachedRequests", m.wire.chartPayloads.size - count)
+            })
+            broker.disconnect()
+            runCurrent()
+        }
+    }
+
+    fun continuityMilestones(newDisk: () -> CandleCacheStore, pause: (Long) -> Unit,
+        indicator: (List<Candle>, Timeframe) -> Boolean) = runTest(timeout = kotlin.time.Duration.parse("8m")) {
+        for (round in 1..5) for ((frame, delayMs) in listOf(Timeframe.M1 to 12L, Timeframe.M5 to 12L,
+            Timeframe.H1 to 12L, Timeframe.D1 to 12L, Timeframe.H1 to 70L)) {
+            val store = Store(newDisk())
+            val m = Market(this, store = store, multiRoll = true, earlierQuarter = true, includeDatedFront = true,
+                visibleBars = 2500, capacity = 50_000, dense = true)
+            m.addOfficialHistory(LocalDate(2013, 1, 2))
+            m.wire.chartLatencyMs = delayMs
+            m.wire.chartPause = pause
+            val start = TimeSource.Monotonic.markNow()
+            val broker = m.open()
+            broker.watch(m.alias, frame)
+            var first: Long? = null
+            var visible: Long? = null
+            var complete: Long? = null
+            var pine: Long? = null
+            var verified: Long? = null
+            var traceRow: JsonObject? = null
+            var count = 0
+            var samples = 0
+            while (samples++ < 2600 && traceRow == null) {
+                runCurrent()
+                val snap = broker.nativeChartSnapshot(m.alias, frame, NativeFuturesMode.UNADJUSTED)
+                val bars = snap?.candles.orEmpty()
+                val elapsed = start.elapsedNow().inWholeMicroseconds
+                if (verified == null && broker.nativeStatus(m.alias)?.phase == NativeRollPhase.ACTIVE) verified = elapsed
+                if (first == null && bars.isNotEmpty()) first = elapsed
+                if (visible == null && bars.size >= 256) visible = elapsed
+                if (complete == null && bars.size >= 2500 && snap?.version?.ready == true) complete = elapsed
+                if (pine == null && bars.size >= 14 && indicator(bars, frame)) pine = start.elapsedNow().inWholeMicroseconds
+                count = bars.size
+                if (samples % 6 == 0) traceRow = trace(store).lastOrNull { it.str("stage") == "default-stop" }
+                if (traceRow == null) { advanceTimeBy(50); pause(2) }
+            }
+            val log = trace(store)
+            println("CONTINUITY_MILESTONES " + buildJsonObject {
+                put("round", round); put("frame", frame.id); put("wireDelayMs", delayMs)
+                put("firstUs", first); put("visible256Us", visible); put("default2500Us", complete)
+                put("pineUs", pine); put("verifiedUs", verified)
+                put("livePacketUs", log.firstOrNull { it.str("stage") == "chart-first-live" }?.long("elapsedSinceOpenUs"))
+                put("displayed", count); put("rest", m.wire.requests.size); put("chartCalls", m.wire.chartPayloads.size)
+                put("readBytes", store.readBytes); put("writeBytes", store.writeBytes)
+                put("stop", traceRow?.str("stopReason") ?: "OBSERVATION_LIMIT")
+            })
+            assertNotNull(first)
+            broker.disconnect()
+            runCurrent()
         }
     }
 

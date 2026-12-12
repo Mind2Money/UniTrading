@@ -23,6 +23,7 @@ internal class NativeChartBudget(val demand: NativeChartDemand, val targetBars: 
     private val started = TimeSource.Monotonic.markNow()
     val maxRequests = when (demand) {
         NativeChartDemand.FIRST_VISIBLE -> 3
+        NativeChartDemand.VISIBLE_WINDOW -> 8
         NativeChartDemand.DEFAULT_HISTORY -> 28
         NativeChartDemand.LIVE_GAP -> 4
         NativeChartDemand.VIEWPORT_RESTORE -> 0

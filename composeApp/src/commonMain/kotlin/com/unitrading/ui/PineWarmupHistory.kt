@@ -72,11 +72,17 @@ internal suspend fun NativeContinuousMarket.fetchNativePineWarmup(symbol: String
     if (needed <= 0) return HistoricalRangeResult(emptyList())
     var cursor = until
     var rows = emptyList<Candle>()
+    var basis: com.unitrading.broker.NativeHistoryPriceBasis? = null
     var latest = HistoricalRangeResult(emptyList())
     val windows = (needed.coerceAtMost(32_768) + NATIVE_HISTORY_PAGE_BARS - 1) / NATIVE_HISTORY_PAGE_BARS + 2
     repeat(windows) {
         if (rows.size >= needed || cursor <= from) return latest.copy(candles = rows.takeLast(needed))
         latest = nativeChartPage(symbol, frame, from, cursor, NativeChartDemand.PINE_WARMUP, needed - rows.size)
+        val returned = latest.nativeVersion?.priceBasis()
+        if (basis != null && returned != basis) return latest.copy(candles = emptyList())
+        basis = returned
+        if (latest.missingCoverage.isNotEmpty() && latest.connectedCoverage?.end != cursor)
+            return latest.copy(candles = rows.takeLast(needed))
         rows = mergeCandleHistory(latest.candles, rows)
         val next = latest.nextBefore
         if (next == null || next >= cursor || latest.status == HistoricalRangeStatus.SOURCE_LIMIT ||

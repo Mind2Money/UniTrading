@@ -27,11 +27,14 @@ class HybridOfficialHistoryTest {
             2026, 6, LocalDate(2026, 6, 19), now + 100 * Timeframe.D1.millis, 6, 1, 1.0, "USD", true)
         val timeline = FuturesTimeline(owner, emptyList(), boundary)
         val directory = NativeTradovateDirectory(FuturesContractRegistry(product, "test", "wire", now, now + 1, listOf(owner)),
-            FuturesExchangeCalendar("sessions", sessions), emptyMap(), timeline)
+            FuturesExchangeCalendar("fixture-exchange-schedule", sessions, confirmedClosedDates =
+                (0..spanDays).map { start.plus(it, DateTimeUnit.DAY) }.toSet() - sessions.map { it.tradingDate }.toSet()), emptyMap(), timeline)
         val series = NativeCacheSeries("test", "demo/market", "${root}1!", Timeframe.H1)
         val disk = Disk()
         var shift = 0L
         var missing = false
+        var gap: CandleHistorySpan? = null
+        var omitReference = false
         var intradayMissing = false
         var inaccessible = false
         var changeIntradayVolume = false
@@ -47,15 +50,39 @@ class HybridOfficialHistoryTest {
                 assertEquals("@$root", symbol)
                 requests++
                 val rows = if (frame.isDaily) daily else allBars
-                val result = rows.filter { it.timeMs in from until until && !missing && !(intradayMissing && !frame.isDaily) }.map {
+                val result = rows.filter { it.timeMs in from until until && !missing && (frame.isDaily || gap?.let { hole -> it.timeMs in hole.start until hole.end } != true) && !(intradayMissing && !frame.isDaily) }.map {
                     val shifted = it.shiftPrices(shift)
                     if (changeIntradayVolume && !frame.isDaily) shifted.copy(volume = 32) else shifted
                 }
-                HistoricalRangeResult(result, cacheable = true)
+                val edges = gap?.takeIf { !frame.isDaily && from < it.start && it.end < until }
+                    ?.let { listOf(CandleHistorySpan(from, it.start), CandleHistorySpan(it.end, until)) }.orEmpty()
+                HistoricalRangeResult(result.filterNot { omitReference && frame.isDaily &&
+                    it.timeMs == nativeDateStamp(sessions[sessions.indexOf(boundary) - 1].tradingDate) },
+                    cacheable = true, verifiedCoverage = edges)
             }, { _, _, _ -> earlier })
         suspend fun page(provider: OfficialHistoryProvider, a: Int, b: Int) =
             provider.page(series, directory, Timeframe.H1, sessions[a].opensAt, sessions[b].opensAt, emptyList(), false,
                 { _, range, _ -> daily.filter { it.timeMs in range.start until range.end }.map { it.shiftPrices(nativeDifference) } }, { true })
+    }
+
+    @Test fun disconnectedVendorMonthsAreNeverPublishedAsCompleteAndRepairRestoresEveryBar() = runTest {
+        val m = Market("ES", spanDays = 360, edge = 222)
+        val missing = CandleHistorySpan(m.sessions[61].opensAt, m.sessions[103].opensAt)
+        m.gap = missing
+        val first = assertNotNull(m.page(m.provider(), 12, 160))
+        assertEquals(HistoricalRangeStatus.PARTIAL, first.status)
+        assertTrue(first.spans.none { it.start < missing.end && missing.start < it.end })
+        m.gap = null
+        val repaired = assertNotNull(m.page(m.provider(), 12, 160))
+        assertEquals(HistoricalRangeStatus.COMPLETE, repaired.status)
+        assertEquals(m.allBars.filter { it.timeMs in m.sessions[12].opensAt until m.sessions[160].opensAt },
+            repaired.history!!.bars.map { it.candle })
+    }
+
+    @Test fun referenceCannotBorrowAnotherDaysCloseForTheSelectedBoundary() = runTest {
+        val m = Market("NQ")
+        m.omitReference = true
+        assertNull(m.page(m.provider(), 10, 45)?.history)
     }
 
     @Test fun sameDayBridgeAcceptsAllSixRootsBothSignsZeroAndNegativePrices() = runTest {

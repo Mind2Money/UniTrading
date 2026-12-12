@@ -8,6 +8,14 @@ import java.nio.file.Path
 import kotlin.test.Test
 
 class NativeChartSwitchPerformanceTest {
+    @Test fun missingVendorSessionsRepairTheExactGapAndReuseTheCompletedPage() {
+        val root = Files.createTempDirectory("continuous-gap-")
+        try {
+            NativeHistoricalCalendarRegressionTest().controlledMiddleGap(
+                { SnapshotCandleCacheStore(DesktopSnapshotStore(Files.createTempDirectory(root, "round-"))) }, Thread::sleep)
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun realDiskAndDelayedMarketRepeatProductAndIntervalSwitches() {
         val scratch = Files.createTempDirectory(Files.createDirectories(Path.of("build", "native-switch")), "run-")
         try {

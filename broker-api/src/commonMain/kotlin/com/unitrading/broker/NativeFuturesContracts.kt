@@ -84,12 +84,12 @@ data class FuturesExchangeSession(val tradingDate: LocalDate, val opensAt: Long,
 }
 
 class FuturesExchangeCalendar(val revision: String, val sessions: List<FuturesExchangeSession>,
-    val unknownTradingDates: Set<LocalDate> = emptySet()) {
+    val unknownTradingDates: Set<LocalDate> = emptySet(), val confirmedClosedDates: Set<LocalDate> = emptySet()) {
     private val byDate = sessions.associateBy { it.tradingDate }
     init {
         require(revision.isNotBlank() && sessions.isNotEmpty() && byDate.size == sessions.size)
         require(sessions.zipWithNext().all { (a, b) -> a.tradingDate < b.tradingDate && a.closesAt <= b.opensAt })
-        require(unknownTradingDates.none(byDate::containsKey))
+        require(unknownTradingDates.none(byDate::containsKey) && confirmedClosedDates.none { it in byDate || it in unknownTradingDates })
     }
     fun session(date: LocalDate) = byDate[date]
     fun previous(date: LocalDate) = sessions.lastOrNull { it.tradingDate < date }

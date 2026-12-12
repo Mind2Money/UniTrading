@@ -43,6 +43,7 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
     var published = 0
     var outcome = "NO_CONFIRMED_ROUTE"
     var rawBars = 0
+    var chartEvidence: JsonObject? = null
     var pendingBars = 0
     var cachedBars = 0
     var mode: NativeFuturesMode? = null
@@ -180,6 +181,7 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
         put("extendedMonthLookbacks", JsonObject(extendedMonths.mapKeys { it.key.toString() }.mapValues { JsonPrimitive(it.value) }))
         put("monthFailures", JsonObject(discoveryFailures.mapValues { JsonPrimitive(it.value) }))
         put("mdGetChartSent", requestsSent > 0); put("mdGetChartRequests", requestsSent); put("requestDetails", JsonArray(downloads))
+        chartEvidence?.let { put("chartEvidence", it) }
         put("rawReturned", rawReturned); put("rawBars", rawBars); put("pendingBars", pendingBars); put("cachedBars", cachedBars)
         put("calendarFiltered", calendarFiltered); put("unattributed", unattributed); put("adjustmentFiltered", adjustmentFiltered)
         put("published", published); put("outcome", outcome)

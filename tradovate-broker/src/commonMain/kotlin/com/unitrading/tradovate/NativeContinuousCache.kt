@@ -11,8 +11,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 const val NATIVE_CONTINUOUS_CACHE_PREFIX = "native-continuous-v1-"
-private const val CACHE_SCHEMA = 1
-private const val CACHE_POLICY = "daily-close-15/v1;globex-projection/v1"
+internal const val CACHE_SCHEMA = 2
+private const val CACHE_POLICY = "daily-close-15/v1;verified-session-segments/v2"
 internal const val NATIVE_PREVIEW_BARS = 384
 
 /** Deterministic corruption detection for local data. This is not an authentication token. */
@@ -38,28 +38,53 @@ internal data class NativeCacheBlock(val digest: String, val source: DatedFuture
     val l1Stamp: String, val calendarStamp: String, val count: Int, val bytes: Int, val adjustment: Long?)
 
 @Serializable
-internal data class NativeCachedReference(val symbol: String, val anchor: BrokerFuturesId, val fingerprint: String,
-    val span: CandleHistorySpan, val appliedOffset: Long, val observedAt: Long) {
-    fun merge(other: NativeCachedReference): NativeCachedReference? =
-        if (symbol != other.symbol || fingerprint != other.fingerprint || anchor != other.anchor ||
-            appliedOffset != other.appliedOffset) null else copy(
-            span = CandleHistorySpan(minOf(span.start, other.span.start), maxOf(span.end, other.span.end)))
+internal data class OfficialSourceSegment(val span: CandleHistorySpan, val rawDigest: String, val normalization: Long)
+
+@Serializable
+internal data class NativeCachedReference(val symbol: String, val officialId: Long, val anchor: BrokerFuturesId,
+    val fingerprint: String, val segments: List<OfficialSourceSegment>, val bridgeOffset: Long,
+    val rollOffset: Long, val observedAt: Long, val referenceDate: String, val boundary: Long) {
+    val ranges get() = joinedHistorySpans(segments.map { it.span })
+    fun intersects(start: Long, end: Long) = segments.any { it.span.start < end && it.span.end > start }
+    fun merge(other: NativeCachedReference): NativeCachedReference? {
+        if (symbol != other.symbol || officialId != other.officialId || fingerprint != other.fingerprint ||
+            anchor != other.anchor || bridgeOffset != other.bridgeOffset || rollOffset != other.rollOffset) return null
+        val original = segments.flatMap { old ->
+            withoutHistoryGaps(old.span, other.ranges).map { old.copy(span = it) }
+        }
+        return copy(segments = (original + other.segments).sortedBy { it.span.start })
+    }
 }
 
 internal fun NativeFuturesHistory.cachedReference(frame: Timeframe, at: Long): NativeCachedReference? {
-    val prefix = official ?: return null
-    val first = prefix.bars.firstOrNull() ?: return null
-    val last = prefix.bars.last()
-    val offset = timeline.priceBasis(records, NativeFuturesMode.BACK_ADJUSTED, at).offset(prefix.anchor) ?: return null
-    return NativeCachedReference(prefix.symbol, prefix.anchor, prefix.fingerprint,
-        CandleHistorySpan(nativeBucketStart(frame, first.candle.timeMs, first.tradingDate, first.sessionOpen),
-            nativeBucketStart(frame, last.candle.timeMs, last.tradingDate, last.sessionOpen) + 1),
-        checkedAdd(prefix.bridgeOffset, offset), prefix.observedAt)
+    val reference = official ?: return null
+    val roll = timeline.priceBasis(records, NativeFuturesMode.BACK_ADJUSTED, at).offset(reference.anchor) ?: return null
+    val rows = reference.bars
+    if (rows.isEmpty()) return null
+    val segments = mutableListOf<OfficialSourceSegment>()
+    var i = 0
+    while (i < rows.size) {
+        val first = rows[i]
+        var next = i + 1
+        while (next < rows.size && rows[next].contentRevision == first.contentRevision &&
+            rows[next].normalization == first.normalization) next++
+        val run = CandleHistorySpan(first.candle.timeMs, rows[next-1].candle.timeMs + sourceFrame.millis)
+        for (span in clipSpans(reference.verifiedCoverage, run)) {
+            segments += OfficialSourceSegment(span, first.contentRevision, first.normalization)
+        }
+        i = next
+    }
+    val id = reference.officialId ?: return null
+    val date = reference.referenceDay ?: return null
+    val boundary = reference.boundary ?: return null
+    return NativeCachedReference(reference.symbol, id, reference.anchor, reference.fingerprint, segments, reference.bridgeOffset,
+        roll, reference.observedAt, date.toString(), if (frame.isDaily) nativeDateStamp(boundary.tradingDate) else boundary.opensAt)
 }
 
 @Serializable
 internal data class NativeCachedPreview(val mode: String, val until: Long, val candles: List<Candle>,
-    val priceBasis: BrokerFuturesId, val ledger: String, val reference: NativeCachedReference? = null)
+    val priceBasis: BrokerFuturesId, val ledger: String, val reference: NativeCachedReference? = null,
+    val missing: List<CandleHistorySpan> = emptyList(), val contentStamp: String = "")
 
 @Serializable
 internal data class NativeCacheRoll(val old: Long, val next: Long, val effective: Long, val tradingDate: Long, val fingerprint: String)
@@ -99,13 +124,15 @@ internal class NativeContinuousCache(private val store: CandleCacheStore, privat
 
     fun preview(index: NativeCacheIndex, mode: NativeFuturesMode, now: Long): NativeCachedPreview? =
         listOfNotNull(index.preview, index.alternatePreview).firstOrNull { p -> p.mode == mode.name && p.priceBasis == index.active.broker && p.ledger == index.ledger &&
-            p.candles.size in 1..NATIVE_PREVIEW_BARS && p.until in 0..now &&
+            p.candles.size in 1..NATIVE_PREVIEW_BARS && p.contentStamp == previewStamp(p) &&
+            p.missing.none { it.start <= p.candles.last().timeMs && it.end > p.candles.first().timeMs } && p.until in 0..now &&
             validRows(p.candles, CandleHistorySpan(0, p.until + 1)) &&
             p.reference?.let { ref ->
                 ref.symbol == FuturesProductRegistry[index.active.product.root]?.spec?.officialHistorySymbol &&
                     ref.anchor.productId == p.priceBasis.productId && ref.anchor.brokerId == index.series.broker &&
-                    ref.fingerprint.isDigest() && ref.span.valid() && ref.span.start <= p.candles.last().timeMs &&
-                    ref.span.end > p.candles.first().timeMs && ref.observedAt <= now
+                    ref.fingerprint.isDigest() && ref.officialId > 0 && ref.segments.isNotEmpty() &&
+                    ref.segments.all { it.span.valid() && it.rawDigest.isDigest() } &&
+                    ref.intersects(p.candles.first().timeMs, p.candles.last().timeMs + index.series.frame.millis) && ref.observedAt <= now
             } != false }
 
     suspend fun read(cycle: NativeCacheCycle, owner: DatedFuturesContract, span: CandleHistorySpan, stamp: String?,
@@ -195,9 +222,13 @@ internal class NativeContinuousCache(private val store: CandleCacheStore, privat
             val last = maxOf(lastSource, previous?.lastCompleted ?: -1, recent?.lastOrNull()?.timeMs ?: -1)
             fun freshPreview(mode: NativeFuturesMode, rows: List<Candle>?): NativeCachedPreview? {
                 val candles = rows?.takeLast(NATIVE_PREVIEW_BARS)?.takeIf { it.isNotEmpty() } ?: return null
-                val official = reference?.takeIf { it.span.end > candles.first().timeMs && it.span.start <= candles.last().timeMs }
-                return NativeCachedPreview(mode.name, maxOf(last, candles.last().timeMs), candles, active.broker, fingerprint,
-                    if (mode == NativeFuturesMode.UNADJUSTED) official?.copy(appliedOffset = 0) else official)
+                val window = CandleHistorySpan(candles.first().timeMs, candles.last().timeMs + series.frame.millis)
+                val official = reference?.let { ref -> ref.copy(segments = ref.segments.flatMap { segment ->
+                    clipSpans(listOf(segment.span), window).map { segment.copy(span = it) }
+                }).takeIf { it.segments.isNotEmpty() } }
+                val p = NativeCachedPreview(mode.name, maxOf(last, candles.last().timeMs), candles, active.broker, fingerprint,
+                    official, clipSpans(history.missing, window))
+                return p.copy(contentStamp = previewStamp(p))
             }
             fun savedPreview(p: NativeCachedPreview): NativeCachedPreview? {
                 if (p.priceBasis != active.broker) return null
@@ -209,7 +240,7 @@ internal class NativeContinuousCache(private val store: CandleCacheStore, privat
                 if (repaired) return null
                 fun affectsPreview(cut: NativeCacheRoll) = (if (series.sourceFrame.isDaily) cut.tradingDate else cut.effective) >= first
                 return if (p.ledger == fingerprint || (history.coverage?.end ?: Long.MAX_VALUE) <= first &&
-                    previous?.applied.orEmpty().filter(::affectsPreview) == applied.filter(::affectsPreview)) p.copy(ledger = fingerprint)
+                    previous?.applied.orEmpty().filter(::affectsPreview) == applied.filter(::affectsPreview)) p.copy(ledger = fingerprint).let { it.copy(contentStamp = previewStamp(it)) }
                 else null
             }
             val otherMode = if (mode == NativeFuturesMode.UNADJUSTED) NativeFuturesMode.BACK_ADJUSTED else NativeFuturesMode.UNADJUSTED
@@ -276,6 +307,9 @@ internal class NativeContinuousCache(private val store: CandleCacheStore, privat
     private inline fun <reified T> decode(text: String): T? = try { Json.decodeFromString<T>(text) }
         catch (_: IllegalArgumentException) { null }
 }
+
+private fun previewStamp(preview: NativeCachedPreview) =
+    nativeCacheDigest(Json.encodeToString(preview.copy(contentStamp = "")))
 
 private fun cachePolicy(series: NativeCacheSeries): String =
     "$CACHE_POLICY:${nativeFuturesProduct(series.symbol)?.let(::nativeFuturesRule)}"

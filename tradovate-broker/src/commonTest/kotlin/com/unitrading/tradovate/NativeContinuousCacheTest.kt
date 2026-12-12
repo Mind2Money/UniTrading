@@ -82,6 +82,87 @@ class NativeContinuousCacheTest {
         return cycle
     }
 
+    @Test fun disconnectedProjectionPriceAndProvenanceMatchAnIndependentBarOracle() {
+        val records = listOf(roll(0, 2, 65, 1), roll(1, 4, -90, 2))
+        val source = history(records, 1..4)
+        val first = sessions[0]
+        val raw = Candle(start, -500, -498, -509, -507, 17)
+        val normalized = raw.shiftPrices(20)
+        val prefix = OfficialReferenceHistory("@ES", months[0].broker, 180, first.closesAt, "fixture-basis",
+            listOf(OfficialReferenceBar(normalized, first.tradingDate, first.opensAt, first.closesAt, raw, 20, "wire-v1")),
+            901L, first.tradingDate, sessions[1], listOf(CandleHistorySpan(start, start + Timeframe.D1.millis)))
+        val data = source.copy(official = prefix, coverage = CandleHistorySpan(start, end))
+        val gap = CandleHistorySpan(start + 2 * Timeframe.D1.millis, start + 3 * Timeframe.D1.millis)
+        val broken = data.copy(missing = listOf(gap))
+        for (mode in listOf(NativeFuturesMode.UNADJUSTED, NativeFuturesMode.BACK_ADJUSTED)) {
+            val offsets = if (mode == NativeFuturesMode.BACK_ADJUSTED) listOf(180 + 65 - 90L, -25L, -90L, -90L, 0L) else List(5) { 0L }
+            val baseline = listOf(normalized) + source.sourceBars.map { it.candle }
+            val expected = baseline.mapIndexed { i, row -> row.shiftPrices(offsets[i]) }
+            val projected = data.chartProjection(Timeframe.D1, mode, now)
+            assertEquals(expected, projected.candles)
+            for ((i, candle) in projected.candles.withIndex()) {
+                assertEquals(dates[i], nativeUtcDate(candle.timeMs))
+                assertEquals(baseline[i].volume, candle.volume)
+                assertEquals(if (i == 0) null else source.sourceBars[i-1].contract, data.origin(candle)?.broker)
+            }
+            assertEquals(prefix.fingerprint, data.cachedReference(Timeframe.D1, now)?.fingerprint)
+            assertEquals(listOf(requireNotNull(data.coverage)), projected.verifiedCoverage)
+            val partial = broken.chartProjection(Timeframe.D1, mode, now)
+            assertEquals(expected.drop(3), partial.candles)
+            assertEquals(gap.end, partial.connected?.start)
+            assertEquals(listOf(gap), partial.gaps)
+            assertTrue(broken.chartProjection(series.frame, mode, now).candles.isEmpty())
+            assertEquals(expected, data.chartProjection(Timeframe.D1, mode, now).candles)
+        }
+        val saved = requireNotNull(data.cachedReference(Timeframe.D1, now))
+        assertEquals(20L, saved.segments.single().normalization)
+        assertEquals(-25L, saved.rollOffset)
+        assertEquals(180L, saved.bridgeOffset)
+        assertEquals("wire-v1", saved.segments.single().rawDigest)
+        val far = saved.copy(segments = listOf(saved.segments.single().copy(span = CandleHistorySpan(gap.end, end))))
+        assertEquals(2, requireNotNull(saved.merge(far)).ranges.size)
+        assertNull(saved.merge(far.copy(fingerprint = "another-proof")))
+        assertNull(saved.merge(far.copy(officialId = 999)))
+    }
+
+    @Test fun corruptThousandPointLegacyOrRestampedPreviewCannotReplaceRawFacts() = runTest {
+        val disk = Disk()
+        val cache = NativeContinuousCache(disk, 50_000)
+        val source = history(emptyList(), 0..4)
+        val key = series.copy(frame = Timeframe.D1)
+        val rows = source.sourceBars.map { it.candle }
+        val mode = NativeFuturesMode.BACK_ADJUSTED
+        cache.commit(cycle(cache, source, key = key), source, mode, now, rows) { true }
+        val index = assertNotNull(cache.index(key))
+        val p = assertNotNull(cache.preview(index, mode, now))
+        val bogus = p.copy(candles = p.candles.map { it.shiftPrices(1_000_000_000L) })
+        assertNull(cache.preview(index.copy(preview = bogus, alternatePreview = null), mode, now))
+        val chunks = disk.files.filterKeys { it != key.manifestKey }
+        val payload = kotlinx.serialization.json.Json.encodeToString(index.copy(schemaVersion = 1, preview = bogus))
+        disk.files[key.manifestKey] = "${nativeCacheDigest(payload)}\n$payload"
+        assertNull(NativeContinuousCache(disk, 50_000).index(key))
+        assertTrue(chunks.isNotEmpty() && chunks.all { (k, v) -> disk.files[k] == v })
+        cache.commit(cycle(cache, source, key = key), source, mode, now, rows) { true }
+        assertEquals(rows, cache.preview(requireNotNull(cache.index(key)), mode, now)?.candles)
+    }
+
+    @Test fun knownClosureUnknownHoursZeroVolumeAndGenuinePriceGapHaveDifferentEvidence() {
+        val hole = sessions[1]
+        val absent = run {
+            val bars = sessions.filter { it != hole }.map { Candle(it.opensAt, 0, 2, -5, -4, 10) }
+            unobservedSessions(calendar, Timeframe.H1, CandleHistorySpan(sessions.first().opensAt, sessions.last().closesAt), bars, now)
+        }
+        assertEquals(listOf(CandleHistorySpan(hole.opensAt, hole.closesAt)), absent)
+        assertTrue(unobservedSessions(calendar, Timeframe.H1, absent.single(), emptyList(), now, setOf(hole.tradingDate)).isEmpty())
+        val calendarWithUnknown = FuturesExchangeCalendar("exchange", sessions.filter { it != hole }, setOf(hole.tradingDate))
+        val checked = scopedNativeSessions(product, calendarWithUnknown, dates.first(), dates.last())
+        assertTrue(hole.tradingDate in checked.unknownTradingDates)
+        val data = history(emptyList(), 0..4)
+        val overnight = data.sourceBars.mapIndexed { i, row -> if (i < 2) row else row.copy(candle = row.candle.shiftPrices(5_000_000_000L)) }
+        assertEquals(overnight.map { it.candle }, data.copy(sourceBars = overnight).chartProjection(Timeframe.D1,
+            NativeFuturesMode.BACK_ADJUSTED, now).candles)
+    }
+
     @Test fun officialPrefixRepeatsSafelyAcrossTwoDatedRollsAndAggregatesOnTheSourceFrame() {
         val rolls = listOf(roll(0, 2, 65, 1), roll(1, 4, -90, 2))
         val data = history(rolls, 1..4)

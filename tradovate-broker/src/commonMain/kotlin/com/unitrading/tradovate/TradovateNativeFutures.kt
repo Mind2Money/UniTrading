@@ -269,7 +269,8 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
     }
 
     suspend fun history(directory: NativeTradovateDirectory, requested: Timeframe, from: Long, end: Long,
-        includeRetired: Boolean, committed: List<FuturesRollRecord>? = null, cycle: NativeCacheCycle? = null): NativeFuturesHistory {
+        includeRetired: Boolean, committed: List<FuturesRollRecord>? = null, cycle: NativeCacheCycle? = null,
+        cachedPredecessors: Boolean = false): NativeFuturesHistory {
         require(from in 0 until end)
         val frame = nativeSourceFrame(requested)
         val trace = currentCoroutineContext()[NativeHistoryTrace]
@@ -336,10 +337,13 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
             } == true
             val stamp = if (hasBlocks) cache.stamp(contract, frame) else null
             val reused = series?.cache?.read(series, contract, range, stamp, directory.calendar)
-            val gaps = rawMissingSpans(range, reused?.coverage.orEmpty()).filter(::includesTrade)
+            val retiredOwner = cachedPredecessors && contract.broker != timeline.observedContract(time)?.broker
+            val reusedRows = reused?.rows.orEmpty()
+            val localProof = coverageWithout(reused?.coverage.orEmpty(), unobservedSessions(calendar, frame, range, reusedRows, time))
+            val gaps = rawMissingSpans(range, localProof).filter(::includesTrade)
             val rawRevision = revision(contract.product.root)
             // Overlapping requests for the same dated series are already serialized by the L1 cache.
-            val slices = gaps.map { gap -> cache.read(contract, frame, calendar, gap, trackDiskIdentity = series != null) }
+            val slices = gaps.map { gap -> cache.read(contract, frame, calendar, gap, trackDiskIdentity = series != null, cachedOnly = retiredOwner) }
             val lastStamp = slices.lastOrNull()?.diskStamp
             if (series != null && lastStamp != null && slices.all { it.diskStamp != null } &&
                 rawRevision == revision(contract.product.root)) {
@@ -369,7 +373,20 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
                 else -> HistoricalRangeStatus.RETRY
             }
             val id = lastStamp ?: stamp ?: slices.lastOrNull()?.sourceRevision.orEmpty()
-            val verified = joinedHistorySpans(reused?.coverage.orEmpty() + slices.flatMap { it.result.verifiedCoverage })
+            var verified = joinedHistorySpans(localProof + slices.flatMap { it.result.verifiedCoverage })
+            // No intraday candles can be legitimate on an explicitly zero-volume trading date.
+            if (!frame.isDaily && cachedPredecessors) {
+                val absent = unobservedSessions(calendar, frame, range, bars, time)
+                if (absent.isNotEmpty()) {
+                    val dates = absent.mapNotNull { calendar.at(it.start)?.tradingDate }
+                    if (dates.isNotEmpty()) {
+                        val dailySpan = CandleHistorySpan(nativeDateStamp(dates.first()), nativeDateStamp(dates.last()) + Timeframe.D1.millis)
+                        val proof = cache.read(contract, Timeframe.D1, calendar, dailySpan, cachedOnly = retiredOwner)
+                        val zero = proof.result.candles.filter { it.volume == 0L }.mapTo(mutableSetOf()) { nativeUtcDate(it.timeMs) }
+                        verified = joinedHistorySpans(verified + absent.filter { calendar.at(it.start)?.tradingDate in zero })
+                    }
+                }
+            }
             return NativeRawSlice(HistoricalRangeResult(bars, status = status, verifiedCoverage = verified), "${contract.broker.contractId}:$id:${bars.hashCode()}")
         }
         val rows = mutableListOf<DatedFuturesBar>()
@@ -382,8 +399,7 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
                 trace?.extendedMonth(owner, window)
             val slice = get(owner, a, b)
             val page = slice.result
-            if (page.status != HistoricalRangeStatus.COMPLETE || page.candles.isEmpty())
-                missing += rawMissingSpans(CandleHistorySpan(a, b), page.verifiedCoverage)
+            missing += rawMissingSpans(CandleHistorySpan(a, b), page.verifiedCoverage).filter(::includesTrade)
             for (bar in page.candles) {
                 val session = if (frame.isDaily) days[bar.timeMs] else calendar.at(bar.timeMs)
                 if (session == null) { trace?.let { it.calendarFiltered++ }; continue }

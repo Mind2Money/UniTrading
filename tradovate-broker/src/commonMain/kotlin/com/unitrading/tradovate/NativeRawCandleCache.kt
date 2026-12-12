@@ -195,7 +195,8 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
     }
 
     suspend fun read(contract: DatedFuturesContract, frame: Timeframe, calendar: FuturesExchangeCalendar, span: CandleHistorySpan,
-        refresh: Boolean = false, trackDiskIdentity: Boolean = false): NativeRawSlice {
+        refresh: Boolean = false, trackDiskIdentity: Boolean = false, cachedOnly: Boolean = false,
+        noTrade: Set<kotlinx.datetime.LocalDate> = emptySet()): NativeRawSlice {
         val key = datedSeries(contract, frame)
         val trace = currentCoroutineContext()[NativeHistoryTrace]
         return lock(key).withLock {
@@ -210,13 +211,15 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                 val newPrefix = !refresh && downloadedUntil <= minOf(firstBar, firstCoverage)
                 changes.record(before, after, candles, removed, publishedThrough(key), newPrefix = newPrefix)
             }
-            val localOnly = currentCoroutineContext()[NativeChartBudget]?.localOnly == true
+            val localOnly = cachedOnly || currentCoroutineContext()[NativeChartBudget]?.localOnly == true
             if (!localOnly && !refresh && saved.coverage.isEmpty()) {
                 val migrated = migrate(key, cache, calendar, span, time)
                 recordRead(saved, migrated, migrated.candles, emptySet(), span.end)
                 saved = migrated
             }
-            val gaps = if (refresh) listOf(span) else rawMissingSpans(span, saved.coverage)
+            val absent = unobservedSessions(calendar, frame, span, saved.candles, time, noTrade)
+            val savedProof = coverageWithout(clipSpans(saved.coverage, span), absent)
+            val gaps = if (refresh) listOf(span) else rawMissingSpans(span, savedProof)
             var wireCoverage = emptyList<CandleHistorySpan>()
             val cached = saved.candles.inSpan(span)
             var rows = cached.filter { confirmed(key, calendar, it, time) }
@@ -264,10 +267,17 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                             saved.candles.atTime(stamp)?.let { confirmed(key, calendar, it, time) } == true
                     }
                     val sameSource = marketHost() == key.marketHost
-                    val provedStart = if (response.cacheable) gap.start
-                        else response.verifiedCoverage.lastOrNull { it.end >= verifiedEnd }?.start?.coerceAtLeast(gap.start) ?: verifiedEnd
+                    val extent = if (verifiedEnd > gap.start) CandleHistorySpan(gap.start, verifiedEnd) else null
+                    val reported = extent?.let { requested ->
+                        if (response.verifiedCoverage.isNotEmpty()) clipSpans(response.verifiedCoverage, requested)
+                        else listOf(requested).takeIf { response.cacheable }.orEmpty()
+                    }.orEmpty()
+                    val unobserved = unobservedSessions(calendar, frame, gap, valid, time, noTrade)
+                    val pieces = coverageWithout(reported, unobserved)
+                    val provedStart = pieces.firstOrNull()?.start ?: verifiedEnd
                     val verified = sameSource && provedStart < verifiedEnd && (valid.isNotEmpty() || removed.isNotEmpty())
-                    if (sameSource && provedStart < verifiedEnd) wireCoverage += CandleHistorySpan(provedStart, verifiedEnd)
+                    if (sameSource) wireCoverage += pieces
+                    if (extent != null && rawMissingSpans(extent, pieces).isNotEmpty()) complete = false
                     if (provedStart > gap.start) complete = false
                     if (sameSource && (verified || response.status == HistoricalRangeStatus.PARTIAL)) {
                         rows = mergeCandleHistory(rows, valid.filter { it.timeMs < unconfirmedAt && it.timeMs !in saved.removedBarTimes })
@@ -277,9 +287,9 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                         try {
                             if (verifiedEnd > gap.start) {
                                 withContext(NonCancellable) {
-                                    val accepted = valid.filter { it.timeMs in provedStart until verifiedEnd }
+                                    val accepted = valid.filter { row -> pieces.any { row.timeMs in it.start until it.end } }
                                     val persisted = trace.timed("rawDiskWrite") { cache.saveVerifiedRanges(key.series, accepted,
-                                        listOf(CandleHistorySpan(provedStart, verifiedEnd)), removed, time) }
+                                        pieces, removed, time) }
                                     if (persisted != null) {
                                         recordRead(saved, persisted, accepted, removed, verifiedEnd)
                                         saved = persisted
@@ -310,14 +320,14 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                 val end = minOf(span.end, it.end)
                 if (start < end) CandleHistorySpan(start, end) else null
             }
-            val coverage = joinedHistorySpans((saved.coverage + wireCoverage).mapNotNull {
+            val coverage = joinedHistorySpans((savedProof + wireCoverage).mapNotNull {
                 val begin = maxOf(span.start, it.start)
                 val end = minOf(span.end, it.end)
                 if (begin < end) CandleHistorySpan(begin, end) else null
             })
             NativeRawSlice(HistoricalRangeResult(rows, warning, status == HistoricalRangeStatus.COMPLETE && persistedComplete, stats,
                 status = status, verifiedCoverage = coverage),
-                "${key.provenance}:${saved.sourceRevision}:${rows.hashCode()}", diskStamp, diskCoverage)
+                "${key.provenance}:${saved.sourceRevision}:${rows.hashCode()}", diskStamp, coverageWithout(diskCoverage, unobservedSessions(calendar, frame, span, rows, time, noTrade)))
         }
     }
 

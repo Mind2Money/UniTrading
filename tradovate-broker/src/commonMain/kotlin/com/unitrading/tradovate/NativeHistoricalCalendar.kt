@@ -98,18 +98,19 @@ internal fun scopedNativeSessions(product: FuturesProductId, reference: FuturesE
     val reported = reference.sessions.filter { it.tradingDate in first..last }.associateBy { it.tradingDate }
     val sessions = mutableListOf<FuturesExchangeSession>()
     val unknown = linkedSetOf<LocalDate>()
+    val closed = linkedSetOf<LocalDate>()
     var day = first
     while (day <= last) {
         val standard = reviewedGlobexSession(product, day)
         val observed = reported[day]
         val candidate = when {
-            day in closedTradeDates -> null
+            day in closedTradeDates || day in reference.confirmedClosedDates -> null
             day in combinedTradeDates.values || day == christmasEve -> standard ?: observed
             day in reference.unknownTradingDates -> observed
             else -> observed ?: standard
         }
         if (candidate == null) {
-            if (!weekend(day) && day !in closedTradeDates) unknown += day
+            if (weekend(day) || day in closedTradeDates || day in reference.confirmedClosedDates) closed += day else unknown += day
         } else {
             val conflict = sessions.lastOrNull()?.takeIf { it.closesAt > candidate.opensAt }
             if (conflict == null) sessions += candidate
@@ -122,5 +123,5 @@ internal fun scopedNativeSessions(product: FuturesProductId, reference: FuturesE
         day = day.plus(1, DateTimeUnit.DAY)
     }
     val known = sessions.ifEmpty { reference.sessions }
-    return FuturesExchangeCalendar(HISTORICAL_GLOBEX_REVISION, known, unknown - known.map { it.tradingDate }.toSet())
+    return FuturesExchangeCalendar(HISTORICAL_GLOBEX_REVISION, known, unknown - known.map { it.tradingDate }.toSet(), closed - known.map { it.tradingDate }.toSet())
 }

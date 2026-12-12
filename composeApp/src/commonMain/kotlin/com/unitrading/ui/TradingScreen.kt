@@ -1857,6 +1857,7 @@ private fun TradingScreenContent(runtime: TradingRuntime, login: TradovateLogin?
                             },
                             historyNotice = rangeNotice ?: olderHistory?.notice,
                             onNeedEarlierHistory = requestOlder,
+                            onReturnToLatest = olderHistory?.let { it::returnToLatest },
                             onRestoreHistory = if (continuous == null || olderHistory == null) null else olderHistory::restore,
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
                             regularSession = regularSession,
@@ -1870,8 +1871,8 @@ private fun TradingScreenContent(runtime: TradingRuntime, login: TradovateLogin?
                                     val sameDisplayedBasis = currentBasis?.ready == true && displayedVersion?.ready == true &&
                                         displayedVersion.priceBasis() == currentBasis.priceBasis()
                                     val allowed = active != null && active == shown.active && sameDisplayedBasis &&
-                                        (!shown.backAdjusted || nativeChartPriceUsesExecutionMonth(
-                                            nativeMarket?.nativeTimeline(shownInstrument.symbol), active, shownTimeframe, time))
+                                        nativeChartPriceUsesExecutionMonth(
+                                            nativeMarket?.nativeTimeline(shownInstrument.symbol), active, shownTimeframe, time)
                                     if (!allowed) showNotice("请选择当前月份的未调整价格，或在下单面板确认实际合约后输入价格。", attention = true)
                                     allowed
                                 }

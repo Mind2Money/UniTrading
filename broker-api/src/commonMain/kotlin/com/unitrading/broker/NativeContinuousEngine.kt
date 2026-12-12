@@ -38,7 +38,7 @@ interface NativeContinuousMarket {
 const val NATIVE_HISTORY_PAGE_BARS = 512
 
 enum class NativeChartDemand {
-    FIRST_VISIBLE, DEFAULT_HISTORY, LEFT_PAGE, LIVE_GAP, PINE_WARMUP, VIEWPORT_RESTORE, PRICE_REPAIR
+    FIRST_VISIBLE, VISIBLE_WINDOW, DEFAULT_HISTORY, LEFT_PAGE, LIVE_GAP, PINE_WARMUP, VIEWPORT_RESTORE, PRICE_REPAIR
 }
 
 /** Market history versions change independently of live ticks and the order-confirmation route token. */
@@ -55,14 +55,15 @@ data class NativeHistoryVersion(
     val coverageStart: Long? = null,
     val cachedThrough: Long? = null,
     val projectionLedgerRevision: Long? = null,
+    val officialPriceBasis: String? = null,
 ) {
     fun priceBasis() = NativeHistoryPriceBasis(seriesId, marketSource, rollGeneration,
-        historyRevision, projectionLedgerRevision ?: ledgerRevision, adjustmentMode)
+        historyRevision, projectionLedgerRevision ?: ledgerRevision, adjustmentMode, officialPriceBasis)
 }
 
 /** Coverage can grow while a chart session and its existing price projection are still valid. */
 data class NativeHistoryPriceBasis(val seriesId: String, val marketSource: String?, val rollGeneration: Long,
-    val historyRevision: Long, val ledgerRevision: Long, val adjustmentMode: NativeFuturesMode)
+    val historyRevision: Long, val ledgerRevision: Long, val adjustmentMode: NativeFuturesMode, val officialPriceBasis: String? = null)
 
 data class NativeDisplayedHistory(val earliest: Long, val officialSymbol: String? = null,
     val cached: Boolean = false, val referenceCutoff: Long? = null)
@@ -70,7 +71,8 @@ data class NativeDisplayedHistory(val earliest: Long, val officialSymbol: String
 enum class NativeChartCacheOrigin { MEMORY, DISK }
 
 data class NativeChartSnapshot(val version: NativeHistoryVersion, val candles: List<Candle>, val notice: String? = null,
-    val defaultHistoryReady: Boolean = true, val cacheOrigin: NativeChartCacheOrigin? = null) {
+    val defaultHistoryReady: Boolean = true, val cacheOrigin: NativeChartCacheOrigin? = null,
+    val defaultState: NativeDefaultHistoryState? = null, val missing: List<CandleHistorySpan> = emptyList()) {
     val sourceRevisionFingerprint get() = version.sourceRevisionFingerprint
 }
 
@@ -120,12 +122,17 @@ fun FuturesTimeline.priceBasis(records: List<FuturesRollRecord>, mode: NativeFut
 }
 
 data class NativeFuturesProjection(val candles: List<Candle>, val adjustmentComplete: Boolean, val active: DatedFuturesContract?,
-    val historyRevision: Long, val missingAdjustmentBars: Int = 0, val unmatchedContractBars: Int = 0)
+    val historyRevision: Long, val missingAdjustmentBars: Int = 0, val unmatchedContractBars: Int = 0,
+    val verifiedCoverage: List<CandleHistorySpan> = emptyList(), val connected: CandleHistorySpan? = null,
+    val gaps: List<CandleHistorySpan> = emptyList())
 
 /** Official bars have no known dated owner. A bridge is a price comparison, never an order or replay identity. */
-data class OfficialReferenceBar(val candle: Candle, val tradingDate: LocalDate, val sessionOpen: Long, val sessionClose: Long)
+data class OfficialReferenceBar(val candle: Candle, val tradingDate: LocalDate, val sessionOpen: Long, val sessionClose: Long,
+    val raw: Candle = candle, val normalization: Long = 0L, val contentRevision: String = "")
 data class OfficialReferenceHistory(val symbol: String, val anchor: BrokerFuturesId, val bridgeOffset: Long,
-    val observedAt: Long, val fingerprint: String, val bars: List<OfficialReferenceBar>)
+    val observedAt: Long, val fingerprint: String, val bars: List<OfficialReferenceBar>,
+    val officialId: Long? = null, val referenceDay: LocalDate? = null, val boundary: FuturesExchangeSession? = null,
+    val verifiedCoverage: List<CandleHistorySpan> = emptyList())
 
 fun Candle.shiftPrices(delta: Long): Candle = if (delta == 0L) this else copy(open = checkedAdd(open, delta),
     high = checkedAdd(high, delta), low = checkedAdd(low, delta), close = checkedAdd(close, delta))

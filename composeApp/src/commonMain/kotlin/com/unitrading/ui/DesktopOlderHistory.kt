@@ -86,7 +86,8 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
     private data class Demand(val id: String, val range: CandleHistorySpan, val before: NativeHistoryVersion?, val patch: Boolean = false)
     private data class Projection(val request: Demand, val range: CandleHistorySpan, val version: NativeHistoryVersion,
         val candles: List<Candle>, val replace: Boolean, val returnedBars: Int, val warning: String?,
-        val coverage: List<CandleHistorySpan>, val nextBefore: Long?, val restored: Boolean = false)
+        val coverage: List<CandleHistorySpan>, val nextBefore: Long?, val restored: Boolean = false,
+        val connected: CandleHistorySpan? = null, val gaps: List<CandleHistorySpan> = emptyList())
 
     init { log("loaderCreated") }
 
@@ -107,6 +108,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
     }
 
     fun displayed(recent: List<Candle>, version: NativeHistoryVersion? = null): List<Candle> {
+        if (history.viewport.isNotEmpty()) return history.viewport
         val matching = native == null || version?.ready == true && version.priceBasis() == displayedBasis
         val available = if ((matching || previous.isEmpty() && version?.cachedThrough != null) && recent.isNotEmpty()) recent else previous
         return if (older.isEmpty()) available else mergeCandleHistory(older, available)
@@ -128,6 +130,17 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
         val current = native.version()
         val fresh = current?.ready == true && current.priceBasis() == basis
         if (fresh && candles.isNotEmpty()) {
+            if (displayedBasis != null && displayedBasis != basis) returnToLatest()
+            if (displayedBasis != null && displayedBasis?.officialPriceBasis != basis.officialPriceBasis &&
+                displayedBasis?.officialPriceBasis != null) {
+                // Drop prices from the incompatible view. Raw pages remain available for bounded reprojection.
+                older = emptyList()
+                previous = emptyList()
+                previousVersion = null
+                history.coverage = emptyList()
+                history.cursor = null
+                history.sourceStart = null
+            }
             staged?.let { page ->
                 if (page.version.priceBasis() == basis && projectionRange(page.request, basis) == page.range) {
                     commitNative(page)
@@ -157,6 +170,12 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
         startNative()
     }
 
+    fun returnToLatest() {
+        history.viewport = emptyList()
+        history.viewportCoverage = null
+        restoration = null
+    }
+
     fun restore(at: Long, bars: Int) {
         if (native?.restore == null || disposed || at < earliest) return
         if (displayed(emptyList()).let { rows -> rows.isNotEmpty() && rows.any { it.timeMs == at } }) return
@@ -181,7 +200,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                 if (result.candles.isNotEmpty() && observed?.priceBasis() == result.nativeVersion?.priceBasis()) {
                     val tagged = requireNotNull(result.nativeVersion)
                     commitNative(Projection(request, request.range, tagged, result.candles, false, result.candles.size,
-                        result.warning, result.verifiedCoverage, result.nextBefore, restored = true))
+                        result.warning, result.verifiedCoverage, result.nextBefore, restored = true, connected = result.connectedCoverage, gaps = result.missingCoverage))
                 } else log("viewportCacheMiss", request, reason = "local_index_does_not_cover_viewport")
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { log("viewportCacheMiss", request, reason = "local_index_unavailable") }
@@ -197,14 +216,14 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
             return
         }
         if (attempted == before) return
-        if (older.size >= barLimit - previous.size) {
+        if (history.viewport.isEmpty() && older.size >= barLimit - previous.size) {
             notice = "已达到图表可保留的历史 K 线数量上限。"
             return
         }
         if (native != null) {
             if (staged != null || demand != null) return
             if (history.sourceStart?.let { before <= it } == true) return
-            val end = history.cursor?.takeIf { cursor -> cursor < before } ?: emptySearch?.takeIf { it.first == before }?.second ?: before
+            val end = (history.viewportCoverage?.start ?: history.cursor)?.takeIf { cursor -> cursor < before } ?: emptySearch?.takeIf { it.first == before }?.second ?: before
             val from = pageStart(end)
             if (from >= end) return
             attempted = before
@@ -371,7 +390,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                                     else attempted = null
                                 } else {
                                     val projection = Projection(request, range, returned, bars, replace, response.candles.size, response.warning,
-                                        response.verifiedCoverage, response.nextBefore)
+                                        response.verifiedCoverage, response.nextBefore, connected = response.connectedCoverage, gaps = response.missingCoverage)
                                     if (recent.isNotEmpty() && observed?.let { it.ready && it.priceBasis() == returned.priceBasis() } == true)
                                         commitNative(projection)
                                     else {
@@ -405,10 +424,27 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
         previous = recent.ifEmpty { previous }
         val end = previous.firstOrNull()?.timeMs ?: page.range.end
         val bars = page.candles.takeWhile { it.timeMs < end }
+        history.missing = joinedHistorySpans(history.missing.flatMap { com.unitrading.broker.withoutHistoryGaps(it, page.coverage) } + page.gaps)
+        val proof = page.connected
+        val visibleEdge = history.viewportCoverage?.start ?: older.firstOrNull()?.timeMs ?: end
+        if (proof != null && (page.restored && proof.end < visibleEdge || history.viewport.isNotEmpty())) {
+            val viewport = history.viewportCoverage
+            val adjoining = viewport != null && proof.end >= viewport.start && viewport.end >= proof.start
+            history.viewport = mergeCandleHistory(if (adjoining) history.viewport else emptyList(), page.candles).takeLast(barLimit)
+            history.viewportCoverage = if (adjoining) CandleHistorySpan(minOf(proof.start, viewport!!.start), maxOf(proof.end, viewport.end)) else proof
+            previousVersion = page.version
+            demand = null
+            staged = null
+            attempted = null
+            history.changed()
+            log("viewportRestoredFromDisk", page.request, page.range, page.version, returned = page.returnedBars, committed = page.candles.size)
+            return
+        }
         val existing = if (page.request.patch && page.request.before?.priceBasis() == page.version.priceBasis())
             older.filterNot { it.timeMs in page.range.start until page.range.end } else if (page.replace) emptyList() else older
         val combined = mergeCandleHistory(existing, bars)
-        older = combined.takeLast((barLimit - previous.size).coerceAtLeast(0))
+        val safeStart = history.missing.filter { it.start < end }.maxOfOrNull { it.end } ?: Long.MIN_VALUE
+        older = combined.dropWhile { it.timeMs < safeStart }.takeLast((barLimit - previous.size).coerceAtLeast(0))
         previousVersion = observed ?: page.version
         val proved = page.coverage
         history.coverage = joinedHistorySpans((if (page.replace) emptyList() else history.coverage) + proved)

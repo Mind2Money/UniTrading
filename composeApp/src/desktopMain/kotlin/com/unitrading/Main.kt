@@ -112,10 +112,13 @@ fun main(args: Array<String>) {
 
 private fun nativeHistoryFileCommand(args: Array<String>) {
     val disk = DesktopSnapshotStore()
-    require(args.size == 2) { "--export-native-history <new-json-file>" }
+    require(args.size in listOf(2, 5, 6)) { "--export-native-history <new-json-file> [ROOT1! yyyy-mm-dd yyyy-mm-dd [DEMO|LIVE]]" }
+    val comparison = if (args.size >= 5) kotlinx.coroutines.runBlocking {
+        nativeDailyReadOnly(disk, args[2], args[3], args[4], args.getOrNull(5) ?: "DEMO")
+    } else null
     val rows = disk.read(NATIVE_HISTORY_DIAGNOSTICS)
     val paging = disk.read(NATIVE_CHART_PAGING_DIAGNOSTICS)
-    require(rows != null || paging != null) { "尚无历史诊断，请先打开自建连续图表并加载历史" }
+    require(rows != null || paging != null || comparison != null) { "尚无历史诊断，请先打开自建连续图表并加载历史" }
     val zone = ZoneId.of(ChartPreferencesController(disk).preferences.value.chartTimeZone.zoneId)
     fun withDisplayTime(value: JsonElement): JsonElement = when (value) {
         is JsonArray -> JsonArray(value.map(::withDisplayTime))
@@ -128,6 +131,7 @@ private fun nativeHistoryFileCommand(args: Array<String>) {
     }
     val report = buildJsonObject {
         put("chartTimeZoneAtExport", zone.id)
+        comparison?.let { put("comparison", it) }
         put("rows", withDisplayTime(rows?.let(Json::parseToJsonElement) ?: JsonArray(emptyList())))
         put("chartPaging", paging?.let(Json::parseToJsonElement) ?: JsonArray(emptyList()))
     }

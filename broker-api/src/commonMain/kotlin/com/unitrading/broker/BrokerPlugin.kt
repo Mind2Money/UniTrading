@@ -30,7 +30,10 @@ data class HistoricalRangeResult(val candles: List<Candle>, val warning: String?
     /** Broker-confirmed time intervals within a bounded result, including confirmed empty intervals. */
     val verifiedCoverage: List<CandleHistorySpan> = emptyList(),
     /** Exclusive edge for continuing a bounded chart read. Null leaves retry/termination to the status. */
-    val nextBefore: Long? = null)
+    val nextBefore: Long? = null,
+    /** Known or unverified gaps in the requested chart interval, distinct from exchange closures. */
+    val missingCoverage: List<CandleHistorySpan> = emptyList(),
+    val connectedCoverage: CandleHistorySpan? = null)
 
 interface BrokerPlugin {
     val descriptor: BrokerDescriptor

@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 混合连续图表、指标和分页共享可核实的连续历史边界。官方参考日、实际月份、原价及各项复权偏移可按品种和日期导出。升级时重新验证派生快照并保留原始行情。
+
 - 连续合约切换周期或品种时保留已加载的 K 线、分页和浏览位置。首屏读内存和磁盘，默认历史按需补齐，向左翻页单独计量。移除图表的历史换月标识。
 
 - 六个自建连续品种首先加载经过核实的当前实际月份。券商允许时，向左分页可读取官方连续参考历史。原价显示券商返回价，混合 B-ADJ 用同一交易日收盘价衔接，后续再累计自建换月价差。图表标明历史来源；严格回放和交易映射使用已核实的实际月份。
@@ -20,6 +22,8 @@
 - 新自建图表默认选择 B-ADJ。Tradovate Demo 需显式启用新增订单入口，换月后重新确认。实盘仍待验收。
 
 ## English
+
+- Hybrid futures charts, indicators and paging share a verified continuous range. A read-only daily comparison exports contract identities, original prices and each adjustment component. Derived snapshots are revalidated on upgrade.
 
 - Futures charts retain loaded candles, history pages and viewport settings when switching intervals or symbols. Initial display reuses memory or disk, and default backfill and scrolling have separate request budgets. Removed historical rollover markers.
 

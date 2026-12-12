@@ -23,6 +23,9 @@ internal class MarketSeriesRepository(private val maxSeries: Int = 32, private v
         var version by mutableStateOf<NativeHistoryVersion?>(null)
         var warning by mutableStateOf<String?>(null)
         var coverage = emptyList<CandleHistorySpan>()
+        var missing = emptyList<CandleHistorySpan>()
+        var viewport by mutableStateOf(emptyList<Candle>())
+        var viewportCoverage: CandleHistorySpan? = null
         var cursor: Long? = null
         var sourceStart: Long? = null
         var updatedAt: Long? = null
@@ -44,12 +47,12 @@ internal class MarketSeriesRepository(private val maxSeries: Int = 32, private v
     }
 
     private fun trim() {
-        var retained = entries.values.sumOf { it.older.size + it.recent.size }
+        var retained = entries.values.sumOf { it.older.size + it.recent.size + it.viewport.size }
         val candidates = entries.iterator()
         while ((retained > maxBars || entries.size > maxSeries) && candidates.hasNext()) {
             val next = candidates.next().value
             if (next.leases > 0) continue
-            retained -= next.older.size + next.recent.size
+            retained -= next.older.size + next.recent.size + next.viewport.size
             candidates.remove()
         }
     }

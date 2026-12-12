@@ -523,6 +523,7 @@ fun TradingChart(
         logarithmic = logarithmic, inverted = axis.inverted)
     val ratio = remember(axis.lockRatio, axis.mode, viewKey) { doubleArrayOf(Double.NaN) }
     fun resetView() {
+        chrome.onReturnToLatest?.invoke()
         navigateTo((if (nativeDesktop) ChartViewport(count = 120.0) else ChartViewport()).fitPixelWidth(plotWidth, candles.size))
         manualScale = null; ratio[0] = Double.NaN
         selectedTrade = null; selectedExecution = null
@@ -1888,6 +1889,7 @@ class ChartChrome(
     /** The live chart requests the next page when the user pans near the oldest loaded candle. */
     val onNeedEarlierHistory: ((Long) -> Unit)? = null,
     val onRestoreHistory: ((Long, Int) -> Unit)? = null,
+    val onReturnToLatest: (() -> Unit)? = null,
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
     val synchronization: ChartPaneSynchronization? = null,
     val pineLibraries: Map<String, String> = emptyMap(),
