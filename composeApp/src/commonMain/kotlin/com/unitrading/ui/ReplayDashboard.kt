@@ -8,6 +8,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -244,6 +245,8 @@ private fun MonthlyPlot(months: Map<String, List<Long>>) {
 private fun ColumnScope.WeekdayPlot(values: List<Long>, labels: List<String> = listOf("一", "二", "三", "四", "五", "六", "日"),
     note: String = "按平仓日汇总 · 芝加哥时间") {
     val scale = values.maxOfOrNull { abs(it.toDouble()) }?.coerceAtLeast(1.0) ?: 1.0
+    val displayedLabels = if (LocalInterfaceLanguage.current == com.unitrading.app.InterfaceLanguage.ENGLISH && labels.size == 7)
+        listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun") else labels
     Canvas(Modifier.fillMaxWidth().weight(1f).then(if (note == "按平仓日汇总 · 芝加哥时间") Modifier.testTag("replay-weekday-plot") else Modifier)) {
         val mid = size.height / 2f
         drawLine(Color.Gray, Offset(0f, mid), Offset(size.width, mid), 1f)
@@ -255,7 +258,7 @@ private fun ColumnScope.WeekdayPlot(values: List<Long>, labels: List<String> = l
                 Offset(i * slot + slot * .18f, if (value >= 0) mid - h else mid), Size(slot * .64f, h), CornerRadius(4.dp.toPx()))
         }
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) { labels.forEachIndexed { index, label ->
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) { displayedLabels.forEachIndexed { index, label ->
         Text(if (note.startsWith("各星期")) "$label ${values.getOrElse(index) { 0 }}" else label, style = MaterialTheme.typography.labelSmall)
     } }
     Text(note, style = MaterialTheme.typography.labelSmall)

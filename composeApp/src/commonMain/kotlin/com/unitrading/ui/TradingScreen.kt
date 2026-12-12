@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -161,7 +162,11 @@ fun UniTradingApp(store: SnapshotStore, login: TradovateLogin? = null) {
 }
 
 @Composable
-fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundPlayer: TradeSoundPlayer? = null, updates: AppUpdates? = null) {
+fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundPlayer: TradeSoundPlayer? = null, updates: AppUpdates? = null) =
+    ProvideInterfaceLanguage(runtime.tradingPreferences) { TradingScreenContent(runtime, login, soundPlayer, updates) }
+
+@Composable
+private fun TradingScreenContent(runtime: TradingRuntime, login: TradovateLogin?, soundPlayer: TradeSoundPlayer?, updates: AppUpdates?) {
     val player = remember(soundPlayer) { soundPlayer ?: platformTradeSoundPlayer() }
     LaunchedEffect(runtime, player) {
         val enabled = runtime.tradingPreferences.preferences.map { it.tradeSounds }.stateIn(this)
@@ -287,6 +292,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         searchError?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
                         ListSubheader("连接")
                         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            InterfaceLanguagePicker(runtime.tradingPreferences, settingsRow = true)
                             OutlinedButton({ showConnection = true }, Modifier.fillMaxWidth()) { Text("连接 / 重新登录 Tradovate") }
                             connectRithmic?.let { OutlinedButton(it, Modifier.fillMaxWidth()) { Text("连接 / 重新登录 Rithmic") } }
                             TextButton({ disconnectCurrent() }, Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("断开连接") }

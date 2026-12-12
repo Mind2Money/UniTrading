@@ -410,7 +410,8 @@ internal fun pineValueBounds(
     return if (low <= high) low..high else null
 }
 
-private class PineWindow(val left: Float, val right: Float, val top: Float, val bottom: Float, val hit: PineVisualHit? = null) {
+private class PineWindow(val left: Float, val right: Float, val top: Float, val bottom: Float, val hit: PineVisualHit? = null,
+    val translateScriptText: Boolean = true) {
     val valid = left.isFinite() && right.isFinite() && top.isFinite() && bottom.isFinite() &&
         (right - left).validSize() && (bottom - top).validSize()
 
@@ -546,10 +547,10 @@ internal fun DrawScope.drawPineVisuals(
     left: Float, right: Float, top: Float, bottom: Float, step: Float, textMeasurer: TextMeasurer,
     priceFactor: Double = 1.0, barOrigin: Int = 0, textBudget: PineTextBudget = PineTextBudget(),
     geometryBudget: PineGeometryBudget = PineGeometryBudget(), nonPositiveBaselineY: Float = Float.NaN,
-    tooltip: PineTooltipHover? = null, hit: PineVisualHit? = null,
+    tooltip: PineTooltipHover? = null, hit: PineVisualHit? = null, translateScriptText: Boolean = true,
     x: (Double) -> Float, y: (Double) -> Float,
 ) {
-    val window = PineWindow(left, right, top, bottom, hit)
+    val window = PineWindow(left, right, top, bottom, hit, translateScriptText)
     if (!window.valid || !step.validSize() || slots.isEmpty() || geometryBudget.exhausted) return
     with(window) {
         // Reserve recent objects before spending the rest on dense data, but preserve the original z-order.
@@ -917,11 +918,11 @@ private fun pineArrowBase(tip: Offset, away: Offset, length: Float): Pair<Offset
     return (base + normal) to (base - normal)
 }
 
-internal class PineTooltipHover(private val pointer: Offset) {
+internal class PineTooltipHover(private val pointer: Offset, private val translateScriptText: Boolean = true) {
     private var content: String? = null
 
     fun hit(bounds: Rect, clip: Rect, text: String) {
-        if (bounds.contains(pointer) && clip.contains(pointer)) content = pineChineseHelp(text)
+        if (bounds.contains(pointer) && clip.contains(pointer)) content = if (translateScriptText) pineChineseHelp(text) else text
     }
 
     fun draw(scope: DrawScope, measurer: TextMeasurer, fill: Color, ink: Color) = with(scope) {
@@ -989,7 +990,7 @@ private fun PineWindow.measureBoxText(
     val available = (b.toDouble() - a - 2 * padding).coerceAtMost(2048.0).toInt()
     if (box.wrapText && available < 1 || !budget.take()) return null
     val height = (d.toDouble() - c - 2 * padding).coerceIn(1.0, 2048.0).toInt()
-    return textMeasurer.measure(pineChineseDrawingText(box.text),
+    return textMeasurer.measure(if (translateScriptText) pineChineseDrawingText(box.text) else box.text,
         pineObjectTextStyle(ink, box.textSize, box.monospace, box.textFormatting, TextAlign.Unspecified),
         softWrap = box.wrapText, overflow = TextOverflow.Clip,
         constraints = if (box.wrapText) Constraints(maxWidth = available, maxHeight = height) else Constraints())
@@ -1026,7 +1027,7 @@ private fun PineWindow.measureMarkerText(
         PineTextAlign.RIGHT -> TextAlign.Right
         null -> TextAlign.Unspecified
     }
-    return pineText(textMeasurer, pineChineseDrawingText(text), ink, unit, available, textAlign, monospace, formatting)
+    return pineText(textMeasurer, if (translateScriptText) pineChineseDrawingText(text) else text, ink, unit, available, textAlign, monospace, formatting)
 }
 
 private fun PineWindow.drawPineBands(

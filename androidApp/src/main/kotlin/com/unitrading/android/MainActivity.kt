@@ -43,7 +43,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT), navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT))
         val model = ViewModelProvider(this)[TradingRuntimeModel::class.java].also { this.model = it }
         model.notifier.requestPermission = permissionPrompt
-        val login = AndroidTradovateLogin(this)
+        val login = AndroidTradovateLogin(this) { model.runtime.tradingPreferences.preferences.value.language }
         setContent {
             val theme by model.runtime.theme.settings.collectAsState()
             val palette = themePalette(theme, resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
@@ -52,7 +52,9 @@ class MainActivity : ComponentActivity() {
                     else SystemBarStyle.dark(Color.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
-            LicenseGate(model.license, model.runtime.theme) { TradingScreen(model.runtime, login, updates = model.updates) }
+            LicenseGate(model.license, model.runtime.theme, model.runtime.tradingPreferences) {
+                TradingScreen(model.runtime, login, updates = model.updates)
+            }
         }
     }
 

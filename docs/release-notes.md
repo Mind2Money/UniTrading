@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 可在设置、授权和登录界面切换简体中文与英文。语言选择会保存在本机，切换即时应用于工作区、图表、订单和回放界面。
 - Tradovate 自建连续合约按完整交易日成交量换月，支持按需加载更早月份。ES1!、NQ1!、GC1!、CL1! 默认加入自选，保留 MES1!、MNQ1!。
 - 图表拖到最早 K 线后可继续请求历史。Tradovate 月份历史分页中断时保留已完成的 K 线并显示原因，CL 等品种按日线交易日期读取成交量。
 - 自建连续合约依据独立历史日历向前加载月份行情，记录缺失时段、实际下载和复权结果。
@@ -15,6 +16,7 @@
 
 ## English
 
+- Switch between Simplified Chinese and English in Settings or before signing in. The app remembers your language and updates the workspace, chart, order and replay controls immediately.
 - Tradovate native futures roll after a confirmed daily volume crossover and load earlier dated contracts on demand. New watch-list defaults are ES1!, NQ1!, GC1!, and CL1!. MES1! and MNQ1! remain available.
 - Dragging at the oldest candle can request an earlier page. Interrupted Tradovate requests retain completed pages and show the cause. Daily volume for CL and other native futures uses the verified trading date.
 - Native continuous futures can page using a separate historical calendar. Request logs record the verified hours, raw downloads and available adjusted bars.

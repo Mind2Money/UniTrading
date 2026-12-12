@@ -62,7 +62,7 @@ fun MainViewController(platform: NativePlatformBridge) = ComposeUIViewController
     val license = remember { LicenseController(platform.licenseCredentials) }
     DisposableEffect(runtime) { onDispose { runtime.registry.plugins.forEach { it.disconnect() } } }
     LaunchedEffect(runtime) { runtime.livePnl.run(platform.livePnlPresenter) }
-    LicenseGate(license, runtime.theme) { TradingScreen(runtime, platform.login) }
+    LicenseGate(license, runtime.theme, runtime.tradingPreferences) { TradingScreen(runtime, platform.login) }
 }
 
 @OptIn(ExperimentalForeignApi::class)

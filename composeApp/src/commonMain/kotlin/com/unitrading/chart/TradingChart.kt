@@ -15,6 +15,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.app.InterfaceLanguage
+import com.unitrading.ui.LocalInterfaceLanguage
+import com.unitrading.ui.text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,6 +128,8 @@ fun TradingChart(
     onIndicatorPaneFractions: (Map<String, Float>) -> Unit = {},
 ) {
     val colors = TradingColors
+    val language = LocalInterfaceLanguage.current
+    val translatePineText = language == InterfaceLanguage.CHINESE
     val compact = chrome.compact
     val nativeDesktop = LocalChartPlatform.current == ChartPlatform.DESKTOP
     val mobilePlatform = !(chrome.desktopAxisStyle ?: (LocalChartPlatform.current == ChartPlatform.DESKTOP))
@@ -613,7 +619,7 @@ fun TradingChart(
     val legendShown = !chrome.ordering || readout != null
     val labelStyle = TextStyle(color = colors.Muted, fontSize = 11.sp, fontFeatureSettings = "tnum")
     val tagTexts = HashMap<String, TextLayoutResult>()
-    fun tagText(value: String) = tagTexts.getOrPut(value) { textMeasurer.measure(value, labelStyle) }
+    fun tagText(value: String) = tagTexts.getOrPut(value) { textMeasurer.measure(language.text(value), labelStyle) }
     val tagMetrics = with(density) {
         OrderTagMetrics(maxOf((if (compact) 24.dp else 20.dp).toPx(), tagText("0").size.height + 4.dp.toPx()), 6.dp.toPx(), (if (compact) 28.dp else 22.dp).toPx(), 4.dp.toPx(), 3.dp.toPx())
     }
@@ -910,7 +916,9 @@ fun TradingChart(
                                 } ?: "暂无 Bid/Ask 报价。") + (watermark?.let { "水印 $it。" } ?: "") +
                                 (if (canMaximizePane) "双击主图或副图放大，再次双击还原。" else "")
                             stateDescription = "style:${chrome.chartStyle};bars:${viewport.count};offset:${viewport.offset};low:${scale.low};high:${scale.high};auto:${manualScale == null};locked:$locked;panes:${panes.size};overlays:${if (showPricePane) overlays.size else 0};pricePane:$showPricePane;cross:$crosshairState;plotBottom:$plotBottom;lockedTime:${chrome.lockedCrosshairTime ?: "none"};barStep:$step;barBody:${candleWidth.body};plotTop:$top;countdown:${countdown ?: "none"};history:${if (showPricePane && showHistory) trades.size + executions.size else 0};priceColumn:$priceColumn;windowStart:${plotViewport.start(candles.size)};historyFirst:${candles.firstOrNull()?.timeMs};historyFirstClose:${candles.firstOrNull()?.close};historyLastClose:${candles.lastOrNull()?.close};priceLine:${chartPrice?.takeIf { showPricePane }?.let { if (it.rthClose) "close/${it.bid}" else "quote/${it.bid}/${it.ask}" } ?: "none"}"
-                            customActions = lines.flatMap { it.cells }.mapNotNull { cell -> cell.action?.let { action -> CustomAccessibilityAction(cell.hint) { currentActions.onLineAction(action); true } } }
+                            customActions = lines.flatMap { it.cells }.mapNotNull { cell -> cell.action?.let { action ->
+                                CustomAccessibilityAction(language.text(cell.hint)) { currentActions.onLineAction(action); true }
+                            } }
                             set(OrderTagButtons, orderTags.flatMap { it.cells }.filter { it.cell.action != null || it.cell.drag != null }.associate { it.cell.hint to it.bounds })
                         }
                         .pointerHoverIcon(chartCursor)
@@ -1190,15 +1198,15 @@ fun TradingChart(
                         }.focusable()
                 ) {
                     fun text(value: String, x: Float, y: Float, color: Color = colors.Muted) {
-                        val layout = textMeasurer.measure(value, labelStyle.copy(color = color))
+                        val layout = textMeasurer.measure(language.text(value), labelStyle.copy(color = color))
                         drawText(layout, topLeft = Offset(x, y.coerceIn(0f, (size.height - layout.size.height).toFloat().coerceAtLeast(0f))))
                     }
                     val barStart = plotViewport.start(candles.size)
                     val overlayTextBudget = PineTextBudget()
                     val paneTextBudget = PineTextBudget()
                     val pineClick = pineClickRequest?.takeUnless { it.result.isCompleted }
-                    val pineTooltip = hoverPoint?.takeIf { drag == null && hoveredButton == null }?.let(::PineTooltipHover)
-                    val pineTableTooltip = pineTooltip ?: pineTableTap?.takeIf { drag == null }?.let(::PineTooltipHover)
+                    val pineTooltip = hoverPoint?.takeIf { drag == null && hoveredButton == null }?.let { PineTooltipHover(it, translatePineText) }
+                    val pineTableTooltip = pineTooltip ?: pineTableTap?.takeIf { drag == null }?.let { PineTooltipHover(it, translatePineText) }
                     fun barX(index: Double): Float = left + (index - barStart + .5).toFloat() * step
                     fun x(time: Long): Float? {
                         if (visible.isEmpty() || time < visible.first().timeMs) return null
@@ -1291,7 +1299,7 @@ fun TradingChart(
                                             left, right, top, plotBottom, step, textMeasurer, priceFactor = priceFactor,
                                             barOrigin = pane.offset, textBudget = overlayTextBudget, geometryBudget = PineGeometryBudget(pineGeometryLimit),
                                             nonPositiveBaselineY = if (!pane.independentScale && scale.logarithmic) scale.yOf(scale.low) else Float.NaN,
-                                            tooltip = pineTooltip, hit = hit, x = { barX(it + pane.offset) }, y = pineY)
+                                            tooltip = pineTooltip, hit = hit, translateScriptText = translatePineText, x = { barX(it + pane.offset) }, y = pineY)
                                         pineClick?.record(item.item.config.id, pane.title, hit)
                                     }
                                 }
@@ -1390,7 +1398,7 @@ fun TradingChart(
                         val pane = indicator.pine ?: return@forEach
                         if (pane.result.priceTables.isEmpty()) return@forEach
                         val hit = pineClick?.probe(plotRect)
-                        drawPineTables(pane.result.priceTables, left, right, top, plotBottom, textMeasurer, pineTableTooltip, hit)
+                        drawPineTables(pane.result.priceTables, left, right, top, plotBottom, textMeasurer, pineTableTooltip, hit, translatePineText)
                         pineClick?.record(indicator.config.id, pane.title, hit)
                     }
                     drawingFrame?.let { drawDrawingControls(it, plotRect, textMeasurer, colors.Chart) }
@@ -1468,7 +1476,7 @@ fun TradingChart(
                         drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) < paneRank }, plotRect, bounds.top, bounds.bottom) }
                         drawIndicatorPanes(listOf(pane), candles, range, range.first + readoutIndex, instrument, left, right, listOf(bounds), step,
                             textMeasurer, labelStyle, colors, axis.left, slots, periodMs, paneTextBudget, pineGeometryLimit,
-                            pineTooltip, pineTableTooltip, pineClick, ::barX)
+                            pineTooltip, pineTableTooltip, pineClick, translatePineText, ::barX)
                         drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) >= paneRank } + listOfNotNull(frame.draft), plotRect, bounds.top, bounds.bottom) }
                     }
                     drawLine(colors.Border, Offset(if (axis.left) left else right, top), Offset(if (axis.left) left else right, bottom))

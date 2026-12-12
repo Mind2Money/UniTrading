@@ -21,7 +21,7 @@ import kotlin.math.ceil
 
 internal fun DrawScope.drawPineTables(
     tables: List<PineTable>, left: Float, right: Float, top: Float, bottom: Float, measurer: TextMeasurer,
-    tooltip: PineTooltipHover? = null, hit: PineVisualHit? = null,
+    tooltip: PineTooltipHover? = null, hit: PineVisualHit? = null, translateScriptText: Boolean = true,
 ) {
     if (tables.isEmpty() || right <= left || bottom <= top) return
     val availableWidth = right - left
@@ -43,7 +43,7 @@ internal fun DrawScope.drawPineTables(
             val text = table.cells.mapNotNull { (idx, cell) ->
                 val color = cell.color
                 if (occupied[idx] || cell.text.isEmpty() || color == null || color ushr 24 == 0) null
-                else idx to measurer.measure(pineChineseDrawingText(cell.text),
+                else idx to measurer.measure(if (translateScriptText) pineChineseDrawingText(cell.text) else cell.text,
                     pineObjectTextStyle(color, (cell.size.takeIf { it > 0 } ?: 14).coerceAtMost(200).toFloat(),
                         cell.monospace, cell.textFormatting),
                     maxLines = 3, overflow = TextOverflow.Ellipsis,
