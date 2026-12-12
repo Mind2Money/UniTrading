@@ -65,6 +65,16 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
     var officialCached = 0
     var officialRows = 0
     var officialStatus: String? = null
+    var demand: String? = null
+    var targetBars: Int? = null
+    var memoryHit = false
+    var sharedFlight = false
+    var oldMonthChecks = 0
+    var stopReason: String? = null
+    var nextBefore: Long? = null
+    var chartOpenId: Long? = null
+    var elapsedSinceOpenUs: Long? = null
+    var diskSnapshotHit = false
 
     fun route(id: BrokerFuturesId?) { active = id }
 
@@ -173,6 +183,10 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
         put("rawReturned", rawReturned); put("rawBars", rawBars); put("pendingBars", pendingBars); put("cachedBars", cachedBars)
         put("calendarFiltered", calendarFiltered); put("unattributed", unattributed); put("adjustmentFiltered", adjustmentFiltered)
         put("published", published); put("outcome", outcome)
+        put("demand", demand); put("targetBars", targetBars); put("memoryHit", memoryHit)
+        put("sharedRequest", sharedFlight); put("olderMonthChecks", oldMonthChecks)
+        put("nextBefore", nextBefore); put("stopReason", stopReason ?: outcome)
+        put("chartOpenId", chartOpenId); put("elapsedSinceOpenUs", elapsedSinceOpenUs); put("diskSnapshotHit", diskSnapshotHit)
     }
 }
 

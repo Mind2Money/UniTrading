@@ -18,7 +18,7 @@ class HybridStartupPerformanceTest {
                 val script = compilePine("//@version=6\nindicator(\"Startup SMA\")\nplot(ta.sma(close, 14))")
                 check(runPine(script, bars, instrument, Timeframe.M1).plots.single().values.isNotEmpty())
             }, { Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() } },
-                { SnapshotCandleCacheStore(DesktopSnapshotStore(Files.createTempDirectory(scratch, "market-"))) }, 5)
+                { SnapshotCandleCacheStore(DesktopSnapshotStore(Files.createTempDirectory(scratch, "market-"))) }, Thread::sleep, 5)
         } finally {
             scratch.toFile().deleteRecursively()
         }

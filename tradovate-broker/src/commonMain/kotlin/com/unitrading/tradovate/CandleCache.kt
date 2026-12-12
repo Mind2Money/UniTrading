@@ -23,7 +23,8 @@ internal fun chartTimeRange(cached: List<Candle>, initialBars: Int = CHART_BARS)
     put("asMuchAsElements", if (cached.isEmpty()) initialBars else 1)
 }
 
-internal fun chartBackfillRange(anchor: Long, closest: Long) = buildJsonObject {
+internal fun chartBackfillRange(anchor: Long, closest: Long, limit: Int? = null) = buildJsonObject {
+    limit?.let { put("asMuchAsElements", it) }
     put("asFarAsTimestamp", Instant.fromEpochMilliseconds(anchor).toString())
     put("closestTimestamp", Instant.fromEpochMilliseconds(closest).toString())
 }
@@ -99,8 +100,8 @@ internal const val PRELOAD_EMPTY_RETRY_MS = 60 * 60_000L
 internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val extended: Boolean = false,
     private val maxFreshPages: Int = if (extended) 240 else MAX_FRESH_HISTORY_PAGES,
     private val requireRangeCoverage: Boolean = false, private val targetBars: Int = CHART_BARS,
-    private val gapCapacity: Int = targetBars) {
-    private val maxBars = if (extended) Int.MAX_VALUE else maxOf(targetBars, gapCapacity)
+    private val gapCapacity: Int = targetBars, hardLimit: Int? = null) {
+    private val maxBars = hardLimit ?: if (extended) Int.MAX_VALUE else maxOf(targetBars, gapCapacity)
     private val cachedSnapshot = cached
     val anchor = cached.lastOrNull()?.timeMs
     private val cachedOldest = cached.firstOrNull()?.timeMs

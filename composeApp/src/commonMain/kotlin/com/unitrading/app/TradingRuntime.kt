@@ -1,5 +1,6 @@
 package com.unitrading.app
 
+import com.unitrading.ui.MarketSeriesRepository
 import com.unitrading.broker.BrokerRegistry
 import com.unitrading.demo.DemoBroker
 import com.unitrading.demo.DemoConfigs
@@ -65,6 +66,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
         }
         Unit
     }
+    internal val chartSeries by lazy { MarketSeriesRepository() }
     internal var startupUpdateAttempted = false
     internal var startupUpdateWaiting = false
     internal val startupUpdateRelease = MutableStateFlow<AppRelease?>(null)
@@ -209,6 +211,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
         withContext(NonCancellable) {
             savedLogins.withStableConnections {
                 if (!candleCacheSettings.clearContinuous(selection)) return@withStableConnections false
+                candleResetRevision.value = candleResetRevision.value.next(selection, CandleCacheProvider.TRADOVATE)
                 registry.plugins.filter { candleCacheProviderForBroker(it.descriptor.id) == CandleCacheProvider.TRADOVATE }
                     .forEach { it.clearNativeContinuousCache(selection) }
                 true

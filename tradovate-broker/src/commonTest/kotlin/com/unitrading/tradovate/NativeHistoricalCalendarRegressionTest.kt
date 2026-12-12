@@ -53,7 +53,8 @@ class NativeHistoricalCalendarRegressionTest {
     private inner class Market(private val scope: TestScope, val root: String = "ES", val store: Store = Store(),
         private val multiRoll: Boolean = false, private val missingVolume: LocalDate? = null,
         private val earlierQuarter: Boolean = false, private val dayOfMonth: Int = if (multiRoll) 16 else 10,
-        private val includeDatedFront: Boolean = false, private val capacity: Int = 100, private val visibleBars: Int = 100, private val dense: Boolean = false) {
+        private val includeDatedFront: Boolean = false, private val capacity: Int = 100, private val visibleBars: Int = 100, private val dense: Boolean = false,
+        private val residentSeries: Int = 24) {
         val alias = "${root}1!"
         private val exchange = requireNotNull(nativeFuturesRule(root)).exchange
         val active = if (multiRoll) "${root}H7" else when (root) { "CL" -> "CLF7"; "GC" -> "GCG7"; else -> "${root}Z6" }
@@ -67,7 +68,8 @@ class NativeHistoricalCalendarRegressionTest {
         private val hour = Timeframe.H1.millis
         val chartRequests = mutableListOf<Pair<String, String>>()
         private val clockOrigin = scope.testScheduler.currentTime
-        fun now() = stamp("2026-12-${dayOfMonth.toString().padStart(2, '0')}T22:30:00Z") + scope.testScheduler.currentTime - clockOrigin
+        var clockShift = 0L
+        fun now() = stamp("2026-12-${dayOfMonth.toString().padStart(2, '0')}T22:30:00Z") + scope.testScheduler.currentTime - clockOrigin + clockShift
 
         val wire = MockTradovateWire().apply {
             if (root == "MES") snapshot = JsonObject(snapshot + mapOf(
@@ -160,7 +162,8 @@ class NativeHistoricalCalendarRegressionTest {
             val session = TradovateSession(TradovateEnvironment.DEMO, "synthetic-calendar-fixture-token", null, 42, "fixture", 4_102_444_800_000)
             val background = scope.backgroundScope.coroutineContext
             val brokerScope = CoroutineScope(background + SupervisorJob(background[Job]))
-            return TradovateBroker(session, wire, brokerScope, now = ::now, candleCacheStore = store, chartCacheBars = visibleBars, chartCacheCapacity = capacity)
+            return TradovateBroker(session, wire, brokerScope, now = ::now, candleCacheStore = store, chartCacheBars = visibleBars, chartCacheCapacity = capacity,
+                nativeMemorySeriesLimit = residentSeries)
         }
 
         suspend fun open(): TradovateBroker {
@@ -271,36 +274,352 @@ class NativeHistoricalCalendarRegressionTest {
 
     /** Run unchanged against both production trees. Timing includes the real broker pipeline with a paced, synthetic wire. */
     /** Add a second independently numbered product to the same simulated market socket and broker instance. */
-    private fun Market.attachProduct(other: Market) {
+    private fun Market.attachProduct(other: Market, offset: Long = 1000L) {
         fun renumber(value: JsonElement): JsonElement = when (value) {
             is JsonArray -> JsonArray(value.map(::renumber))
             is JsonObject -> JsonObject(value.mapValues { (key, v) ->
                 if (key in setOf("id", "contractMaturityId", "productId") && v.jsonPrimitive.longOrNull?.let { it in 500L..699L } == true)
-                    JsonPrimitive(v.jsonPrimitive.long + 1000L) else v
+                    JsonPrimitive(v.jsonPrimitive.long + offset) else v
             })
             else -> value
         }
         for ((path, value) in other.wire.referenceFixtures) {
             val mapped = if ("id=" in path || "ids=" in path)
-                Regex("""[0-9]+""").replace(path) { m -> if (m.value.toInt() in 500..699) (m.value.toInt()+1000).toString() else m.value }
+                Regex("""[0-9]+""").replace(path) { m -> if (m.value.toInt() in 500..699) (m.value.toInt()+offset).toString() else m.value }
                 else path
             if (mapped != path || other.root in path) wire.referenceFixtures[mapped] = renumber(value)
         }
         val firstCharts = requireNotNull(wire.chartFixture)
+        val previousQuote = requireNotNull(wire.quoteFixture)
         val otherCharts = requireNotNull(other.wire.chartFixture)
         wire.chartFixture = { request ->
             val sym = request.str("symbol").orEmpty()
             val id = sym.toLongOrNull()
             when {
-                id != null && id in 1500L..1699L -> otherCharts(JsonObject(request + ("symbol" to JsonPrimitive(id - 1000L))))
+                id != null && id in (500L + offset)..(699L + offset) -> otherCharts(JsonObject(request + ("symbol" to JsonPrimitive(id - offset))))
                 sym.startsWith(other.root) -> otherCharts(request)
                 else -> firstCharts(request)
             }
         }
-        wire.quoteFixture = { body -> (if (body.str("symbol")?.startsWith(other.root) == true) 1501L else 501L) to now() }
+        wire.quoteFixture = { body -> if (body.str("symbol")?.startsWith(other.root) == true) (501L + offset) to now()
+            else previousQuote(body) }
     }
 
-    fun benchmark2500(pine: (List<Candle>) -> Unit, heap: () -> Long, newDisk: () -> CandleCacheStore, rounds: Int) = runTest {
+    private fun Market.addOfficialHistory(since: LocalDate) {
+        val name = "@$root"
+        val official = json("""{"id":901,"name":"$name","contractMaturityId":902}""")
+        wire.referenceFixtures["contract/find?name=%40$root"] = official
+        wire.referenceFixtures["contract/find?name=$name"] = official
+        wire.referenceFixtures["contractMaturity/item?id=902"] = json("""{"id":902,"productId":500}""")
+        val product = FuturesProductId(requireNotNull(nativeFuturesRule(root)).exchange, root, "America/Chicago")
+        val next = requireNotNull(wire.chartFixture)
+        wire.chartFixture = { request ->
+            if (request.str("symbol") != name) next(request) else {
+                val description = request.getValue("chartDescription").jsonObject
+                val daily = description.str("underlyingType") == "DailyBar"
+                val source = if (daily) Timeframe.D1 else Timeframe.ofMinutes(requireNotNull(description.long("elementSize")).toInt())
+                val range = request.getValue("timeRange").jsonObject
+                val until = range.str("closestTimestamp")?.let(::stamp) ?: now()
+                val from = range.str("asFarAsTimestamp")?.let(::stamp) ?: nativeDateStamp(since)
+                val limit = range.long("asMuchAsElements")?.toInt()?.coerceIn(1, 2_048) ?: 2_048
+                val last = historicalTradingDate(until, daily).plus(1, DateTimeUnit.DAY)
+                val first = maxOf(since, historicalTradingDate(from, daily).plus(-1, DateTimeUnit.DAY))
+                val rows = generateSequence(last) { it.plus(-1, DateTimeUnit.DAY) }.takeWhile { it >= first }
+                    .flatMap { date ->
+                        val day = reviewedGlobexSession(product, date) ?: return@flatMap emptySequence()
+                        if (daily) sequenceOf(nativeDateStamp(date)) else {
+                            val start = day.opensAt + ((minOf(until, day.closesAt - 1) - day.opensAt) / source.millis) * source.millis
+                            generateSequence(start) { it - source.millis }.takeWhile { it >= maxOf(from, day.opensAt) }
+                                .filter(day::contains)
+                        }
+                    }.filter { it in from..until }.take(limit).toList().asReversed().map { time ->
+                        json("""{"timestamp":"${Instant.fromEpochMilliseconds(time)}","open":5921,"high":5922,"low":5920,"close":5921,"upVolume":40,"downVolume":10}""")
+                    }
+                JsonArray(rows)
+            }
+        }
+    }
+
+    fun diskLifecycle(newDisk: () -> CandleCacheStore, pause: (Long) -> Unit) = runTest {
+        suspend fun settle(condition: () -> Boolean) {
+            repeat(1_000) {
+                runCurrent()
+                if (condition()) return
+                advanceTimeBy(250)
+                pause(2)
+            }
+            assertTrue(condition(), "chart did not settle within the controlled fixture")
+        }
+        fun wireHistory(wire: MockTradovateWire) = wire.chartPayloads.filter { it.getValue("timeRange").jsonObject.str("asFarAsTimestamp") != null }
+        fun trace(disk: Store) = disk.rows[NATIVE_HISTORY_DIAGNOSTICS]?.let { Json.parseToJsonElement(it).jsonArray.map { row -> row.jsonObject } }.orEmpty()
+        val disk = Store(newDisk())
+        val mode = NativeFuturesMode.UNADJUSTED
+        val market = Market(this, "ES", disk, multiRoll = true, earlierQuarter = true, includeDatedFront = true,
+            capacity = 50_000, visibleBars = 2500, dense = true, residentSeries = 1)
+        market.addOfficialHistory(LocalDate(2013, 1, 2))
+        market.wire.chartLatencyMs = 5
+        market.wire.chartPause = pause
+        val broker = market.open()
+        val alias = market.alias
+        broker.watch(alias, Timeframe.H1)
+        settle { broker.nativeChartSnapshot(alias, Timeframe.H1, mode)?.candles?.isNotEmpty() == true }
+        assertFalse(wireHistory(market.wire).any { it.str("symbol") == "@ES" })
+        settle { broker.nativeChartSnapshot(alias, Timeframe.H1, mode)?.defaultHistoryReady == true }
+        val latest = assertNotNull(broker.nativeChartSnapshot(alias, Timeframe.H1, mode))
+        assertEquals(2500, latest.candles.size)
+        val completed = wireHistory(market.wire).size
+        advanceTimeBy(15_000); runCurrent()
+        assertEquals(completed, wireHistory(market.wire).size, "idle charts must stop automatic backfill at their target")
+        val ending = stamp("2025-02-21T20:00:00Z")
+        val from = ending - 60 * Timeframe.D1.millis
+        suspend fun <T> complete(work: suspend () -> T): T {
+            val job = async { work() }
+            settle { job.isCompleted }
+            return job.await()
+        }
+        suspend fun older() = complete { broker.nativeChartPage(alias, Timeframe.H1, from, ending, NativeChartDemand.LEFT_PAGE) }
+        val first = older()
+        assertTrue(first.candles.size > 450, first.warning)
+        val requests = wireHistory(market.wire).size
+        assertEquals(first.candles, older().candles)
+        assertEquals(requests, wireHistory(market.wire).size)
+        val point = first.candles[first.candles.size * 3 / 4].timeMs
+
+        broker.watch(alias, Timeframe.M1)
+        settle { broker.nativeChartSnapshot(alias, Timeframe.M1, mode)?.defaultHistoryReady == true }
+        // The broker's LRU budget is one series in this fixture. Check its repeated disk restore before any new request.
+        val inactive = broker.nativeChartSnapshot(alias, Timeframe.H1, mode)
+        assertTrue(inactive?.candles.isNullOrEmpty())
+        val before = wireHistory(market.wire).size
+        broker.watch(alias, Timeframe.H1)
+        settle { broker.nativeChartSnapshot(alias, Timeframe.H1, mode)?.candles?.isNotEmpty() == true }
+        val restored = broker.nativeChartSnapshot(alias, Timeframe.H1, mode)
+        assertNotNull(restored?.version?.cachedThrough)
+        assertEquals(before, wireHistory(market.wire).size)
+        assertTrue(restored.candles.first().timeMs < stamp("2026-12-11T00:00:00Z"), "mixed official portion should survive the LRU and disk round trip")
+        settle { broker.nativeChartSnapshot(alias, Timeframe.H1, mode)?.version?.ready == true }
+        val oldPositionStart = wireHistory(market.wire).size
+        val anchored = complete { broker.nativeRestoreViewport(alias, Timeframe.H1, point, 140) }
+        assertTrue(anchored.candles.any { it.timeMs == point }, anchored.warning)
+        assertEquals(oldPositionStart, wireHistory(market.wire).size, "restoring a dated viewport must use the index")
+        broker.configureNativeFutures(NativeFuturesMode.BACK_ADJUSTED, false)
+        settle { broker.nativeHistoryVersion(alias)?.adjustmentMode == NativeFuturesMode.BACK_ADJUSTED }
+        val adjusted = complete { broker.nativeRestoreViewport(alias, Timeframe.H1, point, 140) }
+        assertEquals(anchored.candles.map { it.timeMs }, adjusted.candles.map { it.timeMs })
+        assertEquals(anchored.candles.map { it.volume }, adjusted.candles.map { it.volume })
+        assertTrue(adjusted.candles.zip(anchored.candles).any { (new, old) -> new.close != old.close })
+        val ordinary = requireNotNull(market.wire.chartFixture)
+        market.wire.chartFixture = { packet ->
+            val reply = ordinary(packet)
+            if (packet.str("symbol") == "@ES" && packet.getValue("chartDescription").jsonObject.str("underlyingType") != "DailyBar")
+                JsonArray(reply.takeLast(40)) else reply
+        }
+        val limitEnd = stamp("2024-10-01T00:00:00Z")
+        val previousRequests = market.wire.chartPayloads.size
+        val capped = complete { broker.nativeChartPage(alias, Timeframe.H1, limitEnd - 40L * Timeframe.D1.millis,
+            limitEnd, NativeChartDemand.LEFT_PAGE) }
+        val cappedRequests = market.wire.chartPayloads.size - previousRequests
+        assertTrue(capped.candles.isNotEmpty(), capped.warning)
+        assertEquals(HistoricalRangeStatus.PARTIAL, capped.status)
+        assertTrue(cappedRequests in 1..8)
+        val cursor = assertNotNull(capped.nextBefore)
+        assertTrue(cursor < limitEnd)
+        val following = complete { broker.nativeChartPage(alias, Timeframe.H1, cursor - 20L * Timeframe.D1.millis,
+            cursor, NativeChartDemand.LEFT_PAGE) }
+        assertTrue(following.candles.isNotEmpty(), following.warning)
+        assertTrue(following.candles.last().timeMs < capped.candles.first().timeMs)
+        println("NATIVE_PAGE_BUDGET " + buildJsonObject {
+            put("requests", cappedRequests); put("returnedBars", capped.candles.size); put("cursor", cursor)
+            put("continuedBars", following.candles.size); put("predecessorChecks", 0)
+        })
+
+        println("LIFECYCLE_DISK " + buildJsonObject {
+            put("firstVisibleRequests", trace(disk).firstOrNull { it.str("demand") == "FIRST_VISIBLE" }?.long("mdGetChartRequests"))
+            put("olderBars", first.candles.size); put("olderFirstUTC", Instant.fromEpochMilliseconds(first.candles.first().timeMs).toString())
+            put("olderRequestsMade", requests - completed); put("viewportRestoredBars", anchored.candles.size)
+            put("repeatNetworkRequests", 0); put("diskRestoredFirstBars", restored.candles.size)
+        })
+        assertTrue(market.wire.requests.none { it.path.startsWith("order/") })
+        broker.disconnect(); runCurrent()
+    }
+
+    fun offscreenBarsAndRoll(newDisk: () -> CandleCacheStore, pause: (Long) -> Unit) = runTest {
+        val market = Market(this, store = Store(newDisk()), multiRoll = true, earlierQuarter = true,
+            dayOfMonth = 10, includeDatedFront = true, capacity = 50_000, visibleBars = 256, dense = true)
+        market.wire.chartLatencyMs = 5
+        market.wire.chartPause = pause
+        val broker = market.open()
+        val frame = Timeframe.H1
+        val raw = NativeFuturesMode.UNADJUSTED
+        val adj = NativeFuturesMode.BACK_ADJUSTED
+        fun snap(mode: NativeFuturesMode) = broker.nativeChartSnapshot(market.alias, frame, mode)
+        suspend fun settle(condition: () -> Boolean) {
+            repeat(1000) {
+                runCurrent()
+                if (condition()) return
+                advanceTimeBy(100)
+                pause(2)
+            }
+            assertTrue(condition(), "state=${broker.nativeStatus(market.alias)}, native=${snap(raw)?.version}")
+        }
+        broker.watch(market.alias, frame)
+        broker.watchQuotes(setOf(market.alias))
+        settle { snap(raw)?.let { it.version.ready && it.defaultHistoryReady && it.candles.isNotEmpty() } == true }
+        assertEquals("ESZ6", broker.nativeStatus(market.alias)?.active?.symbol)
+        val old = assertNotNull(snap(adj)).candles
+        assertTrue(old.isNotEmpty())
+        broker.watchAll(emptyList())
+        runCurrent()
+
+        val post = Market(this, multiRoll = true, earlierQuarter = true, dayOfMonth = 16, includeDatedFront = true, dense = true)
+        market.wire.referenceFixtures.putAll(post.wire.referenceFixtures)
+        market.wire.chartFixture = post.wire.chartFixture
+        market.clockShift = 6 * Timeframe.D1.millis
+        broker.refreshContinuousQuotes(setOf(market.alias))
+        settle { broker.nativeStatus(market.alias)?.active?.symbol == "ESH7" }
+        val beforeReopen = market.wire.chartPayloads.size
+        broker.watch(market.alias, frame)
+        val first = assertNotNull(snap(adj))
+        assertEquals(NativeChartCacheOrigin.MEMORY, first.cacheOrigin)
+        assertEquals(old.first().shiftPrices(15_000_000L), first.candles.first())
+        assertEquals(beforeReopen, market.wire.chartPayloads.size)
+        settle { snap(adj)?.candles?.lastOrNull()?.timeMs?.let { it > old.last().timeMs } == true }
+        val latest = assertNotNull(snap(adj)).candles
+        assertEquals(old.first().shiftPrices(15_000_000L), latest.first())
+        assertEquals(5_925_000_000L, latest.last().close)
+        assertTrue(market.wire.requests.none { it.path.startsWith("order/") })
+        println("OFFSCREEN_NATIVE_ROLL old=ESZ6 new=ESH7 delta=15000000 recoveredBefore=${old.size} recoveredAfter=${latest.size}")
+        broker.disconnect(); runCurrent()
+    }
+
+    fun startupCapacityAndProviderFailure(newDisk: () -> CandleCacheStore, pause: (Long) -> Unit) = runTest {
+        val mode = NativeFuturesMode.UNADJUSTED
+        fun boundedHistory(m: Market) = m.wire.chartPayloads.filter {
+            it.getValue("timeRange").jsonObject.str("asFarAsTimestamp") != null
+        }
+        suspend fun settle(condition: () -> Boolean) {
+            repeat(1000) {
+                runCurrent()
+                if (condition()) return
+                advanceTimeBy(100)
+                pause(2)
+            }
+            assertTrue(condition())
+        }
+        for (frame in listOf(Timeframe.M1, Timeframe.H1, Timeframe.D1)) {
+            val observed = mutableListOf<Pair<Int, List<Long>>>()
+            for (capacity in listOf(2_500, 50_000)) {
+                val store = Store(newDisk())
+                val market = Market(this, store = store, multiRoll = true, earlierQuarter = true, includeDatedFront = true,
+                    capacity = capacity, visibleBars = 2500, dense = true)
+                // Simulated broker denies the optional official symbol. Keep the dated current month.
+                market.wire.referenceFixtures["contract/find?name=%40ES"] = JsonNull
+                market.wire.chartLatencyMs = 5
+                market.wire.chartPause = pause
+                val broker = market.open()
+                broker.watch(market.alias, frame)
+                settle { broker.nativeChartSnapshot(market.alias, frame, mode)?.candles?.isNotEmpty() == true }
+                val first = requireNotNull(broker.nativeChartSnapshot(market.alias, frame, mode))
+                val wire = boundedHistory(market)
+                assertTrue(wire.none { it.str("symbol") == "@ES" })
+                assertTrue(first.candles.size <= 257, "$frame first page returned ${first.candles.size}")
+                settle { broker.nativeChartSnapshot(market.alias, frame, mode)?.defaultHistoryReady == true }
+                val stage = trace(store).first { it.str("demand") == "FIRST_VISIBLE" }
+                val queriedRanges = stage["requestDetails"]!!.jsonArray.map { it.jsonObject }
+                fun timestamp(row: JsonObject, key: String) = stamp(requireNotNull(row[key]?.jsonObject?.str("utc")))
+                val spans = queriedRanges.map { timestamp(it, "through") - timestamp(it, "from") + 1 }
+                assertTrue(spans.all { it < (if (frame == Timeframe.D1) 150 else 21) * Timeframe.D1.millis })
+                observed += requireNotNull(stage.long("published")).toInt() to spans
+                val begin = stamp("2025-05-01T00:00:00Z")
+                val end = stamp("2025-07-01T00:00:00Z")
+                val startRequests = market.wire.requests.size
+                val query = async { broker.nativeChartPage(market.alias, frame, begin, end, NativeChartDemand.LEFT_PAGE) }
+                settle { query.isCompleted }
+                val page = query.await()
+                assertTrue(page.candles.isEmpty() && page.status != HistoricalRangeStatus.SOURCE_LIMIT)
+                val lookups = market.wire.requests.drop(startRequests).filter { it.path.startsWith("contract/find?name=ES") }
+                assertTrue(lookups.size <= 3, lookups.map { it.path }.toString())
+                assertTrue(broker.nativeChartSnapshot(market.alias, frame, mode)?.candles?.isNotEmpty() == true)
+                println("NATIVE_LOAD_BUDGET " + buildJsonObject {
+                    put("frame", frame.id); put("capacity", capacity); put("firstBars", first.candles.size)
+                    put("historicalRequestsAtFirst", wire.size); put("firstActualRangesMs", JsonArray(spans.map(::JsonPrimitive)))
+                    put("failedOfficialStatus", page.status.name); put("predecessorLookupsDuringPage", lookups.size)
+                })
+                broker.disconnect(); runCurrent()
+            }
+            assertEquals(observed[0].first, observed[1].first)
+            assertEquals(observed[0].second.size, observed[1].second.size)
+            assertTrue(observed[0].second.zip(observed[1].second).all { (a, b) ->
+                kotlin.math.abs(a - b) < Timeframe.M1.millis
+            })
+        }
+    }
+
+    fun benchmarkSwitches(newDisk: () -> CandleCacheStore, pause: (Long) -> Unit, rounds: Int, expectResident: Boolean) = runTest {
+        repeat(rounds) { round ->
+            val disk = Store(newDisk())
+            val primary = Market(this, "ES", disk, multiRoll = true, earlierQuarter = true, includeDatedFront = true,
+                capacity = 50_000, visibleBars = 512, dense = true)
+            val products = listOf(
+                Market(this, "NQ", multiRoll = true, includeDatedFront = true, dense = true),
+                Market(this, "GC"), Market(this, "CL"),
+            )
+            products.forEachIndexed { index, month -> primary.attachProduct(month, (index + 1) * 1000L) }
+            primary.wire.chartLatencyMs = 12
+            primary.wire.chartPause = pause
+            val broker = primary.open()
+            val mode = NativeFuturesMode.UNADJUSTED
+            suspend fun open(symbol: String, frame: Timeframe, label: String) {
+                val begin = TimeSource.Monotonic.markNow()
+                val start = primary.wire.chartPayloads.size
+                val startRest = primary.wire.requests.size
+                val diskReads = disk.readBytes
+                broker.watchAll(listOf(symbol to frame))
+                var first: List<Candle> = emptyList()
+                repeat(850) {
+                    if (first.isEmpty()) {
+                        runCurrent()
+                        first = broker.nativeChartSnapshot(symbol, frame, mode)?.candles.orEmpty()
+                        if (first.isEmpty()) {
+                            advanceTimeBy(200)
+                            pause(2)
+                        }
+                    }
+                }
+                assertTrue(first.isNotEmpty(), "$symbol/$frame timed out: ${broker.nativeStatus(symbol)}")
+                val latency = begin.elapsedNow().inWholeMicroseconds
+                val payloads = primary.wire.chartPayloads.drop(start)
+                val historical = payloads.count { it["timeRange"]?.jsonObject?.str("asFarAsTimestamp") != null &&
+                    it["chartDescription"]?.jsonObject?.str("underlyingType") != "DailyBar" }
+                val warm = label.endsWith("return")
+                if (warm && expectResident) {
+                    assertEquals(0, historical, "$label must restore from memory before historical requests")
+                    assertEquals(NativeChartCacheOrigin.MEMORY, broker.nativeChartSnapshot(symbol, frame, mode)?.cacheOrigin,
+                        "$label lost its resident chart data")
+                }
+                println("NATIVE_SWITCH_PERF " + buildJsonObject {
+                    put("round", round + 1); put("label", label); put("symbol", symbol); put("frame", frame.id)
+                    put("firstUs", latency); put("bars", first.size); put("wireBeforeFirst", payloads.size)
+                    put("historyBeforeFirst", historical); put("restBeforeFirst", primary.wire.requests.size - startRest)
+                    put("diskReadBytesBeforeFirst", disk.readBytes - diskReads); put("delayMs", primary.wire.chartLatencyMs)
+                })
+                // Let the previous chart's normal default job finish or become idle before opening another chart.
+                repeat(30) { advanceTimeBy(100); pause(2); runCurrent() }
+            }
+            open("ES1!", Timeframe.M1, "cold-m1")
+            open("ES1!", Timeframe.M5, "visit-m5")
+            open("ES1!", Timeframe.H1, "visit-h1")
+            open("ES1!", Timeframe.M1, "period-return")
+            open("NQ1!", Timeframe.M1, "visit-nq")
+            open("GC1!", Timeframe.H1, "visit-gc")
+            open("CL1!", Timeframe.H1, "visit-cl")
+            open("ES1!", Timeframe.M1, "product-return")
+            open("ES1!", Timeframe.D1, "cold-d1")
+            broker.disconnect(); runCurrent()
+        }
+    }
+
+    fun benchmark2500(pine: (List<Candle>) -> Unit, heap: () -> Long, newDisk: () -> CandleCacheStore, pause: (Long) -> Unit, rounds: Int) = runTest {
         suspend fun sample(name: String, market: Market, frames: List<Timeframe>, other: Market? = null) {
             val quote = market.alias
             val series = frames.mapIndexed { i, f -> (if (i == 1 && other != null) other.alias else quote) to f }
@@ -334,12 +653,12 @@ class NativeHistoricalCalendarRegressionTest {
                     done = series.all { (symbol, frame) -> broker.nativeChartSnapshot(symbol, frame, NativeFuturesMode.UNADJUSTED)?.let {
                         it.version.ready && it.candles.size == 2500
                     } == true }
-                    if (!done) { advanceTimeBy(100); withContext(Dispatchers.Default) { delay(1) } }
+                    if (!done) { advanceTimeBy(100); pause(2) }
                 }
             }
             assertTrue(done, "$name did not return 2500 bars for $frames: ${broker.nativeChartSnapshot(quote, frames.first(), NativeFuturesMode.UNADJUSTED)?.candles?.size} status=${broker.nativeStatus(quote)} chartCalls=${market.chartRequests.takeLast(10)} traces=${store.rows[NATIVE_HISTORY_DIAGNOSTICS]?.takeLast(2000)}")
             val full = begin.elapsedNow().inWholeMicroseconds
-            repeat(12) { advanceTimeBy(100); withContext(Dispatchers.Default) { delay(1) }; runCurrent() }
+            repeat(12) { advanceTimeBy(100); pause(2); runCurrent() }
             println("HYBRID_PERF " + buildJsonObject {
                 put("scenario", name); put("firstUs", first); put("verifiedUs", verified); put("pineReadyUs", pineDone)
                 put("fullUs", full); put("firstBars", firstBars); put("firstChartCalls", firstCalls)
@@ -349,7 +668,7 @@ class NativeHistoricalCalendarRegressionTest {
             broker.disconnect(); runCurrent()
         }
         fun market(disk: Store = Store(newDisk()), day: Int = 16, root: String = "ES") = Market(this, root = root, store = disk, multiRoll = true, earlierQuarter = true,
-            includeDatedFront = true, dayOfMonth = day, capacity = 10_000, visibleBars = 2500, dense = true)
+            includeDatedFront = true, dayOfMonth = day, capacity = 10_000, visibleBars = 2500, dense = true).also { it.addOfficialHistory(LocalDate(2018, 1, 2)) }
         repeat(rounds) {
             val disk = Store(newDisk())
             sample("cold", market(disk), listOf(Timeframe.M1))

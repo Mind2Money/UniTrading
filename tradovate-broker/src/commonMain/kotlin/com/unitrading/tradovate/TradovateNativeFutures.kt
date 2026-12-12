@@ -199,10 +199,11 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
     }
 
     suspend fun commitContinuous(cycle: NativeCacheCycle, history: NativeFuturesHistory, mode: NativeFuturesMode, at: Long,
-        preview: List<Candle>? = null, current: () -> Boolean) {
+        preview: List<Candle>? = null, alternate: List<Candle>? = null, reference: NativeCachedReference? = null,
+        current: () -> Boolean) {
         try {
             val root = nativeFuturesProduct(cycle.series.symbol) ?: return
-            cycle.cache.commit(cycle, history, mode, at, preview, records(root)) { continuous.value === cycle.cache && current() }
+            cycle.cache.commit(cycle, history, mode, at, preview, records(root), alternate, reference) { continuous.value === cycle.cache && current() }
         }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) {
@@ -368,7 +369,8 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
                 else -> HistoricalRangeStatus.RETRY
             }
             val id = lastStamp ?: stamp ?: slices.lastOrNull()?.sourceRevision.orEmpty()
-            return NativeRawSlice(HistoricalRangeResult(bars, status = status), "${contract.broker.contractId}:$id:${bars.hashCode()}")
+            val verified = joinedHistorySpans(reused?.coverage.orEmpty() + slices.flatMap { it.result.verifiedCoverage })
+            return NativeRawSlice(HistoricalRangeResult(bars, status = status, verifiedCoverage = verified), "${contract.broker.contractId}:$id:${bars.hashCode()}")
         }
         val rows = mutableListOf<DatedFuturesBar>()
         for ((a, b) in edges.zipWithNext()) {
@@ -380,7 +382,8 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
                 trace?.extendedMonth(owner, window)
             val slice = get(owner, a, b)
             val page = slice.result
-            if (page.status != HistoricalRangeStatus.COMPLETE || page.candles.isEmpty()) missing += CandleHistorySpan(a, b)
+            if (page.status != HistoricalRangeStatus.COMPLETE || page.candles.isEmpty())
+                missing += rawMissingSpans(CandleHistorySpan(a, b), page.verifiedCoverage)
             for (bar in page.candles) {
                 val session = if (frame.isDaily) days[bar.timeMs] else calendar.at(bar.timeMs)
                 if (session == null) { trace?.let { it.calendarFiltered++ }; continue }
@@ -415,4 +418,13 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
 internal class NativeJoinedCandles(private val historical: List<Candle>, private val live: List<Candle>) : AbstractList<Candle>() {
     override val size get() = historical.size + live.size
     override fun get(index: Int) = if (index < historical.size) historical[index] else live[index - historical.size]
+}
+
+/** A normal roll changes the additive basis. Materialize only the rows a chart or disk preview actually reads. */
+private class ShiftedCandleSource(val rows: List<Candle>, val delta: Long)
+internal class ShiftedNativeCandles(rows: List<Candle>, delta: Long) : AbstractList<Candle>() {
+    private val source: ShiftedCandleSource = if (rows is ShiftedNativeCandles) ShiftedCandleSource(rows.source.rows, checkedAdd(rows.source.delta, delta))
+        else ShiftedCandleSource(rows, delta)
+    override val size get() = source.rows.size
+    override fun get(index: Int) = source.rows[index].shiftPrices(source.delta)
 }

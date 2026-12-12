@@ -26,7 +26,11 @@ data class HistoricalRangeResult(val candles: List<Candle>, val warning: String?
     /** A verified in-memory projection can be complete even when it must never be persisted. */
     val status: HistoricalRangeStatus = if (cacheable) HistoricalRangeStatus.COMPLETE else HistoricalRangeStatus.RETRY,
     /** Version of the native projection that produced these candles. */
-    val nativeVersion: NativeHistoryVersion? = null)
+    val nativeVersion: NativeHistoryVersion? = null,
+    /** Broker-confirmed time intervals within a bounded result, including confirmed empty intervals. */
+    val verifiedCoverage: List<CandleHistorySpan> = emptyList(),
+    /** Exclusive edge for continuing a bounded chart read. Null leaves retry/termination to the status. */
+    val nextBefore: Long? = null)
 
 interface BrokerPlugin {
     val descriptor: BrokerDescriptor

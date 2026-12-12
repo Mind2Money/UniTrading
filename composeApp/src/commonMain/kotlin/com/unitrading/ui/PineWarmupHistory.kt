@@ -8,6 +8,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import com.unitrading.broker.Candle
 import com.unitrading.broker.HistoricalRangeResult
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.NativeChartDemand
+import com.unitrading.broker.NativeContinuousMarket
+import com.unitrading.broker.NATIVE_HISTORY_PAGE_BARS
+import com.unitrading.broker.HistoricalRangeStatus
+import com.unitrading.broker.mergeCandleHistory
 import com.unitrading.broker.aggregateRegularMinutes
 import com.unitrading.chart.chartSessionSource
 import kotlinx.coroutines.CancellationException
@@ -59,4 +64,24 @@ internal fun rememberPineWarmup(
             }
         }.value
     }
+}
+
+/** Extra history is driven by the indicator's bounded lookback and has a separate request budget. */
+internal suspend fun NativeContinuousMarket.fetchNativePineWarmup(symbol: String, frame: Timeframe, from: Long,
+    until: Long, needed: Int): HistoricalRangeResult {
+    if (needed <= 0) return HistoricalRangeResult(emptyList())
+    var cursor = until
+    var rows = emptyList<Candle>()
+    var latest = HistoricalRangeResult(emptyList())
+    val windows = (needed.coerceAtMost(32_768) + NATIVE_HISTORY_PAGE_BARS - 1) / NATIVE_HISTORY_PAGE_BARS + 2
+    repeat(windows) {
+        if (rows.size >= needed || cursor <= from) return latest.copy(candles = rows.takeLast(needed))
+        latest = nativeChartPage(symbol, frame, from, cursor, NativeChartDemand.PINE_WARMUP, needed - rows.size)
+        rows = mergeCandleHistory(latest.candles, rows)
+        val next = latest.nextBefore
+        if (next == null || next >= cursor || latest.status == HistoricalRangeStatus.SOURCE_LIMIT ||
+            latest.status == HistoricalRangeStatus.RETRY) return latest.copy(candles = rows.takeLast(needed))
+        cursor = next
+    }
+    return latest.copy(candles = rows.takeLast(needed))
 }

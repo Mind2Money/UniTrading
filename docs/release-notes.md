@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 连续合约切换周期或品种时保留已加载的 K 线、分页和浏览位置。首屏读内存和磁盘，默认历史按需补齐，向左翻页单独计量。移除图表的历史换月标识。
+
 - 六个自建连续品种首先加载经过核实的当前实际月份。券商允许时，向左分页可读取官方连续参考历史。原价显示券商返回价，混合 B-ADJ 用同一交易日收盘价衔接，后续再累计自建换月价差。图表标明历史来源；严格回放和交易映射使用已核实的实际月份。
 - 品种搜索支持描述、交易所和完整交割年月。近期主力核实只展开相关月份，可分别保存两种价格模式的首屏并恢复上次浏览位置。
 
@@ -9,7 +11,7 @@
 - Tradovate 自建连续合约按完整交易日成交量换月，支持按需加载更早月份。ES1!、NQ1!、GC1!、CL1! 默认加入自选，保留 MES1!、MNQ1!。
 - 图表拖到最早 K 线后可继续请求历史。Tradovate 月份历史分页中断时保留已完成的 K 线并显示原因，CL 等品种按日线交易日期读取成交量。
 - 自建连续合约依据独立历史日历向前加载月份行情，记录缺失时段、实际下载和复权结果。
-- 图表可切换原价与同一交易日日线收盘价 B-ADJ。缺少已核实的收盘价时提示可用区间，换月标记显示日期和新旧月份。
+- 图表可切换原价与同一交易日日线收盘价 B-ADJ。缺少已核实的收盘价时提示可用区间。
 - Pine 和历史回放共用月份行情与账本。换月按历史时点可取得的证据复权，模拟订单始终使用对应月份原始价格。
 - Tradovate 磁盘缓存按数值合约 ID 保留已确认月份行情和连续分段。打开图表可先看缓存行情，再补齐缺口及核实实时主力。Pine 计算结果保存在内存。
 - 迟到补柱和 OHLCV 修订会更新连续图、聚合周期及 Pine 的相关依赖。支持按账本记录复核旧月份参考价，回放拒绝混用不同原始历史版本。
@@ -19,6 +21,8 @@
 
 ## English
 
+- Futures charts retain loaded candles, history pages and viewport settings when switching intervals or symbols. Initial display reuses memory or disk, and default backfill and scrolling have separate request budgets. Removed historical rollover markers.
+
 - All six native continuous symbols open with a verified dated contract. Where the broker permits access, scrolling left can load official continuous reference history. Raw mode displays broker-returned prices. Hybrid B-ADJ bridges same-session daily closes and accumulates subsequent native roll differences. The chart identifies the source. Strict replay and execution use verified dated contracts.
 - Find listed contracts by description, exchange or full delivery month. Verification looks up nearby candidates. Both price modes can retain a first-screen snapshot and restore the previous viewport.
 
@@ -26,7 +30,7 @@
 - Tradovate native futures roll after a confirmed daily volume crossover and load earlier dated contracts on demand. New watch-list defaults are ES1!, NQ1!, GC1!, and CL1!. MES1! and MNQ1! remain available.
 - Dragging at the oldest candle can request an earlier page. Interrupted Tradovate requests retain completed pages and show the cause. Daily volume for CL and other native futures uses the verified trading date.
 - Native continuous futures can page using a separate historical calendar. Request logs record the verified hours, raw downloads and available adjusted bars.
-- Charts switch between raw prices and prices adjusted using same-day daily closes. The chart reports gaps in verified closes. Time-axis markers show the trading date and both delivery months.
+- Charts switch between raw prices and prices adjusted using same-day daily closes. The chart reports gaps in verified closes.
 - Pine and replay share dated market data and the rollover ledger. Replay applies evidence as available at its clock time and matches simulated orders against the corresponding raw contracts.
 - Tradovate stores confirmed dated candles and continuous segments on disk. Charts can show cached history while the app confirms the current month and fills gaps. Pine results stay in memory.
 - Late candles and OHLCV corrections update continuous charts, aggregated periods, and affected Pine dependencies. An individual ledger entry can be revalidated, and replay keeps its raw-history revision consistent.

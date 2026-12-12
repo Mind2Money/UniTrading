@@ -156,7 +156,7 @@ fun TradingChart(
         if (saved == null && viewKey != seriesViewKey) views?.view(seriesViewKey) else saved
     }
     var restoring by remember(marketDataSource, viewKey, replayRunKey) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null && (candles.isEmpty() ||
-        instrument.nativeContinuous != null && it.edgeTimeMs < candles.first().timeMs && chrome.onNeedEarlierHistory != null) }) }
+        instrument.nativeContinuous != null && it.edgeTimeMs < candles.first().timeMs && chrome.onRestoreHistory != null) }) }
     var viewport by remember(marketDataSource, viewKey, replayRunKey) { mutableStateOf(savedView?.viewport(candles, rangeBars) ?: ChartViewport(count = shownCount[0])) }
     // A price axis set by hand comes back only with a view of the past: a view on the newest bar opens on the automatic
     // axis, centred on the current price, since the price has usually moved away from where the kept axis was.
@@ -307,10 +307,6 @@ fun TradingChart(
             tradingDayDividerSlots(candles, range, instrument.symbol, chrome.regularSession)
         else emptyList()
     }
-    val rollSlots = remember(candles, range, timeframe, rangeBars != null, chrome.nativeRolls) {
-        if (rangeBars == null) nativeRollMarkerSlots(candles, range, timeframe, chrome.nativeRolls)
-        else emptyMap()
-    }
     val heikinCache = remember(marketDataSource, viewKey) { HeikinAshiCache() }
     val displayCandles = remember(candles, chrome.chartStyle, heikinCache) {
         if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) heikinCache.update(candles) else candles
@@ -320,7 +316,9 @@ fun TradingChart(
     val beforeSharedWindow = oldestTime != null && sharedWindow != null &&
         (sharedWindow.end <= oldestTime || syncedDateRange && sharedWindow.start < oldestTime)
     LaunchedEffect(chrome.onNeedEarlierHistory, plotViewport.offset, range.first, oldestTime, beforeSharedWindow) {
-        if (beforeSharedWindow || plotViewport.offset > 0.0 && range.first <= maxOf(5, (plotViewport.count / 4).toInt())) {
+        val ordinaryPan = chrome.onRestoreHistory == null && plotViewport.offset > 0.0 &&
+            range.first <= maxOf(5, (plotViewport.count / 4).toInt())
+        if (beforeSharedWindow || ordinaryPan) {
             oldestTime?.let { chrome.onNeedEarlierHistory?.invoke(it) }
         }
     }
@@ -735,11 +733,15 @@ fun TradingChart(
         viewport = reconciledViewport
         val edge = restoring?.edgeTimeMs
         val earliest = candles.firstOrNull()?.timeMs
-        if (edge != null && earliest != null && edge < earliest && instrument.nativeContinuous != null &&
-            chrome.onNeedEarlierHistory != null) chrome.onNeedEarlierHistory.invoke(earliest)
-        else if (candles.isNotEmpty()) restoring = null
+        if (earliest != null && (edge == null || edge >= earliest || chrome.onRestoreHistory == null)) restoring = null
         previousCandles = candles
         previousRangeBars = rangeBars.orEmpty()
+    }
+    val restoreHistory by rememberUpdatedState(chrome.onRestoreHistory)
+    LaunchedEffect(viewKey, restoring?.edgeTimeMs, chrome.onRestoreHistory != null) {
+        val view = restoring ?: return@LaunchedEffect
+        val edge = view.edgeTimeMs ?: return@LaunchedEffect
+        restoreHistory?.invoke(edge, kotlin.math.ceil(view.count).toInt())
     }
     LaunchedEffect(chrome.lockedCrosshairTime) { if (chrome.lockedCrosshairTime == null) lockedRangeBar = null }
     // Kept as it changes, for when this series is shown again; a view still waiting for its bars is not replaced meanwhile.
@@ -1556,17 +1558,6 @@ fun TradingChart(
                         drawText(tip, topLeft = Offset(tipLeft + labelPadding, tipTop + labelPadding))
                     }
                 }
-                if (rollSlots.isNotEmpty()) with(density) {
-                    val start = plotViewport.start(candles.size)
-                    val radius = nativeRollMarkerSize.toPx() / 2
-                    val adjustment = if (timeframe.seconds > Timeframe.DAY) .5 else 0.0
-                    for ((index, rolls) in rollSlots) {
-                        val x = left + (index - start + adjustment).toFloat() * step
-                        if (x in left..right && bottom >= top + 2 * radius) key(rolls.first().effectiveAt) {
-                            NativeRollMarker(rolls, Modifier.absoluteOffset(x = (x - radius).toDp(), y = (bottom - 2 * radius).toDp()))
-                        }
-                    }
-                }
                 if (actions.inlineDraftQuantity) orderTags.firstOrNull { it.line.preview && it.cells.any { cell -> cell.cell.action == LineAction.EditDraftQuantity } }
                     ?.cells?.firstOrNull { it.cell.action == LineAction.EditDraftQuantity }?.let { placed ->
                         Box(Modifier.offset(x = with(density) { placed.bounds.left.toDp() }, y = with(density) { placed.bounds.bottom.toDp() })) {
@@ -1896,6 +1887,7 @@ class ChartChrome(
     val onPineFootprintRequest: ((Boolean) -> Unit)? = null,
     /** The live chart requests the next page when the user pans near the oldest loaded candle. */
     val onNeedEarlierHistory: ((Long) -> Unit)? = null,
+    val onRestoreHistory: ((Long, Int) -> Unit)? = null,
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
     val synchronization: ChartPaneSynchronization? = null,
     val pineLibraries: Map<String, String> = emptyMap(),
@@ -1904,7 +1896,6 @@ class ChartChrome(
     val marketDataSource: BrokerPlugin? = null,
     val pineHistoryRevision: Long = 0,
     val pineHistoryVersions: PineHistoryVersions = PineHistoryVersions(),
-    val nativeRolls: List<FuturesRollBoundary> = emptyList(),
     /** Additional charts keep their viewport separate, even for the same instrument and interval. */
     val chartViewId: String? = null,
     /** A priced gesture must be attributable to the current real month on an adjusted chart. */

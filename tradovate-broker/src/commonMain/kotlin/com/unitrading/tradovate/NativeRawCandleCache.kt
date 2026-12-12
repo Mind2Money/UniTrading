@@ -210,12 +210,14 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                 val newPrefix = !refresh && downloadedUntil <= minOf(firstBar, firstCoverage)
                 changes.record(before, after, candles, removed, publishedThrough(key), newPrefix = newPrefix)
             }
-            if (!refresh && saved.coverage.isEmpty()) {
+            val localOnly = currentCoroutineContext()[NativeChartBudget]?.localOnly == true
+            if (!localOnly && !refresh && saved.coverage.isEmpty()) {
                 val migrated = migrate(key, cache, calendar, span, time)
                 recordRead(saved, migrated, migrated.candles, emptySet(), span.end)
                 saved = migrated
             }
             val gaps = if (refresh) listOf(span) else rawMissingSpans(span, saved.coverage)
+            var wireCoverage = emptyList<CandleHistorySpan>()
             val cached = saved.candles.inSpan(span)
             var rows = cached.filter { confirmed(key, calendar, it, time) }
             trace?.let { it.calendarFiltered += cached.count { session(key, calendar, it) == null } }
@@ -228,6 +230,7 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
             var downloadedBars = 0
             try {
                 for (gap in gaps) {
+                    if (localOnly) { complete = false; break }
                     val staged = if (refresh) null else staged(key, gap, time)
                     val response = try { staged ?: trace.timed("rawNetwork") { download(contract, frame, gap.start, gap.end) } }
                     catch (cancel: CancellationException) { throw cancel }
@@ -261,7 +264,11 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                             saved.candles.atTime(stamp)?.let { confirmed(key, calendar, it, time) } == true
                     }
                     val sameSource = marketHost() == key.marketHost
-                    val verified = response.cacheable && sameSource && (valid.isNotEmpty() || removed.isNotEmpty())
+                    val provedStart = if (response.cacheable) gap.start
+                        else response.verifiedCoverage.lastOrNull { it.end >= verifiedEnd }?.start?.coerceAtLeast(gap.start) ?: verifiedEnd
+                    val verified = sameSource && provedStart < verifiedEnd && (valid.isNotEmpty() || removed.isNotEmpty())
+                    if (sameSource && provedStart < verifiedEnd) wireCoverage += CandleHistorySpan(provedStart, verifiedEnd)
+                    if (provedStart > gap.start) complete = false
                     if (sameSource && (verified || response.status == HistoricalRangeStatus.PARTIAL)) {
                         rows = mergeCandleHistory(rows, valid.filter { it.timeMs < unconfirmedAt && it.timeMs !in saved.removedBarTimes })
                     }
@@ -270,9 +277,9 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
                         try {
                             if (verifiedEnd > gap.start) {
                                 withContext(NonCancellable) {
-                                    val accepted = valid.filter { it.timeMs < verifiedEnd }
+                                    val accepted = valid.filter { it.timeMs in provedStart until verifiedEnd }
                                     val persisted = trace.timed("rawDiskWrite") { cache.saveVerifiedRanges(key.series, accepted,
-                                        listOf(CandleHistorySpan(gap.start, verifiedEnd)), removed, time) }
+                                        listOf(CandleHistorySpan(provedStart, verifiedEnd)), removed, time) }
                                     if (persisted != null) {
                                         recordRead(saved, persisted, accepted, removed, verifiedEnd)
                                         saved = persisted
@@ -297,13 +304,19 @@ internal class NativeRawCandleCache(private val store: CandleCacheStore, private
             val stats = HistoricalRequestStatistics(requests, largestReply, cachedBars, downloadedBars)
             val status = if (complete && rows.isNotEmpty()) HistoricalRangeStatus.COMPLETE
                 else if (rows.isNotEmpty()) HistoricalRangeStatus.PARTIAL else HistoricalRangeStatus.RETRY
-            val diskStamp = if (trackDiskIdentity && persistedComplete && status == HistoricalRangeStatus.COMPLETE) stamp(key, cache) else null
+            val diskStamp = if (trackDiskIdentity && persistedComplete && rows.isNotEmpty()) stamp(key, cache) else null
             val diskCoverage = if (diskStamp == null) emptyList() else saved.coverage.mapNotNull {
                 val start = maxOf(span.start, it.start)
                 val end = minOf(span.end, it.end)
                 if (start < end) CandleHistorySpan(start, end) else null
             }
-            NativeRawSlice(HistoricalRangeResult(rows, warning, status == HistoricalRangeStatus.COMPLETE && persistedComplete, stats, status = status),
+            val coverage = joinedHistorySpans((saved.coverage + wireCoverage).mapNotNull {
+                val begin = maxOf(span.start, it.start)
+                val end = minOf(span.end, it.end)
+                if (begin < end) CandleHistorySpan(begin, end) else null
+            })
+            NativeRawSlice(HistoricalRangeResult(rows, warning, status == HistoricalRangeStatus.COMPLETE && persistedComplete, stats,
+                status = status, verifiedCoverage = coverage),
                 "${key.provenance}:${saved.sourceRevision}:${rows.hashCode()}", diskStamp, diskCoverage)
         }
     }

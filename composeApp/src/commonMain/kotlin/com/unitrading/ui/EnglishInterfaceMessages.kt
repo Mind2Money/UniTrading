@@ -8,6 +8,7 @@ private val coreMessages = """
 官方连续参考历史 · 混合 B-ADJ	Official reference history · Hybrid B-ADJ
 官方连续参考历史 · 券商返回价	Official reference history · Broker prices
 已核实实际月份	Verified dated contracts
+已达到本次历史读取预算	History request reached its current budget
 最早已加载	Earliest loaded
 当前主力已核实	Current contract verified
 当前主力待核实	Current contract awaiting verification
@@ -553,11 +554,7 @@ Range K 暂不支持 RTH，请先切换时间周期。	Range charts use electron
 图表类型：{0}	Chart style: {0}
 已选择	Selected
 {0}年{1}月	{0}-{1}
-合约换月	Contract rollover
 日期	Date
-来自合约	From contract
-到达合约	To contract
-合约换月 {0}，{1}至{2}	Contract rollover {0}, {1} to {2}
 · 打开下单栏填写 SL	· Opens order panel for SL
 · 开仓自动附加 {0}	· Entry attaches {0}
 一键推保本	Move to breakeven

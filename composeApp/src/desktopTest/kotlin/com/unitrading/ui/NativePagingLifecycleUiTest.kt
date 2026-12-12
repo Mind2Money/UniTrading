@@ -192,6 +192,12 @@ class NativePagingLifecycleUiTest {
         assertEquals(1, events.count { it.field("loaderCreated") == "true" })
         assertEquals(1, events.count { it.field("loaderDisposed") == "true" })
         assertEquals("chart_identity_changed", events.single { it.field("event") == "cancelled" }.field("cancellationReason"))
+        val returning = compose.onNodeWithTag("symbol-$symbol")
+        if (!returning.isDisplayed()) compose.onNodeWithTag("nav-0").performClick()
+        returning.performClick()
+        checkChart(november, currentPrice)
+        assertEquals(6, pending.size, "switching back must not request any already retained historical page")
+        assertTrue(logs().none { it.field("event") == "loaderDisposed" && it.field("reason") == "history_coverage_changed" })
         println("OFFLINE_CHART_PAGING $symbol $mode " + JsonArray(events))
     }
 }

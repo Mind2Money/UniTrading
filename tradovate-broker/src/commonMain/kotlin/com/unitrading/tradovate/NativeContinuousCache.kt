@@ -38,8 +38,28 @@ internal data class NativeCacheBlock(val digest: String, val source: DatedFuture
     val l1Stamp: String, val calendarStamp: String, val count: Int, val bytes: Int, val adjustment: Long?)
 
 @Serializable
+internal data class NativeCachedReference(val symbol: String, val anchor: BrokerFuturesId, val fingerprint: String,
+    val span: CandleHistorySpan, val appliedOffset: Long, val observedAt: Long) {
+    fun merge(other: NativeCachedReference): NativeCachedReference? =
+        if (symbol != other.symbol || fingerprint != other.fingerprint || anchor != other.anchor ||
+            appliedOffset != other.appliedOffset) null else copy(
+            span = CandleHistorySpan(minOf(span.start, other.span.start), maxOf(span.end, other.span.end)))
+}
+
+internal fun NativeFuturesHistory.cachedReference(frame: Timeframe, at: Long): NativeCachedReference? {
+    val prefix = official ?: return null
+    val first = prefix.bars.firstOrNull() ?: return null
+    val last = prefix.bars.last()
+    val offset = timeline.priceBasis(records, NativeFuturesMode.BACK_ADJUSTED, at).offset(prefix.anchor) ?: return null
+    return NativeCachedReference(prefix.symbol, prefix.anchor, prefix.fingerprint,
+        CandleHistorySpan(nativeBucketStart(frame, first.candle.timeMs, first.tradingDate, first.sessionOpen),
+            nativeBucketStart(frame, last.candle.timeMs, last.tradingDate, last.sessionOpen) + 1),
+        checkedAdd(prefix.bridgeOffset, offset), prefix.observedAt)
+}
+
+@Serializable
 internal data class NativeCachedPreview(val mode: String, val until: Long, val candles: List<Candle>,
-    val priceBasis: BrokerFuturesId, val ledger: String)
+    val priceBasis: BrokerFuturesId, val ledger: String, val reference: NativeCachedReference? = null)
 
 @Serializable
 internal data class NativeCacheRoll(val old: Long, val next: Long, val effective: Long, val tradingDate: Long, val fingerprint: String)
@@ -80,7 +100,13 @@ internal class NativeContinuousCache(private val store: CandleCacheStore, privat
     fun preview(index: NativeCacheIndex, mode: NativeFuturesMode, now: Long): NativeCachedPreview? =
         listOfNotNull(index.preview, index.alternatePreview).firstOrNull { p -> p.mode == mode.name && p.priceBasis == index.active.broker && p.ledger == index.ledger &&
             p.candles.size in 1..NATIVE_PREVIEW_BARS && p.until in 0..now &&
-            validRows(p.candles, CandleHistorySpan(0, p.until + 1)) }
+            validRows(p.candles, CandleHistorySpan(0, p.until + 1)) &&
+            p.reference?.let { ref ->
+                ref.symbol == FuturesProductRegistry[index.active.product.root]?.spec?.officialHistorySymbol &&
+                    ref.anchor.productId == p.priceBasis.productId && ref.anchor.brokerId == index.series.broker &&
+                    ref.fingerprint.isDigest() && ref.span.valid() && ref.span.start <= p.candles.last().timeMs &&
+                    ref.span.end > p.candles.first().timeMs && ref.observedAt <= now
+            } != false }
 
     suspend fun read(cycle: NativeCacheCycle, owner: DatedFuturesContract, span: CandleHistorySpan, stamp: String?,
         calendar: FuturesExchangeCalendar): NativeCacheRead {
@@ -105,7 +131,8 @@ internal class NativeContinuousCache(private val store: CandleCacheStore, privat
     }
 
     suspend fun commit(cycle: NativeCacheCycle, history: NativeFuturesHistory, mode: NativeFuturesMode, now: Long,
-        recent: List<Candle>? = null, authoritative: List<FuturesRollRecord> = history.records, current: () -> Boolean) {
+        recent: List<Candle>? = null, authoritative: List<FuturesRollRecord> = history.records,
+        alternate: List<Candle>? = null, reference: NativeCachedReference? = null, current: () -> Boolean) {
         val active = history.timeline.observedContract(now) ?: return
         val series = cycle.series
         if (!active.validFor(series)) return
@@ -165,26 +192,34 @@ internal class NativeContinuousCache(private val store: CandleCacheStore, privat
                 bytes <= maxBytes
             }.asReversed()
             val lastSource = history.sourceBars.lastOrNull()?.candle?.timeMs ?: -1
-            val last = if (recent != null) lastSource else maxOf(lastSource, previous?.lastCompleted ?: -1)
-            val preview = recent?.takeLast(NATIVE_PREVIEW_BARS)?.takeIf { it.isNotEmpty() && last >= 0 }?.let {
-                NativeCachedPreview(mode.name, last, it, active.broker, fingerprint)
-            } ?: previous?.preview?.takeIf { p ->
-                if (p.priceBasis != active.broker) false
-                else if (p.ledger == fingerprint) true
-                else {
-                    val first = p.candles.first().timeMs
-                    fun affectsPreview(cut: NativeCacheRoll) = (if (series.sourceFrame.isDaily) cut.tradingDate else cut.effective) >= first
-                    (history.coverage?.end ?: Long.MAX_VALUE) <= first &&
-                        previous.applied.filter(::affectsPreview) == applied.filter(::affectsPreview)
-                }
-            }?.copy(ledger = fingerprint)
+            val last = maxOf(lastSource, previous?.lastCompleted ?: -1, recent?.lastOrNull()?.timeMs ?: -1)
+            fun freshPreview(mode: NativeFuturesMode, rows: List<Candle>?): NativeCachedPreview? {
+                val candles = rows?.takeLast(NATIVE_PREVIEW_BARS)?.takeIf { it.isNotEmpty() } ?: return null
+                val official = reference?.takeIf { it.span.end > candles.first().timeMs && it.span.start <= candles.last().timeMs }
+                return NativeCachedPreview(mode.name, maxOf(last, candles.last().timeMs), candles, active.broker, fingerprint,
+                    if (mode == NativeFuturesMode.UNADJUSTED) official?.copy(appliedOffset = 0) else official)
+            }
+            fun savedPreview(p: NativeCachedPreview): NativeCachedPreview? {
+                if (p.priceBasis != active.broker) return null
+                // A page repair changes an intersecting snapshot. A disjoint prefix does not.
+                val first = p.candles.first().timeMs
+                val end = p.candles.last().timeMs + 1
+                val repaired = history.coverage?.let { it.start < end && it.end > first } == true &&
+                    (cycle.damagedChunks.isNotEmpty() || cycle.changedStamps.isNotEmpty())
+                if (repaired) return null
+                fun affectsPreview(cut: NativeCacheRoll) = (if (series.sourceFrame.isDaily) cut.tradingDate else cut.effective) >= first
+                return if (p.ledger == fingerprint || (history.coverage?.end ?: Long.MAX_VALUE) <= first &&
+                    previous?.applied.orEmpty().filter(::affectsPreview) == applied.filter(::affectsPreview)) p.copy(ledger = fingerprint)
+                else null
+            }
+            val otherMode = if (mode == NativeFuturesMode.UNADJUSTED) NativeFuturesMode.BACK_ADJUSTED else NativeFuturesMode.UNADJUSTED
+            val previews = listOfNotNull(freshPreview(mode, recent), freshPreview(otherMode, alternate)) +
+                listOfNotNull(previous?.preview, previous?.alternatePreview).mapNotNull(::savedPreview)
+            val preview = previews.firstOrNull { it.mode == mode.name } ?: previews.firstOrNull()
             val manifest = NativeCacheIndex(CACHE_SCHEMA, series, "DAILY_CLOSE", cachePolicy(series), active, fingerprint, blocks,
                 joinedHistorySpans(blocks.map { it.span }),
                 joinedHistorySpans(previous?.missing.orEmpty().flatMap { rawMissingSpans(it, blocks.map { block -> block.span }) } + history.missing).takeLast(128),
-                last, preview, applied, listOfNotNull(previous?.preview, previous?.alternatePreview).firstOrNull {
-                    it.mode != preview?.mode && it.priceBasis == active.broker && it.ledger == fingerprint &&
-                        (it.until == last || it.until < last && cycle.changedStamps.isEmpty())
-                })
+                last, preview, applied, previews.firstOrNull { it.mode != preview?.mode })
             if (manifest == previous && cycle.damagedChunks.isEmpty()) {
                 currentCoroutineContext()[NativeHistoryTrace]?.outcome = "CONTINUOUS_CACHE_ALREADY_CURRENT"
                 return

@@ -18,11 +18,27 @@ interface NativeContinuousMarket {
     fun nativeChartSnapshot(symbol: String, frame: Timeframe, mode: NativeFuturesMode): NativeChartSnapshot? = null
     /** Current basis, also available during a temporary chart rebuild. */
     fun nativeHistoryVersion(symbol: String): NativeHistoryVersion? = null
+    fun nativeChartHistoryVersion(symbol: String, frame: Timeframe): NativeHistoryVersion? = nativeHistoryVersion(symbol)
     /** Read-only chart seeding while the saved workspace's market symbol is being restored. */
     fun prepareNativeChartPreview(symbol: String, frame: Timeframe) {}
+    suspend fun nativeChartPage(symbol: String, frame: Timeframe, from: Long, until: Long,
+        demand: NativeChartDemand, targetBars: Int = NATIVE_HISTORY_PAGE_BARS): HistoricalRangeResult =
+        (this as? BrokerPlugin)?.historicalRange(symbol, frame, from, until) ?: HistoricalRangeResult(emptyList())
+    suspend fun nativeRestoreViewport(symbol: String, frame: Timeframe, at: Long, visibleBars: Int): HistoricalRangeResult =
+        HistoricalRangeResult(emptyList())
+    fun nativeChartPriceShift(symbol: String, frame: Timeframe, before: NativeHistoryPriceBasis,
+        after: NativeHistoryPriceBasis, start: Long, end: Long): Long? = null
+    fun nativeChartRepairRange(symbol: String, frame: Timeframe, before: NativeHistoryPriceBasis,
+        after: NativeHistoryPriceBasis, from: Long, until: Long): CandleHistorySpan? = null
     suspend fun nativeRollRecords(symbol: String): List<FuturesRollRecord> = emptyList()
     suspend fun nativeRevalidateRoll(symbol: String, effectiveAt: Long): FuturesRollRecord? = null
     suspend fun nativeHistory(symbol: String, frame: Timeframe, from: Long, until: Long, includeRetired: Boolean = false): NativeFuturesHistory? = null
+}
+
+const val NATIVE_HISTORY_PAGE_BARS = 512
+
+enum class NativeChartDemand {
+    FIRST_VISIBLE, DEFAULT_HISTORY, LEFT_PAGE, LIVE_GAP, PINE_WARMUP, VIEWPORT_RESTORE, PRICE_REPAIR
 }
 
 /** Market history versions change independently of live ticks and the order-confirmation route token. */
@@ -38,9 +54,10 @@ data class NativeHistoryVersion(
     val marketSource: String? = null,
     val coverageStart: Long? = null,
     val cachedThrough: Long? = null,
+    val projectionLedgerRevision: Long? = null,
 ) {
     fun priceBasis() = NativeHistoryPriceBasis(seriesId, marketSource, rollGeneration,
-        historyRevision, ledgerRevision, adjustmentMode)
+        historyRevision, projectionLedgerRevision ?: ledgerRevision, adjustmentMode)
 }
 
 /** Coverage can grow while a chart session and its existing price projection are still valid. */
@@ -50,7 +67,10 @@ data class NativeHistoryPriceBasis(val seriesId: String, val marketSource: Strin
 data class NativeDisplayedHistory(val earliest: Long, val officialSymbol: String? = null,
     val cached: Boolean = false, val referenceCutoff: Long? = null)
 
-data class NativeChartSnapshot(val version: NativeHistoryVersion, val candles: List<Candle>, val notice: String? = null) {
+enum class NativeChartCacheOrigin { MEMORY, DISK }
+
+data class NativeChartSnapshot(val version: NativeHistoryVersion, val candles: List<Candle>, val notice: String? = null,
+    val defaultHistoryReady: Boolean = true, val cacheOrigin: NativeChartCacheOrigin? = null) {
     val sourceRevisionFingerprint get() = version.sourceRevisionFingerprint
 }
 

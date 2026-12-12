@@ -104,12 +104,10 @@ private class CandleSnapshotKey(private val candles: List<Candle>) {
     override fun equals(other: Any?) = other is CandleSnapshotKey && candles === other.candles
     override fun hashCode() = 0
 }
-private class SessionResult(val candles: List<Candle>, val notice: String?, val version: NativeHistoryVersion? = null)
+private class SessionResult(val candles: List<Candle>, val notice: String?, val version: NativeHistoryVersion? = null,
+    val defaultHistoryReady: Boolean = true, val cacheOrigin: NativeChartCacheOrigin? = null)
 private data class TabHistoryKey(val symbol: String, val timeframe: Timeframe, val regular: Boolean, val revision: Long,
     val nativeVersion: NativeHistoryVersion?)
-
-private data class ChartHistoryIdentity(val feed: BrokerPlugin, val symbol: String, val timeframe: Timeframe,
-    val regular: Boolean, val resetRevision: Long)
 
 private class OpenChartData(val pine: ChartPineState) {
     var history: Pair<ChartHistoryIdentity, DesktopOlderHistory>? = null
@@ -139,7 +137,7 @@ private fun displayedChartHistory(feed: BrokerPlugin, symbol: String, timeframe:
         val mode = if ((backAdjusted ?: native?.nativeStatus(symbol)?.backAdjusted) == true)
             NativeFuturesMode.BACK_ADJUSTED else NativeFuturesMode.UNADJUSTED
         val snapshot = native?.nativeChartSnapshot(symbol, source, mode)
-        if (snapshot != null) SessionResult(snapshot.candles, snapshot.notice, snapshot.version)
+        if (snapshot != null) SessionResult(snapshot.candles, snapshot.notice, snapshot.version, snapshot.defaultHistoryReady, snapshot.cacheOrigin)
         else SessionResult(feed.history(symbol, source), native?.nativeChartNotice(symbol, source))
     }
     if (!regular || current.version?.ready == false && current.version.cachedThrough == null) return current
@@ -148,10 +146,10 @@ private fun displayedChartHistory(feed: BrokerPlugin, symbol: String, timeframe:
             val (bars, notice) = withContext(Dispatchers.Default) {
                 chartSessionCandles(current.candles, symbol, timeframe, true) { coroutineContext.ensureActive() }
             }
-            value = SessionResult(bars, notice, current.version)
+            value = SessionResult(bars, notice, current.version, current.defaultHistoryReady, current.cacheOrigin)
         }
         if (result.version != current.version) SessionResult(emptyList(), "正在重建常规时段行情", current.version?.copy(ready = false))
-        else SessionResult(result.candles, current.notice ?: result.notice, result.version)
+        else SessionResult(result.candles, current.notice ?: result.notice, result.version, current.defaultHistoryReady, current.cacheOrigin)
     }
 }
 
@@ -683,6 +681,7 @@ private fun TradingScreenContent(runtime: TradingRuntime, login: TradovateLogin?
         val pineCrossRequests = remember(chartFeed) { mutableStateMapOf<String, Set<Pair<String, Timeframe>>>() }
         val pineWarmupLimits = remember(chartFeed) { mutableStateMapOf<String, Int>() }
         val pineFootprintCharts = remember(chartFeed) { mutableStateMapOf<String, Boolean>() }
+        val chartSeries = runtime.chartSeries
         val openChartData = remember(chartFeed) { mutableMapOf<String, OpenChartData>() }
         val openChartIds = (listOf(MAIN_CHART) + chartOrder).flatMap(::splitIds).toSet()
         LaunchedEffect(chartFeed, openChartIds) {
@@ -1650,13 +1649,18 @@ private fun TradingScreenContent(runtime: TradingRuntime, login: TradovateLogin?
                     }
                     val historyKey = TabHistoryKey(shownInstrument.symbol, shownTimeframe, regularSession, resetRevision,
                         sessionResult.version)
-                    val pageKey = ChartHistoryIdentity(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, resetRevision)
                     val historyReady = sessionResult.version?.ready != false
                     val continuous = nativeMarket?.takeIf { nativeFuturesProduct(shownInstrument.symbol) != null }
+                    val pageKey = ChartHistoryIdentity(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, resetRevision,
+                        chartPreferences.nativeFuturesMode.takeIf { continuous != null })
                     val olderHistory = if (rangeBars != null) null else remember(chartData, pageKey) {
                         chartData.history?.takeIf { it.first == pageKey }?.second
                             ?: DesktopOlderHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, scope,
-                                useCache = cacheProvider == CandleCacheProvider.TRADOVATE && nativeFuturesProduct(shownInstrument.symbol) == null,
+                                useCache = cacheProvider == CandleCacheProvider.TRADOVATE && continuous == null,
+                                fetchRange = { frame, from, until ->
+                                    continuous?.nativeChartPage(shownInstrument.symbol, frame, from, until, NativeChartDemand.LEFT_PAGE)
+                                        ?: chartFeed.historicalRange(shownInstrument.symbol, frame, from, until)
+                                },
                                 writeCache = { span, bars, regular ->
                                     runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
                                         chartFeed.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
@@ -1664,12 +1668,21 @@ private fun TradingScreenContent(runtime: TradingRuntime, login: TradovateLogin?
                                 }, barLimit = if (continuous == null) Int.MAX_VALUE else runtime.candleCacheSettings.maximum,
                                 native = continuous?.let { market ->
                                     NativePagingFeed("$chartId/$chartSourceId/${shownInstrument.symbol}/${shownTimeframe.id}/$regularSession/$resetRevision",
-                                        version = { market.nativeHistoryVersion(shownInstrument.symbol) }) { event ->
+                                        version = { market.nativeChartHistoryVersion(shownInstrument.symbol, chartSessionSource(shownInstrument.symbol, shownTimeframe, regularSession)) },
+                                        shared = chartSeries.series(pageKey),
+                                        restore = { at, bars -> market.nativeRestoreViewport(shownInstrument.symbol, shownTimeframe, at, bars) },
+                                        priceShift = { before, after, start, end ->
+                                            market.nativeChartPriceShift(shownInstrument.symbol, shownTimeframe, before, after, start, end)
+                                        },
+                                        repairRange = { before, after, start, end ->
+                                            market.nativeChartRepairRange(shownInstrument.symbol, shownTimeframe, before, after, start, end)
+                                        }) { event ->
                                         scope.launch(start = CoroutineStart.UNDISPATCHED) { runtime.recordNativeChartPaging(event) }
                                     }
                                 })
                     }
                     SideEffect {
+                        chartSeries.invalidate(chartFeed, shownInstrument.symbol, resetRevision)
                         if (chartData.history?.second !== olderHistory) {
                             chartData.history?.second?.dispose(if (rangeBars != null) "range_mode" else "chart_identity_changed")
                             chartData.history = olderHistory?.let { pageKey to it }
@@ -1681,6 +1694,10 @@ private fun TradingScreenContent(runtime: TradingRuntime, login: TradovateLogin?
                         olderHistory?.older, displayedVersion) {
                         olderHistory?.displayed(sessionResult.candles, sessionResult.version) ?: sessionResult.candles
                     }
+                    val memoryOnOpen = remember(olderHistory) {
+                        shownCandles.isNotEmpty() && (sessionResult.cacheOrigin == NativeChartCacheOrigin.MEMORY || olderHistory?.older?.isNotEmpty() == true)
+                    }
+                    val diskOnOpen = remember(olderHistory) { sessionResult.cacheOrigin == NativeChartCacheOrigin.DISK }
                     val firstPaintStarted = remember(olderHistory) { TimeSource.Monotonic.markNow() }
                     var firstPaintLogged by remember(olderHistory) { mutableStateOf(false) }
                     LaunchedEffect(olderHistory, shownCandles.isNotEmpty()) {
@@ -1691,17 +1708,20 @@ private fun TradingScreenContent(runtime: TradingRuntime, login: TradovateLogin?
                                 put("event", "nativeFirstChartFrame")
                                 put("symbol", shownInstrument.symbol); put("timeframe", shownTimeframe.id)
                                 put("bars", shownCandles.size); put("durationUs", firstPaintStarted.elapsedNow().inWholeMicroseconds)
-                                put("cached", displayedVersion?.cachedThrough != null)
+                                put("memoryHit", memoryOnOpen)
+                                put("diskSnapshotHit", diskOnOpen || sessionResult.cacheOrigin == NativeChartCacheOrigin.DISK)
                             })
                         }
                     }
                     val pineVersions = PineHistoryVersions(displayedVersion,
                         localSecurity.mapNotNull { (period, value) -> value.version?.let { period to it } }.toMap(),
                         crossSecurity.mapNotNull { (target, value) -> value.version?.let { target to it } }.toMap())
-                    val pineWarmup = rememberPineWarmup(chartFeed.takeIf { sourceMarket.connected &&
+                    val pineWarmup = rememberPineWarmup(chartFeed.takeIf { sourceMarket.connected && sessionResult.defaultHistoryReady &&
                         displayedVersion?.priceBasis() == sessionResult.version?.priceBasis() }?.let { it to historyKey },
                         shownInstrument.symbol, shownTimeframe, regularSession, pineWarmupLimits[chartId] ?: 0, shownCandles, chartData.warmup) { frame, from, until ->
-                        chartFeed.historicalRange(shownInstrument.symbol, frame, from, until)
+                        continuous?.fetchNativePineWarmup(shownInstrument.symbol, frame, from, until,
+                            (pineWarmupLimits[chartId] ?: 0) - shownCandles.size)
+                            ?: chartFeed.historicalRange(shownInstrument.symbol, frame, from, until)
                     }
                     val pineTape = if (active && pineFootprintCharts[chartId] == true) chartFeed.orderFlow?.collectAsState()?.value else null
                     val requestOlder = remember(olderHistory, olderRange, recentRange, sessionResult.notice, historyReady) {
@@ -1837,17 +1857,21 @@ private fun TradingScreenContent(runtime: TradingRuntime, login: TradovateLogin?
                             },
                             historyNotice = rangeNotice ?: olderHistory?.notice,
                             onNeedEarlierHistory = requestOlder,
+                            onRestoreHistory = if (continuous == null || olderHistory == null) null else olderHistory::restore,
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
                             regularSession = regularSession,
                             marketDataSource = chartFeed,
                             pineHistoryRevision = resetRevision,
                             pineHistoryVersions = pineVersions,
-                            nativeRolls = nativeMarket?.nativeTimeline(shownInstrument.symbol)?.boundaries.orEmpty(),
-                            checkOrderPriceAt = shownInstrument.nativeContinuous?.takeIf { it.backAdjusted }?.let { shown ->
+                            checkOrderPriceAt = shownInstrument.nativeContinuous?.let { shown ->
                                 { time ->
                                     val active = nativeMarket?.nativeStatus(shownInstrument.symbol)?.active
-                                    val allowed = active == shown.active && nativeChartPriceUsesExecutionMonth(
-                                        nativeMarket?.nativeTimeline(shownInstrument.symbol), active, shownTimeframe, time)
+                                    val currentBasis = nativeMarket?.nativeHistoryVersion(shownInstrument.symbol)
+                                    val sameDisplayedBasis = currentBasis?.ready == true && displayedVersion?.ready == true &&
+                                        displayedVersion.priceBasis() == currentBasis.priceBasis()
+                                    val allowed = active != null && active == shown.active && sameDisplayedBasis &&
+                                        (!shown.backAdjusted || nativeChartPriceUsesExecutionMonth(
+                                            nativeMarket?.nativeTimeline(shownInstrument.symbol), active, shownTimeframe, time))
                                     if (!allowed) showNotice("请选择当前月份的未调整价格，或在下单面板确认实际合约后输入价格。", attention = true)
                                     allowed
                                 }

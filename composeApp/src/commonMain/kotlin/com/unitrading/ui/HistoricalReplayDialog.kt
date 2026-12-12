@@ -1378,7 +1378,6 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     replayAxisSession = "$recordId:$cellRegular",
                                     pineReplayTime = replayEnd,
                                     pineHistoryVersions = replayVersions,
-                                    nativeRolls = native?.timeline?.observedRolls(replayEnd).orEmpty(),
                                     pineSecurityFeeds = pineFeeds, pineReplayPartialFrames = pinePartial, pineUnavailableFrames = pineUnavailable,
                                     pineLibraries = pineLibraries,
                                     pineWarmup = pineWarmup,

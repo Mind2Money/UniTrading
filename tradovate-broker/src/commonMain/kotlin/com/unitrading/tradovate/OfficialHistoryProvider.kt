@@ -1,7 +1,9 @@
 package com.unitrading.tradovate
 
 import com.unitrading.broker.*
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.DateTimeUnit
@@ -10,6 +12,8 @@ import kotlinx.datetime.plus
 import kotlinx.datetime.minus
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 const val OFFICIAL_RAW_CACHE_PREFIX = "candles-v1-official-history-"
 internal const val OFFICIAL_HISTORY_LIMIT = "已到达券商当前可用历史起点。"
@@ -30,7 +34,8 @@ internal data class OfficialPriceBridge(val broker: String, val source: String, 
 private data class OfficialBlock(val span: CandleHistorySpan, val digest: String, val normalization: Long,
     val count: Int, val bytes: Int, val fetchedAt: Long)
 @Serializable
-private data class OfficialIndex(val basis: String, val blocks: List<OfficialBlock>)
+private data class OfficialIndex(val basis: String, val blocks: List<OfficialBlock>,
+    val limitBefore: Long? = null, val checkedAt: Long = 0L)
 
 internal data class HybridPrefix(val history: OfficialReferenceHistory?, val spans: List<CandleHistorySpan>,
     val end: Long, val status: HistoricalRangeStatus, val notice: String?, val cached: Int = 0)
@@ -58,6 +63,10 @@ internal class OfficialHistoryProvider(private val store: CandleCacheStore, priv
     private val fetch: suspend (String, Timeframe, Long, Long) -> HistoricalRangeResult,
     private val earlierExists: suspend (String, Timeframe, Long) -> Boolean?) {
     private val locks = Array(16) { Mutex() }
+    private data class Witness(val basis: String, val active: BrokerFuturesId?, val cohort: NativeChartBudget?,
+        val completed: TimeMark, val shift: Long?)
+    private val witnesses = Array(locks.size) { mutableMapOf<String, Witness>() }
+    private val bridges = Array(locks.size) { mutableMapOf<String, OfficialPriceBridge>() }
 
     private suspend inline fun <reified T> load(key: String): T? {
         val body = store.read(key) ?: return null
@@ -86,11 +95,14 @@ internal class OfficialHistoryProvider(private val store: CandleCacheStore, priv
         fun edge(day: FuturesExchangeSession) = if (frame.isDaily) nativeDateStamp(day.tradingDate) else day.opensAt
         if (from >= wantedEdge) return null
         val key = series.copy(frame = Timeframe.D1, sourceFrame = Timeframe.D1).manifestKey.replace("index-", "official-bridge-")
-        val lock = locks[(key.hashCode() and Int.MAX_VALUE) % locks.size]
-        return lock.withLock {
+        val stripe = (key.hashCode() and Int.MAX_VALUE) % locks.size
+        val requestedAt = TimeSource.Monotonic.markNow()
+        val budget = currentCoroutineContext()[NativeChartBudget]
+        val localOnly = budget?.localOnly == true
+        return locks[stripe].withLock {
             if (!current()) return@withLock null
             val product = directory.registry.contracts.first().broker.productId
-            val persisted = load<OfficialPriceBridge>(key)
+            val persisted = bridges[stripe][key] ?: load<OfficialPriceBridge>(key)?.also { bridges[stripe][key] = it }
             val saved = persisted?.takeIf { it.source == series.market && it.broker == series.broker &&
                 it.symbol == official && it.owner.product == owner.product && it.owner.broker.productId == product &&
                 it.owner.priceDecimals == owner.priceDecimals && it.owner.tickSize == owner.tickSize && it.specVersion == spec.specVersion &&
@@ -102,6 +114,7 @@ internal class OfficialHistoryProvider(private val store: CandleCacheStore, priv
             if (persisted != null && saved == null && persisted.source == series.market && persisted.owner.broker.productId == product &&
                 !timeline.priceBasis(records, NativeFuturesMode.BACK_ADJUSTED, now()).covers(persisted.owner.broker)) return@withLock null
             val bridge = saved ?: run {
+                if (localOnly) return@withLock null
                 val id = resolve(directory, official) ?: return@withLock null
                 val ref = cut?.referenceDate ?: first.tradingDate.minus(1, DateTimeUnit.DAY)
                 val tail = if (cut == null) minOf(historicalTradingDate(now()), boundaryDate.plus(12, DateTimeUnit.DAY)) else boundaryDate
@@ -126,7 +139,10 @@ internal class OfficialHistoryProvider(private val store: CandleCacheStore, priv
                 if (cut != null && (cal.sessions.firstOrNull { it.tradingDate > day } != next ||
                         cal.unknownTradingDates.any { it > day && it <= next.tradingDate })) return@withLock null
                 OfficialPriceBridge(series.broker, series.market, official, id, owner, day, next,
-                    native.getValue(sample.timeMs).close, samples, now(), cut != null, spec.specVersion).also { save(key, it, current) }
+                    native.getValue(sample.timeMs).close, samples, now(), cut != null, spec.specVersion).also {
+                    save(key, it, current)
+                    if (current()) bridges[stripe][key] = it
+                }
             }
             val until = minOf(end, edge(bridge.boundary), wantedEdge)
             if (from >= until) return@withLock null
@@ -159,70 +175,134 @@ internal class OfficialHistoryProvider(private val store: CandleCacheStore, priv
             val gaps = rawMissingSpans(wanted, joinedHistorySpans(spans))
             var status = HistoricalRangeStatus.COMPLETE
             var notice: String? = null
-            if (gaps.isNotEmpty()) {
-                if (resolve(directory, official) != bridge.officialId) return@withLock null
-                // Re-read the original reference observations before importing any new broker price basis.
-                val refStart = bridge.samples.first().timeMs
-                val refEnd = bridge.samples.last().timeMs + Timeframe.D1.millis
-                val check = fetch(official, Timeframe.D1, refStart, refEnd)
-                val stamps = bridge.samples.mapTo(mutableSetOf(), Candle::timeMs)
-                val nativeWitness = if (saved != null) {
-                    val cal = scopedNativeSessions(bridge.owner.product, directory.calendar, bridge.reference, bridge.reference)
-                    val ref = nativeDateStamp(bridge.reference)
-                    daily(bridge.owner, CandleHistorySpan(ref, ref + Timeframe.D1.millis), cal).singleOrNull { it.timeMs == ref }
-                } else null
-                val normalization = if ((nativeWitness == null || nativeWitness.close == bridge.nativeClose) &&
-                    check.status == HistoricalRangeStatus.COMPLETE)
-                    officialNormalization(bridge.samples, check.candles.filter { it.timeMs in stamps }) else null
-                if (normalization == null) { status = HistoricalRangeStatus.RETRY; notice = OFFICIAL_BASIS_CHANGED }
-                for (gap in gaps) {
-                    if (status != HistoricalRangeStatus.COMPLETE || !current()) break
-                    val pool = references.filter { it.count >= 3 }.ifEmpty { references }
-                    val adjacent = pool.minByOrNull { minOf(kotlin.math.abs(it.span.start - gap.end), kotlin.math.abs(it.span.end - gap.start)) }
-                    val old = adjacent?.let { block(it) }
-                    val witness = old?.let { if (it.first().timeMs >= gap.end) it.take(8) else it.takeLast(8) }
-                    if (adjacent != null && witness == null) { status = HistoricalRangeStatus.RETRY; notice = OFFICIAL_BASIS_CHANGED; break }
-                    val response = fetch(official, frame, gap.start, gap.end)
-                    if (response.status != HistoricalRangeStatus.COMPLETE || !clean(response.candles, gap)) {
-                        status = HistoricalRangeStatus.RETRY; notice = OFFICIAL_HISTORY_UNAVAILABLE; break
+            var limit = index?.limitBefore
+            var limitChecked = index?.checkedAt ?: 0L
+            val ended = budget != null && !localOnly && limit?.let { until <= it && now() - limitChecked in 0 until Timeframe.D1.millis } == true
+            if (gaps.isNotEmpty() && localOnly) status = HistoricalRangeStatus.PARTIAL
+            if (ended && gaps.isNotEmpty()) {
+                status = HistoricalRangeStatus.SOURCE_LIMIT
+                notice = OFFICIAL_HISTORY_LIMIT
+            }
+            if (gaps.isNotEmpty() && !localOnly && !ended) {
+                if (resolve(directory, official) != bridge.officialId) {
+                    status = HistoricalRangeStatus.RETRY
+                    notice = OFFICIAL_HISTORY_UNAVAILABLE
+                }
+                val active = timeline.observedContract(now())?.broker
+                val known = witnesses[stripe][key]?.takeIf {
+                    it.basis == basis && it.active == active &&
+                        ((budget != null && it.cohort === budget) || requestedAt.elapsedNow() >= it.completed.elapsedNow())
+                }
+                val normalization = when {
+                    status == HistoricalRangeStatus.RETRY -> null
+                    saved == null -> 0L
+                    known != null -> {
+                        currentCoroutineContext()[NativeHistoryTrace]?.sharedFlight = true
+                        known.shift
                     }
-                    if (response.candles.isEmpty()) {
-                        val atStart = earlierExists(official, frame, gap.end) == false
-                        status = if (atStart) HistoricalRangeStatus.SOURCE_LIMIT else HistoricalRangeStatus.RETRY
-                        notice = if (atStart) OFFICIAL_HISTORY_LIMIT else OFFICIAL_HISTORY_UNAVAILABLE
-                        break
-                    }
-                    if (witness != null) {
-                        val replay = fetch(official, frame, witness.first().timeMs, witness.last().timeMs + 1)
-                        if (replay.status != HistoricalRangeStatus.COMPLETE || officialNormalization(witness, replay.candles) != normalization) {
-                            status = HistoricalRangeStatus.RETRY; notice = OFFICIAL_BASIS_CHANGED; break
-                        }
-                    }
-                    val delta = requireNotNull(normalization)
-                    rows = mergeCandleHistory(rows, response.candles.map { it.shiftPrices(delta) })
-                    spans += gap
-                    val chunks = response.candles.chunked(1024)
-                    for ((i, chunk) in chunks.withIndex()) {
-                        val span = CandleHistorySpan(if (i == 0) gap.start else chunk.first().timeMs,
-                            chunks.getOrNull(i + 1)?.first()?.timeMs ?: gap.end)
-                        val body = Json.encodeToString(chunk)
-                        val digest = nativeCacheDigest(body)
-                        store.update(blobKey(digest)) { prior -> body.takeIf { current() && prior != body } }
-                        references += OfficialBlock(span, digest, delta, chunk.size, body.length, now())
+                    else -> {
+                        // A new independent request revalidates the daily reference; coalesced requests
+                        // still verify their own intraday overlap below.
+                        val refStart = bridge.samples.first().timeMs
+                        val refEnd = bridge.samples.last().timeMs + Timeframe.D1.millis
+                        val check = fetch(official, Timeframe.D1, refStart, refEnd)
+                        val stamps = bridge.samples.mapTo(mutableSetOf(), Candle::timeMs)
+                        val cal = scopedNativeSessions(bridge.owner.product, directory.calendar, bridge.reference, bridge.reference)
+                        val ref = nativeDateStamp(bridge.reference)
+                        val native = daily(bridge.owner, CandleHistorySpan(ref, ref + Timeframe.D1.millis), cal)
+                            .singleOrNull { it.timeMs == ref }
+                        if ((native == null || native.close == bridge.nativeClose) && check.status == HistoricalRangeStatus.COMPLETE)
+                            officialNormalization(bridge.samples, check.candles.filter { it.timeMs in stamps }) else null
                     }
                 }
-                if (references != index?.blocks.orEmpty() && current()) {
-                    var bytes = 0L
-                    val retained = references.sortedByDescending { it.fetchedAt }.filter { ref ->
-                        if (bytes + ref.bytes > 32L * 1024 * 1024) false else { bytes += ref.bytes; true }
+                witnesses[stripe][key] = Witness(basis, active, budget, TimeSource.Monotonic.markNow(), normalization)
+                if (normalization == null && status != HistoricalRangeStatus.RETRY) {
+                    status = HistoricalRangeStatus.RETRY
+                    notice = OFFICIAL_BASIS_CHANGED
+                }
+                try {
+                    for (gap in gaps) {
+                        if (status != HistoricalRangeStatus.COMPLETE || !current()) break
+                        val pool = references.filter { it.count >= 3 }.ifEmpty { references }
+                        val adjacent = pool.minByOrNull { minOf(kotlin.math.abs(it.span.start - gap.end), kotlin.math.abs(it.span.end - gap.start)) }
+                        val old = adjacent?.let { block(it) }
+                        val witness = old?.let { if (it.first().timeMs >= gap.end) it.take(8) else it.takeLast(8) }
+                        if (adjacent != null && witness == null) { status = HistoricalRangeStatus.RETRY; notice = OFFICIAL_BASIS_CHANGED; break }
+                        val canJoin = witness != null && budget != null && witness.first().timeMs >= gap.end &&
+                            witness.last().timeMs + 1 - gap.end <= 10 * frame.millis
+                        // Prove a distant overlap before the new range can consume the rest of this budget.
+                        val separateOverlapMatches = if (witness != null && !canJoin) {
+                            val check = fetch(official, frame, witness.first().timeMs, witness.last().timeMs + 1)
+                            check.status == HistoricalRangeStatus.COMPLETE && officialNormalization(witness, check.candles) == normalization
+                        } else true
+                        val queryEnd = if (canJoin) requireNotNull(witness).last().timeMs + 1 else gap.end
+                        val response = fetch(official, frame, gap.start, queryEnd)
+                        val requested = response.candles.filter { it.timeMs in gap.start until gap.end }
+                        val suffix = response.verifiedCoverage.lastOrNull { it.end >= gap.end }?.start?.coerceAtLeast(gap.start)
+                        val covered = when {
+                            response.status == HistoricalRangeStatus.COMPLETE -> gap
+                            suffix != null && suffix < gap.end -> CandleHistorySpan(suffix, gap.end)
+                            else -> null
+                        }
+                        if (covered == null || !clean(response.candles, CandleHistorySpan(gap.start, queryEnd))) {
+                            status = HistoricalRangeStatus.RETRY
+                            notice = OFFICIAL_HISTORY_UNAVAILABLE
+                            break
+                        }
+                        if (requested.isEmpty()) {
+                            val atStart = response.status == HistoricalRangeStatus.COMPLETE &&
+                                earlierExists(official, frame, gap.end) == false
+                            status = if (atStart) HistoricalRangeStatus.SOURCE_LIMIT else HistoricalRangeStatus.RETRY
+                            notice = if (atStart) OFFICIAL_HISTORY_LIMIT else OFFICIAL_HISTORY_UNAVAILABLE
+                            if (atStart && budget != null) {
+                                limit = gap.end
+                                limitChecked = now()
+                            }
+                            break
+                        }
+                        val overlapMatches = if (canJoin && witness != null) {
+                            val actual = response.candles.filter { it.timeMs in witness.first().timeMs..witness.last().timeMs }
+                            officialNormalization(witness, actual) == normalization
+                        } else separateOverlapMatches
+                        if (!overlapMatches) {
+                            witnesses[stripe].remove(key)
+                            status = HistoricalRangeStatus.RETRY
+                            notice = OFFICIAL_BASIS_CHANGED
+                            break
+                        }
+                        val delta = requireNotNull(normalization)
+                        val usable = requested.filter { it.timeMs >= covered.start }
+                        rows = mergeCandleHistory(rows, usable.map { it.shiftPrices(delta) })
+                        spans += covered
+                        if (covered.start > gap.start) status = HistoricalRangeStatus.PARTIAL
+                        val chunks = usable.chunked(1024)
+                        withContext(NonCancellable) {
+                            for ((i, chunk) in chunks.withIndex()) {
+                                val span = CandleHistorySpan(if (i == 0) covered.start else chunk.first().timeMs,
+                                    chunks.getOrNull(i + 1)?.first()?.timeMs ?: covered.end)
+                                val body = Json.encodeToString(chunk)
+                                val digest = nativeCacheDigest(body)
+                                store.update(blobKey(digest)) { prior -> body.takeIf { current() && prior != body } }
+                                references += OfficialBlock(span, digest, delta, chunk.size, body.length, now())
+                            }
+                        }
                     }
-                    save(indexKey, OfficialIndex(basis, retained), current)
-                    if (current()) {
-                        val keys = retained.mapTo(mutableSetOf()) { blobKey(it.digest) }
-                        val prefix = blobKey("").substringBeforeLast("block-") + "block-"
-                        val suffix = blobKey("").substringAfterLast("block-")
-                        for (keyToCheck in store.keys(prefix)) {
-                            if (keyToCheck.endsWith(suffix) && keyToCheck !in keys && current()) store.delete(keyToCheck)
+                } finally {
+                    if ((references != index?.blocks.orEmpty() || limit != index?.limitBefore) && current()) {
+                        withContext(NonCancellable) {
+                            var bytes = 0L
+                            val retained = references.sortedByDescending { it.fetchedAt }.filter { ref ->
+                                if (bytes + ref.bytes > 32L * 1024 * 1024) false else { bytes += ref.bytes; true }
+                            }
+                            save(indexKey, OfficialIndex(basis, retained, limit, limitChecked), current)
+                            if (current()) {
+                                val keys = retained.mapTo(mutableSetOf()) { blobKey(it.digest) }
+                                val prefix = blobKey("").substringBeforeLast("block-") + "block-"
+                                val suffix = blobKey("").substringAfterLast("block-")
+                                for (keyToCheck in store.keys(prefix)) {
+                                    if (keyToCheck.endsWith(suffix) && keyToCheck !in keys && current()) store.delete(keyToCheck)
+                                }
+                            }
                         }
                     }
                 }

@@ -9,6 +9,7 @@ import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.websocket.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.serialization.json.*
 
@@ -18,6 +19,7 @@ interface TradovateWire {
     fun close()
 }
 interface TradovateWireSocket {
+    val isOpen: Boolean get() = true
     suspend fun send(text: String)
     suspend fun receive(): String?
     suspend fun close()
@@ -69,6 +71,7 @@ class KtorTradovateWire : TradovateWire {
         require(allowedTradovateSocket(url))
         val session = client.webSocketSession { url(url) }
         return object : TradovateWireSocket {
+            override val isOpen get() = session.isActive && !session.closeReason.isCompleted
             override suspend fun send(text: String) { session.send(Frame.Text(text)) }
             override suspend fun receive(): String? {
                 while (true) {

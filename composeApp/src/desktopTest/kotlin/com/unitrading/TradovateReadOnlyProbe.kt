@@ -115,7 +115,7 @@ internal class ReadOnlyProbeWire(private val allowCapacityChecks: Boolean = fals
         check(url in setOf(TradovateEnvironment.DEMO.socketUrl, TradovateEnvironment.DEMO.marketUrl))
         val socket = delegate.socket(url)
         val dailyRequests = ConcurrentHashMap<String, JsonObject>()
-        return object : TradovateWireSocket {
+        return object : TradovateWireSocket by socket {
             override suspend fun send(text: String) {
                 val route = text.substringBefore('\n')
                 if (route !in setOf("[]", "authorize", "user/syncrequest", "md/subscribequote", "md/unsubscribequote", "md/getChart", "md/cancelChart")) {

@@ -44,6 +44,9 @@ internal class MockTradovateWire : TradovateWire {
     val historyItems = mutableMapOf<String, JsonArray>()
     val referenceFixtures = mutableMapOf<String, JsonElement>()
     var chartFixture: ((JsonObject) -> JsonArray)? = null
+    var chartLatencyMs = 0L
+    var chartPause: ((Long) -> Unit)? = null
+    val chartPayloads = mutableListOf<JsonObject>()
     var chartEndsWithStreamMarker = false
     var quoteFixture: ((JsonObject) -> Pair<Long, Long>)? = null
     val balanceSnapshots = mutableMapOf<Long, JsonObject>()
@@ -97,6 +100,7 @@ internal class MockTradovateWire : TradovateWire {
     inner class MockSocket(private val md: Boolean) : TradovateWireSocket {
         var closed = false
             private set
+        override val isOpen get() = !closed
         val queue = Channel<String>(Channel.UNLIMITED).apply { trySend("o") }
         val sent = mutableListOf<String>()
         val bodies = mutableMapOf<String, String>()
@@ -134,8 +138,14 @@ internal class MockTradovateWire : TradovateWire {
                 if (fixture == null) quote() else quote(time = fixture.second, contract = fixture.first)
             }
             if (route == "md/getChart") {
+                val payload = obj(bodies.getValue(route))
+                chartPayloads += payload
+                if (chartLatencyMs > 0) {
+                    val pause = chartPause
+                    if (pause != null) pause(chartLatencyMs) else delay(chartLatencyMs)
+                }
                 chartFixture?.let { fixture ->
-                    val bars = fixture(obj(bodies.getValue(route)))
+                    val bars = fixture(payload)
                     if (chartEndsWithStreamMarker) {
                         queue.send("""a[{"e":"chart","d":{"charts":[{"id":$historyId,"s":"db","bars":$bars},{"id":$historyId,"s":"s","eoh":true}]}}]""")
                     } else queue.send("""a[{"e":"chart","d":{"charts":[{"id":$historyId,"eoh":true,"bars":$bars}]}}]""")

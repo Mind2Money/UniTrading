@@ -9,6 +9,9 @@ import com.unitrading.broker.HistoricalRangeResult
 import com.unitrading.broker.HistoricalRangeStatus
 import com.unitrading.broker.NativeHistoryVersion
 import com.unitrading.broker.NativeHistoryPriceBasis
+import com.unitrading.broker.NATIVE_HISTORY_PAGE_BARS
+import com.unitrading.broker.joinedHistorySpans
+import com.unitrading.broker.shiftPrices
 import com.unitrading.broker.lowerBound
 import com.unitrading.broker.mergeCandleHistory
 import com.unitrading.broker.regularBucketEnd
@@ -28,9 +31,13 @@ import kotlinx.serialization.json.put
 import kotlin.random.Random
 
 internal class NativePagingFeed(val chartIdentity: String, val version: () -> NativeHistoryVersion?,
+    val shared: MarketSeriesRepository.Series = MarketSeriesRepository.Series(),
+    val restore: (suspend (Long, Int) -> HistoricalRangeResult)? = null,
+    val priceShift: (NativeHistoryPriceBasis, NativeHistoryPriceBasis, Long, Long) -> Long? = { _, _, _, _ -> null },
+    val repairRange: (NativeHistoryPriceBasis, NativeHistoryPriceBasis, Long, Long) -> CandleHistorySpan? = { _, _, _, _ -> null },
     val log: (JsonObject) -> Unit)
 
-/** Additional pages are temporary: the broker's recent, bounded cache stays anchored to the latest bars. */
+/** Owns demand and progress for one chart. The repository owns the prices and coverage. */
 internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val symbol: String, private val frame: Timeframe,
     private val regular: Boolean, private val scope: CoroutineScope, private val useCache: Boolean = true,
     private val fetchRange: suspend (Timeframe, Long, Long) -> HistoricalRangeResult = { source, from, until ->
@@ -39,33 +46,53 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
     private val writeCache: (suspend (CandleHistorySpan, List<Candle>, Boolean) -> Unit)? = null,
     private val earliest: Long = 0L, private val barLimit: Int = Int.MAX_VALUE,
     private val native: NativePagingFeed? = null) {
-    var older by mutableStateOf(emptyList<Candle>())
-        private set
-    var notice by mutableStateOf<String?>(null)
-        private set
-    private var previous = emptyList<Candle>()
+    private val history = native?.shared ?: MarketSeriesRepository.Series()
+    var older: List<Candle>
+        get() = history.older
+        private set(value) { history.older = value }
+    private var progress by mutableStateOf<String?>(null)
+    var notice: String?
+        get() = progress ?: history.warning
+        private set(value) { history.warning = value; progress = null }
+    private var previous: List<Candle>
+        get() = history.recent
+        set(value) { history.recent = value }
+    private var leased = false
     private var job: Job? = null
     private var attempted: Long? = null
     private var emptySearch: Pair<Long, Long>? = null
     private val loaderId = if (native != null) Random.nextLong().toULong().toString(16) else ""
     private var disposed = false
     private var cancellationReason: String? = null
-    private var displayedBasis by mutableStateOf<NativeHistoryPriceBasis?>(null)
-    private var previousVersion by mutableStateOf<NativeHistoryVersion?>(null)
+    private val displayedBasis get() = history.version?.priceBasis()
+    private var previousVersion: NativeHistoryVersion?
+        get() = history.version
+        set(value) { history.version = value }
     private var observed: NativeHistoryVersion? = null
     private var recent = emptyList<Candle>()
-    private var retained: CandleHistorySpan? = null
+    private val retained: CandleHistorySpan?
+        get() {
+            val start = older.firstOrNull()?.timeMs ?: return null
+            val end = previous.firstOrNull()?.timeMs ?: return null
+            return if (start < end) CandleHistorySpan(start, end) else null
+        }
+    private var restoration: Pair<Long, Int>? = null
     private var demand: Demand? = null
     private var staged: Projection? = null
     private var retryAfter: NativeHistoryVersion? = null
     private var rebaseFailed: NativeHistoryPriceBasis? = null
     private var requests = 0L
 
-    private data class Demand(val id: String, val range: CandleHistorySpan, val before: NativeHistoryVersion?)
+    private data class Demand(val id: String, val range: CandleHistorySpan, val before: NativeHistoryVersion?, val patch: Boolean = false)
     private data class Projection(val request: Demand, val range: CandleHistorySpan, val version: NativeHistoryVersion,
-        val candles: List<Candle>, val replace: Boolean, val returnedBars: Int, val warning: String?)
+        val candles: List<Candle>, val replace: Boolean, val returnedBars: Int, val warning: String?,
+        val coverage: List<CandleHistorySpan>, val nextBefore: Long?, val restored: Boolean = false)
 
     init { log("loaderCreated") }
+
+    fun activate() {
+        if (!leased && !disposed) { history.activate(); leased = true }
+    }
 
     /** Keep bars evicted by the rolling recent window while a user is looking at older pages. */
     fun retainDisplaced(current: List<Candle>) {
@@ -76,6 +103,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                 .takeLast((barLimit - current.size).coerceAtLeast(0))
         }
         previous = current
+        if (native != null) history.changed()
     }
 
     fun displayed(recent: List<Candle>, version: NativeHistoryVersion? = null): List<Candle> {
@@ -96,6 +124,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
         observed = version
         recent = candles
         val basis = version?.takeIf { it.ready }?.priceBasis() ?: return
+        activate()
         val current = native.version()
         val fresh = current?.ready == true && current.priceBasis() == basis
         if (fresh && candles.isNotEmpty()) {
@@ -107,16 +136,56 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                     staged = null
                 }
             }
+            val previousBasis = displayedBasis
+            val from = older.firstOrNull()?.timeMs
+            val until = older.lastOrNull()?.timeMs?.plus(1)
+            if (previousBasis != null && previousBasis != basis && from != null && until != null) {
+                native.priceShift(previousBasis, basis, from, until)?.let { delta ->
+                    if (delta != 0L) older = older.map { it.shiftPrices(delta) }
+                    previous = candles
+                    previousVersion = version
+                    history.changed()
+                    log("repriced", after = version, committed = older.size)
+                }
+            }
             if (displayedBasis == basis || older.isEmpty() && demand == null) {
                 retainDisplaced(candles)
-                displayedBasis = basis
                 previousVersion = version
-                val start = older.firstOrNull()?.timeMs
-                val end = previous.firstOrNull()?.timeMs
-                if (start != null && end != null && start < end) retained = CandleHistorySpan(start, end)
             }
         }
+        startRestore()
         startNative()
+    }
+
+    fun restore(at: Long, bars: Int) {
+        if (native?.restore == null || disposed || at < earliest) return
+        if (displayed(emptyList()).let { rows -> rows.isNotEmpty() && rows.any { it.timeMs == at } }) return
+        restoration = at to bars
+        startRestore()
+    }
+
+    private fun startRestore() {
+        val feed = native ?: return
+        val load = feed.restore ?: return
+        val (at, count) = restoration ?: return
+        val version = feed.version()?.takeIf { it.ready && observed?.priceBasis() == it.priceBasis() } ?: return
+        if (job?.isActive == true || disposed) return
+        restoration = null
+        job = scope.launch {
+            val end = (at + frame.millis).coerceAtLeast(at + 1)
+            val request = Demand("$loaderId-${++requests}", CandleHistorySpan(at, end), version)
+            try {
+                val result = load(at, count)
+                currentCoroutineContext().ensureActive()
+                if (disposed || result.nativeVersion?.priceBasis() != feed.version()?.priceBasis()) return@launch
+                if (result.candles.isNotEmpty() && observed?.priceBasis() == result.nativeVersion?.priceBasis()) {
+                    val tagged = requireNotNull(result.nativeVersion)
+                    commitNative(Projection(request, request.range, tagged, result.candles, false, result.candles.size,
+                        result.warning, result.verifiedCoverage, result.nextBefore, restored = true))
+                } else log("viewportCacheMiss", request, reason = "local_index_does_not_cover_viewport")
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { log("viewportCacheMiss", request, reason = "local_index_unavailable") }
+        }
     }
 
     fun request(before: Long) {
@@ -134,7 +203,8 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
         }
         if (native != null) {
             if (staged != null || demand != null) return
-            val end = emptySearch?.takeIf { it.first == before }?.second ?: before
+            if (history.sourceStart?.let { before <= it } == true) return
+            val end = history.cursor?.takeIf { cursor -> cursor < before } ?: emptySearch?.takeIf { it.first == before }?.second ?: before
             val from = pageStart(end)
             if (from >= end) return
             attempted = before
@@ -224,7 +294,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
     }
 
     private fun projectionRange(request: Demand, basis: NativeHistoryPriceBasis): CandleHistorySpan {
-        if (displayedBasis == basis) return request.range
+        if (displayedBasis == basis || request.patch && request.before?.priceBasis() == basis) return request.range
         val latestEdge = recent.firstOrNull()?.timeMs?.takeIf { observed?.let { it.ready && it.priceBasis() == basis } == true }
         return CandleHistorySpan(minOf(request.range.start, retained?.start ?: request.range.start),
             maxOf(request.range.end, retained?.end ?: request.range.end, latestEdge ?: request.range.end))
@@ -237,10 +307,13 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
         if (retryAfter?.let { it.priceBasis() == initial.priceBasis() && it.coverageStart == initial.coverageStart } == true) return
         val before = displayedBasis
         val saved = retained
-        val request = demand ?: if (saved != null && before != initial.priceBasis() && rebaseFailed != initial.priceBasis())
-            Demand("$loaderId-${++requests}", saved, initial) else return
+        val request = demand ?: if (saved != null && before != null && before != initial.priceBasis() &&
+            rebaseFailed != initial.priceBasis()) {
+            val patch = feed.repairRange(before, initial.priceBasis(), saved.start, saved.end)
+            Demand("$loaderId-${++requests}", patch ?: saved, initial, patch != null)
+        } else return
         demand = request
-        notice = "正在读取更早的历史 K 线…"
+        progress = "正在读取更早的历史 K 线…"
         job = scope.launch {
             var range = request.range
             try {
@@ -261,8 +334,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                         log("returned", request, range, returned ?: current, returned = response.candles.size)
                         when {
                             returned?.seriesId != symbol || current?.ready != true ||
-                                returned.priceBasis() != current.priceBasis() ||
-                                returned.coverageStart != current.coverageStart -> {
+                                returned.priceBasis() != current.priceBasis() -> {
                                 log("retry", request, range, current, "price_basis_or_coverage_changed", response.candles.size)
                             }
                             returned.priceBasis() != requestedBasis && retained != null ||
@@ -274,32 +346,37 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                                     else response.candles).filter {
                                     it.timeMs in range.start until range.end && (!regularIntraday || regularBucketEnd(it.timeMs, frame) <= range.end)
                                 }.distinctBy(Candle::timeMs).sortedBy(Candle::timeMs)
-                                val lostOnPartialRebuild = replace && response.status != HistoricalRangeStatus.COMPLETE &&
+                                val patch = request.patch && request.before?.priceBasis() == returned.priceBasis() &&
+                                    response.verifiedCoverage.any { it.start <= range.start && it.end >= range.end }
+                                val lostOnPartialRebuild = replace && !patch && response.status != HistoricalRangeStatus.COMPLETE &&
                                     older.any { row -> bars.getOrNull(lowerBound(bars, row.timeMs))?.timeMs != row.timeMs }
                                 if (bars.isEmpty() && !replace && response.status == HistoricalRangeStatus.COMPLETE) {
                                     val edge = attempted ?: request.range.end
-                                    emptySearch = edge to range.start
+                                    emptySearch = edge to (response.nextBefore ?: range.start)
+                                    history.cursor = response.nextBefore
                                     demand = null
                                     attempted = null
                                     notice = "已查询的区间未返回 K 线，继续向左拖动可查询更早日期。"
                                     log("notCommitted", request, range, returned, "source_returned_no_bars", response.candles.size)
                                     return@launch
                                 }
-                                if (bars.isEmpty() || lostOnPartialRebuild || response.status == HistoricalRangeStatus.SOURCE_LIMIT ||
+                                if ((bars.isEmpty() && !patch) || (request.patch && !patch) || lostOnPartialRebuild || response.status == HistoricalRangeStatus.SOURCE_LIMIT ||
                                     response.status == HistoricalRangeStatus.RETRY) {
                                     notice = response.warning ?: "该区间暂时没有可核实的历史 K 线。"
                                     log("notCommitted", request, range, returned,
                                         if (lostOnPartialRebuild) "incomplete_rebuild" else "no_usable_data", response.candles.size)
                                     demand = null
                                     if (replace) rebaseFailed = returned.priceBasis()
-                                    if (response.status != HistoricalRangeStatus.SOURCE_LIMIT) attempted = null
+                                    if (response.status == HistoricalRangeStatus.SOURCE_LIMIT) history.sourceStart = range.end
+                                    else attempted = null
                                 } else {
-                                    val projection = Projection(request, range, returned, bars, replace, response.candles.size, response.warning)
+                                    val projection = Projection(request, range, returned, bars, replace, response.candles.size, response.warning,
+                                        response.verifiedCoverage, response.nextBefore)
                                     if (recent.isNotEmpty() && observed?.let { it.ready && it.priceBasis() == returned.priceBasis() } == true)
                                         commitNative(projection)
                                     else {
                                         staged = projection
-                                        notice = "正在同步历史页与图表价格基准…"
+                                        progress = "正在同步历史页与图表价格基准…"
                                     }
                                 }
                                 return@launch
@@ -309,7 +386,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                     delay(150L * (retry + 1))
                 }
                 retryAfter = feed.version()?.takeIf { it.ready }
-                notice = "等待行情版本稳定，稍后继续加载早期历史。"
+                progress = "等待行情版本稳定，稍后继续加载早期历史。"
                 log("deferred", request, range, retryAfter, "waiting_for_consistent_basis")
             } catch (cancel: CancellationException) {
                 log("cancelled", request, range, feed.version(), cancellationReason ?: "scope_cancelled")
@@ -328,11 +405,18 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
         previous = recent.ifEmpty { previous }
         val end = previous.firstOrNull()?.timeMs ?: page.range.end
         val bars = page.candles.takeWhile { it.timeMs < end }
-        val combined = if (page.replace) bars else mergeCandleHistory(bars, older)
+        val existing = if (page.request.patch && page.request.before?.priceBasis() == page.version.priceBasis())
+            older.filterNot { it.timeMs in page.range.start until page.range.end } else if (page.replace) emptyList() else older
+        val combined = mergeCandleHistory(existing, bars)
         older = combined.takeLast((barLimit - previous.size).coerceAtLeast(0))
-        retained = older.firstOrNull()?.timeMs?.let { CandleHistorySpan(it, end) }
-        displayedBasis = page.version.priceBasis()
-        previousVersion = observed
+        previousVersion = observed ?: page.version
+        val proved = page.coverage
+        history.coverage = joinedHistorySpans((if (page.replace) emptyList() else history.coverage) + proved)
+            .filter { it.end > (older.firstOrNull()?.timeMs ?: end) }
+        history.cursor = page.nextBefore
+        history.updatedAt = page.version.cachedThrough ?: page.candles.lastOrNull()?.timeMs
+        history.changed()
+        if (page.restored) attempted = null
         notice = page.warning
         demand = null
         staged = null
@@ -340,7 +424,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
         retryAfter = null
         rebaseFailed = null
         val committed = bars.size - lowerBound(bars, older.firstOrNull()?.timeMs ?: end)
-        log("committed", page.request, page.range, page.version, returned = page.returnedBars,
+        log(if (page.restored) "viewportRestoredFromDisk" else "committed", page.request, page.range, page.version, returned = page.returnedBars,
             committed = committed, earliestBefore = earliestBefore)
     }
 
@@ -380,6 +464,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
         cancellationReason = reason
         staged?.let { log("notCommitted", it.request, it.range, it.version, reason, it.returnedBars) }
         job?.cancel()
+        if (leased) { leased = false; history.release() }
         log("loaderDisposed", demand, reason = reason)
     }
 
