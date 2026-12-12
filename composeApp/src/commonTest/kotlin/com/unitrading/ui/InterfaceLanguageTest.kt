@@ -27,12 +27,11 @@ class InterfaceLanguageTest {
     @Test fun catalogLocalizesContractLabelsAndTradeWarningsWithTheirValues() {
         val english = InterfaceLanguage.ENGLISH
         assertEquals("Language", english.text("界面语言"))
-        assertEquals("Contract rollover", english.text("合约换月"))
-        assertEquals("Contract rollover Mon 2026-12-14, ESZ6 to ESH7",
-            english.text("合约换月 Mon 2026-12-14，ESZ6至ESH7"))
+        assertEquals("Current contract verified", english.text("当前主力已核实"))
+        assertEquals("Next candidate", english.text("下一候选月份"))
         assertEquals("You can reduce this position by up to 2 contracts. Close it before reversing direction.",
             english.text("减仓数量不能超过持仓的 2 张；反手请先平仓"))
         assertEquals("Latest note from the broker", english.text("Latest note from the broker"))
-        assertEquals("合约换月", InterfaceLanguage.CHINESE.text("合约换月"))
+        assertEquals("当前主力已核实", InterfaceLanguage.CHINESE.text("当前主力已核实"))
     }
 }
