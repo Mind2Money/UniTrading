@@ -649,6 +649,48 @@ class NativeHistoricalCalendarRegressionTest {
         }
     }
 
+    fun shortDailyFrontCompletesVisibleAreaWithWitnessedHistoricalSessions(newDisk: () -> CandleCacheStore,
+        pause: (Long) -> Unit) = runTest {
+        val m = Market(this, store = Store(newDisk()), multiRoll = true, earlierQuarter = true,
+            includeDatedFront = true, capacity = 50_000, visibleBars = 256, dense = true)
+        val product = FuturesProductId("CME", "ES", "America/Chicago")
+        val latest = LocalDate(2026, 12, 16)
+        val calendar = scopedNativeSessions(product, FuturesExchangeCalendar("fixture-recent", listOf(
+            requireNotNull(reviewedGlobexSession(product, latest)))), LocalDate(2025, 1, 1), latest)
+        // This second D1 scenario supplies independent dated session evidence for exceptional
+        // dates. The benchmark without these records must pause when the source is unverifiable.
+        val special = calendar.unknownTradingDates.map { date ->
+            val open = historicalDayStart(date, false)
+            FuturesExchangeSession(date, open, open + 19 * Timeframe.H1.millis)
+        }
+        m.addOfficialHistory(LocalDate(2025, 1, 1), special)
+        m.wire.chartLatencyMs = 12
+        m.wire.chartPause = pause
+        val broker = m.open()
+        val frame = Timeframe.D1
+        broker.watch(m.alias, frame)
+        var first: List<Candle> = emptyList()
+        var current = broker.nativeChartSnapshot(m.alias, frame, NativeFuturesMode.UNADJUSTED)
+        val begin = TimeSource.Monotonic.markNow()
+        var spins = 0
+        while (spins++ < 1300 && current?.defaultHistoryReady != true) {
+            runCurrent(); advanceTimeBy(80); pause(2)
+            current = broker.nativeChartSnapshot(m.alias, frame, NativeFuturesMode.UNADJUSTED)
+            if (first.isEmpty()) first = current?.candles.orEmpty()
+        }
+        val snapshot = requireNotNull(current)
+        assertTrue(first.size in 1 until 256)
+        assertEquals(256, snapshot.candles.size, "terminal=${snapshot.defaultState} gaps=${snapshot.missing.take(3)}")
+        assertEquals(NativeDefaultHistoryState.TARGET_REACHED, snapshot.defaultState)
+        assertTrue(snapshot.candles.takeLast(first.size) == first)
+        assertTrue(snapshot.candles.dropLast(first.size).all { it.volume == 50L && it.close == 5_921_000_000L })
+        println("CONTINUITY_DAILY_VISIBLE " + buildJsonObject {
+            put("firstBars", first.size); put("visibleBars", snapshot.candles.size); put("elapsedUs", begin.elapsedNow().inWholeMicroseconds)
+            put("officialObservedSessions", special.size); put("state", snapshot.defaultState?.name)
+        })
+        broker.disconnect(); runCurrent()
+    }
+
     fun controlledMiddleGap(newDisk: () -> CandleCacheStore, pause: (Long) -> Unit) = runTest {
         for (round in 1..5) {
             val m = Market(this, store = Store(newDisk()), multiRoll = true, earlierQuarter = true,

@@ -8,6 +8,14 @@ import java.nio.file.Path
 import kotlin.test.Test
 
 class NativeChartSwitchPerformanceTest {
+    @Test fun threeDailyBarsExpandToTheWholeVisibleAreaOnIndependentSessionEvidence() {
+        val root = Files.createTempDirectory("continuous-daily-")
+        try {
+            NativeHistoricalCalendarRegressionTest().shortDailyFrontCompletesVisibleAreaWithWitnessedHistoricalSessions(
+                { SnapshotCandleCacheStore(DesktopSnapshotStore(root)) }, Thread::sleep)
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun missingVendorSessionsRepairTheExactGapAndReuseTheCompletedPage() {
         val root = Files.createTempDirectory("continuous-gap-")
         try {
