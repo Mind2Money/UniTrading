@@ -736,7 +736,18 @@ class NativeHistoricalCalendarRegressionTest {
                 runCurrent(); advanceTimeBy(100); pause(2)
             }
             val route = requireNotNull(broker.nativeStatus(m.alias)?.active)
-            suspend fun page() = broker.nativeChartPage(m.alias, Timeframe.H1, range.start, range.end, NativeChartDemand.LEFT_PAGE)
+            suspend fun page(): HistoricalRangeResult {
+                val job = async { broker.nativeChartPage(m.alias, Timeframe.H1, range.start, range.end, NativeChartDemand.LEFT_PAGE) }
+                // Real disk IO suspends outside the test scheduler. Advance the fixture in small
+                // steps so it cannot skip the active session while waiting for the host filesystem.
+                for (step in 0 until 2000) {
+                    runCurrent()
+                    if (job.isCompleted) return job.await()
+                    advanceTimeBy(25)
+                    pause(2)
+                }
+                error("Timed out waiting for a bounded historical page")
+            }
             val before = TimeSource.Monotonic.markNow()
             val broken = page()
             val firstUs = before.elapsedNow().inWholeMicroseconds
@@ -760,7 +771,7 @@ class NativeHistoricalCalendarRegressionTest {
             val diskUs = cached.elapsedNow().inWholeMicroseconds
             inspect(broken.candles, repaired.candles, expected)
             assertEquals(count, m.wire.chartPayloads.size)
-            assertEquals(route, broker.nativeStatus(m.alias)?.active)
+            assertEquals(route, broker.nativeStatus(m.alias)?.active, "clock=${Instant.fromEpochMilliseconds(m.now())}, status=${broker.nativeStatus(m.alias)}")
             assertTrue(m.wire.requests.none { it.path.startsWith("order/") })
             println("CONTINUITY_GAP " + buildJsonObject {
                 put("round", round); put("brokenUs", firstUs); put("repairUs", fixUs); put("cachedUs", diskUs)
