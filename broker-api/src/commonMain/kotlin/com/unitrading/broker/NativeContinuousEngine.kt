@@ -14,6 +14,7 @@ interface NativeContinuousMarket {
     fun nativeCoverageStart(symbol: String): Long? = null
     fun nativeChartBars(symbol: String, frame: Timeframe, mode: NativeFuturesMode): List<Candle> = emptyList()
     fun nativeChartNotice(symbol: String, frame: Timeframe): String? = null
+    fun nativeDisplayedHistory(symbol: String): NativeDisplayedHistory? = null
     fun nativeChartSnapshot(symbol: String, frame: Timeframe, mode: NativeFuturesMode): NativeChartSnapshot? = null
     /** Current basis, also available during a temporary chart rebuild. */
     fun nativeHistoryVersion(symbol: String): NativeHistoryVersion? = null
@@ -45,6 +46,9 @@ data class NativeHistoryVersion(
 /** Coverage can grow while a chart session and its existing price projection are still valid. */
 data class NativeHistoryPriceBasis(val seriesId: String, val marketSource: String?, val rollGeneration: Long,
     val historyRevision: Long, val ledgerRevision: Long, val adjustmentMode: NativeFuturesMode)
+
+data class NativeDisplayedHistory(val earliest: Long, val officialSymbol: String? = null,
+    val cached: Boolean = false, val referenceCutoff: Long? = null)
 
 data class NativeChartSnapshot(val version: NativeHistoryVersion, val candles: List<Candle>, val notice: String? = null) {
     val sourceRevisionFingerprint get() = version.sourceRevisionFingerprint
@@ -98,6 +102,14 @@ fun FuturesTimeline.priceBasis(records: List<FuturesRollRecord>, mode: NativeFut
 data class NativeFuturesProjection(val candles: List<Candle>, val adjustmentComplete: Boolean, val active: DatedFuturesContract?,
     val historyRevision: Long, val missingAdjustmentBars: Int = 0, val unmatchedContractBars: Int = 0)
 
+/** Official bars have no known dated owner. A bridge is a price comparison, never an order or replay identity. */
+data class OfficialReferenceBar(val candle: Candle, val tradingDate: LocalDate, val sessionOpen: Long, val sessionClose: Long)
+data class OfficialReferenceHistory(val symbol: String, val anchor: BrokerFuturesId, val bridgeOffset: Long,
+    val observedAt: Long, val fingerprint: String, val bars: List<OfficialReferenceBar>)
+
+fun Candle.shiftPrices(delta: Long): Candle = if (delta == 0L) this else copy(open = checkedAdd(open, delta),
+    high = checkedAdd(high, delta), low = checkedAdd(low, delta), close = checkedAdd(close, delta))
+
 data class NativeFuturesHistory(
     val timeline: FuturesTimeline, val sourceBars: List<DatedFuturesBar>, val sourceFrame: Timeframe,
     val missing: List<CandleHistorySpan>, val records: List<FuturesRollRecord>, val warning: String? = null,
@@ -106,13 +118,18 @@ data class NativeFuturesHistory(
     val marketSource: String? = null,
     val rawHistoryRevision: Long = 0L,
     val nativeVersion: NativeHistoryVersion? = null,
+    val official: OfficialReferenceHistory? = null,
+    val officialStatus: HistoricalRangeStatus? = null,
 ) {
     val sourceRevisionFingerprint: Long by lazy {
-        sourceBars.asSequence().map { it.sourceRevision }.distinct().fold(1125899906842597L) { hash, id -> 31L * hash + id.hashCode() }
+        sourceBars.asSequence().map { it.sourceRevision }.distinct().fold(1125899906842597L + (official?.fingerprint?.hashCode() ?: 0)) { hash, id -> 31L * hash + id.hashCode() }
     }
 
-    fun origin(bar: Candle): DatedFuturesContract? =
-        if (sourceFrame.isDaily) timeline.forDate(nativeUtcDate(bar.timeMs)) else timeline.at(bar.timeMs)
+    fun origin(bar: Candle): DatedFuturesContract? {
+        val reference = official?.bars
+        if (reference != null && reference.binarySearchBy(bar.timeMs) { it.candle.timeMs } >= 0) return null
+        return if (sourceFrame.isDaily) timeline.forDate(nativeUtcDate(bar.timeMs)) else timeline.at(bar.timeMs)
+    }
 
     fun project(frame: Timeframe, mode: NativeFuturesMode, asOf: Long): NativeFuturesProjection {
         require(frame.seconds >= sourceFrame.seconds)
@@ -125,26 +142,36 @@ data class NativeFuturesHistory(
         val gaps = missing.sortedBy { it.start }
         var gap = 0
         var rejectedStart = Long.MIN_VALUE
-        for (row in sourceBars) {
-            val bar = row.candle
-            if (row.availableAt > asOf || bar.timeMs == last) continue
-            if (origin(bar)?.broker != row.contract) { ownershipMissing++; continue }
-            val priced = basis.apply(row.contract, bar)
-            if (priced == null) { complete = false; adjustmentMissing++; continue }
-            last = bar.timeMs
-            if (frame == sourceFrame) { output.add(priced); continue }
-            val start = nativeBucketStart(frame, bar.timeMs, row.tradingDate, row.sessionOpen)
-            if (start == rejectedStart) continue
+        fun append(priced: Candle, date: LocalDate, sessionOpen: Long, sessionClose: Long) {
+            if (priced.timeMs <= last) return
+            last = priced.timeMs
+            if (frame == sourceFrame) { output.add(priced); return }
+            val start = nativeBucketStart(frame, priced.timeMs, date, sessionOpen)
+            if (start == rejectedStart) return
             if (output.lastOrNull()?.timeMs != start) {
-                val end = if (frame.isDaily) nativeCalendarBucketEnd(frame, start) else minOf(start + frame.millis, row.sessionClose)
+                val end = if (frame.isDaily) nativeCalendarBucketEnd(frame, start) else minOf(start + frame.millis, sessionClose)
                 while (gap < gaps.size && gaps[gap].end <= start) gap++
                 if (coverage?.start?.let { start < it } == true ||
                     gaps.getOrNull(gap)?.let { it.start < end && it.start < minOf(asOf, coverage?.end ?: asOf) } == true) {
                     rejectedStart = start
-                    continue
+                    return
                 }
             }
             addNativeBar(output, start, priced)
+        }
+        official?.takeIf { asOf >= it.observedAt }?.let { prefix ->
+            val delta = if (mode == NativeFuturesMode.BACK_ADJUSTED)
+                basis.offset(prefix.anchor)?.let { checkedAdd(it, prefix.bridgeOffset) } else 0L
+            if (delta == null) { complete = false; adjustmentMissing += prefix.bars.size }
+            else for (row in prefix.bars) append(row.candle.shiftPrices(delta), row.tradingDate, row.sessionOpen, row.sessionClose)
+        }
+        for (row in sourceBars) {
+            val bar = row.candle
+            if (row.availableAt > asOf || bar.timeMs <= last) continue
+            if (origin(bar)?.broker != row.contract) { ownershipMissing++; continue }
+            val priced = basis.apply(row.contract, bar)
+            if (priced == null) { complete = false; adjustmentMissing++; continue }
+            append(priced, row.tradingDate, row.sessionOpen, row.sessionClose)
         }
         return NativeFuturesProjection(output, complete, basis.active, basis.revision, adjustmentMissing, ownershipMissing)
     }

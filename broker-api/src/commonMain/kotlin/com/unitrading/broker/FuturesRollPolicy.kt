@@ -22,7 +22,10 @@ data class FuturesRollBoundary(val old: DatedFuturesContract, val next: DatedFut
     val volume: ConfirmedFuturesVolume? = null) {
     init {
         require(old.product == next.product && old.broker.brokerId == next.broker.brokerId && old.broker.productId == next.broker.productId)
-        require(old.quarterIndex < next.quarterIndex && effectiveAt in 0 until old.lastTradeAt && effectiveAt < next.lastTradeAt)
+        val expiryCrossover = policy == DAILY_CLOSE_VOLUME_ROLL && referenceDate == old.expirationDate &&
+            volume != null && volume.tradingDate == referenceDate && volume.availableAt >= old.lastTradeAt
+        require(old.quarterIndex < next.quarterIndex && effectiveAt >= 0 && effectiveAt < next.lastTradeAt &&
+            (effectiveAt < old.lastTradeAt || expiryCrossover))
         require(referenceDate < tradingDate && policy.isNotBlank() && policyVersion.isNotBlank())
         require(volume?.let { it.tradingDate == referenceDate && it.availableAt <= effectiveAt && it.newVolume > it.oldVolume } != false)
     }

@@ -155,7 +155,8 @@ fun TradingChart(
         val saved = views?.view(viewKey)
         if (saved == null && viewKey != seriesViewKey) views?.view(seriesViewKey) else saved
     }
-    var restoring by remember(marketDataSource, viewKey, replayRunKey) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null && candles.isEmpty() }) }
+    var restoring by remember(marketDataSource, viewKey, replayRunKey) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null && (candles.isEmpty() ||
+        instrument.nativeContinuous != null && it.edgeTimeMs < candles.first().timeMs && chrome.onNeedEarlierHistory != null) }) }
     var viewport by remember(marketDataSource, viewKey, replayRunKey) { mutableStateOf(savedView?.viewport(candles, rangeBars) ?: ChartViewport(count = shownCount[0])) }
     // A price axis set by hand comes back only with a view of the past: a view on the newest bar opens on the automatic
     // axis, centred on the current price, since the price has usually moved away from where the kept axis was.
@@ -278,6 +279,7 @@ fun TradingChart(
         }
     })
     fun navigateTo(next: ChartViewport) {
+        restoring = null
         viewport = next
         publishViewport(next)
     }
@@ -731,7 +733,11 @@ fun TradingChart(
     LaunchedEffect(selectedPosition?.id, selectedPosition?.version, positions.map { it.id }, orderVersions) { drag = null }
     LaunchedEffect(viewKey, candles.size, candles.firstOrNull()?.timeMs, candles.lastOrNull()?.timeMs, rangeBars?.lastOrNull()?.key, sharedWindow, syncedDateRange) {
         viewport = reconciledViewport
-        if (candles.isNotEmpty()) restoring = null
+        val edge = restoring?.edgeTimeMs
+        val earliest = candles.firstOrNull()?.timeMs
+        if (edge != null && earliest != null && edge < earliest && instrument.nativeContinuous != null &&
+            chrome.onNeedEarlierHistory != null) chrome.onNeedEarlierHistory.invoke(earliest)
+        else if (candles.isNotEmpty()) restoring = null
         previousCandles = candles
         previousRangeBars = rangeBars.orEmpty()
     }

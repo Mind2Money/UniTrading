@@ -124,6 +124,25 @@ class NativeVolumeHistoryTest {
         }
     }
 
+    @Test fun crossoverOnExpiryWaitsForTheNextSessionWithoutReapplyingTheRoll() = runTest {
+        val m = Market("ES", "2026-12-17T23:30:00Z", earlyCross = -7)
+        val reader = m.reader()
+        val before = reader.liveVolumes(m.reference(), false, m.find)
+        val old = assertNotNull(before.timeline.at(m.now))
+        val following = m.months[m.months.indexOf(old) + 1]
+        m.now = stamp("2026-12-21T01:00:00Z")
+        val current = reader.liveVolumes(m.reference(), false, m.find)
+        val rolled = current.timeline.boundaries.single()
+        assertEquals(old.expirationDate, rolled.referenceDate)
+        assertEquals(day("2026-12-21").opensAt, rolled.effectiveAt)
+        assertTrue(rolled.effectiveAt > old.lastTradeAt)
+        assertEquals(following.broker, current.timeline.at(m.now)?.broker)
+        val first = reader.refreshLedger(current, m.now, false)
+        val again = reader.liveVolumes(m.reference(), false, m.find)
+        assertEquals(first, reader.refreshLedger(again, m.now, false))
+        assertEquals(1, first.size)
+    }
+
     @Test fun dailyVolumeCheckUsesAllThreeMonthsWithoutAuthorizingAnEarlyOrSkippedRoll() = runTest {
         val market = Market("MES", "2026-07-10T22:40:00Z")
         val day = LocalDate(2026, 7, 10)

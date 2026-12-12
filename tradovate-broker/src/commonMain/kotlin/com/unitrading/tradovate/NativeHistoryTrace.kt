@@ -57,6 +57,15 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
     private val extendedMonths = linkedMapOf<Long, Int>()
     val discoveryFailures = linkedMapOf<String, String>()
 
+    var officialSymbol: String? = null
+    var officialContractId: Long? = null
+    var officialReferenceDay: String? = null
+    var officialBoundary: String? = null
+    var officialOffset: Long? = null
+    var officialCached = 0
+    var officialRows = 0
+    var officialStatus: String? = null
+
     fun route(id: BrokerFuturesId?) { active = id }
 
     fun volumeWindow(old: DatedFuturesContract, next: DatedFuturesContract, days: Int, span: CandleHistorySpan) {
@@ -151,6 +160,9 @@ internal class NativeHistoryTrace(private val symbol: String, private val frame:
         put("reference", reference ?: JsonNull); put("bounds", limits ?: JsonNull)
         put("durationUs", JsonObject(durationsUs.mapValues { JsonPrimitive(it.value) }))
         put("restRequests", restRequests); put("diskReadBytes", diskReadBytes); put("diskWriteBytes", diskWriteBytes)
+        put("officialSymbol", officialSymbol); put("officialContractId", officialContractId); put("officialReferenceDay", officialReferenceDay)
+        put("officialBoundary", officialBoundary); put("bridgeOffsetMicros", officialOffset)
+        put("officialCachedBars", officialCached); put("officialReturnedBars", officialRows); put("officialStatus", officialStatus)
         put("directoryFailure", directoryFailure)
         put("timelineDecision", timelineDecision); put("adjustmentBasis", "DAILY_CLOSE")
         put("volumeWindows", JsonArray(volumeWindows))

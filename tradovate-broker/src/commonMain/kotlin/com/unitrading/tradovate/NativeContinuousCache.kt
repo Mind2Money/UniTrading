@@ -48,7 +48,8 @@ internal data class NativeCacheRoll(val old: Long, val next: Long, val effective
 internal data class NativeCacheIndex(val schemaVersion: Int, val series: NativeCacheSeries, val adjustmentMethod: String,
     val ruleVersion: String, val active: DatedFuturesContract, val ledger: String, val blocks: List<NativeCacheBlock>,
     val coverage: List<CandleHistorySpan>, val missing: List<CandleHistorySpan>, val lastCompleted: Long,
-    val preview: NativeCachedPreview?, val applied: List<NativeCacheRoll> = emptyList())
+    val preview: NativeCachedPreview?, val applied: List<NativeCacheRoll> = emptyList(),
+    val alternatePreview: NativeCachedPreview? = null)
 
 internal data class NativeCacheWrite(val owner: DatedFuturesContract, val span: CandleHistorySpan,
     val rows: List<Candle>, val l1Stamp: String, val calendar: FuturesExchangeCalendar)
@@ -63,21 +64,21 @@ internal class NativeCacheCycle(val cache: NativeContinuousCache, val series: Na
 /** L2 stores owned, unadjusted source blocks exactly once. Its index references immutable checksummed files. */
 internal class NativeContinuousCache(private val store: CandleCacheStore, private val capacity: Int) {
     private val locks = Array(16) { Mutex() }
-    private val maxBytes = minOf(32L * 1024 * 1024, maxOf(512L * 1024, capacity * 256L))
+    private val maxBytes = 32L * 1024 * 1024
 
     suspend fun index(series: NativeCacheSeries): NativeCacheIndex? = read<NativeCacheIndex>(series.manifestKey)?.takeIf {
         it.schemaVersion == CACHE_SCHEMA && it.series == series && it.adjustmentMethod == "DAILY_CLOSE" &&
             it.ruleVersion == cachePolicy(series) && it.active.validFor(series) &&
-            it.blocks.size <= capacity * 2 && it.blocks.all { block ->
+            it.blocks.size <= 32_768 && it.blocks.all { block ->
                 block.digest.isDigest() && block.source.validFor(series) &&
                     block.source.broker.productId == it.active.broker.productId && block.span.valid() &&
-                    block.l1Stamp.isDigest() && block.calendarStamp.isDigest() && block.count in 1..capacity &&
+                    block.l1Stamp.isDigest() && block.calendarStamp.isDigest() && block.count in 1..2048 &&
                     block.bytes.toLong() in 1..maxBytes
             }
     }
 
     fun preview(index: NativeCacheIndex, mode: NativeFuturesMode, now: Long): NativeCachedPreview? =
-        index.preview?.takeIf { p -> p.mode == mode.name && p.priceBasis == index.active.broker && p.ledger == index.ledger &&
+        listOfNotNull(index.preview, index.alternatePreview).firstOrNull { p -> p.mode == mode.name && p.priceBasis == index.active.broker && p.ledger == index.ledger &&
             p.candles.size in 1..NATIVE_PREVIEW_BARS && p.until in 0..now &&
             validRows(p.candles, CandleHistorySpan(0, p.until + 1)) }
 
@@ -158,13 +159,10 @@ internal class NativeContinuousCache(private val store: CandleCacheStore, privat
                     payloads[series.chunkKey(digest)] = body
                 }
             }
-            var bars = 0L
             var bytes = 0L
-            val limit = minOf(NATIVE_RAW_BAR_LIMIT.toLong(), capacity.toLong() * (series.frame.seconds / series.sourceFrame.seconds))
             val blocks = updated.sortedByDescending { it.span.end }.takeWhile {
-                bars += it.count
                 bytes += it.bytes
-                bars <= limit && bytes <= maxBytes
+                bytes <= maxBytes
             }.asReversed()
             val lastSource = history.sourceBars.lastOrNull()?.candle?.timeMs ?: -1
             val last = if (recent != null) lastSource else maxOf(lastSource, previous?.lastCompleted ?: -1)
@@ -183,7 +181,10 @@ internal class NativeContinuousCache(private val store: CandleCacheStore, privat
             val manifest = NativeCacheIndex(CACHE_SCHEMA, series, "DAILY_CLOSE", cachePolicy(series), active, fingerprint, blocks,
                 joinedHistorySpans(blocks.map { it.span }),
                 joinedHistorySpans(previous?.missing.orEmpty().flatMap { rawMissingSpans(it, blocks.map { block -> block.span }) } + history.missing).takeLast(128),
-                last, preview, applied)
+                last, preview, applied, listOfNotNull(previous?.preview, previous?.alternatePreview).firstOrNull {
+                    it.mode != preview?.mode && it.priceBasis == active.broker && it.ledger == fingerprint &&
+                        (it.until == last || it.until < last && cycle.changedStamps.isEmpty())
+                })
             if (manifest == previous && cycle.damagedChunks.isEmpty()) {
                 currentCoroutineContext()[NativeHistoryTrace]?.outcome = "CONTINUOUS_CACHE_ALREADY_CURRENT"
                 return

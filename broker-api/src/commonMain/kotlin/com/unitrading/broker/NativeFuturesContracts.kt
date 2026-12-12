@@ -20,17 +20,11 @@ data class NativeFuturesProductRule(val exchange: String, val primaryMonths: Lis
     }
 }
 
-private val indexFutures = NativeFuturesProductRule("CME", listOf(3, 6, 9, 12), LocalTime(8, 30))
-private val nativeProducts = mapOf(
-    "ES" to indexFutures, "NQ" to indexFutures, "MES" to indexFutures, "MNQ" to indexFutures,
-    "GC" to NativeFuturesProductRule("COMEX", listOf(2, 4, 6, 8, 10, 12), LocalTime(12, 30), requiresFirstNotice = true, historyLookbackDays = 150),
-    "CL" to NativeFuturesProductRule("NYMEX", (1..12).toList(), LocalTime(13, 30), allowsNonPositiveHistory = true, historyLookbackDays = 45),
-)
 val defaultNativeWatchSymbols = listOf("ES1!", "NQ1!", "GC1!", "CL1!")
-fun nativeFuturesRule(root: String) = nativeProducts[root]
-fun nativeFuturesSymbol(root: String): String? = root.takeIf { it in nativeProducts }?.let { "${it}1!" }
+fun nativeFuturesRule(root: String) = FuturesProductRegistry[root]?.rule
+fun nativeFuturesSymbol(root: String): String? = FuturesProductRegistry[root]?.let { "${it.root}1!" }
 fun nativeFuturesProduct(symbol: String): String? =
-    symbol.removeSuffix("1!").takeIf { symbol.endsWith("1!") && it in nativeProducts }
+    if (symbol.endsWith("1!")) FuturesProductRegistry[symbol.dropLast(2)]?.root else null
 
 @Serializable
 data class FuturesProductId(val exchange: String, val root: String, val timeZone: String) {

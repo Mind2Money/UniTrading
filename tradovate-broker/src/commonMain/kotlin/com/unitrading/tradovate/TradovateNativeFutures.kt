@@ -38,6 +38,8 @@ internal data class NativeDelivery(val year: Int, val month: Int) {
         return listOf(prefix + digits.takeLast(2), prefix + digits.takeLast(1))
     }
 
+    fun lookupNames(root: String) = names(root) + "$root${deliveryCodes[month - 1]}$year"
+
     fun step(rule: NativeFuturesProductRule, direction: Int): NativeDelivery {
         require(direction == -1 || direction == 1)
         val months = rule.primaryMonths
@@ -52,15 +54,31 @@ internal data class NativeDelivery(val year: Int, val month: Int) {
 internal val DatedFuturesContract.delivery get() = NativeDelivery(year, month)
 
 internal fun deliveryMonth(root: String, symbol: String, expiry: LocalDate): NativeDelivery? {
-    val rule = nativeFuturesRule(root) ?: return null
+    return listedDelivery(root, symbol, expiry)?.takeIf { it.month in nativeFuturesRule(root)?.primaryMonths.orEmpty() }
+}
+
+internal fun listedDelivery(root: String, symbol: String, expiry: LocalDate, brokerDelivery: Long? = null): NativeDelivery? {
+    val spec = FuturesProductRegistry[root] ?: return null
     if (!symbol.startsWith(root)) return null
     val suffix = symbol.removePrefix(root)
     val month = deliveryCodes.indexOf(suffix.firstOrNull() ?: return null) + 1
     val digits = suffix.drop(1)
-    if (month !in rule.primaryMonths || digits.length !in 1..4 || digits.any { !it.isDigit() }) return null
-    val expected = if (root == "CL") expiry.plus(1, DateTimeUnit.MONTH) else expiry
-    val delivery = NativeDelivery(expected.year, month)
-    return delivery.takeIf { month == expected.month.ordinal + 1 && expected.year.toString().endsWith(digits) }
+    if (month == 0 || digits.length !in setOf(1, 2, 4) || digits.any { !it.isDigit() }) return null
+    val expected = expiry.plus(spec.template.deliveryMonthOffset, DateTimeUnit.MONTH)
+    val date = NativeDelivery(expected.year, expected.month.ordinal + 1)
+    if (brokerDelivery != null && brokerDelivery != date.year * 100L + date.month) return null
+    return date.takeIf { month == it.month && it.year.toString().endsWith(digits) }
+}
+
+internal fun candidateDeliveries(root: String, today: LocalDate): List<NativeDelivery> {
+    val spec = requireNotNull(FuturesProductRegistry[root])
+    val nominal = today.plus(spec.template.deliveryMonthOffset, DateTimeUnit.MONTH)
+    var delivery = NativeDelivery(nominal.year, nominal.month.ordinal + 1)
+    if (delivery.month !in spec.rule.primaryMonths) {
+        val next = spec.rule.primaryMonths.firstOrNull { it > delivery.month }
+        delivery = NativeDelivery(delivery.year + if (next == null) 1 else 0, next ?: spec.rule.primaryMonths.first())
+    }
+    return generateSequence(delivery.step(spec.rule, -1)) { it.step(spec.rule, 1) }.take(5).toList()
 }
 
 internal fun nativeTradovateMonth(registryProduct: FuturesProductId, brokerId: String, productId: Long, checkedAt: Long,
@@ -70,7 +88,7 @@ internal fun nativeTradovateMonth(registryProduct: FuturesProductId, brokerId: S
     val contractId = contract.long("id")?.takeIf { it > 0 } ?: return null
     if (maturity.long("productId") != productId || contract.long("contractMaturityId") != maturityId) return null
     val expiry = maturity.str("expirationDate")?.substringBefore('T')?.let(LocalDate::parse) ?: return null
-    val delivery = deliveryMonth(root, contract.str("name").orEmpty(), expiry) ?: return null
+    val delivery = listedDelivery(root, contract.str("name").orEmpty(), expiry, maturity.long("expirationMonth")) ?: return null
     val spec = mapInstrument(contract, maturity, reference.product, reference.currency) ?: return null
     val futures = spec.futures ?: return null
     val rule = requireNotNull(nativeFuturesRule(root))
@@ -104,7 +122,7 @@ internal fun nativeTradovateDirectory(brokerId: String, root: String, productId:
     val rule = requireNotNull(nativeFuturesRule(root))
     require(exchange == rule.exchange && product.long("id") == productId && product.str("name") == root &&
         product.str("productType") in setOf(null, "Futures"))
-    val identity = FuturesProductId(exchange, root, "America/Chicago")
+    val identity = FuturesProductId(exchange, root, requireNotNull(FuturesProductRegistry[root]).template.exchangeTimeZone)
     val reference = NativeTradovateReference(product, currency)
     val months = maturities.associateBy { it.long("id") }
     require(months.size == maturities.size && maturities.all { (it.long("id") ?: 0L) > 0 && it.long("productId") == productId })
@@ -122,7 +140,9 @@ internal fun nativeTradovateDirectory(brokerId: String, root: String, productId:
         FuturesExchangeSession(date, requireNotNull(row.str("startTime")?.let(::timestamp)), requireNotNull(row.str("endTime")?.let(::timestamp)))
     }.distinct().sortedBy { it.tradingDate }
     require(calendar.isNotEmpty()) { "券商未返回可核实的交易时段" }
-    val registry = FuturesContractRegistry(identity, brokerId, "tradovate-reference-v2", checkedAt, checkedAt + 300_000L, mapped.map { it.first })
+    val candidates = mapped.map { it.first }.filter { it.month in rule.primaryMonths }
+    require(candidates.isNotEmpty()) { "近期主力候选月份身份待核实" }
+    val registry = FuturesContractRegistry(identity, brokerId, "tradovate-reference-v2", checkedAt, checkedAt + 300_000L, candidates)
     return NativeTradovateDirectory(
         registry, FuturesExchangeCalendar("tradovate-trading-session-v1", calendar),
         mapped.associate { it.first.broker.contractId to it.second },
@@ -163,8 +183,11 @@ internal class TradovateNativeHistory(private val store: CandleCacheStore, priva
     fun revise(root: String) { revisions.update { it + (root to ((it[root] ?: 0L) + 1L)) } }
     suspend fun liveVolumes(directory: NativeTradovateDirectory, refresh: Boolean, lookup: NativeMonthLookup) =
         volumes.live(directory, refresh, lookup)
-    suspend fun historicalVolumes(directory: NativeTradovateDirectory, frame: Timeframe, from: Long, lookup: NativeMonthLookup) =
-        volumes.history(directory, frame, from, records(directory.registry.product.root), lookup)
+    suspend fun historicalVolumes(directory: NativeTradovateDirectory, frame: Timeframe, from: Long, lookup: NativeMonthLookup,
+        cachedOnly: Boolean = false, maxPairs: Int = Int.MAX_VALUE) =
+        volumes.history(directory, frame, from, records(directory.registry.product.root), lookup, cachedOnly, maxPairs)
+    suspend fun bridgeDaily(owner: DatedFuturesContract, span: CandleHistorySpan, calendar: FuturesExchangeCalendar) =
+        raw.value.read(owner, Timeframe.D1, calendar, span).result.candles
     suspend fun revalidateVolume(directory: NativeTradovateDirectory, at: Long) = volumes.revalidate(directory, at)
 
     fun resetRaw(writer: CandleCacheStore) { raw.value = makeRawCache(writer); resetContinuous(writer) }

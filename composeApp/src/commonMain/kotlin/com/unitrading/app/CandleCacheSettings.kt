@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import com.unitrading.tradovate.NATIVE_CONTINUOUS_CACHE_PREFIX
+import com.unitrading.tradovate.OFFICIAL_RAW_CACHE_PREFIX
 
 enum class CandleCacheProvider { TRADOVATE, RITHMIC }
 
@@ -19,7 +20,7 @@ internal fun isNativeContinuousCacheKey(key: String) = key.startsWith(NATIVE_CON
 internal fun candleCacheProviderForKey(key: String): CandleCacheProvider? = when {
     key.startsWith("candles-v1-rithmic-") || key.startsWith("candles-v1-rth-chi0830-1515-v1-rithmic-") ||
         key.startsWith("range-candles-v1-rithmic-") -> CandleCacheProvider.RITHMIC
-    isNativeContinuousCacheKey(key) || key.startsWith("candles-v1-v2-") || key.startsWith("candles-v1-rth-chi0830-1515-v1-") ||
+    isNativeContinuousCacheKey(key) || key.startsWith(OFFICIAL_RAW_CACHE_PREFIX) || key.startsWith("candles-v1-v2-") || key.startsWith("candles-v1-rth-chi0830-1515-v1-") ||
         key.startsWith("candles-v1-native-dated-v1-tradovate-") || key.startsWith("candles-v1-native-dated-v2-tradovate-") ||
         key.startsWith("candles-v1-tradovate-") || key.startsWith("range-candles-v1-tradovate-") -> CandleCacheProvider.TRADOVATE
     else -> null

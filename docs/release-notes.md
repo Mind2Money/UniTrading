@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 六个自建连续品种首先加载经过核实的当前实际月份。券商允许时，向左分页可读取官方连续参考历史。原价显示券商返回价，混合 B-ADJ 用同一交易日收盘价衔接，后续再累计自建换月价差。图表标明历史来源；严格回放和交易映射使用已核实的实际月份。
+- 品种搜索支持描述、交易所和完整交割年月。近期主力核实只展开相关月份，可分别保存两种价格模式的首屏并恢复上次浏览位置。
+
 - 可在设置、授权和登录界面切换简体中文与英文。语言选择会保存在本机，切换即时应用于工作区、图表、订单和回放界面。
 - Tradovate 自建连续合约按完整交易日成交量换月，支持按需加载更早月份。ES1!、NQ1!、GC1!、CL1! 默认加入自选，保留 MES1!、MNQ1!。
 - 图表拖到最早 K 线后可继续请求历史。Tradovate 月份历史分页中断时保留已完成的 K 线并显示原因，CL 等品种按日线交易日期读取成交量。
@@ -15,6 +18,9 @@
 - 新自建图表默认选择 B-ADJ。Tradovate Demo 需显式启用新增订单入口，换月后重新确认。实盘仍待验收。
 
 ## English
+
+- All six native continuous symbols open with a verified dated contract. Where the broker permits access, scrolling left can load official continuous reference history. Raw mode displays broker-returned prices. Hybrid B-ADJ bridges same-session daily closes and accumulates subsequent native roll differences. The chart identifies the source. Strict replay and execution use verified dated contracts.
+- Find listed contracts by description, exchange or full delivery month. Verification looks up nearby candidates. Both price modes can retain a first-screen snapshot and restore the previous viewport.
 
 - Switch between Simplified Chinese and English in Settings or before signing in. The app remembers your language and updates the workspace, chart, order and replay controls immediately.
 - Tradovate native futures roll after a confirmed daily volume crossover and load earlier dated contracts on demand. New watch-list defaults are ES1!, NQ1!, GC1!, and CL1!. MES1! and MNQ1! remain available.

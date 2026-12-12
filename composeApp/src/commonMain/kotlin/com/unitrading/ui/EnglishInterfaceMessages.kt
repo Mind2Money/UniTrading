@@ -4,6 +4,19 @@ package com.unitrading.ui
 internal fun englishInterfaceMessages(): Sequence<String> = sequenceOf(coreMessages, chartsMessages, ordersMessages, replayMessages, accountMessages, drawingMessages, indicatorsMessages, platformMessages, noticesMessages, remainderMessages, additionalMessages).flatMap { it.lineSequence() }
 
 private val coreMessages = """
+本地连续缓存	Local continuous history cache
+官方连续参考历史 · 混合 B-ADJ	Official reference history · Hybrid B-ADJ
+官方连续参考历史 · 券商返回价	Official reference history · Broker prices
+已核实实际月份	Verified dated contracts
+最早已加载	Earliest loaded
+当前主力已核实	Current contract verified
+当前主力待核实	Current contract awaiting verification
+下一候选月份	Next candidate
+官方连续参考历史暂不可用	Official continuous reference history is temporarily unavailable
+已到达券商当前可用历史起点。	Reached the start of available broker history.
+官方历史重叠区间不一致，已保留原缓存	Official histories disagree on their overlap. The saved history has been kept.
+当前产品的近期实际月份无法核实，请检查目录及行情权限	Could not verify nearby deliveries. Check catalog and market data access.
+近期主力候选月份身份待核实	Nearby candidate contract identities are awaiting verification
 DOM 盘口	Market depth (DOM)
 下单	Place order
 交易	Trading

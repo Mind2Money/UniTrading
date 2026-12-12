@@ -82,6 +82,31 @@ class NativeContinuousCacheTest {
         return cycle
     }
 
+    @Test fun officialPrefixRepeatsSafelyAcrossTwoDatedRollsAndAggregatesOnTheSourceFrame() {
+        val rolls = listOf(roll(0, 2, 65, 1), roll(1, 4, -90, 2))
+        val data = history(rolls, 1..4)
+        val early = Candle(start, -20, -8, -30, -11, 16)
+        val first = sessions.first()
+        val official = OfficialReferenceHistory("@ES", months[0].broker, 180, first.closesAt, "verified-source",
+            listOf(OfficialReferenceBar(early, first.tradingDate, first.opensAt, first.closesAt)))
+        val hybrid = data.copy(official = official, coverage = CandleHistorySpan(start, end))
+        assertNull(hybrid.origin(early))
+        assertTrue(hybrid.project(Timeframe.D1, NativeFuturesMode.BACK_ADJUSTED, first.closesAt - 1).candles.isEmpty())
+        for (mode in listOf(NativeFuturesMode.UNADJUSTED, NativeFuturesMode.BACK_ADJUSTED)) {
+            val daily = hybrid.project(Timeframe.D1, mode, now).candles
+            val adjusted = mode == NativeFuturesMode.BACK_ADJUSTED
+            assertEquals(early.shiftPrices(if (adjusted) 180 + 65 - 90 else 0), daily.first())
+            assertEquals(data.sourceBars.last().candle, daily.last())
+            assertEquals(5, daily.map { it.timeMs }.distinct().size)
+            assertEquals(66L, daily.sumOf { requireNotNull(it.volume) })
+            val aggregate = Candle(start, daily.first().open, daily.maxOf { it.high }, daily.minOf { it.low },
+                daily.last().close, daily.sumOf { requireNotNull(it.volume) })
+            for (frame in listOf(Timeframe.ofSeconds(7 * Timeframe.DAY), Timeframe.ofSeconds(30 * Timeframe.DAY)))
+                assertEquals(aggregate, hybrid.project(frame, mode, now).candles.single())
+            assertEquals(daily, hybrid.copy(records = rolls + rolls).project(Timeframe.D1, mode, now).candles)
+        }
+    }
+
     @Test fun unchangedBlocksSurviveSingleAndMultipleRollsAndMatchFullRebuildInBothModes() = runTest {
         for (deltas in listOf(20L to -5L, 0L to 9L, -40L to 0L)) {
             val disk = Disk()

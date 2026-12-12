@@ -26,21 +26,34 @@ class NativeHistoricalCalendarRegressionTest {
     private fun stamp(value: String) = Instant.parse(value).toEpochMilliseconds()
     private fun json(value: String) = Json.parseToJsonElement(value).jsonObject
 
-    private class Store : CandleCacheStore {
+    private class Store(private val disk: CandleCacheStore? = null) : CandleCacheStore {
         val rows = mutableMapOf<String, String>()
         var readBytes = 0L
         var writeBytes = 0L
-        override suspend fun tail(key: String, limit: Int) = rows[key]?.takeLast(limit)?.also { readBytes += it.length }
-        override suspend fun read(key: String) = rows[key]?.also { readBytes += it.encodeToByteArray().size }
-        override suspend fun write(key: String, value: String) { writeBytes += value.encodeToByteArray().size; rows[key] = value }
-        override suspend fun keys(prefix: String) = rows.keys.filter { it.startsWith(prefix) }
-        override suspend fun delete(key: String) { rows.remove(key) }
+        override suspend fun tail(key: String, limit: Int): String? =
+            (if (disk == null) rows[key]?.takeLast(limit) else disk.tail(key, limit))?.also { readBytes += it.encodeToByteArray().size }
+        override suspend fun read(key: String): String? =
+            (if (disk == null) rows[key] else disk.read(key))?.also { readBytes += it.encodeToByteArray().size }
+        override suspend fun write(key: String, value: String) {
+            disk?.write(key, value)
+            writeBytes += value.encodeToByteArray().size
+            rows[key] = value
+        }
+        override suspend fun update(key: String, transform: (String?) -> String?) {
+            if (disk == null) return super.update(key, transform)
+            disk.update(key) { prior ->
+                readBytes += prior?.encodeToByteArray()?.size ?: 0
+                transform(prior)?.also { writeBytes += it.encodeToByteArray().size; rows[key] = it }
+            }
+        }
+        override suspend fun keys(prefix: String) = disk?.keys(prefix) ?: rows.keys.filter { it.startsWith(prefix) }
+        override suspend fun delete(key: String) { disk?.delete(key); rows.remove(key) }
     }
 
     private inner class Market(private val scope: TestScope, val root: String = "ES", val store: Store = Store(),
         private val multiRoll: Boolean = false, private val missingVolume: LocalDate? = null,
         private val earlierQuarter: Boolean = false, private val dayOfMonth: Int = if (multiRoll) 16 else 10,
-        private val includeDatedFront: Boolean = false, private val capacity: Int = 100, private val visibleBars: Int = 100) {
+        private val includeDatedFront: Boolean = false, private val capacity: Int = 100, private val visibleBars: Int = 100, private val dense: Boolean = false) {
         val alias = "${root}1!"
         private val exchange = requireNotNull(nativeFuturesRule(root)).exchange
         val active = if (multiRoll) "${root}H7" else when (root) { "CL" -> "CLF7"; "GC" -> "GCG7"; else -> "${root}Z6" }
@@ -110,11 +123,18 @@ class NativeHistoricalCalendarRegressionTest {
                 val range = request.getValue("timeRange").jsonObject
                 val from = range.str("asFarAsTimestamp")?.let(::stamp) ?: 0
                 val until = range.str("closestTimestamp")?.let(::stamp) ?: now()
-                JsonArray(historyDays.flatMap { day ->
+                val limit = range.long("asMuchAsElements")?.toInt()?.coerceIn(1, 8000) ?: 8000
+                val selectedDays = if (dense && !daily && from == 0L) historyDays.takeLast(15) else historyDays
+                val generated = selectedDays.flatMap { day ->
                     if (daily && day == missingVolume && symbol == "503") return@flatMap emptyList()
                     val session = requireNotNull(reviewedGlobexSession(product, day))
                     val times = when {
                         daily -> listOf(nativeDateStamp(day))
+                        dense -> {
+                            val step = requireNotNull(request.getValue("chartDescription").jsonObject.long("elementSize")) * Timeframe.M1.millis
+                            val first = session.opensAt + ((maxOf(from, session.opensAt) - session.opensAt + step - 1) / step) * step
+                            generateSequence(first) { it + step }.takeWhile { it < session.closesAt && it <= until }.filter(session::contains).toList()
+                        }
                         multiRoll -> generateSequence(session.opensAt) { it + hour }.takeWhile { it < session.closesAt }
                             .filter(session::contains).toList()
                         else -> listOf(nativeDateStamp(day) + 18 * hour)
@@ -131,7 +151,8 @@ class NativeHistoricalCalendarRegressionTest {
                     times.filter { it in from..until }.map { time ->
                         json("""{"timestamp":"${Instant.fromEpochMilliseconds(time)}","open":$price,"high":$price,"low":$price,"close":$price,"upVolume":$volume,"downVolume":0}""")
                     }
-                })
+                }
+                JsonArray(if (dense) generated.takeLast(limit) else generated)
             }
         }
 
@@ -248,6 +269,104 @@ class NativeHistoricalCalendarRegressionTest {
         }
     }
 
+    /** Run unchanged against both production trees. Timing includes the real broker pipeline with a paced, synthetic wire. */
+    /** Add a second independently numbered product to the same simulated market socket and broker instance. */
+    private fun Market.attachProduct(other: Market) {
+        fun renumber(value: JsonElement): JsonElement = when (value) {
+            is JsonArray -> JsonArray(value.map(::renumber))
+            is JsonObject -> JsonObject(value.mapValues { (key, v) ->
+                if (key in setOf("id", "contractMaturityId", "productId") && v.jsonPrimitive.longOrNull?.let { it in 500L..699L } == true)
+                    JsonPrimitive(v.jsonPrimitive.long + 1000L) else v
+            })
+            else -> value
+        }
+        for ((path, value) in other.wire.referenceFixtures) {
+            val mapped = if ("id=" in path || "ids=" in path)
+                Regex("""[0-9]+""").replace(path) { m -> if (m.value.toInt() in 500..699) (m.value.toInt()+1000).toString() else m.value }
+                else path
+            if (mapped != path || other.root in path) wire.referenceFixtures[mapped] = renumber(value)
+        }
+        val firstCharts = requireNotNull(wire.chartFixture)
+        val otherCharts = requireNotNull(other.wire.chartFixture)
+        wire.chartFixture = { request ->
+            val sym = request.str("symbol").orEmpty()
+            val id = sym.toLongOrNull()
+            when {
+                id != null && id in 1500L..1699L -> otherCharts(JsonObject(request + ("symbol" to JsonPrimitive(id - 1000L))))
+                sym.startsWith(other.root) -> otherCharts(request)
+                else -> firstCharts(request)
+            }
+        }
+        wire.quoteFixture = { body -> (if (body.str("symbol")?.startsWith(other.root) == true) 1501L else 501L) to now() }
+    }
+
+    fun benchmark2500(pine: (List<Candle>) -> Unit, heap: () -> Long, newDisk: () -> CandleCacheStore, rounds: Int) = runTest {
+        suspend fun sample(name: String, market: Market, frames: List<Timeframe>, other: Market? = null) {
+            val quote = market.alias
+            val series = frames.mapIndexed { i, f -> (if (i == 1 && other != null) other.alias else quote) to f }
+            var peakBytes = heap()
+            val store = market.store
+            val begin = TimeSource.Monotonic.markNow()
+            val rest = market.wire.requests.size
+            val reads = store.readBytes
+            val writes = store.writeBytes
+            val broker = market.open()
+            broker.watchAll(series)
+            var verified: Long? = null
+            var first: Long? = null
+            var pineDone: Long? = null
+            var firstBars = 0
+            var firstCalls = 0
+            var done = false
+            repeat(1_000) {
+                if (!done) {
+                    runCurrent()
+                    peakBytes = maxOf(peakBytes, heap())
+                    val chart = broker.nativeChartSnapshot(quote, frames.first(), NativeFuturesMode.UNADJUSTED)
+                    if (broker.nativeStatus(quote)?.phase == NativeRollPhase.ACTIVE && verified == null) verified = begin.elapsedNow().inWholeMicroseconds
+                    if (first == null && chart?.candles?.isNotEmpty() == true) {
+                        first = begin.elapsedNow().inWholeMicroseconds
+                        firstBars = chart.candles.size
+                        firstCalls = market.chartRequests.size + (other?.chartRequests?.size ?: 0)
+                        pine(chart.candles)
+                        pineDone = begin.elapsedNow().inWholeMicroseconds
+                    }
+                    done = series.all { (symbol, frame) -> broker.nativeChartSnapshot(symbol, frame, NativeFuturesMode.UNADJUSTED)?.let {
+                        it.version.ready && it.candles.size == 2500
+                    } == true }
+                    if (!done) { advanceTimeBy(100); withContext(Dispatchers.Default) { delay(1) } }
+                }
+            }
+            assertTrue(done, "$name did not return 2500 bars for $frames: ${broker.nativeChartSnapshot(quote, frames.first(), NativeFuturesMode.UNADJUSTED)?.candles?.size} status=${broker.nativeStatus(quote)} chartCalls=${market.chartRequests.takeLast(10)} traces=${store.rows[NATIVE_HISTORY_DIAGNOSTICS]?.takeLast(2000)}")
+            val full = begin.elapsedNow().inWholeMicroseconds
+            repeat(12) { advanceTimeBy(100); withContext(Dispatchers.Default) { delay(1) }; runCurrent() }
+            println("HYBRID_PERF " + buildJsonObject {
+                put("scenario", name); put("firstUs", first); put("verifiedUs", verified); put("pineReadyUs", pineDone)
+                put("fullUs", full); put("firstBars", firstBars); put("firstChartCalls", firstCalls)
+                put("completedBars", frames.size * 2500); put("rest", market.wire.requests.size - rest)
+                put("sampledJvmHeapBytes", peakBytes); put("charts", market.chartRequests.size + (other?.chartRequests?.size ?: 0)); put("readBytes", store.readBytes - reads); put("writeBytes", store.writeBytes - writes)
+            })
+            broker.disconnect(); runCurrent()
+        }
+        fun market(disk: Store = Store(newDisk()), day: Int = 16, root: String = "ES") = Market(this, root = root, store = disk, multiRoll = true, earlierQuarter = true,
+            includeDatedFront = true, dayOfMonth = day, capacity = 10_000, visibleBars = 2500, dense = true)
+        repeat(rounds) {
+            val disk = Store(newDisk())
+            sample("cold", market(disk), listOf(Timeframe.M1))
+            val l1 = Store(newDisk())
+            for ((key, value) in disk.rows.toMap()) if (!key.startsWith(NATIVE_CONTINUOUS_CACHE_PREFIX)) l1.write(key, value)
+            sample("L1", market(l1), listOf(Timeframe.M1))
+            sample("L2", market(disk), listOf(Timeframe.M1))
+            sample("two-timeframes", market(), listOf(Timeframe.M1, Timeframe.M5))
+            val second = market(root = "NQ")
+            val first = market().also { it.attachProduct(second) }
+            sample("two-products", first, listOf(Timeframe.M1, Timeframe.M1), second)
+            val offline = Store(newDisk())
+            sample("before-offline", market(offline, day = 10), listOf(Timeframe.M1))
+            sample("offline-roll", market(offline), listOf(Timeframe.M1))
+        }
+    }
+
     @Test fun coldDefaultWindowPublishesVisibleCandlesBeforeDefaultHistory() = runTest {
         val market = Market(this, multiRoll = true, capacity = 10_000, visibleBars = 2_500)
         val broker = market.open()
@@ -313,6 +432,52 @@ class NativeHistoricalCalendarRegressionTest {
         assertEquals(cold.active, connection.nativeStatus(reopened.alias)?.active?.symbol)
         assertTrue(reopened.wire.requests.none { it.path.startsWith("order/") })
         connection.disconnect()
+    }
+
+    @Test fun archivedCrudeUsesOfficialChartPagesButNeverOfficialOrdersOrReplayOwners() = runTest {
+        val market = Market(this, "CL")
+        val chart = requireNotNull(market.wire.chartFixture)
+        val alias = json("""{"id":901,"name":"@CL","contractMaturityId":902}""")
+        for (name in listOf("@CL", "%40CL")) market.wire.referenceFixtures["contract/find?name=$name"] = alias
+        market.wire.referenceFixtures["contractMaturity/item?id=902"] = json("""{"id":902,"productId":500}""")
+        val product = FuturesProductId("NYMEX", "CL", "America/Chicago")
+        val sessions = (0..52).mapNotNull { reviewedGlobexSession(product, LocalDate(2026, 11, 1).plus(it, DateTimeUnit.DAY)) }
+        var officialCharts = 0
+        market.wire.chartFixture = { request ->
+            if (request.str("symbol") != "@CL") chart(request) else {
+                officialCharts++
+                val daily = request["chartDescription"]!!.jsonObject.str("underlyingType") == "DailyBar"
+                val range = request["timeRange"]!!.jsonObject
+                val from = range.str("asFarAsTimestamp")?.let(::stamp) ?: 0
+                val until = range.str("closestTimestamp")?.let(::stamp) ?: market.now()
+                JsonArray(sessions.flatMap { day ->
+                    val times = if (daily) listOf(nativeDateStamp(day.tradingDate)) else
+                        generateSequence(day.opensAt) { it + Timeframe.H1.millis }.takeWhile { it < day.closesAt }.filter(day::contains).toList()
+                    times.filter { it in from..until }.map { t ->
+                        json("""{"timestamp":"${Instant.fromEpochMilliseconds(t)}","open":70,"high":72,"low":68,"close":71,"upVolume":27,"downVolume":13}""")
+                    }
+                })
+            }
+        }
+        val broker = market.connect()
+        val from = stamp("2026-11-16T00:00:00Z")
+        val until = stamp("2026-11-21T00:00:00Z")
+        val raw = broker.historicalRange(market.alias, Timeframe.H1, from, until)
+        assertTrue(raw.candles.size > 80, "warning=${raw.warning}, status=${raw.status}, officialCalls=$officialCharts")
+        assertTrue(raw.candles.all { it.close == 71_000_000L && it.volume == 40L })
+        assertEquals("@CL", broker.nativeDisplayedHistory(market.alias)?.officialSymbol)
+        broker.configureNativeFutures(NativeFuturesMode.BACK_ADJUSTED, false)
+        advanceTimeBy(12_000); runCurrent()
+        val adjusted = broker.historicalRange(market.alias, Timeframe.H1, from, until)
+        assertEquals(raw.candles.map { it.shiftPrices(5_925_000_000L - 71_000_000L) }, adjusted.candles)
+        val prefixRequests = officialCharts
+        val strict = assertNotNull(broker.nativeHistory(market.alias, Timeframe.H1, from, until, true))
+        assertNull(strict.official)
+        assertTrue(strict.sourceBars.isEmpty())
+        assertEquals(prefixRequests, officialCharts)
+        assertEquals("CLF7", broker.nativeStatus(market.alias)?.active?.symbol)
+        assertTrue(market.wire.requests.none { it.path.startsWith("order/") })
+        broker.disconnect()
     }
 
     @Test fun esHourlyLeftPageUsesLongerHistoryThanTheThreeDayBrokerCalendar() = runTest {

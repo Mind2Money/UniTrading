@@ -66,6 +66,8 @@ data class FuturesContractSpec(
     val pointValue: Double,
     /** Expiration date reported by broker reference data, in the exchange calendar. */
     val expirationDate: LocalDate? = null,
+    /** Verified delivery YYYYMM can differ from the month of the final trade. */
+    val deliveryYearMonth: Int? = null,
 )
 
 @Serializable
