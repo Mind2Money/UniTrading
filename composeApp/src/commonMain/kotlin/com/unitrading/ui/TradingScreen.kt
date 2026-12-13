@@ -2962,7 +2962,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 if (desktop && showSettings) {
                     Dialog(onDismissRequest = { if (showActivity) showActivity = false else showSettings = false },
                         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = !nativeDesktop || showActivity)) {
-                        Surface(Modifier.widthIn(max = if (nativeDesktop && !showActivity) 836.dp else 600.dp).fillMaxWidth().fillMaxHeight(.9f), shape = MaterialTheme.shapes.extraLarge, color = colors.Surface) {
+                        val dialogSize = if (nativeDesktop && !showActivity) {
+                            Modifier.widthIn(max = 836.dp).heightIn(max = minOf(840.dp, observedHeight * .9f))
+                        } else Modifier.widthIn(max = 600.dp).fillMaxHeight(.9f)
+                        Surface(dialogSize.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, color = colors.Surface) {
                             if (showActivity) {
                                 ActivityLogPage("$loginName · $accountName", account.events,
                                     onBack = { showActivity = false }, modifier = Modifier.fillMaxSize())
@@ -2970,7 +2973,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 ::chooseBroker, ::chooseAccount, onTheme = { showTheme = true },
                                 onActivity = { showActivity = true }, onConnect = { showConnection = true }, onDisconnect = ::disconnectCurrent,
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
-                                modifier = Modifier.fillMaxSize(), onClose = { showSettings = false }, onConnectRithmic = connectRithmic,
+                                modifier = Modifier.fillMaxWidth(), onClose = { showSettings = false }, onConnectRithmic = connectRithmic,
                                 onConnectHyperprop = { showHyperpropConnection = true },
                                 onChooseHyperpropSource = if (plugin is HyperpropChartBroker) ({ if (!accountOperationPending()) { pendingHyperpropAccount = null; showHyperpropSource = true } }) else null, updates = updates,
                                 showOrderLayout = !nativeDesktop && !tablet, phone = phoneScreen, showChartSessionControls = !desktopStyle || !splitAvailable,

@@ -172,7 +172,7 @@ internal fun SettingsPage(
                 Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("trading-preferences-error"),
                     color = colors.Loss, style = MaterialTheme.typography.bodySmall)
             }
-            SettingsLayout(settingsGuideSteps, onClose != null, Modifier.weight(1f)) {
+            SettingsLayout(settingsGuideSteps, onClose != null, Modifier.weight(1f, fill = !desktopPanel || onClose == null)) {
                 SettingsSection("账户与连接", GuideTarget.SETTINGS_ACCOUNT) {
                     val ready = market.connected && market.tradingReady
                     val status = if (localDemo) { if (paused) "模拟已暂停" else "模拟运行中" }
@@ -651,19 +651,22 @@ private fun SettingsLayout(
         Column(Modifier.fillMaxWidth()) {
             if (paged && !wide) Row(Modifier.fillMaxWidth().background(colors.Shell).horizontalScroll(rememberScrollState())
                 .selectableGroup().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) { tabs() }
-            Row(Modifier.fillMaxWidth().weight(1f)) {
-                if (wide) {
-                    Column(Modifier.width(sidebarWidth).fillMaxHeight().background(colors.Shell)
-                        .verticalScroll(rememberScrollState()).padding(12.dp).selectableGroup(),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)) { tabs() }
+            Box(Modifier.fillMaxWidth().weight(1f, fill = !desktopPanel || !dialog)) {
+                // Paint the sidebar at the measured page height without stretching short dialogs.
+                if (wide) Row(Modifier.matchParentSize()) {
+                    Spacer(Modifier.width(sidebarWidth).fillMaxHeight().background(colors.Shell))
                     VerticalDivider(color = colors.Border)
                 }
-                // Starting a different page must not reuse the previous page's scroll position.
-                CompositionLocalProvider(LocalSettingsPage provides active) {
-                    key(active) {
-                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())
-                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(20.dp), content = content)
+                Row(Modifier.fillMaxWidth()) {
+                    if (wide) Column(Modifier.width(sidebarWidth).verticalScroll(rememberScrollState())
+                        .padding(12.dp).selectableGroup(), verticalArrangement = Arrangement.spacedBy(3.dp)) { tabs() }
+                    // Each category starts at the top of its own scroll area.
+                    CompositionLocalProvider(LocalSettingsPage provides active) {
+                        key(active) {
+                            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())
+                                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+                                verticalArrangement = Arrangement.spacedBy(20.dp), content = content)
+                        }
                     }
                 }
             }
