@@ -13,12 +13,25 @@ data class HistoricalRangeResult(val candles: List<Candle>, val warning: String?
     val cacheable: Boolean = false,
     val requestStatistics: HistoricalRequestStatistics? = null,
     /** Older pages must wait for a new series version, not a source-history limit. */
-    val awaitingBoundary: Boolean = false)
+    val awaitingBoundary: Boolean = false,
+    val stopReason: String = if (cacheable) "WINDOW_COMPLETE" else "INCOMPLETE",
+    /** Exclusive cursor of the contiguous, validated suffix. Null when no progress was made. */
+    val nextBefore: Long? = null,
+    val cacheHits: Int = 0)
+
+/** Optional foreground consumer. A broker must only publish connected, validated display bars. */
+class HistoryProgress(val accept: suspend (List<Candle>) -> Unit) :
+    kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<HistoryProgress>
+}
 
 interface BrokerPlugin {
     /** Identity for discarding derived chart and Pine results after a change of source or price basis. */
     fun seriesVersion(symbol: String): Long = 0L
     fun continuousDiagnostics(symbol: String): String? = null
+    fun historyPageState(symbol: String, frame: Timeframe, regular: Boolean, attempted: Long?,
+        awaiting: Boolean, earliest: Long?, count: Int, limited: Boolean, stop: String, next: Long?, hits: Int) {}
+    suspend fun retryHistoricalEvidence(symbol: String) {}
     val descriptor: BrokerDescriptor
     val capabilities: BrokerCapabilities
     val instruments: List<Instrument>

@@ -303,6 +303,10 @@ class UnifiedFuturesTest {
         var official = 0
         var minutes = 0
         var batch = 500
+        var stallAt = -1
+        var rejectAt = -1
+        var repeatAt = -1
+        var lastBar: Long? = null
         var failOfficial = false
         var unavailablePair = false
         var conflictingDate = false
@@ -344,6 +348,8 @@ class UnifiedFuturesTest {
                     }
                     val range = body.getValue("timeRange").jsonObject
                     val desc = body.getValue("chartDescription").jsonObject
+                    if (desc.str("underlyingType") == "MinuteBar" && minutes+1 == rejectAt)
+                        return sendPacket("""{"i":$request,"s":429,"d":{}}""")
                     val id = next++
                     val live = next++
                     sendPacket("""{"i":$request,"s":200,"d":{"historicalId":$id,"realtimeId":${if (noLiveId) "null" else live},"mode":"$mode"}}""")
@@ -374,14 +380,16 @@ class UnifiedFuturesTest {
                         isDaily -> 150
                         else -> 155
                     }
-                    val bars = ticks.joinToString(",") {
+                    val payload = if (!isDaily && minutes == repeatAt) listOf(requireNotNull(lastBar)) else ticks
+                    if (!isDaily) lastBar = ticks.firstOrNull()
+                    val bars = payload.joinToString(",") {
                         val volume = if (isDaily) e.count(symbol,it) else e.intradayCount(symbol,it,desc.long("elementSize") == 60L)
                         val td = if (conflictingDate && isDaily && it == stamp(20260915) && symbol == e.names[0])
                             """"td":20260916,""" else ""
                         val up = if (isDaily && e.historical && volume != null) "$volume.0" else volume.toString()
                         """{${td}"timestamp":"${instant(it)}","open":$p,"high":${p+2},"low":${p-2},"close":${p+1},"upVolume":$up,"downVolume":0}"""
                     }
-                    sendPacket("""{"e":"chart","d":{"charts":[{"id":$id,"bars":[$bars],"eoh":${!incomplete}}]}}""")
+                    sendPacket("""{"e":"chart","d":{"charts":[{"id":$id,"bars":[$bars],"eoh":${!incomplete && (isDaily || minutes != stallAt)}}]}}""")
                 }
             }
         }
@@ -711,10 +719,10 @@ class UnifiedFuturesTest {
         Json.decodeFromJsonElement(ContinuousConfig.serializer(), details(alias).getValue("config"))
 
     /** Shared with the desktop drag regression through the test-fixtures jar. */
-    suspend fun reportedChart(scope: TestScope, frame: Timeframe): TradovateBroker {
-        val b = scope.broker(Wire(reported()), MemoryDisk(), resolve = false)
-        b.watchQuotes(setOf("ES1!"))
-        b.watch("ES1!", frame)
+    suspend fun reportedChart(scope: TestScope, frame: Timeframe, root: String = "ES"): TradovateBroker {
+        val b = scope.broker(Wire(reported(root)), MemoryDisk(), resolve = false)
+        b.watchQuotes(setOf(root+"1!"))
+        b.watch(root+"1!", frame)
         scope.advanceTimeBy(45000)
         scope.runCurrent()
         return b
@@ -1022,5 +1030,99 @@ class UnifiedFuturesTest {
         assertEquals(20,full.candles.size)
         assertEquals(partial.candles,full.candles.drop(10))
         broker.disconnect()
+    }
+
+    @Test fun nqDailyHistoryAcceptsReadOnlyChannelsAfterStrictRanking() = runTest {
+        val e = reported("NQ")
+        val w = Wire(e)
+        val b = broker(w,MemoryDisk())
+        val initial = b.config("NQ1!")
+        assertTrue(initial.ready)
+        w.mode = "Delayed"
+        w.noLiveId = true
+        b.watch("NQ1!",Timeframe.D1)
+        advanceTimeBy(45000)
+        val daily = b.history("NQ1!",Timeframe.D1)
+        assertEquals(2500,daily.size)
+        val cut = initial.cut(Timeframe.D1)
+        val left = b.historicalRange("@NQ",Timeframe.D1,daily.first().timeMs,cut)
+        val right = b.historicalRange("NQZ6",Timeframe.D1,cut,stamp(20261212))
+        assertEquals(0,left.requestStatistics?.requests)
+        assertEquals(0,right.requestStatistics?.requests)
+        assertTrue(left.candles.size > 2400 && right.candles.size > 50)
+        assertEquals(left.candles.map { it.translate(50000000L) } + right.candles,daily)
+        assertEquals(initial,b.config("NQ1!"))
+        assertFalse(b.details("NQ1!").bool("executionAuthorized")!!)
+        println("NQ_D1 " + JsonObject(b.details("NQ1!") - "bars"))
+        b.disconnect()
+    }
+
+    @Test fun validatedBatchesSurviveTimeoutRateLimitRepeatAndBudgetAndResumeOnce() = runTest {
+        for (reason in listOf("TIMEOUT","RATE_LIMIT","NO_PROGRESS","BUDGET_EXHAUSTED")) {
+            val w = Wire(Exchange())
+            val b = broker(w,MemoryDisk())
+            val c = b.config("MES1!")
+            val start = stamp(20261101)
+            val end = start + 3000*60000L
+            w.batch = if (reason == "BUDGET_EXHAUSTED") 20 else 40
+            when (reason) {
+                "TIMEOUT" -> w.stallAt = 5
+                "RATE_LIMIT" -> w.rejectAt = 5
+                "NO_PROGRESS" -> w.repeatAt = 5
+            }
+            val visible = mutableListOf<Int>()
+            val load = async(HistoryProgress { visible += it.size }) { b.historicalRange("MES1!",Timeframe.M1,start,end) }
+            runCurrent()
+            if (reason == "TIMEOUT") {
+                assertEquals(160,visible.last())
+                assertFalse(load.isCompleted)
+            }
+            val partial = load.await()
+            val n = if (reason == "BUDGET_EXHAUSTED") 2560 else 160
+            val edge = end - n * 60000L
+            assertFalse(partial.cacheable)
+            assertEquals(reason,partial.stopReason)
+            assertEquals(edge,partial.nextBefore)
+            assertEquals(n,partial.candles.size)
+            w.rejectAt = -1
+            val count = w.ranges.size
+            val retry = b.historicalRange("MES1!",Timeframe.M1,start,end)
+            assertTrue(retry.cacheable)
+            assertEquals(n,retry.cacheHits)
+            assertEquals(edge-1,w.ranges[count].third)
+            assertEquals(3000,retry.candles.size)
+            assertEquals(partial.candles,retry.candles.takeLast(n))
+            retry.candles.forEachIndexed { i,x ->
+                assertEquals(Candle(start+i*60000L,155000000,157000000,153000000,156000000,10),x)
+            }
+            val direct = b.historicalRange("MESZ6",Timeframe.M1,start,end)
+            assertEquals(retry.candles,direct.candles)
+            assertEquals(0,direct.requestStatistics?.requests)
+            assertEquals(c,b.config("MES1!"))
+            println("RESUME $reason first=$n cached=${retry.cacheHits} nextBefore=$edge final=3000")
+            b.disconnect()
+            runCurrent()
+        }
+    }
+
+    @Test fun aStraddlingNativeBucketUsesOnlyItsOwnLowerBars() = runTest {
+        val e = Exchange()
+        val c = e.resolve().copy(offset=50L,reference=20260911L)
+        val cut = c.cut(Timeframe.H1)
+        for (h in listOf(4,12)) {
+            val f = Timeframe.ofMinutes(h*60)
+            val start = cut-2*3600000L
+            val calls = mutableListOf<Triple<String,Long,Long>>()
+            val raw = SourceCandles(null,"demo",{e.now},6000) { name,frame,a,b ->
+                if (frame == Timeframe.H1) calls += Triple(name,a,b)
+                val bars = (start until start+f.millis*2 step frame.millis)
+                    .filter { it in a until b }.map { bar(it,if (name=="@MES") 100 else 160,if (frame==f) 10L*h else 10L) }
+                HistoricalRangeResult(bars,cacheable=true)
+            }
+            val output = ContinuousSeriesComposer(raw).compose(c,f,start,start+f.millis*2)
+            assertEquals(listOf(Candle(start,150,162,148,161,h*10L),bar(start+f.millis,160,h*10L)),output.rows)
+            assertEquals(listOf(Triple("@MES",start,cut),Triple("MESZ6",cut,start+f.millis)),calls)
+            assertEquals(50L,c.offset)
+        }
     }
 }

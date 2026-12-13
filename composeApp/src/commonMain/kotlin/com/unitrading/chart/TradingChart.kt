@@ -1647,10 +1647,16 @@ fun TradingChart(
                 }
                 val bar = displayVisible.getOrNull(readoutIndex)
                 val previous = if (bar == null) null else displayCandles.getOrNull(range.first + readoutIndex - 1)
-                chrome.historyNotice?.let { message ->
+                if (chrome.historyNotice != null || chrome.returnToRecent != null) {
                     Surface(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp).testTag("older-history-notice"),
                         shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                        Text(message, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            chrome.historyNotice?.let { Text(it, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall) }
+                            chrome.retryOlder?.let { TextButton(onClick = it) { Text("重试") } }
+                            chrome.returnToRecent?.let { recent ->
+                                TextButton(onClick = { recent(); navigateTo(viewport.copy(offset = 0.0)) }) { Text("返回最新") }
+                            }
+                        }
                     }
                 }
                 if (if (showPricePane) legendShown || configuredIndicators.isNotEmpty() else !compact && !chrome.sharedToolbar) {
@@ -1825,6 +1831,8 @@ class ChartChrome(
     val showWatermark: Boolean = false,
     val sessionNotice: String? = null,
     val historyNotice: String? = null,
+    val retryOlder: (() -> Unit)? = null,
+    val returnToRecent: (() -> Unit)? = null,
     val regularSession: Boolean = false,
     val chartTimeZone: com.unitrading.app.ChartTimeZone = com.unitrading.app.ChartTimeZone.SHANGHAI,
     val chartTimeZoneLabel: String? = null,

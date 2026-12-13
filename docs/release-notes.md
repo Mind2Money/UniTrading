@@ -2,11 +2,15 @@
 
 ## 简体中文
 
+- 连续期货图表优先显示有效缓存。历史请求中断时保留已核实的批次，支持点击重试和继续向左翻页。深度浏览时可返回最新行情，长按行情行可查看分周期诊断。
+
 - 修复近期日历未覆盖上次交割时 `ROOT1!` 只能查看一个交易日的问题。用产品日线日期核对最近 15 个交易日及两个月份的成交量，保留历史诊断，核实成功后自动恢复图表。
 - 修复周末或休市时下一时段尚未发布导致 `ROOT1!` 停止加载的问题。按上一完整交易日核实三个候选月份，保留历史与最后报价。时段未核实时仅供查看，日历更新或行情恢复时自动复核。
 - Tradovate 新增 `ROOT1!` 连续期货图表。按上一完整交易日成交量核实主力，以最近一次反超日为界拼接官方历史与主力原价。长按自选行可复制诊断。持仓和挂单保留原月份。
 
 ## English
+
+- Continuous futures charts display validated cache entries first and keep completed batches when a history request stalls. Retry a page, browse past the resident window, or return to the latest bars. Long-press a watchlist row for per-interval diagnostics.
 
 - Fixed one-session `ROOT1!` charts when recent calendars omit the prior expiry. Product daily labels cross-check both months over 15 sessions. Diagnostics retain missing evidence and charts reload when verification succeeds.
 - Fixed `ROOT1!` history when the next session is unpublished. The last completed session now determines the leader among three months. Quotes and history remain read-only until the session is verified. Calendar updates and resumed market activity trigger a fresh check.

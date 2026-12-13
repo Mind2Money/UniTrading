@@ -160,8 +160,19 @@ internal class MainContractResolver(
         val three = active.map { dated(it, contracts) }
         require(three.map { it.id }.distinct().size == 3 && three.zipWithNext().all { (a, b) ->
             spec.adjacent(a.ym, 1) == b.ym && a.expiry < b.expiry }) { "候选月份缺失、重复或顺序异常" }
-        val calendar = read("tradingSession/ldeps?masterids=${three.joinToString(",") { it.maturityId.toString() }}")
-            .jsonArray.map { it.jsonObject }
+        val activeIds = three.joinToString(",") { it.maturityId.toString() }
+        val path = "tradingSession/ldeps?masterids="
+        val calendar = try {
+            val rows = read(path + ids.joinToString(",")).jsonArray.map { it.jsonObject }
+            require(three.all { contract -> rows.any { it.long("contractMaturityId") == contract.maturityId } }) {
+                "候选交易时段不完整"
+            }
+            rows
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (prior == null) throw e
+            read(path + activeIds).jsonArray.map { it.jsonObject }
+        }
         val sessions = three.map { contract -> tradingDays(calendar, contract.maturityId) }
         val completed = three.map { completedSession(calendar, it.maturityId, now) }
         val verified = requireNotNull(completed.map { TradingDay(it.day, it.start, it.end) }.distinct().singleOrNull()) {
@@ -203,7 +214,12 @@ internal class MainContractResolver(
         val predecessor = previous ?: try { recoverPrevious(spec, priorYM, ::dated) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
-        val resolved = LatestRollBoundary(read, daily, raw).resolve(base.copy(previous = predecessor), sessions, now)
+        val calendarRead: DirectoryRead = { request ->
+            if (predecessor != null && request == path + predecessor.maturityId && calendar.any {
+                    it.long("contractMaturityId") == predecessor.maturityId }) JsonArray(calendar)
+            else read(request)
+        }
+        val resolved = LatestRollBoundary(calendarRead, daily, raw).resolve(base.copy(previous = predecessor), sessions, now)
         return if (same && old != null && resolved.boundary == null && old.verification == verified)
             resolved.copy(version = old.version) else resolved
     }

@@ -66,4 +66,65 @@ class ContinuousHistoryBoundaryTest {
             broker.disconnect()
         }
     }
+
+    @Test fun repeatedUserPagesReachBeyondResidentLimitAndAcrossYears() = runTest {
+        for ((root,minutes,pages) in listOf(
+            Triple("ES",5,30),Triple("NQ",5,17),Triple("ES",15,12),Triple("ES",60,9),
+            Triple("ES",240,6),Triple("ES",720,6),Triple("ES",1440,6)
+        )) {
+            val frame = Timeframe.ofMinutes(minutes)
+            val symbol = root+"1!"
+            val broker = UnifiedFuturesTest().reportedChart(this,frame,root)
+            val recent = broker.history(symbol,frame)
+            assertEquals(2500,recent.size)
+            val version = broker.seriesVersion(symbol)
+            val pager = DesktopOlderHistory(broker,symbol,frame,false,backgroundScope,useCache = false)
+            pager.retainDisplaced(recent)
+            val cut = midnight("2026-09-14") - if (frame.isDaily) 0 else 7200000L
+            var before = recent.first().timeMs
+            var total = 0
+            repeat(pages) {
+                val start = before - (frame.millis * 3000L).coerceIn(day,180*day)
+                val expected = (start until before step frame.millis).filter { available(it,frame) }
+                pager.request(before)
+                advanceTimeBy(95000)
+                assertNull(pager.notice,"$symbol $minutes page $it")
+                val page = pager.older.takeWhile { it.timeMs < before }
+                assertEquals(expected.size,page.size,"$symbol $minutes page $it")
+                assertEquals(expected,page.map { bar -> bar.timeMs })
+                for (bar in page) {
+                    val price = if (bar.timeMs < cut) 150000000L else 155000000L
+                    assertEquals(price,bar.open)
+                    assertEquals(price+2000000,bar.high)
+                    assertEquals(price-2000000,bar.low)
+                    assertEquals(price+1000000,bar.close)
+                    assertEquals(10L,bar.volume)
+                }
+                total += page.size
+                assertTrue(page.first().timeMs < before)
+                before = page.first().timeMs
+                assertEquals(before,pager.displayed(recent).first().timeMs)
+                assertEquals(version,broker.seriesVersion(symbol))
+                assertNull(broker.instruments.first { inst -> inst.symbol == symbol }.executionSymbol)
+                assertTrue(pager.older.size <= 50000)
+                if (it == pages-1) {
+                    val original = broker.historicalRange(symbol,frame,start,page.last().timeMs+1)
+                    assertEquals(0,original.requestStatistics?.requests)
+                    assertEquals(page,original.candles)
+                }
+            }
+            if (minutes == 5 && root == "ES") {
+                assertTrue(total>50000 && pager.detached)
+                assertEquals(50000,pager.displayed(recent).size)
+                pager.recent()
+                assertEquals(recent,pager.displayed(recent))
+            }
+            if (minutes >= 60) assertTrue(before < midnight("2024-01-01"))
+            if (frame.isDaily) assertTrue(before < midnight("2016-01-01"))
+            if (root == "NQ") assertTrue(before < cut)
+            println("DEEP $symbol $minutes pages=$pages added=$total earliest=$before")
+            pager.dispose()
+            broker.disconnect()
+        }
+    }
 }

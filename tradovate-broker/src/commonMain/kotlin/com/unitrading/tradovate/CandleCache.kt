@@ -130,6 +130,7 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
     // Only this load's historical bars can establish a complete checkpoint.
     private var history = emptyList<Candle>()
     private var realtime = emptyList<Candle>()
+    var filtered = 0
     var pageBarCount = 0
         private set
     private var pageOldest: Long? = null

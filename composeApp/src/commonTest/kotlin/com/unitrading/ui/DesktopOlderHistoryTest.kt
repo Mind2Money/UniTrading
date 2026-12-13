@@ -119,4 +119,32 @@ class DesktopOlderHistoryTest {
         assertTrue(loader.older.isEmpty())
         assertEquals(0, broker.writes)
     }
+
+    @Test fun transientEmptyAndManualRetryDoNotPinTheCursorOrInventSourceLimits() = runTest {
+        val edge = 1800000000000L
+        var calls = 0
+        val loader = DesktopOlderHistory(Broker(),"NQ1!",Timeframe.M1,false,backgroundScope,
+            fetchRange = { _,_,end ->
+                when (++calls) {
+                    1 -> HistoricalRangeResult(emptyList(),"待核实",awaitingBoundary=true)
+                    2,3,4,5 -> HistoricalRangeResult(emptyList(),cacheable=true)
+                    6 -> HistoricalRangeResult(listOf(bar(end-60000)),cacheable=true)
+                    else -> HistoricalRangeResult(emptyList(),cacheable=true,stopReason="SOURCE_LIMIT")
+                }
+            })
+        loader.request(edge)
+        runCurrent()
+        loader.retry()
+        runCurrent()
+        assertEquals(4,calls)
+        assertTrue(loader.canRetry)
+        loader.request(edge)
+        runCurrent()
+        val next = edge-3001*60000L
+        assertEquals(listOf(bar(next)),loader.older)
+        assertEquals(6,calls)
+        repeat(4) { loader.request(next); runCurrent() }
+        assertEquals(7,calls)
+        assertFalse(loader.canRetry)
+    }
 }

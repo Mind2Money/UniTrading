@@ -222,7 +222,7 @@ class TradovateBroker(
     private val preloadFailures = mutableMapOf<Pair<String, Timeframe>, Int>()
     private var preloadFailureStreak = 0
     private var preloadPausedUntil = 0L
-    private class PreloadPage(val load: ChartLoad, val historyOnly: Boolean, val strictHistory: Boolean, val daily: Boolean) {
+    private class PreloadPage(val load: ChartLoad, val historyOnly: Boolean, val strictHistory: Boolean, val daily: Boolean, val display: Boolean) {
         val ended = CompletableDeferred<Unit>()
         var historicalKey: String? = null
         var shared = false
@@ -601,6 +601,7 @@ class TradovateBroker(
             lock.withLock { preloadJob }?.cancelAndJoin()
             runCatching { accountSocket?.close() }; marketSocket?.let { runCatching { it.close() }; retireHistorySocket(it) }
             cacheSaveJob?.cancelAndJoin()
+            historyWrites.flush()
             saveCandleCache()
             wire.close(); scope.cancel()
         }
@@ -666,7 +667,9 @@ class TradovateBroker(
                 for (symbol in quoteWatchSymbols) if (quoteWatchJobs[symbol]?.isActive != true) {
                     // Each row advances as soon as its own metadata is ready. Slow searches
                     // do not prevent already-loaded symbols from confirming their leader.
-                    quoteWatchJobs[symbol] = scope.launch {
+                    quoteWatchJobs[symbol] = scope.launch(HistoryRequestContext {
+                        if (watching?.first == symbol) 0 else 2
+                    }) {
                         if (instruments.none { it.symbol == symbol }) {
                             try { quoteDiscoverySlots.withPermit { withTimeout(20_000) { searchInstruments(symbol) } } }
                             catch (_: TimeoutCancellationException) { /* Keep the saved entry available for retry. */ }
@@ -674,7 +677,11 @@ class TradovateBroker(
                             catch (_: Exception) { /* Other rows still load and subscribe independently. */ }
                         }
                         syncWatchQuotes()
-                        if (symbol in continuousRoutes) refreshContinuous(symbol)
+                        if (symbol in continuousRoutes) {
+                            if (symbol.isUnified() && watching?.first != symbol)
+                                continuousResolutionSlots.withPermit { refreshContinuous(symbol) }
+                            else refreshContinuous(symbol)
+                        }
                         syncWatchQuotes()
                         wakePreload()
                     }
@@ -1228,7 +1235,7 @@ class TradovateBroker(
             put("chartDescription", chartDescription(Timeframe.D1))
             put("timeRange", dailyVolumeRange(session))
         }
-        val response = requestMarketChart(socket, body, priority = { 2 })
+        val response = requestMarketChart(socket, body, priority = currentCoroutineContext()[HistoryRequestContext]?.priority ?: { 2 })
         val ids = listOfNotNull(response["historicalId"] as? JsonPrimitive, response["realtimeId"] as? JsonPrimitive).distinct()
         try {
             require(response.str("mode") == null || response.str("mode") == "RealTime") { "日成交量行情权限或模式不可用" }
@@ -1268,7 +1275,9 @@ class TradovateBroker(
     private val plans = MutableStateFlow<Map<String, ContinuousConfig>>(emptyMap())
     private val recentReads = MutableStateFlow<Map<String, List<JsonObject>>>(emptyMap())
     private val rawEnvironment get() = credentials.environment.wire + "-" + credentials.hosts.market.replace('.', '_')
-    private var rawSources = SourceCandles(candleCacheStore, rawEnvironment, now, chartCacheCapacity, ::limitedRange)
+    private val historyWrites = HistoryWrites(scope)
+    private var rawSources = SourceCandles(candleCacheStore, rawEnvironment, now, chartCacheCapacity,
+        historyWrites, ::displayRange, ::limitedRange)
     private val directIds = MutableStateFlow<Map<String, RawIdentity>>(emptyMap())
     private val planKeyPrefix get() = "unified-v1-$rawEnvironment-"
     private fun rawId(symbol: String): RawIdentity? {
@@ -1280,11 +1289,43 @@ class TradovateBroker(
 
     override fun seriesVersion(symbol: String) = plans.value[symbol]?.version ?: 0L
 
+    private val frameDetails = MutableStateFlow<Map<Pair<String,Timeframe>,JsonObject>>(emptyMap())
+    private fun detail(symbol: String, frame: Timeframe, add: JsonObjectBuilder.() -> Unit) {
+        val key = symbol to frame
+        val values = buildJsonObject(add)
+        frameDetails.update { all ->
+            val kept = if (key !in all && all.size >= 48) all - all.keys.first() else all
+            kept + (key to JsonObject(kept[key].orEmpty() + values))
+        }
+    }
+
+    override fun historyPageState(symbol: String, frame: Timeframe, regular: Boolean, attempted: Long?,
+        awaiting: Boolean, earliest: Long?, count: Int, limited: Boolean, stop: String, next: Long?, hits: Int) {
+        if (!symbol.isUnified()) return
+        detail(symbol,frame) {
+            put("session",if (regular) "RTH" else "ETH"); put("attempted",attempted)
+            put("awaitingBoundary",awaiting); put("viewportLimited",limited)
+            put("displayEarliest",earliest); put("displayCount",count); put("nextBefore",next)
+            put("pageStatus",stop); put("pageCacheHits",hits)
+        }
+    }
+
     override fun continuousDiagnostics(symbol: String): String? {
         if (!symbol.isUnified()) return null
         val plan = plans.value[symbol]
         return buildJsonObject {
             put("symbol", symbol)
+            putJsonArray("frames") {
+                for ((key,info) in frameDetails.value.filterKeys { it.first == symbol }) {
+                    val bars = history[key].orEmpty()
+                    addJsonObject {
+                        put("frame",key.second.id); put("session","ETH")
+                        put("earliest",bars.firstOrNull()?.timeMs); put("latest",bars.lastOrNull()?.timeMs)
+                        put("residentBars",bars.size); put("lastDiskWriteMs",historyWrites.lastWriteMs)
+                        info.forEach { (name,value) -> put(name,value) }
+                    }
+                }
+            }
             val route = continuousRoutes[symbol]
             put("status", route?.spec?.tradeSymbolStatus)
             put("nextCheckAt", route?.let { if (it.validUntil > 0) it.validUntil else it.checkedAt?.plus(60_000) })
@@ -1379,6 +1420,7 @@ class TradovateBroker(
     private fun invalidateDerived(alias: String) {
         history = history.filterKeys { it.first != alias }
         recentReads.update { it - alias }
+        frameDetails.update { all -> all.filterKeys { it.first != alias } }
         regularSeries.keys.removeAll { it.first == alias }
         regularDirty.keys.removeAll { it.first == alias }
         regularRetryAt.keys.removeAll { it.first == alias }
@@ -1397,9 +1439,15 @@ class TradovateBroker(
                 val product = lock.withLock { requireNotNull(book.item("product", id)) }
                 val exchangeId = requireNotNull(product.long("exchangeId")) { "缺少交易所身份" }
                 val exchange = previous?.product?.takeIf { it.exchangeId == exchangeId }?.exchange ?: run {
-                    val row = rest("GET", "exchange/item?id=$exchangeId").jsonObject
-                    require(row.long("id") == exchangeId)
-                    requireNotNull(row.str("name"))
+                    val mutex = lock.withLock { metadataEntityLocks.getOrPut("exchange" to exchangeId) { Mutex() } }
+                    mutex.withLock {
+                        val row = lock.withLock { book.item("exchange",exchangeId) }
+                            ?: rest("GET", "exchange/item?id=$exchangeId").jsonObject
+                        require(row.long("id") == exchangeId)
+                        val name = requireNotNull(row.str("name"))
+                        lock.withLock { book.apply("exchange",row) }
+                        name
+                    }
                 }
                 val spec = FuturesProductSpecRegistry.resolve(product, exchange)
                 require(spec.symbol == alias)
@@ -1407,7 +1455,16 @@ class TradovateBroker(
                 val next = if (previous != null && previous.current(now()) && previous.product == spec &&
                     !previous.calendarTail && previous.boundary != null &&
                     (route.validUntil > now() || (route.checkedAt == null && plans.value[alias] == null))) previous else withTimeout(65_000) {
-                    MainContractResolver({ path -> rest("GET", path) }, { name, session ->
+                    // Reuse hydrated contract identities only for a complete, unambiguous batch.
+                    MainContractResolver({ path ->
+                        val known = if (path.startsWith("contract/ldeps?masterids=")) lock.withLock {
+                            val ids = path.substringAfter('=').split(',').map { it.toLong() }
+                            val rows = book.list("contract").filter { it.long("contractMaturityId") in ids }
+                            if (ids.all { key -> rows.count { it.long("contractMaturityId") == key } == 1 })
+                                JsonArray(rows) else null
+                        } else null
+                        known ?: rest("GET",path)
+                    }, { name, session ->
                         completedDailyData(name, session, requireClose = false, allowEmpty = false).volume
                     }, raw, dailyEvidence(raw)).resolve(spec, rawEnvironment, now(), previous)
                 }
@@ -1442,7 +1499,7 @@ class TradovateBroker(
                         maturity.long("productId") == id && maturity.long("expirationMonth") == main.ym.toLong() &&
                         maturity.str("expirationDate")?.let(::timestamp) == main.expiry &&
                         contractSpecs.filterValues { it.symbol == main.symbol }.keys.singleOrNull() == main.id) { "主力交易身份未核实" }
-                    val before = plans.value[alias]
+                    val before = plans.value[alias] ?: previous
                     if (before != null && before.officialVersion != confirmed.officialVersion) {
                         history = history.filterKeys { it.first != spec.official }
                         cachedHistory.keys.removeAll { it.first == spec.official }
@@ -1487,9 +1544,12 @@ class TradovateBroker(
     private suspend fun verifyCloses(plan: ContinuousConfig, raw: SourceCandles, recheck: Boolean): ContinuousConfig {
         val end = requireNotNull(plan.boundary).stamp
         val from = end - 15 * DAY_MS_FUTURES
-        val actual = raw.read(plan.datedKey(), Timeframe.D1, from, end, refresh = recheck).candles
-        val official = if (recheck) limitedRange(plan.product.official, Timeframe.D1, from, end).candles else
-            raw.read(plan.officialKey(), Timeframe.D1, from, end).candles
+        val (actual,official) = coroutineScope {
+            val dated = async { raw.read(plan.datedKey(),Timeframe.D1,from,end,refresh = recheck).candles }
+            val reference = if (recheck) limitedRange(plan.product.official,Timeframe.D1,from,end).candles
+                else raw.read(plan.officialKey(),Timeframe.D1,from,end).candles
+            dated.await() to reference
+        }
         require(official.isNotEmpty()) { "官方连续历史不可用" }
         val adjusted = plan.withCloses(official, actual)
         if (!recheck) return adjusted
@@ -1550,6 +1610,14 @@ class TradovateBroker(
         }
     }
 
+    override suspend fun retryHistoricalEvidence(symbol: String) {
+        val c = plans.value[symbol] ?: return
+        if (!c.ready && c.current(now())) {
+            lock.withLock { retryAfter.remove(symbol) }
+            retryBoundary(symbol,c)
+        }
+    }
+
     private suspend fun planFor(symbol: String, frame: Timeframe, from: Long): ContinuousConfig {
         refreshUnified(symbol, false)
         return unifiedLock(symbol).withLock {
@@ -1580,10 +1648,18 @@ class TradovateBroker(
         val c = planFor(symbol, frame, start)
         if (c.boundary == null && end <= c.cut(frame)) {
             if (c.previous?.referenceDate?.let { it <= c.verification.day } == true) retryBoundary(symbol, c)
-            return HistoricalRangeResult(emptyList(), c.issue ?: "历史分界未核实", cacheable = false, awaitingBoundary = true)
+            detail(symbol,frame) { put("stop","BOUNDARY_PENDING"); put("awaitingBoundary",true) }
+            return HistoricalRangeResult(emptyList(), c.issue ?: "历史分界未核实", cacheable = false, awaitingBoundary = true,
+                stopReason = "BOUNDARY_PENDING")
         }
         val raw = rawSources
-        val result = try { ContinuousSeriesComposer(raw).compose(c, frame, start, end) }
+        detail(symbol,frame) {
+            put("stage","READ_SOURCES"); put("from",start); put("until",end)
+            put("main",c.main.symbol); put("official",c.product.official)
+            put("boundary",c.boundary?.day); put("offset",c.offset)
+        }
+        val trace = PageTrace()
+        val result = try { withContext(trace) { ContinuousSeriesComposer(raw).compose(c, frame, start, end) } }
         catch (e: Exception) {
             recentReads.update { it + (symbol to (it[symbol].orEmpty() + buildJsonObject {
                 put("from", start); put("until", end); put("frame", frame.id)
@@ -1602,8 +1678,18 @@ class TradovateBroker(
             put("from", start); put("until", end); put("frame", frame.id)
             put("warning", result.warning); put("shownBars", result.rows.size)
         }).takeLast(48)) }
-        return HistoricalRangeResult(result.rows, result.warning, result.warning == null, result.stats,
-            awaitingBoundary = c.boundary == null && start < c.cut(frame))
+        detail(symbol,frame) {
+            put("stage","MERGED"); put("from",start); put("until",end); put("cacheHits",result.hits)
+            put("outcome",if (result.reason != null && result.rows.isNotEmpty()) "PARTIAL" else result.reason ?: "WINDOW_COMPLETE")
+            put("sourceFrame",if (frame.isDaily) Timeframe.D1.id else frame.id)
+            put("parameters",chartDescription(if (frame.isDaily) Timeframe.D1 else frame))
+            put("batches",JsonArray(trace.batches)); put("sources",JsonArray(result.traces))
+            put("accepted",result.rows.size); put("nextBefore",result.next ?: start)
+            put("stop",result.reason ?: "WINDOW_COMPLETE"); put("budgetExhausted",result.reason == "BUDGET_EXHAUSTED")
+        }
+        return HistoricalRangeResult(result.rows,result.warning,result.reason == null,result.stats,
+            awaitingBoundary = result.reason == "BOUNDARY_PENDING", stopReason = result.reason ?: "WINDOW_COMPLETE",
+            nextBefore = result.next,cacheHits = result.hits)
     }
 
     private fun derivedCache(c: ContinuousConfig, regular: Boolean) = CandleCache(candleCacheStore,
@@ -1613,11 +1699,44 @@ class TradovateBroker(
     private suspend fun startUnified(series: Pair<String, Timeframe>, owner: Job, forceRefresh: Boolean) {
         val (symbol, frame) = series
         val socket = marketSocket ?: return
+        val started = TimeSource.Monotonic.markNow()
+        var shown = false
+        fun published() {
+            if (shown) return
+            shown = true
+            detail(symbol,frame) { put("stage","PUBLISHED"); put("firstPublishMs",started.elapsedNow().inWholeMilliseconds) }
+        }
+        detail(symbol,frame) { put("stage","DISCOVERY"); put("firstPublishMs",null as Long?) }
         if (symbol !in continuousRoutes) searchInstruments(symbol)
+        val key = series
+        val product = continuousRoutes[symbol]?.productId ?: run {
+            detail(symbol,frame) { put("stop","PRODUCT_UNRESOLVED") }
+            return
+        }
+        val warm = (plans.value[symbol] ?: restorePlan(product,symbol))?.takeIf {
+            it.product.id == product && it.current(now()) && it.ready && it.environment == rawEnvironment
+        }
+        // A cached display never installs an execution route or changes live authorization.
+        if (warm != null) {
+            val bars = history[key]?.takeIf { it.isNotEmpty() } ?: derivedCache(warm,false).read(key,now())
+            lock.withLock {
+                if (bars.isNotEmpty() && !stopped && marketSocket === socket && owner.isActive && series in watched &&
+                    warm.current(now()) && plans.value[symbol]?.let { it == warm } != false) {
+                    if (history[key].isNullOrEmpty()) history = history + (key to bars)
+                    detail(symbol,frame) { put("warmBars",bars.size); put("cacheReadMs",started.elapsedNow().inWholeMilliseconds) }
+                    publish()
+                    published()
+                }
+            }
+        }
+        detail(symbol,frame) { put("stage","VERIFY_MAIN") }
         refreshUnified(symbol, false)
-        val c = plans.value[symbol]?.takeIf { continuousRoutes[symbol]?.productId == it.product.id } ?: return
+        val c = plans.value[symbol]?.takeIf { continuousRoutes[symbol]?.productId == it.product.id }
+        if (c == null) {
+            detail(symbol,frame) { put("stop","MAIN_UNVERIFIED") }
+            return
+        }
         val version = c.version
-        val key = symbol to frame
         val capacity = chartCacheCapacity.coerceIn(6_000, 50_000)
         val sourceFrame = if (frame.isDaily) Timeframe.D1 else frame
         fun valid() = !stopped && marketSocket === socket && series in watched && owner.isActive &&
@@ -1626,19 +1745,24 @@ class TradovateBroker(
         lock.withLock {
             if (!valid()) return
             if (!forceRefresh && c.live(now()) && charts.values.any { it.page.series == series && it.page.basis == version && !it.page.load.failed }) return
-            if (cached.isNotEmpty()) { history = history + (key to cached); publish() }
+            if (cached.isNotEmpty()) { history = history + (key to cached); publish(); published() }
             val inactive = history.keys.filter { it.first.isUnified() && it !in watched }
             if (inactive.size > 16) history = history - inactive.dropLast(16).toSet()
         }
         val live = c.live(now()) && continuousRoutes[symbol]?.spec?.tradeSymbol == c.main.symbol
-        if (live) syncWatchQuotes() else scope.launch { syncWatchQuotes() }
-        chartWatchLock.withLock {
+        scope.launch { syncWatchQuotes() }
+        if (live || lock.withLock { charts.values.any { it.page.series == series } }) chartWatchLock.withLock {
             if (!valid()) return
             withContext(NonCancellable) {
                 cancelCharts(socket, series = series)
-                if (live && valid()) requestChart(socket, ChartPage(series, ChartLoad(emptyList()), now(), liveOnly = true,
-                    historyOnly = false, sourceSymbol = c.main.symbol, basis = version),
-                    buildJsonObject { put("asMuchAsElements", 1) }, owner)
+                if (live && valid()) try {
+                    requestChart(socket, ChartPage(series,ChartLoad(emptyList()),now(),liveOnly = true,
+                        historyOnly = false,sourceSymbol = c.main.symbol,basis = version),
+                        buildJsonObject { put("asMuchAsElements",1) },owner)
+                } catch (e: TradovateRemoteException) {
+                    if (e.status == 0) throw e
+                    detail(symbol,frame) { put("liveError",historyFailure(e)) }
+                }
             }
         }
         if (!c.current(now()) || (continuousRoutes[symbol]?.validUntil ?: 0) <= now()) return
@@ -1648,6 +1772,20 @@ class TradovateBroker(
         var count = cached.size
         val floor = chartHistoryFloor(frame, before, CHART_BARS)
         val gap = cached.lastOrNull()?.timeMs
+        val cap = if (cached.size >= CHART_BARS) capacity else CHART_BARS
+        val progress = HistoryProgress { rows ->
+            lock.withLock {
+                if (valid() && rows.isNotEmpty()) {
+                    val old = history[key].orEmpty()
+                    val joined = mergeCandleHistory(rows,old,maxOf(cap,old.size))
+                    if (joined.size > old.size) {
+                        history = history + (key to joined)
+                        publish()
+                        published()
+                    }
+                }
+            }
+        }
         for (page in 0 until MAX_FRESH_HISTORY_PAGES) {
             if (!valid()) return
             val need = if (first) INITIAL_VISIBLE_BARS else (CHART_BARS - count).coerceAtLeast(1)
@@ -1657,7 +1795,8 @@ class TradovateBroker(
             if (frame.isDaily && frame != Timeframe.D1) start = dailyBucket(start / DAY_MS_FUTURES * DAY_MS_FUTURES, frame)
             else if (start != gap && start != c.cut(sourceFrame)) start -= start % frame.millis
             if (start >= before) break
-            val response = unifiedHistory(symbol, frame, start, before)
+            detail(symbol,frame) { put("stage","REQUEST"); put("from",start); put("until",before) }
+            val response = withContext(progress) { unifiedHistory(symbol, frame, start, before) }
             val merged = lock.withLock {
                 if (!valid()) return
                 val old = history[key].orEmpty()
@@ -1670,9 +1809,22 @@ class TradovateBroker(
                 joined
             }
             count = merged.size
+            if (count > 0) published()
+            detail(symbol,frame) {
+                put("stage",if (count > 0) "PUBLISHED" else "EMPTY")
+                put("chartBars",count)
+                put("initialStop",when {
+                    !response.cacheable -> response.stopReason
+                    count >= CHART_BARS -> "TARGET_REACHED"
+                    c.boundary == null && start <= c.cut(sourceFrame) -> "BOUNDARY_PENDING"
+                    page+1 == MAX_FRESH_HISTORY_PAGES -> "BUDGET_EXHAUSTED"
+                    else -> "WINDOW_COMPLETE"
+                })
+            }
             if (response.cacheable && response.candles.isNotEmpty())
                 plans.value[symbol]?.takeIf { it.version == version }?.let { snapshot ->
-                    derivedCache(snapshot, false).saveRange(key, response.candles, CandleHistorySpan(start, before), now())
+                    historyWrites.save("${snapshot.version}-${snapshot.offset}-false",derivedCache(snapshot,false),
+                        key,CandleHistorySpan(start,before),response.candles,now())
                 }
             if (!response.cacheable || count >= CHART_BARS || start <= floor ||
                 (c.boundary == null && start <= c.cut(sourceFrame)) || (page >= 2 && response.candles.isEmpty())) break
@@ -1949,7 +2101,8 @@ class TradovateBroker(
         candles: List<Candle>, regular: Boolean) {
         if (symbol.isUnified()) {
             val plan = plans.value[symbol] ?: return
-            derivedCache(plan, regular).saveRange(symbol to timeframe, candles, span, now())
+            historyWrites.save("${plan.version}-${plan.offset}-$regular",derivedCache(plan,regular),
+                symbol to timeframe,span,candles,now())
             if (!regular) lock.withLock {
                 if (plans.value[symbol]?.version != plan.version) return@withLock
                 val key = symbol to timeframe
@@ -1965,48 +2118,105 @@ class TradovateBroker(
         require(startMs >= 0 && startMs < endMs) { "历史数据日期范围无效" }
         check(marketReady && !stopped) { "券商行情尚未连接" }
         if (symbol.isUnified()) {
+            val consumer = currentCoroutineContext()[HistoryProgress]
+            val basis = seriesVersion(symbol)
+            var verified = emptyList<Candle>()
+            val progress = HistoryProgress { suffix ->
+                if (seriesVersion(symbol) == basis) {
+                    verified = suffix
+                    consumer?.accept?.invoke(suffix)
+                }
+            }
             val result = withTimeoutOrNull(90_000) {
-                try { unifiedHistory(symbol, timeframe, startMs, endMs) }
+                try { withContext(progress) { unifiedHistory(symbol,timeframe,startMs,endMs) } }
                 catch (e: TimeoutCancellationException) { currentCoroutineContext().ensureActive(); null }
             }
-            return result ?: HistoricalRangeResult(emptyList(), "连续历史读取超时，已保留原有行情，请重试")
+            if (result != null) return result
+            if (seriesVersion(symbol) != basis) verified = emptyList()
+            detail(symbol,timeframe) { put("stop","TIMEOUT"); put("accepted",verified.size) }
+            return HistoricalRangeResult(verified,historyWarning("TIMEOUT"),stopReason = "TIMEOUT",
+                nextBefore = verified.firstOrNull()?.timeMs)
         }
         val id = rawId(symbol)
         if (id != null) {
-            val result = rawSources.read(id, timeframe, startMs, endMs)
-            return HistoricalRangeResult(result.candles, if (symbol.startsWith("@")) "券商连续历史的拼接或复权规则未确认" else null,
-                true, HistoricalRequestStatistics(result.requests, result.largest))
+            val result = rawSources.read(id, timeframe, startMs, endMs, chart = true)
+            return HistoricalRangeResult(result.candles, result.reason?.let(::historyWarning)
+                ?: if (symbol.startsWith("@")) "券商连续历史的拼接或复权规则未确认" else null,
+                result.reason == null, HistoricalRequestStatistics(result.requests, result.largest),
+                stopReason = result.reason ?: "WINDOW_COMPLETE", nextBefore = result.next, cacheHits = result.hits)
         }
-        return wireRange(symbol, timeframe, startMs, endMs, bounded = false)
+        return wireRange(symbol, timeframe, startMs, endMs, evidence = false)
     }
 
-    private suspend fun limitedRange(symbol: String, frame: Timeframe, start: Long, end: Long) =
-        withTimeout(65_000) { wireRange(symbol, frame, start, end, bounded = true) }
+    private suspend fun limitedRange(symbol: String, frame: Timeframe, start: Long, end: Long): HistoricalRangeResult {
+        val result = wireRange(symbol, frame, start, end, evidence = true)
+        check(result.cacheable) { result.warning ?: "核实日线不完整" }
+        return result
+    }
 
-    private suspend fun wireRange(source: String, timeframe: Timeframe, startMs: Long, endMs: Long, bounded: Boolean): HistoricalRangeResult {
-        val load = ChartLoad(emptyList(), startMs, extended = true, maxFreshPages = if (bounded) 128 else Int.MAX_VALUE, requireRangeCoverage = true)
-        var before = endMs - 1
+    private suspend fun displayRange(symbol: String, frame: Timeframe, start: Long, end: Long, accept: OnPage) =
+        wireRange(symbol, frame, start, end, evidence = false, accept = accept)
+
+    private suspend fun wireRange(source: String, timeframe: Timeframe, startMs: Long, endMs: Long,
+        evidence: Boolean, accept: OnPage? = null): HistoricalRangeResult {
+        // Only an ended, parsed and retired subscription may advance the exclusive cursor.
+        val trace = currentCoroutineContext()[PageTrace]
+        val chunks = ArrayDeque<List<Candle>>()
+        var before = endMs
         var requests = 0
-        var largestReply = 0
-        while (true) {
-            lock.withLock { load.beginPage() }
-            currentCoroutineContext().ensureActive()
-            check(!bounded || requests < 128 && load.candles.size < 180_000) { "本次历史请求已达到上限" }
-            preloadPage(source to timeframe, load, chartBackfillRange(startMs, before), historyOnly = true, strictHistory = bounded)
-            val next = lock.withLock {
-                check(!load.failed) { "券商历史数据读取失败，请重试" }
+        var largest = 0
+        var size = 0
+        var failure: String? = null
+        val finished = withTimeoutOrNull(65_000) {
+            while (before > startMs && requests < 128 && size < 180_000) {
+                val load = ChartLoad(emptyList(),startMs,extended = true,requireRangeCoverage = true)
+                val end = before
+                val range = chartBackfillRange(startMs,end-1)
+                val timer = TimeSource.Monotonic.markNow()
+                var accepted = 0
+                var waitMs: Long? = null
                 requests++
-                largestReply = maxOf(largestReply, load.pageBarCount)
-                if (load.complete) null else checkNotNull(load.nextPageBefore) { "券商历史分页未完成" }
-            } ?: break
-            check(next <= before && next > startMs) { "券商历史分页未向前推进" }
-            before = next - 1
+                try {
+                    preloadPage(source to timeframe,load,range,historyOnly = true,
+                        strictHistory = evidence,display = !evidence && accept != null)
+                    waitMs = timer.elapsedNow().inWholeMilliseconds
+                    if (load.failed) { failure = "PARSE_ERROR"; break }
+                    val rows = load.candles.filter { it.timeMs in startMs until end }
+                    largest = maxOf(largest,load.pageBarCount)
+                    if (rows.isEmpty()) {
+                        if (load.candles.any { it.timeMs >= end }) failure = "NO_PROGRESS"
+                        else before = startMs // Empty response ends this window only.
+                        break
+                    }
+                    if (rows.size + size > 180_000) { failure = "BUDGET_EXHAUSTED"; break }
+                    before = rows.first().timeMs
+                    accepted = rows.size
+                    chunks.addFirst(rows)
+                    size += rows.size
+                    accept?.invoke(rows,before,end)
+                } catch (e: Exception) {
+                    failure = historyFailure(e)
+                    currentCoroutineContext().ensureActive()
+                    break
+                } finally {
+                    trace?.record(buildJsonObject {
+                        put("source",source); put("frame",timeframe.id); put("from",startMs); put("before",end)
+                        put("returned",load.pageBarCount + load.filtered); put("accepted",accepted)
+                        put("filtered",load.filtered + load.pageBarCount - accepted)
+                        put("filterReason",failure ?: if (load.pageBarCount > accepted) "DUPLICATE_OR_OUT_OF_RANGE" else null)
+                        put("earliest",load.candles.firstOrNull()?.timeMs); put("latest",load.candles.lastOrNull()?.timeMs)
+                        put("nextBefore",before); put("networkMs",waitMs ?: timer.elapsedNow().inWholeMilliseconds)
+                    })
+                }
+            }
+            true
         }
-        val bars = lock.withLock { load.candles.filter { it.timeMs in startMs until endMs } }
-        val warning = if (source.startsWith("@")) "券商连续历史的拼接或复权规则未确认" else null
-        return HistoricalRangeResult(bars, warning, cacheable = true,
-            requestStatistics = HistoricalRequestStatistics(requests, largestReply))
+        val reason = if (finished == null) "TIMEOUT" else failure ?: if (before > startMs) "BUDGET_EXHAUSTED" else null
+        val warning = reason?.let(::historyWarning) ?: if (source.startsWith("@")) "券商连续历史的拼接或复权规则未确认" else null
+        return HistoricalRangeResult(chunks.flatten(),warning,reason == null,HistoricalRequestStatistics(requests,largest),
+            stopReason = reason ?: "WINDOW_COMPLETE",nextBefore = before.takeIf { it < endMs })
     }
+
     override fun watch(symbol: String, timeframe: Timeframe) = watchAll(listOf(symbol to timeframe))
 
     override fun chartSymbols(): Set<String> = watched.mapTo(mutableSetOf()) { it.first } +
@@ -2023,7 +2233,7 @@ class TradovateBroker(
     override suspend fun clearChartHistory(symbols: Set<String>?) {
         fun selected(symbol: String) = symbols == null || symbol in symbols
         val freshStore = candleCacheStore?.newSession()
-        rawSources = SourceCandles(freshStore, rawEnvironment, now, chartCacheCapacity, ::limitedRange)
+        rawSources = SourceCandles(freshStore, rawEnvironment, now, chartCacheCapacity, historyWrites, ::displayRange, ::limitedRange)
         val (jobs, oldIds) = lock.withLock {
             cacheResetState.value = CacheResetState(true, symbols)
             val streams = rangeSubscriptions.filterKeys { selected(it.symbol) }.values.toList()
@@ -2418,9 +2628,11 @@ class TradovateBroker(
                 try { withTimeout(90_000) { startUnified(series, owner, forceRefresh) } }
                 catch (e: CancellationException) {
                     if (e !is TimeoutCancellationException) throw e
+                    detail(symbol,timeframe) { put("stop","TIMEOUT") }
                     lock.withLock { problem = "$symbol 历史读取超时，已保留有效行情"; publish() }
-                } catch (_: Exception) {
-                    lock.withLock { problem = "$symbol 历史尚未完成，请重试"; publish() }
+                } catch (e: Exception) {
+                    detail(symbol,timeframe) { put("stop",historyFailure(e)) }
+                    lock.withLock { problem = "$symbol · ${historyWarning(historyFailure(e))}"; publish() }
                 }
                 return@launch
             }
@@ -2985,10 +3197,10 @@ class TradovateBroker(
 
     /** One page of a background read. Whatever ends the page, its subscription does not outlive it. */
     private suspend fun preloadPage(series: Pair<String, Timeframe>, load: ChartLoad, range: JsonObject, historyOnly: Boolean,
-        strictHistory: Boolean = false) {
+        strictHistory: Boolean = false, display: Boolean = false) {
         val owner = currentCoroutineContext().job
         val socket = checkNotNull(marketSocket) { "行情连接不可用" }
-        val page = PreloadPage(load, historyOnly, strictHistory, series.second.isDaily)
+        val page = PreloadPage(load, historyOnly, strictHistory, series.second.isDaily, display)
         var ids = emptyList<JsonPrimitive>()
         var retired = true
         try {
@@ -3010,9 +3222,10 @@ class TradovateBroker(
                     throw error
                 }
                 ids = listOfNotNull(response["historicalId"] as? JsonPrimitive, response["realtimeId"] as? JsonPrimitive).distinct()
-                if (strictHistory) {
+                if (strictHistory || display) {
                     check(chartSubscriptionKey(response["historicalId"]) != null) { "已收盘 K 线历史通道缺失" }
-                    check(response.str("mode").let { it == null || it == "RealTime" }) { "历史行情处于延迟模式" }
+                    val mode = response.str("mode")
+                    check(mode == null || mode == "RealTime" || display && mode == "Delayed") { "历史行情处于延迟模式" }
                 }
                 lock.withLock {
                     page.historicalKey = chartSubscriptionKey(response["historicalId"])
@@ -3245,12 +3458,14 @@ class TradovateBroker(
         preloadCharts[subscription]?.let { page ->
             // Nothing of a background read reaches the chart or the cache before its last page has ended.
             if (page.ended.isCompleted) return
-            if (page.strictHistory && (subscription != page.historicalKey || chart.str("s") == "s")) return
-            val incoming = chartBars(chart, strictVolume = page.strictHistory, daily = page.daily && page.strictHistory)
+            if ((page.strictHistory || page.display) && (subscription != page.historicalKey || chart.str("s") == "s")) return
+            val incoming = chartBars(chart, strictVolume = page.strictHistory, daily = page.daily && (page.strictHistory || page.display))
             val endOfHistory = chart.bool("eoh") == true
             val historical = page.historyOnly || endOfHistory ||
                 if (page.shared) chart.str("s") !in listOf("", "s") else subscription == page.historicalKey
-            page.load.accept(incoming, historical, endOfHistory, incoming.size == chart.array("bars").size)
+            val received = chart.array("bars").size
+            page.load.filtered += received - incoming.size
+            page.load.accept(incoming, historical, endOfHistory, incoming.size == received)
             if (endOfHistory || page.load.failed) page.ended.complete(Unit)
             return
         }
