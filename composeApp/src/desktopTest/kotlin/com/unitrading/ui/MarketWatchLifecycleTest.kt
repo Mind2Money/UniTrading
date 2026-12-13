@@ -16,6 +16,7 @@ import com.unitrading.app.historyPreloadSeries
 import com.unitrading.app.ChartSession
 import com.unitrading.broker.BrokerCatalog
 import com.unitrading.broker.Candle
+import com.unitrading.broker.RangeSeries
 import com.unitrading.broker.RegularChartHistory
 import com.unitrading.chart.PriceAxisSettings
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,8 +35,14 @@ class MarketWatchLifecycleTest {
     @Test fun savedQuotesLoadOnStartupAndSurviveMobileNavigationUntilScreenCloses() {
         val demo = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).registry.plugins.first()
         val subscriptions = mutableListOf<Set<String>>()
+        var focused: String? = null
+        var firstFocus: String? = null
         val plugin = object : BrokerPlugin by demo {
-            override fun watchQuotes(symbols: Set<String>) { subscriptions += symbols.toSet() }
+            override fun focusHistory(symbol: String, timeframe: Timeframe?, range: RangeSeries?) { focused = symbol }
+            override fun watchQuotes(symbols: Set<String>) {
+                if (subscriptions.isEmpty()) firstFocus = focused
+                subscriptions += symbols.toSet()
+            }
         }
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(plugin)).apply { paused.value = true }
         val saved = demo.instruments.take(2).map { it.symbol }
@@ -51,7 +58,10 @@ class MarketWatchLifecycleTest {
 
         // Startup opens the chart; restoring the list must not wait for a visit to Market.
         compose.onNodeWithTag("nav-1").assertIsSelected()
-        compose.runOnIdle { assertEquals(listOf(saved.toSet()), subscriptions) }
+        compose.runOnIdle {
+            assertEquals(saved.first(), firstFocus, "Focus must reach the broker before watch-list matching starts")
+            assertEquals(listOf(saved.toSet()), subscriptions)
+        }
         compose.onNodeWithTag("nav-0").performClick()
         compose.onNodeWithTag("market-quotes").assertIsDisplayed()
         compose.onNodeWithTag("nav-1").performClick()

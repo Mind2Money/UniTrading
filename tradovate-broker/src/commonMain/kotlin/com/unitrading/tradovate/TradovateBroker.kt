@@ -11,6 +11,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlin.math.abs
 import kotlin.time.Clock
 import kotlin.time.TimeSource
@@ -75,9 +77,7 @@ class TradovateBroker(
     private val capacityLock = Mutex()
     private val capacityChecks = mutableListOf<Long>()
     private val synchronizationLock = Mutex()
-    private val requestPace = Mutex()
-    private val requestSlots = Semaphore(4)
-    private var lastRequestMs: Long? = null
+    private val restQueue = TradovateRestQueue()
     private data class FinancialSnapshot(val values: JsonObject, val dailyPnl: DailyPnl?)
     private val financials = mutableMapOf<Long, FinancialSnapshot>()
     private val balanceSlots = Semaphore(4)
@@ -97,9 +97,9 @@ class TradovateBroker(
     private val realTimeQuoteSymbols = mutableSetOf<String>()
     private val continuousResolutionSlots = Semaphore(2)
     // Independent price-based products progress concurrently; global REST pacing still applies.
-    private val priceResolutionSlots = Semaphore(4)
+    private val priceResolutionSlots = PrioritySlots(4)
     private val priceQuoteSlots = Semaphore(4)
-    private val volumeSlots = Semaphore(3)
+    private val volumeSlots = PrioritySlots(HistoryReplayScheduler.DAILY_MATCH_LIMIT)
     // History reads can overlap; a cleanup must never cancel another read's pending IDs twice.
     private val chartCancelLock = Mutex()
     private val continuousEvidenceSaveLock = Mutex()
@@ -262,7 +262,7 @@ class TradovateBroker(
     private var quoteWatchSymbols = emptySet<String>()
     private var quoteWatchJob: Job? = null
     private val quoteWatchJobs = mutableMapOf<String, Job>()
-    private val quoteDiscoverySlots = Semaphore(3)
+    private val quoteDiscoverySlots = PrioritySlots(3)
     private val results = mutableMapOf<String, Pair<String, TradeResult>>()
     private val unknownCommands = mutableSetOf<String>()
     private val awaiting = mutableMapOf<String, Awaiting>()
@@ -630,12 +630,26 @@ class TradovateBroker(
         refreshQuoteWatch()
     }
 
+    // Keep the alias on child requests. A dated candidate belongs to the same
+    // comparison even when the user changes tabs while its request is queued.
+    private class Matching(val symbol: String) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<Matching>
+    }
+
+    private fun isFocused(symbol: String) = foregroundHistory.value &&
+        symbol == (focusedHistory.value?.symbol ?: watching?.first)
+
+    private fun focusedFirst(symbols: Collection<String>): List<String> {
+        val focus = if (foregroundHistory.value) focusedHistory.value?.symbol ?: watching?.first else null
+        return symbols.sortedByDescending { it == focus }
+    }
+
     override suspend fun refreshContinuousQuotes(symbols: Set<String>) {
         val targets = symbols.filter { it.startsWith("@") && continuousRoutes.containsKey(it) }.distinct()
         val previousJobs = lock.withLock { targets.mapNotNull { quoteWatchJobs.remove(it) } }
         previousJobs.forEach { it.cancel() }; previousJobs.joinAll()
         if (watching?.first in targets) { continuousJob?.cancelAndJoin(); continuousJob = null }
-        coroutineScope { targets.map { symbol -> async {
+        coroutineScope { focusedFirst(targets).map { symbol -> async {
             refreshContinuous(symbol, force = true)
             // Each product can restart its own displayed chart without waiting for other products.
             if (usesContinuousPriceMatching(symbol)) watched.filter { it.first == symbol }.forEach { startWatch(it, forceRefresh = true) }
@@ -654,13 +668,16 @@ class TradovateBroker(
             if (!marketReady) return@launch
             lock.withLock {
                 if (!marketReady || stopped) return@launch
-                for (symbol in quoteWatchSymbols) if (quoteWatchJobs[symbol]?.isActive != true) {
+                for (symbol in focusedFirst(quoteWatchSymbols)) if (quoteWatchJobs[symbol]?.isActive != true) {
                     // Each row advances as soon as its own metadata is ready. Slow searches
                     // do not prevent already-loaded symbols from confirming their leader.
                     quoteWatchJobs[symbol] = scope.launch {
                         if (instruments.none { it.symbol == symbol }) {
-                            try { quoteDiscoverySlots.withPermit { withTimeout(20_000) { searchInstruments(symbol) } } }
-                            catch (_: TimeoutCancellationException) { /* Keep the saved entry available for retry. */ }
+                            try {
+                                quoteDiscoverySlots.withPermit({ isFocused(symbol) }) {
+                                    withContext(Matching(symbol)) { withTimeout(20_000) { searchInstruments(symbol) } }
+                                }
+                            } catch (_: TimeoutCancellationException) { /* Keep the saved entry available for retry. */ }
                             catch (cancel: CancellationException) { throw cancel }
                             catch (_: Exception) { /* Other rows still load and subscribe independently. */ }
                         }
@@ -725,7 +742,7 @@ class TradovateBroker(
                     dailyMatchGenerations[symbol] = next
                     next
                 }
-                priceResolutionSlots.withPermit { resolveDailyFingerprintMatch(symbol, generation) }
+                matchDaily(symbol, generation)
                 return
             }
             if (!lock.withLock { needsContinuousCheck(symbol, force = false) }) return
@@ -739,17 +756,20 @@ class TradovateBroker(
                 dailyMatchGenerations[symbol] ?: 0L
             }
             try {
-                (if (usesContinuousPriceMatching(symbol)) priceResolutionSlots else continuousResolutionSlots).withPermit {
-                    if (usesContinuousPriceMatching(symbol)) {
-                        resolveDailyFingerprintMatch(symbol, generation)
-                    } else resolveContinuous(symbol, force)
-                }
+                if (usesContinuousPriceMatching(symbol)) matchDaily(symbol, generation)
+                else continuousResolutionSlots.withPermit { resolveContinuous(symbol, force) }
             } catch (cancel: CancellationException) {
                 if (!force) withContext(NonCancellable) { lock.withLock {
                     if (continuousRoutes[symbol]?.spec?.tradeSymbol == null) loginContinuousAttempts.remove(symbol)
                 } }
                 throw cancel
             }
+        }
+    }
+
+    private suspend fun matchDaily(symbol: String, generation: Long) {
+        priceResolutionSlots.withPermit({ isFocused(symbol) }) {
+            withContext(Matching(symbol)) { resolveDailyFingerprintMatch(symbol, generation) }
         }
     }
 
@@ -886,14 +906,15 @@ class TradovateBroker(
                     session.copy(validUntil = onDay.minOf { it.validUntil },
                         refreshCompletedVolume = onDay.any { it.refreshCompletedVolume })
                 }
-                suspend fun read(date: CompletedSession, names: Set<String>, breakingTie: Boolean = false): Set<String> {
-                    val reference = completedDailyData(symbol, date, requireClose = true)
-                    val series = coroutineScope {
-                        names.map { name -> async { name to readCandidate { completedDailyData(name, date, requireClose = true) } } }
-                            .awaitAll().toMap()
-                    }
+                suspend fun read(date: CompletedSession, names: Set<String>, breakingTie: Boolean = false) = supervisorScope {
+                    // A failed reference must not interrupt sibling subscription handshakes.
+                    val reference = async { completedDailyData(symbol, date, requireClose = true) }
+                    val series = names.map { name -> async {
+                        name to readCandidate { completedDailyData(name, date, requireClose = true) }
+                    } }.awaitAll().toMap()
+                    val official = reference.await()
                     require(!breakingTie || series.values.none { it == null }) { "无法用前一交易日区分候选月份" }
-                    return matchingDailyFingerprints(reference, series)
+                    matchingDailyFingerprints(official, series)
                 }
                 var names = read(dates.first(), months.mapTo(linkedSetOf(), MatchingMonth::symbol))
                 require(names.isNotEmpty()) { "上一交易日收盘价和成交量没有唯一候选" }
@@ -1044,7 +1065,15 @@ class TradovateBroker(
     private suspend fun completedDailyVolume(symbol: String, session: CompletedSession): Long =
         completedDailyData(symbol, session, requireClose = false).volume
 
-    private suspend fun completedDailyData(symbol: String, session: CompletedSession, requireClose: Boolean): DailyFingerprint = volumeSlots.withPermit {
+    private suspend fun completedDailyData(symbol: String, session: CompletedSession, requireClose: Boolean): DailyFingerprint {
+        val alias = currentCoroutineContext()[Matching]?.symbol ?: symbol
+        val focused = { isFocused(alias) }
+        // Hold the local slot through unsubscribe, even if EOH already released the shared history lease.
+        return volumeSlots.withPermit(focused) { readDailyData(symbol, session, requireClose, focused) }
+    }
+
+    private suspend fun readDailyData(symbol: String, session: CompletedSession, requireClose: Boolean,
+        focused: () -> Boolean): DailyFingerprint {
         val socket = checkNotNull(marketSocket) { "行情连接不可用" }
         check(marketReady) { "行情尚未就绪" }
         val overflow = lock.withLock { earlyChartOverflow }
@@ -1053,7 +1082,7 @@ class TradovateBroker(
             put("chartDescription", chartDescription(Timeframe.D1))
             put("timeRange", dailyVolumeRange(session))
         }
-        val response = requestMarketChart(socket, body, priority = { 2 })
+        val response = requestMarketChart(socket, body, preacquiredHistoryLease = historyScheduler.acquireDailyMatch(focused))
         val ids = listOfNotNull(response["historicalId"] as? JsonPrimitive, response["realtimeId"] as? JsonPrimitive).distinct()
         try {
             require(response.str("mode") == null || response.str("mode") == "RealTime") { "日成交量行情权限或模式不可用" }
@@ -1074,7 +1103,7 @@ class TradovateBroker(
             }
             val count = withTimeout(15_000) { collector.result.await() }
             require(!collector.invalidated) { "日线交易日或成交量已更新，请重新查询" }
-            return@withPermit DailyFingerprint(collector.confirmedClose ?: 0L, count)
+            return DailyFingerprint(collector.confirmedClose ?: 0L, count)
         } finally {
             withContext(NonCancellable) {
                 lock.withLock {
@@ -2772,15 +2801,12 @@ class TradovateBroker(
             connectionLatencyMs = latencyMs.takeIf { connected && !stopped && latencySampleAtMs?.let { now() - it in 0..LATENCY_VALID_MS } == true })
     }
     private fun fresh(quote: Quote?): Boolean = quote != null && now() - quote.timeMs in -5_000..15_000
-    private suspend fun rest(method: String, path: String, body: JsonObject? = null): JsonElement = requestSlots.withPermit {
-        requestPace.withLock {
-            lastRequestMs?.let { previous ->
-                val elapsed = Clock.System.now().toEpochMilliseconds() - previous
-                if (elapsed < 750) delay(750 - elapsed.coerceAtLeast(0))
-            }
-            lastRequestMs = Clock.System.now().toEpochMilliseconds()
+    private suspend fun rest(method: String, path: String, body: JsonObject? = null): JsonElement {
+        val alias = currentCoroutineContext()[Matching]?.symbol
+        // Ordinary requests, including orders, stay ahead of background discovery.
+        return restQueue.request({ alias == null || isFocused(alias) }) {
+            wire.request(credentials.hosts, credentials.accessToken, method, path, body)
         }
-        wire.request(credentials.hosts, credentials.accessToken, method, path, body)
     }
 
     override fun openSession(accountId: String): AccountSession {

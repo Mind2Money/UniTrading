@@ -454,8 +454,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 if (tabSymbol != null) chartSymbols.add(tabSymbol)
             }
         }
-        LaunchedEffect(chartFeed, watchSymbols, chartSymbols) { chartFeed.watchQuotes(watchSymbols + chartSymbols) }
-        DisposableEffect(chartFeed) { onDispose { chartFeed.watchQuotes(emptySet()) } }
         val watchInstruments = watchLists[chartSourceId].orEmpty().mapNotNull { saved -> catalog.instruments.firstOrNull { it.symbol == saved } }
         val orderSessions = remember(accountKey) { mutableMapOf<String, MobileOrderSession>() }
         val orderSession = remember(accountKey, activeChart, symbol, executionSymbol) { orderSessions.getOrPut("$activeChart/$symbol/$executionSymbol") { MobileOrderSession(instrument) } }
@@ -647,6 +645,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 focusedSlot.timeframe.takeIf { rangeTicksFor(focusedSlot.id) == null }, focusedRange)
         }
         DisposableEffect(chartFeed) { onDispose { chartFeed.blurHistory() } }
+        // Restore the selected chart's priority before starting watch-list discovery.
+        LaunchedEffect(chartFeed, watchSymbols, chartSymbols) { chartFeed.watchQuotes(watchSymbols + chartSymbols) }
+        DisposableEffect(chartFeed) { onDispose { chartFeed.watchQuotes(emptySet()) } }
         LaunchedEffect(rangeFeed, rangeSeries) { rangeFeed?.watchRangeCharts(rangeSeries) }
         DisposableEffect(rangeFeed) { onDispose { rangeFeed?.watchRangeCharts(emptySet()) } }
         if (rangeFeed != null && showRangeDiagnostics) {

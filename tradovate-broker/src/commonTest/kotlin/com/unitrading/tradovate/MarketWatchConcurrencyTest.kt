@@ -1,5 +1,6 @@
 package com.unitrading.tradovate
 
+import com.unitrading.broker.Timeframe
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
@@ -9,12 +10,23 @@ import kotlin.test.*
 class MarketWatchConcurrencyTest {
     private fun json(text: String) = Json.parseToJsonElement(text).jsonObject
 
-    private inner class Wire(includeThirdProduct: Boolean = false, includePriceProducts: Boolean = false, val delegate: MockTradovateWire = MockTradovateWire()) : TradovateWire by delegate {
+    private inner class Wire(
+        val roots: List<String> = listOf("MES", "MNQ"),
+        val delegate: MockTradovateWire = MockTradovateWire(),
+    ) : TradovateWire by delegate {
         var now = timestamp("2026-12-29T12:00Z")!!
-        val roots = if (includePriceProducts) listOf("MGC", "MCL") else if (includeThirdProduct) listOf("MES", "MNQ", "RTY") else listOf("MES", "MNQ")
         val quoteSubscriptions = mutableSetOf<String>()
         val dailyRequests = mutableListOf<String>()
         val activeCharts = mutableSetOf<Long>()
+        var holdDaily = false
+        val replies = linkedMapOf<Long, String>()
+        var peakDaily = 0
+        var search: suspend (String) -> Unit = {}
+
+        suspend fun deliver() {
+            val id = replies.keys.first()
+            delegate.market.queue.send(replies.remove(id)!!)
+        }
         val contracts = roots.flatMapIndexed { index, root ->
             listOf("Z6", "H7", "M7").mapIndexed { month, suffix ->
                 json("""{"id":${200 + index * 10 + month},"name":"$root$suffix","contractMaturityId":${300 + index * 10 + month}}""")
@@ -45,6 +57,10 @@ class MarketWatchConcurrencyTest {
                 slowSearchRequests++
                 try { slowSearchGate?.await() }
                 catch (cancel: CancellationException) { cancelledSearches++; throw cancel }
+                JsonArray(emptyList())
+            }
+            path.startsWith("contract/suggest?") -> {
+                search(path.substringAfter("t=").substringBefore("&"))
                 JsonArray(emptyList())
             }
             path.startsWith("contractMaturity/deps?") -> {
@@ -90,6 +106,7 @@ class MarketWatchConcurrencyTest {
                             dailyRequests.add(symbol)
                             val id = ++nextChart
                             activeCharts.add(id)
+                            peakDaily = maxOf(peakDaily, activeCharts.size)
                             val alias = symbol.startsWith("@")
                             val root = if (alias) symbol.removePrefix("@") else roots.first { symbol.startsWith(it) }
                             val base = 5500 + roots.indexOf(root) * 100 +
@@ -98,7 +115,8 @@ class MarketWatchConcurrencyTest {
                             val volume = if (alias || symbol.endsWith("Z6")) 1000 else 10
                             val bars = """{"timestamp":"$time","open":$base,"high":$base,"low":$base,"close":$base,"upVolume":$volume,"downVolume":0}"""
                             delegate.market.queue.send("""a[{"s":200,"i":${parts[1]},"d":{"historicalId":$id,"realtimeId":$id,"mode":"RealTime"}}]""")
-                            delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$id,"s":"db","bars":[$bars]},{"id":$id,"eoh":true}]}}]""")
+                            val reply = """a[{"e":"chart","d":{"charts":[{"id":$id,"s":"db","bars":[$bars]},{"id":$id,"eoh":true}]}}]"""
+                            if (holdDaily) replies[id] = reply else delegate.market.queue.send(reply)
                         }
                         "md/cancelChart" -> {
                             val id = requireNotNull(json(text.substringAfter("\n\n")).long("subscriptionId"))
@@ -121,8 +139,100 @@ class MarketWatchConcurrencyTest {
         return broker
     }
 
+    @Test fun restStartsAreSpacedBy100msAndLongRepliesOverlap() = runTest {
+        val queue = TradovateRestQueue(testScheduler.timeSource)
+        val starts = mutableListOf<Long>()
+        val jobs = List(10) { launch {
+            queue.request({ true }) { starts.add(currentTime); delay(1_500) }
+        } }
+        jobs.joinAll()
+        assertEquals(listOf(0L, 100L, 200L, 300L, 400L, 500L, 600L, 700L, 1_500L, 1_600L), starts)
+    }
+
+    @Test fun eightRestCallsCanBeInFlightAndTheNinthWaitsForAReply() = runTest {
+        val wire = Wire()
+        val broker = ready(wire)
+        val replies = List(10) { CompletableDeferred<Unit>() }
+        val started = mutableListOf<String>()
+        wire.search = { name -> started.add(name); replies[name.drop(1).toInt()].await() }
+        val jobs = replies.indices.map { i -> launch { broker.searchInstruments("P$i") } }
+        advanceTimeBy(2_000); runCurrent()
+        assertEquals((0..7).map { "P$it" }, started)
+        replies[0].complete(Unit)
+        advanceTimeBy(101); runCurrent()
+        assertEquals(9, started.size)
+        jobs[1].cancel()
+        advanceTimeBy(200); runCurrent()
+        assertEquals(10, started.size)
+        replies.forEach { it.complete(Unit) }
+        jobs.joinAll()
+    }
+
+    @Test fun focusedProductStartsFirstAndFourDailyReadsOverlapWithoutLeakingSubscriptions() = runTest {
+        val wire = Wire(listOf("MES", "MNQ", "RTY")).apply { holdDaily = true }
+        val broker = ready(wire)
+        broker.focusHistory("@RTY", Timeframe.M5, null)
+        broker.watchQuotes(linkedSetOf("@MES", "@MNQ", "@RTY"))
+        advanceTimeBy(3_000); runCurrent()
+        assertEquals("RTY", wire.mappingRequests.keys.first())
+        assertEquals(setOf("@RTY", "RTYZ6", "RTYH7", "RTYM7"), wire.dailyRequests.toSet())
+        assertEquals(4, wire.activeCharts.size)
+        // Both other aliases are queued. Change focus without rebuilding the watch list.
+        broker.focusHistory("@MNQ", Timeframe.H1, null)
+        repeat(4) { wire.deliver(); runCurrent() }
+        assertEquals(setOf("@MNQ", "MNQZ6", "MNQH7", "MNQM7"), wire.dailyRequests.drop(4).toSet())
+        assertEquals(setOf("RTYZ6"), wire.quoteSubscriptions)
+        repeat(8) { wire.deliver(); runCurrent() }
+        assertEquals(4, wire.peakDaily)
+        assertEquals(12, wire.dailyRequests.size)
+        assertEquals(12, wire.dailyRequests.distinct().size)
+        assertTrue(wire.activeCharts.isEmpty())
+        assertEquals(setOf("MESZ6", "MNQZ6", "RTYZ6"), wire.quoteSubscriptions)
+        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+    }
+
+    @Test fun switchingFocusMovesTheNewChartAheadOfAnAlreadyQueuedProduct() = runTest {
+        val wire = Wire(listOf("MES", "MNQ", "RTY", "MGC", "MCL", "NQ")).apply {
+            roots.forEach { mappingGates[it] = CompletableDeferred() }
+        }
+        val broker = ready(wire)
+        broker.focusHistory("@MES", Timeframe.M5, null)
+        broker.watchQuotes(wire.roots.mapTo(linkedSetOf()) { "@$it" })
+        advanceTimeBy(2_000); runCurrent()
+        assertEquals(wire.roots.take(4), wire.mappingRequests.keys.toList())
+        broker.focusHistory("@NQ", Timeframe.H1, null)
+        wire.mappingGates.getValue("MES").complete(Unit)
+        advanceTimeBy(2_000); runCurrent()
+        assertEquals(listOf("MES", "MNQ", "RTY", "MGC", "NQ"), wire.mappingRequests.keys.toList())
+        wire.mappingGates.values.forEach { it.complete(Unit) }
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals(wire.roots.map { it + "Z6" }.toSet(), wire.quoteSubscriptions)
+        assertTrue(wire.mappingRequests.values.all { it == 1 })
+        assertTrue(wire.activeCharts.isEmpty())
+    }
+
+    @Test fun refreshPrioritizesTheCurrentChartAndCancellingFreesAllFourSlots() = runTest {
+        val wire = Wire().apply { holdDaily = true }
+        val broker = ready(wire)
+        broker.focusHistory("@MNQ", Timeframe.H1, null)
+        val job = launch { broker.refreshContinuousQuotes(linkedSetOf("@MES", "@MNQ")) }
+        advanceTimeBy(2_000); runCurrent()
+        assertEquals("MNQ", wire.mappingRequests.keys.first())
+        assertEquals(4, wire.activeCharts.size)
+        job.cancelAndJoin()
+        assertTrue(wire.activeCharts.isEmpty())
+        wire.replies.clear()
+        val retry = launch { broker.refreshContinuousQuotes(setOf("@MES")) }
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals(4, wire.activeCharts.size)
+        repeat(4) { wire.deliver(); runCurrent() }
+        retry.join()
+        assertTrue(wire.activeCharts.isEmpty())
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+    }
+
     @Test fun watchListMatchesTwoProductsWithoutOpeningTheirCharts() = runTest {
-        val wire = Wire(includePriceProducts = true).apply { roots.forEach { mappingGates[it] = CompletableDeferred() } }
+        val wire = Wire(listOf("MGC", "MCL")).apply { roots.forEach { mappingGates[it] = CompletableDeferred() } }
         val broker = ready(wire)
         broker.watchQuotes(linkedSetOf("@MGC", "@MCL"))
         advanceTimeBy(3_000); runCurrent()
@@ -204,7 +314,7 @@ class MarketWatchConcurrencyTest {
     }
 
     @Test fun existingMatchSurvivesOtherBlockedProducts() = runTest {
-        val wire = Wire(includeThirdProduct = true)
+        val wire = Wire(listOf("MES", "MNQ", "RTY"))
         val broker = ready(wire)
         broker.watchQuotes(setOf("@MES"))
         advanceTimeBy(10_000); runCurrent()
