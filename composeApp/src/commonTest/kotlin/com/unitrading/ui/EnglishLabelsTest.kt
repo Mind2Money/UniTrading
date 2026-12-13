@@ -20,6 +20,8 @@ class EnglishLabelsTest {
             "时间周期可见性" to "Interval visibility",
             "Alt + Shift + S" to "Alt + Shift + S",
             "ESZ6 · +3 ticks" to "ESZ6 · +3 ticks",
+            "每个品种、周期和时段最多 10000 根 · 查看占用与清理" to
+                "Up to 10000 bars per symbol, interval and session · View usage and clear",
             "简体中文" to "简体中文",
         )
         for ((original, expected) in examples) {

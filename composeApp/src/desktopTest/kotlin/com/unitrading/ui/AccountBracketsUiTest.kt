@@ -214,13 +214,22 @@ class AccountBracketsUiTest {
             }
         }
         onNodeWithTag("open-order").performClick()
+        // The minimized quote strip keeps animating. Advance its transition without waiting for it to idle.
+        waitForIdle()
+        mainClock.autoAdvance = false
         onNodeWithTag("minimize-order").performClick()
+        mainClock.advanceTimeBy(1_000)
         onNodeWithTag("compact-sl").assertIsOn().assertIsNotEnabled()
         onNodeWithTag("compact-tp").assertIsOn().assertIsNotEnabled()
         onNodeWithTag("restore-order").performClick()
+        mainClock.advanceTimeBy(1_000)
+        mainClock.autoAdvance = true
         onNodeWithTag("order-side-SELL").performClick()
         onNodeWithTag("order-account-brackets").assertTextEquals("减仓单 · 不附加子账户止损止盈")
+        waitForIdle()
+        mainClock.autoAdvance = false
         onNodeWithTag("minimize-order").performClick()
+        mainClock.advanceTimeBy(1_000)
         onNodeWithTag("compact-sl").assertIsOff().assertIsNotEnabled()
         onNodeWithTag("compact-tp").assertIsOff().assertIsNotEnabled()
     }
@@ -395,9 +404,11 @@ class AccountBracketsUiTest {
             val runtime = runtimeWith(broker, AccountBrackets(loss = 100_000_000))
             desktop(runtime)
             onNodeWithTag("open-settings").performClick()
+            onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()
             onNodeWithTag("settings-language-CHINESE").performScrollTo().assertIsSelected()
             onNodeWithTag("settings-language-ENGLISH").performScrollTo().performClick()
             waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.language == UiLanguage.ENGLISH }
+            onNodeWithTag("settings-nav-SETTINGS_TRADING").assertTextContains("Trading").performClick()
             onNodeWithTag("settings-floating-MONEY").performScrollTo().assertIsSelected().assertTextContains("Money")
             onNodeWithTag("settings-floating-TICKS").performClick()
             waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.floatingUnit == FloatingUnit.TICKS }
@@ -407,8 +418,10 @@ class AccountBracketsUiTest {
             onNodeWithTag("plot-menu-BUY-LIMIT").assertTextEquals("Buy limit 1 contract @ 5490.00 · Attach on entry SL")
             onNodeWithTag("plot-objects").assertTextEquals("Object tree")
             onNodeWithTag("plot-settings").assertTextEquals("Settings").performClick()
+            onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()
             onNodeWithTag("settings-language-CHINESE").performScrollTo().performClick()
             waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.language == UiLanguage.CHINESE }
+            onNodeWithTag("settings-nav-SETTINGS_TRADING").assertTextContains("交易").performClick()
             onNodeWithTag("settings-floating-TICKS").performScrollTo().assertIsSelected()
             onNodeWithTag("close-settings").performClick()
             rightClickChart(549_000)
@@ -431,6 +444,7 @@ class AccountBracketsUiTest {
         waitUntil(timeoutMillis = 5_000) { broker.placed.size == 1 }
         assertEquals(OrderRequest("TESTZ6", Side.BUY, OrderKind.LIMIT, 100, 549_000, stopLoss = 547_000), broker.placed.single())
         onNodeWithTag("open-settings").performClick()
+        onNodeWithTag("settings-nav-SETTINGS_TRADING").performClick()
         onNodeWithTag("settings-keyboard-trading-summary", useUnmergedTree = true)
             .assertTextContains("开仓单按当前子账户的金额设置自动附加止损止盈。已开启“跳过交易确认”，按键即成交。", substring = true)
         onNodeWithTag("settings-skip-confirmation").assertTextContains("开启键盘下单时按键即成交。", substring = true)
@@ -456,6 +470,7 @@ class AccountBracketsUiTest {
         onNodeWithTag("order-entry").assertTextContains("5490.00")
         assertTrue(broker.placed.isEmpty())
         onNodeWithTag("open-settings").performClick()
+        onNodeWithTag("settings-nav-SETTINGS_TRADING").performClick()
         val summary = onNodeWithTag("settings-keyboard-trading-summary", useUnmergedTree = true)
         summary.assertTextContains("按 W 或 S 打开下单栏并选好买入或卖出，不会直接下单", substring = true)
         assertFalse("按键即成交" in summary.fetchSemanticsNode().config[SemanticsProperties.Text].joinToString { it.text })

@@ -135,6 +135,7 @@ class InterfaceGuideUiTest {
             restart()
             onNodeWithTag(tag).assertDoesNotExist()
             onNodeWithTag("open-settings").performScrollTo().performClick()
+            onNodeWithTag("settings-nav-SETTINGS_OTHER").performScrollTo().performClick()
             onNodeWithTag("settings-interface-guide").performScrollTo().performClick()
             onNodeWithTag("settings-workspace-guide").performClick()
             check("切换交易账户", GuideTarget.ACCOUNT)
@@ -234,12 +235,12 @@ class InterfaceGuideUiTest {
             onNodeWithTag("settings-guide-start").performClick()
             val sections = listOf(
                 "账户与连接" to GuideTarget.SETTINGS_ACCOUNT,
+                "已保存的登录" to GuideTarget.SETTINGS_LOGINS,
                 "交易" to GuideTarget.SETTINGS_TRADING,
                 "子账户风控" to GuideTarget.SETTINGS_RISK,
                 "外观与图表" to GuideTarget.SETTINGS_APPEARANCE,
                 "保存布局" to GuideTarget.SETTINGS_LAYOUT,
                 "通知" to GuideTarget.SETTINGS_NOTIFICATIONS,
-                "已保存的登录" to GuideTarget.SETTINGS_LOGINS,
                 "本地模拟" to GuideTarget.SETTINGS_DEMO,
                 "关于与更新" to GuideTarget.SETTINGS_UPDATES,
                 "其他" to GuideTarget.SETTINGS_OTHER,
@@ -258,7 +259,11 @@ class InterfaceGuideUiTest {
             onNodeWithTag("settings-settings-guide").performClick()
             guideBounds(tag, "账户与连接", GuideTarget.SETTINGS_ACCOUNT, "settings-page")
             onNodeWithTag("$tag-next").performClick()
+            guideBounds(tag, "已保存的登录", GuideTarget.SETTINGS_LOGINS, "settings-page")
+            onNodeWithTag("$tag-next").performClick()
             guideBounds(tag, "交易", GuideTarget.SETTINGS_TRADING, "settings-page")
+            onNodeWithTag("$tag-back").performClick()
+            guideBounds(tag, "已保存的登录", GuideTarget.SETTINGS_LOGINS, "settings-page")
             onNodeWithTag("$tag-back").performClick()
             guideBounds(tag, "账户与连接", GuideTarget.SETTINGS_ACCOUNT, "settings-page")
             onNodeWithTag("$tag-skip").performClick()
@@ -325,6 +330,7 @@ class InterfaceGuideUiTest {
             onNodeWithTag(setup).assertDoesNotExist()
             onNodeWithText("取消").performScrollTo().performClick()
             onNodeWithTag("open-settings").performScrollTo().performClick()
+            onNodeWithTag("settings-nav-SETTINGS_OTHER").performScrollTo().performClick()
             onNodeWithTag("settings-interface-guide").performScrollTo().performClick()
             onNodeWithTag("settings-replay-guide").performClick()
             guideBounds(setup, "选择连续合约", GuideTarget.REPLAY_PRODUCTS, "replay-setup")

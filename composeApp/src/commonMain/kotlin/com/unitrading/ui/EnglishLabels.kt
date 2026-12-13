@@ -8,6 +8,7 @@ private val orderPanel = Regex("""以 (.+) 打开下单面板""")
 private val horizontalLine = Regex("""在 (.+) 画水平线""")
 private val interval = Regex("""(\d+)(秒|分钟|分|小时|天)""")
 private val oneContract = Regex("""(?<![\d.])1 张""")
+private val chartCacheLimit = Regex("""每个品种、周期和时段最多 (\d+) 根""")
 private val stepLabel = Regex("""(\d+[smhd])/步""")
 
 internal fun englishLabel(text: String): String {
@@ -49,6 +50,7 @@ internal fun englishLabel(text: String): String {
 }
 
 private fun translatePart(part: String): String {
+    chartCacheLimit.matchEntire(part)?.let { return "Up to ${it.groupValues[1]} bars per symbol, interval and session" }
     val label = part.trimStart(' ', '✓', '+').trimEnd(' ', '…')
     english[label]?.let { return part.replaceFirst(label, it) }
     val content = if ("1 张" in part) oneContract.replace(part, "1 contract") else part
@@ -817,7 +819,7 @@ s/步|s/step
 回归趋势|Regression trend
 回撤与风险|Drawdown & risk
 回撤仅按平仓净盈亏曲线计算|Drawdown uses realized net P&L only
-回撤类型|Drawdown type
+回撤类型|Drawdown
 回撤线|Drawdown floor
 回撤额度|Drawdown allowance
 回放|Replay
@@ -1361,6 +1363,7 @@ s/步|s/step
 持仓中|Open
 持仓和订单|Positions and orders
 持仓浮盈亏|Open position P&L
+盈亏显示|P&L display
 持仓过夜|Overnight
 持平|Flat
 挂|Working
@@ -1405,7 +1408,8 @@ s/步|s/step
 按当前报价估算|Based on current quote
 按所选时区的平仓自然日归类|By exit date in selected time zone
 按持仓均价计算跳数|Ticks measure movement from the average entry price
-持仓和 SL/TP 按入场价计跳，不乘手数。汇总显示金额。|Position, SL and TP ticks measure the move from entry, regardless of size. Account totals stay in money.
+持仓和 SL/TP 按入场价计跳，不乘手数。|Position and SL/TP ticks measure the move from entry, regardless of size.
+持仓和 SL/TP 均显示盈亏金额。|Show P&L in money for positions, SL and TP.
 按持仓均价计算跳数，不乘手数。账户汇总仍显示金额。|Ticks measure price movement from average entry, regardless of size. Account totals stay in money.
 按整笔订单的金额和手数计算止损止盈|SL/TP uses total order value and size
 按最新成交与券商结算价计算|Based on last trade and broker settlement
@@ -1601,7 +1605,7 @@ s/步|s/step
 无真实资金|No real funds
 日|Sun
 日、周、月均值按有平仓交易的自然日、周和月计算|Averages use periods with closed trades
-日亏损规则|Daily loss rule
+日亏损规则|Daily loss
 日内|Intraday
 日历|Calendar
 日历月份|Calendar month
@@ -1616,7 +1620,7 @@ s/步|s/step
 日线回放数据读取失败|Could not load replay daily bars
 日线核对未完成|Daily match failed
 日终|End of day
-日终追踪|End-of-day trailing
+日终追踪|EOD
 旧版本没有及时退出|Previous version did not exit
 时区保存失败|Time zone not saved
 时钟显示回放推进到的历史时间|The clock shows historical replay time
@@ -2011,7 +2015,7 @@ s/步|s/step
 浮动盈亏 USD|Open P&L USD
 浮动盈亏使用所选行情源估算|Open P&L estimated from selected feed
 浮动盈亏（估算）|Open P&L (est.)
-浮动追踪|Intraday trailing
+浮动追踪|TDD
 涨跌|Change
 深度为空时不补造价格或挂单量|No estimates when depth is empty
 深度数量为张|Sizes in contracts

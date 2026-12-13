@@ -5,6 +5,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.graphics.toAwtImage
+import com.unitrading.app.UiLanguage
 import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.ChartPreferencesController
 import com.unitrading.app.MemorySnapshotStore
@@ -34,6 +35,35 @@ import kotlin.time.Instant
 @OptIn(ExperimentalTestApi::class)
 class ReplaySetupUiTest {
     @get:Rule val compose = createComposeRule()
+    @Test fun changingLanguageKeepsTheSelectedDrawdownAndUsesCompactEnglishLabels() {
+        val broker = OfflineOrderBroker(replaySymbols = true)
+        val cache = ReplayHistoryCache(archive = broker.replayArchive) { broker.time }
+        var language by mutableStateOf(UiLanguage.CHINESE)
+        compose.setContent {
+            CompositionLocalProvider(LocalLanguage provides language) {
+                TradingTheme {
+                    ReplaySetupDialog(broker, cache, broker.instruments, broker.spec, ChartTimeZone.SHANGHAI,
+                        broker.time, Timeframe.M5, onDismiss = {}, onReady = { error("No replay requested") })
+                }
+            }
+        }
+        val fixed = compose.onNodeWithTag("replay-drawdown-STATIC")
+        val eod = compose.onNodeWithTag("replay-drawdown-EOD")
+        val tdd = compose.onNodeWithTag("replay-drawdown-TDD")
+        fixed.assertTextEquals("静态")
+        eod.assertTextEquals("日终追踪").assertIsSelected()
+        tdd.performScrollTo().assertTextEquals("浮动追踪").performClick()
+        compose.runOnIdle { language = UiLanguage.ENGLISH }
+        fixed.assertTextEquals("Static")
+        eod.assertTextEquals("EOD").assertIsNotSelected()
+        val last = tdd.assertTextEquals("TDD").assertIsSelected().fetchSemanticsNode()
+        assertTrue(last.boundsInRoot.width >= last.size.width - 1f, "The full TDD chip should fit on desktop")
+        fixed.performScrollTo().performClick()
+        compose.runOnIdle { language = UiLanguage.CHINESE }
+        fixed.assertTextEquals("静态").assertIsSelected()
+        tdd.assertTextEquals("浮动追踪").assertIsNotSelected()
+    }
+
     @Test fun defaultsAndNoDailyStopFollowTotalLoss() {
         val broker = OfflineOrderBroker(replaySymbols = true)
         val ready = AtomicReference<ReplayPrepared?>(null)
