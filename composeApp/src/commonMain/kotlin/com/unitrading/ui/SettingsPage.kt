@@ -277,7 +277,7 @@ internal fun SettingsPage(
                 SettingsSection("外观与图表", GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-appearance-section")) {
                     DisplaySetting("语言 / Language", AppIcons.Language,
                         UiLanguage.entries, tradingPreferences.language, "settings-language", !savingTradingPreferences,
-                        label = { if (it == UiLanguage.ENGLISH) "English" else if (tradingPreferences.language == UiLanguage.ENGLISH) "Chinese" else "简体中文" },
+                        label = { it.optionLabel(tradingPreferences.language) },
                         onSelect = { language -> preferenceScope.launch { runtime.tradingPreferences.setLanguage(language) } })
                     SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.History, "settings-chart-timezone",
                         { chooseChartTimeZone = true }, navigates = true)
@@ -570,33 +570,47 @@ internal fun keyboardTradingSummary(preferences: TradingPreferences, brackets: A
 @Composable
 private fun settingsRowColors() = ListItemDefaults.colors(containerColor = Color.Transparent)
 
+internal fun UiLanguage.optionLabel(current: UiLanguage): String = when {
+    this == UiLanguage.ENGLISH -> "English"
+    current == UiLanguage.ENGLISH -> "Chinese"
+    else -> "简体中文"
+}
+
+@Composable
+internal fun <T : Enum<T>> DisplayOptions(
+    options: List<T>, selected: T, tag: String, enabled: Boolean, label: (T) -> String,
+    onSelect: (T) -> Unit, modifier: Modifier,
+) {
+    val colors = TradingColors
+    Row(modifier.selectableGroup().background(colors.Surface, RoundedCornerShape(12.dp))
+        .border(1.dp, colors.Border, RoundedCornerShape(12.dp)).padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        options.forEach { option ->
+            val active = selected == option
+            val ink = if (active) colors.OnBrand else colors.Muted
+            Row(Modifier.weight(1f).heightIn(min = 34.dp).clip(RoundedCornerShape(9.dp))
+                .background(if (active) colors.Brand else Color.Transparent)
+                .testTag("$tag-${option.name}")
+                .selectable(active, enabled, role = Role.RadioButton) { if (!active) onSelect(option) }
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (active) Icon(AppIcons.Check, null, Modifier.size(16.dp), tint = ink)
+                Text(label(option), style = MaterialTheme.typography.labelLarge, color = ink)
+            }
+        }
+    }
+}
+
 @Composable
 private fun <T : Enum<T>> DisplaySetting(
     title: String, icon: ImageVector, options: List<T>, selected: T, tag: String, enabled: Boolean,
     hint: String? = null, label: (T) -> String, onSelect: (T) -> Unit,
 ) {
-    val colors = TradingColors
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val inline = maxWidth >= 500.dp
         val choice: @Composable (Modifier) -> Unit = { modifier ->
-            Row(modifier.selectableGroup().background(colors.Surface, RoundedCornerShape(12.dp))
-                .border(1.dp, colors.Border, RoundedCornerShape(12.dp)).padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                options.forEach { option ->
-                    val active = selected == option
-                    val ink = if (active) colors.OnBrand else colors.Muted
-                    Row(Modifier.weight(1f).heightIn(min = 34.dp).clip(RoundedCornerShape(9.dp))
-                        .background(if (active) colors.Brand else Color.Transparent)
-                        .testTag("$tag-${option.name}")
-                        .selectable(active, enabled, role = Role.RadioButton) { if (!active) onSelect(option) }
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        if (active) Icon(AppIcons.Check, null, Modifier.size(16.dp), tint = ink)
-                        Text(label(option), style = MaterialTheme.typography.labelLarge, color = ink)
-                    }
-                }
-            }
+            DisplayOptions(options, selected, tag, enabled, label, onSelect, modifier)
         }
         Column(Modifier.fillMaxWidth()) {
             ListItem(headlineContent = { Text(title) },

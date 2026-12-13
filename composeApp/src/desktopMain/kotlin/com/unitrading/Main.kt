@@ -163,7 +163,7 @@ private fun desktopApplication(args: Array<String>) = application {
                         startLoginWindow(command, runtime.tradingPreferences.preferences.value.language)
                     })
                 }
-                LicenseGate(license, runtime.theme) { TradingScreen(runtime, login, updates = updates) }
+                LicenseGate(license, runtime.theme, runtime.tradingPreferences) { TradingScreen(runtime, login, updates = updates) }
             }
             if (customTitle) {
                 val theme by runtime.theme.settings.collectAsState()

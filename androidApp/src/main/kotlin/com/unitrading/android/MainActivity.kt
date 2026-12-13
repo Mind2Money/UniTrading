@@ -56,7 +56,7 @@ class MainActivity : ComponentActivity() {
             val preferences by model.runtime.tradingPreferences.preferences.collectAsState()
             LaunchedEffect(preferences.language) { model.notifier.updateChannel(preferences.language) }
             CompositionLocalProvider(LocalLanguage provides preferences.language) {
-                LicenseGate(model.license, model.runtime.theme) { TradingScreen(model.runtime, login, updates = model.updates) }
+                LicenseGate(model.license, model.runtime.theme, model.runtime.tradingPreferences) { TradingScreen(model.runtime, login, updates = model.updates) }
             }
         }
     }

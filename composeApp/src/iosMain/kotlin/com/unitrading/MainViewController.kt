@@ -70,7 +70,7 @@ fun MainViewController(platform: NativePlatformBridge) = ComposeUIViewController
     val language = runtime.tradingPreferences.preferences.collectAsState().value.language
     SideEffect { platform.englishInterface = language == UiLanguage.ENGLISH }
     CompositionLocalProvider(LocalLanguage provides language) {
-        LicenseGate(license, runtime.theme) { TradingScreen(runtime, platform.login) }
+        LicenseGate(license, runtime.theme, runtime.tradingPreferences) { TradingScreen(runtime, platform.login) }
     }
 }
 

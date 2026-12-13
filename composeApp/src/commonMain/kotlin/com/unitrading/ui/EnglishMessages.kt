@@ -2,6 +2,10 @@ package com.unitrading.ui
 
 // Presentation strings only. Keep numeric values, symbols and identifiers outside translations.
 internal fun addEnglishMessages(addLabels: (String) -> Unit) {
+    addLabels("""
+无法保存语言设置，请重试。|Could not save the language setting. Please try again.
+验证通过后本机保持授权，重启应用无需再次输入。|This device stays activated after you restart the app.
+""")
     // Guides
     addLabels("""
 点右上方账户栏。「选择账户」切换已连接的平台登录，「子账户」选择该登录下的交易子账户。|Tap the account bar at the top right. Use Select account to switch logins and Subaccount to choose a trading account.
