@@ -63,6 +63,8 @@ internal data class OrderLine(
     val gross: Boolean = false,
     val moving: Boolean = false,
     val preview: Boolean = false,
+    /** Sign for the displayed result, which can differ from fee-inclusive P&L at break-even. */
+    val displayResult: Long? = pnl,
 )
 
 internal fun OrderRequest.withProtection(stop: Boolean, price: Long) = if (stop) copy(stopLoss = price) else copy(takeProfit = price)
@@ -71,10 +73,12 @@ internal fun OrderRequest.withProtection(stop: Boolean, price: Long) = if (stop)
 internal fun resultLabel(pnl: Long?, gross: Boolean) = "${if (gross) "毛 " else ""}${pnl?.let { money(it, true) } ?: "—"} USD"
 
 /** The legend's live line during a drag: an entry shows the whole estimate, a stop loss or take profit its own result. */
-internal fun dragReadout(instrument: Instrument, drag: LineDrag, estimate: OrderPreview?, line: OrderLine?, sizedLots: Long? = null): String {
+internal fun dragReadout(instrument: Instrument, drag: LineDrag, estimate: OrderPreview?, line: OrderLine?, sizedLots: Long? = null,
+    floatingUnit: FloatingUnit = FloatingUnit.MONEY, draft: OrderRequest? = null): String {
     val price = instrument.formatPrice(drag.price)
     val errors = estimate?.errors.orEmpty().joinToString("；")
-    if (drag.line is EditableLine.Standalone) return "单独改价预览 $price   ${line?.pnl?.let { resultLabel(it, line.gross) } ?: ""}   $errors".replace(Regex(" {4,}"), "   ").trimEnd()
+    val displayed = line?.cells?.firstOrNull { it.kind == CellKind.RESULT }?.text
+    if (drag.line is EditableLine.Standalone) return "单独改价预览 $price   ${displayed.orEmpty()}   $errors".replace(Regex(" {4,}"), "   ").trimEnd()
     val stop = when (val edit = drag.line) {
         is EditableLine.Protection -> edit.stop
         is EditableLine.PendingProtection -> edit.stop
@@ -85,7 +89,19 @@ internal fun dragReadout(instrument: Instrument, drag: LineDrag, estimate: Order
         val quantity = sizedLots?.let {
             "   自动手数 ${if (it > 0) "${instrument.formatQuantity(it)} ${instrument.quantityUnit}" else "—"}"
         }.orEmpty()
-        return "${if (stop) "止损" else "止盈"}预览 $price$quantity   ${resultLabel(line?.pnl, line?.gross == true)}   $errors".trimEnd()
+        return "${if (stop) "止损" else "止盈"}预览 $price$quantity   ${displayed ?: "—"}   $errors".trimEnd()
+    }
+    if (floatingUnit == FloatingUnit.TICKS) {
+        val request = when (val edit = drag.line) {
+            is EditableLine.Pending -> edit.order.request
+            is EditableLine.Draft -> draft ?: edit.request
+            else -> null
+        }
+        if (request != null) {
+            fun at(exit: Long?) = ticksText(tickDistance(instrument, request.side, drag.price, exit))
+            val margin = if (estimate?.marginKnown == true) money(estimate.marginMicros) + " USD" else "未知"
+            return "入场预览 $price   SL ${at(request.stopLoss)}   TP ${at(request.takeProfit)}   保证金 $margin   $errors".trimEnd()
+        }
     }
     val e = estimate ?: return "入场预览 $price"
     return "入场预览 $price   SL ${e.stopLossPnlMicros?.let { money(it, true) } ?: "—"}   TP ${e.takeProfitPnlMicros?.let { money(it, true) } ?: "—"}   " +
@@ -103,9 +119,9 @@ private fun addButton(stop: Boolean, drag: EditableLine) =
 private fun addButtons(target: EditableLine?, stop: EditableLine?) = listOfNotNull(target?.let { addButton(false, it) }, stop?.let { addButton(true, it) })
 
 /** Cells of a stop loss or take profit line: what it would earn or lose, its size, and the button that takes it away. */
-private fun protectionCells(instrument: Instrument, stop: Boolean, pnl: Long?, gross: Boolean, quantity: Long, removal: LineAction?, hint: String) = listOfNotNull(
+private fun protectionCells(instrument: Instrument, stop: Boolean, result: String, quantity: Long, removal: LineAction?, hint: String) = listOfNotNull(
     protectionTitle(stop),
-    LineCell(CellKind.RESULT, resultLabel(pnl, gross)),
+    LineCell(CellKind.RESULT, result),
     LineCell(CellKind.VALUE, if (quantity > 0) instrument.formatQuantity(quantity) else "—"),
     removal?.let { LineCell(CellKind.CLOSE, action = it, hint = hint) },
 )
@@ -117,20 +133,30 @@ private fun orderTitle(order: PendingOrder) = when (order.role) {
     OrderRole.UNRESOLVED -> LineCell(CellKind.TITLE, "待确认")
 }
 
-/** Price movement per contract. Replay supplies gross P&L computed from the unrounded fill cost. */
-internal fun positionTicks(instrument: Instrument, position: Position, quote: Quote?, replayGross: Long? = null): String {
-    if (instrument.tickSize <= 0 || quote == null) return "—"
-    val ticks = if (replayGross != null) {
-        if (instrument.tickValueMicrosPerLot <= 0 || position.lotsHundredths <= 0) return "—"
-        replayGross.toDouble() / instrument.tickValueMicrosPerLot * 100 / position.lotsHundredths
-    } else {
-        val move = if (position.side == Side.BUY) quote.bid.toDouble() - position.entryPrice
-            else position.entryPrice.toDouble() - quote.ask
-        move / instrument.tickSize
-    }
-    val hundredths = (ticks * 100).roundToLong()
+/** Signed hundredths of one tick per contract, independent of size, fees and currency. */
+internal fun tickDistance(instrument: Instrument, side: Side, entry: Long?, exit: Long?): Long? {
+    if (entry == null || exit == null || instrument.tickSize <= 0) return null
+    val movement = if (side == Side.BUY) exit.toDouble() - entry else entry.toDouble() - exit
+    return (movement / instrument.tickSize * 100).roundToLong()
+}
+
+internal fun ticksText(hundredths: Long?): String {
+    if (hundredths == null) return "—"
     val value = formatFixed(hundredths, 2).trimEnd('0').trimEnd('.')
     return (if (hundredths > 0) "+" else "") + value + " ticks"
+}
+
+// Replay maintains the unrounded cost of multiple fills separately from the displayed entry price.
+private fun replayDistance(instrument: Instrument, position: Position, gross: Long?): Long? {
+    if (gross == null || instrument.tickSize <= 0 || instrument.tickValueMicrosPerLot <= 0 || position.lotsHundredths <= 0) return null
+    return (gross.toDouble() / instrument.tickValueMicrosPerLot * 100 / position.lotsHundredths * 100).roundToLong()
+}
+
+internal fun positionTicks(instrument: Instrument, position: Position, quote: Quote?, replayGross: Long? = null): String {
+    if (quote == null) return "—"
+    if (replayGross != null) return ticksText(replayDistance(instrument, position, replayGross))
+    val exit = if (position.side == Side.BUY) quote.bid else quote.ask
+    return ticksText(tickDistance(instrument, position.side, position.entryPrice, exit))
 }
 
 private fun cancelHint(instrument: Instrument, order: PendingOrder) =
@@ -157,7 +183,15 @@ internal fun orderLines(
     positionPnlOverride: ((Position, Quote) -> Long?)? = null,
     positionExitPnlOverride: ((Position, Long, Long) -> Long?)? = null,
     floatingUnit: FloatingUnit = FloatingUnit.MONEY,
+    positionGrossAtExit: ((Position, Long) -> Long?)? = null,
 ): List<OrderLine> = buildList {
+    val ticks = floatingUnit == FloatingUnit.TICKS
+    fun positionResult(position: Position, exit: Long, pnl: Long?): Long? = when {
+        !ticks -> pnl
+        positionGrossAtExit != null -> replayDistance(instrument, position, positionGrossAtExit(position, exit))
+        else -> tickDistance(instrument, position.side, position.entryPrice, exit)
+    }
+    fun label(value: Long?, gross: Boolean) = if (ticks) ticksText(value) else resultLabel(value, gross)
     val moving = drag?.line
     if (options.showPositions) {
         positions.forEach { p ->
@@ -194,8 +228,9 @@ internal fun orderLines(
                 val pnl = if (positionExitPnlOverride != null) positionExitPnlOverride(p, quantity, price)
                     else estimatedExitPnl(instrument, p, quantity, price)
                 val removal = order?.let(LineAction::CancelOrder) ?: LineAction.RemoveProtection(p, stop).takeIf { options.removeProtection && p.protectionEditable }
-                add(OrderLine(price, protectionCells(instrument, stop, pnl, !p.feesKnown, quantity, removal, order?.let { cancelHint(instrument, it) } ?: "移除${protectionName(stop)}"),
-                    protectionTone(stop), edit = edit, pnl = pnl, gross = !p.feesKnown, moving = dragged))
+                val value = positionResult(p, price, pnl)
+                add(OrderLine(price, protectionCells(instrument, stop, label(value, !p.feesKnown), quantity, removal, order?.let { cancelHint(instrument, it) } ?: "移除${protectionName(stop)}"),
+                    protectionTone(stop), edit = edit, pnl = pnl, gross = !p.feesKnown, moving = dragged, displayResult = value))
             }
         }
     }
@@ -229,17 +264,26 @@ internal fun orderLines(
                 if (positionExitPnlOverride != null) positionExitPnlOverride(it, request.lotsHundredths, price)
                 else estimatedExitPnl(instrument, it, request.lotsHundredths, price)
             }
+            // Some pending entries link their brackets by ID without copying the prices onto the entry.
+            val parent = if (ticks && bound == null && order.isProtection) orders.singleOrNull {
+                it.role == OrderRole.ENTRY && it.request.symbol == request.symbol &&
+                    order.id == (if (order.role == OrderRole.STOP_LOSS) it.stopLossOrderId else it.takeProfitOrderId)
+            } else null
+            val value = bound?.let { positionResult(it, price, pnl) } ?: parent?.let {
+                val entryPrice = if (moving is EditableLine.Pending && moving.order.id == it.id) drag.price else it.request.entryPrice
+                tickDistance(instrument, it.request.side, entryPrice, price)
+            }
             val bracketsOpen = order.role == OrderRole.ENTRY && options.editPendingProtection && options.addProtection && order.editable && order.protectionEditable
             add(OrderLine(price, buildList {
                 add(orderTitle(order))
-                if (bound != null) add(LineCell(CellKind.RESULT, resultLabel(pnl, !bound.feesKnown)))
+                if (bound != null || parent != null) add(LineCell(CellKind.RESULT, label(value, bound?.feesKnown == false)))
                 addAll(addButtons(EditableLine.PendingProtection(order, false, base).takeIf { bracketsOpen && request.takeProfit == null },
                     EditableLine.PendingProtection(order, true, base).takeIf { bracketsOpen && request.stopLoss == null }))
                 add(LineCell(CellKind.VALUE, instrument.formatQuantity(request.lotsHundredths)))
                 if (bound == null) add(LineCell(CellKind.VALUE, request.kind.label()))
                 add(LineCell(CellKind.CLOSE, action = LineAction.CancelOrder(order), hint = cancelHint(instrument, order)))
             }, when (order.role) { OrderRole.STOP_LOSS -> LineTone.STOP; OrderRole.TAKE_PROFIT -> LineTone.TARGET; OrderRole.ENTRY -> sideTone(request.side); OrderRole.UNRESOLVED -> LineTone.NEUTRAL },
-                edit = edit, pnl = pnl, gross = bound?.feesKnown == false, moving = dragged))
+                edit = edit, pnl = pnl, gross = bound?.feesKnown == false, moving = dragged, displayResult = value))
             if (order.role != OrderRole.ENTRY) return@forEach
             // The entry's own stop loss and take profit, measured from the entry (or from where its line is being dragged).
             val entry = if (dragged) price else base
@@ -250,10 +294,11 @@ internal fun orderLines(
                 val bracketPnl = estimatedExitPnl(instrument, request.side, request.lotsHundredths, entry, at)
                 val bracketOrder = orders.firstOrNull { it.id == if (stop) order.stopLossOrderId else order.takeProfitOrderId }
                 val removal = bracketOrder?.let(LineAction::CancelOrder) ?: LineAction.RemovePendingProtection(order, stop).takeIf { options.removeProtection && editable }
-                add(OrderLine(at, protectionCells(instrument, stop, bracketPnl, !instrument.estimatesIncludeFees, request.lotsHundredths, removal,
+                val bracketValue = if (ticks) tickDistance(instrument, request.side, entry, at) else bracketPnl
+                add(OrderLine(at, protectionCells(instrument, stop, label(bracketValue, !instrument.estimatesIncludeFees), request.lotsHundredths, removal,
                     bracketOrder?.let { cancelHint(instrument, it) } ?: "移除${protectionName(stop)}"),
                     protectionTone(stop), alpha = .8f, edit = if (editable && bracket != null) EditableLine.PendingProtection(order, stop, bracket) else null,
-                    pnl = bracketPnl, gross = !instrument.estimatesIncludeFees, moving = draggedBracket))
+                    pnl = bracketPnl, gross = !instrument.estimatesIncludeFees, moving = draggedBracket, displayResult = bracketValue))
             }
         }
     }
@@ -272,10 +317,11 @@ internal fun orderLines(
             val pnl = (if (stop) draftPreview?.stopLossPnlMicros else draftPreview?.takeProfitPnlMicros)
                 ?: estimatedExitPnl(instrument, draft.side, draft.lotsHundredths, draftEntry, price)
             val managed = if (stop) options.draftStopManaged else options.draftTargetManaged
-            add(OrderLine(price, protectionCells(instrument, stop, pnl, !instrument.estimatesIncludeFees, draft.lotsHundredths,
+            val value = if (ticks) tickDistance(instrument, draft.side, draftEntry, price) else pnl
+            add(OrderLine(price, protectionCells(instrument, stop, label(value, !instrument.estimatesIncludeFees), draft.lotsHundredths,
                 LineAction.RemoveDraftProtection(stop).takeUnless { managed }, "取消${protectionName(stop)}"),
                 protectionTone(stop), alpha = .65f, edit = EditableLine.DraftProtection(draft, stop, price).takeUnless { managed },
-                pnl = pnl, gross = !instrument.estimatesIncludeFees, moving = dragged, preview = true))
+                pnl = pnl, gross = !instrument.estimatesIncludeFees, moving = dragged, preview = true, displayResult = value))
         }
     }
 }
@@ -350,6 +396,7 @@ class ChartOrderActions(
     /** Replay can supply its exact averaged entry cost while live accounts keep their broker pricing. */
     val positionPnlOverride: ((Position, Quote) -> Long?)? = null,
     val positionExitPnlOverride: ((Position, Long, Long) -> Long?)? = null,
+    val positionGrossAtExit: ((Position, Long) -> Long?)? = null,
     val onMoveStopToEntry: ((Position) -> Unit)? = null,
 )
 

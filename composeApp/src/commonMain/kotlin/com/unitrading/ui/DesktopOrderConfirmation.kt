@@ -81,8 +81,9 @@ internal fun DesktopOrderConfirmation(
                         order.entryPrice?.let { EstimateRow("委托价格", instrument.formatPrice(it)) }
                         EstimateRow("当前预估入场", preview?.entryPrice?.let(instrument::formatPrice) ?: "—")
                         val estimated = if (order.kind == OrderKind.MARKET) "（预估）" else ""
-                        EstimateRow("止损价$estimated", order.stopLoss?.let(instrument::formatPrice) ?: "未设置")
-                        EstimateRow("止盈价$estimated", order.takeProfit?.let(instrument::formatPrice) ?: "未设置")
+                        val levels = protectionDisplay(instrument, order.side, order.entryPrice ?: preview?.entryPrice)
+                        EstimateRow("止损价$estimated", levels.price(order.stopLoss, "未设置"))
+                        EstimateRow("止盈价$estimated", levels.price(order.takeProfit, "未设置"))
                         EstimateRow("预计保证金 USD", preview?.takeIf { it.marginKnown }?.let { money(it.marginMicros) } ?: "未知 / 服务器校验")
                     }
                     Text(disclosure, style = MaterialTheme.typography.bodySmall, color = colors.Muted)

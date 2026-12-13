@@ -1,5 +1,6 @@
 package com.unitrading.chart
 
+import com.unitrading.app.FloatingUnit
 import com.unitrading.broker.*
 import kotlin.test.*
 
@@ -95,6 +96,18 @@ class OrderLinesTest {
         assertEquals(EditableLine.DraftProtection(draft, false, 5_500_000_000), target.drag, "The button pulls out a line that starts at the entry")
         assertNull(target.action, "Pressing it alone adds nothing")
         assertTrue(line.preview, "A draft is not at the broker yet")
+    }
+
+    @Test fun linkedBracketTicksUseOnlyAnIdentifiedEntryAndFollowItsDrag() {
+        val linked = entry.copy(request = entry.request.copy(stopLoss = null, takeProfit = null))
+        fun results(parents: List<PendingOrder>, drag: LineDrag? = null) = orderLines(
+            mes, emptyList(), null, parents + brackets, null, null, null, drag, all, floatingUnit = FloatingUnit.TICKS
+        ).flatMap { line -> line.cells.filter { it.kind == CellKind.RESULT }.map { it.text } }
+        assertEquals(listOf("+40 ticks", "-40 ticks"), results(listOf(linked)))
+        val drag = LineDrag(EditableLine.Pending(linked), scale, 5_501_000_000)
+        assertEquals(listOf("+36 ticks", "-44 ticks"), results(listOf(linked), drag))
+        assertTrue(results(emptyList()).isEmpty())
+        assertTrue(results(listOf(linked, linked.copy(id = "other"))).isEmpty())
     }
 
     @Test fun pendingEntryBracketsShowTheirResultFromTheEntryAndReplaceTheBracketOrdersLines() {
@@ -343,5 +356,67 @@ class OrderLinesTest {
         val line = orderLines(mes, listOf(position), position, listOf(stop), null, null, null, null, all).single { it.price == 5_490_000_000L }
         // 40 ticks at $1.25 on one contract out of three.
         assertEquals(-50_000_000, line.pnl)
+    }
+
+    @Test fun ticksOnPositionStopAndTargetUseEntryNotTheQuoteOrOrderSize() {
+        for (side in Side.entries) for (size in listOf(100L, 500L)) {
+            val dir = if (side == Side.BUY) 1 else -1
+            val p = bare.copy(side = side, lotsHundredths = size, stopLoss = bare.entryPrice - dir * 2 * mes.tickSize,
+                takeProfit = bare.entryPrice + dir * 7 * mes.tickSize)
+            fun levels(drag: LineDrag? = null) = orderLines(mes, listOf(p), p, emptyList(), null, null, null, drag, all,
+                Quote(5_510_000_000, 5_510_250_000, 1), floatingUnit = FloatingUnit.TICKS)
+            val stop = levels().single { it.tone == LineTone.STOP }
+            val target = levels().single { it.tone == LineTone.TARGET }
+            assertEquals(listOf("SL", "-2 ticks", mes.formatQuantity(size)), stop.texts())
+            assertEquals(listOf("TP", "+7 ticks", mes.formatQuantity(size)), target.texts())
+            assertEquals(p.stopLoss, stop.price)
+            assertEquals(p.takeProfit, target.price)
+            val drag = LineDrag(stop.edit!!, scale, p.entryPrice + dir * mes.tickSize)
+            val moved = levels(drag).single { it.moving }
+            assertEquals("+1 ticks", moved.texts()[1])
+            assertTrue(dragReadout(mes, drag, null, moved, floatingUnit = FloatingUnit.TICKS).endsWith("+1 ticks"))
+            assertEquals("0 ticks", levels(drag.copy(price = p.entryPrice)).single { it.moving }.texts()[1])
+        }
+    }
+
+    @Test fun pendingAndDraftUseMovedEntryAndPreserveMonetaryValuesAndActions() {
+        val drag = LineDrag(EditableLine.Pending(entry), scale, 5_501_000_000)
+        val orders = listOf(entry) + brackets
+        val money = pending(orders, drag)
+        val lines = orderLines(mes, emptyList(), null, orders, null, null, null, drag, all, floatingUnit = FloatingUnit.TICKS)
+        assertEquals(money.map { it.price to it.pnl }, lines.map { it.price to it.pnl })
+        assertEquals(money.map { it.closeAction() }, lines.map { it.closeAction() })
+        assertEquals("-44 ticks", lines.single { it.tone == LineTone.STOP }.texts()[1])
+        assertEquals("+36 ticks", lines.single { it.tone == LineTone.TARGET }.texts()[1])
+        val readout = dragReadout(mes, drag, OrderPreview(drag.price), lines.single { it.moving }, floatingUnit = FloatingUnit.TICKS)
+        assertTrue("SL -44 ticks   TP +36 ticks" in readout && "USD" in readout)
+        val draft = OrderRequest(fx.symbol, Side.BUY, OrderKind.LIMIT, 300, 108_500, 108_500, 108_501)
+        val preview = OrderPreview(108_500, stopLossPnlMicros = -18_000_000, takeProfitPnlMicros = -15_000_000)
+        val draftLines = orderLines(fx, emptyList(), null, emptyList(), draft, preview, draft.entryPrice, null, all,
+            floatingUnit = FloatingUnit.TICKS)
+        assertEquals("0 ticks", draftLines.single { it.tone == LineTone.STOP }.texts()[1])
+        val target = draftLines.single { it.tone == LineTone.TARGET }
+        assertEquals("+1 ticks", target.texts()[1])
+        assertEquals(-15_000_000L, target.pnl)
+        assertEquals(100L, target.displayResult)
+    }
+
+    @Test fun partialProtectionUsesPositionSideAndExactReplayCostBeforeFees() {
+        val p = bare.copy(lotsHundredths = 300)
+        val sl = brackets.last().copy(positionId = p.id, standaloneEditable = true)
+        fun line(gross: ((Position, Long) -> Long?)?) = orderLines(mes, listOf(p), null, listOf(sl), null, null, null, null, all,
+            positionExitPnlOverride = { _, _, _ -> -55_000_000 }, floatingUnit = FloatingUnit.TICKS,
+            positionGrossAtExit = gross).single { it.tone == LineTone.STOP }
+        assertEquals("-40 ticks", line(null).texts()[1])
+        val result = line { current, exit ->
+            assertEquals(p, current)
+            assertEquals(sl.request.entryPrice, exit)
+            -151_875_000L
+        }
+        assertEquals("-40.5 ticks", result.texts()[1])
+        assertEquals(-55_000_000L, result.pnl)
+        assertEquals("—", line { _, _ -> null }.texts()[1])
+        assertEquals("—", ticksText(tickDistance(mes, Side.BUY, null, 1)))
+        assertEquals("+1 ticks", ticksText(tickDistance(mes, Side.SELL, -250_000, -500_000)))
     }
 }

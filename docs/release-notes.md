@@ -2,11 +2,13 @@
 
 ## 简体中文
 
+- 桌面设置增加分区导航，优化下单面板和整数合约快捷数量。选择 Ticks 时，止损和止盈也显示相对入场的有符号跳数。报单仍使用实际价格，账户汇总仍显示金额。
 - 设置中的“外观与图表”可切换简体中文和 English，图表右键菜单同步切换。单笔持仓和回放浮盈亏可选金额或相对入场均价的 ticks。
 - 回放切换到较大步长后先补完当前 K 线。Tradovate 连续合约保留完整日线匹配和手动绑定，移除后台 5 分钟复核及疑似换月确认。
 
 ## English
 
+- Added desktop Settings navigation and refreshed the order ticket with whole-contract size shortcuts. In Ticks mode, SL and TP show the signed move from entry. Orders still use actual prices and account totals remain in money.
 - Choose Chinese or English under Appearance & charts, including chart context menus. Show individual open positions and replay P&L in money or signed ticks from average entry.
 - Larger replay steps finish the current candle first. Tradovate keeps completed daily matching and manual binding. Background five-minute checks and suspected rollover confirmation have been removed.
 

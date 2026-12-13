@@ -24,6 +24,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -77,7 +79,7 @@ internal fun SettingsPage(
     showReplayCache: Boolean = false,
     onWorkspaceGuide: (() -> Unit)? = null,
     onReplayGuide: (() -> Unit)? = null,
-) {
+) = DesktopPanelTheme {
     val colors = TradingColors
     val scheme = MaterialTheme.colorScheme
     val theme by runtime.theme.settings.collectAsState()
@@ -165,8 +167,7 @@ internal fun SettingsPage(
                     }
                 }
             }
-            Column(Modifier.weight(1f).verticalScroll(scroll).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            SettingsLayout(scroll, Modifier.weight(1f)) {
                 SettingsSection("账户与连接", GuideTarget.SETTINGS_ACCOUNT) {
                     val ready = market.connected && market.tradingReady
                     val status = if (localDemo) { if (paused) "模拟已暂停" else "模拟运行中" }
@@ -262,18 +263,18 @@ internal fun SettingsPage(
                 }
 
                 SettingsSection("外观与图表", GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-appearance-section")) {
-                    Text("语言 / Language", Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                    SegmentedChoice(UiLanguage.entries, tradingPreferences.language,
-                        { if (it == UiLanguage.CHINESE) "简体中文" else "English" }, { "settings-language-${it.name}" },
-                        { language -> preferenceScope.launch { runtime.tradingPreferences.setLanguage(language) } },
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp), enabled = !savingTradingPreferences)
-                    Text("持仓浮盈亏", Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                    SegmentedChoice(FloatingUnit.entries, tradingPreferences.floatingUnit,
-                        { if (it == FloatingUnit.MONEY) "金额" else "Ticks" }, { "settings-floating-${it.name}" },
-                        { unit -> preferenceScope.launch { runtime.tradingPreferences.setFloatingUnit(unit) } },
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp), enabled = !savingTradingPreferences)
-                    Text("按持仓均价计算跳数，不乘手数。账户汇总仍显示金额。", Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        style = MaterialTheme.typography.bodySmall, color = colors.Muted)
+                    DisplaySetting("语言 / Language") { m ->
+                        SegmentedChoice(UiLanguage.entries, tradingPreferences.language,
+                            { if (it == UiLanguage.CHINESE) "简体中文" else "English" }, { "settings-language-${it.name}" },
+                            { language -> preferenceScope.launch { runtime.tradingPreferences.setLanguage(language) } },
+                            m, enabled = !savingTradingPreferences)
+                    }
+                    DisplaySetting("持仓浮盈亏", "持仓和 SL/TP 按入场价计跳，不乘手数。汇总显示金额。") { m ->
+                        SegmentedChoice(FloatingUnit.entries, tradingPreferences.floatingUnit,
+                            { if (it == FloatingUnit.MONEY) "金额" else "Ticks" }, { "settings-floating-${it.name}" },
+                            { unit -> preferenceScope.launch { runtime.tradingPreferences.setFloatingUnit(unit) } },
+                            m, enabled = !savingTradingPreferences)
+                    }
                     SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.Language, "settings-chart-timezone",
                         { chooseChartTimeZone = true }, navigates = true)
                     SettingsRow("Tradovate 图表 K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", AppIcons.Candlestick,
@@ -570,8 +571,88 @@ internal fun keyboardTradingSummary(preferences: TradingPreferences, brackets: A
 private fun settingsRowColors() = ListItemDefaults.colors(containerColor = Color.Transparent)
 
 @Composable
+private fun DisplaySetting(title: String, hint: String? = null, choice: @Composable (Modifier) -> Unit) {
+    if (LocalSettingsIndex.current != null) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
+            }
+            choice(Modifier.width(208.dp))
+        }
+        DividerLine()
+    } else {
+        Text(title, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        choice(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+        if (hint != null) Text(hint, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
+    }
+}
+
+private data class SettingsAnchor(val title: String, val offset: Int)
+private val LocalSettingsIndex = staticCompositionLocalOf<MutableMap<GuideTarget, SettingsAnchor>?> { null }
+
+/** Index only visible sections and keep the original scroll container for the guide and keyboard navigation. */
+@Composable
+private fun SettingsLayout(
+    scroll: androidx.compose.foundation.ScrollState,
+    modifier: Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val anchors = remember { mutableStateMapOf<GuideTarget, SettingsAnchor>() }
+    val scope = rememberCoroutineScope()
+    val colors = TradingColors
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val wide = desktopPanel && maxWidth >= 730.dp
+        Row(Modifier.fillMaxWidth()) {
+            if (wide) {
+                val entries = anchors.entries.sortedBy { it.value.offset }
+                var clicked by remember { mutableStateOf<GuideTarget?>(null) }
+                val active by remember(entries, scroll) { derivedStateOf {
+                    // The last sections can share one scroll limit, keep the one the user chose highlighted.
+                    val atEnd = scroll.value == scroll.maxValue
+                    if (atEnd) entries.lastOrNull { it.key == clicked && it.value.offset >= scroll.maxValue }?.key
+                        ?: entries.lastOrNull()?.key
+                    else entries.lastOrNull { it.value.offset <= scroll.value + 1 }?.key ?: entries.firstOrNull()?.key
+                } }
+                Column(Modifier.width(184.dp).fillMaxHeight().background(colors.Shell)
+                    .verticalScroll(rememberScrollState()).padding(12.dp).selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    entries.forEach { (target, anchor) ->
+                        val selected = target == active
+                        Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+                            .background(if (selected) colors.Selection else Color.Transparent)
+                            .testTag("settings-nav-${target.name}")
+                            .selectable(selected, role = Role.Tab) {
+                                clicked = target
+                                scope.launch { scroll.animateScrollTo(anchor.offset.coerceAtMost(scroll.maxValue)) }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (target == GuideTarget.SETTINGS_OTHER) "更多" else anchor.title,
+                                color = if (selected) colors.Accent else colors.Muted,
+                                style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+                VerticalDivider(color = colors.Border)
+            }
+            CompositionLocalProvider(LocalSettingsIndex provides if (wide) anchors else null) {
+                Column(Modifier.weight(1f).verticalScroll(scroll).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(24.dp), content = content)
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsSection(title: String, guideTarget: GuideTarget, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val index = LocalSettingsIndex.current
+    DisposableEffect(index, guideTarget) { onDispose { index?.remove(guideTarget) } }
+    val anchor = if (index == null) modifier else modifier.onPlaced {
+        index[guideTarget] = SettingsAnchor(title, it.positionInParent().y.toInt())
+    }
+    Column(anchor, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, Modifier.padding(start = 16.dp).guideAnchor(guideTarget, revealInScroll = true).semantics { heading() },
             color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
         Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {

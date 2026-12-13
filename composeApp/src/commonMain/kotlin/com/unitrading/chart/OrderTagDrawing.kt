@@ -81,7 +81,7 @@ internal fun DrawScope.drawOrderTag(tag: PlacedTag, style: OrderTagStyle, lineEn
             val kind = placed.cell.kind
             val ink = when (kind) {
                 CellKind.TITLE -> contentOn(color)
-                CellKind.RESULT -> colors.pnl(tag.line.pnl)
+                CellKind.RESULT -> colors.pnl(tag.line.displayResult)
                 CellKind.ADD_TARGET, CellKind.ADD_STOP -> edge
                 CellKind.VALUE, CellKind.CLOSE -> colors.Ink
             }.let { if (kind == CellKind.TITLE) it else it.copy(alpha = strength) }

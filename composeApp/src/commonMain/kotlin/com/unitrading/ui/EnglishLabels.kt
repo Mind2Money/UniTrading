@@ -1405,6 +1405,7 @@ s/步|s/step
 按当前报价估算|Based on current quote
 按所选时区的平仓自然日归类|By exit date in selected time zone
 按持仓均价计算跳数|Ticks measure movement from the average entry price
+持仓和 SL/TP 按入场价计跳，不乘手数。汇总显示金额。|Position, SL and TP ticks measure the move from entry, regardless of size. Account totals stay in money.
 按持仓均价计算跳数，不乘手数。账户汇总仍显示金额。|Ticks measure price movement from average entry, regardless of size. Account totals stay in money.
 按整笔订单的金额和手数计算止损止盈|SL/TP uses total order value and size
 按最新成交与券商结算价计算|Based on last trade and broker settlement

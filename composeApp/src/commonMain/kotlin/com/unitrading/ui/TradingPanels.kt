@@ -108,9 +108,9 @@ internal fun OrderTicket(
     compactFloating: Boolean = false,
     market: MarketSnapshot? = null,
     platformName: String? = null,
-) {
+) = DesktopPanelTheme {
     var advanced by remember(instrument.symbol) { mutableStateOf(false) }
-    Column(modifier) {
+    Column(if (desktopPanel) modifier.background(TradingColors.Surface) else modifier) {
         if (!floating) PanelHeader("新建订单", subtitle = listOfNotNull(accountName, instrument.symbol, "${instrument.currency} 结算").joinToString(" · ")) {
             EnvironmentBadge(environment, Modifier.widthIn(max = 140.dp).testTag("order-platform"), displayName = platformName)
             if (onClose != null) ActionIcon(AppIcons.Close, closeLabel, closeTag, onClick = onClose) else Spacer(Modifier.width(12.dp))
@@ -281,7 +281,8 @@ internal fun TradeTerminal(
                 val instrument = instruments[p.symbol] ?: run { EmptyState(p.symbol, missing); return@items }
                 val q = market.quotes[p.symbol]
                 val pnl = q?.let { positionPnl(instrument, p, it) }
-                val protection = "SL ${p.stopLoss?.let(instrument::formatPrice) ?: "—"} · TP ${p.takeProfit?.let(instrument::formatPrice) ?: "—"}"
+                val levels = protectionDisplay(instrument, p.side, p.entryPrice)
+                val protection = "SL ${levels.price(p.stopLoss)} · TP ${levels.price(p.takeProfit)}"
                 val orders = orderGroups.onPosition[p.id].orEmpty()
                 val actions: @Composable RowScope.() -> Unit = {
                     TextButton({ onProtect(p) }, Modifier.testTag("protect-position-${p.id}"), enabled = !busy && plugin.capabilities.modifyProtection && p.protectionEditable) { Text("止损/止盈") }
@@ -304,7 +305,7 @@ internal fun TradeTerminal(
                     }
                     if (orders.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         orders.forEach { order ->
-                            ProtectionChip(order, instrument, order.request.entryPrice?.let { estimatedExitPnl(instrument, p, order.request.lotsHundredths, it) }, !p.feesKnown, busy, onCancel, onEditOrder)
+                            ProtectionChip(order, instrument, levels, order.request.entryPrice?.let { estimatedExitPnl(instrument, p, order.request.lotsHundredths, it) }, !p.feesKnown, busy, onCancel, onEditOrder)
                         }
                     }
                     (listOfNotNull(p.protectionNote) + orders.mapNotNull { it.note }).distinct().forEach { Text(it, color = colors.Muted, style = type.bodySmall) }
@@ -323,6 +324,7 @@ internal fun TradeTerminal(
                 val r = order.request
                 val instrument = instruments[r.symbol] ?: run { EmptyState(r.symbol, missing); return@items }
                 val brackets = orderGroups.onEntry[order.id].orEmpty()
+                val levels = protectionDisplay(instrument, r.side, r.entryPrice)
                 Column(Modifier.fillMaxWidth().testTag("pending-order-${order.id}").padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(Modifier.testTag("order-role-${order.id}")) {
@@ -338,12 +340,12 @@ internal fun TradeTerminal(
                     }
                     Text("${order.role.editLabel()} ${r.entryPrice?.let(instrument::formatPrice)}" +
                         (if (order.role == OrderRole.ENTRY && brackets.isEmpty() && (r.stopLoss != null || r.takeProfit != null))
-                            " · SL ${r.stopLoss?.let(instrument::formatPrice) ?: "—"} · TP ${r.takeProfit?.let(instrument::formatPrice) ?: "—"}" else "") +
+                            " · SL ${levels.price(r.stopLoss)} · TP ${levels.price(r.takeProfit)}" else "") +
                         (if (plugin.descriptor.environment == BrokerEnvironment.LOCAL_DEMO) " · 未占用保证金" else " · 服务器委托"), color = colors.Muted, style = type.bodySmall)
                     if (brackets.isNotEmpty()) FlowRow(Modifier.padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         brackets.forEach { bracket ->
                             val pnl = r.entryPrice?.let { entry -> bracket.request.entryPrice?.let { exit -> estimatedExitPnl(instrument, r.side, bracket.request.lotsHundredths, entry, exit) } }
-                            ProtectionChip(bracket, instrument, pnl, !instrument.estimatesIncludeFees, busy, onCancel, onEditOrder)
+                            ProtectionChip(bracket, instrument, levels, pnl, !instrument.estimatesIncludeFees, busy, onCancel, onEditOrder)
                         }
                     }
                     if (order.filledLotsHundredths > 0) Text("已成交 ${instrument.formatQuantity(order.filledLotsHundredths)} ${instrument.quantityUnit}", color = colors.Muted, style = type.bodySmall)
@@ -431,7 +433,7 @@ internal fun TradeTerminal(
  * the button that changes it on its own where it cannot move with its position, and the button that cancels it.
  */
 @Composable
-private fun ProtectionChip(order: PendingOrder, instrument: Instrument, pnl: Long?, gross: Boolean, busy: Boolean, onCancel: (PendingOrder) -> Unit,
+private fun ProtectionChip(order: PendingOrder, instrument: Instrument, levels: ProtectionDisplay, pnl: Long?, gross: Boolean, busy: Boolean, onCancel: (PendingOrder) -> Unit,
     onEdit: (PendingOrder) -> Unit) {
     val colors = TradingColors
     val type = MaterialTheme.typography
@@ -442,7 +444,9 @@ private fun ProtectionChip(order: PendingOrder, instrument: Instrument, pnl: Lon
         Row(Modifier.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.testTag("order-role-${order.id}")) { StatusBadge(order.role.label(), if (stop) colors.Stop else colors.Target) }
             Text("${r.entryPrice?.let(instrument::formatPrice) ?: "—"} · ${instrument.formatQuantity(r.lotsHundredths)} ${instrument.quantityUnit}$filled", style = type.bodySmall, maxLines = 1)
-            Text(resultLabel(pnl, gross), color = colors.pnl(pnl), style = type.bodySmall, maxLines = 1)
+            val value = if (levels.ticks) levels.distance(r.entryPrice) else pnl
+            Text(if (levels.ticks) com.unitrading.chart.ticksText(value) else resultLabel(pnl, gross),
+                color = colors.pnl(value), style = type.bodySmall, maxLines = 1)
             if (order.standaloneEditable) ActionIcon(AppIcons.Edit, "单独修改${if (stop) "止损" else "止盈"} #${shortId(order.id)}", "edit-order-${order.id}",
                 Modifier.size(32.dp), enabled = !busy, iconSize = 16.dp) { onEdit(order) }
             ActionIcon(AppIcons.Close, "撤销${if (stop) "止损" else "止盈"} #${shortId(order.id)}", "cancel-order-${order.id}", Modifier.size(32.dp), enabled = !busy,

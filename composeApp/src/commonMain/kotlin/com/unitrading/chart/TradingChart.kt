@@ -593,10 +593,11 @@ fun TradingChart(
     val activePreview = if (drag?.line is EditableLine.Draft || drag?.line is EditableLine.DraftProtection) dragEstimate else preview
     // A market draft enters at the side of the quote it trades against, so its lines show even while the estimate is invalid.
     val draftEntry = activeDraft?.let { it.entryPrice ?: activePreview?.entryPrice ?: quote?.let { q -> if (it.side == Side.BUY) q.ask else q.bid } }
+    val floatingUnit = com.unitrading.ui.LocalFloatingUnit.current
     val lines = if (showPricePane) orderLines(instrument, positions, selectedPosition, orders, activeDraft, activePreview, draftEntry, drag,
         OrderLineOptions(showPositions, showOrders, actions.editPending, actions.editPendingProtection, actions.addProtection, actions.removeProtection,
             actions.addPositionProtection, actions.draftStopManaged, actions.draftTargetManaged, actions.directDraftSubmit, actions.inlineDraftQuantity), quote,
-        actions.positionPnlOverride, actions.positionExitPnlOverride, com.unitrading.ui.LocalFloatingUnit.current) else emptyList()
+        actions.positionPnlOverride, actions.positionExitPnlOverride, floatingUnit, actions.positionGrossAtExit) else emptyList()
     val currentLines by rememberUpdatedState(lines)
     drawingLayer?.bindChart(
         orderLineAt = { point -> currentLines.any { it.edit != null && abs(currentScale.y(it.price) - point.y) <= 8 * density.density } },
@@ -605,7 +606,8 @@ fun TradingChart(
     )
     val readout = drag?.let {
         dragReadout(instrument, it, dragEstimate, lines.firstOrNull { line -> line.moving },
-            sizedLots = draftDrag?.first?.lotsHundredths.takeIf { actions.stopRequiredForSizing })
+            sizedLots = draftDrag?.first?.lotsHundredths.takeIf { actions.stopRequiredForSizing },
+            floatingUnit = floatingUnit, draft = activeDraft)
     }
     // While a phone order panel is open the legend leaves the order lines' labels free, returning only for a drag's estimate.
     val legendShown = !chrome.ordering || readout != null

@@ -29,7 +29,18 @@ internal fun OrderQuantitySlider(instrument: Instrument, draft: OrderDraft, onDr
             TextButton(onRefresh, enabled = enabled && !capacity.loading) { Text(if (capacity.loading) "计算中…" else "刷新") }
         }
         if (scale == null) return@Column
-        Slider(value = scale.fraction(instrument.parseQuantity(draft.quantity) ?: scale.minimum),
+        val current = instrument.parseQuantity(draft.quantity)
+        if (desktopPanel && instrument.quantityDecimals == 0) {
+            val sizes = listOf(100L, 200L, 300L, 500L, 1000L).filter {
+                it in scale.minimum..scale.maximum && (it - scale.minimum) % scale.step == 0L
+            }
+            if (sizes.isNotEmpty()) SegmentedChoice(sizes, current, instrument::formatQuantity,
+                { "order-quantity-preset-$it" }, {
+                    focus.clearFocus()
+                    onDraft(draft.copy(quantity = instrument.formatQuantity(it)))
+                }, Modifier.fillMaxWidth(), enabled = enabled && !capacity.loading, height = 32.dp)
+        }
+        Slider(value = scale.fraction(current ?: scale.minimum),
             onValueChange = { fraction -> scale.quantity(fraction)?.let {
                 focus.clearFocus()
                 onDraft(draft.copy(quantity = instrument.formatQuantity(it)))
@@ -64,7 +75,8 @@ internal fun OrderProtectionControl(
                 focus.clearFocus()
                 onDraft(draft.withProtectionEnabled(instrument, quote, stop, it))
             }, verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.padding(end = 8.dp))
+            if (desktopPanel) Switch(checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.padding(end = 8.dp))
+            else Checkbox(checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.padding(end = 8.dp))
             Text(title, style = MaterialTheme.typography.labelLarge)
         }
         if (checked) PriceInput("价格", if (stop) draft.stopLoss else draft.takeProfit,

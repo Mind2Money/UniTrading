@@ -780,6 +780,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     state.positionGrossPnl(instrument, position, exit)
                 }.getOrNull()
             },
+            positionGrossAtExit = { position, exit ->
+                runCatching { state.positionGrossPnl(instrument, position, exit) }.getOrNull()
+            },
             positionExitPnlOverride = { position, quantity, exit ->
                 runCatching {
                     val closedLots = minOf(quantity, position.lotsHundredths)
@@ -1574,7 +1577,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             Text("${spec.symbol} · ${if (order.side == Side.BUY) "买入" else "卖出"} · ${when (order.kind) { OrderKind.MARKET -> "市价"; OrderKind.LIMIT -> "限价"; OrderKind.STOP -> "止损" }}")
             Text("数量 ${spec.formatQuantity(order.quantity)} ${spec.quantityUnit}")
             order.price?.let { Text("价格 ${spec.formatPrice(it)}") }
-            Text("止损 ${order.stop?.let(spec::formatPrice) ?: "—"} · 止盈 ${order.target?.let(spec::formatPrice) ?: "—"}")
+            val levels = protectionDisplay(spec, order.side, order.price ?: quoteFor(spec, order.regular)?.bid)
+            Text("止损 ${levels.price(order.stop)} · 止盈 ${levels.price(order.target)}")
         } }, confirmButton = { TextButton(onClick = { orderToConfirm = null; executeOrder(order) }, modifier = Modifier.testTag("replay-confirm-order")) { Text("确认模拟下单") } },
         dismissButton = { TextButton(onClick = { orderToConfirm = null }, modifier = Modifier.testTag("replay-cancel-order")) { Text("取消") } }) }
     switchTo?.let { symbol -> AlertDialog(onDismissRequest = { switchTo = null }, title = { Text("切换回放品种？") },

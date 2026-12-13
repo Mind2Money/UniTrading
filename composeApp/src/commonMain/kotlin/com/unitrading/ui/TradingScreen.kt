@@ -2114,8 +2114,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     // Until a market order fills, its stop and target are estimates: the account's brackets are priced again
                                     // from the quote as it is sent, and a broker that places them by distance moves them with the fill.
                                     val estimated = if (r.kind == OrderKind.MARKET) "（预估）" else ""
-                                    EstimateRow("止损价$estimated", r.stopLoss?.let(instrument::formatPrice) ?: "未设置")
-                                    EstimateRow("止盈价$estimated", r.takeProfit?.let(instrument::formatPrice) ?: "未设置")
+                                    val levels = protectionDisplay(instrument, r.side, r.entryPrice ?: livePreview?.entryPrice)
+                                    EstimateRow("止损价$estimated", levels.price(r.stopLoss, "未设置"))
+                                    EstimateRow("止盈价$estimated", levels.price(r.takeProfit, "未设置"))
                                     EstimateRow("预计保证金 USD", livePreview?.takeIf { it.marginKnown }?.let { money(it.marginMicros) } ?: "未知 / 服务器校验")
                                     val bracketsApply = orderRule.bracketsApply(account, hedging, r)
                                     Text(placeConfirmationDisclosure(r, bracketsApply, brackets.enabled, sizeByRisk),
@@ -2185,8 +2186,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             Text("原入场价 ${spec.formatPrice(order.request.entryPrice!!)}", color = colors.Muted, style = MaterialTheme.typography.bodySmall)
                             PriceInput("新入场价", edit.entry, { pendingEdit = edit.copy(entry = it) }, "pending-entry")
                             EstimateRow("预计保证金", estimate?.takeIf { it.marginKnown }?.let { "${money(it.marginMicros)} USD" } ?: "—")
-                            EstimateRow(if (spec.estimatesIncludeFees) "止损净盈亏" else "止损毛盈亏", estimate?.stopLossPnlMicros?.let { "${money(it, true)} USD" } ?: "未设置")
-                            EstimateRow(if (spec.estimatesIncludeFees) "止盈净盈亏" else "止盈毛盈亏", estimate?.takeProfitPnlMicros?.let { "${money(it, true)} USD" } ?: "未设置")
+                            protectionDisplay(spec, order.request.side, price).Estimates(order.request.stopLoss, order.request.takeProfit,
+                                estimate?.stopLossPnlMicros?.let { "${money(it, true)} USD" } ?: "未设置",
+                                estimate?.takeProfitPnlMicros?.let { "${money(it, true)} USD" } ?: "未设置")
                             Text("本次只改入场价，订单类型、数量和 SL/TP 不变。确认后会按最新报价重新校验。", color = colors.Muted, style = MaterialTheme.typography.bodySmall)
                             if (!validVersion) Text("挂单已成交、已撤销或版本已更新，请取消后重新选择。", color = colors.Loss, style = MaterialTheme.typography.bodySmall)
                             if (price == null) Text("请输入符合品种精度的有效价格。", color = colors.Loss, style = MaterialTheme.typography.bodySmall)
@@ -2252,8 +2254,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             if (addNote != null) Text(addNote, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("protection-add-note"))
                             else if (!plugin.capabilities.atomicProtectionEdit) Text("每次只能修改一条保护线。请等服务器确认后再修改另一条。", style = MaterialTheme.typography.bodySmall)
                             capabilityError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
-                            EstimateRow(if (spec.estimatesIncludeFees) "止损净盈亏" else "止损毛盈亏", estimate(sl))
-                            EstimateRow(if (spec.estimatesIncludeFees) "止盈净盈亏" else "止盈毛盈亏", estimate(tp))
+                            protectionDisplay(spec, p.side, p.entryPrice).Estimates(sl, tp, estimate(sl), estimate(tp))
                             Text("当前显示预估结果。确认后由交易商校验并更新，跳空可能使实际结果与预估不同。", color = colors.Muted, style = MaterialTheme.typography.bodySmall)
                             if (!validVersion) Text("仓位已关闭或止损/止盈已更新，请取消后重新选择。", color = colors.Loss, style = MaterialTheme.typography.bodySmall)
                             if (!validInput) Text("价格须大于零，并符合该品种的最小变动单位。", color = colors.Loss, style = MaterialTheme.typography.bodySmall)
@@ -2959,8 +2960,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     }
                 }
                 if (desktop && showSettings) {
-                    Dialog(onDismissRequest = { if (showActivity) showActivity = false else showSettings = false }) {
-                        Surface(Modifier.widthIn(max = 600.dp).fillMaxWidth().fillMaxHeight(.9f), shape = MaterialTheme.shapes.extraLarge, color = colors.Surface) {
+                    Dialog(onDismissRequest = { if (showActivity) showActivity = false else showSettings = false },
+                        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = !nativeDesktop || showActivity)) {
+                        Surface(Modifier.widthIn(max = if (nativeDesktop && !showActivity) 836.dp else 600.dp).fillMaxWidth().fillMaxHeight(.9f), shape = MaterialTheme.shapes.extraLarge, color = colors.Surface) {
                             if (showActivity) {
                                 ActivityLogPage("$loginName · $accountName", account.events,
                                     onBack = { showActivity = false }, modifier = Modifier.fillMaxSize())

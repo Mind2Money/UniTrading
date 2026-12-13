@@ -71,6 +71,15 @@ internal fun OrderForm(
         else if (preview == null) "请输入有效数量与价格" else preview.errors.firstOrNull()
     val sizingRisk = brackets.sizingRisk
     val docked = onDockAdvanced != null
+    // Prefer the actual draft sent to preview, including account-managed protection.
+    val entryPrice = if (draft.kind == OrderKind.MARKET) {
+        preview?.entryPrice ?: quote?.let { if (draft.side == Side.BUY) it.ask else it.bid }
+    } else bracketOrder?.entryPrice ?: instrument.parsePrice(draft.entry)
+    val protection = protectionDisplay(instrument, draft.side, entryPrice)
+    val stopPrice = if (bracketOrder != null) bracketOrder.stopLoss
+        else if (draft.stopLossEnabled || sizingRisk != null) instrument.parsePrice(draft.stopLoss) else null
+    val targetPrice = if (bracketOrder != null) bracketOrder.takeProfit
+        else if (draft.takeProfitEnabled) instrument.parsePrice(draft.takeProfit) else null
     Column(modifier) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).testTag("order-fields")
             .padding(horizontal = if (docked) 12.dp else 16.dp, vertical = if (docked) 2.dp else 8.dp),
@@ -114,8 +123,8 @@ internal fun OrderForm(
                 val reduction = bracketOrder != null && (!brackets.controls(true) || bracketOrder.stopLoss == null) &&
                     (!brackets.controls(false) || bracketOrder.takeProfit == null)
                 val prices = listOfNotNull(
-                    "SL ${bracketOrder?.stopLoss?.let(instrument::formatPrice) ?: "—"}".takeIf { brackets.controls(true) },
-                    "TP ${bracketOrder?.takeProfit?.let(instrument::formatPrice) ?: "—"}".takeIf { brackets.controls(false) },
+                    "SL ${protection.price(bracketOrder?.stopLoss)}".takeIf { brackets.controls(true) },
+                    "TP ${protection.price(bracketOrder?.takeProfit)}".takeIf { brackets.controls(false) },
                 )
                 Text(if (reduction) "减仓单 · 不附加子账户止损止盈" else "子账户自动保护 · ${prices.joinToString(" · ")}",
                     Modifier.testTag("order-account-brackets"), color = colors.Accent, style = type.bodySmall)
@@ -125,6 +134,10 @@ internal fun OrderForm(
                 for (stop in listOf(true, false)) {
                     if (!brackets.controls(stop) && (!stop || sizingRisk == null)) OrderProtectionControl(stop, instrument, quote, draft, onDraft, !busy, Modifier.weight(1f))
                 }
+            }
+            if (protection.ticks && (!showEstimates || !details || (docked && !dockAdvanced)) &&
+                (stopPrice != null || targetPrice != null)) {
+                protection.Estimates(stopPrice, targetPrice, "", "")
             }
             if (onDockAdvanced != null) TextButton({ onDockAdvanced(!dockAdvanced) }, modifier = Modifier.fillMaxWidth().testTag("order-more")) {
                 Text(if (dockAdvanced) "收起更多设置" else "更多设置")
@@ -150,8 +163,9 @@ internal fun OrderForm(
                         val currency = instrument.currency
                         EstimateRow("可下单上限 / 步长", "${capacity.maximum?.let(instrument::formatQuantity) ?: "未知"} / ${instrument.formatQuantity(instrument.lotStepHundredths)} ${instrument.quantityUnit}")
                         EstimateRow("点差", quote?.let { instrument.formatPrice(it.ask - it.bid) } ?: "—")
-                        EstimateRow(if (instrument.estimatesIncludeFees) "止损净盈亏" else "止损毛盈亏", preview?.stopLossPnlMicros?.let { "${money(it, true)} $currency" } ?: "未设置")
-                        EstimateRow(if (instrument.estimatesIncludeFees) "止盈净盈亏" else "止盈毛盈亏", preview?.takeProfitPnlMicros?.let { "${money(it, true)} $currency" } ?: "未设置")
+                        protection.Estimates(stopPrice, targetPrice,
+                            preview?.stopLossPnlMicros?.let { "${money(it, true)} $currency" } ?: "未设置",
+                            preview?.takeProfitPnlMicros?.let { "${money(it, true)} $currency" } ?: "未设置")
                         val risk = preview?.stopLossPnlMicros
                         val reward = preview?.takeProfitPnlMicros
                         EstimateRow("收益 / 风险", if (risk != null && reward != null && risk < 0 && reward > 0)
@@ -182,6 +196,7 @@ internal fun OrderForm(
             val sideColor = actionFill(if (draft.side == Side.BUY) colors.Up else colors.Down)
             Button({ focus.clearFocus(); onSubmit() }, Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("review-order"),
                 enabled = preview?.valid == true && !busy,
+                shape = if (desktopPanel) MaterialTheme.shapes.small else ButtonDefaults.shape,
                 colors = ButtonDefaults.buttonColors(containerColor = sideColor, contentColor = contentOn(sideColor))) {
                 Text(if (busy) "处理中…" else (if (skipConfirmation) "" else "检查并") + (if (environment == BrokerEnvironment.LOCAL_DEMO) "模拟" else "") + draft.side.label())
             }
@@ -202,7 +217,7 @@ internal fun OrderKindChoice(instrument: Instrument, quote: Quote?, capabilities
 internal fun OrderSideButton(side: Side, price: String, selected: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, dense: Boolean = false, onClick: () -> Unit) {
     val colors = TradingColors
     val color = if (side == Side.SELL) colors.Down else colors.Up
-    val shape = MaterialTheme.shapes.medium
+    val shape = if (desktopPanel) MaterialTheme.shapes.small else MaterialTheme.shapes.medium
     Surface(modifier.clip(shape).selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
         shape = shape, color = color.copy(alpha = if (selected) .18f else .06f),
         border = BorderStroke(if (selected) 2.dp else 1.dp, color.copy(alpha = if (selected) 1f else .4f))) {
@@ -215,7 +230,7 @@ internal fun OrderSideButton(side: Side, price: String, selected: Boolean, modif
                 Text(side.label(), color = if (side == Side.SELL) colors.DownText else colors.UpText, style = MaterialTheme.typography.labelLarge)
                 Text(if (side == Side.SELL) "BID" else "ASK", color = colors.Muted, style = MaterialTheme.typography.labelSmall)
             }
-            Text(price, color = colors.Ink, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(price, color = if (!desktopPanel) colors.Ink else if (side == Side.SELL) colors.DownText else colors.UpText, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -223,7 +238,7 @@ internal fun OrderSideButton(side: Side, price: String, selected: Boolean, modif
 @Composable
 private fun QuantityStep(increase: Boolean, enabled: Boolean, onClick: () -> Unit) {
     FilledTonalIconButton(onClick, Modifier.size(48.dp).testTag(if (increase) "quantity-increase" else "quantity-decrease"), enabled = enabled,
-        shape = MaterialTheme.shapes.medium) {
+        shape = if (desktopPanel) MaterialTheme.shapes.small else MaterialTheme.shapes.medium) {
         Icon(if (increase) AppIcons.Add else AppIcons.Remove, contentDescription = if (increase) "增加数量" else "减少数量")
     }
 }

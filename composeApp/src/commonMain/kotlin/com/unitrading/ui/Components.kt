@@ -1,6 +1,10 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -170,6 +174,29 @@ internal fun <T> SegmentedChoice(
     options: List<T>, selected: T?, label: (T) -> String, tag: (T) -> String, onSelect: (T) -> Unit, modifier: Modifier = Modifier,
     enabled: Boolean = true, height: Dp = 40.dp, activeColor: (T) -> Color? = { null },
 ) {
+    if (desktopPanel) {
+        val palette = TradingColors
+        Row(modifier.selectableGroup().background(palette.Shell, MaterialTheme.shapes.small).padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            options.forEach { option ->
+                val chosen = option == selected
+                val tint = activeColor(option)
+                val background = if (chosen) tint?.copy(alpha = .15f) ?: palette.Selection else Color.Transparent
+                val ink = when {
+                    !enabled -> palette.Muted.copy(alpha = .55f)
+                    chosen -> tint ?: palette.Accent
+                    else -> palette.Muted
+                }
+                Box(Modifier.weight(1f).heightIn(min = height - 6.dp).clip(MaterialTheme.shapes.extraSmall)
+                    .background(background).testTag(tag(option))
+                    .selectable(chosen, enabled, role = Role.RadioButton) { onSelect(option) }.padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text(label(option), color = ink, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        return
+    }
     SingleChoiceSegmentedButtonRow(modifier) {
         options.forEachIndexed { index, option ->
             val active = activeColor(option)
