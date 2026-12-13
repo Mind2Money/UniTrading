@@ -133,14 +133,15 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                 val floor = if (hits == 0) earliest else maxOf(earliest,before-window)
                 var end = cursor
                 var probes = 0
-                val limit = if (!unified || frame.isSeconds) Int.MAX_VALUE else 3000-hits
+                // RTH and second charts page by the original session window, not the cache count.
+                val limit = if (unified && !rth && !frame.isSeconds) 3000-hits else null
                 while (end > floor && probes++ < 3) {
                     val start = (end-window).coerceAtLeast(0).let { if (rth) it/day*day else it }.coerceAtLeast(floor)
                     fun select(rows: List<Candle>, covered: Long): List<Candle> {
                         val bars = if (rth) aggregateRegularMinutes(symbol,frame,rows,covered)
                             .filter { regularBucketEnd(it.timeMs,frame) <= end } else rows
                         return bars.filter { it.timeMs in covered until end }.distinctBy { it.timeMs }
-                            .sortedBy { it.timeMs }.takeLast(limit)
+                            .sortedBy { it.timeMs }.let { if (limit == null) it else it.takeLast(limit) }
                     }
                     val response = if (unified) withContext(HistoryProgress { batch ->
                         if (valid() && !rth && batch.isNotEmpty()) prepend(select(batch,start))

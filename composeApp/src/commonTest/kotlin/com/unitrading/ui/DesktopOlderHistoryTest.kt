@@ -147,4 +147,30 @@ class DesktopOlderHistoryTest {
         assertEquals(7,calls)
         assertFalse(loader.canRetry)
     }
+
+    @Test fun regularMinuteNetworkWindowAndCachePageHaveIndependentDepth() = runTest {
+        val day = 86_400_000L
+        val edge = 20_000L * day
+        val from = edge - 14 * day
+        val raw = (from until edge step 60_000).map(::bar)
+        val expected = aggregateRegularMinutes("ES1!",Timeframe.M1,raw,from)
+        assertTrue(expected.size > 3000)
+        val broker = Broker()
+        val fresh = DesktopOlderHistory(broker,"ES1!",Timeframe.M1,true,backgroundScope,
+            fetchRange = { frame, a, b ->
+                assertEquals(Timeframe.M1,frame)
+                assertEquals(from,a)
+                assertEquals(edge,b)
+                HistoricalRangeResult(raw,cacheable = true)
+            })
+        fresh.request(edge)
+        runCurrent()
+        assertEquals(expected,fresh.older)
+        broker.saved = CachedCandleHistory(expected,listOf(CandleHistorySpan(from,edge)))
+        val restored = DesktopOlderHistory(broker,"ES1!",Timeframe.M1,true,backgroundScope)
+        restored.request(edge)
+        runCurrent()
+        assertEquals(0,broker.calls)
+        assertEquals(expected.takeLast(3000),restored.older)
+    }
 }
