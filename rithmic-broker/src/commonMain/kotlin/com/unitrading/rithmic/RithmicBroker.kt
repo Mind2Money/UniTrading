@@ -75,6 +75,7 @@ class RithmicBroker(
     override val tradeFills = tradeEvents.asSharedFlow()
     private val flowWindow = RithmicOrderFlow()
     private val mutableOrderFlow = MutableStateFlow(OrderFlowSnapshot())
+    override val providesTradeTape = true
     override val orderFlow: StateFlow<OrderFlowSnapshot> = mutableOrderFlow.asStateFlow()
     private val orderFlowSyncLock = Mutex()
     private var requestedOrderFlow: String? = null

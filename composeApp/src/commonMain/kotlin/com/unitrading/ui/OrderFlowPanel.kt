@@ -87,7 +87,7 @@ internal fun OrderFlowPanel(
         if (contract == null) {
             FlowEmpty("主力合约待确认", instrument.tradeSymbolStatus ?: "等待服务器解析可执行合约。", Modifier.weight(1f))
         } else if (feed == null) {
-            FlowEmpty("此连接未提供订单流", "请切换至已连接的 Rithmic 合约。", Modifier.weight(1f))
+            FlowEmpty("此连接未提供订单流", "请切换至支持逐笔成交的行情源。", Modifier.weight(1f))
         } else {
             if (!snapshot.connected) {
                 Text(if (snapshot.statusMessage.isNotBlank()) snapshot.statusMessage else "订单流已断开，等待重新订阅",

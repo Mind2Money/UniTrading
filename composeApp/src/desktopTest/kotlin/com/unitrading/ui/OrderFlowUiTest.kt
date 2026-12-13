@@ -9,13 +9,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toAwtImage
-import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.MemorySnapshotStore
-import com.unitrading.app.DesktopLayoutController
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,7 +22,6 @@ import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlin.math.abs
 
 /** Synthetic market data only: screen fit, access to every tool, and subscription cleanup. */
 @OptIn(ExperimentalTestApi::class)
@@ -48,6 +45,7 @@ class OrderFlowUiTest {
     }
 
     private fun plugin(flow: MutableStateFlow<OrderFlowSnapshot>, onWatch: (String?) -> Unit = {}) = object : BrokerPlugin by source {
+        override val providesTradeTape = true
         override val orderFlow = flow
         override fun watchOrderFlow(symbol: String?) = onWatch(symbol)
     }
@@ -190,6 +188,7 @@ class OrderFlowUiTest {
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1600.dp, 1000.dp)) { TradingScreen(runtime) }
         } }
+        onNodeWithTag("rail-order-flow").assertDoesNotExist()
         onNodeWithTag("chart-layout-menu").performClick()
         onNodeWithTag("chart-layout-TWO_COLUMNS").performClick()
         onNodeWithTag("rail-dom").performClick()
@@ -256,7 +255,7 @@ class OrderFlowUiTest {
         onNodeWithTag("trading-chart").assertIsDisplayed()
     }
 
-    @Test fun sidebarOrderFlowTakesHalfTheChartAndKeepsOtherPanels() = runDesktopComposeUiTest(width = 1600, height = 1000) {
+    @Test fun orderFlowReplacesTheWholeChartAndKeepsOtherPanels() = runDesktopComposeUiTest(width = 1600, height = 1000) {
         val spec = source.instruments.first()
         val watched = mutableListOf<String?>()
         val broker = plugin(MutableStateFlow(snapshot(spec))) { watched += it }
@@ -280,14 +279,12 @@ class OrderFlowUiTest {
         onNodeWithTag("rail-order-flow").performClick()
         onNodeWithTag("rail-order-flow").assertIsOn()
         val panel = bounds("order-flow-panel")
-        val chart = bounds("desktop-chart")
-        val area = bounds("desktop-chart-area")
-        assertTrue(chart.right <= panel.left + 1f)
-        assertTrue(abs(chart.width - panel.width) <= 1f, "Order flow occupies half of the original chart area")
-        assertEquals(originalChart, area)
-        assertTrue(abs(chart.width + panel.width + 8f - originalChart.width) <= 1f)
-        assertEquals(chart.top, panel.top)
-        assertEquals(chart.bottom, panel.bottom)
+        onNodeWithTag("desktop-chart").assertDoesNotExist()
+        onNodeWithTag("trading-chart").assertDoesNotExist()
+        onNodeWithTag("resize-order-flow").assertDoesNotExist()
+        assertEquals(originalChart, bounds("desktop-chart-area"))
+        assertEquals(originalChart, bounds("desktop-order-flow"))
+        assertEquals(originalChart, panel)
         otherPanels.forEach { (tag, original) -> assertEquals(original, bounds(tag), "$tag stays in place") }
         runOnIdle { assertEquals(spec.symbol, watched.last()) }
         capture("desktop-workspace")
@@ -306,40 +303,68 @@ class OrderFlowUiTest {
         assertEquals(before, runtime.desktopLayout.preferences.value)
     }
 
-    @Test fun draggingAndKeyboardResizeOnlyTheTwoHalvesAndSaveTheSplit() = runDesktopComposeUiTest(width = 1600, height = 1000) {
+    @Test fun depthAndFootprintShareOneWatchUntilBothAreClosed() = runDesktopComposeUiTest(width = 1600, height = 1000) {
         val spec = source.instruments.first()
-        val store = MemorySnapshotStore()
-        val runtime = TradingRuntime(store, listOf(plugin(MutableStateFlow(snapshot(spec)))))
-            .apply { paused.value = true }
+        val watched = mutableListOf<String?>()
+        val broker = plugin(MutableStateFlow(snapshot(spec))) { watched += it }
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1600.dp, 1000.dp)) { TradingScreen(runtime) }
         } }
+        onNodeWithTag("rail-dom").performClick()
+        val dom = bounds("desktop-dom")
+        val chart = bounds("desktop-chart")
         onNodeWithTag("rail-order-flow").performClick()
-        val initialChart = bounds("desktop-chart")
-        val initialFlow = bounds("order-flow-panel")
-        val otherPanels = listOf("desktop-order", "desktop-sidebar", "desktop-terminal", "desktop-panel-rail")
-            .associateWith { bounds(it) }
-        onNodeWithTag("resize-order-flow").performTouchInput { swipe(center, center + Offset(-120f, 0f)) }
-        assertTrue(bounds("order-flow-panel").width > initialFlow.width + 80f)
-        assertTrue(bounds("desktop-chart").width < initialChart.width - 80f)
-        otherPanels.forEach { (tag, original) -> assertEquals(original, bounds(tag), "$tag does not move when changing the chart split") }
-        val draggedFraction = runtime.desktopLayout.preferences.value.orderFlowFraction
-        assertTrue(abs(draggedFraction - .5f) > .05f)
-        waitUntil(timeoutMillis = 5_000L) { DesktopLayoutController(store).preferences.value.orderFlowFraction == draggedFraction }
-        capture("desktop-workspace-resized")
-        onNodeWithTag("resize-order-flow").performTouchInput { click() }
-        onNodeWithTag("resize-order-flow").performKeyInput { keyDown(Key.DirectionRight); keyUp(Key.DirectionRight) }
-        val keyboardFraction = runtime.desktopLayout.preferences.value.orderFlowFraction
-        assertTrue(keyboardFraction != draggedFraction)
-        waitUntil(timeoutMillis = 5_000L) { DesktopLayoutController(store).preferences.value.orderFlowFraction == keyboardFraction }
-        onNodeWithTag("resize-order-flow").performTouchInput { doubleClick() }
-        waitUntil(timeoutMillis = 5_000L) { DesktopLayoutController(store).preferences.value.orderFlowFraction == .5f }
-        assertEquals(.5f, runtime.desktopLayout.preferences.value.orderFlowFraction)
-        assertTrue(abs(bounds("desktop-chart").width - bounds("order-flow-panel").width) <= 1f)
-        otherPanels.forEach { (tag, original) -> assertEquals(original, bounds(tag)) }
+        assertEquals(chart, bounds("order-flow-panel"))
+        assertEquals(dom, bounds("desktop-dom"))
+        onNodeWithTag("close-order-flow").performClick()
+        assertEquals(chart, bounds("desktop-chart"))
+        runOnIdle { assertEquals(listOf<String?>(spec.symbol), watched.dropWhile { it == null }) }
+        onNodeWithTag("rail-dom").performClick()
+        runOnIdle { assertEquals(null, watched.last()) }
     }
 
-    @Test fun narrowDesktopKeepsTwoUsableHalvesAndTheMarketSidebar() = runDesktopComposeUiTest(width = 900, height = 650) {
+    @Test fun tapeSupportFollowsTheFeedAndStalePrintsNeverFollowASymbolSwitch() =
+        runDesktopComposeUiTest(width = 1600, height = 1000) {
+            // Synthetic remote feed deliberately uses the same environment label as a depth-only adapter.
+            val remote = OfflineOrderBroker()
+            val watched = mutableListOf<String?>()
+            val feed = MutableStateFlow(snapshot().copy(symbol = remote.spec.symbol))
+            val broker = object : BrokerPlugin by remote {
+                override val providesTradeTape = true
+                override val orderFlow = feed
+                override fun watchOrderFlow(symbol: String?) { watched += symbol }
+            }
+            val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+            setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP,
+                LocalPanelWindowHost provides FakePanelWindows()) {
+                Box(Modifier.requiredSize(1600.dp, 1000.dp)) { TradingScreen(runtime) }
+            } }
+            onNodeWithTag("rail-order-flow").performClick()
+            onNodeWithTag("orderflow-footprint").assertIsDisplayed()
+            onNodeWithTag("interval-menu").performScrollTo().performClick()
+            onNodeWithTag("interval-option-1").performScrollTo().performClick()
+            onNode(hasText("1分钟") and hasAnyAncestor(hasTestTag("order-flow-panel"))).assertExists()
+            runOnIdle { assertEquals(listOf<String?>(remote.spec.symbol), watched.dropWhile { it == null }) }
+            onNodeWithTag("chart-symbol").performScrollTo().performClick()
+            onNodeWithTag("symbol-option-OTHRZ6").performClick()
+            waitUntil(timeoutMillis = 5_000L) { watched.lastOrNull() == remote.other.symbol }
+            onNodeWithTag("orderflow-footprint").assertDoesNotExist()
+            runOnIdle { feed.value = feed.value.copy(symbol = remote.other.symbol) }
+            onNodeWithTag("orderflow-footprint").assertIsDisplayed()
+            onNodeWithTag("chart-fullscreen").performScrollTo().performClick()
+            onNodeWithTag("trading-chart").assertDoesNotExist()
+            assertEquals(bounds("fullscreen-chart-workspace"), bounds("order-flow-panel"))
+            onNodeWithTag("close-order-flow").performClick()
+            onNodeWithTag("trading-chart").assertIsDisplayed()
+            runOnIdle {
+                assertEquals(null, watched.last())
+                assertTrue(remote.placed.isEmpty())
+                assertEquals(remote.other.symbol to Timeframe.M1, remote.watched.last().first())
+            }
+        }
+
+    @Test fun narrowDesktopKeepsTheWholeChartWidthAndMarketSidebar() = runDesktopComposeUiTest(width = 900, height = 650) {
         val spec = source.instruments.first()
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(plugin(MutableStateFlow(snapshot(spec)))))
             .apply { paused.value = true }
@@ -348,6 +373,7 @@ class OrderFlowUiTest {
         } }
         val preferred = runtime.desktopLayout.preferences.value
         val originalSidebar = bounds("desktop-sidebar")
+        val originalChart = bounds("desktop-chart")
         val terminalHeight = bounds("desktop-terminal").height
         onNodeWithTag("rail-order-flow").performScrollTo().performClick()
         onNodeWithTag("desktop-workspace").assertIsDisplayed()
@@ -355,11 +381,12 @@ class OrderFlowUiTest {
         onNodeWithTag("desktop-order").assertDoesNotExist()
         assertMaterialRailItems(listOf("rail-market" to "行情", "rail-terminal" to "持仓", "rail-order-flow" to "订单流"))
         onNodeWithTag("rail-order-flow").assertIsOn()
-        val chart = bounds("desktop-chart")
         val panel = bounds("order-flow-panel")
         val area = bounds("desktop-chart-area")
-        assertTrue(abs(chart.width - panel.width) <= 1f)
-        assertTrue(chart.width >= 239f && panel.width >= 239f)
+        assertEquals(originalChart, area)
+        assertEquals(originalChart, panel)
+        onNodeWithTag("trading-chart").assertDoesNotExist()
+        onNodeWithTag("resize-order-flow").assertDoesNotExist()
         assertEquals(originalSidebar, bounds("desktop-sidebar"))
         assertTrue(panel.right <= bounds("desktop-sidebar").left)
         assertEquals(area.width, bounds("desktop-terminal").width)

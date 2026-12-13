@@ -48,7 +48,7 @@ import kotlin.math.roundToInt
 
 /**
  * The chart with the trade list under it, then the order ticket and the market panel, as on TradingView.
- * The Material rail folds the surrounding panels and opens order flow in the chart area's right half.
+ * The Material rail folds the surrounding panels and switches the chart area between candles and order flow.
  *
  * Where the platform has windows, any panel can leave for a window of its own from the rail's window menu; closing that
  * window brings it back. A panel that left takes no room here, and what stays shares the space. [windowOverlay] is drawn
@@ -66,12 +66,11 @@ internal fun DesktopWorkspace(
     terminal: @Composable (Modifier) -> Unit,
     terminalSummary: String = "",
     terminalHeader: @Composable RowScope.() -> Unit = {},
-    orderFlow: (@Composable (Modifier) -> Unit)? = null,
     dom: (@Composable (Modifier, minimize: () -> Unit) -> Unit)? = null,
     domOpen: Boolean = false,
     onDomOpenChange: (Boolean) -> Unit = {},
     orderFlowOpen: Boolean = false,
-    onOrderFlowOpenChange: (Boolean) -> Unit = {},
+    onOrderFlowOpenChange: ((Boolean) -> Unit)? = null,
     windowOverlay: @Composable (window: String) -> Unit = {},
     windowMenuExtra: @Composable (close: () -> Unit) -> Unit = {},
     analytics: (@Composable (Modifier, close: () -> Unit) -> Unit)? = null,
@@ -95,9 +94,7 @@ internal fun DesktopWorkspace(
     // Without windows to move to, a saved detachment is ignored and every panel stays here.
     val detached = if (host == null) emptySet() else preferred.detached
     fun setDetached(panel: WorkspacePanel, value: Boolean) { controller.setDetached(panel, value); save() }
-    val flowOpen = orderFlow != null && orderFlowOpen
     val domInline = dom != null && domOpen && WorkspacePanel.DOM !in detached
-    val flowInline = flowOpen && WorkspacePanel.ORDER_FLOW !in detached
     val chartInline = WorkspacePanel.CHART !in detached
     val terminalInline = WorkspacePanel.TERMINAL !in detached
     val orderInline = wide && preferred.orderOpen && WorkspacePanel.ORDER !in detached
@@ -113,33 +110,19 @@ internal fun DesktopWorkspace(
             }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val layout = desktopPanelGeometry(maxWidth.value, maxHeight.value, wide, preferred.copy(marketOpen = sidebarInline, orderOpen = orderInline), flowInline, domInline, showAnalytics, railWidth, tablet)
+            val layout = desktopPanelGeometry(maxWidth.value, maxHeight.value, wide, preferred.copy(marketOpen = sidebarInline, orderOpen = orderInline), domInline, showAnalytics, railWidth, tablet)
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(1f).fillMaxHeight()) {
-                    // With the chart in its own window and no order flow beside it, the trade list takes the chart's room.
-                    val chartArea = chartInline || flowInline
-                    if (chartArea) BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().testTag("desktop-chart-area")) {
-                        val flowWidth = orderFlowPanelDimension(maxWidth.value, preferred.orderFlowFraction)
-                        val splitWidth = (maxWidth.value - PANEL_DIVIDER).coerceAtLeast(0f)
-                        Row(Modifier.fillMaxSize()) {
-                            if (chartInline) chart(Modifier.weight(1f).fillMaxHeight().testTag("desktop-chart"))
-                            if (flowInline) {
-                                if (chartInline) PanelResizeHandle("订单流宽度", "resize-order-flow", horizontal = true, dimension = flowWidth, direction = -1f,
-                                    onChange = { if (splitWidth > 0f) controller.update(preferred.copy(orderFlowFraction = it / splitWidth)) },
-                                    onFinish = ::save,
-                                    onReset = { controller.update(preferred.copy(orderFlowFraction = defaults.orderFlowFraction)); save() })
-                                Box((if (chartInline) Modifier.width(flowWidth.value.dp) else Modifier.weight(1f)).fillMaxHeight().testTag("desktop-order-flow")) {
-                                    orderFlow?.invoke(Modifier.fillMaxSize())
-                                }
-                            }
-                        }
+                    if (chartInline) Box(Modifier.weight(1f).fillMaxWidth().testTag("desktop-chart-area")) {
+                        val contentTag = if (orderFlowOpen) "desktop-order-flow" else "desktop-chart"
+                        Box(Modifier.fillMaxSize().testTag(contentTag)) { chart(Modifier.fillMaxSize()) }
                     }
                     if (!chartInline) DetachedBar(WorkspacePanel.CHART) { setDetached(WorkspacePanel.CHART, false) }
                     if (terminalInline && preferred.terminalOpen) {
-                        if (chartArea) PanelResizeHandle("交易区高度", "resize-terminal", horizontal = false, dimension = layout.terminal, direction = -1f,
+                        if (chartInline) PanelResizeHandle("交易区高度", "resize-terminal", horizontal = false, dimension = layout.terminal, direction = -1f,
                             onChange = { controller.update(preferred.copy(terminalHeight = it)) }, onFinish = ::save,
                             onReset = { controller.update(preferred.copy(terminalHeight = defaults.terminalHeight)); save() })
-                        Column((if (chartArea) Modifier.height(layout.terminal.value.dp) else Modifier.weight(1f)).fillMaxWidth().testTag("desktop-terminal")) {
+                        Column((if (chartInline) Modifier.height(layout.terminal.value.dp) else Modifier.weight(1f)).fillMaxWidth().testTag("desktop-terminal")) {
                             TerminalBar(terminalSummary, open = true, extra = terminalHeader, tabletAccountBar = tabletAccountBar) { setOpen(DesktopPanel.TERMINAL, false) }
                             terminal(Modifier.weight(1f).fillMaxWidth())
                         }
@@ -148,7 +131,7 @@ internal fun DesktopWorkspace(
                             DividerLine()
                             Column(Modifier.fillMaxWidth().testTag("desktop-terminal")) { TerminalBar(terminalSummary, open = false, extra = terminalHeader, tabletAccountBar = tabletAccountBar) { setOpen(DesktopPanel.TERMINAL, true) } }
                         }
-                        if (!chartArea) Spacer(Modifier.weight(1f))
+                        if (!chartInline) Spacer(Modifier.weight(1f))
                     }
                 }
                 if (orderInline) {
@@ -207,11 +190,11 @@ internal fun DesktopWorkspace(
                     if (analytics != null) RailToggle(AppIcons.Analytics, "分析", "rail-analytics", showAnalytics) { analyticsOpen = !analyticsOpen }
                     if (onOpenSettings != null)
                         RailToggle(AppIcons.Settings, "设置", "open-settings", false, onToggle = onOpenSettings)
-                    if (orderFlow != null) RailToggle(if (flowOpen) AppIcons.CandlestickFilled else AppIcons.Candlestick, "订单流", "rail-order-flow", flowOpen) {
-                        onOrderFlowOpenChange(!flowOpen)
+                    if (onOrderFlowOpenChange != null) RailToggle(if (orderFlowOpen) AppIcons.CandlestickFilled else AppIcons.Candlestick, "订单流", "rail-order-flow", orderFlowOpen) {
+                        onOrderFlowOpenChange(!orderFlowOpen)
                     }
                     }
-                    if (host != null && onNewChartWindow == null) WindowMenu(detached, WorkspacePanel.entries.filter { (it != WorkspacePanel.ORDER_FLOW || orderFlow != null) && (it != WorkspacePanel.DOM || dom != null) },
+                    if (host != null && onNewChartWindow == null) WindowMenu(detached, WorkspacePanel.entries.filter { it != WorkspacePanel.ORDER_FLOW && (it != WorkspacePanel.DOM || dom != null) },
                         { panel -> setDetached(panel, panel !in detached) }, windowMenuExtra)
                     if (onResetLayout != null)
                         RailToggle(AppIcons.ViewQuilt, "重置布局", "reset-desktop-layout", false, onToggle = onResetLayout)
@@ -240,7 +223,6 @@ internal fun DesktopWorkspace(
                 }
             }
             if (WorkspacePanel.DOM in detached && domOpen) window(WorkspacePanel.DOM, 380, 640) { dom?.invoke(Modifier.fillMaxSize()) { onDomOpenChange(false) } }
-            if (WorkspacePanel.ORDER_FLOW in detached && flowOpen) window(WorkspacePanel.ORDER_FLOW, 760, 680) { orderFlow?.invoke(Modifier.fillMaxSize()) }
         }
     }
 }

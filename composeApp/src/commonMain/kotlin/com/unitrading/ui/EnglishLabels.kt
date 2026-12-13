@@ -2462,7 +2462,7 @@ s/步|s/step
 请关闭旧登录窗口后重试|Close old sign-in window and retry
 请切换电子交易时间|Switch to ETH
 请切换电子交易时间或日线|Switch to ETH or daily
-请切换至已连接的 Rithmic 合约|Select a connected Rithmic contract
+请切换至支持逐笔成交的行情源|Select a market data feed with trade prints
 请到发布页下载新版本|Download from releases
 请到发布页手动下载|Download manually
 请刷新|Refresh

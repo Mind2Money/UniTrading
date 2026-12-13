@@ -477,8 +477,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var showActivity by remember(accountKey) { mutableStateOf(false) }
         var showOrder by remember { mutableStateOf(false) }
         val domSupported = plugin.orderFlow != null
-        val orderFlowSupported = domSupported && chartFeed.descriptor.environment !in setOf(BrokerEnvironment.REMOTE_DEMO, BrokerEnvironment.LIVE)
-        var showOrderFlow by remember(plugin) { mutableStateOf(false) }
+        val orderFlowSupported = chartFeed.providesTradeTape && chartFeed.orderFlow != null
+        var showOrderFlow by remember(plugin, chartFeed) { mutableStateOf(false) }
         var showDom by remember(plugin) { mutableStateOf(false) }
         // A broker currently exposes one depth stream. Each detached window may open DOM,
         // but the stream follows the focused window and never displays another symbol's book.
@@ -2682,9 +2682,16 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         val mainTarget = workspaceSelected[mainWorkspace] ?: mainWorkspace
                         val mainSlot = chartSlot(mainTarget)
                         val mainInstrument = catalog.instruments.firstOrNull { it.symbol == mainSlot?.symbol }
+                        // The chart and tape share a single slot, including in fullscreen.
+                        val flowInstrument = mainInstrument.takeIf { showOrderFlow && orderFlowSupported }
+                        val mainContent: @Composable (Modifier) -> Unit = { m ->
+                            if (flowInstrument != null) {
+                                OrderFlowPanel(chartFeed, flowInstrument, mainSlot?.timeframe ?: timeframe, m) { showOrderFlow = false }
+                            } else chart(m)
+                        }
                         if (desktopStyle && chartFullscreen) {
                             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().testTag("fullscreen-chart-workspace")) {
-                                chart(Modifier.fillMaxSize())
+                                mainContent(Modifier.fillMaxSize())
                                 if (fullscreenTicket) FullscreenOrderOverlay(mainSlot?.symbol ?: symbol, { fullscreenTicket = false }, compact = tablet) { m ->
                                     workspaceOrder(mainTarget, m, { fullscreenTicket = false }, floating = true)
                                 }
@@ -2706,14 +2713,16 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }) else null,
                             market = { m, minimize -> MarketWatch(plugin, market, mainAccount, mainSlot?.symbol ?: symbol,
                                 { value -> if (!dialogsOpen) { activateChart(mainTarget); chooseSymbol(value) } }, m, runtime.marketWatch, panel = true, onClose = minimize) },
-                            chart = chart,
+                            chart = mainContent,
                             order = { m, minimize -> workspaceOrder(mainTarget, m, minimize) },
                             terminal = { m -> workspaceTerminal(mainTarget, m) }, terminalSummary = "持仓 ${mainAccount.positions.size} · 挂单 ${terminalOrders(mainAccount).rows.size}",
-                            orderFlow = if (orderFlowSupported) { { m -> OrderFlowPanel(plugin, instrument, timeframe, m) { showOrderFlow = false } } } else null,
                             dom = if (domSupported && mainInstrument != null) { { m, minimize -> DomPanel(plugin, mainInstrument,
                                 mainAccount.orders.filter { it.request.symbol == mainInstrument.executionSymbol }, m, minimize) } } else null,
                             domOpen = showDom, onDomOpenChange = { showDom = it },
-                            orderFlowOpen = showOrderFlow, onOrderFlowOpenChange = { showOrderFlow = it }, windowOverlay = windowOverlay,
+                            orderFlowOpen = flowInstrument != null, onOrderFlowOpenChange = if (orderFlowSupported) ({ open ->
+                                if (open) activateChart(mainTarget)
+                                showOrderFlow = open
+                            }) else null, windowOverlay = windowOverlay,
                             analytics = if (desktopStyle) { { m, close ->
                                 Column(m.background(colors.Shell)) {
                                     PanelHeader("交易分析", Modifier.background(colors.Surface), subtitle = aliases.account(plugin.descriptor.id, mainSession.account),
@@ -2847,7 +2856,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }, Modifier.testTag("confirm-reset-desktop-layout")) { Text("确定重置") } },
                             dismissButton = { TextButton({ showResetLayout = false }, Modifier.testTag("cancel-reset-desktop-layout")) { Text("取消") } })
                     } else if (showOrderFlow) {
-                        OrderFlowPanel(plugin, instrument, timeframe, Modifier.weight(1f).fillMaxWidth()) { showOrderFlow = false }
+                        OrderFlowPanel(chartFeed, instrument, timeframe, Modifier.weight(1f).fillMaxWidth()) { showOrderFlow = false }
                     } else {
                         when (mobileTab) {
                             4 -> accountHub(Modifier.weight(1f).fillMaxWidth())

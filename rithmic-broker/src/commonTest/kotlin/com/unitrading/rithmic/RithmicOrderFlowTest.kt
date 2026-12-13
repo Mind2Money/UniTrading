@@ -136,6 +136,7 @@ class RithmicOrderFlowTest {
     @Test fun tickerToFootprintUsesExchangePrintsEvenWithoutDepth() = runTest {
         val server = FakeRithmicServer().apply { denyDepth = true }
         val broker = connected(server)
+        assertTrue(broker.providesTradeTape)
         broker.watchOrderFlow("MESZ6")
         runCurrent()
         server.pushTrade(size = 100, snapshot = true)

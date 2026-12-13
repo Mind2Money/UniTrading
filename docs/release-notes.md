@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 点击“订单流”可在原图表区域切换足迹与 K 线。保留顶部品种、周期和全屏控制，其余面板位置不变。只提供 DOM 的行情源不显示足迹入口。
 - Rithmic 订单流足迹现在按 K 线显示双向成交、成交量分布与 POC。支持对角和同档失衡，点击价档可查看明细，底部同步显示成交量、Delta、CVD 和 Delta 百分比。
 - 授权码页和交易账户登录页均可切换简体中文与英文。首次使用默认简体中文，语言选择与设置同步，并在重启后保留。
 - 回放设置固定提供 ES、NQ、GC、CL、MES、MNQ、MGC、MCL 八个品种。补齐英文界面的新手引导、图表、回放设置、登录和提示文字。
@@ -14,6 +15,7 @@
 
 ## English
 
+- Toggle Order Flow to replace the chart in place. Symbol, interval and fullscreen controls stay available, and other panels keep their sizes. Depth-only feeds retain DOM without showing the footprint toggle.
 - The Rithmic footprint now shows bid and ask volume, a volume profile and POC for each candle. Switch between diagonal and horizontal imbalances, tap a level for details and scroll through synchronized volume, Delta, CVD and Delta % rows.
 - Switch between Simplified Chinese and English on the activation and sign-in screens. The app starts in Simplified Chinese on first use and remembers your choice across screens and restarts.
 - Replay setup now lists ES, NQ, GC, CL, MES, MNQ, MGC and MCL in a fixed order. Added missing English text in guided tours, charts, replay setup, sign-in windows and messages.
