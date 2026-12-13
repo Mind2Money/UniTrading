@@ -8,6 +8,8 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalLanguage
+import com.unitrading.ui.render
 import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
@@ -61,6 +63,7 @@ internal fun TabletDrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun ToolbarButton(icon: ImageVector, label: String, tag: String, active: Boolean, onClick: () -> Unit, menu: (@Composable ColumnScope.(close: () -> Unit) -> Unit)? = null) {
+    val language = LocalLanguage.current
     val scheme = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth().height(ButtonHeight)) {
@@ -68,13 +71,13 @@ private fun ToolbarButton(icon: ImageVector, label: String, tag: String, active:
             modifier = Modifier.align(Alignment.CenterStart).padding(start = 4.dp)) {
             Box(Modifier.size(32.dp).clip(MaterialTheme.shapes.small).background(if (active) scheme.secondaryContainer else Color.Transparent)
                 .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = menu?.let { { open = true } }).testTag(tag)
-                .semantics { contentDescription = label; selected = active }, contentAlignment = Alignment.Center) {
+                .semantics { contentDescription = language.render(label); selected = active }, contentAlignment = Alignment.Center) {
                 Icon(icon, contentDescription = null, Modifier.size(26.dp), tint = if (active) scheme.primary else scheme.onSurfaceVariant)
             }
         }
         if (menu != null) {
             Box(Modifier.align(Alignment.CenterEnd).padding(end = 1.dp).size(width = 9.dp, height = 28.dp).clip(MaterialTheme.shapes.extraSmall)
-                .clickable(role = Role.Button) { open = true }.testTag("$tag-menu").semantics { contentDescription = "$label 选项" }, contentAlignment = Alignment.Center) {
+                .clickable(role = Role.Button) { open = true }.testTag("$tag-menu").semantics { contentDescription = language.render("$label 选项") }, contentAlignment = Alignment.Center) {
                 Icon(AppIcons.ChevronRight, contentDescription = null, Modifier.size(11.dp), tint = scheme.onSurfaceVariant.copy(alpha = .75f))
             }
             DropdownMenu(open, { open = false }, offset = DpOffset(DrawingToolbarWidth, -ButtonHeight)) { menu { open = false } }
@@ -104,13 +107,14 @@ private fun CheckRow(label: String, tag: String, checked: Boolean, onToggle: () 
 
 @Composable
 private fun DrawingSyncButton(drawings: ChartDrawings) {
+    val language = LocalLanguage.current
     var open by remember { mutableStateOf(false) }
     val mode = drawings.newDrawingSyncScope
     Box(Modifier.fillMaxWidth().height(ButtonHeight)) {
         Box(Modifier.align(Alignment.CenterStart).padding(start = 4.dp).size(32.dp).clip(MaterialTheme.shapes.small)
             .background(if (mode == DrawingSyncScope.LOCAL) Color.Transparent else MaterialTheme.colorScheme.secondaryContainer)
             .clickable(role = Role.Button) { open = true }.testTag("drawing-sync-menu")
-            .semantics { contentDescription = "新绘图同步范围：${mode.label}" }, contentAlignment = Alignment.Center) {
+            .semantics { contentDescription = language.render("新绘图同步范围：${mode.label}") }, contentAlignment = Alignment.Center) {
             Icon(if (mode == DrawingSyncScope.GLOBAL) AppIcons.Language else AppIcons.Link, null, Modifier.size(24.dp),
                 tint = if (mode == DrawingSyncScope.LOCAL) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
         }
@@ -130,12 +134,13 @@ private fun DrawingSyncButton(drawings: ChartDrawings) {
 
 @Composable
 private fun ToolRow(drawings: ChartDrawings, tool: DrawingTool, close: () -> Unit) {
+    val language = LocalLanguage.current
     val favorite = drawings.isFavorite(tool)
     MenuRow(DrawingIcons.of(tool), tool.label, "drawing-tool-${tool.name}", drawings.tool == tool, trailing = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             tool.shortcut?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted) }
             Box(Modifier.size(24.dp).clip(MaterialTheme.shapes.extraSmall).clickable(role = Role.Button) { drawings.toggleFavorite(tool) }.testTag("drawing-favorite-${tool.name}")
-                .semantics { contentDescription = if (favorite) "取消收藏 ${tool.label}" else "收藏 ${tool.label}" }, contentAlignment = Alignment.Center) {
+                .semantics { contentDescription = language.render(if (favorite) "取消收藏 ${tool.label}" else "收藏 ${tool.label}") }, contentAlignment = Alignment.Center) {
                 Icon(if (favorite) AppIcons.Star else AppIcons.StarBorder, contentDescription = null, Modifier.size(16.dp), tint = if (favorite) TradingColors.Accent else TradingColors.Muted.copy(alpha = .6f))
             }
         }
@@ -262,6 +267,7 @@ internal fun DrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, onRemo
 /** The starred tools in a small bar that can be dragged out of the way. */
 @Composable
 internal fun FavoriteDrawingsBar(drawings: ChartDrawings, modifier: Modifier = Modifier, onDrag: ((Offset) -> Unit)? = null, onDragEnd: (() -> Unit)? = null) {
+    val language = LocalLanguage.current
     if (drawings.favorites.isEmpty() || !drawings.favoritesBarVisible) return
     val density = LocalDensity.current.density
     val savedOffset = drawings.favoriteChartOffset
@@ -286,7 +292,7 @@ internal fun FavoriteDrawingsBar(drawings: ChartDrawings, modifier: Modifier = M
             }, contentAlignment = Alignment.Center) { Icon(AppIcons.DragIndicator, contentDescription = "拖动收藏栏", Modifier.size(14.dp), tint = TradingColors.Muted) }
             drawings.favorites.forEach { tool ->
                 Box(Modifier.size(36.dp).clip(MaterialTheme.shapes.small).background(if (drawings.tool == tool) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                    .clickable(role = Role.Button) { drawings.chooseTool(tool) }.testTag("favorite-${tool.name}").semantics { contentDescription = tool.label }, contentAlignment = Alignment.Center) {
+                    .clickable(role = Role.Button) { drawings.chooseTool(tool) }.testTag("favorite-${tool.name}").semantics { contentDescription = language.render(tool.label) }, contentAlignment = Alignment.Center) {
                     Icon(DrawingIcons.of(tool), contentDescription = null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

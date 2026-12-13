@@ -55,12 +55,13 @@ internal fun BrokerEnvironment.badgeLabel() = when {
 /** Which money is at stake stays visible on every screen; Live takes the error colour on purpose. */
 @Composable
 internal fun EnvironmentBadge(environment: BrokerEnvironment, modifier: Modifier = Modifier, displayName: String? = null) {
+    val language = LocalLanguage.current
     val colors = MaterialTheme.colorScheme
     StatusBadge(displayName ?: environment.badgeLabel(), when {
         environment == BrokerEnvironment.LOCAL_DEMO -> colors.primary
         environment.live -> colors.error
         else -> colors.tertiary
-    }, if (displayName == null) modifier else modifier.semantics { contentDescription = "$displayName · ${environment.badgeLabel()}" })
+    }, if (displayName == null) modifier else modifier.semantics { contentDescription = language.render("$displayName · ${environment.badgeLabel()}") })
 }
 
 /** Brand mark: the rising candles on a primary tile. */

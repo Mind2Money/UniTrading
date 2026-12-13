@@ -20,6 +20,7 @@ import com.unitrading.broker.Quote
 @Composable
 internal fun OrderQuantitySlider(instrument: Instrument, draft: OrderDraft, onDraft: (OrderDraft) -> Unit, enabled: Boolean,
     capacity: QuantityCapacityState = QuantityCapacityState(instrument.maxLotsHundredths), onRefresh: (() -> Unit)? = null) {
+    val language = LocalLanguage.current
     val scale = QuantitySliderScale.from(instrument, capacity.maximum)
     val focus = LocalFocusManager.current
     Column {
@@ -48,8 +49,8 @@ internal fun OrderQuantitySlider(instrument: Instrument, draft: OrderDraft, onDr
             // Drawing thousands of tick marks makes large futures/FX ranges unusable; quantity still snaps to every step.
             steps = if (scale.intervals in 2..100) scale.intervals.toInt() - 1 else 0,
             modifier = Modifier.fillMaxWidth().height(32.dp).testTag("order-quantity-slider").semantics {
-                contentDescription = "下单数量滑动条"
-                stateDescription = "${draft.quantity} ${instrument.quantityUnit}"
+                contentDescription = language.render("下单数量滑动条")
+                stateDescription = language.render("${draft.quantity} ${instrument.quantityUnit}")
             })
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("${instrument.formatQuantity(scale.minimum)} ${instrument.quantityUnit}", style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted)

@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 回放设置固定提供 ES、NQ、GC、CL、MES、MNQ、MGC、MCL 八个品种。补齐英文界面的新手引导、图表、回放设置、登录和提示文字。
 - Tradovate 优先匹配当前图表的连续合约，后台匹配日线最多并发 4 路。每个连接的 REST 请求最小间隔调整为 100 毫秒，最多 8 个请求同时在途。
 - 桌面设置窗口随当前分类的内容调整高度，短页面减少底部留白，内容较多时可在窗口内滚动。
 - 主界面导览新增“修改绑定合约”，介绍如何在行情自选列表中为 Tradovate 连续合约选择到期月份，以及修改对报价和新订单的影响。
@@ -11,6 +12,7 @@
 
 ## English
 
+- Replay setup now lists ES, NQ, GC, CL, MES, MNQ, MGC and MCL in a fixed order. Added missing English text in guided tours, charts, replay setup, sign-in windows and messages.
 - Tradovate prioritizes the focused chart when matching continuous contracts. Matching can use up to four daily history requests at once. REST requests start at least 100 ms apart with up to eight in flight per connection.
 - The desktop settings dialog fits the selected category. Short pages have less empty space and longer pages scroll within the dialog.
 - The workspace tour now shows how to change the contract month for a Tradovate continuous symbol in the watchlist and explains how the choice affects quotes and new orders.

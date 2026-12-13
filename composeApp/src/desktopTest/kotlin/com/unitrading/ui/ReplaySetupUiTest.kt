@@ -35,6 +35,51 @@ import kotlin.time.Instant
 @OptIn(ExperimentalTestApi::class)
 class ReplaySetupUiTest {
     @get:Rule val compose = createComposeRule()
+    @Test fun fixedArchiveGridResolvesOnlySelectedMissingProductsAndKeepsBrokerSymbols() {
+        val data = OfflineOrderBroker(replaySymbols = true)
+        val searches = mutableListOf<String>()
+        val broker = object : BrokerPlugin by data {
+            override suspend fun searchInstruments(query: String) {
+                searches += query
+                if (query == "ES") {
+                    val found = data.spec.copy(symbol = "ES1!", priceDecimals = 3)
+                    data.catalog.value = data.catalog.value.copy(instruments = data.instruments + found)
+                }
+            }
+        }
+        var language by mutableStateOf(UiLanguage.ENGLISH)
+        compose.setContent {
+            CompositionLocalProvider(LocalLanguage provides language) {
+                TradingTheme {
+                    ReplaySetupDialog(broker, remember { ReplayHistoryCache(archive = data.replayArchive) { data.time } },
+                        data.instruments + data.spec.copy(symbol = "MES1!"), data.spec, ChartTimeZone.SHANGHAI,
+                        data.time, Timeframe.M5, onDismiss = {}, onReady = { error("No replay requested") })
+                }
+            }
+        }
+        compose.onNodeWithTag("replay-assets").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-setup-timezone-value").assertTextContains("Shanghai", substring = true)
+        val roots = listOf("ES", "NQ", "GC", "CL", "MES", "MNQ", "MGC", "MCL")
+        val grid = compose.onAllNodes(hasAnyAncestor(hasTestTag("replay-assets-panel")) and hasClickAction()).fetchSemanticsNodes()
+        assertEquals(roots.map { "replay-select-@$it" }, grid.map { it.config[SemanticsProperties.TestTag] })
+        for (root in roots) compose.onNodeWithTag("replay-select-@$root").assertTextEquals(root)
+        compose.onNodeWithTag("replay-select-@MES").assertIsSelected()
+        compose.onNodeWithTag("replay-select-@MNQ").performClick().assertIsSelected()
+        compose.runOnIdle { assertTrue(searches.isEmpty()) }
+        compose.onNodeWithTag("replay-select-@NQ").performClick().assertIsNotSelected()
+        compose.onNodeWithTag("replay-load-error").assertTextContains("Continuous contract unavailable", substring = true)
+        compose.onNodeWithTag("replay-select-@ES").performClick().assertIsSelected()
+        compose.onNodeWithText("ES1!", substring = true).assertExists()
+        compose.onNodeWithTag("replay-begin").assertIsNotEnabled()
+        compose.runOnIdle { language = UiLanguage.CHINESE }
+        compose.onNodeWithTag("replay-select-@ES").assertIsSelected().performClick()
+        compose.onNodeWithTag("replay-begin").assertIsEnabled()
+        compose.runOnIdle {
+            assertEquals(listOf("NQ", "ES"), searches)
+            assertTrue(data.placed.isEmpty())
+        }
+    }
+
     @Test fun changingLanguageKeepsTheSelectedDrawdownAndUsesCompactEnglishLabels() {
         val broker = OfflineOrderBroker(replaySymbols = true)
         val cache = ReplayHistoryCache(archive = broker.replayArchive) { broker.time }

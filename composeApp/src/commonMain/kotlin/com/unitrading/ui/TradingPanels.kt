@@ -264,6 +264,7 @@ internal fun TradeTerminal(
     section: TerminalSection? = null,
     historyTrades: List<ClosedTrade> = account.trades,
 ) {
+    val language = LocalLanguage.current
     var expandedTrades by remember(plugin.descriptor.id, account.accountId) { mutableStateOf(emptySet<String>()) }
     val instruments = plugin.instruments.associateBy { it.symbol }
     val listState = key(plugin.descriptor.id, account.accountId) { rememberLazyListState() }
@@ -388,8 +389,8 @@ internal fun TradeTerminal(
                 val instrument = instruments[t.symbol] ?: run { EmptyState(t.symbol, missing); return@items }
                 val expanded = t.id in expandedTrades
                 Row(Modifier.fillMaxWidth().testTag("paired-trade-${t.id}")
-                    .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
-                    .clickable(onClickLabel = if (expanded) "收起成交明细" else "展开成交明细") {
+                    .semantics { stateDescription = language.render(if (expanded) "已展开" else "已收起") }
+                    .clickable(onClickLabel = language.render(if (expanded) "收起成交明细" else "展开成交明细")) {
                         expandedTrades = if (expanded) expandedTrades - t.id else expandedTrades + t.id
                     }.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

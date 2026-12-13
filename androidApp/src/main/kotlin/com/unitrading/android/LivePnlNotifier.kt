@@ -12,6 +12,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.unitrading.app.LivePnlPresenter
+import com.unitrading.app.UiLanguage
 import com.unitrading.app.LivePnlUpdate
 
 /**
@@ -30,9 +31,13 @@ class LivePnlNotifier(private val context: Context) : LivePnlPresenter {
     @Volatile var requestPermission: (() -> Unit)? = null
     private var permissionRequested = false
 
-    init {
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "实时盈亏", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "当前账户浮动盈亏的常驻通知"
+    init { updateChannel(UiLanguage.CHINESE) }
+
+    fun updateChannel(language: UiLanguage) {
+        val english = language == UiLanguage.ENGLISH
+        val name = if (english) "Live P&L" else "实时盈亏"
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, name, NotificationManager.IMPORTANCE_LOW).apply {
+            description = if (english) "Ongoing notification for the active account’s open P&L" else "当前账户浮动盈亏的常驻通知"
             setSound(null, null)
             enableLights(false)
             enableVibration(false)

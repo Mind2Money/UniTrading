@@ -100,6 +100,7 @@ internal fun IndicatorCheckbox(label: String, checked: Boolean, enabled: Boolean
 internal fun IndicatorValueField(value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier,
     enabled: Boolean = true, invalid: Boolean = false, keyboardType: KeyboardType = KeyboardType.Text,
     placeholder: String? = null, transformation: VisualTransformation = VisualTransformation.None) {
+    val language = LocalLanguage.current
     val scheme = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.small
     var focused by remember { mutableStateOf(false) }
@@ -108,7 +109,7 @@ internal fun IndicatorValueField(value: String, onChange: (String) -> Unit, labe
         focused -> scheme.primary
         else -> scheme.outlineVariant
     }
-    BasicTextField(value, onChange, modifier.onFocusChanged { focused = it.isFocused }.semantics { contentDescription = label },
+    BasicTextField(value, onChange, modifier.onFocusChanged { focused = it.isFocused }.semantics { contentDescription = language.render(label) },
         enabled = enabled, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
         visualTransformation = transformation, cursorBrush = SolidColor(scheme.primary),
         textStyle = MaterialTheme.typography.bodyMedium.copy(color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant),

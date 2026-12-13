@@ -42,6 +42,14 @@ class LivePnlTest {
     private val account = AccountInfo("a1", "主账户")
     private val position = Position("p1", "EURUSD", Side.BUY, 10, 1_087_100, 0, marginMicros = 50_000_000)
 
+    @Test fun switchingNoticeLanguagePreservesAccountNamesAndPnl() {
+        val snapshot = AccountSnapshot("a1", balanceMicros = 10_000_000_000, equityMicros = 9_935_750_000)
+        val update = LivePnlUpdate.from(broker, account, snapshot, false, 6, language = UiLanguage.ENGLISH)
+        assertEquals("Equity 9935.75 · Positions 0 · Disconnected", update.detail)
+        assertEquals("Atlas · 主账户", update.title)
+        assertEquals("-64.25 USD", update.pnlText)
+    }
+
     @Test fun updateFormatsFloatingPnlEquityPositionsAndConnection() {
         val profit = LivePnlUpdate.from(broker, account, AccountSnapshot("a1", balanceMicros = 10_000_000_000, equityMicros = 10_128_500_000, positions = listOf(position)), connected = true, nowMs = 5)
         assertEquals("Atlas · 主账户", profit.title)

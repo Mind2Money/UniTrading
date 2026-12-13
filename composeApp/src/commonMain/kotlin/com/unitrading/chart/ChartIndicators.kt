@@ -1,5 +1,6 @@
 package com.unitrading.chart
 
+import com.unitrading.ui.englishLabel
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -209,7 +210,7 @@ internal fun DrawScope.drawIndicatorPanes(
         var cursor = left + labelPadding * 2
         val titleTop = paneTop + labelPadding
         val readout = item.readout(readoutIndex, instrument)
-        val title = textMeasurer.measure(readout.title, labelStyle.copy(color = palette.Muted))
+        val title = textMeasurer.measure(if (chinese) readout.title else englishLabel(readout.title), labelStyle.copy(color = palette.Muted))
         clipRect(left, paneTop, right, paneBottom) {
             drawText(title, topLeft = Offset(cursor, titleTop))
             cursor += title.size.width + labelPadding * 3

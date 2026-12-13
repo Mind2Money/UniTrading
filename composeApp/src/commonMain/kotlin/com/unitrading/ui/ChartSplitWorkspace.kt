@@ -40,6 +40,7 @@ private fun ChartSplitPane(
     horizontal: Boolean, id: String, initialFraction: Float, ratios: MutableMap<String, Float>, modifier: Modifier,
     first: @Composable () -> Unit, second: @Composable () -> Unit,
 ) {
+    val language = LocalLanguage.current
     val density = LocalDensity.current
     BoxWithConstraints(modifier) {
         val length = if (horizontal) maxWidth else maxHeight
@@ -51,7 +52,7 @@ private fun ChartSplitPane(
             .draggable(rememberDraggableState { delta ->
                 ratios[id] = ((ratios[id] ?: initialFraction) + delta / usable).coerceIn(.2f, .8f)
             }, if (horizontal) Orientation.Horizontal else Orientation.Vertical)
-            .semantics { contentDescription = "拖动调整图表大小" }
+            .semantics { contentDescription = language.render("拖动调整图表大小") }
         if (horizontal) Row(Modifier.fillMaxSize()) {
             Box(Modifier.weight(ratio).fillMaxHeight()) { first() }
             Box(divider.width(dividerWidth).fillMaxHeight(), contentAlignment = Alignment.Center) {
@@ -94,6 +95,7 @@ internal fun ChartLayoutMenu(
     onSynchronization: (ChartSyncSettings) -> Unit = {},
     onLayout: (ChartSplitLayout) -> Unit,
 ) {
+    val language = LocalLanguage.current
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Box {
@@ -115,7 +117,7 @@ internal fun ChartLayoutMenu(
                                     .background(if (current) colors.secondaryContainer else Color.Transparent)
                                     .clickable(role = Role.Button) { expanded = false; onLayout(option) }
                                     .testTag("chart-layout-${option.name}")
-                                    .semantics { contentDescription = option.label; selected = current }, contentAlignment = Alignment.Center) {
+                                    .semantics { contentDescription = language.render(option.label); selected = current }, contentAlignment = Alignment.Center) {
                                     LayoutIcon(option, if (current) colors.onSecondaryContainer else colors.onSurfaceVariant)
                                 }
                             }

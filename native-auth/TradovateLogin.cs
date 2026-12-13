@@ -242,6 +242,11 @@ namespace UniTrading.NativeAuth
 
     internal sealed class LoginWindow : Form
     {
+        private static string Caption(string zh, string en)
+        {
+            return System.Environment.GetEnvironmentVariable("UNITRADING_LANGUAGE") == "ENGLISH" ? en : zh;
+        }
+
         private readonly string environment;
         private readonly string profile;
         private readonly string script;
@@ -270,7 +275,7 @@ namespace UniTrading.NativeAuth
             this.profile = profile;
             this.script = script;
             ExitResult = 2;
-            Text = "Tradovate 登录 | UniTrading · " + (environment == "live" ? "Live 实盘" : "Demo 模拟");
+            Text = Caption("Tradovate 登录 | UniTrading · ", "Tradovate sign-in | UniTrading · ") + (environment == "live" ? Caption("Live 实盘", "Live") : Caption("Demo 模拟", "Demo"));
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(720, 600);
             Size = new Size(1100, 820);
@@ -280,20 +285,20 @@ namespace UniTrading.NativeAuth
             originLabel = new ToolStripLabel("https://trader.tradovate.com");
             toolbar.Items.Add(originLabel);
             toolbar.Items.Add(new ToolStripSeparator());
-            toolbar.Items.Add(new ToolStripLabel(environment == "live" ? "Live 实盘" : "Demo 模拟"));
-            finishButton = new ToolStripButton("立即返回") { Enabled = false };
+            toolbar.Items.Add(new ToolStripLabel(environment == "live" ? Caption("Live 实盘", "Live") : Caption("Demo 模拟", "Demo")));
+            finishButton = new ToolStripButton(Caption("立即返回", "Return now")) { Enabled = false };
             finishButton.Click += delegate { FinishLogin(); };
-            var cancelButton = new ToolStripButton("取消登录");
+            var cancelButton = new ToolStripButton(Caption("取消登录", "Cancel sign-in"));
             cancelButton.Click += delegate { cancelled = true; Close(); };
             completionTimer.Tick += delegate { AdvanceCompletion(); };
-            reloadButton = new ToolStripButton("重新加载") { Enabled = false };
+            reloadButton = new ToolStripButton(Caption("重新加载", "Reload")) { Enabled = false };
             reloadButton.Click += delegate { if (browser.CoreWebView2 != null) browser.CoreWebView2.Reload(); };
             toolbar.Items.Add(reloadButton);
             toolbar.Items.Add(cancelButton);
             toolbar.Items.Add(finishButton);
 
             var status = new StatusStrip { Dock = DockStyle.Bottom };
-            statusLabel = new ToolStripStatusLabel("正在初始化浏览器。账号密码只在官方网页内输入。") { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
+            statusLabel = new ToolStripStatusLabel(Caption("正在初始化浏览器。账号密码只在官方网页内输入。", "Starting browser. Enter your credentials only on the official website.")) { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
             status.Items.Add(statusLabel);
             browser = new WebView2 { Dock = DockStyle.Fill };
             Controls.Add(browser);
@@ -334,7 +339,7 @@ namespace UniTrading.NativeAuth
                     if (!LoginPolicy.IsAllowedNavigation(args.Uri))
                     {
                         args.Cancel = true;
-                        statusLabel.Text = "已阻止非 Tradovate 官方登录地址。";
+                        statusLabel.Text = Caption("已阻止非 Tradovate 官方登录地址。", "Blocked a non-Tradovate sign-in address.");
                         return;
                     }
                     navigationGeneration++;
@@ -344,7 +349,7 @@ namespace UniTrading.NativeAuth
                 {
                     args.Handled = true;
                     if (args.IsUserInitiated && LoginPolicy.IsAllowedNavigation(args.Uri)) core.Navigate(args.Uri);
-                    else statusLabel.Text = "已阻止外部窗口；请在此官方登录窗口继续。";
+                    else statusLabel.Text = Caption("已阻止外部窗口；请在此官方登录窗口继续。", "External window blocked. Continue in the official sign-in window.");
                 };
                 core.DownloadStarting += delegate(object sender, CoreWebView2DownloadStartingEventArgs args) { args.Cancel = true; };
                 core.LaunchingExternalUriScheme += delegate(object sender, CoreWebView2LaunchingExternalUriSchemeEventArgs args) { args.Cancel = true; };
@@ -352,11 +357,11 @@ namespace UniTrading.NativeAuth
                 core.ServerCertificateErrorDetected += delegate(object sender, CoreWebView2ServerCertificateErrorDetectedEventArgs args)
                 {
                     args.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
-                    statusLabel.Text = "证书校验失败，登录连接已拒绝。";
+                    statusLabel.Text = Caption("证书校验失败，登录连接已拒绝。", "Certificate verification failed. Sign-in connection refused.");
                 };
                 core.NavigationCompleted += delegate(object sender, CoreWebView2NavigationCompletedEventArgs args)
                 {
-                    if (!args.IsSuccess) statusLabel.Text = "网页加载失败。请检查网络后重新加载。";
+                    if (!args.IsSuccess) statusLabel.Text = Caption("网页加载失败。请检查网络后重新加载。", "Page failed to load. Check your connection and reload.");
                 };
                 core.ProcessFailed += delegate
                 {
@@ -371,7 +376,7 @@ namespace UniTrading.NativeAuth
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(script);
                 if (closing) return;
                 reloadButton.Enabled = true;
-                statusLabel.Text = "请在官方网页登录，成功后自动返回。首次登录最多等待 60 秒，供浏览器保存密码。";
+                statusLabel.Text = Caption("请在官方网页登录，成功后自动返回。首次登录最多等待 60 秒，供浏览器保存密码。", "Sign in on the official page to return automatically. Allow up to 60 seconds on first sign-in to save your password.");
                 PipeOutput.Write("STATUS WAITING_BROWSER");
                 core.Navigate("https://trader.tradovate.com/welcome");
             }
@@ -380,7 +385,7 @@ namespace UniTrading.NativeAuth
                 if (closing) return;
                 ExitResult = 3;
                 PipeOutput.Write("ERROR browser_initialization_failed");
-                statusLabel.Text = "无法启动登录浏览器。请确认 Microsoft Edge WebView2 Runtime 可用。";
+                statusLabel.Text = Caption("无法启动登录浏览器。请确认 Microsoft Edge WebView2 Runtime 可用。", "Cannot open the sign-in browser. Check that Microsoft Edge WebView2 Runtime is available.");
                 finishButton.Enabled = false;
             }
         }
@@ -455,7 +460,7 @@ namespace UniTrading.NativeAuth
                 completionTimer.Start();
                 AdvanceCompletion();
             }
-            else statusLabel.Text = "正在等待官方认证响应。";
+            else statusLabel.Text = Caption("正在等待官方认证响应。", "Waiting for Tradovate to authenticate.");
         }
 
         private static string FileStamp(string path)
@@ -472,7 +477,7 @@ namespace UniTrading.NativeAuth
                 completion.PasswordStoreChanged(clock.ElapsedMilliseconds);
             if (completion.ShouldComplete(clock.ElapsedMilliseconds)) { FinishLogin(); return; }
             var remaining = completion.SecondsRemaining(clock.ElapsedMilliseconds);
-            statusLabel.Text = "网页登录成功，正在等待浏览器保存密码。" + remaining + " 秒后自动返回，可点击“立即返回”。";
+            statusLabel.Text = Caption("网页登录成功，正在等待浏览器保存密码。", "Signed in. Waiting for the browser to save your password. Returning in ") + remaining + Caption(" 秒后自动返回，可点击“立即返回”。", " s. Select Return now to continue immediately.");
             if (remaining != reportedRemaining)
             {
                 reportedRemaining = remaining;

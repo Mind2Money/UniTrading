@@ -345,9 +345,10 @@ internal fun LineStylePicker(style: IndicatorLineStyle, widthTag: String, patter
 /** Hex colour with a swatch that opens the picker. */
 @Composable
 internal fun ColorField(label: String, value: String, valid: Boolean, pickerLabel: String, tag: String, modifier: Modifier, onPick: () -> Unit, onValue: (String) -> Unit, pickerTag: String? = null, enabled: Boolean = true) {
+    val language = LocalLanguage.current
     OutlinedTextField(value, onValue, modifier.testTag(tag), label = { Text(label) }, singleLine = true, isError = !valid, enabled = enabled,
         leadingIcon = {
-            IconButton(onPick, (if (pickerTag != null) Modifier.testTag(pickerTag) else Modifier).semantics { contentDescription = pickerLabel }, enabled = enabled) {
+            IconButton(onPick, (if (pickerTag != null) Modifier.testTag(pickerTag) else Modifier).semantics { contentDescription = language.render(pickerLabel) }, enabled = enabled) {
                 Box(Modifier.size(22.dp).background(parseHexColor(value.take(7)) ?: TradingColors.Muted, CircleShape))
             }
         })

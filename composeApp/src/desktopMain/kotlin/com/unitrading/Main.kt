@@ -158,7 +158,12 @@ private fun desktopApplication(args: Array<String>) = application {
         icon = rememberVectorPainter(AppIcons.LogoTile)) {
         CompositionLocalProvider(LocalLanguage provides preferences.language) {
             val content: @Composable () -> Unit = {
-                LicenseGate(license, runtime.theme) { TradingScreen(runtime, remember { if (localDemo) null else DesktopTradovateLogin() }, updates = updates) }
+                val login = remember(runtime) {
+                    if (localDemo) null else DesktopTradovateLogin(launch = { command ->
+                        startLoginWindow(command, runtime.tradingPreferences.preferences.value.language)
+                    })
+                }
+                LicenseGate(license, runtime.theme) { TradingScreen(runtime, login, updates = updates) }
             }
             if (customTitle) {
                 val theme by runtime.theme.settings.collectAsState()

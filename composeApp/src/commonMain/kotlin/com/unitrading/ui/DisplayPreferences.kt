@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.TextUnit
 import com.unitrading.app.FloatingUnit
 import com.unitrading.app.UiLanguage
 
-internal val LocalLanguage = compositionLocalOf { UiLanguage.CHINESE }
+val LocalLanguage = compositionLocalOf { UiLanguage.CHINESE }
 internal val LocalFloatingUnit = compositionLocalOf { FloatingUnit.MONEY }
 
 /** Translate at presentation time. No changes to saved data, enum keys or broker payloads. */
@@ -43,7 +43,7 @@ internal fun LocalizedIcon(imageVector: ImageVector, contentDescription: String?
     Icon(imageVector, contentDescription?.let { LocalLanguage.current.render(it) }, modifier, tint)
 }
 
-internal fun UiLanguage.render(text: String): String {
+fun UiLanguage.render(text: String): String {
     if (this == UiLanguage.CHINESE || text.none { it in '一'..'鿿' }) return text
     return englishLabel(text)
 }

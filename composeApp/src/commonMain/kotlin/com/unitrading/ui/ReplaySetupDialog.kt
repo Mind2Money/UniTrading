@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.ChartTimeZone
+import com.unitrading.app.UiLanguage
 import com.unitrading.app.ReplayHistoryCache
 import com.unitrading.app.ReplayHistoryCounts
 import com.unitrading.app.ReplayHistoryPage
@@ -26,6 +27,7 @@ import com.unitrading.app.ReplayHistorySegmentFailure
 import com.unitrading.app.hasReplayProduct
 import com.unitrading.app.plus
 import com.unitrading.app.replayArchiveProduct
+import com.unitrading.app.replayArchiveProducts
 import com.unitrading.app.replayChartPeriodAvailable
 import com.unitrading.broker.*
 import com.unitrading.chart.parseChartTime
@@ -140,7 +142,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
     var calendarForStart by remember { mutableStateOf<Boolean?>(null) }
     var chooseStartTime by remember { mutableStateOf(false) }
     var chooseTimeZone by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    val resolving = remember(broker) { mutableStateMapOf<String, Unit>() }
     val selected = remember { mutableStateMapOf<String, Instrument>().also { if (initial.hasReplayProduct()) it[initial.symbol] = initial } }
     val selectedSymbols = selected.keys.toSet()
     var firstMinutes by remember(cache, selectedSymbols) { mutableStateOf<Map<String, Long?>?>(null) }
@@ -171,8 +173,38 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
             onGuideFinished?.invoke()
         }
     }
-    val choices = (listOf(initial) + instruments + selected.values).distinctBy { it.symbol }
-        .filter { it.hasReplayProduct() && (it.symbol.contains(query, true) || it.name.contains(query, true)) }
+    // The archive defines the choices, even before the broker has populated the watch list.
+    // Keep the broker's own symbol and price scale for every selected series.
+    fun toggleProduct(root: String) {
+        if (loading || root in resolving) return
+        error = null
+        val previous = selected.keys.firstOrNull { replayArchiveProduct(it) == root }
+        if (previous != null) {
+            selected.remove(previous)
+            return
+        }
+        fun find(list: List<Instrument>) = list.firstOrNull { it.hasReplayProduct() && replayArchiveProduct(it.symbol) == root }
+        val known = find(broker.catalog.value.instruments) ?: find(instruments)
+        if (known != null) {
+            selected[known.symbol] = known
+            return
+        }
+        resolving[root] = Unit
+        scope.launch {
+            try {
+                broker.searchInstruments(root)
+                val resolved = find(broker.catalog.value.instruments)
+                if (resolved != null) selected[resolved.symbol] = resolved
+                else error = "$root · 未找到可用的连续合约，请检查行情连接后重试"
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                error = "$root · 合约搜索失败"
+            } finally {
+                resolving.remove(root)
+            }
+        }
+    }
     Dialog(onDismissRequest = { if (!loading) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.widthIn(max = if (tablet) 650.dp else 760.dp).fillMaxWidth(.94f).testTag("replay-setup"), shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surface) {
@@ -199,33 +231,33 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                     OutlinedButton(onClick = { assetsExpanded = !assetsExpanded }, enabled = !loading, modifier = Modifier.fillMaxWidth()
                         .guideAnchor(GuideTarget.REPLAY_PRODUCTS, revealInScroll = true).testTag("replay-assets"),
                         shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
-                        Text(if (selected.isEmpty()) "选择连续合约" else "已选 ${selected.size} 个：${selected.keys.joinToString("、")}", Modifier.weight(1f), maxLines = 1)
+                        val symbols = selected.keys.mapNotNull(::replayArchiveProduct)
+                        val caption = when {
+                            symbols.isEmpty() -> "选择连续合约"
+                            LocalLanguage.current == UiLanguage.ENGLISH -> "Selected (${symbols.size}) · ${symbols.joinToString()}"
+                            else -> "已选 ${symbols.size} 个：${symbols.joinToString("、")}"
+                        }
+                        Text(caption, Modifier.weight(1f), maxLines = 2)
                         Icon(if (assetsExpanded) AppIcons.ExpandLess else AppIcons.ExpandMore, contentDescription = if (assetsExpanded) "收起资产" else "展开资产")
                     }
                     if (assetsExpanded) Surface(Modifier.fillMaxWidth().testTag("replay-assets-panel"), shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surfaceContainerLow, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(query, { query = it }, Modifier.weight(1f).testTag("replay-symbol-filter"),
-                                    label = { Text("搜索连续合约") }, singleLine = true, enabled = !loading)
-                                val product = replayArchiveProduct(query)
-                                TextButton(onClick = {
-                                    scope.launch {
-                                        try { broker.searchInstruments(requireNotNull(product)) }
-                                        catch (cancel: CancellationException) { throw cancel }
-                                        catch (_: Exception) { error = "合约搜索失败" }
-                                    }
-                                }, enabled = !loading && product != null) { Text("查询") }
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            Column(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
-                                choices.take(100).forEach { item ->
-                                    Row(Modifier.fillMaxWidth().testTag("replay-select-${item.symbol}").clickable(enabled = !loading) {
-                                        if (selected.containsKey(item.symbol)) selected.remove(item.symbol) else selected[item.symbol] = item
-                                    }, verticalAlignment = Alignment.CenterVertically) {
-                                        Checkbox(checked = selected.containsKey(item.symbol), onCheckedChange = null, enabled = !loading)
-                                        Column(Modifier.weight(1f)) { Text(item.symbol); Text(item.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                                        Text(item.category, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        BoxWithConstraints(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                            val columns = if (maxWidth >= 320.dp) 4 else 2
+                            Column {
+                                replayArchiveProducts.chunked(columns).forEach { row ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        row.forEach { root ->
+                                            val picked = selectedSymbols.any { replayArchiveProduct(it) == root }
+                                            FilterChip(selected = picked, onClick = { toggleProduct(root) },
+                                                enabled = !loading && root !in resolving,
+                                                modifier = Modifier.weight(1f).testTag("replay-select-@$root"),
+                                                label = {
+                                                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                                        Text(if (root in resolving) "$root…" else root, maxLines = 1)
+                                                    }
+                                                })
+                                        }
                                     }
                                 }
                             }
@@ -261,7 +293,10 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                         }
                     }
                     when {
-                        missingArchives.isNotEmpty() -> Text("${missingArchives.joinToString("、")} 的 1 分钟 KXZ 缺失或无法读取，请检查 replay-data。",
+                        missingArchives.isNotEmpty() -> Text(
+                            if (LocalLanguage.current == UiLanguage.ENGLISH)
+                                "Missing or unreadable 1m KXZ history for ${missingArchives.joinToString()}. Check replay-data."
+                            else "${missingArchives.joinToString("、")} 的 1 分钟 KXZ 缺失或无法读取，请检查 replay-data。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         dateLimit != null -> Text("最早可选 ${dateLimit.start}",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -388,7 +423,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                                 catch (failure: Exception) { error = failure.message ?: "历史数据读取失败" }
                                 finally { progress = null }
                             }
-                        }, Modifier.testTag("replay-begin"), enabled = !loading && dateLimit != null, colors = brandButtonColors()) { Text(if (loading) "正在加载…" else "开始回放") }
+                        }, Modifier.testTag("replay-begin"), enabled = !loading && resolving.isEmpty() && dateLimit != null, colors = brandButtonColors()) { Text(if (loading) "正在加载…" else "开始回放") }
                     }
                 }
             }
@@ -440,7 +475,7 @@ private fun ReplayOptionCard(title: String, detail: String, checked: Boolean, en
 private fun ReplayScheduleField(value: String, label: String, tag: String, enabled: Boolean, modifier: Modifier = Modifier,
     icon: ImageVector = AppIcons.Calendar, open: () -> Unit) {
     Box(modifier) {
-        OutlinedTextField(value, {}, readOnly = true, enabled = enabled, label = { Text(label) }, singleLine = true,
+        OutlinedTextField(LocalLanguage.current.render(value), {}, readOnly = true, enabled = enabled, label = { Text(label) }, singleLine = true,
             trailingIcon = { Icon(icon, null, Modifier.size(20.dp)) }, modifier = Modifier.fillMaxWidth().testTag("$tag-value"))
         Box(Modifier.matchParentSize().testTag(tag).clickable(enabled = enabled, onClick = open))
     }
@@ -486,7 +521,7 @@ internal fun ReplayCalendarDialog(value: String, dateLimit: ClosedRange<LocalDat
                     enabled = firstMonth == null || month.minus(1, DateTimeUnit.YEAR) >= firstMonth) { Text("«") }
                 IconButton(onClick = { month = month.minus(1, DateTimeUnit.MONTH) }, modifier = Modifier.testTag("replay-calendar-prev-month"),
                     enabled = firstMonth == null || month > firstMonth) { Icon(AppIcons.ChevronLeft, "上个月") }
-                Text("${month.year}年${month.month.ordinal + 1}月", style = MaterialTheme.typography.titleSmall)
+                Text(if (LocalLanguage.current == UiLanguage.ENGLISH) month.toString().take(7) else "${month.year}年${month.month.ordinal + 1}月", style = MaterialTheme.typography.titleSmall)
                 IconButton(onClick = { month = month.plus(1, DateTimeUnit.MONTH) }, modifier = Modifier.testTag("replay-calendar-next-month"),
                     enabled = lastMonth == null || month < lastMonth) { Icon(AppIcons.ChevronRight, "下个月") }
                 IconButton(onClick = { month = month.plus(1, DateTimeUnit.YEAR) }, modifier = Modifier.testTag("replay-calendar-next-year"),

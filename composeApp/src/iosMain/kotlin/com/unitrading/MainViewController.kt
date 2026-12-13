@@ -1,6 +1,11 @@
 package com.unitrading
 
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import com.unitrading.app.UiLanguage
+import com.unitrading.ui.LocalLanguage
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.window.ComposeUIViewController
@@ -62,7 +67,11 @@ fun MainViewController(platform: NativePlatformBridge) = ComposeUIViewController
     val license = remember { LicenseController(platform.licenseCredentials) }
     DisposableEffect(runtime) { onDispose { runtime.registry.plugins.forEach { it.disconnect() } } }
     LaunchedEffect(runtime) { runtime.livePnl.run(platform.livePnlPresenter) }
-    LicenseGate(license, runtime.theme) { TradingScreen(runtime, platform.login) }
+    val language = runtime.tradingPreferences.preferences.collectAsState().value.language
+    SideEffect { platform.englishInterface = language == UiLanguage.ENGLISH }
+    CompositionLocalProvider(LocalLanguage provides language) {
+        LicenseGate(license, runtime.theme) { TradingScreen(runtime, platform.login) }
+    }
 }
 
 @OptIn(ExperimentalForeignApi::class)

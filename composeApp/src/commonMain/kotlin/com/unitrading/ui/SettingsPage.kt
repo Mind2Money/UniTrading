@@ -82,6 +82,7 @@ internal fun SettingsPage(
     onWorkspaceGuide: (() -> Unit)? = null,
     onReplayGuide: (() -> Unit)? = null,
 ) = DesktopPanelTheme {
+    val language = LocalLanguage.current
     val colors = TradingColors
     val scheme = MaterialTheme.colorScheme
     val theme by runtime.theme.settings.collectAsState()
@@ -191,7 +192,7 @@ internal fun SettingsPage(
                         leadingContent = { Icon(AppIcons.AccountCircle, contentDescription = null, Modifier.size(32.dp), tint = scheme.primary) },
                         trailingContent = { Icon(if (accountsExpanded) AppIcons.ExpandLess else AppIcons.ExpandMore, contentDescription = null) },
                         modifier = Modifier.clickable(role = Role.Button) { accountsExpanded = !accountsExpanded }
-                            .semantics { stateDescription = if (accountsExpanded) "已展开账户列表" else "已收起账户列表" }.testTag("settings-account"),
+                            .semantics { stateDescription = language.render(if (accountsExpanded) "已展开账户列表" else "已收起账户列表") }.testTag("settings-account"),
                         colors = settingsRowColors(),
                     )
                     if (accountsExpanded) BrokerAccountChooser(runtime.registry, plugin, accountId, onBroker, { onAccount(it); accountsExpanded = false })
@@ -276,7 +277,7 @@ internal fun SettingsPage(
                 SettingsSection("外观与图表", GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-appearance-section")) {
                     DisplaySetting("语言 / Language", AppIcons.Language,
                         UiLanguage.entries, tradingPreferences.language, "settings-language", !savingTradingPreferences,
-                        label = { if (it == UiLanguage.CHINESE) "简体中文" else "English" },
+                        label = { if (it == UiLanguage.ENGLISH) "English" else if (tradingPreferences.language == UiLanguage.ENGLISH) "Chinese" else "简体中文" },
                         onSelect = { language -> preferenceScope.launch { runtime.tradingPreferences.setLanguage(language) } })
                     SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.History, "settings-chart-timezone",
                         { chooseChartTimeZone = true }, navigates = true)

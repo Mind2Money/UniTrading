@@ -106,11 +106,12 @@ internal fun ThemeSettingsDialog(controller: ThemeController, onDismiss: () -> U
 /** One colour role: swatch (opens the picker), name, and the hex value inline; an invalid value is flagged on its own row. */
 @Composable
 internal fun ColorRow(label: String, value: String, swatch: Color, tag: String, onPick: () -> Unit, onValue: (String) -> Unit) {
+    val language = LocalLanguage.current
     val scheme = MaterialTheme.colorScheme
     val valid = value.matches(Regex("#[0-9A-Fa-f]{6}"))
     val style = MaterialTheme.typography.bodyMedium
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        IconButton(onPick, Modifier.semantics { contentDescription = if (label.endsWith("颜色")) "选择$label" else "选择${label}颜色" }) {
+        IconButton(onPick, Modifier.semantics { contentDescription = language.render(if (label.endsWith("颜色")) "选择$label" else "选择${label}颜色") }) {
             Box(Modifier.size(28.dp).background(swatch, CircleShape).border(1.dp, scheme.outline, CircleShape))
         }
         Text(label, Modifier.weight(1f), style = style, maxLines = 1)

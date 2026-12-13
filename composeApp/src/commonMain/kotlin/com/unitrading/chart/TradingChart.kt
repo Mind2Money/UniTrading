@@ -133,7 +133,10 @@ fun TradingChart(
     val views = chrome.views
     val rangeBars = chrome.rangeBars
     val rangeTicks = intervals.range?.ticks
-    val watermark = if (chrome.showWatermark) chartWatermarkText(instrument.symbol, timeframe, rangeTicks, chrome.replayAxisSession != null) else null
+    val language = LocalLanguage.current
+    val watermark = if (chrome.showWatermark) {
+        language.render(chartWatermarkText(instrument.symbol, timeframe, rangeTicks, chrome.replayAxisSession != null))
+    } else null
     val rangeSeries = chrome.rangeSeries
     val marketDataSource = chrome.marketDataSource ?: environment
     val seriesViewKey = if (rangeBars != null) "${instrument.symbol}|${environment.name}|${rangeSeries?.symbol.orEmpty()}|${rangeTicks}r"
@@ -229,7 +232,7 @@ fun TradingChart(
         val samples = listOfNotNull(instrument.symbol, (quote ?: chrome.statusQuote)?.bid?.let { "Bid ${instrument.formatPrice(it)}" },
             (quote ?: chrome.statusQuote)?.ask?.let { "Ask ${instrument.formatPrice(it)}" }, candles.maxOfOrNull { it.high }?.let(instrument::formatPrice),
             candles.minOfOrNull { it.low }?.let(instrument::formatPrice),
-            candles.lastOrNull()?.close?.takeIf { chrome.regularSession }?.let { "收盘 ${instrument.formatPrice(it)}" }, "00:00:00")
+            candles.lastOrNull()?.close?.takeIf { chrome.regularSession }?.let { "${language.render("收盘")} ${instrument.formatPrice(it)}" }, "00:00:00")
         val measured = maxOf(with(density) { 68.dp.toPx() }, samples.maxOf { textMeasurer.measure(it, TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")).size.width.toFloat() } + with(density) { 12.dp.toPx() })
         if (chrome.replayAxisSession != null) {
             var widest by remember(instrument.symbol, chrome.replayAxisSession, axis.mode, density) { mutableStateOf(measured) }
@@ -529,7 +532,7 @@ fun TradingChart(
             add(axisPrice(scale.price(top, instrument.tickSize)))
             add(axisPrice(scale.price(plotBottom, instrument.tickSize)))
             chartPrice?.let { price ->
-                add("${if (price.rthClose) "收盘" else "Bid"} ${axisPrice(price.bid)}")
+                add("${if (price.rthClose) language.render("收盘") else "Bid"} ${axisPrice(price.bid)}")
                 price.ask?.let { add("Ask ${axisPrice(it)}") }
             }
             if (axis.showCountdown) countdown?.let(::add)
@@ -612,7 +615,6 @@ fun TradingChart(
     // While a phone order panel is open the legend leaves the order lines' labels free, returning only for a drag's estimate.
     val legendShown = !chrome.ordering || readout != null
     val labelStyle = TextStyle(color = colors.Muted, fontSize = 11.sp, fontFeatureSettings = "tnum")
-    val language = LocalLanguage.current
     val chinese = language == com.unitrading.app.UiLanguage.CHINESE
     val tagTexts = HashMap<String, TextLayoutResult>()
     fun tagText(value: String) = tagTexts.getOrPut(value) { textMeasurer.measure(language.render(value), labelStyle) }
@@ -796,7 +798,7 @@ fun TradingChart(
                         itemsIndexed(entries) { _, (title, entry) ->
                             Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                                 Text("$title · ${entry.level.name} · ${barDateTime(entry.timeMs)}", style = MaterialTheme.typography.labelSmall)
-                                androidx.compose.material3.Text(entry.message, style = MaterialTheme.typography.bodyMedium)
+                                Text(entry.message, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                     }
@@ -897,14 +899,14 @@ fun TradingChart(
                         }
                         .then(drawingLayer?.takeIf { chrome.onPineInputAnchor == null }?.let { Modifier.drawingCursor(it).drawingInput(it) } ?: Modifier)
                         .semantics {
-                            contentDescription = "${instrument.name}K线。双指张合缩放，双指移动平移；拖动图表平移；" + (if (locked) "图表已锁定，滚轮前后移动图表；" else "滚轮缩放时间，在右侧价格轴上滚动缩放价格；") + "上下滑动右侧价格轴缩放价格，左右滑动底部时间轴缩放时间。拖动指标窗口上沿调整高度。订单线可拖动预览，线上按钮可平仓或撤单，右键或长按打开同样的操作，从 TP、SL 按钮拖动到目标价设置止盈止损。在空白处点右键或长按可选择订单并打开下单栏。" +
+                            contentDescription = instrument.name + (if (chinese) "K线。" else " chart. ") + language.render("双指张合缩放，双指移动平移；拖动图表平移；" + (if (locked) "图表已锁定，滚轮前后移动图表；" else "滚轮缩放时间，在右侧价格轴上滚动缩放价格；") + "上下滑动右侧价格轴缩放价格，左右滑动底部时间轴缩放时间。拖动指标窗口上沿调整高度。订单线可拖动预览，线上按钮可平仓或撤单，右键或长按打开同样的操作，从 TP、SL 按钮拖动到目标价设置止盈止损。在空白处点右键或长按可选择订单并打开下单栏。" +
                                 (actions.tradingKeys?.let {
                                     if (actions.stopRequiredForSizing) "图表获得焦点后按 ${it.buy} 或 ${it.sell} 打开下单栏填写止损价。"
                                     else "已开启键盘下单：图表获得焦点后按 ${it.buy} 市价买入，按 ${it.sell} 市价卖出。"
                                 } ?: "") + (displayQuote?.let {
                                     "${if (quote == null || marketState != MarketSessionState.OPEN) "最后报价" else "实时报价"} Bid ${instrument.formatPrice(it.bid)}，Ask ${instrument.formatPrice(it.ask)}。"
                                 } ?: "暂无 Bid/Ask 报价。") + (watermark?.let { "水印 $it。" } ?: "") +
-                                (if (canMaximizePane) "双击主图或副图放大，再次双击还原。" else "")
+                                (if (canMaximizePane) "双击主图或副图放大，再次双击还原。" else ""))
                             stateDescription = "style:${chrome.chartStyle};bars:${viewport.count};offset:${viewport.offset};low:${scale.low};high:${scale.high};auto:${manualScale == null};locked:$locked;panes:${panes.size};overlays:${if (showPricePane) overlays.size else 0};pricePane:$showPricePane;cross:$crosshairState;plotBottom:$plotBottom;lockedTime:${chrome.lockedCrosshairTime ?: "none"};barStep:$step;barBody:${candleWidth.body};plotTop:$top;countdown:${countdown ?: "none"};history:${if (showPricePane && showHistory) trades.size + executions.size else 0};priceColumn:$priceColumn;windowStart:${plotViewport.start(candles.size)};priceLine:${chartPrice?.takeIf { showPricePane }?.let { if (it.rthClose) "close/${it.bid}" else "quote/${it.bid}/${it.ask}" } ?: "none"}"
                             customActions = lines.flatMap { it.cells }.mapNotNull { cell -> cell.action?.let { action -> CustomAccessibilityAction(language.render(cell.hint)) { currentActions.onLineAction(action); true } } }
                             set(OrderTagButtons, orderTags.flatMap { it.cells }.filter { it.cell.action != null || it.cell.drag != null }.associate { language.render(it.cell.hint) to it.bounds })
@@ -1183,7 +1185,7 @@ fun TradingChart(
                         }.focusable()
                 ) {
                     fun text(value: String, x: Float, y: Float, color: Color = colors.Muted) {
-                        val layout = textMeasurer.measure(value, labelStyle.copy(color = color))
+                        val layout = textMeasurer.measure(language.render(value), labelStyle.copy(color = color))
                         drawText(layout, topLeft = Offset(x, y.coerceIn(0f, (size.height - layout.size.height).toFloat().coerceAtLeast(0f))))
                     }
                     val barStart = plotViewport.start(candles.size)

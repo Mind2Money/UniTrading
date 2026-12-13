@@ -53,6 +53,7 @@ internal fun MarketWatch(
     onClose: (() -> Unit)? = null,
     barActions: @Composable RowScope.() -> Unit = {},
 ) {
+    val language = LocalLanguage.current
     val colors = TradingColors
     val type = MaterialTheme.typography
     val catalog by plugin.catalog.collectAsState()
@@ -154,7 +155,7 @@ internal fun MarketWatch(
                     val groups = (listOf("连续合约") + catalog.instruments.map(::group)).distinct()
                     items(groups) { name ->
                         val members = catalog.instruments.filter { group(it) == name }
-                        ListItem(headlineContent = { androidx.compose.material3.Text(name) }, leadingContent = { Icon(AppIcons.Folder, contentDescription = null) },
+                        ListItem(headlineContent = { Text(name) }, leadingContent = { Icon(AppIcons.Folder, contentDescription = null) },
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("${members.count { it.symbol in symbols }}/${members.size}", style = type.labelMedium)
@@ -178,7 +179,7 @@ internal fun MarketWatch(
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                         Text(instrument.name, modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         StatusDot(if (status == MarketSessionState.OPEN) colors.Profit else colors.Muted,
-                                            Modifier.semantics { contentDescription = "市场状态：${status.label}" }, size = 6.dp)
+                                            Modifier.semantics { contentDescription = language.render("市场状态：${status.label}") }, size = 6.dp)
                                     }
                                     if (instrument.isContinuous) Text(watchSubtitle(instrument), maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
@@ -333,7 +334,7 @@ internal fun MarketQuoteRow(
                 }
                 Text(watchSubtitle(instrument), color = colors.Muted, style = type.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("涨跌 $dailyChange", Modifier.testTag("market-change-${instrument.symbol}").semantics {
-                    contentDescription = "当日涨跌幅 $dailyChange，按最新成交与券商结算价计算"
+                    contentDescription = language.render("当日涨跌幅 $dailyChange，按最新成交与券商结算价计算")
                 }, color = when { dailyDirection > 0 -> colors.UpText; dailyDirection < 0 -> colors.DownText; else -> colors.Muted },
                     style = type.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } }
@@ -362,6 +363,7 @@ internal fun MarketQuoteRow(
 
 @Composable
 private fun QuotePrice(label: String, price: String?, color: Color, detail: String?, modifier: Modifier, stacked: Boolean) {
+    val language = LocalLanguage.current
     Column(modifier, horizontalAlignment = Alignment.End) {
         if (stacked) Text(label, color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -372,7 +374,7 @@ private fun QuotePrice(label: String, price: String?, color: Color, detail: Stri
                 val split = if (price != null && '.' in text) (text.length - 2).coerceAtLeast(text.indexOf('.') + 1) else text.length
                 withStyle(SpanStyle(fontSize = (size * .78f).sp)) { append(text.take(split)) }
                 withStyle(SpanStyle(fontSize = size.sp)) { append(text.drop(split)) }
-            }, Modifier.fillMaxWidth().semantics { contentDescription = "$label ${price ?: "暂无报价"}" },
+            }, Modifier.fillMaxWidth().semantics { contentDescription = language.render("$label ${price ?: "暂无报价"}") },
                 color = color, style = MaterialTheme.typography.titleMedium.copy(fontSize = size.sp, lineHeight = (size + 4).sp), textAlign = TextAlign.End,
                 maxLines = 1, softWrap = false)
         }

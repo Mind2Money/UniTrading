@@ -13,6 +13,8 @@ private val stepLabel = Regex("""(\d+[smhd])/步""")
 
 internal fun englishLabel(text: String): String {
     english[text]?.let { return it }
+    if (text.endsWith('。')) english[text.dropLast(1)]?.let { return it + "." }
+    if (text.endsWith('…')) english[text.dropLast(1)]?.let { return it + "…" }
     removeItems.matchEntire(text)?.let {
         val count = it.groupValues[1]
         val name = if (it.groupValues[2] == "指标") "indicator" else "drawing"
@@ -53,7 +55,9 @@ private fun translatePart(part: String): String {
     chartCacheLimit.matchEntire(part)?.let { return "Up to ${it.groupValues[1]} bars per symbol, interval and session" }
     val label = part.trimStart(' ', '✓', '+').trimEnd(' ', '…')
     english[label]?.let { return part.replaceFirst(label, it) }
-    val content = if ("1 张" in part) oneContract.replace(part, "1 contract") else part
+    if (interval.matches(label)) return part.replaceFirst(label, englishLabel(label))
+    val normalized = part.replace('（', '(').replace('）', ')').replace("、", ", ")
+    val content = if ("1 张" in normalized) oneContract.replace(normalized, "1 contract") else normalized
     return words.replace(content) { match ->
         val translated = english[match.value] ?: return@replace match.value
         val before = content.getOrNull(match.range.first - 1)
@@ -72,6 +76,7 @@ private val english by lazy {
             }
         }
         populate(::addLabels)
+        addEnglishMessages(::addLabels)
     }
 }
 

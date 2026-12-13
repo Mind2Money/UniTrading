@@ -74,10 +74,11 @@ internal fun rememberOrderMarketSession(instrument: Instrument, market: MarketSn
 
 @Composable
 internal fun MarketSessionBadge(state: MarketSessionState) {
+    val language = LocalLanguage.current
     val colors = TradingColors
     val ink = if (state == MarketSessionState.OPEN) colors.Profit else colors.Muted
     Row(Modifier.background(ink.copy(alpha = .12f), RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 2.dp)
-        .testTag("chart-market-session").semantics { contentDescription = "市场状态：${state.label}" },
+        .testTag("chart-market-session").semantics { contentDescription = language.render("市场状态：${state.label}") },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Box(Modifier.size(if (state == MarketSessionState.OPEN) 6.dp else 10.dp, if (state == MarketSessionState.OPEN) 6.dp else 3.dp)
             .background(ink, RoundedCornerShape(50)))

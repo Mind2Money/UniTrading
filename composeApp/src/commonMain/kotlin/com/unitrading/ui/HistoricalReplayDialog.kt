@@ -198,6 +198,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     tradingDayDivider: TradingDayDividerSettings,
     displayZone: ChartTimeZone, selectDisplayZone: suspend (ChartTimeZone) -> Boolean,
     fullscreen: Boolean, onFullscreenChange: (Boolean) -> Unit, onDismiss: () -> Unit) {
+    val language = LocalLanguage.current
     val initialMark = initialBars[(initialBars.size - 100).coerceIn(0, initialBars.lastIndex)].takeIf { input.startTimeMs == null }
     val series = remember(input, initialBars) {
         val instruments = if (input.minuteWindows.isEmpty()) listOf(input.instrument) else input.instruments
@@ -1239,7 +1240,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             visible.lastOrNull()?.close else mark?.close ?: revealed.lastOrNull()?.close
                         val cellDraft = draftFor(instrument).request(ticketInstrument(instrument)).takeIf { draftSymbol == instrument.symbol }
                         val orderSymbol = instrument.replayOrderSymbol
-                        Box(cellModifier.testTag("replay-chart-$id").semantics { contentDescription = "回放 ${instrument.symbol} ${frame.label}" }.pointerInput(id) {
+                        Box(cellModifier.testTag("replay-chart-$id").semantics { contentDescription = language.render("回放 ${instrument.symbol} ${frame.label}") }.pointerInput(id) {
                             awaitPointerEventScope { while (true) { if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) activeChart = id } }
                         }) {
                             TradingChart(accountKey = "local-historical-replay-$recordId-$id", instrument = instrument,

@@ -126,6 +126,7 @@ internal fun WorkspaceTabStrip(
     onAdd: (() -> Unit)? = null, canAdd: Boolean = true, titleBarStyle: Boolean = false,
     guideAnchors: GuideAnchors? = null,
 ) {
+    val language = LocalLanguage.current
     val detach by rememberUpdatedState(onDetach)
     val reorder by rememberUpdatedState(onReorder)
     val currentTabs by rememberUpdatedState(tabs)
@@ -202,10 +203,10 @@ internal fun WorkspaceTabStrip(
                     indication = if (active) null else LocalIndication.current) { onSelect(tab.id) }.testTag("workspace-tab-${tab.id}")
                 .semantics {
                     customActions = listOfNotNull(
-                        CustomAccessibilityAction("向左移动 ${tab.symbol}") {
+                        CustomAccessibilityAction(language.render("向左移动 ${tab.symbol}")) {
                             reorder(currentTabs.map { it.id }.toMutableList().apply { add(index - 1, removeAt(index)) }); true
                         }.takeIf { index > 0 },
-                        CustomAccessibilityAction("向右移动 ${tab.symbol}") {
+                        CustomAccessibilityAction(language.render("向右移动 ${tab.symbol}")) {
                             reorder(currentTabs.map { it.id }.toMutableList().apply { add(index + 1, removeAt(index)) }); true
                         }.takeIf { index < tabs.lastIndex },
                     )

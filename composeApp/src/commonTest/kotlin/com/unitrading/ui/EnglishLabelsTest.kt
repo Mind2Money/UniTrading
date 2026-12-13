@@ -5,6 +5,32 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class EnglishLabelsTest {
+    @Test fun everyTourVariantHasEnglishTitlesAndCompleteInstructions() {
+        val flags = listOf(false, true)
+        val all = mutableListOf<GuideStep>()
+        for (tabs in flags) for (detached in flags) for (range in flags) for (tablet in flags) for (compact in flags)
+            all += workspaceGuideSteps(tabs, detached, range, tablet, compact)
+        all += replaySetupGuideSteps
+        all += replayGuideSteps
+        for (step in all.distinct()) for (source in listOf(step.title, step.text)) {
+            val result = UiLanguage.ENGLISH.render(source)
+            kotlin.test.assertTrue(result.isNotBlank() && result.none { it in '一'..'鿿' }, "$source -> $result")
+            assertEquals(source, UiLanguage.CHINESE.render(source))
+        }
+    }
+
+    @Test fun compositeCaptionsIncludeTheSelectedLanguageAndKeepValues() {
+        for ((zh, en) in mapOf(
+            "检查并模拟买入" to "Review simulated buy",
+            "拖动调整行情栏宽度" to "Drag to resize the watchlist",
+            "成交均价／委托价 6421.50" to "Average fill／Order price 6421.50",
+            "回放 · @NQ · 5分钟" to "Replay · @NQ · 5m",
+        )) {
+            assertEquals(en, UiLanguage.ENGLISH.render(zh))
+            assertEquals(zh, UiLanguage.CHINESE.render(zh))
+        }
+    }
+
     @Test fun orderRowsKeepPricesCountsAndShortcuts() {
         val examples = mapOf(
             "买入市价 1 张" to "Buy market 1 contract",
