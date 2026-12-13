@@ -1,30 +1,90 @@
-# Unreleased
+# v1.9.3
 
 ## 简体中文
 
-- Pine 按当前柱实际取得的低周期 K 线数量分配计算额度。多列数据和重复请求只计一次，跨周期计算共享总量和超时限制。重复设置相同绘图属性时跳过无效写入。
-- Pine 长历史计算会回收不再使用的数组、坐标、自定义对象和集合，实时更新只复制仍需保留的数组。单个数组可容纳 20,000 根历史及 256 根实时余量，所有数组仍合计最多 100,000 个元素。
-- 授权码页和交易账户登录页均可切换简体中文与英文。首次使用默认简体中文，语言选择与设置同步，并在重启后保留。
-- 回放设置固定提供 ES、NQ、GC、CL、MES、MNQ、MGC、MCL 八个品种。补齐英文界面的新手引导、图表、回放设置、登录和提示文字。
-- Tradovate 优先匹配当前图表的连续合约，后台匹配日线最多并发 4 路。每个连接的 REST 请求最小间隔调整为 100 毫秒，最多 8 个请求同时在途。
-- 桌面设置窗口固定为 780 dp 高，小屏自动收紧。切换分类或语言时窗口保持原位，长内容在窗口内滚动。平板设置弹窗、文字、图标和间距整体缩小约 10%，保留方便点按的触控区域。
-- 主界面导览新增“修改绑定合约”，介绍如何在行情自选列表中为 Tradovate 连续合约选择到期月份，以及修改对报价和新订单的影响。
-- 桌面设置每次显示一个分类。已保存的登录归入“账户与连接”，子账户风控和盈亏显示归入“交易”。优化了语言与盈亏单位选择、下单面板和整数合约快捷数量。英文回放设置将三种回撤类型简写为 Static、EOD 和 TDD。选择 Ticks 时，止损和止盈也显示相对入场的有符号跳数。报单仍使用实际价格，账户汇总仍显示金额。
-- 设置中的“外观与图表”可切换简体中文和 English，图表右键菜单同步切换。单笔持仓和回放浮盈亏可选金额或相对入场均价的 ticks。
-- 回放切换到较大步长后先补完当前 K 线。Tradovate 连续合约保留完整日线匹配和手动绑定，移除后台 5 分钟复核及疑似换月确认。
+## 相对 v1.9.2 的更新
+
+### Tradovate 合约匹配
+
+- 优先匹配当前图表，同时读取连续合约和候选月份的日线，最多并行 4 路。
+- 自动匹配和手动刷新都使用上一完整交易日的收盘价与成交量，遇到多个匹配月份再核对前一交易日。移除后台 5 分钟 K 线复核和疑似换月的额外确认，保留手动绑定、到期拦截和下单合约校验。
+- 每个连接的 REST 请求最小启动间隔从 **750 ms 缩短到 100 ms**，同时在途请求上限从 **4 个增至 8 个**。
+
+| 双品种离线测试 | v1.9.2 | 新版 | 变化 |
+|---|---:|---:|---:|
+| 当前图表 NQ 发出报价订阅 | 4,261 ms | 487 ms | 耗时减少 88.6% |
+| ES、NQ 均发出报价订阅 | 4,261 ms | 645 ms | 耗时减少 84.9% |
+| 首轮匹配及复核的历史请求 | 8 次日线 + 8 次 M5 | 8 次日线 | 减少 50% |
+
+连接就绪后按 ES、NQ 顺序加载自选列表，当前图表为 NQ，模拟历史回包延迟 120 ms。两版各测 7 次，取发出订阅请求的耗时中位数。
+
+### Pine 指标
+
+- **按实际读取的低周期 K 线分配计算额度。** 普通历史柱从 25,000 个计算单位起，每根低周期 K 线增加 320 个，单柱上限为 500,000。H2 读入 120 根 M1 时可用 63,400，H4 读入 240 根时可用 101,800。同一来源的重复读取和多列数据只计一次，无需低周期数据的指标不会因此加载 M1。
+- **减少长历史计算超限。** 单个数组容量从 5,000 增至 20,256 个元素，所有数组合计仍限 100,000 个元素。默认历史加载量不变。自动回收不再引用的对象，跳过未变化的绘图属性写入。整次计算共享 2.5 亿计算单位和 60 秒时限，保留取消和循环保护。
+
+| 离线对照 | v1.9.2 | 新版 | 变化 |
+|---|---:|---:|---:|
+| 内置指标完成计算 | 1,125 组 | 1,136 组 | 增加 11 组 |
+| 同一跨周期绘图脚本在 H2、H4 上完成计算 | 0 / 12 组 | 12 / 12 组 | 12 组均恢复绘图 |
+| 重复绘图时单次计算的线程内存分配量中位数 | 7.96 MB | 4.92 MB | 减少 38.2% |
+
+### 交易与回放
+
+- **盈亏可选金额或 Ticks。** 在「设置 → 交易」切换后，单笔持仓、回放浮盈亏及止损止盈（SL/TP）同步显示相对入场价的跳数。持仓以入场均价为基准，按多空方向计算，盈利为正、亏损为负，不乘手数。报单仍使用实际价格，账户汇总和风控仍按金额计算。
+- **桌面下单面板新增快捷数量。** 整数合约可快速选择 1、2、3、5、10 张，只显示符合当前数量限制的选项。
+- **回放切换到更大步长后，先补完当前 K 线。** 例如从 1 分钟回放的 10:02 切到每步 5 分钟，第一次单步只补完 10:00–10:05 这一根，之后每次推进一根。
+- 回放设置固定列出 ES、NQ、GC、CL、MES、MNQ、MGC、MCL 共 8 个品种。英文回撤类型显示为 Static、EOD、TDD。
+
+### 语言与设置
+
+- 首次使用默认简体中文。授权页、登录页和「设置 → 外观与图表」均可切换英文，重启后保留选择。图表右键菜单、新手引导、交易与回放界面同步切换。
+- 桌面设置按分类显示。「已保存的登录」归入「账户与连接」，「子账户风控」和「盈亏显示」归入「交易」。切换分类或语言时窗口保持原位，长内容在窗口内滚动。
+- 桌面设置固定为 **780 dp** 高，小屏自动收紧。平板弹窗、文字、图标和间距缩小约 **10%**，保留 48 dp 触控范围。在 1280 × 800 的模拟平板上，弹窗从 580 × 720 缩至 522 × 648，占用面积减少 **19%**。
+- 新手引导新增「修改绑定合约」，介绍如何在自选列表切换实际月份，以及切换对报价和新订单的影响。
 
 ## English
 
-- Pine scales each bar’s calculation allowance with the lower-timeframe bars actually available to the script. Repeated reads and tuple columns count once. Nested calculations share the work limit and deadline. Unchanged drawing properties no longer trigger writes.
-- Pine releases unused arrays, chart points, user-defined objects and collections during long calculations. Live updates copy only the arrays still needed. An array can now span 20,000 bars plus 256 live bars, with the shared 100,000-element limit unchanged.
-- Switch between Simplified Chinese and English on the activation and sign-in screens. The app starts in Simplified Chinese on first use and remembers your choice across screens and restarts.
-- Replay setup now lists ES, NQ, GC, CL, MES, MNQ, MGC and MCL in a fixed order. Added missing English text in guided tours, charts, replay setup, sign-in windows and messages.
-- Tradovate prioritizes the focused chart when matching continuous contracts. Matching can use up to four daily history requests at once. REST requests start at least 100 ms apart with up to eight in flight per connection.
-- The desktop settings dialog stays 780 dp tall and shrinks to fit smaller screens. It stays in place when switching categories or languages, and longer pages scroll inside it. On tablets, the dialog, text, icons and spacing are about 10% smaller, with generous touch targets.
-- The workspace tour now shows how to change the contract month for a Tradovate continuous symbol in the watchlist and explains how the choice affects quotes and new orders.
-- Desktop Settings shows one category at a time. Saved logins are under Accounts & connections. Trading includes sub-account risk and the P&L unit. Updated language and P&L selectors and added whole-contract shortcuts to the order ticket. English replay settings now label the drawdown options Static, EOD and TDD. In Ticks mode, SL and TP show the signed move from entry. Orders still use actual prices and account totals remain in money.
-- Choose Chinese or English under Appearance & charts, including chart context menus. Show individual open positions and replay P&L in money or signed ticks from average entry.
-- Larger replay steps finish the current candle first. Tradovate keeps completed daily matching and manual binding. Background five-minute checks and suspected rollover confirmation have been removed.
+## Changes since v1.9.2
+
+### Tradovate contract matching
+
+- The active chart takes priority. Up to four daily data requests can run in parallel for continuous contracts and candidate months.
+- Automatic matching and manual refresh use the last completed trading day's close and volume. If several months match, the previous trading day breaks the tie. Background five-minute checks and extra rollover confirmations have been removed. Manual binding, expiration checks and order contract validation remain in place.
+- The minimum interval between REST request starts per connection drops from **750 ms to 100 ms**. Up to **8 requests** can be in flight, up from 4.
+
+| Two-symbol offline test | v1.9.2 | This version | Change |
+|---|---:|---:|---:|
+| Quote subscription sent for the active NQ chart | 4,261 ms | 487 ms | 88.6% less time |
+| Quote subscriptions sent for both ES and NQ | 4,261 ms | 645 ms | 84.9% less time |
+| History requests for initial matching and verification | 8 daily + 8 M5 | 8 daily | 50% fewer |
+
+After the connection was ready, the watchlist loaded ES followed by NQ with NQ active. The simulated history response delay was 120 ms. Times are medians of seven runs per version.
+
+### Pine indicators
+
+- **Calculation limits follow the number of lower-timeframe bars actually read.** Each regular historical bar starts with 25,000 work units and gains 320 per lower-timeframe bar, up to 500,000. An H2 bar with 120 M1 bars gets 63,400 units. An H4 bar with 240 gets 101,800. Repeated reads and multiple columns from the same source count once. Indicators that do not need M1 data do not load it.
+- **Fewer limit errors on long histories.** The per-array limit increases from 5,000 to 20,256 elements. The combined limit remains 100,000, and the default history size is unchanged. Unreferenced objects are reclaimed and redundant drawing updates are skipped. Each calculation shares a 250 million unit limit and a 60-second deadline. Cancellation and loop safeguards remain active.
+
+| Offline comparison | v1.9.2 | This version | Change |
+|---|---:|---:|---:|
+| Built-in indicator cases completed | 1,125 | 1,136 | 11 more |
+| Same multi-timeframe drawing script on H2 and H4 | 0 / 12 | 12 / 12 | All 12 draw again |
+| Median thread allocation per calculation with repeated drawing | 7.96 MB | 4.92 MB | 38.2% less |
+
+### Trading and replay
+
+- **Choose cash or ticks for P&L** under Settings → Trading. Individual positions, replay P&L and SL/TP show signed ticks from entry. Positions use the average entry price and trade direction, with gains positive and losses negative, independent of quantity. Orders still use actual prices. Account totals and risk limits stay in cash.
+- **Desktop order tickets offer quick quantities** of 1, 2, 3, 5 and 10 contracts where whole contracts and current quantity limits allow.
+- **Switching to a larger replay step finishes the current bar first.** Switching from one-minute replay at 10:02 to five-minute steps completes the 10:00–10:05 bar on the next step. Each subsequent step advances one bar.
+- Replay settings list ES, NQ, GC, CL, MES, MNQ, MGC and MCL. English drawdown labels are Static, EOD and TDD.
+
+### Language and settings
+
+- Simplified Chinese is the default. Switch to English on the activation screen, at sign-in or in Settings → Appearance & Charts. The choice persists across restarts and applies to chart menus, onboarding, trading and replay.
+- Desktop settings show one category at a time. Saved logins are under Account & Connections. Sub-account risk controls and the P&L display are under Trading. Switching categories or languages keeps the dialog in place. Long pages scroll inside it.
+- The desktop dialog is **780 dp** high and adapts to smaller screens. Tablet dialogs, text, icons and spacing are about **10%** smaller while retaining 48 dp touch targets. On a simulated 1280 × 800 tablet, the dialog went from 580 × 720 to 522 × 648, a **19%** reduction in area.
+- The guided tour explains how to change the bound contract month in the watchlist and how this affects quotes and new orders.
 
 # v1.9.2
 
