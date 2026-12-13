@@ -40,6 +40,11 @@ internal class PineExecutionMetrics {
     var targetBars = 0L
     var checkpoints = 0L
     var targetEvaluations = 0L
+    var collections = 0L
+    var reclaimedHandles = 0L
+    var reclaimedElements = 0L
+    var copiedArrays = 0L
+    var copiedArrayElements = 0L
 }
 
 /** A single chart update owns the snapshots and all computed target expressions. No data is written to disk. */

@@ -5,7 +5,9 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.sqrt
 
-private const val MAX_ARRAY_SIZE = 5_000
+// An explicitly extended chart may keep one entry for every bar, including
+// the short live extension. All arrays still share the same element budget.
+private const val MAX_ARRAY_SIZE = MAX_PINE_EXTENDED_BARS + LIVE_HISTORY_HEADROOM
 private const val MAX_ARRAY_ELEMENTS = 100_000
 private const val MAX_ARRAY_ALLOCATIONS = 10_000
 private const val MAX_CACHED_LOCAL_SPLITS = 32
@@ -59,7 +61,7 @@ internal val pineArrayReaders = setOf(
 internal data class PineArraySlice(val parent: PineArray, val start: Int, val length: Int, val line: Int)
 
 internal class PineArray(val type: String, internal val values: MutableList<Any?>, val readOnly: Boolean = false,
-    val identity: Any = Any()) {
+    val identity: Any = Any(), val requested: Boolean = false) {
     private class Window(val parent: PineArray, val start: Int, var length: Int, val line: Int) : AbstractMutableList<Any?>() {
         override val size: Int get() = (parent.values.size - start).coerceIn(0, length)
         override fun get(index: Int): Any? = parent.values[start + checkedIndex(index)]
@@ -95,7 +97,7 @@ internal class PineArray(val type: String, internal val values: MutableList<Any?
     fun restoreSliceLength(length: Int) { window?.length = length }
 
     fun checkpoint(references: Map<PineArray, PineArray>): PineArray {
-        val slice = window ?: return PineArray(type, ArrayDeque(values), readOnly, identity)
+        val slice = window ?: return PineArray(type, ArrayDeque(values), readOnly, identity, requested)
         val parent = references[slice.parent] ?: slice.parent
         return PineArray(type, Window(parent, slice.start, slice.length, slice.line), readOnly, identity)
     }
@@ -110,7 +112,22 @@ internal class PineArrays(private val objects: PineObjects, private val version:
     private val allocated = mutableListOf<PineArray>()
     private val localSplits = mutableMapOf<Pair<String, String>, PineArray>()
 
-    fun checkpointBytes(): Long = allocations * 128L + elements * 32L + localSplits.values.sumOf { it.values.size * 32L }
+    val count get() = allocated.size
+    val elementCount get() = elements
+    val nearLimit get() = MAX_ARRAY_ALLOCATIONS - allocations < HANDLE_BATCH ||
+        8 * MAX_PINE_BARS - requestedAllocations < HANDLE_BATCH || MAX_ARRAY_ELEMENTS - elements < ELEMENT_BATCH
+    fun checkpointBytes(): Long = count * 128L + elements * 32L + localSplits.values.sumOf { it.values.size * 32L }
+
+    fun retain(live: Set<Any>) {
+        // Keep creation order so that a checkpoint always copies a parent before its slices.
+        allocated.removeAll { array ->
+            if (array in live) false else {
+                if (array.requested) requestedAllocations-- else allocations--
+                if (array.sliceState == null) elements -= array.values.size
+                true
+            }
+        }
+    }
 
     /** Preserve aliases while separating mutable array contents across realtime forks. */
     fun checkpoint(newObjects: PineObjects): Pair<PineArrays, Map<PineArray, PineArray>> {
@@ -182,7 +199,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         if (overLimit || elements + data.size > MAX_ARRAY_ELEMENTS)
             args.error("数组容量超过限制")
         elements += data.size; charge(data.size)
-        return PineArray(type, ArrayDeque(data)).also(allocated::add)
+        return PineArray(type, ArrayDeque(data), requested = requested).also(allocated::add)
     }
 
     fun call(name: String, args: PineArgs, charge: (Int) -> Unit, records: PineRecords, elementType: String? = null,

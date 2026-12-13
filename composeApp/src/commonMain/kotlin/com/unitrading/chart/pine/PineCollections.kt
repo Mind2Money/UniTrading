@@ -92,7 +92,19 @@ internal class PineCollections(private val objects: PineObjects) {
     private var nextId = 0
     private var elements = 0
 
-    fun checkpointBytes(): Long = (maps.size + matrices.size) * 128L + elements * 96L
+    val count get() = maps.size + matrices.size
+    val elementCount get() = elements
+    val nearLimit get() = MAX_COLLECTIONS - count < HANDLE_BATCH || MAX_COLLECTION_ELEMENTS - elements < ELEMENT_BATCH
+    fun checkpointBytes(): Long = count * 128L + elements * 96L
+
+    fun references(ref: PineMapRef): Collection<Any?> = maps.getValue(ref).values
+    fun references(ref: PineMatrixRef): List<Any?> = matrices.getValue(ref).values
+
+    fun retain(live: Set<Any>) {
+        maps.keys.retainAll(live)
+        matrices.keys.retainAll(live)
+        elements = maps.values.sumOf { it.size } + matrices.values.sumOf { it.values.size }
+    }
 
     fun loopRows(ref: PineMatrixRef, line: Int): Int =
         matrices[ref]?.rows ?: throw PineException("矩阵不存在", line)
