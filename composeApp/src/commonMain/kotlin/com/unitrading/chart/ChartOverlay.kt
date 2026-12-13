@@ -8,14 +8,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -199,7 +199,7 @@ private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, on
                 DropdownMenuItem(
                     text = {
                         Column {
-                            Text(candidate.symbol, style = type.titleSmall)
+                            androidx.compose.material3.Text(candidate.symbol, style = type.titleSmall)
                             Text("${candidate.name} · ${candidate.category}", style = type.bodySmall, color = colors.Muted)
                         }
                     },

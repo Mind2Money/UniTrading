@@ -10,6 +10,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -44,12 +46,12 @@ internal fun BrokerAccountChooser(
         Box(Modifier.padding(horizontal = 16.dp)) {
             OutlinedButton({ expanded = true }, Modifier.fillMaxWidth().testTag("broker-picker"), shape = MaterialTheme.shapes.small,
                 contentPadding = PaddingValues(start = 16.dp, end = 8.dp)) {
-                Text(names.login(plugin.descriptor), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                androidx.compose.material3.Text(names.login(plugin.descriptor), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Icon(AppIcons.ExpandMore, contentDescription = "选择交易商")
             }
             DropdownMenu(expanded, { expanded = false }) {
                 registry.plugins.forEach { broker ->
-                    DropdownMenuItem(text = { Text(names.login(broker.descriptor)) }, onClick = { expanded = false; onBroker(broker.descriptor.id) })
+                    DropdownMenuItem(text = { androidx.compose.material3.Text(names.login(broker.descriptor)) }, onClick = { expanded = false; onBroker(broker.descriptor.id) })
                 }
             }
         }
@@ -62,7 +64,7 @@ internal fun BrokerAccountChooser(
                     RadioButton(selected, onClick = null)
                     Column(Modifier.weight(1f)) {
                         val label = names.account(plugin.descriptor.id, account)
-                        Text(label, style = type.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        androidx.compose.material3.Text(label, style = type.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(listOfNotNull(account.name.takeIf { it != label }, account.id, account.currency).joinToString(" · "), color = TradingColors.Muted, style = type.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -295,7 +297,9 @@ internal fun TradeTerminal(
                             Text("入场 ${instrument.formatPrice(p.entryPrice)} · #${shortId(p.id)}", color = colors.Muted, style = type.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (!compact && orders.isEmpty()) Text(protection, color = colors.Muted, style = type.bodySmall)
-                        Text(pnl?.let { money(it, true) } ?: "—", style = type.titleMedium, color = colors.pnl(pnl))
+                        val result = if (LocalFloatingUnit.current == com.unitrading.app.FloatingUnit.TICKS)
+                            com.unitrading.chart.positionTicks(instrument, p, q) else pnl?.let { money(it, true) } ?: "—"
+                        Text(result, style = type.titleMedium, color = colors.pnl(pnl))
                         if (!compact) actions()
                     }
                     if (orders.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

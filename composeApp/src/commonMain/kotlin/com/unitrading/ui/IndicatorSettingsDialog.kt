@@ -6,6 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,6 +29,7 @@ import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.PineInputSpec
 import com.unitrading.chart.pine.PineInputAnchor
 import com.unitrading.chart.pine.pineChineseSetting
+import com.unitrading.app.UiLanguage
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 
@@ -205,7 +207,7 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
             }
         }
         editingColor?.let { line ->
-            ColorPicker("${pineChineseSetting(line)}颜色", parseHexColor(draft.colors[line]) ?: TradingColors.Accent, { editingColor = null }) { value ->
+            ColorPicker(if (LocalLanguage.current == UiLanguage.ENGLISH) "$line color" else "${pineChineseSetting(line)}颜色", parseHexColor(draft.colors[line]) ?: TradingColors.Accent, { editingColor = null }) { value ->
                 update(draft.copy(colors = draft.colors + (line to colorHex(value))))
                 editingColor = null
             }
@@ -260,7 +262,7 @@ private fun IndicatorEditor(
             draft.kind.lines.filterNot { it.histogram }.forEach { line ->
                 val lineStyle = draft.lineStyles[line.name] ?: IndicatorLineStyle()
                 Column(Modifier.fillMaxWidth().padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val lineTitle = pineChineseSetting(line.name)
+                    val lineTitle = if (LocalLanguage.current == UiLanguage.ENGLISH) line.name else pineChineseSetting(line.name)
                     ColorField("${lineTitle}颜色", draft.colors[line.name] ?: "", draft.colorValid(line.name), "选择${lineTitle}颜色",
                         "indicator-color-$index-${line.name}", Modifier.fillMaxWidth(), { onPickColor(line.name) },
                         { onChange(draft.copy(colors = draft.colors + (line.name to it.uppercase()))) })

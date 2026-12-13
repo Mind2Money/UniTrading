@@ -389,6 +389,33 @@ class AccountBracketsUiTest {
         assertEquals(OrderRequest("TESTZ6", Side.BUY, OrderKind.MARKET, 100, stopLoss = 548_025, takeProfit = 554_025), broker.placed.single())
     }
 
+    @Test fun settingsChangeTheLiveWorkspaceAndRightClickOrdersWithoutRestarting() =
+        runDesktopComposeUiTest(width = 1400, height = 900) {
+            val broker = OfflineOrderBroker()
+            val runtime = runtimeWith(broker, AccountBrackets(loss = 100_000_000))
+            desktop(runtime)
+            onNodeWithTag("open-settings").performClick()
+            onNodeWithTag("settings-language-CHINESE").performScrollTo().assertIsSelected()
+            onNodeWithTag("settings-language-ENGLISH").performScrollTo().performClick()
+            waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.language == UiLanguage.ENGLISH }
+            onNodeWithTag("settings-floating-MONEY").performScrollTo().assertIsSelected().assertTextContains("Money")
+            onNodeWithTag("settings-floating-TICKS").performClick()
+            waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.floatingUnit == FloatingUnit.TICKS }
+            onNodeWithTag("close-settings").performClick()
+            rightClickChart(549_000)
+            onNodeWithTag("plot-reset").assertTextEquals("Reset chart view", "Alt + R")
+            onNodeWithTag("plot-menu-BUY-LIMIT").assertTextEquals("Buy limit 1 contract @ 5490.00 · Attach on entry SL")
+            onNodeWithTag("plot-objects").assertTextEquals("Object tree")
+            onNodeWithTag("plot-settings").assertTextEquals("Settings").performClick()
+            onNodeWithTag("settings-language-CHINESE").performScrollTo().performClick()
+            waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.language == UiLanguage.CHINESE }
+            onNodeWithTag("settings-floating-TICKS").performScrollTo().assertIsSelected()
+            onNodeWithTag("close-settings").performClick()
+            rightClickChart(549_000)
+            onNodeWithTag("plot-menu-BUY-LIMIT").assertTextEquals("买入限价 1 张 @ 5490.00 · 开仓自动附加 SL")
+            assertTrue(broker.placed.isEmpty())
+        }
+
     @Test fun cashAmountsAreNamedWhereverAnOrderCanGoOutWithoutTheOrderForm() = runDesktopComposeUiTest(width = 1400, height = 900) {
         val broker = OfflineOrderBroker()
         val runtime = runtimeWith(broker, AccountBrackets(loss = 100_000_000))

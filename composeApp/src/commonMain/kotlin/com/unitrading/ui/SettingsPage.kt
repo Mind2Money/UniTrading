@@ -1,5 +1,7 @@
 package com.unitrading.ui
 
+import com.unitrading.app.UiLanguage
+import com.unitrading.app.FloatingUnit
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,6 +12,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -168,7 +172,7 @@ internal fun SettingsPage(
                     val status = if (localDemo) { if (paused) "模拟已暂停" else "模拟运行中" }
                         else if (!market.connected) "已断开" else if (ready) "已连接" else "交易未就绪"
                     ListItem(
-                        headlineContent = { Text(accountName ?: accountId) },
+                        headlineContent = { androidx.compose.material3.Text(accountName ?: accountId) },
                         supportingContent = {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(listOfNotNull(account?.name?.takeIf { it != accountName }, loginName, account?.currency).joinToString(" · "))
@@ -258,6 +262,18 @@ internal fun SettingsPage(
                 }
 
                 SettingsSection("外观与图表", GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-appearance-section")) {
+                    Text("语言 / Language", Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    SegmentedChoice(UiLanguage.entries, tradingPreferences.language,
+                        { if (it == UiLanguage.CHINESE) "简体中文" else "English" }, { "settings-language-${it.name}" },
+                        { language -> preferenceScope.launch { runtime.tradingPreferences.setLanguage(language) } },
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp), enabled = !savingTradingPreferences)
+                    Text("持仓浮盈亏", Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    SegmentedChoice(FloatingUnit.entries, tradingPreferences.floatingUnit,
+                        { if (it == FloatingUnit.MONEY) "金额" else "Ticks" }, { "settings-floating-${it.name}" },
+                        { unit -> preferenceScope.launch { runtime.tradingPreferences.setFloatingUnit(unit) } },
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp), enabled = !savingTradingPreferences)
+                    Text("按持仓均价计算跳数，不乘手数。账户汇总仍显示金额。", Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall, color = colors.Muted)
                     SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.Language, "settings-chart-timezone",
                         { chooseChartTimeZone = true }, navigates = true)
                     SettingsRow("Tradovate 图表 K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", AppIcons.Candlestick,

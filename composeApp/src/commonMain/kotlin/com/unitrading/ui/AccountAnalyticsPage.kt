@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -188,7 +190,7 @@ internal fun AccountAnalyticsPage(account: AccountInfo, trades: List<ClosedTrade
                     Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f)) {
                             Text(trade.symbol, fontWeight = FontWeight.SemiBold)
-                            Text(name, color = colors.Muted, style = MaterialTheme.typography.labelSmall)
+                            androidx.compose.material3.Text(name, color = colors.Muted, style = MaterialTheme.typography.labelSmall)
                             Text(kotlin.time.Instant.fromEpochMilliseconds(trade.closedAtMs).toLocalDateTime(zone).toString().replace('T', ' ').take(19), color = colors.Muted, style = MaterialTheme.typography.labelSmall)
                         }
                         Text(trade.netPnlMicros?.let { money(it, true) } ?: "待确认", color = colors.pnl(trade.netPnlMicros))

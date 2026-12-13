@@ -4,6 +4,18 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class TradingPreferencesTest {
+    @Test fun displaySettingsMigrateAndDoNotChangeTradingPermissions() = runTest {
+        val store = MemorySnapshotStore().apply { write(TradingPreferencesController.KEY, """{"tradeSounds":false}""") }
+        val controller = TradingPreferencesController(store)
+        val initial = controller.preferences.value
+        assertEquals(UiLanguage.CHINESE, initial.language)
+        assertEquals(FloatingUnit.MONEY, initial.floatingUnit)
+        assertTrue(controller.setLanguage(UiLanguage.ENGLISH))
+        assertTrue(controller.setFloatingUnit(FloatingUnit.TICKS))
+        assertEquals(initial.copy(language = UiLanguage.ENGLISH, floatingUnit = FloatingUnit.TICKS),
+            TradingPreferencesController(store).preferences.value)
+    }
+
     @Test fun workspaceAndReplayGuidesAreSavedIndependently() = runTest {
         val store = MemorySnapshotStore().apply { write(TradingPreferencesController.KEY, """{"skipConfirmation":true}""") }
         val controller = TradingPreferencesController(store)

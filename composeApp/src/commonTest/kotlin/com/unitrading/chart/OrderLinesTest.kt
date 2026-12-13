@@ -25,6 +25,27 @@ class OrderLinesTest {
     private fun OrderLine.closeAction() = cells.singleOrNull { it.kind == CellKind.CLOSE }?.action
     private fun OrderLine.closeHint() = cells.single { it.kind == CellKind.CLOSE }.hint
 
+    @Test fun signedTicksUseTheExitSideAndIgnoreSizeAndFees() {
+        val q = Quote(5_500_500_000, 5_500_750_000, 0)
+        for (size in listOf(100L, 300L)) {
+            val long = bare.copy(lotsHundredths = size)
+            val short = long.copy(side = Side.SELL)
+            assertEquals("+2 ticks", positionTicks(mes, long, q))
+            assertEquals("-3 ticks", positionTicks(mes, short, q))
+            assertEquals("+1.5 ticks", positionTicks(mes, short.copy(entryPrice = q.ask + 375_000), q))
+            assertEquals("0 ticks", positionTicks(mes, long.copy(entryPrice = q.bid), q))
+            assertEquals("—", positionTicks(mes, long, null))
+            val lines = orderLines(mes, listOf(long, short), null, emptyList(), null, null, null, null, all, q,
+                floatingUnit = com.unitrading.app.FloatingUnit.TICKS)
+            assertEquals(listOf("+2 ticks", "-3 ticks"), lines.map { it.texts()[1] })
+            assertEquals(positionPnl(mes, long, q), lines.first().pnl)
+        }
+        val replay = bare.copy(lotsHundredths = 200)
+        val line = orderLines(mes, listOf(replay), null, emptyList(), null, null, null, null, all, q,
+            positionPnlOverride = { _, _ -> -1_250_000L }, floatingUnit = com.unitrading.app.FloatingUnit.TICKS)
+        assertEquals("-0.5 ticks", line.single().texts()[1])
+    }
+
     @Test fun replayPositionLinesUseExactCostForGrossAndProtectionEstimates() {
         val position = bare.copy(lotsHundredths = 200, stopLoss = 5_490_000_000, takeProfit = 5_510_000_000, feesKnown = true)
         val quote = Quote(5_505_000_000, 5_505_250_000, 0)

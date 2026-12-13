@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -38,7 +40,7 @@ internal fun TabletAccountMenu(registry: BrokerRegistry, plugin: BrokerPlugin, a
             colors = ButtonDefaults.textButtonColors(containerColor = TradingColors.Surface),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
             Column(Modifier.weight(1f)) {
-                Text(names.login(plugin.descriptor), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                androidx.compose.material3.Text(names.login(plugin.descriptor), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
                 Text(account?.let { names.account(plugin.descriptor.id, it) } ?: "选择子账户", maxLines = 1,
                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)

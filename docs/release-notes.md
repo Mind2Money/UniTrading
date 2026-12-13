@@ -1,3 +1,15 @@
+# Unreleased
+
+## 简体中文
+
+- 设置中的“外观与图表”可切换简体中文和 English，图表右键菜单同步切换。单笔持仓和回放浮盈亏可选金额或相对入场均价的 ticks。
+- 回放切换到较大步长后先补完当前 K 线。Tradovate 连续合约保留完整日线匹配和手动绑定，移除后台 5 分钟复核及疑似换月确认。
+
+## English
+
+- Choose Chinese or English under Appearance & charts, including chart context menus. Show individual open positions and replay P&L in money or signed ticks from average entry.
+- Larger replay steps finish the current candle first. Tradovate keeps completed daily matching and manual binding. Background five-minute checks and suspected rollover confirmation have been removed.
+
 # v1.9.2
 
 ## 简体中文

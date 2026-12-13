@@ -2,6 +2,8 @@ package com.unitrading.chart
 
 import androidx.compose.ui.input.key.Key
 import com.unitrading.app.TradingKeys
+import com.unitrading.app.FloatingUnit
+import kotlin.math.roundToLong
 import com.unitrading.broker.*
 import com.unitrading.ui.estimatedExitPnl
 import com.unitrading.ui.label
@@ -115,6 +117,22 @@ private fun orderTitle(order: PendingOrder) = when (order.role) {
     OrderRole.UNRESOLVED -> LineCell(CellKind.TITLE, "待确认")
 }
 
+/** Price movement per contract. Replay supplies gross P&L computed from the unrounded fill cost. */
+internal fun positionTicks(instrument: Instrument, position: Position, quote: Quote?, replayGross: Long? = null): String {
+    if (instrument.tickSize <= 0 || quote == null) return "—"
+    val ticks = if (replayGross != null) {
+        if (instrument.tickValueMicrosPerLot <= 0 || position.lotsHundredths <= 0) return "—"
+        replayGross.toDouble() / instrument.tickValueMicrosPerLot * 100 / position.lotsHundredths
+    } else {
+        val move = if (position.side == Side.BUY) quote.bid.toDouble() - position.entryPrice
+            else position.entryPrice.toDouble() - quote.ask
+        move / instrument.tickSize
+    }
+    val hundredths = (ticks * 100).roundToLong()
+    val value = formatFixed(hundredths, 2).trimEnd('0').trimEnd('.')
+    return (if (hundredths > 0) "+" else "") + value + " ticks"
+}
+
 private fun cancelHint(instrument: Instrument, order: PendingOrder) =
     if (order.isProtection) "撤销${protectionName(order.role == OrderRole.STOP_LOSS)} #${shortId(order.id)}"
     else "撤单 ${order.request.side.label()}${order.request.kind.label()} ${instrument.formatQuantity(order.request.lotsHundredths)} ${instrument.quantityUnit} #${shortId(order.id)}"
@@ -138,13 +156,19 @@ internal fun orderLines(
     quote: Quote? = null,
     positionPnlOverride: ((Position, Quote) -> Long?)? = null,
     positionExitPnlOverride: ((Position, Long, Long) -> Long?)? = null,
+    floatingUnit: FloatingUnit = FloatingUnit.MONEY,
 ): List<OrderLine> = buildList {
     val moving = drag?.line
     if (options.showPositions) {
         positions.forEach { p ->
             val pnl = quote?.let { if (positionPnlOverride != null) positionPnlOverride(p, it) else positionPnl(instrument, p, it) }
+            val result = when {
+                floatingUnit == FloatingUnit.MONEY -> resultLabel(pnl, true)
+                positionPnlOverride != null && pnl == null -> "—"
+                else -> positionTicks(instrument, p, quote, pnl.takeIf { positionPnlOverride != null })
+            }
             val canAdd = options.addPositionProtection && p.protectionEditable
-            add(OrderLine(p.entryPrice, listOf(LineCell(CellKind.TITLE, p.side.label()), LineCell(CellKind.RESULT, resultLabel(pnl, true))) +
+            add(OrderLine(p.entryPrice, listOf(LineCell(CellKind.TITLE, p.side.label()), LineCell(CellKind.RESULT, result)) +
                 addButtons(EditableLine.Protection(p, false, p.entryPrice).takeIf { canAdd && p.takeProfit == null }, EditableLine.Protection(p, true, p.entryPrice).takeIf { canAdd && p.stopLoss == null }) +
                 LineCell(CellKind.VALUE, instrument.formatQuantity(p.lotsHundredths)) +
                 LineCell(CellKind.CLOSE, action = LineAction.ClosePosition(p), hint = "平仓 ${p.side.label()} ${instrument.formatQuantity(p.lotsHundredths)} ${instrument.quantityUnit} #${shortId(p.id)}"),

@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -162,7 +164,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     /** The notice of [failure]. One shows at a time, so they share an id, below zero where no other notice has one. */
     fun failureNotice(failure: FlattenFailure) = TradingNotice(-1, aliases.account(failure.login, failure.account) +
         (if (failure.interrupted) " 自动平仓被中断，结果待核对" else " 自动平仓未完成") + "，请检查券商持仓和挂单。", NoticeTone.ATTENTION, persistent = true)
-    CompositionLocalProvider(LocalAccountAliases provides aliases) {
+    val display by runtime.tradingPreferences.preferences.collectAsState()
+    CompositionLocalProvider(LocalAccountAliases provides aliases, LocalLanguage provides display.language,
+        LocalFloatingUnit provides display.floatingUnit) {
     TradingTheme(theme) {
         // The account toolbar can leave composition when the IME opens or the layout changes.
         // Keep the editor here so it survives that transition on both mobile platforms.

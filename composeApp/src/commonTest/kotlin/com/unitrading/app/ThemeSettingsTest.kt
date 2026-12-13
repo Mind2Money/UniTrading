@@ -54,7 +54,7 @@ class ThemeSettingsTest {
         val runtime = TradingRuntime(store)
         // The analytics cache is read in the background to trim it; a broken one is left as it is.
         runtime.analyticsTrim.join()
-        assertEquals(listOf("theme-v1", "analytics-trades-v1"), reads)
+        assertEquals(listOf(CandleCacheSettings.KEY, "theme-v1", "analytics-trades-v1"), reads)
         assertNull(runtime.startupError.value)
         assertNotNull(runtime.theme.error.value)
     }

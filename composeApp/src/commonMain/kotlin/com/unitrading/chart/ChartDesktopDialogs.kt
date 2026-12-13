@@ -3,6 +3,7 @@ package com.unitrading.chart
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -111,7 +112,7 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             templates.forEach { template ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(template.name, modifier = Modifier.weight(1f))
+                    androidx.compose.material3.Text(template.name, modifier = Modifier.weight(1f))
                     TextButton(onClick = { onApply(template); onDismiss() }, enabled = !busy, modifier = Modifier.testTag("chart-template-apply-${template.name}")) { Text("应用") }
                     TextButton(onClick = { scope.launch { busy = true; try { controller.delete(template.name) } finally { busy = false } } }, enabled = !busy) { Text("删除") }
                 }

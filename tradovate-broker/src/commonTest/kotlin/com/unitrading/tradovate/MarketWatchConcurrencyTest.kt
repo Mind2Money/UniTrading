@@ -13,7 +13,7 @@ class MarketWatchConcurrencyTest {
         var now = timestamp("2026-12-29T12:00Z")!!
         val roots = if (includePriceProducts) listOf("MGC", "MCL") else if (includeThirdProduct) listOf("MES", "MNQ", "RTY") else listOf("MES", "MNQ")
         val quoteSubscriptions = mutableSetOf<String>()
-        val closedBarRequests = mutableListOf<String>()
+        val dailyRequests = mutableListOf<String>()
         val activeCharts = mutableSetOf<Long>()
         val contracts = roots.flatMapIndexed { index, root ->
             listOf("Z6", "H7", "M7").mapIndexed { month, suffix ->
@@ -86,26 +86,17 @@ class MarketWatchConcurrencyTest {
                             val range = body["timeRange"]!!.jsonObject
                             val start = requireNotNull(range.str("asFarAsTimestamp")?.let(::timestamp))
                             val daily = description.str("underlyingType") == "DailyBar"
-                            if (!daily) {
-                                assertEquals(5L, description.long("elementSize"))
-                                assertEquals(start + 599_999L, range.str("closestTimestamp")?.let(::timestamp))
-                                closedBarRequests.add(symbol)
-                            }
+                            assertTrue(daily, "Matching a watch list must not schedule intraday reviews")
+                            dailyRequests.add(symbol)
                             val id = ++nextChart
                             activeCharts.add(id)
                             val alias = symbol.startsWith("@")
                             val root = if (alias) symbol.removePrefix("@") else roots.first { symbol.startsWith(it) }
                             val base = 5500 + roots.indexOf(root) * 100 +
                                 if (alias || symbol.endsWith("Z6")) 0 else if (symbol.endsWith("H7")) 10 else 20
-                            val bars = if (daily) {
-                                val time = kotlin.time.Instant.fromEpochMilliseconds(start)
-                                val volume = if (alias || symbol.endsWith("Z6")) 1000 else 10
-                                """{"timestamp":"$time","open":$base,"high":$base,"low":$base,"close":$base,"upVolume":$volume,"downVolume":0}"""
-                            } else (0..1).joinToString(",") { index ->
-                                val time = kotlin.time.Instant.fromEpochMilliseconds(start + index * 300_000L)
-                                val price = base + index * 0.25
-                                """{"timestamp":"$time","open":$price,"high":$price,"low":$price,"close":$price}"""
-                            }
+                            val time = kotlin.time.Instant.fromEpochMilliseconds(start)
+                            val volume = if (alias || symbol.endsWith("Z6")) 1000 else 10
+                            val bars = """{"timestamp":"$time","open":$base,"high":$base,"low":$base,"close":$base,"upVolume":$volume,"downVolume":0}"""
                             delegate.market.queue.send("""a[{"s":200,"i":${parts[1]},"d":{"historicalId":$id,"realtimeId":$id,"mode":"RealTime"}}]""")
                             delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":$id,"s":"db","bars":[$bars]},{"id":$id,"eoh":true}]}}]""")
                         }
@@ -138,7 +129,7 @@ class MarketWatchConcurrencyTest {
         assertEquals(setOf("MGC", "MCL"), wire.mappingRequests.keys, "Both products can discover months concurrently")
         wire.mappingGates.values.forEach { it.complete(Unit) }
         advanceTimeBy(20_000); runCurrent()
-        assertEquals(setOf("@MGC", "@MCL"), wire.closedBarRequests.filter { it.startsWith("@") }.toSet())
+        assertEquals(setOf("@MGC", "@MCL"), wire.dailyRequests.filter { it.startsWith("@") }.toSet())
         assertEquals(setOf("MGCZ6", "MCLZ6"), wire.quoteSubscriptions)
         assertTrue(wire.activeCharts.isEmpty(), "Historical matching subscriptions are retired")
         assertEquals("MGCZ6", broker.instruments.single { it.symbol == "@MGC" }.executionSymbol)
@@ -154,7 +145,7 @@ class MarketWatchConcurrencyTest {
         assertEquals(setOf("MES", "MNQ"), wire.mappingRequests.keys, "Both products can discover months concurrently")
         wire.mappingGates.values.forEach { it.complete(Unit) }
         advanceTimeBy(20_000); runCurrent()
-        assertEquals(setOf("@MES", "@MNQ"), wire.closedBarRequests.filter { it.startsWith("@") }.toSet())
+        assertEquals(setOf("@MES", "@MNQ"), wire.dailyRequests.filter { it.startsWith("@") }.toSet())
         assertEquals(setOf("MESZ6", "MNQZ6"), wire.quoteSubscriptions)
         assertTrue(wire.activeCharts.isEmpty(), "Historical matching subscriptions are retired")
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)

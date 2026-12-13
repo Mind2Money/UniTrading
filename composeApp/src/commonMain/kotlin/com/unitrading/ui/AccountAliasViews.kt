@@ -3,6 +3,8 @@ package com.unitrading.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -45,7 +47,7 @@ internal fun AliasDialog(edit: AliasEdit, onDone: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("原名：${edit.original}", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
                 OutlinedTextField(text, { if (it.length <= AccountAliases.MAX_LENGTH) text = it }, Modifier.fillMaxWidth().testTag("alias-field"),
-                    label = { Text("别名") }, placeholder = { Text(edit.original) }, singleLine = true,
+                    label = { Text("别名") }, placeholder = { androidx.compose.material3.Text(edit.original) }, singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { save(text) }))
                 Text("只保存在本机，留空即恢复原名。", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
                 failure?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = TradingColors.Loss) }

@@ -13,14 +13,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.*
@@ -314,7 +314,7 @@ internal fun RailToggle(icon: ImageVector, name: String, tag: String, open: Bool
             Modifier.testTag(tag).semantics {
                 toggleableState = if (open) ToggleableState.On else ToggleableState.Off
                 stateDescription = if (open) "已展开" else "已收起"
-            }, enabled = enabled, label = { Text(name, maxLines = 1) }, alwaysShowLabel = true)
+            }, enabled = enabled, label = { androidx.compose.material3.Text(name, maxLines = 1) }, alwaysShowLabel = true)
     }
 }
 
