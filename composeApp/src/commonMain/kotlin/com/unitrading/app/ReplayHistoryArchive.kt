@@ -5,7 +5,7 @@ import com.unitrading.broker.CandleHistorySpan
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
 
-private val replayArchiveProducts = setOf("ES", "NQ", "GC", "CL", "MES", "MNQ", "MGC", "MCL")
+internal val replayArchiveProducts = listOf("ES", "NQ", "GC", "CL", "MES", "MNQ", "MGC", "MCL")
 
 /** A dated contract is a different series from the continuous history in an archive. */
 internal fun replayArchiveProduct(symbol: String): String? =

@@ -10,6 +10,21 @@ private fun flowMessage(build: ProtoWriter.() -> Unit) = decodeProto(ProtoWriter
 class RithmicOrderFlowTest {
     private val spec = RithmicSpec(Instrument("MESZ6", "MES", "CME", 2, 25, 1_250_000), "CME", PriceScale(2), "MES", null)
 
+    @Test fun depthOnlyUpdatesShareTheTapeUntilAnotherTradeOrReset() {
+        val flow = RithmicOrderFlow()
+        flow.reset("MESZ6", "test")
+        flow.trade(550000, 7, 100, RithmicEnums.BUY)
+        val initial = flow.snapshot(true)
+        flow.bbo(550000, 2, 550025, 10)
+        assertSame(initial.trades, flow.snapshot(true).trades)
+        flow.trade(550025, 5, 200, RithmicEnums.SELL)
+        val next = flow.snapshot(true)
+        flow.reset("MESH7", "switch")
+        assertTrue(flow.snapshot(true).trades.isEmpty())
+        assertEquals(listOf(7L), initial.trades.map { it.size })
+        assertEquals(listOf(7L, 5L), next.trades.map { it.size })
+    }
+
     @Test fun tapePreservesUnknownAggressorsAndBoundsTheContiguousWindow() {
         val flow = RithmicOrderFlow()
         flow.reset("MESZ6", "test")
@@ -110,12 +125,40 @@ class RithmicOrderFlowTest {
         return RithmicBroker(credentials, server, backgroundScope, { FAKE_TIME }).also { it.connect() }
     }
 
-    private fun FakeRithmicServer.pushTrade(symbol: String = "MESZ6", size: Int = 3, side: Int? = RithmicEnums.BUY, snapshot: Boolean = false) {
+    private fun FakeRithmicServer.pushTrade(symbol: String = "MESZ6", size: Int = 3, side: Int? = RithmicEnums.BUY, snapshot: Boolean = false, price: Double = 5500.25) {
         plant(RithmicEnums.INFRA_TICKER).push {
             int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, symbol)
-            double(Rf.TRADE_PRICE, 5500.25); int32(Rf.TRADE_SIZE, size); int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt())
+            double(Rf.TRADE_PRICE, price); int32(Rf.TRADE_SIZE, size); int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt())
             side?.let { int32(Rf.TRANSACTION_TYPE, it) }; bool(Rf.IS_SNAPSHOT, snapshot)
         }
+    }
+
+    @Test fun tickerToFootprintUsesExchangePrintsEvenWithoutDepth() = runTest {
+        val server = FakeRithmicServer().apply { denyDepth = true }
+        val broker = connected(server)
+        assertTrue(broker.providesTradeTape)
+        broker.watchOrderFlow("MESZ6")
+        runCurrent()
+        server.pushTrade(size = 100, snapshot = true)
+        server.pushTrade(size = 2, side = RithmicEnums.SELL, price = 5500.0)
+        server.pushTrade(size = 6)
+        server.pushTrade(size = 2, side = null)
+        runCurrent()
+        advanceTimeBy(101)
+        runCurrent()
+        val snapshot = broker.orderFlow.value
+        assertEquals(DepthStatus.UNAVAILABLE, snapshot.depthStatus)
+        val bar = analyzeOrderFlow(snapshot.trades, Timeframe.M1, 1, spec.instrument.tickSize).bars.single()
+        assertEquals(10L, bar.totalVolume)
+        assertEquals(550000L, bar.candle.open)
+        assertEquals(550025L, bar.candle.close)
+        assertEquals(550025L, bar.pointOfControl.price)
+        assertEquals(-.5, bar.imbalance(0))
+        assertEquals(4L, bar.delta)
+        assertEquals(4L, bar.cumulativeDelta)
+        assertEquals(40.0, bar.deltaPercent)
+        broker.watchOrderFlow(null)
+        runCurrent()
     }
 
     @Test fun brokerCollectsTapeWithoutAChartAndStopsWhenUnwatched() = runTest {

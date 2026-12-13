@@ -150,8 +150,8 @@ final class TradovateWebLogin: UIViewController, WKScriptMessageHandler, WKNavig
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Tradovate \(environment)"
-        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "取消", style: .plain, target: self, action: #selector(cancel))
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "返回", style: .done, target: self, action: #selector(done))
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: bridge.englishInterface ? "Cancel" : "取消", style: .plain, target: self, action: #selector(cancel))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: bridge.englishInterface ? "Return" : "返回", style: .done, target: self, action: #selector(done))
         navigationItem.rightBarButtonItem?.isEnabled = false
         let configuration = WKWebViewConfiguration()
         // Authentication cookies never cross login attempts; the app persists the returned session in Keychain.
@@ -177,7 +177,7 @@ final class TradovateWebLogin: UIViewController, WKScriptMessageHandler, WKNavig
               let payload = message.body as? String, payload.utf8.count <= 131072 else { return }
         if bridge.accept(message: payload, origin: "https://trader.tradovate.com", isMainFrame: true), !captured {
             captured = true
-            title = "登录成功，正在返回"
+            title = bridge.englishInterface ? "Signed in. Returning…" : "登录成功，正在返回"
             navigationItem.rightBarButtonItem?.isEnabled = true
             let item = DispatchWorkItem { [weak self] in self?.done() }
             automaticReturn = item

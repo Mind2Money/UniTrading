@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -94,7 +96,7 @@ internal fun RithmicConnectionDialog(
                     val available = (systems + commonRithmicSystems).map { it.trim() }.filter { it.isNotEmpty() && !it.equals("Rithmic Test", true) }
                         .distinctBy { it.lowercase() }
                     available.filter { it.contains(systemSearch.trim(), ignoreCase = true) }.forEach { name ->
-                        DropdownMenuItem(text = { Text(name) }, onClick = { systemName = name; systemMenu = false; error = null },
+                        DropdownMenuItem(text = { androidx.compose.material3.Text(name) }, onClick = { systemName = name; systemMenu = false; error = null },
                             modifier = Modifier.testTag("rithmic-system-option-$name"))
                     }
                     val custom = systemSearch.trim()

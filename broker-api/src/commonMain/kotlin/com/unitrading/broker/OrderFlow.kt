@@ -1,5 +1,7 @@
 package com.unitrading.broker
 
+const val ORDER_FLOW_TRADE_LIMIT = 20_000
+
 /** Exchange-reported contracts, independent of this user's account fills. Null side means unknown. */
 data class MarketTrade(val timeMs: Long, val price: Long, val size: Long, val aggressor: Side? = null)
 

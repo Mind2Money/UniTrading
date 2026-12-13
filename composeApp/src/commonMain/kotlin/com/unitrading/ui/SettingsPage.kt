@@ -1,6 +1,12 @@
 package com.unitrading.ui
 
+import com.unitrading.app.UiLanguage
+import com.unitrading.app.FloatingUnit
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -10,6 +16,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -73,7 +81,8 @@ internal fun SettingsPage(
     showReplayCache: Boolean = false,
     onWorkspaceGuide: (() -> Unit)? = null,
     onReplayGuide: (() -> Unit)? = null,
-) {
+) = DesktopPanelTheme {
+    val language = LocalLanguage.current
     val colors = TradingColors
     val scheme = MaterialTheme.colorScheme
     val theme by runtime.theme.settings.collectAsState()
@@ -104,7 +113,6 @@ internal fun SettingsPage(
     val accountName = account?.let { names.account(plugin.descriptor.id, it) }
     val tradingChild = account?.takeUnless { it.readOnly }
     var accountsExpanded by rememberSaveable { mutableStateOf(false) }
-    val scroll = rememberScrollState()
     var chooseOrderLayout by remember { mutableStateOf(false) }
     val orderLayout = tradingPreferences.orderPanelLayout.forScreen(phone)
     var chooseChartTimeZone by remember { mutableStateOf(false) }
@@ -128,19 +136,19 @@ internal fun SettingsPage(
     var clearingCandles by remember { mutableStateOf(false) }
 
     val showRisk = riskUnreadable || tradingChild != null
-    val settingsGuideSteps = if (showSettingsGuide) buildList {
+    val settingsGuideSteps = buildList {
         add(settingsGuideStep("账户与连接", "添加或重新连接 Tradovate、Rithmic，查看当前登录与子账户状态。", GuideTarget.SETTINGS_ACCOUNT))
+        if (runtime.savedLogins.available) add(settingsGuideStep("已保存的登录", "查看和管理本机保存的账户登录。", GuideTarget.SETTINGS_LOGINS))
         add(settingsGuideStep("交易", if (phone) "管理交易确认与成交音效。" else "管理交易确认、键盘快捷键与成交音效。", GuideTarget.SETTINGS_TRADING))
         if (showRisk) add(settingsGuideStep("子账户风控", "查看并管理所选子账户的风控规则。", GuideTarget.SETTINGS_RISK))
         add(settingsGuideStep("外观与图表", "更改主题、图表时区、水印和交易日分割线。可管理 Tradovate 图表 K 线缓存。" +
             if (showReplayCache) "回放 K 线缓存有独立的保留和清理设置。" else "", GuideTarget.SETTINGS_APPEARANCE))
         if (showDesktopExitSetting) add(settingsGuideStep("保存布局", "选择退出时是否保存窗口与图表布局。", GuideTarget.SETTINGS_LAYOUT))
         if (notificationsAvailable) add(settingsGuideStep("通知", "管理持仓盈亏通知。", GuideTarget.SETTINGS_NOTIFICATIONS))
-        if (runtime.savedLogins.available) add(settingsGuideStep("已保存的登录", "查看和管理本机保存的账户登录。", GuideTarget.SETTINGS_LOGINS))
         if (localDemo) add(settingsGuideStep("本地模拟", "暂停或继续模拟行情，或按需重置本地模拟账户。", GuideTarget.SETTINGS_DEMO))
         if (updates != null) add(settingsGuideStep("关于与更新", "查看当前版本、检查更新和管理启动时自动检查。", GuideTarget.SETTINGS_UPDATES))
         add(settingsGuideStep("其他", "查看活动记录，也可在这里重看主界面、设置和回放导览。", GuideTarget.SETTINGS_OTHER))
-    } else emptyList()
+    }
     InterfaceGuideHost(showSettingsGuide, settingsGuideSteps, "settings-guide-details", ::finishSettingsGuide, modifier) {
         Column(Modifier.background(colors.Surface).testTag("settings-page")) {
             PageTopBar("设置", actions = {
@@ -161,14 +169,17 @@ internal fun SettingsPage(
                     }
                 }
             }
-            Column(Modifier.weight(1f).verticalScroll(scroll).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            tradingPreferencesError?.let {
+                Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("trading-preferences-error"),
+                    color = colors.Loss, style = MaterialTheme.typography.bodySmall)
+            }
+            SettingsLayout(settingsGuideSteps, onClose != null, Modifier.weight(1f, fill = !desktopPanel || onClose == null)) {
                 SettingsSection("账户与连接", GuideTarget.SETTINGS_ACCOUNT) {
                     val ready = market.connected && market.tradingReady
                     val status = if (localDemo) { if (paused) "模拟已暂停" else "模拟运行中" }
                         else if (!market.connected) "已断开" else if (ready) "已连接" else "交易未就绪"
                     ListItem(
-                        headlineContent = { Text(accountName ?: accountId) },
+                        headlineContent = { androidx.compose.material3.Text(accountName ?: accountId) },
                         supportingContent = {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(listOfNotNull(account?.name?.takeIf { it != accountName }, loginName, account?.currency).joinToString(" · "))
@@ -181,7 +192,7 @@ internal fun SettingsPage(
                         leadingContent = { Icon(AppIcons.AccountCircle, contentDescription = null, Modifier.size(32.dp), tint = scheme.primary) },
                         trailingContent = { Icon(if (accountsExpanded) AppIcons.ExpandLess else AppIcons.ExpandMore, contentDescription = null) },
                         modifier = Modifier.clickable(role = Role.Button) { accountsExpanded = !accountsExpanded }
-                            .semantics { stateDescription = if (accountsExpanded) "已展开账户列表" else "已收起账户列表" }.testTag("settings-account"),
+                            .semantics { stateDescription = language.render(if (accountsExpanded) "已展开账户列表" else "已收起账户列表") }.testTag("settings-account"),
                         colors = settingsRowColors(),
                     )
                     if (accountsExpanded) BrokerAccountChooser(runtime.registry, plugin, accountId, onBroker, { onAccount(it); accountsExpanded = false })
@@ -194,7 +205,11 @@ internal fun SettingsPage(
                     if (!localDemo) SettingsRow("断开 $loginName", if (loginSaved) "断开当前连接，保留本机登录" else "断开当前连接；这个登录未保存，本机分析缓存一并清除", AppIcons.Logout, "settings-disconnect", onDisconnect, destructive = true)
                 }
 
-                SettingsSection("交易", GuideTarget.SETTINGS_TRADING) {
+                if (runtime.savedLogins.available) SettingsSection("已保存的登录", GuideTarget.SETTINGS_LOGINS) {
+                    SavedLoginControls(runtime, grouped = true, onForgotten = onForgotten)
+                }
+
+                SettingsSection("交易", GuideTarget.SETTINGS_TRADING, Modifier.testTag("settings-trading-section")) {
                     if (showOrderLayout) SettingsRow("下单界面", orderLayout.label, AppIcons.ViewQuilt, "settings-order-layout",
                         { chooseOrderLayout = true }, enabled = !busy)
                     if (showChartSessionControls) SettingsRow("图表交易时段", (if (mainRange) com.unitrading.app.ChartSession.ELECTRONIC else chartPreferences.sessionForChart("main")).label, AppIcons.History, "settings-chart-session",
@@ -240,10 +255,12 @@ internal fun SettingsPage(
                             .testTag("settings-trade-sounds"),
                         colors = settingsRowColors(),
                     )
-                    tradingPreferencesError?.let {
-                        Text(it, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).testTag("trading-preferences-error"),
-                            color = colors.Loss, style = MaterialTheme.typography.bodySmall)
-                    }
+                    DisplaySetting("盈亏显示", AppIcons.TrendingUp,
+                        FloatingUnit.entries, tradingPreferences.floatingUnit, "settings-floating", !savingTradingPreferences,
+                        hint = if (tradingPreferences.floatingUnit == FloatingUnit.TICKS)
+                            "持仓和 SL/TP 按入场价计跳，不乘手数。" else "持仓和 SL/TP 均显示盈亏金额。",
+                        label = { if (it == FloatingUnit.MONEY) "金额" else "Ticks" },
+                        onSelect = { unit -> preferenceScope.launch { runtime.tradingPreferences.setFloatingUnit(unit) } })
                 }
 
                 // The rules of the selected trading child, kept apart from the preferences that apply to every account.
@@ -258,7 +275,11 @@ internal fun SettingsPage(
                 }
 
                 SettingsSection("外观与图表", GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-appearance-section")) {
-                    SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.Language, "settings-chart-timezone",
+                    DisplaySetting("语言 / Language", AppIcons.Language,
+                        UiLanguage.entries, tradingPreferences.language, "settings-language", !savingTradingPreferences,
+                        label = { it.optionLabel(tradingPreferences.language) },
+                        onSelect = { language -> preferenceScope.launch { runtime.tradingPreferences.setLanguage(language) } })
+                    SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.History, "settings-chart-timezone",
                         { chooseChartTimeZone = true }, navigates = true)
                     SettingsRow("Tradovate 图表 K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", AppIcons.Candlestick,
                         "settings-candle-cache", {
@@ -301,10 +322,6 @@ internal fun SettingsPage(
 
                 if (notificationsAvailable) SettingsSection("通知", GuideTarget.SETTINGS_NOTIFICATIONS) { LivePnlSwitch(runtime.livePnl) }
 
-                if (runtime.savedLogins.available) SettingsSection("已保存的登录", GuideTarget.SETTINGS_LOGINS) {
-                    SavedLoginControls(runtime, grouped = true, onForgotten = onForgotten)
-                }
-
                 if (localDemo) SettingsSection("本地模拟", GuideTarget.SETTINGS_DEMO) {
                     SettingsRow(if (paused) "继续模拟行情" else "暂停模拟行情", "模拟时间每秒推进 15 秒", if (paused) AppIcons.PlayArrow else AppIcons.Pause,
                         "settings-pause-demo", { runtime.paused.value = !paused })
@@ -340,7 +357,7 @@ internal fun SettingsPage(
         onDismissRequest = { showGuides = false }, title = { Text("新手引导") },
         text = {
             Column {
-                SettingsRow("主界面导览", "自选、图表工具、标签和面板", AppIcons.ViewQuilt,
+                SettingsRow("主界面导览", "自选、修改绑定合约、图表工具和工作区", AppIcons.ViewQuilt,
                     "settings-workspace-guide", { showGuides = false; onWorkspaceGuide() }, navigates = true)
                 SettingsRow("设置界面导览", "账户连接、交易偏好、图表和更新", AppIcons.Settings,
                     "settings-settings-guide", { showGuides = false; showSettingsGuide = true }, navigates = true)
@@ -553,8 +570,129 @@ internal fun keyboardTradingSummary(preferences: TradingPreferences, brackets: A
 @Composable
 private fun settingsRowColors() = ListItemDefaults.colors(containerColor = Color.Transparent)
 
+internal fun UiLanguage.optionLabel(current: UiLanguage): String = when {
+    this == UiLanguage.ENGLISH -> "English"
+    current == UiLanguage.ENGLISH -> "Chinese"
+    else -> "简体中文"
+}
+
+@Composable
+internal fun <T : Enum<T>> DisplayOptions(
+    options: List<T>, selected: T, tag: String, enabled: Boolean, label: (T) -> String,
+    onSelect: (T) -> Unit, modifier: Modifier,
+) {
+    val colors = TradingColors
+    Row(modifier.selectableGroup().background(colors.Surface, RoundedCornerShape(12.dp))
+        .border(1.dp, colors.Border, RoundedCornerShape(12.dp)).padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        options.forEach { option ->
+            val active = selected == option
+            val ink = if (active) colors.OnBrand else colors.Muted
+            Row(Modifier.weight(1f).heightIn(min = 34.dp).clip(RoundedCornerShape(9.dp))
+                .background(if (active) colors.Brand else Color.Transparent)
+                .testTag("$tag-${option.name}")
+                .selectable(active, enabled, role = Role.RadioButton) { if (!active) onSelect(option) }
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (active) Icon(AppIcons.Check, null, Modifier.size(16.dp), tint = ink)
+                Text(label(option), style = MaterialTheme.typography.labelLarge, color = ink)
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T : Enum<T>> DisplaySetting(
+    title: String, icon: ImageVector, options: List<T>, selected: T, tag: String, enabled: Boolean,
+    hint: String? = null, label: (T) -> String, onSelect: (T) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val inline = maxWidth >= 500.dp
+        val choice: @Composable (Modifier) -> Unit = { modifier ->
+            DisplayOptions(options, selected, tag, enabled, label, onSelect, modifier)
+        }
+        Column(Modifier.fillMaxWidth()) {
+            ListItem(headlineContent = { Text(title) },
+                supportingContent = if (hint == null) null else { { Text(hint) } },
+                leadingContent = { Icon(icon, null) },
+                trailingContent = if (inline) { { choice(Modifier.width(218.dp)) } } else null,
+                colors = settingsRowColors())
+            if (!inline) choice(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
+        }
+    }
+}
+
+// The guide can point at individual sections even when they share a navigation entry.
+private val GuideTarget.settingsPage: GuideTarget get() = when (this) {
+    GuideTarget.SETTINGS_LOGINS -> GuideTarget.SETTINGS_ACCOUNT
+    GuideTarget.SETTINGS_RISK -> GuideTarget.SETTINGS_TRADING
+    GuideTarget.SETTINGS_LAYOUT -> GuideTarget.SETTINGS_APPEARANCE
+    else -> this
+}
+private val LocalSettingsPage = staticCompositionLocalOf<GuideTarget?> { null }
+
+@Composable
+private fun SettingsLayout(
+    steps: List<GuideStep>, dialog: Boolean, modifier: Modifier, content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = TradingColors
+    var selected by rememberSaveable { mutableStateOf(GuideTarget.SETTINGS_ACCOUNT) }
+    val guidePage = LocalGuideAnchors.current?.activeTarget?.settingsPage
+    LaunchedEffect(guidePage) { if (guidePage != null) selected = guidePage }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val wide = desktopPanel && maxWidth >= 660.dp
+        val paged = desktopPanel && (dialog || maxWidth >= 500.dp)
+        val sidebarWidth = if (LocalLanguage.current == UiLanguage.ENGLISH && maxWidth >= 780.dp) 220.dp else 184.dp
+        val pages = steps.filter { it.targets.first() == it.targets.first().settingsPage }
+        val active = if (!paged) null else guidePage ?: selected.takeIf { target -> pages.any { it.targets.first() == target } }
+            ?: GuideTarget.SETTINGS_ACCOUNT
+        val tabs: @Composable () -> Unit = {
+            pages.forEach { step ->
+                val target = step.targets.first()
+                val chosen = target == active
+                val size = if (wide) Modifier.fillMaxWidth() else Modifier
+                Row(size.heightIn(min = 42.dp).clip(RoundedCornerShape(8.dp))
+                    .background(if (chosen) colors.Selection else Color.Transparent)
+                    .testTag("settings-nav-${target.name}")
+                    .selectable(chosen, role = Role.Tab) { selected = target }
+                    .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (target == GuideTarget.SETTINGS_OTHER) "更多" else step.title,
+                        color = if (chosen) colors.Accent else colors.Muted,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal))
+                }
+            }
+        }
+        Column(Modifier.fillMaxWidth()) {
+            if (paged && !wide) Row(Modifier.fillMaxWidth().background(colors.Shell).horizontalScroll(rememberScrollState())
+                .selectableGroup().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) { tabs() }
+            Box(Modifier.fillMaxWidth().weight(1f, fill = !desktopPanel || !dialog)) {
+                // Paint the sidebar at the measured page height without stretching short dialogs.
+                if (wide) Row(Modifier.matchParentSize()) {
+                    Spacer(Modifier.width(sidebarWidth).fillMaxHeight().background(colors.Shell))
+                    VerticalDivider(color = colors.Border)
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    if (wide) Column(Modifier.width(sidebarWidth).verticalScroll(rememberScrollState())
+                        .padding(12.dp).selectableGroup(), verticalArrangement = Arrangement.spacedBy(3.dp)) { tabs() }
+                    // Each category starts at the top of its own scroll area.
+                    CompositionLocalProvider(LocalSettingsPage provides active) {
+                        key(active) {
+                            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())
+                                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+                                verticalArrangement = Arrangement.spacedBy(20.dp), content = content)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SettingsSection(title: String, guideTarget: GuideTarget, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val page = LocalSettingsPage.current
+    if (page != null && page != guideTarget.settingsPage) return
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, Modifier.padding(start = 16.dp).guideAnchor(guideTarget, revealInScroll = true).semantics { heading() },
             color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)

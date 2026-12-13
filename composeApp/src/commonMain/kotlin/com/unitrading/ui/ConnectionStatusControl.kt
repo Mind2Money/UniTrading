@@ -1,6 +1,8 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.layout.*
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -13,6 +15,7 @@ import com.unitrading.broker.MarketSnapshot
 @Composable
 internal fun ConnectionStatusControl(market: MarketSnapshot, compact: Boolean, busy: Boolean, onSync: (() -> Unit)?,
     tradingWarning: String? = null) {
+    val language = LocalLanguage.current
     var expanded by remember { mutableStateOf(false) }
     val colors = TradingColors
     val ready = market.connected && market.tradingReady
@@ -22,8 +25,8 @@ internal fun ConnectionStatusControl(market: MarketSnapshot, compact: Boolean, b
         val description = "连接状态：$label，点击查看详情"
         Row {
             tradingWarning?.let { StatusBadge(it, colors.Loss, Modifier.padding(vertical = 6.dp).testTag("hyperprop-trading-unavailable")) }
-            if (compact) IconButton({ expanded = !expanded }, Modifier.testTag("connection-status").semantics { contentDescription = description }) { StatusDot(color, size = 10.dp) }
-            else TextButton({ expanded = !expanded }, Modifier.testTag("connection-status").semantics { contentDescription = description }) {
+            if (compact) IconButton({ expanded = !expanded }, Modifier.testTag("connection-status").semantics { contentDescription = language.render(description) }) { StatusDot(color, size = 10.dp) }
+            else TextButton({ expanded = !expanded }, Modifier.testTag("connection-status").semantics { contentDescription = language.render(description) }) {
                 StatusDot(color)
                 Spacer(Modifier.width(8.dp))
                 Text(label, color = color)

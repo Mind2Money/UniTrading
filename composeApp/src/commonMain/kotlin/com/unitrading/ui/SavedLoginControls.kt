@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.layout.*
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier

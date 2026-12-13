@@ -49,12 +49,16 @@ enum Output {
     }
 }
 
+private func caption(_ zh: String, _ en: String) -> String {
+    ProcessInfo.processInfo.environment["UNITRADING_LANGUAGE"] == "ENGLISH" ? en : zh
+}
+
 final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     private let environment: String
     private let script: String
-    private let statusLabel = NSTextField(labelWithString: "账号密码只在官方网页内输入。")
-    private let cancelButton = NSButton(title: "取消登录", target: nil, action: nil)
-    private let returnButton = NSButton(title: "立即返回", target: nil, action: nil)
+    private let statusLabel = NSTextField(labelWithString: caption("账号密码只在官方网页内输入。", "Enter your credentials only on the official website."))
+    private let cancelButton = NSButton(title: caption("取消登录", "Cancel sign-in"), target: nil, action: nil)
+    private let returnButton = NSButton(title: caption("立即返回", "Return now"), target: nil, action: nil)
     private var window: NSWindow!
     private var web: WKWebView!
     private var captured = false
@@ -79,13 +83,13 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     // Without an Edit menu, Command-V never reaches the page's password field.
     private func makeMenu() -> NSMenu {
         let application = NSMenu()
-        let quit = application.addItem(withTitle: "取消登录", action: #selector(cancelLogin), keyEquivalent: "q")
+        let quit = application.addItem(withTitle: caption("取消登录", "Cancel sign-in"), action: #selector(cancelLogin), keyEquivalent: "q")
         quit.target = self
-        let edit = NSMenu(title: "编辑")
-        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let edit = NSMenu(title: caption("编辑", "Edit"))
+        edit.addItem(withTitle: caption("剪切", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: caption("复制", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: caption("粘贴", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: caption("全选", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         let bar = NSMenu()
         for submenu in [application, edit] {
             let item = NSMenuItem()
@@ -119,7 +123,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     private func makeWindow() -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 820),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Tradovate 登录 | UniTrading · " + (environment == "live" ? "Live 实盘" : "Demo 模拟")
+        window.title = caption("Tradovate 登录 | UniTrading · ", "Tradovate sign-in | UniTrading · ") + (environment == "live" ? caption("Live 实盘", "Live") : caption("Demo 模拟", "Demo"))
         window.minSize = NSSize(width: 720, height: 600)
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -164,7 +168,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         guard session.hasAccessToken, !captured else { return }
         captured = true
         returnButton.isEnabled = true
-        statusLabel.stringValue = "网页登录成功，正在返回应用。"
+        statusLabel.stringValue = caption("网页登录成功，正在返回应用。", "Signed in. Returning to the app.")
         if !Output.write("STATUS SESSION_CAPTURED") { exit(3) }
         // Leaves time for the rest of the login reply's messages.
         perform(#selector(finishLogin), with: nil, afterDelay: 1.5)
@@ -193,7 +197,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         // Frames are isolated by WebKit; a top-level destination must be an official host.
         let top = navigationAction.targetFrame?.isMainFrame ?? true
         if top && !LoginPolicy.navigationAllowed(navigationAction.request.url) {
-            statusLabel.stringValue = "已阻止非 Tradovate 官方登录地址。"
+            statusLabel.stringValue = caption("已阻止非 Tradovate 官方登录地址。", "Blocked a non-Tradovate sign-in address.")
             decisionHandler(.cancel)
             return
         }
@@ -206,14 +210,14 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if LoginPolicy.navigationAllowed(navigationAction.request.url) { web.load(navigationAction.request) }
-        else { statusLabel.stringValue = "已阻止外部窗口；请在此官方登录窗口继续。" }
+        else { statusLabel.stringValue = caption("已阻止外部窗口；请在此官方登录窗口继续。", "External window blocked. Continue in the official sign-in window.") }
         return nil
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         let failure = error as NSError
         if failure.domain == NSURLErrorDomain && failure.code != NSURLErrorCancelled {
-            statusLabel.stringValue = "网页加载失败。请检查网络后重新打开登录窗口。"
+            statusLabel.stringValue = caption("网页加载失败。请检查网络后重新打开登录窗口。", "Page failed to load. Check your connection and reopen the sign-in window.")
         }
     }
 

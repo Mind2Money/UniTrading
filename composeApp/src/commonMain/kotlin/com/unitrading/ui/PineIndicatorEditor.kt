@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -128,7 +130,7 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
         }
     }
     help?.let { spec ->
-        AlertDialog(onDismissRequest = { help = null }, title = { Text(spec.title) },
+        AlertDialog(onDismissRequest = { help = null }, title = { androidx.compose.material3.Text(spec.title) },
             text = { Text(spec.tooltip, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
             confirmButton = { TextButton({ help = null }) { Text("关闭") } })
     }
@@ -157,7 +159,7 @@ internal fun PineInputConfirmationDialog(title: String, inputs: List<PineInputSp
         confirmButton = { TextButton({ onApply(values) }, Modifier.testTag("pine-input-confirm"), enabled = valid) { Text("添加到图表") } },
         dismissButton = { TextButton(onCancel) { Text("取消") } })
     help?.let { spec ->
-        AlertDialog(onDismissRequest = { help = null }, title = { Text(spec.title) },
+        AlertDialog(onDismissRequest = { help = null }, title = { androidx.compose.material3.Text(spec.title) },
             text = { Text(spec.tooltip, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
             confirmButton = { TextButton({ help = null }) { Text("关闭") } })
     }
@@ -202,7 +204,7 @@ private fun PineInputRow(index: Int, spec: PineInputSpec, value: String, enabled
                 ColorField(spec.title, value, spec.parse(value) != null, "Choose ${spec.title} color", tag,
                     Modifier.weight(1f), onPickColor, onChange, pickerTag = "pick-pine-input-$index-${spec.key}", enabled = enabled)
             } else {
-                OutlinedTextField(value, onChange, Modifier.weight(1f).testTag(tag), label = { Text(spec.title) },
+                OutlinedTextField(value, onChange, Modifier.weight(1f).testTag(tag), label = { androidx.compose.material3.Text(spec.title) },
                     enabled = enabled, minLines = 3, maxLines = 8, isError = spec.parse(value) == null)
             }
             InputHelp(spec, onHelp)
@@ -210,7 +212,7 @@ private fun PineInputRow(index: Int, spec: PineInputSpec, value: String, enabled
         return
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (spec.showTitle) Text(spec.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        if (spec.showTitle) androidx.compose.material3.Text(spec.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         val field = Modifier.widthIn(max = if (spec.kind == PineInputKind.SESSION) 222.dp else 156.dp).weight(if (spec.showTitle) 1.15f else 1f)
         if (spec.kind == PineInputKind.SESSION && spec.stringOptions.isEmpty()) {
             PineSessionEditor(spec, value, tag, enabled, field, onChange)
@@ -293,7 +295,7 @@ private fun PineSessionEditor(spec: PineInputSpec, value: String, tag: String, e
     if (advanced) {
         var raw by remember { mutableStateOf(value) }
         val parsed = parsePineSession(raw.trim())
-        AlertDialog(onDismissRequest = { advanced = false }, title = { Text(spec.title) },
+        AlertDialog(onDismissRequest = { advanced = false }, title = { androidx.compose.material3.Text(spec.title) },
             text = {
                 OutlinedTextField(raw, { raw = it.take(64) }, Modifier.fillMaxWidth().testTag("$tag-raw"),
                     label = { Text("Sessions and days") }, isError = parsed == null,

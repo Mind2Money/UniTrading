@@ -11,6 +11,9 @@ data class ProfileLevel(
     val delta: Long get() = buyVolume - sellVolume
 }
 
+enum class ImbalanceMode { DIAGONAL, HORIZONTAL }
+
+/** Only retained exchange prints contribute to the range, volumes and price ladder. */
 data class FootprintBar(
     val timeMs: Long,
     val levels: List<ProfileLevel>,
@@ -18,9 +21,30 @@ data class FootprintBar(
     val sellVolume: Long,
     val unknownVolume: Long,
     val cumulativeDelta: Long,
+    val candle: Candle,
+    val levelWidth: Long,
 ) {
     val totalVolume: Long get() = checkedAdd(checkedAdd(buyVolume, sellVolume), unknownVolume)
     val delta: Long get() = buyVolume - sellVolume
+    val deltaPercent: Double get() = if (totalVolume == 0L) 0.0 else 100.0 * delta / totalVolume
+
+    // Levels are ascending. A tie therefore goes to the lower price.
+    val pointOfControl: ProfileLevel = levels.maxBy { it.totalVolume }
+    fun profileFraction(index: Int): Double = levels[index].totalVolume.toDouble() / pointOfControl.totalVolume
+
+    /** Positive means sell pressure. Compare exact adjacent groups inside this bar, never across gaps. */
+    fun imbalance(index: Int, mode: ImbalanceMode = ImbalanceMode.DIAGONAL): Double {
+        val level = levels[index]
+        val bid = level.sellVolume
+        val ask = when (mode) {
+            ImbalanceMode.HORIZONTAL -> level.buyVolume
+            ImbalanceMode.DIAGONAL -> levels.getOrNull(index + 1)
+                ?.takeIf { level.price <= Long.MAX_VALUE - levelWidth && it.price == level.price + levelWidth }
+                ?.buyVolume ?: 0L
+        }
+        val classified = checkedAdd(bid, ask)
+        return if (classified == 0L) 0.0 else (bid - ask).toDouble() / classified
+    }
 }
 
 data class OrderFlowAnalysis(
@@ -53,6 +77,32 @@ private class FlowVolume {
     fun level(price: Long) = ProfileLevel(price, buy, sell, unknown)
 }
 
+private class BarAccumulator(firstPrint: MarketTrade) {
+    val prices = mutableMapOf<Long, FlowVolume>()
+    val totals = FlowVolume()
+    private var first = firstPrint
+    private var last = firstPrint
+    private var high = firstPrint.price
+    private var low = firstPrint.price
+
+    fun add(priceGroup: Long, trade: MarketTrade) {
+        // Preserve arrival order when several prints share the same exchange millisecond.
+        if (trade.timeMs < first.timeMs) first = trade
+        if (trade.timeMs >= last.timeMs) last = trade
+        high = maxOf(high, trade.price)
+        low = minOf(low, trade.price)
+        totals.add(trade)
+        prices.getOrPut(priceGroup, ::FlowVolume).add(trade)
+    }
+
+    fun finish(start: Long, width: Long, cvd: Long): FootprintBar {
+        val levels = prices.entries.sortedBy { it.key }.map { (price, volume) -> volume.level(price) }
+        val volume = checkedAdd(checkedAdd(totals.buy, totals.sell), totals.unknown)
+        return FootprintBar(start, levels, totals.buy, totals.sell, totals.unknown, cvd,
+            Candle(start, first.price, high, low, last.price, volume), width)
+    }
+}
+
 private fun floorBucket(value: Long, width: Long): Long {
     val quotient = value / width - if (value % width < 0) 1 else 0
     return checkedMultiply(quotient, width)
@@ -77,15 +127,15 @@ fun analyzeOrderFlow(
     val levelWidth = checkedMultiply(ticksPerLevel, tickSize)
     val barWidth = timeframe.millis
     val profile = mutableMapOf<Long, FlowVolume>()
-    val footprints = mutableMapOf<Long, MutableMap<Long, FlowVolume>>()
+    val footprints = mutableMapOf<Long, BarAccumulator>()
     val totals = FlowVolume()
-    for (index in (trades.size - 20_000).coerceAtLeast(0) until trades.size) {
+    for (index in (trades.size - ORDER_FLOW_TRADE_LIMIT).coerceAtLeast(0) until trades.size) {
         val trade = trades[index]
         if (trade.size <= 0) continue
         val price = floorBucket(trade.price, levelWidth)
         val time = floorBucket(trade.timeMs, barWidth)
         profile.getOrPut(price, ::FlowVolume).add(trade)
-        footprints.getOrPut(time) { mutableMapOf() }.getOrPut(price, ::FlowVolume).add(trade)
+        footprints.getOrPut(time) { BarAccumulator(trade) }.add(price, trade)
         totals.add(trade)
     }
     if (profile.isEmpty()) return OrderFlowAnalysis()
@@ -94,19 +144,11 @@ fun analyzeOrderFlow(
     val pocIndex = levels.indices.maxBy { levels[it].totalVolume }
     val valueArea = valueArea(levels, pocIndex, totalVolume)
     var cumulativeDelta = 0L
-    val bars = footprints.entries.sortedBy { it.key }.map { (time, prices) ->
-        val barLevels = prices.entries.sortedBy { it.key }.map { (price, volume) -> volume.level(price) }
-        var buy = 0L
-        var sell = 0L
-        var unknown = 0L
-        for (level in barLevels) {
-            buy = checkedAdd(buy, level.buyVolume)
-            sell = checkedAdd(sell, level.sellVolume)
-            unknown = checkedAdd(unknown, level.unknownVolume)
-        }
-        cumulativeDelta = checkedAdd(cumulativeDelta, buy - sell)
-        FootprintBar(time, barLevels, buy, sell, unknown, cumulativeDelta)
-    }.takeLast(120)
+    val bars = ArrayList<FootprintBar>(minOf(120, footprints.size))
+    footprints.entries.sortedBy { it.key }.forEachIndexed { index, (time, bar) ->
+        cumulativeDelta = checkedAdd(cumulativeDelta, bar.totals.buy - bar.totals.sell)
+        if (index >= footprints.size - 120) bars.add(bar.finish(time, levelWidth, cumulativeDelta))
+    }
     return OrderFlowAnalysis(
         levels, bars, totals.buy, totals.sell, totals.unknown,
         levels[pocIndex].price, valueArea.first, valueArea.second,

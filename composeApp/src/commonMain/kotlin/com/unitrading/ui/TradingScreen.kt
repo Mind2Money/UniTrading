@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -162,7 +164,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     /** The notice of [failure]. One shows at a time, so they share an id, below zero where no other notice has one. */
     fun failureNotice(failure: FlattenFailure) = TradingNotice(-1, aliases.account(failure.login, failure.account) +
         (if (failure.interrupted) " 自动平仓被中断，结果待核对" else " 自动平仓未完成") + "，请检查券商持仓和挂单。", NoticeTone.ATTENTION, persistent = true)
-    CompositionLocalProvider(LocalAccountAliases provides aliases) {
+    val display by runtime.tradingPreferences.preferences.collectAsState()
+    CompositionLocalProvider(LocalAccountAliases provides aliases, LocalLanguage provides display.language,
+        LocalFloatingUnit provides display.floatingUnit) {
     TradingTheme(theme) {
         // The account toolbar can leave composition when the IME opens or the layout changes.
         // Keep the editor here so it survives that transition on both mobile platforms.
@@ -450,8 +454,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 if (tabSymbol != null) chartSymbols.add(tabSymbol)
             }
         }
-        LaunchedEffect(chartFeed, watchSymbols, chartSymbols) { chartFeed.watchQuotes(watchSymbols + chartSymbols) }
-        DisposableEffect(chartFeed) { onDispose { chartFeed.watchQuotes(emptySet()) } }
         val watchInstruments = watchLists[chartSourceId].orEmpty().mapNotNull { saved -> catalog.instruments.firstOrNull { it.symbol == saved } }
         val orderSessions = remember(accountKey) { mutableMapOf<String, MobileOrderSession>() }
         val orderSession = remember(accountKey, activeChart, symbol, executionSymbol) { orderSessions.getOrPut("$activeChart/$symbol/$executionSymbol") { MobileOrderSession(instrument) } }
@@ -475,8 +477,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var showActivity by remember(accountKey) { mutableStateOf(false) }
         var showOrder by remember { mutableStateOf(false) }
         val domSupported = plugin.orderFlow != null
-        val orderFlowSupported = domSupported && chartFeed.descriptor.environment !in setOf(BrokerEnvironment.REMOTE_DEMO, BrokerEnvironment.LIVE)
-        var showOrderFlow by remember(plugin) { mutableStateOf(false) }
+        val orderFlowSupported = chartFeed.providesTradeTape && chartFeed.orderFlow != null
+        var showOrderFlow by remember(plugin, chartFeed) { mutableStateOf(false) }
         var showDom by remember(plugin) { mutableStateOf(false) }
         // A broker currently exposes one depth stream. Each detached window may open DOM,
         // but the stream follows the focused window and never displays another symbol's book.
@@ -643,6 +645,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 focusedSlot.timeframe.takeIf { rangeTicksFor(focusedSlot.id) == null }, focusedRange)
         }
         DisposableEffect(chartFeed) { onDispose { chartFeed.blurHistory() } }
+        // Restore the selected chart's priority before starting watch-list discovery.
+        LaunchedEffect(chartFeed, watchSymbols, chartSymbols) { chartFeed.watchQuotes(watchSymbols + chartSymbols) }
+        DisposableEffect(chartFeed) { onDispose { chartFeed.watchQuotes(emptySet()) } }
         LaunchedEffect(rangeFeed, rangeSeries) { rangeFeed?.watchRangeCharts(rangeSeries) }
         DisposableEffect(rangeFeed) { onDispose { rangeFeed?.watchRangeCharts(emptySet()) } }
         if (rangeFeed != null && showRangeDiagnostics) {
@@ -2110,8 +2115,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     // Until a market order fills, its stop and target are estimates: the account's brackets are priced again
                                     // from the quote as it is sent, and a broker that places them by distance moves them with the fill.
                                     val estimated = if (r.kind == OrderKind.MARKET) "（预估）" else ""
-                                    EstimateRow("止损价$estimated", r.stopLoss?.let(instrument::formatPrice) ?: "未设置")
-                                    EstimateRow("止盈价$estimated", r.takeProfit?.let(instrument::formatPrice) ?: "未设置")
+                                    val levels = protectionDisplay(instrument, r.side, r.entryPrice ?: livePreview?.entryPrice)
+                                    EstimateRow("止损价$estimated", levels.price(r.stopLoss, "未设置"))
+                                    EstimateRow("止盈价$estimated", levels.price(r.takeProfit, "未设置"))
                                     EstimateRow("预计保证金 USD", livePreview?.takeIf { it.marginKnown }?.let { money(it.marginMicros) } ?: "未知 / 服务器校验")
                                     val bracketsApply = orderRule.bracketsApply(account, hedging, r)
                                     Text(placeConfirmationDisclosure(r, bracketsApply, brackets.enabled, sizeByRisk),
@@ -2181,8 +2187,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             Text("原入场价 ${spec.formatPrice(order.request.entryPrice!!)}", color = colors.Muted, style = MaterialTheme.typography.bodySmall)
                             PriceInput("新入场价", edit.entry, { pendingEdit = edit.copy(entry = it) }, "pending-entry")
                             EstimateRow("预计保证金", estimate?.takeIf { it.marginKnown }?.let { "${money(it.marginMicros)} USD" } ?: "—")
-                            EstimateRow(if (spec.estimatesIncludeFees) "止损净盈亏" else "止损毛盈亏", estimate?.stopLossPnlMicros?.let { "${money(it, true)} USD" } ?: "未设置")
-                            EstimateRow(if (spec.estimatesIncludeFees) "止盈净盈亏" else "止盈毛盈亏", estimate?.takeProfitPnlMicros?.let { "${money(it, true)} USD" } ?: "未设置")
+                            protectionDisplay(spec, order.request.side, price).Estimates(order.request.stopLoss, order.request.takeProfit,
+                                estimate?.stopLossPnlMicros?.let { "${money(it, true)} USD" } ?: "未设置",
+                                estimate?.takeProfitPnlMicros?.let { "${money(it, true)} USD" } ?: "未设置")
                             Text("本次只改入场价，订单类型、数量和 SL/TP 不变。确认后会按最新报价重新校验。", color = colors.Muted, style = MaterialTheme.typography.bodySmall)
                             if (!validVersion) Text("挂单已成交、已撤销或版本已更新，请取消后重新选择。", color = colors.Loss, style = MaterialTheme.typography.bodySmall)
                             if (price == null) Text("请输入符合品种精度的有效价格。", color = colors.Loss, style = MaterialTheme.typography.bodySmall)
@@ -2248,8 +2255,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             if (addNote != null) Text(addNote, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("protection-add-note"))
                             else if (!plugin.capabilities.atomicProtectionEdit) Text("每次只能修改一条保护线。请等服务器确认后再修改另一条。", style = MaterialTheme.typography.bodySmall)
                             capabilityError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
-                            EstimateRow(if (spec.estimatesIncludeFees) "止损净盈亏" else "止损毛盈亏", estimate(sl))
-                            EstimateRow(if (spec.estimatesIncludeFees) "止盈净盈亏" else "止盈毛盈亏", estimate(tp))
+                            protectionDisplay(spec, p.side, p.entryPrice).Estimates(sl, tp, estimate(sl), estimate(tp))
                             Text("当前显示预估结果。确认后由交易商校验并更新，跳空可能使实际结果与预估不同。", color = colors.Muted, style = MaterialTheme.typography.bodySmall)
                             if (!validVersion) Text("仓位已关闭或止损/止盈已更新，请取消后重新选择。", color = colors.Loss, style = MaterialTheme.typography.bodySmall)
                             if (!validInput) Text("价格须大于零，并符合该品种的最小变动单位。", color = colors.Loss, style = MaterialTheme.typography.bodySmall)
@@ -2676,9 +2682,16 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         val mainTarget = workspaceSelected[mainWorkspace] ?: mainWorkspace
                         val mainSlot = chartSlot(mainTarget)
                         val mainInstrument = catalog.instruments.firstOrNull { it.symbol == mainSlot?.symbol }
+                        // The chart and tape share a single slot, including in fullscreen.
+                        val flowInstrument = mainInstrument.takeIf { showOrderFlow && orderFlowSupported }
+                        val mainContent: @Composable (Modifier) -> Unit = { m ->
+                            if (flowInstrument != null) {
+                                OrderFlowPanel(chartFeed, flowInstrument, mainSlot?.timeframe ?: timeframe, m) { showOrderFlow = false }
+                            } else chart(m)
+                        }
                         if (desktopStyle && chartFullscreen) {
                             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().testTag("fullscreen-chart-workspace")) {
-                                chart(Modifier.fillMaxSize())
+                                mainContent(Modifier.fillMaxSize())
                                 if (fullscreenTicket) FullscreenOrderOverlay(mainSlot?.symbol ?: symbol, { fullscreenTicket = false }, compact = tablet) { m ->
                                     workspaceOrder(mainTarget, m, { fullscreenTicket = false }, floating = true)
                                 }
@@ -2700,14 +2713,16 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }) else null,
                             market = { m, minimize -> MarketWatch(plugin, market, mainAccount, mainSlot?.symbol ?: symbol,
                                 { value -> if (!dialogsOpen) { activateChart(mainTarget); chooseSymbol(value) } }, m, runtime.marketWatch, panel = true, onClose = minimize) },
-                            chart = chart,
+                            chart = mainContent,
                             order = { m, minimize -> workspaceOrder(mainTarget, m, minimize) },
                             terminal = { m -> workspaceTerminal(mainTarget, m) }, terminalSummary = "持仓 ${mainAccount.positions.size} · 挂单 ${terminalOrders(mainAccount).rows.size}",
-                            orderFlow = if (orderFlowSupported) { { m -> OrderFlowPanel(plugin, instrument, timeframe, m) { showOrderFlow = false } } } else null,
                             dom = if (domSupported && mainInstrument != null) { { m, minimize -> DomPanel(plugin, mainInstrument,
                                 mainAccount.orders.filter { it.request.symbol == mainInstrument.executionSymbol }, m, minimize) } } else null,
                             domOpen = showDom, onDomOpenChange = { showDom = it },
-                            orderFlowOpen = showOrderFlow, onOrderFlowOpenChange = { showOrderFlow = it }, windowOverlay = windowOverlay,
+                            orderFlowOpen = flowInstrument != null, onOrderFlowOpenChange = if (orderFlowSupported) ({ open ->
+                                if (open) activateChart(mainTarget)
+                                showOrderFlow = open
+                            }) else null, windowOverlay = windowOverlay,
                             analytics = if (desktopStyle) { { m, close ->
                                 Column(m.background(colors.Shell)) {
                                     PanelHeader("交易分析", Modifier.background(colors.Surface), subtitle = aliases.account(plugin.descriptor.id, mainSession.account),
@@ -2841,7 +2856,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }, Modifier.testTag("confirm-reset-desktop-layout")) { Text("确定重置") } },
                             dismissButton = { TextButton({ showResetLayout = false }, Modifier.testTag("cancel-reset-desktop-layout")) { Text("取消") } })
                     } else if (showOrderFlow) {
-                        OrderFlowPanel(plugin, instrument, timeframe, Modifier.weight(1f).fillMaxWidth()) { showOrderFlow = false }
+                        OrderFlowPanel(chartFeed, instrument, timeframe, Modifier.weight(1f).fillMaxWidth()) { showOrderFlow = false }
                     } else {
                         when (mobileTab) {
                             4 -> accountHub(Modifier.weight(1f).fillMaxWidth())
@@ -2955,8 +2970,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     }
                 }
                 if (desktop && showSettings) {
-                    Dialog(onDismissRequest = { if (showActivity) showActivity = false else showSettings = false }) {
-                        Surface(Modifier.widthIn(max = 600.dp).fillMaxWidth().fillMaxHeight(.9f), shape = MaterialTheme.shapes.extraLarge, color = colors.Surface) {
+                    Dialog(onDismissRequest = { if (showActivity) showActivity = false else showSettings = false },
+                        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = !nativeDesktop || showActivity)) {
+                        val dialogSize = if (nativeDesktop && !showActivity) {
+                            Modifier.widthIn(max = 836.dp).heightIn(max = minOf(840.dp, observedHeight * .9f))
+                        } else Modifier.widthIn(max = 600.dp).fillMaxHeight(.9f)
+                        Surface(dialogSize.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, color = colors.Surface) {
                             if (showActivity) {
                                 ActivityLogPage("$loginName · $accountName", account.events,
                                     onBack = { showActivity = false }, modifier = Modifier.fillMaxSize())
@@ -2964,7 +2983,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 ::chooseBroker, ::chooseAccount, onTheme = { showTheme = true },
                                 onActivity = { showActivity = true }, onConnect = { showConnection = true }, onDisconnect = ::disconnectCurrent,
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
-                                modifier = Modifier.fillMaxSize(), onClose = { showSettings = false }, onConnectRithmic = connectRithmic,
+                                modifier = Modifier.fillMaxWidth(), onClose = { showSettings = false }, onConnectRithmic = connectRithmic,
                                 onConnectHyperprop = { showHyperpropConnection = true },
                                 onChooseHyperpropSource = if (plugin is HyperpropChartBroker) ({ if (!accountOperationPending()) { pendingHyperpropAccount = null; showHyperpropSource = true } }) else null, updates = updates,
                                 showOrderLayout = !nativeDesktop && !tablet, phone = phoneScreen, showChartSessionControls = !desktopStyle || !splitAvailable,

@@ -244,7 +244,8 @@ class HistoricalReplayUiTest {
     @Test fun fifteenMinuteUpdatesStillProcessIntermediateStopLoss() {
         val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
             minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
-        val bars = (0..20).map { index -> Candle(1_700_000_000_000L + index * 60_000L,
+        // Enter at 22:12 UTC. The stop at 22:22 belongs to the next quarter hour.
+        val bars = (0..20).map { index -> Candle(1_699_999_920_000L + index * Timeframe.M1.millis,
             10_000, 10_025, if (index == 10) 9_900 else 9_975, 10_000) }
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M15, false,
             ChartTimeZone.SHANGHAI, bars, emptyList(), rawFrame = Timeframe.M1)) {} } }
@@ -257,6 +258,14 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("replay-period-menu").performClick()
         compose.onNodeWithTag("replay-step-15").performScrollTo().performClick()
         compose.onNodeWithTag("replay-next").performClick()
+        fun assertMinute(index: Int) {
+            compose.onNodeWithTag("replay-clock").assertTextEquals(
+                com.unitrading.chart.chartBarDateTime(bars[index].timeMs, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId))
+        }
+        assertMinute(2) // 22:14 is the last minute of the partial candle.
+        compose.onNodeWithTag("replay-trade-count").assertTextContains("成交 0 笔", substring = true)
+        compose.onNodeWithTag("replay-next").performClick()
+        assertMinute(17) // 22:29. Process the stop even though the last close has recovered.
         compose.onNodeWithTag("replay-trade-count").assertTextContains("成交 1 笔", substring = true)
         compose.onNodeWithTag("replay-realized").assertTextContains("-2.50", substring = true)
     }

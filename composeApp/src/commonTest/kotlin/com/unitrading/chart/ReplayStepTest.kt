@@ -28,10 +28,31 @@ class ReplayStepTest {
         assertEquals(listOf(second) + listOf(1, 5, 10).map(Timeframe::ofMinutes), replayStepCandidates(Timeframe.ofMinutes(10)))
         assertEquals(listOf(second) + listOf(1, 3, 5, 10, 15, 30, 60).map(Timeframe::ofMinutes), replayStepCandidates(Timeframe.H1))
     }
-    @Test fun advancingUsesTimeAndSkipsMissingBars() {
-        val bars = listOf(0L, 60_000L, 300_000L, 360_000L).map { Candle(it, 100, 100, 100, 100) }
-        assertEquals(2, replayStepEnd(bars, 0, Timeframe.M5))
-        assertEquals(2, replayStepEnd(bars, 1, Timeframe.M1))
-        assertEquals(3, replayStepEnd(bars, 2, Timeframe.M5))
+    @Test fun switchingFromOneMinuteFinishesOnlyTheDevelopingBar() {
+        val minute = Timeframe.M1.millis
+        val ten = 600 * minute
+        val bars = (0..120).map { Candle(ten + it * minute, 100, 100, 100, 100, 1) }
+        for (step in listOf(Timeframe.M5, Timeframe.H1)) {
+            val width = step.seconds / 60
+            val first = replayStepThrough(bars[2].timeMs, step, Timeframe.M1, "@ES", false, false)
+            assertEquals(bars[width - 1].timeMs, first)
+            assertEquals(1, replayChartBars(bars, width - 1, Timeframe.M1, step, "@ES", false).size)
+            assertEquals(bars[2 * width - 1].timeMs,
+                replayStepThrough(first + minute, step, Timeframe.M1, "@ES", false, false))
+        }
+    }
+
+    @Test fun gapsDoNotRevealTheNextBucketAndRegularHoursUseTheHalfHourOpen() {
+        val minute = Timeframe.M1.millis
+        val bars = listOf(0L, minute, 5 * minute, 6 * minute)
+        fun advance(index: Int, frame: Timeframe) = bars.indexOfLast {
+            it <= replayStepThrough(bars[index + 1], frame, Timeframe.M1, "@NQ", false, false)
+        }
+        assertEquals(1, advance(0, Timeframe.M5))
+        assertEquals(2, advance(1, Timeframe.M1))
+        assertEquals(3, advance(2, Timeframe.M5))
+        fun utc(time: String) = kotlin.time.Instant.parse("2026-12-11T${time}:00Z").toEpochMilliseconds()
+        assertEquals(utc("15:29"), replayStepThrough(utc("14:32"), Timeframe.H1, Timeframe.M1, "@ES", true, false))
+        assertEquals(utc("21:14"), replayStepThrough(utc("21:02"), Timeframe.H1, Timeframe.M1, "@ES", true, false))
     }
 }

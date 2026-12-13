@@ -6,6 +6,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -50,11 +52,11 @@ internal fun AccountContextBar(
                 if (inline) {
                     Text(inlineLoginLabel, style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
                     Spacer(Modifier.width(4.dp))
-                    Text(names.login(plugin.descriptor), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    androidx.compose.material3.Text(names.login(plugin.descriptor), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 } else Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
                     if (!dense || emphasize) Text("登录账户", style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
-                    Text(names.login(plugin.descriptor), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge,
+                    androidx.compose.material3.Text(names.login(plugin.descriptor), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (emphasize) FontWeight.SemiBold else FontWeight.Normal)
                 }
                 Icon(if (allowLoginSwitch) AppIcons.ExpandMore else AppIcons.Lock,
@@ -176,7 +178,7 @@ internal fun AccountOverviewPage(
                 Surface(shape = MaterialTheme.shapes.large, color = colors.Surface) {
                     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(accountName, style = MaterialTheme.typography.titleMedium)
+                            androidx.compose.material3.Text(accountName, style = MaterialTheme.typography.titleMedium)
                             if (accountName != account.name) Text(account.name, color = colors.Muted, style = MaterialTheme.typography.bodySmall)
                             Text("持仓 ${snapshot.positions.size} · 挂单 ${snapshot.orders.size} · ${account.currency}", color = colors.Muted,
                                 style = MaterialTheme.typography.bodyMedium)

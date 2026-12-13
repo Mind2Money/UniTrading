@@ -15,6 +15,12 @@ import kotlinx.serialization.json.Json
 enum class TradingKeys(val buy: String, val sell: String) { LETTERS("W", "S"), ARROWS("↑", "↓") }
 
 @Serializable
+enum class UiLanguage { CHINESE, ENGLISH }
+
+@Serializable
+enum class FloatingUnit { MONEY, TICKS }
+
+@Serializable
 enum class InterfaceGuide { WORKSPACE, SETTINGS, REPLAY_SETUP, REPLAY_CONTROLS }
 
 /**
@@ -50,6 +56,8 @@ data class TradingPreferences(
     val orderMoreSettings: Boolean = false,
     val saveWorkspaceOnExit: Boolean = true,
     val autoCheckUpdates: Boolean = true,
+    val language: UiLanguage = UiLanguage.CHINESE,
+    val floatingUnit: FloatingUnit = FloatingUnit.MONEY,
     val viewedGuides: Set<InterfaceGuide> = emptySet(),
 )
 
@@ -67,6 +75,8 @@ class TradingPreferencesController(private val store: SnapshotStore) {
     })
     val preferences = current.asStateFlow()
 
+    suspend fun setLanguage(language: UiLanguage): Boolean = update { it.copy(language = language) }
+    suspend fun setFloatingUnit(unit: FloatingUnit): Boolean = update { it.copy(floatingUnit = unit) }
     suspend fun setSkipConfirmation(enabled: Boolean): Boolean = update { it.copy(skipConfirmation = enabled) }
     suspend fun setKeyboardTrading(enabled: Boolean): Boolean = update { it.copy(keyboardTrading = enabled) }
     suspend fun setOrderPanelLayout(layout: OrderPanelLayout): Boolean = update { it.copy(orderPanelLayout = layout) }

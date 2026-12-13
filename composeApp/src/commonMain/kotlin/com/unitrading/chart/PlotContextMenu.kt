@@ -7,11 +7,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
+import com.unitrading.ui.LocalLanguage
+import com.unitrading.ui.render
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -128,6 +130,7 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
     val shortcutText = if (compactVisual) MaterialTheme.typography.labelSmall else itemText
     // Material's default menu item width is capped at 280dp. Measure every actual row, including its shortcut,
     // and explicitly size both the popup and items so long desktop labels do not wrap.
+    val language = LocalLanguage.current
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val desktopWidth = if (!compactVisual) {
@@ -153,7 +156,7 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
             }
         }
         val widest = rows.maxOfOrNull { (label, key) ->
-            measurer.measure(label, itemText, softWrap = false).size.width +
+            measurer.measure(language.render(label), itemText, softWrap = false).size.width +
                 (key?.let { measurer.measure(it, shortcutText, softWrap = false).size.width } ?: 0)
         } ?: 0
         // The menu reserves a leading icon slot, shortcut slot and their padding on top of the text.

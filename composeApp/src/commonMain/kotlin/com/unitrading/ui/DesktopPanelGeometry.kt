@@ -13,14 +13,6 @@ private const val CHART_MIN_WIDTH = 320f
 
 internal data class PanelDimension(val value: Float, val min: Float, val max: Float)
 
-/** Width of the order-flow half; its divider is outside both content panes. */
-internal fun orderFlowPanelDimension(chartAreaWidth: Float, fraction: Float): PanelDimension {
-    val available = (chartAreaWidth - PANEL_DIVIDER).coerceAtLeast(0f)
-    val minimum = minOf(240f, available / 2f)
-    val maximum = available - minimum
-    val preferred = fraction.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: .5f
-    return PanelDimension((available * preferred).coerceIn(minimum, maximum), minimum, maximum)
-}
 internal data class DesktopPanelGeometry(
     val sidebar: PanelDimension,
     val order: PanelDimension,
@@ -29,7 +21,7 @@ internal data class DesktopPanelGeometry(
 )
 
 /** Sizes for the panels of a [width] by [height] workspace; a folded panel takes no width, so the chart gets its space. */
-internal fun desktopPanelGeometry(width: Float, height: Float, wide: Boolean, preferred: DesktopLayoutPreferences, orderFlowOpen: Boolean = false, domOpen: Boolean = false, analyticsOpen: Boolean = false, railWidth: Float = PANEL_RAIL, tablet: Boolean = false): DesktopPanelGeometry {
+internal fun desktopPanelGeometry(width: Float, height: Float, wide: Boolean, preferred: DesktopLayoutPreferences, domOpen: Boolean = false, analyticsOpen: Boolean = false, railWidth: Float = PANEL_RAIL, tablet: Boolean = false): DesktopPanelGeometry {
     fun dimension(value: Float, minimum: Float, maximum: Float): PanelDimension {
         val max = maximum.coerceAtLeast(0f)
         val min = minimum.coerceAtMost(max)
@@ -37,10 +29,8 @@ internal fun desktopPanelGeometry(width: Float, height: Float, wide: Boolean, pr
     }
     val closed = PanelDimension(0f, 0f, 0f)
     val orderOpen = wide && preferred.orderOpen
-    // Each half still fits the compact chart controls or a price column plus one footprint column.
-    val chartMinimum = if (orderFlowOpen) 488f else CHART_MIN_WIDTH
     val dividerCount = listOf(preferred.marketOpen, orderOpen, domOpen).count { it }
-    val totalRoom = width - railWidth - PANEL_DIVIDER * dividerCount - chartMinimum
+    val totalRoom = width - railWidth - PANEL_DIVIDER * dividerCount - CHART_MIN_WIDTH
     val sidebarMinimum = if (analyticsOpen) { if (tablet) 360f else 440f } else if (tablet) 252f else 280f
     val orderMinimum = if (tablet) 248f else 260f
     val domRoom = totalRoom - (if (preferred.marketOpen) sidebarMinimum else 0f) - (if (orderOpen) orderMinimum else 0f)

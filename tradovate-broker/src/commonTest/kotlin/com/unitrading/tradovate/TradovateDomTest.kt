@@ -30,6 +30,7 @@ class TradovateDomTest {
         val wire = MockTradovateWire()
         val session = TradovateSession(TradovateEnvironment.DEMO, "test-access-token-1234567890", null, 42, "test", 4_102_444_800_000)
         val broker = TradovateBroker(session, wire, backgroundScope, now = { clock })
+        assertFalse(broker.providesTradeTape)
         broker.connect(); runCurrent()
         broker.watchOrderFlow("MESZ6"); runCurrent()
         assertTrue("md/subscribeDOM" in wire.market.sent)

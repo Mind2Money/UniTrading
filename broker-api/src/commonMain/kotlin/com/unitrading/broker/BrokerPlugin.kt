@@ -24,6 +24,8 @@ interface BrokerPlugin {
     val tradeFills: Flow<TradeFill> get() = emptyFlow()
     /** Optional, read-only market tape and price-level depth for one explicitly watched contract. */
     val orderFlow: StateFlow<OrderFlowSnapshot>? get() = null
+    /** True only for a feed that can stream market prints into orderFlow. DOM alone is insufficient. */
+    val providesTradeTape: Boolean get() = false
     fun watchOrderFlow(symbol: String?) {}
     suspend fun searchInstruments(query: String) {}
     /** Subscribe an independent quote list without changing the chart or sending trade commands. */

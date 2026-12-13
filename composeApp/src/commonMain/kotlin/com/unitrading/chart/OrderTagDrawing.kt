@@ -3,10 +3,10 @@ package com.unitrading.chart
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -81,7 +81,7 @@ internal fun DrawScope.drawOrderTag(tag: PlacedTag, style: OrderTagStyle, lineEn
             val kind = placed.cell.kind
             val ink = when (kind) {
                 CellKind.TITLE -> contentOn(color)
-                CellKind.RESULT -> colors.pnl(tag.line.pnl)
+                CellKind.RESULT -> colors.pnl(tag.line.displayResult)
                 CellKind.ADD_TARGET, CellKind.ADD_STOP -> edge
                 CellKind.VALUE, CellKind.CLOSE -> colors.Ink
             }.let { if (kind == CellKind.TITLE) it else it.copy(alpha = strength) }

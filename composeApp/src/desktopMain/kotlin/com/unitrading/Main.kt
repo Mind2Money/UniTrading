@@ -1,8 +1,8 @@
 package com.unitrading
 
 import androidx.compose.runtime.*
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -34,6 +34,8 @@ import com.unitrading.app.TradingRuntime
 import com.unitrading.app.SnapshotStore
 import com.unitrading.ui.AppIcons
 import com.unitrading.ui.LicenseGate
+import com.unitrading.ui.LocalLanguage
+import com.unitrading.ui.render
 import com.unitrading.ui.TradingScreen
 import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
@@ -150,24 +152,32 @@ private fun desktopApplication(args: Array<String>) = application {
     val windowState = rememberWindowState(width = 1440.dp, height = 940.dp)
     val customTitle = remember { System.getProperty("os.name").startsWith("Windows", ignoreCase = true) || System.getProperty("unitrading.customTitleBar") == "true" }
     val titleSlot = remember { DesktopTitleBarSlot() }
-    val windowTitle = if (localDemo) "UniTrading · 本地模拟 · 不连接真实账户" else "UniTrading · 交易终端"
+    val preferences by runtime.tradingPreferences.preferences.collectAsState()
+    val windowTitle = preferences.language.render(if (localDemo) "UniTrading · 本地模拟 · 不连接真实账户" else "UniTrading · 交易终端")
     Window(onCloseRequest = ::requestClose, title = windowTitle, state = windowState, undecorated = customTitle,
         icon = rememberVectorPainter(AppIcons.LogoTile)) {
-        val content: @Composable () -> Unit = {
-            LicenseGate(license, runtime.theme) { TradingScreen(runtime, remember { if (localDemo) null else DesktopTradovateLogin() }, updates = updates) }
-        }
-        if (customTitle) {
-            val theme by runtime.theme.settings.collectAsState()
-            CompositionLocalProvider(LocalDesktopTitleBarSlot provides titleSlot) {
-                Column(Modifier.fillMaxSize()) {
-                    TradingTheme(theme) { WindowsTitleBar(titleSlot, windowState, windowTitle, ::requestClose) }
-                    Box(Modifier.weight(1f).fillMaxSize()) { content() }
+        CompositionLocalProvider(LocalLanguage provides preferences.language) {
+            val content: @Composable () -> Unit = {
+                val login = remember(runtime) {
+                    if (localDemo) null else DesktopTradovateLogin(launch = { command ->
+                        startLoginWindow(command, runtime.tradingPreferences.preferences.value.language)
+                    })
                 }
+                LicenseGate(license, runtime.theme, runtime.tradingPreferences) { TradingScreen(runtime, login, updates = updates) }
             }
-        } else content()
-        exitError?.let { error -> AlertDialog(onDismissRequest = { exitError = null },
-            title = { Text("无法退出") }, text = { Text(error) },
-            confirmButton = { TextButton(onClick = ::requestClose, modifier = Modifier.testTag("retry-workspace-exit")) { Text("重试") } },
-            dismissButton = { TextButton(onClick = { exitError = null }) { Text("返回") } }) }
+            if (customTitle) {
+                val theme by runtime.theme.settings.collectAsState()
+                CompositionLocalProvider(LocalDesktopTitleBarSlot provides titleSlot) {
+                    Column(Modifier.fillMaxSize()) {
+                        TradingTheme(theme) { WindowsTitleBar(titleSlot, windowState, windowTitle, ::requestClose) }
+                        Box(Modifier.weight(1f).fillMaxSize()) { content() }
+                    }
+                }
+            } else content()
+            exitError?.let { error -> AlertDialog(onDismissRequest = { exitError = null },
+                title = { Text("无法退出") }, text = { Text(error) },
+                confirmButton = { TextButton(onClick = ::requestClose, modifier = Modifier.testTag("retry-workspace-exit")) { Text("重试") } },
+                dismissButton = { TextButton(onClick = { exitError = null }) { Text("返回") } }) }
+        }
     }
 }

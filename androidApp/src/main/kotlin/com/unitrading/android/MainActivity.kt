@@ -24,6 +24,7 @@ import com.unitrading.app.SnapshotStore
 import com.unitrading.app.jvmReplayCache
 import com.unitrading.app.useBundledAndroidReplay
 import com.unitrading.ui.LicenseGate
+import com.unitrading.ui.LocalLanguage
 import com.unitrading.ui.TradingScreen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +44,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT), navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT))
         val model = ViewModelProvider(this)[TradingRuntimeModel::class.java].also { this.model = it }
         model.notifier.requestPermission = permissionPrompt
-        val login = AndroidTradovateLogin(this)
+        val login = AndroidTradovateLogin(this) { model.runtime.tradingPreferences.preferences.value.language }
         setContent {
             val theme by model.runtime.theme.settings.collectAsState()
             val palette = themePalette(theme, resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
@@ -52,7 +53,11 @@ class MainActivity : ComponentActivity() {
                     else SystemBarStyle.dark(Color.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
-            LicenseGate(model.license, model.runtime.theme) { TradingScreen(model.runtime, login, updates = model.updates) }
+            val preferences by model.runtime.tradingPreferences.preferences.collectAsState()
+            LaunchedEffect(preferences.language) { model.notifier.updateChannel(preferences.language) }
+            CompositionLocalProvider(LocalLanguage provides preferences.language) {
+                LicenseGate(model.license, model.runtime.theme, model.runtime.tradingPreferences) { TradingScreen(model.runtime, login, updates = model.updates) }
+            }
         }
     }
 

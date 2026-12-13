@@ -32,7 +32,7 @@ class PineVisualBitmapTest {
         val bitmap = ImageBitmap(120, 120)
         CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(bitmap), Size(120f, 120f)) {
             drawRect(Color.White)
-            val hover = pointer?.let(::PineTooltipHover)
+            val hover = pointer?.let { PineTooltipHover(it) }
             drawPineVisuals(result, candles.indices, candles.indices, candles, 60_000L,
                 0f, 120f, 0f, 120f, 24f, measurer, x = x, y = y, tooltip = hover)
             hover?.draw(this, measurer, Color.Yellow, Color.Black)

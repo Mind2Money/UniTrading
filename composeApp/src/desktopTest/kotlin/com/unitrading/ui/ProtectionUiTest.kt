@@ -115,8 +115,9 @@ private class OfflineProtectionBroker(
 @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
 class ProtectionUiTest {
     @get:Rule val compose = createComposeRule()
-    private fun render(broker: OfflineProtectionBroker, skipConfirmation: Boolean = false) {
+    private fun render(broker: OfflineProtectionBroker, skipConfirmation: Boolean = false, finishGuide: Boolean = false) {
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = true).apply { paused.value = true }
+        if (finishGuide) runBlocking { runtime.tradingPreferences.finishGuide(com.unitrading.app.InterfaceGuide.WORKSPACE) }
         if (skipConfirmation) runBlocking { assertTrue(runtime.tradingPreferences.setSkipConfirmation(true)) }
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
         compose.onNodeWithTag("quick-login-picker").performClick()
@@ -553,7 +554,7 @@ class ProtectionUiTest {
     }
     @Test fun aDraftTagTurnsProtectionOnAndCanBeDiscarded() {
         val broker = OfflineProtectionBroker()
-        render(broker)
+        render(broker, finishGuide = true)
         compose.onNodeWithTag("legend-buy").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("order-tp-enabled").assertIsOff()

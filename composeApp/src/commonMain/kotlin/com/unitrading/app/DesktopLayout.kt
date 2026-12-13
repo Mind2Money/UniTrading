@@ -40,6 +40,7 @@ data class DesktopLayoutPreferences(
     val marketOpen: Boolean = true,
     val orderOpen: Boolean = true,
     val terminalOpen: Boolean = true,
+    /** Legacy split preference retained for compatibility. Order flow now uses the chart area. */
     val orderFlowFraction: Float = .5f,
     /** Panels shown in a window of their own instead of in the main window. */
     val detached: Set<WorkspacePanel> = emptySet(),

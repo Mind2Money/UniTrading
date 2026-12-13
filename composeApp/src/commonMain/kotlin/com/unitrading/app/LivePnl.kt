@@ -34,9 +34,14 @@ data class LivePnlUpdate(
     companion object {
         /** [names] puts the user's aliases of the login and the account in the title. */
         fun from(broker: BrokerDescriptor, account: AccountInfo, snapshot: AccountSnapshot, connected: Boolean, nowMs: Long,
-            names: AccountAliases = AccountAliases()): LivePnlUpdate {
+            names: AccountAliases = AccountAliases(), language: UiLanguage = UiLanguage.CHINESE): LivePnlUpdate {
             val pnl = snapshot.floatingPnlMicros.takeIf { snapshot.balanceKnown && snapshot.equityKnown }
-            val detail = buildString {
+            val detail = if (language == UiLanguage.ENGLISH) buildString {
+                append(if (snapshot.equityKnown) "Equity ${money(snapshot.equityMicros)}" else "Equity unknown")
+                if (snapshot.equityKnown && snapshot.equityEstimated) append(" (estimated)")
+                append(" · Positions ${snapshot.positions.size}")
+                if (!connected) append(" · Disconnected")
+            } else buildString {
                 append(if (snapshot.equityKnown) "净值 ${money(snapshot.equityMicros)}" else "净值未知")
                 if (snapshot.equityKnown && snapshot.equityEstimated) append("（估算）")
                 append(" · 持仓 ${snapshot.positions.size}")
@@ -64,6 +69,7 @@ class LivePnlController(
     private val writer: CoroutineDispatcher = Dispatchers.Default,
     /** The user's aliases; renaming the shown login or account refreshes the notice. */
     private val names: StateFlow<AccountAliases> = MutableStateFlow(AccountAliases()),
+    private val preferences: StateFlow<TradingPreferences> = MutableStateFlow(TradingPreferences()),
 ) {
     private class Tracked(val plugin: BrokerPlugin, val session: AccountSession)
 
@@ -101,8 +107,9 @@ class LivePnlController(
             combine(settings, source) { current, tracked -> tracked.takeIf { current.enabled } }
                 .flatMapLatest { tracked ->
                     if (tracked == null) flowOf(null)
-                    else combine(tracked.session.state, tracked.plugin.market, names) { account, market, aliases ->
-                        LivePnlUpdate.from(tracked.plugin.descriptor, tracked.session.account, account, market.connected, nowMs(), aliases)
+                    else combine(tracked.session.state, tracked.plugin.market, names,
+                        preferences.map { it.language }.distinctUntilChanged()) { account, market, aliases, language ->
+                        LivePnlUpdate.from(tracked.plugin.descriptor, tracked.session.account, account, market.connected, nowMs(), aliases, language)
                     }
                 }
                 .collect { latest.value = it }

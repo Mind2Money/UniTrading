@@ -225,7 +225,7 @@ class ContinuousContractsTest {
         override suspend fun write(key: String, value: String) { values[key] = value }
     }
 
-    @Test fun loginDailyMatchEnablesDatedQuotesWhileBackgroundIsWaiting() = runTest {
+    @Test fun loginDailyMatchEnablesDatedQuotesWithoutIntradayReads() = runTest {
         val wire = Wire().apply { closedPriceFixture = true; closeHistoryComplete = false; matchFiveMinuteCloses(); quoteAtClock = true }
         val broker = ready(wire)
         advanceTimeBy(20_000); runCurrent()
@@ -233,61 +233,28 @@ class ContinuousContractsTest {
         assertEquals("MESZ6", alias.executionSymbol)
         assertEquals("MESZ6", alias.quoteSymbol)
         assertTrue("MESZ6" in wire.quoteSubscriptions)
-        assertTrue(broker.openSession("100").preview(request()).valid, "Background review cannot block a matched live quote")
+        assertTrue(broker.openSession("100").preview(request()).valid, "Matching daily bars and fresh quotes permit preview")
         assertTrue(wire.dailyRequests.any { it.str("symbol") == "@MES" })
-        assertTrue(wire.closeRequests.any { it.str("symbol") == "@MES" })
+        assertTrue(wire.closeRequests.isEmpty())
         assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
     }
 
-    @Test fun loginDailyMatchRetainsMonthAfterFiveUnsuccessfulReviews() = runTest {
-        val wire = Wire().apply { closedPriceFixture = true; quoteAtClock = true }
+    @Test fun conflictingIntradayPricesNeverStartAReviewOrReplaceTheDailyBinding() = runTest {
+        val wire = Wire().apply {
+            quoteAtClock = true
+            matchFiveMinuteCloses("MESH7")
+            val closes = listOf(550_000L, 550_025L, 550_050L, 550_075L, 550_100L)
+            rolloverCloses = mapOf("@MES" to closes, "MESH7" to closes)
+        }
         val broker = ready(wire)
-        advanceTimeBy(120_000); runCurrent()
-        val referenceReads = wire.closeRequests.count { it.str("symbol") == "@MES" }
-        assertEquals(5, referenceReads, "There must be no sixth background comparison")
+        advanceTimeBy(240_000)
+        runCurrent()
         val alias = broker.instruments.single { it.symbol == "@MES" }
         assertEquals("MESZ6", alias.executionSymbol)
         assertEquals("MESZ6", alias.quoteSymbol)
-        assertTrue(alias.tradeSymbolStatus.orEmpty().contains("保留"))
-        advanceTimeBy(120_000); runCurrent()
-        assertEquals(referenceReads, wire.closeRequests.count { it.str("symbol") == "@MES" })
-    }
-
-    @Test fun loginDailyMatchBackgroundConfirmsSameMonthAndStops() = runTest {
-        val wire = Wire().apply { closedPriceFixture = true; quoteAtClock = true; matchFiveMinuteCloses("MESZ6") }
-        val broker = ready(wire)
-        advanceTimeBy(30_000); runCurrent()
-        val instrument = broker.instruments.single { it.symbol == "@MES" }
-        assertEquals("MESZ6", instrument.executionSymbol)
-        assertTrue(instrument.tradeSymbolStatus.orEmpty().contains("5m"))
-        val requests = wire.closeRequests.size
-        assertTrue(requests > 0)
-        advanceTimeBy(120_000); runCurrent()
-        assertEquals(requests, wire.closeRequests.size)
-    }
-
-    @Test fun loginDailyMatchBackgroundChangesMonthAfterThreeOfFiveClosedBarsMatch() = runTest {
-        val wire = Wire().apply {
-            closedPriceFixture = true; quoteAtClock = true
-            matchFiveMinuteCloses("MESH7")
-            val new = listOf(550_000L, 550_025L, 550_050L, 550_075L, 550_100L)
-            rolloverCloses = mapOf("@MES" to new, "MESH7" to listOf(549_900L, null) + new.takeLast(3))
-        }
-        val broker = ready(wire)
-        advanceTimeBy(30_000); runCurrent()
-        val alias = broker.instruments.single { it.symbol == "@MES" }
-        assertEquals("MESH7", alias.executionSymbol)
-        assertEquals("MESH7", alias.quoteSymbol)
-        assertTrue(alias.tradeSymbolStatus.orEmpty().contains("5m 换月"))
-        assertTrue("MESH7" in wire.quoteSubscriptions)
-        assertTrue(wire.closeRequests.any {
-            val range = it["timeRange"]!!.jsonObject
-            timestamp(range.str("closestTimestamp")!!)!! - timestamp(range.str("asFarAsTimestamp")!!)!! == 1_499_999L
-        })
-        assertTrue(wire.closeRequests.all { it["chartDescription"]!!.jsonObject.long("elementSize") == 5L })
-        val session = broker.openSession("100")
-        assertFalse(session.preview(request()).valid, "An order prepared for the old month must be rejected")
-        assertTrue(session.preview(request().copy(symbol = "MESH7")).valid)
+        assertTrue(alias.tradeSymbolStatus.orEmpty().contains("昨日收盘价与成交量"))
+        assertTrue(wire.closeRequests.isEmpty())
+        assertFalse(broker.openSession("100").preview(request().copy(symbol = "MESH7")).valid)
     }
 
     @Test fun manualRefreshUsesDailyFingerprintAndKeepsOldMonthOnFailure() = runTest {
@@ -522,7 +489,7 @@ class ContinuousContractsTest {
         assertTrue(broker.openSession("100").preview(request()).valid)
     }
 
-    @Test fun backgroundReviewUsesFiveMinuteClosedBarsAndIgnoresLivePriceAgreement() = runTest {
+    @Test fun liveTradeCannotOverrideDailyIdentity() = runTest {
         val wire = Wire().apply { quoteAtClock = true }
         val broker = ready(wire)
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
@@ -533,12 +500,12 @@ class ContinuousContractsTest {
         wire.includeLiveClosePacket = true
         matchIndex(wire)
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        assertTrue(wire.closeRequests.all { it["chartDescription"]!!.jsonObject.long("elementSize") == 5L })
+        assertTrue(wire.closeRequests.isEmpty())
         assertTrue(wire.closeIds.all { it in wire.cancelledCharts })
         assertFalse(broker.openSession("100").preview(request().copy(symbol = "MESH7")).valid)
     }
 
-    @Test fun usesOneMatchingFiveMinuteCloseWhenTheOtherIsMissingOrDifferent() = runTest {
+    @Test fun dailyMatchDoesNotNeedAnyIntradayPrices() = runTest {
         for (otherClose in listOf(null, 550_075L)) {
             val wire = Wire().apply {
                 matchFiveMinuteCloses()
@@ -548,7 +515,7 @@ class ContinuousContractsTest {
             val instrument = broker.instruments.single { it.symbol == "@MES" }
             assertEquals("MESZ6", instrument.quoteSymbol)
             assertEquals("MESZ6", instrument.executionSymbol)
-            assertTrue(wire.closeRequests.all { it["chartDescription"]!!.jsonObject.long("elementSize") == 5L })
+            assertTrue(wire.closeRequests.isEmpty())
             assertTrue(wire.quoteSubscriptions.contains("MESZ6"))
         }
     }
@@ -654,19 +621,19 @@ class ContinuousContractsTest {
         assertEquals(afterRetry, wire.delegate.market.sent.count { it == "md/getChart" }, "Retries are rate-limited")
     }
 
-    @Test fun requestsClosedBarsForTheFirstThreeUnexpiredMonths() = runTest {
+    @Test fun requestsDailyBarsOnlyForTheFirstThreeUnexpiredMonths() = runTest {
         val wire = Wire(root = "MCL", fourMonths = true)
         val shared = listOf(550_000L, 550_050L)
         wire.fiveMinuteCloses = mapOf("@MCL" to shared, "MCLZ6" to shared, "MCLH7" to shared, "MCLJ7" to listOf(540_000L, 540_050L))
         val broker = ready(wire)
         advanceTimeBy(20_000); runCurrent()
         assertEquals(setOf("@MCL", "MCLZ6", "MCLH7", "MCLJ7"), wire.dailyRequests.map { it.str("symbol") }.toSet())
-        assertEquals(setOf("@MCL", "MCLZ6", "MCLH7", "MCLJ7"), wire.closeRequests.map { it.str("symbol") }.toSet())
+        assertTrue(wire.closeRequests.isEmpty())
         assertEquals("MCLZ6", broker.instruments.single { it.symbol == "@MCL" }.executionSymbol)
         assertTrue("MCLZ6" in wire.quoteSubscriptions)
     }
 
-    @Test fun boundMonthStaysFixedUntilRefreshAndRolloverRequiresThreeMatchesInTheFiveBarWindow() = runTest {
+    @Test fun manualRefreshChangesMonthOnDailyEvidenceWithoutIntradayConfirmation() = runTest {
         val wire = Wire(root = "MCL").apply {
             quoteAtClock = true
             fingerprintValues = mapOf("@MCL" to (5500 to 1000), "MCLZ6" to (5400 to 10), "MCLH7" to (5500 to 1000))
@@ -689,16 +656,13 @@ class ContinuousContractsTest {
         wire.fingerprintValues = mapOf("@MCL" to (5500 to 1000), "MCLZ6" to (5500 to 1000), "MCLH7" to (5400 to 10))
         wire.rolloverCloses = mapOf("@MCL" to newer, "MCLZ6" to newer.take(2))
         broker.refreshContinuousQuotes(setOf("@MCL")); runCurrent()
-        assertEquals("MCLH7", broker.instruments.single { it.symbol == "@MCL" }.executionSymbol)
-        assertTrue(session.preview(old).valid, "An incomplete review retains the prior usable match")
-        wire.rolloverCloses = mapOf("@MCL" to newer, "MCLZ6" to listOf(null, 549_925L) + newer.takeLast(3))
-        broker.refreshContinuousQuotes(setOf("@MCL")); runCurrent()
+        assertTrue(wire.closeRequests.isEmpty())
         assertEquals("MCLZ6", broker.instruments.single { it.symbol == "@MCL" }.executionSymbol)
         assertFalse(session.preview(old).valid)
         assertTrue(session.preview(old.copy(symbol = "MCLZ6")).valid)
     }
 
-    @Test fun incompleteOrDelayedReviewKeepsValidDailyMatch() = runTest {
+    @Test fun intradayChannelIsNotUsedForDailyMatching() = runTest {
         for ((mode, complete) in listOf("Delayed" to true, "RealTime" to false)) {
             val wire = Wire().apply { matchFiveMinuteCloses(); closeHistoryMode = mode; closeHistoryComplete = complete; quoteAtClock = true }
             val broker = ready(wire)
@@ -785,7 +749,7 @@ class ContinuousContractsTest {
         assertNull(body["sourceSymbol"])
     }
 
-    @Test fun manualRefreshBetweenReviewAndSubmitRejectsTheOldOrder() = runTest {
+    @Test fun manualRefreshBetweenPreviewAndSubmitRejectsTheOldOrder() = runTest {
         val wire = Wire().apply { quoteAtClock = true }
         val broker = ready(wire)
         advanceTimeBy(10_000); runCurrent()

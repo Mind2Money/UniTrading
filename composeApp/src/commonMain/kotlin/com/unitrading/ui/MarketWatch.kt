@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -51,6 +53,7 @@ internal fun MarketWatch(
     onClose: (() -> Unit)? = null,
     barActions: @Composable RowScope.() -> Unit = {},
 ) {
+    val language = LocalLanguage.current
     val colors = TradingColors
     val type = MaterialTheme.typography
     val catalog by plugin.catalog.collectAsState()
@@ -170,13 +173,13 @@ internal fun MarketWatch(
                         val included = instrument.symbol in symbols
                         val status = marketSessionState(instrument, market.quotes[instrument.priceSymbol], market.connected, statusNow,
                             if (remote) connectedAt else statusNow)
-                        ListItem(headlineContent = { Text(instrument.symbol, style = type.titleSmall) },
+                        ListItem(headlineContent = { androidx.compose.material3.Text(instrument.symbol, style = type.titleSmall) },
                             supportingContent = {
                                 Column {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                         Text(instrument.name, modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         StatusDot(if (status == MarketSessionState.OPEN) colors.Profit else colors.Muted,
-                                            Modifier.semantics { contentDescription = "市场状态：${status.label}" }, size = 6.dp)
+                                            Modifier.semantics { contentDescription = language.render("市场状态：${status.label}") }, size = 6.dp)
                                     }
                                     if (instrument.isContinuous) Text(watchSubtitle(instrument), maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
@@ -299,6 +302,7 @@ internal fun MarketQuoteRow(
         else -> colors.Ink
     }
     val type = MaterialTheme.typography
+    val language = LocalLanguage.current
     val (dailyChange, dailyDirection) = marketChangePercent(if (connected) quote else null)
     val latestBind by rememberUpdatedState(onBind)
     val contextClick = if (onBind == null) Modifier else Modifier.pointerInput(Unit) {
@@ -314,21 +318,23 @@ internal fun MarketQuoteRow(
     }
     BoxWithConstraints(Modifier.fillMaxWidth().testTag("symbol-${instrument.symbol}")
         .background(if (selected) colors.Selection else Color.Transparent)
+        .then(if (onBind != null && LocalGuideAnchors.current?.activeTarget == GuideTarget.CONTRACT_BINDING)
+            Modifier.guideAnchor(GuideTarget.CONTRACT_BINDING) else Modifier)
         .then(contextClick)
-        .combinedClickable(onClickLabel = "打开 ${instrument.symbol} 图表", onClick = onClick,
-            onLongClickLabel = if (onBind != null) "手动绑定到期合约" else null, onLongClick = onBind)
-        .semantics { stateDescription = activity.description; this.selected = selected }) {
+        .combinedClickable(onClickLabel = language.render("打开 ${instrument.symbol} 图表"), onClick = onClick,
+            onLongClickLabel = if (onBind != null) language.render("手动绑定到期合约") else null, onLongClick = onBind)
+        .semantics { stateDescription = language.render(activity.description); this.selected = selected }) {
         val stacked = maxWidth < 280.dp || LocalDensity.current.fontScale > 1.15f
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             val symbol: @Composable (Modifier) -> Unit = { m -> Column(m) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(instrument.symbol, color = colors.Ink, style = type.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    androidx.compose.material3.Text(instrument.symbol, color = colors.Ink, style = type.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     StatusDot(if (sessionState == MarketSessionState.OPEN) colors.Profit else colors.Muted,
-                        Modifier.testTag("market-session-${instrument.symbol}").semantics { contentDescription = "市场状态：${sessionState.label}" }, size = 6.dp)
+                        Modifier.testTag("market-session-${instrument.symbol}").semantics { contentDescription = language.render("市场状态：${sessionState.label}") }, size = 6.dp)
                 }
                 Text(watchSubtitle(instrument), color = colors.Muted, style = type.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("涨跌 $dailyChange", Modifier.testTag("market-change-${instrument.symbol}").semantics {
-                    contentDescription = "当日涨跌幅 $dailyChange，按最新成交与券商结算价计算"
+                    contentDescription = language.render("当日涨跌幅 $dailyChange，按最新成交与券商结算价计算")
                 }, color = when { dailyDirection > 0 -> colors.UpText; dailyDirection < 0 -> colors.DownText; else -> colors.Muted },
                     style = type.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } }
@@ -357,17 +363,18 @@ internal fun MarketQuoteRow(
 
 @Composable
 private fun QuotePrice(label: String, price: String?, color: Color, detail: String?, modifier: Modifier, stacked: Boolean) {
+    val language = LocalLanguage.current
     Column(modifier, horizontalAlignment = Alignment.End) {
         if (stacked) Text(label, color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val text = price ?: "—"
             // Reserve the full number even for long index prices and increased system font size.
             val size = minOf(if (stacked) 22f else 20f, maxWidth.value / (text.length * .62f * LocalDensity.current.fontScale)).coerceAtLeast(10f)
-            Text(buildAnnotatedString {
+            androidx.compose.material3.Text(buildAnnotatedString {
                 val split = if (price != null && '.' in text) (text.length - 2).coerceAtLeast(text.indexOf('.') + 1) else text.length
                 withStyle(SpanStyle(fontSize = (size * .78f).sp)) { append(text.take(split)) }
                 withStyle(SpanStyle(fontSize = size.sp)) { append(text.drop(split)) }
-            }, Modifier.fillMaxWidth().semantics { contentDescription = "$label ${price ?: "暂无报价"}" },
+            }, Modifier.fillMaxWidth().semantics { contentDescription = language.render("$label ${price ?: "暂无报价"}") },
                 color = color, style = MaterialTheme.typography.titleMedium.copy(fontSize = size.sp, lineHeight = (size + 4).sp), textAlign = TextAlign.End,
                 maxLines = 1, softWrap = false)
         }

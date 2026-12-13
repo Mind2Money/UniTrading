@@ -66,6 +66,7 @@ class SettingsPageTest {
             SettingsPage(runtime, rim, "", rim.market.value, false, onBroker = {}, onAccount = {}, onTheme = {},
                 onActivity = {}, onConnect = {}, onDisconnect = {}, onForgotten = {}, onSync = {}, onReset = {})
         } }
+        compose.onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()
         compose.onNodeWithTag("settings-candle-cache").performScrollTo().performClick()
         compose.onNodeWithTag("candle-cache-symbol-@MES").performClick()
         compose.onNodeWithTag("candle-cache-delete").performClick()
@@ -110,6 +111,7 @@ class SettingsPageTest {
         val runtime = render(width = 1100, height = 900)
         compose.onNodeWithTag("chart-timezone-menu").assertDoesNotExist()
         compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()
         compose.onNodeWithTag("settings-chart-timezone").performScrollTo()
             .assert(hasAnyAncestor(hasTestTag("settings-appearance-section"))).performClick()
         compose.onNodeWithTag("settings-timezone-UTC_MINUS_12").assertExists()
@@ -177,6 +179,7 @@ class SettingsPageTest {
         compose.onNodeWithTag("open-settings").performClick()
         compose.onNodeWithTag("settings-account").assertIsDisplayed()
         capture("settings-desktop-dark")
+        compose.onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()
         compose.onNodeWithTag("open-theme").performScrollTo().performClick()
         compose.onNodeWithTag("theme-settings").assertExists()
         compose.onNodeWithTag("theme-cancel").performClick()
@@ -188,10 +191,11 @@ class SettingsPageTest {
     @Test fun desktopExitSavingSwitchStartsOnAndCanBeChanged() {
         val runtime = render(width = 1100, height = 900)
         compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()
         compose.onNodeWithTag("settings-save-workspace-on-exit").performScrollTo().assertIsOn()
             .assert(hasAnyAncestor(hasTestTag("settings-appearance-section"))).performClick()
-        compose.onNodeWithTag("open-activity").assert(hasAnyAncestor(hasTestTag("settings-other-section")))
-        compose.onNodeWithText("其他").assertExists()
+        compose.onNodeWithTag("open-activity").assertDoesNotExist()
+        compose.onNodeWithTag("settings-nav-SETTINGS_OTHER").assertIsNotSelected()
         compose.waitUntil(5_000) { !runtime.tradingPreferences.preferences.value.saveWorkspaceOnExit }
         compose.onNodeWithTag("settings-save-workspace-on-exit").assertIsOff()
             .assertTextContains("放弃本次图表和窗口布局修改", substring = true)
@@ -199,7 +203,7 @@ class SettingsPageTest {
         compose.waitUntil(5_000) { runtime.tradingPreferences.preferences.value.saveWorkspaceOnExit }
     }
 
-    @Test fun otherIsBelowTheUpdatesAndLoginSections() {
+    @Test fun updatesAndOtherHaveSeparatePagesInSidebarOrder() {
         val updates = object : AppUpdates {
             override val currentVersion = "1.7.0"
             override val install = UpdateInstall.MANUAL
@@ -213,14 +217,21 @@ class SettingsPageTest {
         }
         val runtime = render(width = 1100, height = 900, updates = updates)
         compose.onNodeWithTag("open-settings").performClick()
+        val updatesTab = compose.onNodeWithTag("settings-nav-SETTINGS_UPDATES")
+        val otherTab = compose.onNodeWithTag("settings-nav-SETTINGS_OTHER")
+        assertTrue(otherTab.fetchSemanticsNode().boundsInRoot.top >= updatesTab.fetchSemanticsNode().boundsInRoot.bottom)
+        updatesTab.performClick()
         compose.onNodeWithTag("settings-auto-update-check").performScrollTo().assertIsOn().performClick()
         compose.waitUntil(5_000) { !runtime.tradingPreferences.preferences.value.autoCheckUpdates }
         compose.onNodeWithTag("settings-auto-update-check").assertIsOff()
-        compose.onNodeWithTag("settings-other-section").performScrollTo()
-        val updateBottom = compose.onNodeWithTag("update-privacy").fetchSemanticsNode().boundsInRoot.bottom
-        val otherTop = compose.onNodeWithTag("settings-other-section").fetchSemanticsNode().boundsInRoot.top
-        assertTrue(otherTop >= updateBottom, "Other must follow the update section")
+        compose.onNodeWithTag("update-privacy").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("settings-other-section").assertDoesNotExist()
+        otherTab.performClick().assertIsSelected()
+        compose.onNodeWithTag("update-privacy").assertDoesNotExist()
+        compose.onNodeWithTag("settings-other-section").assertIsDisplayed()
+        compose.onNodeWithText("其他").assertExists()
         compose.onNodeWithTag("open-activity").assert(hasAnyAncestor(hasTestTag("settings-other-section")))
+        compose.onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()
         compose.onNodeWithTag("settings-save-workspace-on-exit").assert(hasAnyAncestor(hasTestTag("settings-appearance-section")))
     }
 

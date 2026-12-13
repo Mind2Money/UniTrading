@@ -9,6 +9,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalLanguage
+import com.unitrading.ui.render
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -75,11 +79,12 @@ private fun SwatchPalette(selected: String?, tag: String, onColor: (String) -> U
 /** A swatch that opens the palette; [opacity] adds a slider. */
 @Composable
 private fun ColorButton(label: String, hex: String?, tag: String, opacity: Float? = null, onOpacity: ((Float) -> Unit)? = null, onOpacityDone: (() -> Unit)? = null, onClear: (() -> Unit)? = null, onColor: (String) -> Unit) {
+    val language = LocalLanguage.current
     var open by remember { mutableStateOf(false) }
     var custom by remember { mutableStateOf(false) }
     val color = hex?.let { colorOf(it) }
     Box {
-        Box(Modifier.size(32.dp).clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { open = true }.testTag(tag).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(32.dp).clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { open = true }.testTag(tag).semantics { contentDescription = language.render(label) }, contentAlignment = Alignment.Center) {
             Box(Modifier.size(20.dp).background(color ?: Color.Transparent, CircleShape).border(1.dp, MaterialTheme.colorScheme.outline, CircleShape))
         }
         DropdownMenu(open, { open = false }) {
@@ -98,9 +103,10 @@ private fun ColorButton(label: String, hex: String?, tag: String, opacity: Float
 
 @Composable
 private fun MenuButton(label: String, tag: String, content: @Composable (close: () -> Unit) -> Unit, button: @Composable () -> Unit) {
+    val language = LocalLanguage.current
     var open by remember { mutableStateOf(false) }
     Box {
-        Box(Modifier.heightIn(min = 32.dp).widthIn(min = 32.dp).clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { open = true }.testTag(tag).semantics { contentDescription = label }, contentAlignment = Alignment.Center) { button() }
+        Box(Modifier.heightIn(min = 32.dp).widthIn(min = 32.dp).clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { open = true }.testTag(tag).semantics { contentDescription = language.render(label) }, contentAlignment = Alignment.Center) { button() }
         DropdownMenu(open, { open = false }) { content { open = false } }
     }
 }
