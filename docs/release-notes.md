@@ -7,7 +7,7 @@
 - 授权码页和交易账户登录页均可切换简体中文与英文。首次使用默认简体中文，语言选择与设置同步，并在重启后保留。
 - 回放设置固定提供 ES、NQ、GC、CL、MES、MNQ、MGC、MCL 八个品种。补齐英文界面的新手引导、图表、回放设置、登录和提示文字。
 - Tradovate 优先匹配当前图表的连续合约，后台匹配日线最多并发 4 路。每个连接的 REST 请求最小间隔调整为 100 毫秒，最多 8 个请求同时在途。
-- 桌面设置窗口随当前分类的内容调整高度，短页面减少底部留白，内容较多时可在窗口内滚动。
+- 桌面设置窗口固定为 780 dp 高，小屏自动收紧。切换分类或语言时窗口保持原位，长内容在窗口内滚动。平板设置弹窗、文字、图标和间距整体缩小约 10%，保留方便点按的触控区域。
 - 主界面导览新增“修改绑定合约”，介绍如何在行情自选列表中为 Tradovate 连续合约选择到期月份，以及修改对报价和新订单的影响。
 - 桌面设置每次显示一个分类。已保存的登录归入“账户与连接”，子账户风控和盈亏显示归入“交易”。优化了语言与盈亏单位选择、下单面板和整数合约快捷数量。英文回放设置将三种回撤类型简写为 Static、EOD 和 TDD。选择 Ticks 时，止损和止盈也显示相对入场的有符号跳数。报单仍使用实际价格，账户汇总仍显示金额。
 - 设置中的“外观与图表”可切换简体中文和 English，图表右键菜单同步切换。单笔持仓和回放浮盈亏可选金额或相对入场均价的 ticks。
@@ -20,7 +20,7 @@
 - Switch between Simplified Chinese and English on the activation and sign-in screens. The app starts in Simplified Chinese on first use and remembers your choice across screens and restarts.
 - Replay setup now lists ES, NQ, GC, CL, MES, MNQ, MGC and MCL in a fixed order. Added missing English text in guided tours, charts, replay setup, sign-in windows and messages.
 - Tradovate prioritizes the focused chart when matching continuous contracts. Matching can use up to four daily history requests at once. REST requests start at least 100 ms apart with up to eight in flight per connection.
-- The desktop settings dialog fits the selected category. Short pages have less empty space and longer pages scroll within the dialog.
+- The desktop settings dialog stays 780 dp tall and shrinks to fit smaller screens. It stays in place when switching categories or languages, and longer pages scroll inside it. On tablets, the dialog, text, icons and spacing are about 10% smaller, with generous touch targets.
 - The workspace tour now shows how to change the contract month for a Tradovate continuous symbol in the watchlist and explains how the choice affects quotes and new orders.
 - Desktop Settings shows one category at a time. Saved logins are under Accounts & connections. Trading includes sub-account risk and the P&L unit. Updated language and P&L selectors and added whole-contract shortcuts to the order ticket. English replay settings now label the drawdown options Static, EOD and TDD. In Ticks mode, SL and TP show the signed move from entry. Orders still use actual prices and account totals remain in money.
 - Choose Chinese or English under Appearance & charts, including chart context menus. Show individual open positions and replay P&L in money or signed ticks from average entry.

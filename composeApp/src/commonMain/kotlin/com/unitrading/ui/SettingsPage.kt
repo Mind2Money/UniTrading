@@ -27,11 +27,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import com.unitrading.app.AccountBrackets
@@ -49,6 +55,40 @@ import com.unitrading.app.chartFeed
 import com.unitrading.broker.*
 import com.unitrading.chart.indicatorLineEffect
 import com.unitrading.chart.parseHexColor
+
+private const val TabletSettingsScale = .90f
+private val LocalOptionHeight = staticCompositionLocalOf { 34.dp }
+
+/** Only the available window height can resize this surface. Each page scrolls inside it. */
+@Composable
+internal fun SettingsDialogSurface(tablet: Boolean, windowHeight: Dp, content: @Composable () -> Unit) {
+    val scale = if (tablet) TabletSettingsScale else 1f
+    val width = if (tablet) 580.dp * scale else 836.dp
+    val availableHeight = windowHeight * .9f
+    val height = if (tablet) availableHeight * scale else minOf(780.dp, availableHeight)
+    Surface(Modifier.widthIn(max = width).fillMaxWidth().height(height).testTag("settings-window"),
+        shape = MaterialTheme.shapes.extraLarge, color = TradingColors.Surface) {
+        if (tablet) {
+            // Scale layout and text together, preserving the user's font scale and 48dp touch targets.
+            val host = LocalDensity.current
+            val compact = remember(host) { Density(host.density * scale, host.fontScale) }
+            val configuration = LocalViewConfiguration.current
+            val touch = 48.dp / scale
+            val gestures = remember(configuration) {
+                object : ViewConfiguration by configuration {
+                    override val minimumTouchTargetSize = DpSize(touch, touch)
+                }
+            }
+            CompositionLocalProvider(
+                LocalDensity provides compact,
+                LocalViewConfiguration provides gestures,
+                LocalMinimumInteractiveComponentSize provides touch,
+                LocalOptionHeight provides touch,
+                content = content,
+            )
+        } else content()
+    }
+}
 
 /** Shared settings destination; account details are expanded only when switching accounts. */
 @Composable
@@ -173,7 +213,7 @@ internal fun SettingsPage(
                 Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("trading-preferences-error"),
                     color = colors.Loss, style = MaterialTheme.typography.bodySmall)
             }
-            SettingsLayout(settingsGuideSteps, onClose != null, Modifier.weight(1f, fill = !desktopPanel || onClose == null)) {
+            SettingsLayout(settingsGuideSteps, onClose != null, Modifier.weight(1f)) {
                 SettingsSection("账户与连接", GuideTarget.SETTINGS_ACCOUNT) {
                     val ready = market.connected && market.tradingReady
                     val status = if (localDemo) { if (paused) "模拟已暂停" else "模拟运行中" }
@@ -588,7 +628,7 @@ internal fun <T : Enum<T>> DisplayOptions(
         options.forEach { option ->
             val active = selected == option
             val ink = if (active) colors.OnBrand else colors.Muted
-            Row(Modifier.weight(1f).heightIn(min = 34.dp).clip(RoundedCornerShape(9.dp))
+            Row(Modifier.weight(1f).heightIn(min = LocalOptionHeight.current).clip(RoundedCornerShape(9.dp))
                 .background(if (active) colors.Brand else Color.Transparent)
                 .testTag("$tag-${option.name}")
                 .selectable(active, enabled, role = Role.RadioButton) { if (!active) onSelect(option) }
@@ -666,22 +706,19 @@ private fun SettingsLayout(
         Column(Modifier.fillMaxWidth()) {
             if (paged && !wide) Row(Modifier.fillMaxWidth().background(colors.Shell).horizontalScroll(rememberScrollState())
                 .selectableGroup().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) { tabs() }
-            Box(Modifier.fillMaxWidth().weight(1f, fill = !desktopPanel || !dialog)) {
-                // Paint the sidebar at the measured page height without stretching short dialogs.
-                if (wide) Row(Modifier.matchParentSize()) {
-                    Spacer(Modifier.width(sidebarWidth).fillMaxHeight().background(colors.Shell))
+            Row(Modifier.fillMaxWidth().weight(1f)) {
+                if (wide) {
+                    Column(Modifier.width(sidebarWidth).fillMaxHeight().background(colors.Shell)
+                        .verticalScroll(rememberScrollState()).padding(12.dp).selectableGroup(),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)) { tabs() }
                     VerticalDivider(color = colors.Border)
                 }
-                Row(Modifier.fillMaxWidth()) {
-                    if (wide) Column(Modifier.width(sidebarWidth).verticalScroll(rememberScrollState())
-                        .padding(12.dp).selectableGroup(), verticalArrangement = Arrangement.spacedBy(3.dp)) { tabs() }
-                    // Each category starts at the top of its own scroll area.
-                    CompositionLocalProvider(LocalSettingsPage provides active) {
-                        key(active) {
-                            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())
-                                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
-                                verticalArrangement = Arrangement.spacedBy(20.dp), content = content)
-                        }
+                // Each category starts at the top of its own scroll area.
+                CompositionLocalProvider(LocalSettingsPage provides active) {
+                    key(active) {
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())
+                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(20.dp), content = content)
                     }
                 }
             }

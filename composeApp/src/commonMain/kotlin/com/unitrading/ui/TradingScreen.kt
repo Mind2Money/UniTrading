@@ -2962,11 +2962,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 if (desktop && showSettings) {
                     Dialog(onDismissRequest = { if (showActivity) showActivity = false else showSettings = false },
-                        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = !nativeDesktop || showActivity)) {
-                        val dialogSize = if (nativeDesktop && !showActivity) {
-                            Modifier.widthIn(max = 836.dp).heightIn(max = minOf(840.dp, observedHeight * .9f))
-                        } else Modifier.widthIn(max = 600.dp).fillMaxHeight(.9f)
-                        Surface(dialogSize.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, color = colors.Surface) {
+                        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+                        SettingsDialogSurface(tablet, observedHeight) {
                             if (showActivity) {
                                 ActivityLogPage("$loginName · $accountName", account.events,
                                     onBack = { showActivity = false }, modifier = Modifier.fillMaxSize())
