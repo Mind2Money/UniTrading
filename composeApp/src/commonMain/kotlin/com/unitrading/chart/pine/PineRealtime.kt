@@ -21,6 +21,7 @@ internal class PineRealtimeSession(
     private val inputs: Map<String, String>,
     private val checkCancelled: () -> Unit = {},
     private val executionFrame: PineResolution? = null,
+    private val budget: PineWorkBudget = PineWorkBudget(),
 ) {
     private enum class SecurityUpdate { UNCHANGED, OPEN_BAR, HISTORY }
 
@@ -34,7 +35,7 @@ internal class PineRealtimeSession(
     private var priorWindows: List<PineSecurityWindow>? = null
     private var confirmed = true
     private val indicatorTimeframe = script.declaredTimeframe?.takeUnless { it == PineResolution.fromChart(timeframe) }?.let {
-        PineIndicatorTimeframe(script, instrument, timeframe, it, foreground, background, inputs, checkCancelled)
+        PineIndicatorTimeframe(script, instrument, timeframe, it, foreground, background, inputs, checkCancelled, budget)
     }
     val historyLimit: Int = if (indicatorTimeframe == null) initialHistoryLimit else availableHistoryLimit
     private var live = false
@@ -60,6 +61,7 @@ internal class PineRealtimeSession(
             bars = sample
             return result
         }
+        budget.restart()
         val sample = if (executionWindows == null || initialHistoryLimit < availableHistoryLimit)
             liveSample(candles, realtime, lastConfirmed, canCarryPrefix = executionWindows == null)
         else pineReplaySample(candles, historyLimit)
@@ -327,7 +329,7 @@ internal class PineRealtimeSession(
     private fun rebuild(sample: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext?,
         windows: List<PineSecurityWindow>?, chart: PineChartContext = lastChart): PineResult {
         val runtime = PineRuntime(script, sample, instrument, timeframe, foreground, background, lastConfirmed, inputs, checkCancelled,
-            security, frameResolution = executionFrame, frameWindows = windows, chartContext = chart)
+            security, frameResolution = executionFrame, frameWindows = windows, chartContext = chart, budget = budget)
         val isOpen = realtime && !lastConfirmed
         val continuing = chart == lastChart && realtime && live && open && bars.lastOrNull()?.timeMs == sample.lastOrNull()?.timeMs
         val realtimeStep = isOpen || continuing

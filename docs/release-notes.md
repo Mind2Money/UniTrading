@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- Pine 按当前柱实际取得的低周期 K 线数量分配计算额度。多列数据和重复请求只计一次，跨周期计算共享总量和超时限制。重复设置相同绘图属性时跳过无效写入。
 - Pine 长历史计算会回收不再使用的数组、坐标、自定义对象和集合，实时更新只复制仍需保留的数组。单个数组可容纳 20,000 根历史及 256 根实时余量，所有数组仍合计最多 100,000 个元素。
 - 授权码页和交易账户登录页均可切换简体中文与英文。首次使用默认简体中文，语言选择与设置同步，并在重启后保留。
 - 回放设置固定提供 ES、NQ、GC、CL、MES、MNQ、MGC、MCL 八个品种。补齐英文界面的新手引导、图表、回放设置、登录和提示文字。
@@ -14,6 +15,7 @@
 
 ## English
 
+- Pine scales each bar’s calculation allowance with the lower-timeframe bars actually available to the script. Repeated reads and tuple columns count once. Nested calculations share the work limit and deadline. Unchanged drawing properties no longer trigger writes.
 - Pine releases unused arrays, chart points, user-defined objects and collections during long calculations. Live updates copy only the arrays still needed. An array can now span 20,000 bars plus 256 live bars, with the shared 100,000-element limit unchanged.
 - Switch between Simplified Chinese and English on the activation and sign-in screens. The app starts in Simplified Chinese on first use and remembers your choice across screens and restarts.
 - Replay setup now lists ES, NQ, GC, CL, MES, MNQ, MGC and MCL in a fixed order. Added missing English text in guided tours, charts, replay setup, sign-in windows and messages.

@@ -182,24 +182,40 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         val args = PineArgs(line, emptyMap())
         if (data.size > MAX_ARRAY_SIZE) args.error("数组容量超过限制")
         data.forEach { validate(type, it, args) }
-        return allocate(type, data, args, charge, requested, temporary)
+        return allocate(type, data.size, args, charge, requested, temporary) { ArrayDeque(data) }
+    }
+
+    // Write each requested column directly into its own mutable storage. Scripts may
+    // change the result, so neither the source nor another request may share it.
+    fun intrabarColumn(type: String, size: Int, line: Int, charge: (Int) -> Unit, valueAt: (Int) -> Any?): PineArray {
+        val args = PineArgs(line, emptyMap())
+        return allocate(type, size, args, charge, requested = true, temporary = false) {
+            val data = ArrayDeque<Any?>(size)
+            repeat(size) { index ->
+                val value = valueAt(index)
+                validate(type, value, args)
+                data.addLast(value)
+            }
+            data
+        }
     }
 
     fun collectionResult(type: String, data: List<Any?>, args: PineArgs, charge: (Int) -> Unit, temporary: Boolean): PineArray =
-        allocate(type, data, args, charge, requested = false, temporary)
+        allocate(type, data.size, args, charge, requested = false, temporary) { ArrayDeque(data) }
 
-    private fun allocate(type: String, data: List<Any?>, args: PineArgs, charge: (Int) -> Unit, requested: Boolean,
-        temporary: Boolean): PineArray {
-        if (data.size > MAX_ARRAY_SIZE) args.error("数组容量超过限制")
+    private inline fun allocate(type: String, size: Int, args: PineArgs, charge: (Int) -> Unit, requested: Boolean,
+        temporary: Boolean, contents: () -> ArrayDeque<Any?>): PineArray {
+        if (size > MAX_ARRAY_SIZE) args.error("数组容量超过限制")
         if (temporary) {
-            charge(data.size)
-            return PineArray(type, ArrayDeque(data))
+            charge(size)
+            return PineArray(type, contents())
         }
         val overLimit = if (requested) ++requestedAllocations > 8 * MAX_PINE_BARS else ++allocations > MAX_ARRAY_ALLOCATIONS
-        if (overLimit || elements + data.size > MAX_ARRAY_ELEMENTS)
+        if (overLimit || elements + size > MAX_ARRAY_ELEMENTS)
             args.error("数组容量超过限制")
-        elements += data.size; charge(data.size)
-        return PineArray(type, ArrayDeque(data), requested = requested).also(allocated::add)
+        elements += size
+        charge(size)
+        return PineArray(type, contents(), requested = requested).also(allocated::add)
     }
 
     fun call(name: String, args: PineArgs, charge: (Int) -> Unit, records: PineRecords, elementType: String? = null,

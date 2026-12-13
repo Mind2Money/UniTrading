@@ -1230,6 +1230,8 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 函数和代码块实例数量超过限制|Function and block instance limit exceeded
 单根|Per
 线的脚本计算量超过限制|bar calculation limit exceeded
+脚本总计算量超过限制|Script calculation limit exceeded
+脚本计算超时|Script calculation timed out
 数据来源|Data source
 集合|Collection
 的元素不可盘中保留|elements cannot persist intrabar

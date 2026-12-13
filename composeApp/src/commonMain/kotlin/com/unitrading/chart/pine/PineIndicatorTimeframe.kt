@@ -14,9 +14,10 @@ internal class PineIndicatorTimeframe(
     background: Int,
     inputs: Map<String, String>,
     private val checkCancelled: () -> Unit,
+    budget: PineWorkBudget,
 ) {
     private val session = PineRealtimeSession(script.copy(declaredTimeframe = null), instrument, target.nominalFrame,
-        foreground, background, inputs, checkCancelled, executionFrame = target)
+        foreground, background, inputs, checkCancelled, executionFrame = target, budget = budget)
     private data class Projection(val input: PineResult, val selection: IntArray, val result: PineResult)
     private var projection: Projection? = null
 

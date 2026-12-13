@@ -114,7 +114,6 @@ private const val MAX_RUNTIME_CALL_SITES = 2048
 private const val MAX_EXPANDED_RUNTIME_STATE = 8_192
 private const val MAX_HISTORICAL_BAR_WORK = 25_000
 private const val MAX_LONG_SCRIPT_BAR_WORK = 125_000
-private const val MAX_LAST_BAR_WORK = 500_000
 
 /** Snapshot replay makes the changing last bar deterministic: no speculative object or variable survives a replay. */
 internal fun runPine(
@@ -154,6 +153,7 @@ internal class PineRuntime(
     private var requestOrigin: PineRequestOrigin? = null,
     private val requestDepth: Int = 0,
     private val chartContext: PineChartContext = PineChartContext.wholeFeed(candles),
+    private val budget: PineWorkBudget = requestOrigin?.budget ?: PineWorkBudget(),
 ) {
     private val executionTime = security?.asOf ?: Clock.System.now().toEpochMilliseconds()
     private var logs = PineLogs()
@@ -457,7 +457,11 @@ internal class PineRuntime(
     private var records = PineRecords()
     private var textFormats: PineTextFormats? = null
     private var collections = PineCollections(objects)
-    private val footprints by lazy { PineFootprints(security, instrument, timeframe) }
+    private val footprints by lazy {
+        PineFootprints(security, instrument, timeframe) { frame, count ->
+            includeIntrabars(instrument.symbol, PineResolution.fromChart(frame), sessionRegular, count)
+        }
+    }
     private val footprintSources by lazy { mutableSetOf<PineFootprintSource>() }
     private val localSecurity by lazy { PineSecurityContext(emptyMap()) }
     private val parsedInputs = buildMap<Int, Any> {
@@ -490,7 +494,7 @@ internal class PineRuntime(
     private var functionRange = Double.NaN
     private var barWork = 0
     private var barLimit = MAX_HISTORICAL_BAR_WORK
-    private var untilCancellationCheck = 512
+    private var intrabarCounts: PineIntrabarCounts? = null
     private var activeLine = 1
     private var seriesCount = 0
     private val expandedStateLimit = if (script.hasManyDeclarations)
@@ -525,13 +529,21 @@ internal class PineRuntime(
 
     private val charge: (Int) -> Unit = ::chargeWork
     private fun chargeWork(cost: Int) {
+        if (cost < 0 || cost > barLimit - barWork) throw PineException("单根 K 线的脚本计算量超过限制", activeLine)
         barWork += cost
-        untilCancellationCheck -= cost
-        if (barWork > barLimit) throw PineException("单根 K 线的脚本计算量超过限制", activeLine)
-        if (untilCancellationCheck <= 0) {
-            checkCancelled()
-            untilCancellationCheck = 512
-        }
+        budget.charge(cost, activeLine, checkCancelled)
+    }
+
+    private fun includeIntrabars(symbol: String, resolution: PineResolution, regular: Boolean, rows: Int) {
+        if (rows == 0 || (barLimit == MAX_PINE_BAR_WORK && security?.executionMetrics == null) ||
+            resolution.nominalFrame.seconds >= timeframe.seconds) return
+        val counts = intrabarCounts ?: PineIntrabarCounts().also { intrabarCounts = it }
+        val added = counts.include(symbol, resolution, regular, rows)
+        if (added == 0) return
+        // Count the aligned rows once, before materialising any tuple columns. A larger
+        // local allowance never refunds work or extends the script's deadline.
+        barLimit = minOf(MAX_PINE_BAR_WORK, barLimit + added * WORK_PER_INTRABAR)
+        security?.executionMetrics?.let { it.intrabarRows += added }
     }
 
     fun run(): PineResult {
@@ -616,9 +628,10 @@ internal class PineRuntime(
         functionPriceBar = -1
         states[index] = state
         barWork = 0
+        intrabarCounts?.clear()
         // Indicators such as Volume Profile build their geometry on the last bar.
         barLimit = when {
-            state.last -> MAX_LAST_BAR_WORK
+            state.last -> MAX_PINE_BAR_WORK
             script.hasManyDeclarations -> MAX_LONG_SCRIPT_BAR_WORK
             else -> MAX_HISTORICAL_BAR_WORK
         }
@@ -642,6 +655,7 @@ internal class PineRuntime(
 
     fun result(): PineResult {
         checkCancelled()
+        budget.checkTime(activeLine)
         val sources = if (script.usesFootprint) footprintSources.toSet() else emptySet()
         val warnings = security?.targetWarnings.orEmpty()
         val messages = logs.snapshot().let { original ->
@@ -696,7 +710,8 @@ internal class PineRuntime(
 
     /** Fork the last committed execution. Series share pages until a write; mutable Pine arrays are remapped. */
     fun checkpoint(nextCandles: List<Candle>, nextSecurity: PineSecurityContext? = security,
-        nextFrameWindows: List<PineSecurityWindow>? = frameWindows, nextRequestOrigin: PineRequestOrigin? = requestOrigin): PineRuntime {
+        nextFrameWindows: List<PineSecurityWindow>? = frameWindows, nextRequestOrigin: PineRequestOrigin? = requestOrigin,
+        nextCheckCancelled: () -> Unit = checkCancelled): PineRuntime {
         require(nextCandles.size >= candles.size)
         collectReferences(force = true)
         nextSecurity?.executionMetrics?.let {
@@ -705,8 +720,9 @@ internal class PineRuntime(
             it.copiedArrayElements += arrays.elementCount
         }
         val copy = PineRuntime(script, nextCandles, instrument, timeframe, chartForeground, chartBackground,
-            lastBarConfirmed, inputOverrides, checkCancelled, nextSecurity, frameResolution, nextFrameWindows,
-            if (requestDepth > 0) sessionRegular else nextSecurity?.regular ?: sessionRegular, nextRequestOrigin, requestDepth, chartContext)
+            lastBarConfirmed, inputOverrides, nextCheckCancelled, nextSecurity, frameResolution, nextFrameWindows,
+            if (requestDepth > 0) sessionRegular else nextSecurity?.regular ?: sessionRegular, nextRequestOrigin, requestDepth, chartContext,
+            nextRequestOrigin?.budget ?: budget)
         copy.functions = functions.checkpoint()
         copy.textFormats = textFormats
         copy.logs = logs
@@ -1917,7 +1933,7 @@ internal class PineRuntime(
             Builtin.INPUT -> defaultInput(name, call.id, args)
             Builtin.FUNCTION -> callFunction(name, binding.runtimeSite, args, candle, plan.ta)
             Builtin.TABLE -> tables.call(name, args, charge)
-            Builtin.DRAWING -> objects.call(name, args, script.overlay, records, charge)
+            Builtin.DRAWING -> objects.call(name, args, script.overlay, records, charge, security?.executionMetrics)
             Builtin.FOOTPRINT -> pineFootprintValue(name, args, arrays, charge)
             Builtin.COLLECTION -> collections.call(name, args, arrays, records, charge, temporaryArray)
             Builtin.NEW_COLLECTION -> collections.call(name, args, arrays, records, charge)
@@ -2051,6 +2067,7 @@ internal class PineRuntime(
                 target, expression, chartForeground, chartBackground, inputOverrides, checkCancelled, origin, requestDepth, chartInstrument = instrument,
                 sameContext = same, barsCount = barsCount, chartIntervals = frameWindows,
                 targetRegular = targetRegular, alternateFeed = alternateFeed)
+            includeIntrabars(requestedInstrument.symbol, target, targetRegular, rows.size)
             return intrabarArrays(call, scope, rows)
         }
         val result = data.value(script, call, scope.key, requestedInstrument, timeframe, candles, bar, states[bar], target, expression,
@@ -2097,13 +2114,13 @@ internal class PineRuntime(
     }
 
     private val localRequestOrigin by lazy(LazyThreadSafetyMode.NONE) {
-        PineRequestOrigin(script, instrument, currentResolution, candles, frameWindows)
+        PineRequestOrigin(script, instrument, currentResolution, candles, frameWindows, budget)
     }
 
     private fun intrabarArrays(call: PineExpr.Call, scope: Scope, rows: List<Any?>, invalid: Boolean = false): Any? {
-        fun columns(type: PineSecurityType?, data: List<Any?>): Any? = when (type) {
+        fun columns(type: PineSecurityType?, valueAt: (Int) -> Any?): Any? = when (type) {
             is PineSecurityType.Tuple -> PineTuple(type.items.mapIndexed { index, member ->
-                columns(member, data.map { (it as? PineTuple)?.values?.getOrNull(index) })
+                columns(member) { row -> (valueAt(row) as? PineTuple)?.values?.getOrNull(index) }
             })
             else -> if (invalid) null else {
                 val kind = when (type) {
@@ -2111,11 +2128,11 @@ internal class PineRuntime(
                     is PineSecurityType.Value -> type.kind
                     else -> "float"
                 }
-                val values = if (kind in pineIntrabarScalarTypes) data else data.map { receiveSecurityValue(it, call.line) }
-                arrays.create(kind, values, call.line, charge, requested = true)
+                if (kind in pineIntrabarScalarTypes) arrays.intrabarColumn(kind, rows.size, call.line, charge, valueAt)
+                else arrays.intrabarColumn(kind, rows.size, call.line, charge) { receiveSecurityValue(valueAt(it), call.line) }
             }
         }
-        return columns(script.securityTypes["${scope.key}:${call.id}"], rows)
+        return columns(script.securityTypes["${scope.key}:${call.id}"]) { rows[it] }
     }
 
     private fun validateParameter(name: String, type: String?, value: Any?, line: Int) {

@@ -113,7 +113,8 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
     fun ids(namespace: String): List<Any?> = if (namespace == "linefill") fills.values.map { it.ref }
         else objects[Kind.entries.first { it.namespace == namespace }.ordinal].keys.toList()
 
-    fun call(name: String, args: PineArgs, overlay: Boolean, records: PineRecords, charge: (Int) -> Unit): Any? {
+    fun call(name: String, args: PineArgs, overlay: Boolean, records: PineRecords, charge: (Int) -> Unit,
+        metrics: PineExecutionMetrics? = null): Any? {
         if (name !in pineObjectSignatures) args.error("不支持的绘图对象函数 $name")
         if ('.' !in name) {
             val value = args["x"]
@@ -123,7 +124,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
         }
         val namespace = name.substringBefore('.')
         val operation = name.substringAfter('.')
-        if (namespace == "linefill") return fill(operation, args)
+        if (namespace == "linefill") return fill(operation, args, metrics)
         val kind = Kind.entries.first { it.namespace == namespace }
         if (operation == "new") return add(kind, create(kind, args, args.bool("force_overlay") || overlay, records, charge))
 
@@ -144,7 +145,11 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
                     is PineDrawing.LineFill -> error("linefill 应由独立的对象集合处理")
                 }
                 if (result is PineDrawing) {
-                    current[id] = result
+                    if (result === drawing) metrics?.let { it.unchangedDrawings++ }
+                    else {
+                        current[id] = result
+                        metrics?.let { it.drawingUpdates++ }
+                    }
                     null
                 } else result
             }
@@ -163,7 +168,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
             .filter { it.value.visible() }.sortedBy { it.key.id }.map { it.value }.asIterable())
     }
 
-    private fun fill(operation: String, args: PineArgs): Any? {
+    private fun fill(operation: String, args: PineArgs, metrics: PineExecutionMetrics?): Any? {
         if (operation == "new") {
             fun lineRef(name: String): Ref? {
                 val value = args[name]
@@ -189,7 +194,15 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
         return when (operation) {
             "get_line1" -> fill.first
             "get_line2" -> fill.second
-            "set_color" -> { fills[value.pair] = fill.copy(color = args.color("color")); null }
+            "set_color" -> {
+                val color = args.color("color")
+                if (fill.color == color) metrics?.let { it.unchangedDrawings++ }
+                else {
+                    fills[value.pair] = fill.copy(color = color)
+                    metrics?.let { it.drawingUpdates++ }
+                }
+                null
+            }
             "delete" -> { fills.remove(value.pair); null }
             else -> args.error("不支持的绘图对象函数 linefill.$operation")
         }
@@ -252,6 +265,27 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
         }
     }
 
+    // The caller evaluates every argument. Only a redundant immutable replacement is skipped.
+    private inline fun <D : PineDrawing, V> D.changed(old: V, value: V, update: (V) -> D): D =
+        if (old == value) this else update(value)
+
+    // Match data class equality for NaNs and signed zero, without boxing coordinates.
+    private fun PineDrawing.Line.firstPoint(x: Double = x1, y: Double = y1) =
+        if (x1.toBits() == x.toBits() && y1.toBits() == y.toBits()) this else copy(x1 = x, y1 = y)
+
+    private fun PineDrawing.Line.secondPoint(x: Double = x2, y: Double = y2) =
+        if (x2.toBits() == x.toBits() && y2.toBits() == y.toBits()) this else copy(x2 = x, y2 = y)
+
+    private fun PineDrawing.Label.position(px: Double = x, py: Double = y, time: Boolean = byTime) =
+        if (x.toBits() == px.toBits() && y.toBits() == py.toBits() && byTime == time) this
+        else copy(x = px, y = py, byTime = time)
+
+    private fun PineDrawing.Box.topLeft(x: Double = left, y: Double = top) =
+        if (left.toBits() == x.toBits() && top.toBits() == y.toBits()) this else copy(left = x, top = y)
+
+    private fun PineDrawing.Box.bottomRight(x: Double = right, y: Double = bottom) =
+        if (right.toBits() == x.toBits() && bottom.toBits() == y.toBits()) this else copy(right = x, bottom = y)
+
     private fun line(op: String, args: PineArgs, d: PineDrawing.Line, records: PineRecords): Any = with(args) {
         when (op) {
             "get_x1" -> d.x1
@@ -259,19 +293,29 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
             "get_x2" -> d.x2
             "get_y2" -> d.y2
             "get_price" -> linePrice(d)
-            "set_x1" -> d.copy(x1 = number("x"))
-            "set_y1" -> d.copy(y1 = number("y"))
-            "set_x2" -> d.copy(x2 = number("x"))
-            "set_y2" -> d.copy(y2 = number("y"))
-            "set_xy1" -> d.copy(x1 = number("x"), y1 = number("y"))
-            "set_xy2" -> d.copy(x2 = number("x"), y2 = number("y"))
-            "set_first_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.copy(x1 = it.x, y1 = it.y) }
-            "set_second_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.copy(x2 = it.x, y2 = it.y) }
-            "set_xloc" -> d.copy(x1 = number("x1"), x2 = number("x2"), byTime = byTime())
-            "set_extend" -> d.copy(extend = enum("extend", PineExtend.NONE))
-            "set_color" -> d.copy(color = color("color"))
-            "set_style" -> d.copy(pattern = lineStroke("style"), arrows = lineArrows("style"))
-            "set_width" -> d.copy(width = integer("width", 1, 1, 100).toFloat())
+            "set_x1" -> d.firstPoint(number("x"))
+            "set_y1" -> d.firstPoint(y = number("y"))
+            "set_x2" -> d.secondPoint(number("x"))
+            "set_y2" -> d.secondPoint(y = number("y"))
+            "set_xy1" -> d.firstPoint(number("x"), number("y"))
+            "set_xy2" -> d.secondPoint(number("x"), number("y"))
+            "set_first_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.firstPoint(it.x, it.y) }
+            "set_second_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.secondPoint(it.x, it.y) }
+            "set_xloc" -> {
+                val first = number("x1")
+                val second = number("x2")
+                val time = byTime()
+                if (d.x1.toBits() == first.toBits() && d.x2.toBits() == second.toBits() && d.byTime == time) d
+                else d.copy(x1 = first, x2 = second, byTime = time)
+            }
+            "set_extend" -> d.changed(d.extend, enum("extend", PineExtend.NONE)) { d.copy(extend = it) }
+            "set_color" -> d.changed(d.color, color("color")) { d.copy(color = it) }
+            "set_style" -> {
+                val pattern = lineStroke("style")
+                val arrows = lineArrows("style")
+                if (d.pattern == pattern && d.arrows == arrows) d else d.copy(pattern = pattern, arrows = arrows)
+            }
+            "set_width" -> d.changed(d.width, integer("width", 1, 1, 100).toFloat()) { d.copy(width = it) }
             else -> error("不支持的绘图对象函数 line.$op")
         }
     }
@@ -281,21 +325,21 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
             "get_x" -> d.x
             "get_y" -> d.y
             "get_text" -> d.text
-            "set_x" -> d.copy(x = number("x"))
-            "set_y" -> d.copy(y = number("y"))
-            "set_xy" -> d.copy(x = number("x"), y = number("y"))
-            "set_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.copy(x = it.x, y = it.y) }
-            "set_xloc" -> d.copy(x = number("x"), byTime = byTime())
-            "set_yloc" -> d.copy(location = labelLocation())
-            "set_text" -> d.copy(text = text("text").take(MAX_PINE_TEXT))
-            "set_color" -> d.copy(color = color("color"))
-            "set_style" -> d.copy(shape = labelStyle())
-            "set_textcolor" -> d.copy(textColor = color("textcolor"))
-            "set_size" -> d.copy(size = labelSize())
-            "set_tooltip" -> d.copy(tooltip = text("tooltip").take(MAX_PINE_STRING))
-            "set_textalign" -> d.copy(textAlign = textHorizontal("textalign", PineTextAlign.CENTER))
-            "set_text_font_family" -> d.copy(monospace = monospace())
-            "set_text_formatting" -> d.copy(textFormatting = textFormatting())
+            "set_x" -> d.position(number("x"))
+            "set_y" -> d.position(py = number("y"))
+            "set_xy" -> d.position(number("x"), number("y"))
+            "set_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.position(it.x, it.y) }
+            "set_xloc" -> d.position(number("x"), time = byTime())
+            "set_yloc" -> d.changed(d.location, labelLocation()) { d.copy(location = it) }
+            "set_text" -> d.changed(d.text, text("text").take(MAX_PINE_TEXT)) { d.copy(text = it) }
+            "set_color" -> d.changed(d.color, color("color")) { d.copy(color = it) }
+            "set_style" -> d.changed(d.shape, labelStyle()) { d.copy(shape = it) }
+            "set_textcolor" -> d.changed(d.textColor, color("textcolor")) { d.copy(textColor = it) }
+            "set_size" -> d.changed(d.size, labelSize()) { d.copy(size = it) }
+            "set_tooltip" -> d.changed(d.tooltip, text("tooltip").take(MAX_PINE_STRING)) { d.copy(tooltip = it) }
+            "set_textalign" -> d.changed(d.textAlign, textHorizontal("textalign", PineTextAlign.CENTER)) { d.copy(textAlign = it) }
+            "set_text_font_family" -> d.changed(d.monospace, monospace()) { d.copy(monospace = it) }
+            "set_text_formatting" -> d.changed(d.textFormatting, textFormatting()) { d.copy(textFormatting = it) }
             else -> error("不支持的绘图对象函数 label.$op")
         }
     }
@@ -306,28 +350,34 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
             "get_top" -> d.top
             "get_right" -> d.right
             "get_bottom" -> d.bottom
-            "set_left" -> d.copy(left = number("left"))
-            "set_top" -> d.copy(top = number("top"))
-            "set_right" -> d.copy(right = number("right"))
-            "set_bottom" -> d.copy(bottom = number("bottom"))
-            "set_lefttop" -> d.copy(left = number("left"), top = number("top"))
-            "set_rightbottom" -> d.copy(right = number("right"), bottom = number("bottom"))
-            "set_top_left_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.copy(left = it.x, top = it.y) }
-            "set_bottom_right_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.copy(right = it.x, bottom = it.y) }
-            "set_xloc" -> d.copy(left = number("left"), right = number("right"), byTime = byTime())
-            "set_extend" -> d.copy(extend = enum("extend", PineExtend.NONE))
-            "set_border_color" -> d.copy(border = color("color"))
-            "set_border_style" -> d.copy(borderPattern = stroke("style"))
-            "set_border_width" -> d.copy(borderWidth = integer("width", 1, 0, 100).toFloat())
-            "set_bgcolor" -> d.copy(background = color("color"))
-            "set_text" -> d.copy(text = text("text").take(MAX_PINE_TEXT))
-            "set_text_color" -> d.copy(textColor = color("text_color"))
-            "set_text_halign" -> d.copy(textAlign = textHorizontal("text_halign", PineTextAlign.CENTER))
-            "set_text_valign" -> d.copy(textVertical = textVertical())
-            "set_text_size" -> d.copy(textSize = textSize("text_size"))
-            "set_text_wrap" -> d.copy(wrapText = wrapText())
-            "set_text_font_family" -> d.copy(monospace = monospace())
-            "set_text_formatting" -> d.copy(textFormatting = textFormatting())
+            "set_left" -> d.topLeft(number("left"))
+            "set_top" -> d.topLeft(y = number("top"))
+            "set_right" -> d.bottomRight(number("right"))
+            "set_bottom" -> d.bottomRight(y = number("bottom"))
+            "set_lefttop" -> d.topLeft(number("left"), number("top"))
+            "set_rightbottom" -> d.bottomRight(number("right"), number("bottom"))
+            "set_top_left_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.topLeft(it.x, it.y) }
+            "set_bottom_right_point" -> records.pointCoordinates(this["point"], d.byTime, line).let { d.bottomRight(it.x, it.y) }
+            "set_xloc" -> {
+                val left = number("left")
+                val right = number("right")
+                val time = byTime()
+                if (d.left.toBits() == left.toBits() && d.right.toBits() == right.toBits() && d.byTime == time) d
+                else d.copy(left = left, right = right, byTime = time)
+            }
+            "set_extend" -> d.changed(d.extend, enum("extend", PineExtend.NONE)) { d.copy(extend = it) }
+            "set_border_color" -> d.changed(d.border, color("color")) { d.copy(border = it) }
+            "set_border_style" -> d.changed(d.borderPattern, stroke("style")) { d.copy(borderPattern = it) }
+            "set_border_width" -> d.changed(d.borderWidth, integer("width", 1, 0, 100).toFloat()) { d.copy(borderWidth = it) }
+            "set_bgcolor" -> d.changed(d.background, color("color")) { d.copy(background = it) }
+            "set_text" -> d.changed(d.text, text("text").take(MAX_PINE_TEXT)) { d.copy(text = it) }
+            "set_text_color" -> d.changed(d.textColor, color("text_color")) { d.copy(textColor = it) }
+            "set_text_halign" -> d.changed(d.textAlign, textHorizontal("text_halign", PineTextAlign.CENTER)) { d.copy(textAlign = it) }
+            "set_text_valign" -> d.changed(d.textVertical, textVertical()) { d.copy(textVertical = it) }
+            "set_text_size" -> d.changed(d.textSize, textSize("text_size")) { d.copy(textSize = it) }
+            "set_text_wrap" -> d.changed(d.wrapText, wrapText()) { d.copy(wrapText = it) }
+            "set_text_font_family" -> d.changed(d.monospace, monospace()) { d.copy(monospace = it) }
+            "set_text_formatting" -> d.changed(d.textFormatting, textFormatting()) { d.copy(textFormatting = it) }
             else -> error("不支持的绘图对象函数 box.$op")
         }
     }

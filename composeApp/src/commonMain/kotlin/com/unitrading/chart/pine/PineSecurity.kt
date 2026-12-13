@@ -33,6 +33,7 @@ internal data class PineRequestOrigin(
     val resolution: PineResolution,
     val candles: List<Candle>,
     val intervals: List<PineSecurityWindow>?,
+    val budget: PineWorkBudget,
 )
 
 internal class PineExecutionMetrics {
@@ -45,6 +46,9 @@ internal class PineExecutionMetrics {
     var reclaimedElements = 0L
     var copiedArrays = 0L
     var copiedArrayElements = 0L
+    var intrabarRows = 0L
+    var drawingUpdates = 0L
+    var unchangedDrawings = 0L
 }
 
 /** A single chart update owns the snapshots and all computed target expressions. No data is written to disk. */
@@ -190,16 +194,18 @@ internal class PineSecurityContext(
         }
         var first = windows.binarySearchBy(base.start) { it.start }
         if (first < 0) first = -first - 1
-        val end = if (!replay && state.realtime && !state.confirmed) {
-            var i = first
-            while (i < windows.size && windows[i].start <= now && windows[i].start < base.end && windows[i].end <= base.end) i++
-            i
-        } else {
-            var i = first
-            while (i < windows.size && windows[i].start < base.end && windows[i].end <= now) i++
-            i
+        // Both boundaries are monotone (checked in evaluateTarget). Repeated reads of
+        // large windows need not scan the same intrabars to find the right edge.
+        val developing = !replay && state.realtime && !state.confirmed
+        var end = first
+        var high = windows.size
+        while (end < high) {
+            val mid = (end + high) ushr 1
+            val w = windows[mid]
+            val included = w.start < base.end && if (developing) w.start <= now && w.end <= base.end else w.end <= now
+            if (included) end = mid + 1 else high = mid
         }
-        return values.subList(first, end)
+        return if (first == end) emptyList() else values.subList(first, end)
     }
 
     /**
@@ -386,7 +392,7 @@ internal class PineSecurityContext(
         val oldSize = prior?.series?.first?.size ?: 0
         val data = ArrayList<Any?>(sample.size)
         prior?.series?.second?.subList(0, resume)?.let(data::addAll)
-        val runtime = checkpoint?.runtime?.checkpoint(sample, this, windows, origin)
+        val runtime = checkpoint?.runtime?.checkpoint(sample, this, windows, origin, checkCancelled)
             ?: PineRuntime(script, sample, instrument, target.nominalFrame, foreground, background, false, inputs,
                 checkCancelled, this, frameResolution = target, frameWindows = windows, sessionRegular = targetRegular,
                 requestOrigin = origin, requestDepth = depth + 1)
