@@ -24,12 +24,17 @@ import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.ReleasePackage
 import com.unitrading.app.TradingPreferencesController
 import com.unitrading.app.TradingRuntime
+import com.unitrading.app.UiLanguage
 import com.unitrading.app.UpdateCheck
 import com.unitrading.app.UpdateInstall
 import com.unitrading.app.UpdateProgress
 import com.unitrading.broker.BrokerEnvironment
+import com.unitrading.broker.BrokerPlugin
+import com.unitrading.broker.ContinuousContractBinding
+import com.unitrading.broker.ContinuousContractOption
 import com.unitrading.chart.drawing.DrawingTool
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertTrue
 
@@ -115,6 +120,10 @@ class InterfaceGuideUiTest {
             check("行情与自选", GuideTarget.MARKET)
             onNodeWithTag("market-back").performClick()
             next()
+            check("修改绑定合约", GuideTarget.MARKET)
+            onNodeWithText("右键点击或长按 Tradovate 连续合约", substring = true).assertIsDisplayed()
+            onNodeWithText("已有持仓和挂单不变", substring = true).assertIsDisplayed()
+            next()
             check("周期与 Range K", GuideTarget.INTERVAL)
             onNodeWithText("10r 表示 10 个最小价格跳动", substring = true).assertIsDisplayed()
             next()
@@ -139,6 +148,10 @@ class InterfaceGuideUiTest {
             onNodeWithTag("settings-interface-guide").performScrollTo().performClick()
             onNodeWithTag("settings-workspace-guide").performClick()
             check("切换交易账户", GuideTarget.ACCOUNT)
+            showMarket()
+            next()
+            next()
+            check("修改绑定合约", GuideTarget.MARKET)
             assertTrue(broker.placed.isEmpty())
         }
 
@@ -157,6 +170,10 @@ class InterfaceGuideUiTest {
             check("行情与自选", GuideTarget.PANELS)
             onNodeWithTag("rail-market").performClick()
             check("行情与自选", GuideTarget.MARKET)
+            next()
+            check("修改绑定合约", GuideTarget.MARKET)
+            onNodeWithText("右键点击或长按 Tradovate 连续合约", substring = true).assertIsDisplayed()
+            onNodeWithText("已有持仓和挂单不变", substring = true).assertIsDisplayed()
             next()
             check("周期与 Range K", GuideTarget.INTERVAL)
             next()
@@ -177,6 +194,41 @@ class InterfaceGuideUiTest {
             onNodeWithTag(tag).assertDoesNotExist()
         }
 
+    @Test fun bindingTourHighlightsAnEligibleRowWithoutChangingTheAccount() =
+        runDesktopComposeUiTest(width = 1360, height = 860) {
+            val offline = OfflineOrderBroker(replaySymbols = true)
+            var reads = 0
+            var binds = 0
+            val plugin = object : BrokerPlugin by offline, ContinuousContractBinding {
+                override val continuousContractBinding: ContinuousContractBinding get() = this
+                override suspend fun continuousContractOptions(symbol: String): List<ContinuousContractOption> {
+                    reads++
+                    return listOf(ContinuousContractOption("MESZ6", 4_102_444_800_000L))
+                }
+                override suspend fun bindContinuousContract(symbol: String, contract: String) { binds++ }
+            }
+            val runtime = TradingRuntime(MemorySnapshotStore(), listOf(plugin)).apply { paused.value = true }
+            runtime.marketWatch.update(plugin.descriptor.id, listOf("@MES"))
+            runBlocking { runtime.tradingPreferences.setLanguage(UiLanguage.ENGLISH) }
+            setContent { Box(Modifier.fillMaxSize().testTag("guide-test-window")) { TradingScreen(runtime) } }
+            showMarket()
+            val tag = "workspace-guide"
+            repeat(3) { onNodeWithTag("$tag-next").performClick() }
+            guideBounds(tag, "Change the bound contract", GuideTarget.CONTRACT_BINDING, "guide-test-window")
+            onNodeWithText("Existing positions and working orders stay unchanged", substring = true).assertIsDisplayed()
+            runOnIdle { assertTrue(reads == 0 && binds == 0 && offline.placed.isEmpty()) }
+            onNodeWithTag("symbol-@MES").performMouseInput {
+                moveTo(center); press(MouseButton.Secondary); release(MouseButton.Secondary)
+            }
+            onNodeWithTag("binding-option-MESZ6").assertIsDisplayed()
+            onNodeWithTag("binding-confirm").assertIsNotEnabled().assertTextContains("Confirm binding")
+            onNodeWithText("Cancel").performClick()
+            onNodeWithTag("$tag-back").performClick()
+            onNodeWithTag("$tag-next").performClick()
+            onNodeWithTag("$tag-skip").performClick()
+            runOnIdle { assertTrue(reads == 1 && binds == 0 && offline.placed.isEmpty()) }
+        }
+
     @Test fun compactDesktopTourUsesTheCompactNavigationAndCanFinish() =
         testWorkspace(860, 590, ChartPlatform.DESKTOP) { _, _, _ ->
             val tag = "workspace-guide"
@@ -184,6 +236,7 @@ class InterfaceGuideUiTest {
             val steps = listOf(
                 "切换交易账户" to GuideTarget.ACCOUNT,
                 "行情与自选" to GuideTarget.PANELS,
+                "修改绑定合约" to GuideTarget.PANELS,
                 "周期与 Range K" to GuideTarget.INTERVAL,
                 "图表工具" to GuideTarget.CHART,
                 "绘图工具" to GuideTarget.DRAWINGS,

@@ -317,6 +317,8 @@ internal fun MarketQuoteRow(
     }
     BoxWithConstraints(Modifier.fillMaxWidth().testTag("symbol-${instrument.symbol}")
         .background(if (selected) colors.Selection else Color.Transparent)
+        .then(if (onBind != null && LocalGuideAnchors.current?.activeTarget == GuideTarget.CONTRACT_BINDING)
+            Modifier.guideAnchor(GuideTarget.CONTRACT_BINDING) else Modifier)
         .then(contextClick)
         .combinedClickable(onClickLabel = language.render("打开 ${instrument.symbol} 图表"), onClick = onClick,
             onLongClickLabel = if (onBind != null) language.render("手动绑定到期合约") else null, onLongClick = onBind)

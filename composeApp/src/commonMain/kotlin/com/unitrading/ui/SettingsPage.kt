@@ -356,7 +356,7 @@ internal fun SettingsPage(
         onDismissRequest = { showGuides = false }, title = { Text("新手引导") },
         text = {
             Column {
-                SettingsRow("主界面导览", "自选、图表工具、标签和面板", AppIcons.ViewQuilt,
+                SettingsRow("主界面导览", "自选、修改绑定合约、图表工具和工作区", AppIcons.ViewQuilt,
                     "settings-workspace-guide", { showGuides = false; onWorkspaceGuide() }, navigates = true)
                 SettingsRow("设置界面导览", "账户连接、交易偏好、图表和更新", AppIcons.Settings,
                     "settings-settings-guide", { showGuides = false; showSettingsGuide = true }, navigates = true)

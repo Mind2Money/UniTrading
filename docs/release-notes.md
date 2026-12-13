@@ -2,12 +2,14 @@
 
 ## 简体中文
 
+- 主界面导览新增“修改绑定合约”，介绍如何在行情自选列表中为 Tradovate 连续合约选择到期月份，以及修改对报价和新订单的影响。
 - 桌面设置每次显示一个分类。已保存的登录归入“账户与连接”，子账户风控和盈亏显示归入“交易”。优化了语言与盈亏单位选择、下单面板和整数合约快捷数量。英文回放设置将三种回撤类型简写为 Static、EOD 和 TDD。选择 Ticks 时，止损和止盈也显示相对入场的有符号跳数。报单仍使用实际价格，账户汇总仍显示金额。
 - 设置中的“外观与图表”可切换简体中文和 English，图表右键菜单同步切换。单笔持仓和回放浮盈亏可选金额或相对入场均价的 ticks。
 - 回放切换到较大步长后先补完当前 K 线。Tradovate 连续合约保留完整日线匹配和手动绑定，移除后台 5 分钟复核及疑似换月确认。
 
 ## English
 
+- The workspace tour now shows how to change the contract month for a Tradovate continuous symbol in the watchlist and explains how the choice affects quotes and new orders.
 - Desktop Settings shows one category at a time. Saved logins are under Accounts & connections. Trading includes sub-account risk and the P&L unit. Updated language and P&L selectors and added whole-contract shortcuts to the order ticket. English replay settings now label the drawdown options Static, EOD and TDD. In Ticks mode, SL and TP show the signed move from entry. Orders still use actual prices and account totals remain in money.
 - Choose Chinese or English under Appearance & charts, including chart context menus. Show individual open positions and replay P&L in money or signed ticks from average entry.
 - Larger replay steps finish the current candle first. Tradovate keeps completed daily matching and manual binding. Background five-minute checks and suspected rollover confirmation have been removed.

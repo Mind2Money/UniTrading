@@ -1325,6 +1325,8 @@ s/步|s/step
 手动平仓|Manual close
 手动绑定|Manual binding
 手动绑定到期合约|Bind to a contract month
+修改绑定合约|Change the bound contract
+在「行情」自选列表中，右键点击或长按 Tradovate 连续合约（如 @ES）。核对合约代码和到期日，选择未到期的合约，点击「确认绑定」。报价和新订单将使用所选合约，已有持仓和挂单不变。|In the Watchlist, right-click or long-press a Tradovate continuous contract such as @ES. Check the symbol and expiry, select an unexpired contract and choose “Confirm binding”. Quotes and new orders use that contract. Existing positions and working orders stay unchanged.
 手数|Size
 手数与品种限制|Size and symbol limits
 手数必须大于零|Size must be positive
@@ -2341,7 +2343,7 @@ s/步|s/step
 自定义颜色|Custom color
 自营公司名称|Prop firm
 自选|Watchlist
-自选、图表工具、标签和面板|Watchlist, chart tools, tabs and panels
+自选、修改绑定合约、图表工具和工作区|Watchlist, contract binding, chart tools and workspace
 自选中没有该品种|Symbol not on watchlist
 自选保存失败|Cannot save watchlist
 至|to
