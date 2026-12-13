@@ -6,6 +6,14 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 无法保存语言设置，请重试。|Could not save the language setting. Please try again.
 验证通过后本机保持授权，重启应用无需再次输入。|This device stays activated after you restart the app.
 """)
+    addLabels("""
+对角失衡|Diagonal
+同档失衡|Horizontal
+卖方占优|Sell pressure
+买方占优|Buy pressure
+失衡|Imbalance
+收起详情|Close details
+""")
     // Guides
     addLabels("""
 点右上方账户栏。「选择账户」切换已连接的平台登录，「子账户」选择该登录下的交易子账户。|Tap the account bar at the top right. Use Select account to switch logins and Subaccount to choose a trading account.

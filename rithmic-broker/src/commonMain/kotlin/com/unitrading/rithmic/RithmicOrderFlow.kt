@@ -2,7 +2,6 @@ package com.unitrading.rithmic
 
 import com.unitrading.broker.*
 
-internal const val ORDER_FLOW_TRADE_LIMIT = 20_000
 private const val ORDER_FLOW_DEPTH_LIMIT = 10_000
 
 /** Mutated only under the broker lock. Lists are copied at publication, never on each market tick. */
@@ -10,6 +9,8 @@ internal class RithmicOrderFlow {
     var symbol: String? = null
         private set
     private val trades = ArrayDeque<MarketTrade>()
+    // Depth-only publications can reuse the previous immutable tape snapshot.
+    private var publishedTrades: List<MarketTrade>? = null
     private var bids = mutableMapOf<Long, Long>()
     private var asks = mutableMapOf<Long, Long>()
     private var pendingBids: MutableMap<Long, Long>? = null
@@ -23,6 +24,7 @@ internal class RithmicOrderFlow {
 
     fun reset(symbol: String?, message: String) {
         this.symbol = symbol
+        publishedTrades = null
         trades.clear(); clearBook(); bestBid = null; bestAsk = null
         truncated = false; aggregateUnsupported = false; depthStatus = DepthStatus.WAITING; status = message
     }
@@ -34,6 +36,7 @@ internal class RithmicOrderFlow {
 
     fun trade(price: Long, size: Long, time: Long, side: Int?) {
         if (size <= 0) return
+        publishedTrades = null
         trades.addLast(MarketTrade(time, price, size, when (side) {
             RithmicEnums.BUY -> Side.BUY
             RithmicEnums.SELL -> Side.SELL
@@ -99,7 +102,7 @@ internal class RithmicOrderFlow {
 
     fun snapshot(connected: Boolean) = OrderFlowSnapshot(
         symbol = symbol,
-        trades = trades.toList(),
+        trades = publishedTrades ?: trades.toList().also { publishedTrades = it },
         bids = bids.entries.sortedByDescending { it.key }.map { DepthLevel(it.key, it.value) },
         asks = asks.entries.sortedBy { it.key }.map { DepthLevel(it.key, it.value) },
         bestBid = bestBid, bestAsk = bestAsk,

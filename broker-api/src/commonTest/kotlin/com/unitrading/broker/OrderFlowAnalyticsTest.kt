@@ -93,4 +93,53 @@ class OrderFlowAnalyticsTest {
         assertFailsWith<IllegalArgumentException> { analyze(emptyList(), tickSize = -1) }
         assertFailsWith<IllegalArgumentException> { analyze(emptyList(), ticks = Long.MAX_VALUE, tickSize = 2) }
     }
+
+    @Test fun diagonalUsesExactlyOneGroupAboveInTheSameBar() {
+        val bars = analyze(listOf(
+            MarketTrade(0, 100, 12, Side.SELL), MarketTrade(1, 100, 4, Side.BUY),
+            MarketTrade(2, 105, 7, Side.BUY), MarketTrade(3, 105, 1, Side.BUY),
+            MarketTrade(4, 105, 2, Side.SELL), MarketTrade(5, 115, 99, Side.BUY),
+            MarketTrade(60_000, 110, 8, Side.BUY),
+        ), tickSize = 5).bars
+        val first = bars.first()
+        assertEquals(.2, first.imbalance(0), 1e-12)
+        assertEquals(.5, first.imbalance(0, ImbalanceMode.HORIZONTAL), 1e-12)
+        assertEquals(-.6, first.imbalance(1, ImbalanceMode.HORIZONTAL), 1e-12)
+        assertEquals(1.0, first.imbalance(1)) // no 110 in this bar
+        assertEquals(0.0, first.imbalance(2))
+        assertEquals(-1.0, bars.last().imbalance(0, ImbalanceMode.HORIZONTAL))
+        assertEquals(0.0, bars.last().imbalance(0))
+    }
+
+    @Test fun groupedFootprintPreservesPrintOhlcAndStableTimeOrder() {
+        val flow = analyze(listOf(
+            MarketTrade(30, 125, 3, Side.BUY), MarketTrade(10, 75, 2, Side.SELL),
+            MarketTrade(10, 50, 1, Side.SELL), MarketTrade(30, 100, 4, Side.BUY),
+            MarketTrade(60_000, 50, 4, Side.SELL), MarketTrade(60_001, 100, 4, Side.BUY),
+        ), ticks = 2, tickSize = 25)
+        val bar = flow.bars.first()
+        assertEquals(Candle(0, 75, 125, 50, 100, 10), bar.candle)
+        assertEquals(50L, bar.levelWidth)
+        assertEquals(-.4, bar.imbalance(0), 1e-12)
+        assertEquals(40.0, bar.deltaPercent)
+        assertEquals(4L, bar.delta)
+        assertEquals(4L, flow.bars.last().cumulativeDelta)
+        assertEquals(100L, bar.pointOfControl.price)
+        assertEquals(50L, flow.bars.last().pointOfControl.price)
+        assertEquals(3.0 / 7, bar.profileFraction(0), 1e-12)
+        assertEquals(1.0, bar.profileFraction(1))
+        assertEquals(100L, flow.poc)
+    }
+
+    @Test fun unclassifiedVolumeIsVisibleButNeverAssignedToAnAggressor() {
+        val bar = analyze(listOf(
+            MarketTrade(0, -1, 6), MarketTrade(4, 1, 4, Side.BUY),
+        )).bars.single()
+        assertEquals(10L, bar.totalVolume)
+        assertEquals(-1L, bar.pointOfControl.price)
+        assertEquals(0.0, bar.imbalance(0))
+        assertEquals(0.0, bar.imbalance(0, ImbalanceMode.HORIZONTAL))
+        assertEquals(4L, bar.delta)
+        assertEquals(40.0, bar.deltaPercent)
+    }
 }

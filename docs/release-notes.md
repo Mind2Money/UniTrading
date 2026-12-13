@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- Rithmic 订单流足迹现在按 K 线显示双向成交、成交量分布与 POC。支持对角和同档失衡，点击价档可查看明细，底部同步显示成交量、Delta、CVD 和 Delta 百分比。
 - 授权码页和交易账户登录页均可切换简体中文与英文。首次使用默认简体中文，语言选择与设置同步，并在重启后保留。
 - 回放设置固定提供 ES、NQ、GC、CL、MES、MNQ、MGC、MCL 八个品种。补齐英文界面的新手引导、图表、回放设置、登录和提示文字。
 - Tradovate 优先匹配当前图表的连续合约，后台匹配日线最多并发 4 路。每个连接的 REST 请求最小间隔调整为 100 毫秒，最多 8 个请求同时在途。
@@ -13,6 +14,7 @@
 
 ## English
 
+- The Rithmic footprint now shows bid and ask volume, a volume profile and POC for each candle. Switch between diagonal and horizontal imbalances, tap a level for details and scroll through synchronized volume, Delta, CVD and Delta % rows.
 - Switch between Simplified Chinese and English on the activation and sign-in screens. The app starts in Simplified Chinese on first use and remembers your choice across screens and restarts.
 - Replay setup now lists ES, NQ, GC, CL, MES, MNQ, MGC and MCL in a fixed order. Added missing English text in guided tours, charts, replay setup, sign-in windows and messages.
 - Tradovate prioritizes the focused chart when matching continuous contracts. Matching can use up to four daily history requests at once. REST requests start at least 100 ms apart with up to eight in flight per connection.

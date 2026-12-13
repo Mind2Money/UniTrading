@@ -111,6 +111,37 @@ class OrderFlowUiTest {
         onNodeWithText("99").assertIsDisplayed()
     }
 
+    @Test fun canvasShowsPerBarStatsAndRecomputesImbalanceWithoutReconnecting() =
+        runDesktopComposeUiTest(width = 720, height = 620) {
+            val tape = listOf(
+                MarketTrade(0, 550000, 12, Side.SELL), MarketTrade(1, 550000, 4, Side.BUY),
+                MarketTrade(2, 550025, 8, Side.BUY), MarketTrade(3, 550025, 2, Side.SELL),
+            )
+            val flow = MutableStateFlow(snapshot().copy(trades = tape))
+            val broker = plugin(flow) { error("Display changes must not subscribe") }
+            setContent {
+                CompositionLocalProvider(LocalDensity provides Density(1f), LocalLanguage provides com.unitrading.app.UiLanguage.ENGLISH) {
+                    TradingTheme { OrderFlowPanel(broker, mes, Timeframe.M1, onClose = {}) }
+                }
+            }
+            onNodeWithContentDescription("Volume 26").assertIsDisplayed()
+            onNodeWithContentDescription("Delta -2").assertIsDisplayed()
+            onNodeWithContentDescription("CVD -2").assertIsDisplayed()
+            onNodeWithContentDescription("Delta % -7.7%").assertIsDisplayed()
+            onNodeWithTag("flow-cells-550000").performTouchInput { click(Offset(70f, 14f)) }
+            onNodeWithTag("flow-cell-details").assertTextContains("12 × 4", substring = true)
+                .assertTextContains("Imbalance +20.0%", substring = true)
+            onNodeWithTag("orderflow-imbalance").assertTextEquals("Diagonal").performClick()
+            onNodeWithTag("orderflow-imbalance").assertTextEquals("Horizontal")
+            onNodeWithTag("flow-cell-details").assertTextContains("Imbalance +50.0%", substring = true)
+            onNodeWithTag("orderflow-ticks-2").performClick()
+            onNodeWithTag("flow-cell-details").assertDoesNotExist()
+            onNodeWithTag("orderflow-footprint-price-550025").assertDoesNotExist()
+            onNodeWithContentDescription("CVD -2").assertIsDisplayed()
+            runOnIdle { flow.value = flow.value.copy(symbol = "MESH7") }
+            onNodeWithTag("orderflow-footprint").assertDoesNotExist()
+        }
+
     @Test fun narrowPhoneCanReachAllTools() = panelTest(320, 680, "phone")
     @Test fun landscapeCanReachAllTools() = panelTest(840, 400, "landscape")
     @Test fun tabletCanReachAllTools() = panelTest(768, 1024, "tablet")
@@ -166,7 +197,8 @@ class OrderFlowUiTest {
         onNodeWithTag("dom-prices").assertExists()
         val plot = onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("chart-view-split1")))
         val size = plot.fetchSemanticsNode().size
-        plot.performMouseInput { moveTo(Offset(size.width * .7f, size.height * .8f)); press(); release() }
+        // Leave the plot before opening the symbol picker so hover frames can settle.
+        plot.performMouseInput { moveTo(Offset(size.width * .7f, size.height * .8f)); press(); release(); exit() }
         onNodeWithTag("chart-symbol").performClick()
         onNodeWithTag("symbol-option-OTHRZ6").performClick()
         waitUntil(timeoutMillis = 5_000L) { watched.lastOrNull() == "OTHRZ6" }

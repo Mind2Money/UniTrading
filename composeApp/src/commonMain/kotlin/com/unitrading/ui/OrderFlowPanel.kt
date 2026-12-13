@@ -55,9 +55,11 @@ internal fun OrderFlowPanel(
     }
     var tab by rememberSaveable(plugin.descriptor.id, contract) { mutableStateOf(0) }
     var ticks by rememberSaveable { mutableStateOf(1L) }
-    val analysis = remember(snapshot.trades, timeframe, ticks, instrument.tickSize) {
+    var imbalanceMode by rememberSaveable { mutableStateOf(ImbalanceMode.DIAGONAL) }
+    // Depth and tape have their own data. Do not build a footprint for those tabs.
+    val analysis = if (tab <= 2) remember(snapshot.trades, timeframe, ticks, instrument.tickSize) {
         analyzeOrderFlow(snapshot.trades, timeframe, ticks, instrument.tickSize.coerceAtLeast(1))
-    }
+    } else null
     val colors = TradingColors
     BoxWithConstraints(modifier.fillMaxSize()) {
     val shortPanel = maxHeight < 420.dp
@@ -95,6 +97,13 @@ internal fun OrderFlowPanel(
             if (tab == 0 || tab == 1) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (tab == 0) {
+                        TextButton(onClick = {
+                            imbalanceMode = if (imbalanceMode == ImbalanceMode.DIAGONAL) ImbalanceMode.HORIZONTAL else ImbalanceMode.DIAGONAL
+                        }, modifier = Modifier.testTag("orderflow-imbalance")) {
+                            Text(if (imbalanceMode == ImbalanceMode.DIAGONAL) "对角失衡" else "同档失衡")
+                        }
+                    }
                     Text("每档 tick", style = MaterialTheme.typography.labelSmall, color = colors.Muted)
                     listOf(1L, 2L, 4L, 8L).forEach { value ->
                         FilterChip(ticks == value, { ticks = value }, { Text(value.toString()) },
@@ -107,11 +116,14 @@ internal fun OrderFlowPanel(
                 FlowDom(snapshot, instrument, Modifier.weight(1f).fillMaxWidth())
             } else if (snapshot.trades.isEmpty()) {
                 FlowEmpty("等待实时逐笔成交", "从打开订单流后开始采集；不使用 K 线还原逐笔。", Modifier.weight(1f))
+            } else if (analysis == null) {
+                key(plugin, contract) { FlowTape(snapshot, instrument, Modifier.weight(1f).fillMaxWidth()) }
             } else when (tab) {
-                0 -> FlowFootprint(analysis, instrument, Modifier.weight(1f).fillMaxWidth(), compact = shortPanel)
+                0 -> key(plugin, contract, timeframe, ticks) {
+                    NativeFootprintChart(analysis.bars, instrument, timeframe, imbalanceMode, Modifier.weight(1f).fillMaxWidth())
+                }
                 1 -> FlowProfile(analysis, instrument, Modifier.weight(1f).fillMaxWidth())
                 2 -> FlowDelta(analysis, Modifier.weight(1f).fillMaxWidth())
-                else -> key(plugin, contract) { FlowTape(snapshot, instrument, Modifier.weight(1f).fillMaxWidth()) }
             }
         }
         DividerLine()
@@ -152,65 +164,6 @@ private fun FlowFigure(label: String, value: String, color: Color) {
     Column {
         Text(label, style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
         Text(value, style = MaterialTheme.typography.labelLarge, color = color, fontFamily = FontFamily.Monospace)
-    }
-}
-
-/** A fixed cell width preserves Bid × Ask numbers. Both axes scroll independently on phones. */
-@Composable
-private fun FlowFootprint(analysis: OrderFlowAnalysis, instrument: Instrument, modifier: Modifier = Modifier, compact: Boolean = false) {
-    val colors = TradingColors
-    val bars = analysis.bars.takeLast(12)
-    val prices = remember(bars) { bars.flatMap { it.levels.map(ProfileLevel::price) }.distinct().sortedDescending() }
-    val byPrice = remember(bars) { bars.map { it.levels.associateBy(ProfileLevel::price) } }
-    val pocs = remember(bars) { bars.map { it.levels.maxWithOrNull(compareBy<ProfileLevel> { level -> level.totalVolume }.thenByDescending { level -> level.price })?.price } }
-    val scroll = rememberScrollState()
-    LaunchedEffect(bars.lastOrNull()?.timeMs) { scroll.scrollTo(scroll.maxValue) }
-    Column(modifier.testTag("orderflow-footprint")) {
-        Text("Bid 卖 × Ask 买 · 蓝底为 POC · 最近 12 根",
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 6.dp),
-            style = MaterialTheme.typography.labelSmall, color = colors.Muted, maxLines = 1)
-        Column(Modifier.weight(1f).fillMaxWidth()) {
-            // Every strip shares one horizontal offset; only the bar cells move. Prices remain
-            // in the same LazyColumn row as their cells, so vertical scrolling cannot drift.
-            Row(Modifier.fillMaxWidth().height(34.dp).background(colors.Raised), verticalAlignment = Alignment.CenterVertically) {
-                FlowCell("价格", Modifier.width(88.dp).testTag("orderflow-price-header"), colors.Muted)
-                Row(Modifier.weight(1f).horizontalScroll(scroll).testTag("orderflow-footprint-bars")) {
-                    bars.forEach { FlowCell(quoteTime(it.timeMs).take(5), Modifier.width(112.dp), colors.Muted) }
-                }
-            }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("orderflow-footprint-prices")) {
-                items(prices, key = { it }) { price ->
-                    Row(Modifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
-                        FlowCell(instrument.formatPrice(price), Modifier.width(88.dp).testTag("orderflow-footprint-price-$price"), colors.Muted)
-                        Row(Modifier.weight(1f).fillMaxHeight().horizontalScroll(scroll)) {
-                            bars.forEachIndexed { index, _ ->
-                                val level = byPrice[index][price]
-                                val color = when { level == null || level.delta == 0L -> colors.Muted; level.delta > 0 -> colors.Profit; else -> colors.Loss }
-                                val isPoc = price == pocs[index]
-                                Box(Modifier.width(112.dp).fillMaxHeight().padding(1.dp)
-                                    .background(if (isPoc) colors.Accent.copy(alpha = .22f) else color.copy(alpha = if (level == null) 0f else .1f)),
-                                    contentAlignment = Alignment.Center) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(level?.let { "${it.sellVolume} × ${it.buyVolume}" } ?: "·",
-                                            style = MaterialTheme.typography.labelSmall, color = if (isPoc) colors.Ink else color,
-                                            fontFamily = FontFamily.Monospace, maxLines = 1)
-                                        if (level != null && (level.unknownVolume > 0 || isPoc)) Text(
-                                            listOfNotNull("POC".takeIf { isPoc }, "? ${level.unknownVolume}".takeIf { level.unknownVolume > 0 }).joinToString(" · "),
-                                            style = MaterialTheme.typography.labelSmall, color = colors.Muted, maxLines = 1)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Row(Modifier.fillMaxWidth().height(34.dp).background(colors.Raised), verticalAlignment = Alignment.CenterVertically) {
-                FlowCell("Delta", Modifier.width(88.dp), colors.Muted)
-                Row(Modifier.weight(1f).horizontalScroll(scroll)) {
-                    bars.forEach { FlowCell(signedFlow(it.delta), Modifier.width(112.dp), colors.pnl(it.delta)) }
-                }
-            }
-        }
     }
 }
 
@@ -431,4 +384,4 @@ private fun FlowCell(value: String, modifier: Modifier, color: Color) {
         fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
-private fun signedFlow(value: Long) = if (value > 0) "+$value" else value.toString()
+internal fun signedFlow(value: Long) = if (value > 0) "+$value" else value.toString()
