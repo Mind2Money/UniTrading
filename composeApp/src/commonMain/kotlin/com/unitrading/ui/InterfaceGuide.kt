@@ -6,9 +6,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 internal enum class GuideTarget(val preferBeside: Boolean = false, val preferAbove: Boolean = false) {
-    ACCOUNT, MARKET, INTERVAL, CHART, DRAWINGS(true), DRAWING_TOGGLE(true), FAVORITES, TABS, TAB_DETACH, PANELS(true),
+    ACCOUNT, MARKET, CONTRACT_BINDING(true), INTERVAL, CHART, DRAWINGS(true), DRAWING_TOGGLE(true), FAVORITES, TABS, TAB_DETACH, PANELS(true),
     REPLAY_PRODUCTS(preferAbove = true), REPLAY_DATES, REPLAY_CLOCK, REPLAY_PLAY, REPLAY_PACE, REPLAY_LAYOUT, REPLAY_RESTART, REPLAY_CONTROLS,
     SETTINGS_ACCOUNT(true), SETTINGS_TRADING(true), SETTINGS_RISK(true), SETTINGS_APPEARANCE(true), SETTINGS_LAYOUT,
     SETTINGS_NOTIFICATIONS(true), SETTINGS_LOGINS(true), SETTINGS_DEMO(true), SETTINGS_UPDATES(true), SETTINGS_OTHER(true),
@@ -117,6 +117,9 @@ internal fun workspaceGuideSteps(tabs: Boolean, detachable: Boolean, range: Bool
         (if (compact) "打开导航栏的「行情」。" else "从右侧打开「行情」。") +
             "点 + 搜索并添加品种，点铅笔编辑自选。刷新按钮会重新核对自选中连续合约的报价月份。",
         listOf(GuideTarget.MARKET, GuideTarget.PANELS)))
+    add(GuideStep("修改绑定合约",
+        "在「行情」自选列表中，右键点击或长按 Tradovate 连续合约（如 @ES）。核对合约代码和到期日，选择未到期的合约，点击「确认绑定」。报价和新订单将使用所选合约，已有持仓和挂单不变。",
+        listOf(GuideTarget.CONTRACT_BINDING, GuideTarget.MARKET, GuideTarget.PANELS)))
     add(GuideStep("周期与 Range K",
         "点 1m、5m 等切换时间周期，周期菜单可管理收藏。" + if (range)
             "Range 按价格范围成柱，10r 表示 10 个最小价格跳动。可选预设值，也可自定义。" else

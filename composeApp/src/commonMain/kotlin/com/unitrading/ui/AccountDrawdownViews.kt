@@ -3,6 +3,7 @@ package com.unitrading.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -115,8 +116,11 @@ private fun DangerValue(danger: Double?, modifier: Modifier) {
 }
 
 /** Screen readers get the percentage and its source as one figure. */
-private fun Modifier.dangerSemantics(drawdown: AccountDrawdown?, connected: Boolean) =
-    testTag("drawdown-danger").semantics(mergeDescendants = true) { contentDescription = "危险度 ${drawdownDangerLabel(drawdown, connected)}" }
+@Composable
+private fun Modifier.dangerSemantics(drawdown: AccountDrawdown?, connected: Boolean): Modifier {
+    val language = LocalLanguage.current
+    return testTag("drawdown-danger").semantics(mergeDescendants = true) { contentDescription = language.render("危险度 ${drawdownDangerLabel(drawdown, connected)}") }
+}
 
 /** Desktop status bar: the room and the meter on one line, how the line comes about on hover. */
 @OptIn(ExperimentalMaterial3Api::class)

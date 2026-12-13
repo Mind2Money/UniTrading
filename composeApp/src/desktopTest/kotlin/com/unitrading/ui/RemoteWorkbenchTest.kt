@@ -106,6 +106,11 @@ class RemoteWorkbenchTest {
         compose.waitUntil(5_000) { runtime.savedLogins.message.value?.contains("已过期") == true }
         compose.onNodeWithTag("saved-login-status").assertTextContains("已过期", substring = true)
         compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-nav-SETTINGS_ACCOUNT").assertIsSelected()
+        compose.onNodeWithTag("settings-nav-SETTINGS_LOGINS").assertDoesNotExist()
+        compose.onNodeWithTag("settings-nav-SETTINGS_TRADING").performClick()
+        compose.onNodeWithTag("forget-saved-logins").assertDoesNotExist()
+        compose.onNodeWithTag("settings-nav-SETTINGS_ACCOUNT").performClick()
         compose.onNodeWithText("本机已保存 1 个登录").performScrollTo().assertExists()
         compose.onNodeWithText("连接 Tradovate").assertExists()
         compose.onNodeWithText("连接 Rithmic").assertExists()

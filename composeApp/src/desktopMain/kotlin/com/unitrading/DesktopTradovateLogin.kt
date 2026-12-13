@@ -1,5 +1,6 @@
 package com.unitrading
 
+import com.unitrading.app.UiLanguage
 import com.unitrading.tradovate.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -10,8 +11,13 @@ import kotlin.concurrent.thread
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+internal fun startLoginWindow(command: List<String>, language: UiLanguage): Process =
+    ProcessBuilder(command).apply {
+        environment()["UNITRADING_LANGUAGE"] = language.name
+    }.redirectError(ProcessBuilder.Redirect.DISCARD).start()
+
 class DesktopTradovateLogin(
-    private val launch: (List<String>) -> Process = { ProcessBuilder(it).redirectError(ProcessBuilder.Redirect.DISCARD).start() },
+    private val launch: (List<String>) -> Process = { startLoginWindow(it, UiLanguage.CHINESE) },
     private val executableOverride: Path? = null,
     private val profileOverride: Path? = null,
 ) : TradovateLogin {

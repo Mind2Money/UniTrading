@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -109,6 +111,7 @@ private fun MobileOrderSheetSurface(
     onHidden: () -> Unit, brackets: AccountBrackets, calculatedLots: Long?, accountName: String?, reduction: Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val language = LocalLanguage.current
     val colors = TradingColors
     val focus = LocalFocusManager.current
     val latestState by rememberUpdatedState(panelState)
@@ -180,19 +183,19 @@ private fun MobileOrderSheetSurface(
             sheetContent = {
                 Column(Modifier.fillMaxWidth().height((expandedHeight - 16.dp).coerceAtLeast(MobileOrderPeekHeight))
                     .testTag("order-sheet").semantics {
-                        stateDescription = when (panelState) {
+                        stateDescription = language.render(when (panelState) {
                             MobileOrderPanelState.CLOSED -> "已关闭"
                             MobileOrderPanelState.MINIMIZED -> "已最小化"
                             MobileOrderPanelState.EDITING -> "已展开"
-                        }
+                        })
                     }) {
                     Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 16.dp, end = 4.dp)
                         .then(if (compact) Modifier.testTag("minimized-order") else Modifier),
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).fillMaxHeight().clip(MaterialTheme.shapes.small)
                             .clickable(role = Role.Button) { onStateChange(MobileOrderPanelState.EDITING) }
-                            .testTag("restore-order").semantics { contentDescription = "展开下单面板" }, verticalArrangement = Arrangement.Center) {
-                            Text(instrument.symbol, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            .testTag("restore-order").semantics { contentDescription = language.render("展开下单面板") }, verticalArrangement = Arrangement.Center) {
+                            androidx.compose.material3.Text(instrument.symbol, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(if (compact) "${compactQuantity(instrument, draft, brackets, calculatedLots)} ${instrument.quantityUnit} · ${draft.side.label()}" else
                                 accountName ?: quote?.let { "${instrument.formatPrice(it.bid)} / ${instrument.formatPrice(it.ask)}" } ?: "—",
                                 style = MaterialTheme.typography.labelSmall, color = colors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -304,6 +307,7 @@ internal fun MobileOrderDock(
     reduction: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val language = LocalLanguage.current
     val colors = TradingColors
     val focus = LocalFocusManager.current
     val collapsed = panelState == MobileOrderPanelState.MINIMIZED
@@ -315,7 +319,7 @@ internal fun MobileOrderDock(
         isBackEnabled = !keyboardOpen,
         onBackCompleted = { if (!collapsed) setMinimized() else if (!busy) onClose() })
     Surface(Modifier.fillMaxSize().testTag("order-dock").semantics {
-        stateDescription = if (collapsed) "已最小化" else "已展开"
+        stateDescription = language.render(if (collapsed) "已最小化" else "已展开")
     }, color = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = colors.Ink) {
         Column(Modifier.fillMaxSize()) {
             DividerLine()
@@ -325,7 +329,7 @@ internal fun MobileOrderDock(
                 Column(Modifier.weight(1f).fillMaxHeight()
                     .then(if (collapsed) Modifier.clip(MaterialTheme.shapes.small)
                         .clickable(role = Role.Button) { onStateChange(MobileOrderPanelState.EDITING) }
-                        .testTag("restore-order").semantics { contentDescription = "展开下单面板" }
+                        .testTag("restore-order").semantics { contentDescription = language.render("展开下单面板") }
                     else Modifier), verticalArrangement = Arrangement.Center) {
                     // The docked form has no line for the two codes, so the title names the chart's code with the contract
                     // that trades, or with why there is none yet.
@@ -365,6 +369,7 @@ private fun CompactOrderActions(
     instrument: Instrument, quote: Quote?, draft: OrderDraft, onDraft: (OrderDraft) -> Unit, brackets: AccountBrackets,
     busy: Boolean, skipConfirmation: Boolean, submitEnabled: Boolean, onSubmit: () -> Unit, reduction: Boolean = false,
 ) {
+    val language = LocalLanguage.current
     val colors = TradingColors
     val focus = LocalFocusManager.current
     listOf(true, false).forEach { stop ->
@@ -381,7 +386,7 @@ private fun CompactOrderActions(
             onCheckedChange = { onDraft(draft.withProtectionEnabled(instrument, quote, stop, it)) },
             enabled = !busy && !managed, modifier = Modifier.size(48.dp)
                 .testTag(if (stop) "compact-sl" else "compact-tp")
-                .semantics { contentDescription = if (stop) "止损 SL" else "止盈 TP" },
+                .semantics { contentDescription = language.render(if (stop) "止损 SL" else "止盈 TP") },
             colors = IconButtonDefaults.iconToggleButtonColors(
                 containerColor = Color.Transparent, checkedContainerColor = Color.Transparent)) {
             Surface(Modifier.size(32.dp, 28.dp), shape = MaterialTheme.shapes.small,

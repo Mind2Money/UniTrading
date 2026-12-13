@@ -13,14 +13,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.*
@@ -264,10 +264,11 @@ private fun DetachedBar(panel: WorkspacePanel, onDock: () -> Unit) {
 /** The rail's last entry: which panels are in windows of their own. The menu stays open, so several can be moved in a row. */
 @Composable
 private fun WindowMenu(detached: Set<WorkspacePanel>, panels: List<WorkspacePanel>, onToggle: (WorkspacePanel) -> Unit, extra: @Composable (close: () -> Unit) -> Unit, label: String = "窗口") {
+    val language = LocalLanguage.current
     var expanded by remember { mutableStateOf(false) }
     Box(Modifier.width((PANEL_RAIL - 1f).dp).heightIn(min = 80.dp).testTag("rail-windows-item"), contentAlignment = Alignment.Center) {
         NavigationRailItem(detached.isNotEmpty(), { expanded = true }, { Icon(AppIcons.OpenInNew, contentDescription = null) },
-            Modifier.testTag("rail-windows").semantics { stateDescription = if (detached.isEmpty()) "没有独立窗口" else "${detached.size} 个面板在独立窗口中" },
+            Modifier.testTag("rail-windows").semantics { stateDescription = language.render(if (detached.isEmpty()) "没有独立窗口" else "${detached.size} 个面板在独立窗口中") },
             label = { Text(label, maxLines = 1) }, alwaysShowLabel = true)
         DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 200.dp)) {
             Text("在独立窗口中显示", Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium, color = TradingColors.Muted)
@@ -275,7 +276,7 @@ private fun WindowMenu(detached: Set<WorkspacePanel>, panels: List<WorkspacePane
                 val out = panel in detached
                 DropdownMenuItem(text = { Text(panel.title) }, onClick = { onToggle(panel) },
                     trailingIcon = { if (out) Icon(AppIcons.Check, contentDescription = "已在独立窗口中", tint = TradingColors.Accent) },
-                    modifier = Modifier.testTag("window-menu-${panel.name}").semantics { stateDescription = if (out) "独立窗口" else "主窗口" })
+                    modifier = Modifier.testTag("window-menu-${panel.name}").semantics { stateDescription = language.render(if (out) "独立窗口" else "主窗口") })
             }
             extra { expanded = false }
         }
@@ -309,11 +310,12 @@ private val LocalRailWidth = staticCompositionLocalOf { (PANEL_RAIL - 1f).dp }
 @Composable
 internal fun RailToggle(icon: ImageVector, name: String, tag: String, open: Boolean, enabled: Boolean = true,
     modifier: Modifier = Modifier, onToggle: () -> Unit) {
+    val language = LocalLanguage.current
     Box(modifier.width(LocalRailWidth.current).heightIn(min = if (LocalRailWidth.current < 80.dp) 64.dp else 80.dp).testTag("$tag-item"), contentAlignment = Alignment.Center) {
         NavigationRailItem(open, onToggle, { Icon(icon, contentDescription = null) },
             Modifier.testTag(tag).semantics {
                 toggleableState = if (open) ToggleableState.On else ToggleableState.Off
-                stateDescription = if (open) "已展开" else "已收起"
+                stateDescription = language.render(if (open) "已展开" else "已收起")
             }, enabled = enabled, label = { Text(name, maxLines = 1) }, alwaysShowLabel = true)
     }
 }
@@ -324,6 +326,7 @@ private fun PanelResizeHandle(
     label: String, tag: String, horizontal: Boolean, dimension: PanelDimension,
     onChange: (Float) -> Unit, onFinish: () -> Unit, onReset: () -> Unit, direction: Float = 1f,
 ) {
+    val language = LocalLanguage.current
     val density = LocalDensity.current.density
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -367,11 +370,11 @@ private fun PanelResizeHandle(
                 detectTapGestures(onPress = { if (current.max > current.min) focusRequester.requestFocus() }, onDoubleTap = { reset() })
             }
             .semantics {
-                contentDescription = "拖动调整$label，双击恢复默认"
+                contentDescription = language.render("拖动调整$label，双击恢复默认")
                 stateDescription = "${dimension.value.roundToInt()} dp"
                 progressBarRangeInfo = ProgressBarRangeInfo(dimension.value, dimension.min..dimension.max)
                 setProgress { if (enabled && it.isFinite()) { moveTo(it); onFinish(); true } else false }
-                customActions = listOf(CustomAccessibilityAction("恢复默认尺寸") { onReset(); true })
+                customActions = listOf(CustomAccessibilityAction(language.render("恢复默认尺寸")) { onReset(); true })
             }, contentAlignment = Alignment.Center,
     ) {
         Box((if (horizontal) Modifier.width(2.dp).height(32.dp) else Modifier.height(2.dp).width(32.dp))

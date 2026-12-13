@@ -27,17 +27,18 @@ class ReplayMultiProductUiTest {
     private val mcl = mes.copy(symbol = "@MCL", name = "MCL", tickSize = 1, tickValueMicrosPerLot = 1_000_000)
     private val records = ReplayRecords(MemorySnapshotStore())
 
-    private fun series(price: Long) = (-100..12).map { i ->
+    private fun series(price: Long, last: Int) = (-100..last).map { i ->
         Candle(start + i * minute, price, price + 25, if (price == 10_000L && i == 1) 9_925 else price - 25, price)
     }
 
     private fun openReplay(
         instruments: List<Instrument> = listOf(mes, mcl),
         earliest: Long? = null,
+        last: Int = 12,
         minutePage: ReplayMinuteLoader? = null,
     ) {
         val windows = instruments.associate { instrument ->
-            val bars = series(if (instrument == mes) 10_000 else 7_500)
+            val bars = series(if (instrument == mes) 10_000 else 7_500, last)
             instrument.symbol to ReplayMinuteWindow(
                 CandleHistorySpan(earliest ?: bars.first().timeMs, bars.last().timeMs + minute),
                 ReplayHistoryPage(bars.takeWhile { it.timeMs < start }),
@@ -102,6 +103,29 @@ class ReplayMultiProductUiTest {
             val saved = records.list().single()
             assertEquals(listOf(mes.symbol, mcl.symbol), saved.trades.map { it.symbol })
             assertEquals(listOf(9_950L, 7_500L), saved.trades.map { it.exitPrice })
+        }
+    }
+
+    @Test fun largerStepCompletesTheRevealedCandleBeforeMovingOn() {
+        openReplay(listOf(mes), last = 160)
+        fun assertClock(time: Long) {
+            val clock = com.unitrading.chart.chartBarDateTime(time, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
+            compose.onNodeWithTag("replay-clock").assertTextEquals(clock)
+        }
+        changePeriod(Timeframe.M1)
+        repeat(2) { tap("replay-next") }
+        assertClock(start + minute)
+        var revealed = start + minute
+        for (interval in listOf(Timeframe.M5, Timeframe.H1)) {
+            changePeriod(interval)
+            tap("replay-period-menu")
+            tap("replay-step-${interval.seconds / 60}")
+            repeat(2) {
+                val next = revealed + minute
+                revealed = next - next.mod(interval.millis) + interval.millis - minute
+                tap("replay-next")
+                assertClock(revealed)
+            }
         }
     }
 

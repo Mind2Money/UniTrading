@@ -27,6 +27,7 @@ interface NativeLivePnlPresenter {
 }
 
 class NativePlatformBridge {
+    var englishInterface = false
     var presenter: NativeLoginPresenter? = null
     var storage: NativeCredentialStorage? = null
     /** Keychain item holding the license activation record, separate from the saved logins in [storage]. */

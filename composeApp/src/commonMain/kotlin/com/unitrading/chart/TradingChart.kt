@@ -14,6 +14,10 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
+import com.unitrading.ui.LocalLanguage
+import com.unitrading.ui.render
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -129,7 +133,10 @@ fun TradingChart(
     val views = chrome.views
     val rangeBars = chrome.rangeBars
     val rangeTicks = intervals.range?.ticks
-    val watermark = if (chrome.showWatermark) chartWatermarkText(instrument.symbol, timeframe, rangeTicks, chrome.replayAxisSession != null) else null
+    val language = LocalLanguage.current
+    val watermark = if (chrome.showWatermark) {
+        language.render(chartWatermarkText(instrument.symbol, timeframe, rangeTicks, chrome.replayAxisSession != null))
+    } else null
     val rangeSeries = chrome.rangeSeries
     val marketDataSource = chrome.marketDataSource ?: environment
     val seriesViewKey = if (rangeBars != null) "${instrument.symbol}|${environment.name}|${rangeSeries?.symbol.orEmpty()}|${rangeTicks}r"
@@ -225,7 +232,7 @@ fun TradingChart(
         val samples = listOfNotNull(instrument.symbol, (quote ?: chrome.statusQuote)?.bid?.let { "Bid ${instrument.formatPrice(it)}" },
             (quote ?: chrome.statusQuote)?.ask?.let { "Ask ${instrument.formatPrice(it)}" }, candles.maxOfOrNull { it.high }?.let(instrument::formatPrice),
             candles.minOfOrNull { it.low }?.let(instrument::formatPrice),
-            candles.lastOrNull()?.close?.takeIf { chrome.regularSession }?.let { "收盘 ${instrument.formatPrice(it)}" }, "00:00:00")
+            candles.lastOrNull()?.close?.takeIf { chrome.regularSession }?.let { "${language.render("收盘")} ${instrument.formatPrice(it)}" }, "00:00:00")
         val measured = maxOf(with(density) { 68.dp.toPx() }, samples.maxOf { textMeasurer.measure(it, TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")).size.width.toFloat() } + with(density) { 12.dp.toPx() })
         if (chrome.replayAxisSession != null) {
             var widest by remember(instrument.symbol, chrome.replayAxisSession, axis.mode, density) { mutableStateOf(measured) }
@@ -525,7 +532,7 @@ fun TradingChart(
             add(axisPrice(scale.price(top, instrument.tickSize)))
             add(axisPrice(scale.price(plotBottom, instrument.tickSize)))
             chartPrice?.let { price ->
-                add("${if (price.rthClose) "收盘" else "Bid"} ${axisPrice(price.bid)}")
+                add("${if (price.rthClose) language.render("收盘") else "Bid"} ${axisPrice(price.bid)}")
                 price.ask?.let { add("Ask ${axisPrice(it)}") }
             }
             if (axis.showCountdown) countdown?.let(::add)
@@ -589,10 +596,11 @@ fun TradingChart(
     val activePreview = if (drag?.line is EditableLine.Draft || drag?.line is EditableLine.DraftProtection) dragEstimate else preview
     // A market draft enters at the side of the quote it trades against, so its lines show even while the estimate is invalid.
     val draftEntry = activeDraft?.let { it.entryPrice ?: activePreview?.entryPrice ?: quote?.let { q -> if (it.side == Side.BUY) q.ask else q.bid } }
+    val floatingUnit = com.unitrading.ui.LocalFloatingUnit.current
     val lines = if (showPricePane) orderLines(instrument, positions, selectedPosition, orders, activeDraft, activePreview, draftEntry, drag,
         OrderLineOptions(showPositions, showOrders, actions.editPending, actions.editPendingProtection, actions.addProtection, actions.removeProtection,
             actions.addPositionProtection, actions.draftStopManaged, actions.draftTargetManaged, actions.directDraftSubmit, actions.inlineDraftQuantity), quote,
-        actions.positionPnlOverride, actions.positionExitPnlOverride) else emptyList()
+        actions.positionPnlOverride, actions.positionExitPnlOverride, floatingUnit, actions.positionGrossAtExit) else emptyList()
     val currentLines by rememberUpdatedState(lines)
     drawingLayer?.bindChart(
         orderLineAt = { point -> currentLines.any { it.edit != null && abs(currentScale.y(it.price) - point.y) <= 8 * density.density } },
@@ -601,13 +609,15 @@ fun TradingChart(
     )
     val readout = drag?.let {
         dragReadout(instrument, it, dragEstimate, lines.firstOrNull { line -> line.moving },
-            sizedLots = draftDrag?.first?.lotsHundredths.takeIf { actions.stopRequiredForSizing })
+            sizedLots = draftDrag?.first?.lotsHundredths.takeIf { actions.stopRequiredForSizing },
+            floatingUnit = floatingUnit, draft = activeDraft)
     }
     // While a phone order panel is open the legend leaves the order lines' labels free, returning only for a drag's estimate.
     val legendShown = !chrome.ordering || readout != null
     val labelStyle = TextStyle(color = colors.Muted, fontSize = 11.sp, fontFeatureSettings = "tnum")
+    val chinese = language == com.unitrading.app.UiLanguage.CHINESE
     val tagTexts = HashMap<String, TextLayoutResult>()
-    fun tagText(value: String) = tagTexts.getOrPut(value) { textMeasurer.measure(value, labelStyle) }
+    fun tagText(value: String) = tagTexts.getOrPut(value) { textMeasurer.measure(language.render(value), labelStyle) }
     val tagMetrics = with(density) {
         OrderTagMetrics(maxOf((if (compact) 24.dp else 20.dp).toPx(), tagText("0").size.height + 4.dp.toPx()), 6.dp.toPx(), (if (compact) 28.dp else 22.dp).toPx(), 4.dp.toPx(), 3.dp.toPx())
     }
@@ -889,17 +899,17 @@ fun TradingChart(
                         }
                         .then(drawingLayer?.takeIf { chrome.onPineInputAnchor == null }?.let { Modifier.drawingCursor(it).drawingInput(it) } ?: Modifier)
                         .semantics {
-                            contentDescription = "${instrument.name}K线。双指张合缩放，双指移动平移；拖动图表平移；" + (if (locked) "图表已锁定，滚轮前后移动图表；" else "滚轮缩放时间，在右侧价格轴上滚动缩放价格；") + "上下滑动右侧价格轴缩放价格，左右滑动底部时间轴缩放时间。拖动指标窗口上沿调整高度。订单线可拖动预览，线上按钮可平仓或撤单，右键或长按打开同样的操作，从 TP、SL 按钮拖动到目标价设置止盈止损。在空白处点右键或长按可选择订单并打开下单栏。" +
+                            contentDescription = instrument.name + (if (chinese) "K线。" else " chart. ") + language.render("双指张合缩放，双指移动平移；拖动图表平移；" + (if (locked) "图表已锁定，滚轮前后移动图表；" else "滚轮缩放时间，在右侧价格轴上滚动缩放价格；") + "上下滑动右侧价格轴缩放价格，左右滑动底部时间轴缩放时间。拖动指标窗口上沿调整高度。订单线可拖动预览，线上按钮可平仓或撤单，右键或长按打开同样的操作，从 TP、SL 按钮拖动到目标价设置止盈止损。在空白处点右键或长按可选择订单并打开下单栏。" +
                                 (actions.tradingKeys?.let {
                                     if (actions.stopRequiredForSizing) "图表获得焦点后按 ${it.buy} 或 ${it.sell} 打开下单栏填写止损价。"
                                     else "已开启键盘下单：图表获得焦点后按 ${it.buy} 市价买入，按 ${it.sell} 市价卖出。"
                                 } ?: "") + (displayQuote?.let {
                                     "${if (quote == null || marketState != MarketSessionState.OPEN) "最后报价" else "实时报价"} Bid ${instrument.formatPrice(it.bid)}，Ask ${instrument.formatPrice(it.ask)}。"
                                 } ?: "暂无 Bid/Ask 报价。") + (watermark?.let { "水印 $it。" } ?: "") +
-                                (if (canMaximizePane) "双击主图或副图放大，再次双击还原。" else "")
+                                (if (canMaximizePane) "双击主图或副图放大，再次双击还原。" else ""))
                             stateDescription = "style:${chrome.chartStyle};bars:${viewport.count};offset:${viewport.offset};low:${scale.low};high:${scale.high};auto:${manualScale == null};locked:$locked;panes:${panes.size};overlays:${if (showPricePane) overlays.size else 0};pricePane:$showPricePane;cross:$crosshairState;plotBottom:$plotBottom;lockedTime:${chrome.lockedCrosshairTime ?: "none"};barStep:$step;barBody:${candleWidth.body};plotTop:$top;countdown:${countdown ?: "none"};history:${if (showPricePane && showHistory) trades.size + executions.size else 0};priceColumn:$priceColumn;windowStart:${plotViewport.start(candles.size)};priceLine:${chartPrice?.takeIf { showPricePane }?.let { if (it.rthClose) "close/${it.bid}" else "quote/${it.bid}/${it.ask}" } ?: "none"}"
-                            customActions = lines.flatMap { it.cells }.mapNotNull { cell -> cell.action?.let { action -> CustomAccessibilityAction(cell.hint) { currentActions.onLineAction(action); true } } }
-                            set(OrderTagButtons, orderTags.flatMap { it.cells }.filter { it.cell.action != null || it.cell.drag != null }.associate { it.cell.hint to it.bounds })
+                            customActions = lines.flatMap { it.cells }.mapNotNull { cell -> cell.action?.let { action -> CustomAccessibilityAction(language.render(cell.hint)) { currentActions.onLineAction(action); true } } }
+                            set(OrderTagButtons, orderTags.flatMap { it.cells }.filter { it.cell.action != null || it.cell.drag != null }.associate { language.render(it.cell.hint) to it.bounds })
                         }
                         .pointerHoverIcon(chartCursor)
                         .pointerInput(accountKey, viewKey, size, priceColumn, axis.left, axis.mode, axis.lockRatio) {
@@ -1175,15 +1185,15 @@ fun TradingChart(
                         }.focusable()
                 ) {
                     fun text(value: String, x: Float, y: Float, color: Color = colors.Muted) {
-                        val layout = textMeasurer.measure(value, labelStyle.copy(color = color))
+                        val layout = textMeasurer.measure(language.render(value), labelStyle.copy(color = color))
                         drawText(layout, topLeft = Offset(x, y.coerceIn(0f, (size.height - layout.size.height).toFloat().coerceAtLeast(0f))))
                     }
                     val barStart = plotViewport.start(candles.size)
                     val overlayTextBudget = PineTextBudget()
                     val paneTextBudget = PineTextBudget()
                     val pineClick = pineClickRequest?.takeUnless { it.result.isCompleted }
-                    val pineTooltip = hoverPoint?.takeIf { drag == null && hoveredButton == null }?.let(::PineTooltipHover)
-                    val pineTableTooltip = pineTooltip ?: pineTableTap?.takeIf { drag == null }?.let(::PineTooltipHover)
+                    val pineTooltip = hoverPoint?.takeIf { drag == null && hoveredButton == null }?.let { PineTooltipHover(it, chinese) }
+                    val pineTableTooltip = pineTooltip ?: pineTableTap?.takeIf { drag == null }?.let { PineTooltipHover(it, chinese) }
                     fun barX(index: Double): Float = left + (index - barStart + .5).toFloat() * step
                     fun x(time: Long): Float? {
                         if (visible.isEmpty() || time < visible.first().timeMs) return null
@@ -1276,7 +1286,7 @@ fun TradingChart(
                                             left, right, top, plotBottom, step, textMeasurer, priceFactor = priceFactor,
                                             barOrigin = pane.offset, textBudget = overlayTextBudget, geometryBudget = PineGeometryBudget(pineGeometryLimit),
                                             nonPositiveBaselineY = if (!pane.independentScale && scale.logarithmic) scale.yOf(scale.low) else Float.NaN,
-                                            tooltip = pineTooltip, hit = hit, x = { barX(it + pane.offset) }, y = pineY)
+                                            tooltip = pineTooltip, hit = hit, chinese = chinese, x = { barX(it + pane.offset) }, y = pineY)
                                         pineClick?.record(item.item.config.id, pane.title, hit)
                                     }
                                 }
@@ -1375,7 +1385,7 @@ fun TradingChart(
                         val pane = indicator.pine ?: return@forEach
                         if (pane.result.priceTables.isEmpty()) return@forEach
                         val hit = pineClick?.probe(plotRect)
-                        drawPineTables(pane.result.priceTables, left, right, top, plotBottom, textMeasurer, pineTableTooltip, hit)
+                        drawPineTables(pane.result.priceTables, left, right, top, plotBottom, textMeasurer, pineTableTooltip, hit, chinese)
                         pineClick?.record(indicator.config.id, pane.title, hit)
                     }
                     drawingFrame?.let { drawDrawingControls(it, plotRect, textMeasurer, colors.Chart) }
@@ -1453,7 +1463,7 @@ fun TradingChart(
                         drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) < paneRank }, plotRect, bounds.top, bounds.bottom) }
                         drawIndicatorPanes(listOf(pane), candles, range, range.first + readoutIndex, instrument, left, right, listOf(bounds), step,
                             textMeasurer, labelStyle, colors, axis.left, slots, periodMs, paneTextBudget, pineGeometryLimit,
-                            pineTooltip, pineTableTooltip, pineClick, ::barX)
+                            pineTooltip, pineTableTooltip, pineClick, chinese, ::barX)
                         drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) >= paneRank } + listOfNotNull(frame.draft), plotRect, bounds.top, bounds.bottom) }
                     }
                     drawLine(colors.Border, Offset(if (axis.left) left else right, top), Offset(if (axis.left) left else right, bottom))
@@ -1518,7 +1528,7 @@ fun TradingChart(
                     pineClick?.finish()
                     pineTableTooltip?.draw(this, textMeasurer, colors.Ink, colors.Surface)
                     hoveredButton?.let { button ->
-                        val tip = textMeasurer.measure(button.cell.hint, labelStyle.copy(color = colors.Surface))
+                        val tip = textMeasurer.measure(language.render(button.cell.hint), labelStyle.copy(color = colors.Surface))
                         val box = Size(tip.size.width + labelPadding * 2, tip.size.height + labelPadding * 2)
                         val tipLeft = (button.bounds.center.x - box.width / 2).coerceIn(left, maxOf(left, right - box.width))
                         val above = button.bounds.top - box.height - labelPadding

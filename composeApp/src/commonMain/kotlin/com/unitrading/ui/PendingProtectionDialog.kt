@@ -4,10 +4,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -58,8 +58,8 @@ internal fun PendingProtectionDialog(
             PriceInput(if (capabilities.removeProtection) "新止盈 TP（留空移除）" else "新止盈 TP（保留原价或修改）", edit.takeProfit, { onEdit(edit.copy(takeProfit = it)) }, "pending-protect-tp")
             if (!capabilities.atomicProtectionEdit) Text("每次只能修改一条保护线。请等服务器确认后再修改另一条。", style = MaterialTheme.typography.bodySmall)
             capabilityError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
-            EstimateRow(if (spec.estimatesIncludeFees) "止损净盈亏" else "止损毛盈亏", result(sl, preview?.stopLossPnlMicros))
-            EstimateRow(if (spec.estimatesIncludeFees) "止盈净盈亏" else "止盈毛盈亏", result(tp, preview?.takeProfitPnlMicros))
+            protectionDisplay(spec, request.side, request.entryPrice).Estimates(sl, tp,
+                result(sl, preview?.stopLossPnlMicros), result(tp, preview?.takeProfitPnlMicros))
             Text("盈亏按挂单入场价估算，新的止损/止盈在入场成交后生效。确认后由交易商校验并更新。", color = colors.Muted, style = MaterialTheme.typography.bodySmall)
             if (!validVersion) Text("挂单已成交、已撤销或止损/止盈已更新，请取消后重新选择。", color = colors.Loss, style = MaterialTheme.typography.bodySmall)
             if (!validInput) Text("价格须大于零，并符合该品种的最小变动单位。", color = colors.Loss, style = MaterialTheme.typography.bodySmall)

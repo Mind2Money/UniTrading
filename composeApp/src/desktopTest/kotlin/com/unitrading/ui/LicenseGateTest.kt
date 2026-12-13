@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.LocalDensity
@@ -47,6 +48,57 @@ class LicenseGateTest {
     private fun capture(name: String) {
         val target = File("../artifacts/$name.png"); target.parentFile.mkdirs()
         ImageIO.write(compose.onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", target)
+    }
+
+    @Test fun activationAndSignInShareLanguageWithoutResettingTheCodeOrOpeningALogin() {
+        val store = MemorySnapshotStore()
+        val saved = SavedLogins()
+        val runtime = TradingRuntime(store, credentialStore = saved)
+        val license = license(TestLicenseStore())
+        val preferences = runtime.tradingPreferences
+        compose.setContent {
+            val language = preferences.preferences.collectAsState().value.language
+            CompositionLocalProvider(LocalLanguage provides language) {
+                LicenseGate(license, runtime.theme, preferences) { TradingScreen(runtime) }
+            }
+        }
+        compose.waitUntil(5_000) { license.state.value.status == LicenseStatus.REQUIRED }
+        val en = compose.onNodeWithTag("login-language-ENGLISH")
+        val zh = compose.onNodeWithTag("login-language-CHINESE")
+        zh.assertIsSelected().assertTextEquals("简体中文")
+        compose.onNodeWithTag("license-key").performTextInput("ui-test-key-123")
+        en.performClick()
+        compose.waitUntil(5_000) { preferences.preferences.value.language == UiLanguage.ENGLISH }
+        compose.onNodeWithText("Enter activation code").assertIsDisplayed()
+        compose.onNodeWithTag("license-submit").assertTextEquals("Verify and enter")
+        assertEquals("•".repeat(15), displayedKey())
+        assertEquals(0, saved.reads)
+        compose.onNodeWithTag("license-submit").performClick()
+        compose.waitUntil(5_000) { license.state.value.status == LicenseStatus.ACTIVE && saved.reads > 0 }
+        en.assertIsSelected()
+        zh.assertTextEquals("Chinese")
+        compose.onNodeWithTag("welcome-login").assertTextEquals("Sign in to Tradovate")
+        assertEquals(UiLanguage.ENGLISH, TradingPreferencesController(store).preferences.value.language)
+        zh.performClick()
+        compose.waitUntil(5_000) { preferences.preferences.value.language == UiLanguage.CHINESE }
+        compose.onNodeWithText("登录交易账户").assertIsDisplayed()
+        compose.onNodeWithTag("welcome-login").assertTextEquals("登录 Tradovate")
+        assertEquals(UiLanguage.CHINESE, TradingPreferencesController(store).preferences.value.language)
+        assertEquals(LicenseStatus.ACTIVE, license.state.value.status)
+    }
+
+    @Test fun signInLanguageCanBeChangedBeforeConnectingAndPersistsAcrossRestart() {
+        val store = MemorySnapshotStore()
+        val runtime = TradingRuntime(store, credentialStore = SavedLogins())
+        compose.setContent { TradingScreen(runtime) }
+        compose.onNodeWithTag("login-language-CHINESE").assertIsSelected()
+        compose.onNodeWithTag("login-language-ENGLISH").performClick()
+        compose.waitUntil(5_000) { runtime.tradingPreferences.preferences.value.language == UiLanguage.ENGLISH }
+        compose.onNodeWithTag("welcome-login").assertTextEquals("Sign in to Tradovate").performClick()
+        compose.onNodeWithText("Connect Tradovate").assertIsDisplayed()
+        compose.onNodeWithText("Open official sign-in page").assertIsDisplayed()
+        compose.onNodeWithTag("cancel-login").performClick()
+        assertEquals(UiLanguage.ENGLISH, TradingRuntime(store).tradingPreferences.preferences.value.language)
     }
 
     @Test fun tradingAndSavedLoginsStayClosedUntilAValidKeyIsEntered() {

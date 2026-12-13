@@ -7,6 +7,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -353,12 +355,13 @@ private fun IndicatorCatalogHeading(title: String) {
 private fun IndicatorPickerRow(title: String, favorite: Boolean, favoriteTag: String, addTag: String,
     canAdd: Boolean, canFavorite: Boolean, onFavorite: () -> Unit, onAdd: () -> Unit,
     showAddIcon: Boolean = true, deleteTag: String? = null, onDelete: (() -> Unit)? = null) {
+    val language = LocalLanguage.current
     val scheme = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         ActionIcon(if (favorite) AppIcons.Star else AppIcons.StarBorder, if (favorite) "取消收藏 $title" else "收藏 $title",
             favoriteTag, Modifier.size(42.dp), canFavorite, if (favorite) scheme.primary else scheme.onSurfaceVariant, 19.dp, onFavorite)
         Row(Modifier.weight(1f).clip(MaterialTheme.shapes.medium).testTag(addTag)
-            .clickable(enabled = canAdd, onClickLabel = "添加 $title", role = Role.Button, onClick = onAdd)
+            .clickable(enabled = canAdd, onClickLabel = language.render("添加 $title"), role = Role.Button, onClick = onAdd)
             .heightIn(min = 46.dp).padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)

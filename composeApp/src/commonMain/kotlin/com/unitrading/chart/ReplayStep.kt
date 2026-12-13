@@ -1,6 +1,8 @@
 package com.unitrading.chart
 
-import com.unitrading.broker.Candle
+import com.unitrading.broker.cmeElectronicSessionAt
+import com.unitrading.broker.regularChartBucket
+import com.unitrading.broker.regularBucketEnd
 import com.unitrading.broker.Timeframe
 
 /** Visible choices depend on the active chart, even when finer data is not available. */
@@ -28,16 +30,18 @@ internal fun replayStepLabel(frame: Timeframe): String = when {
     else -> "${frame.seconds}s/步"
 }
 
-/** Index of the first source bar at or after the requested elapsed interval, skipping market gaps. */
-internal fun replayStepEnd(bars: List<Candle>, start: Int, step: Timeframe): Int {
-    require(start in bars.indices)
-    if (start == bars.lastIndex) return start
-    val target = if (bars[start].timeMs > Long.MAX_VALUE - step.millis) Long.MAX_VALUE else bars[start].timeMs + step.millis
-    var lo = start + 1
-    var hi = bars.lastIndex
-    while (lo < hi) {
-        val mid = lo + (hi - lo) / 2
-        if (bars[mid].timeMs < target) lo = mid + 1 else hi = mid
+/**
+ * Last source open allowed in this click. Anchor on the first unrevealed trade, so a frame
+ * change finishes the developing bucket, and a gap never reveals two buckets in one click.
+ */
+internal fun replayStepThrough(next: Long, step: Timeframe, source: Timeframe, symbol: String,
+    regular: Boolean, electronic: Boolean): Long {
+    if (source == step) return next
+    val session = if (electronic) cmeElectronicSessionAt(next) else null
+    val end = when {
+        regular -> regularChartBucket(symbol, step, next)?.let { regularBucketEnd(it, step) } ?: return next
+        session != null -> session.bucketEnd(session.bucketStart(next, step), step)
+        else -> next - next.mod(step.millis) + step.millis
     }
-    return lo
+    return maxOf(next, end - source.millis)
 }

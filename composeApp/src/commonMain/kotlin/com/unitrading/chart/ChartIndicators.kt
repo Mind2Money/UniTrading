@@ -1,5 +1,6 @@
 package com.unitrading.chart
 
+import com.unitrading.ui.englishLabel
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -133,6 +134,7 @@ internal fun DrawScope.drawIndicatorPanes(
     pineTooltip: PineTooltipHover? = null,
     pineTableTooltip: PineTooltipHover? = pineTooltip,
     pineClick: PineClickRequest? = null,
+    chinese: Boolean,
     x: (Double) -> Float,
 ) {
     val labelPadding = 3.dp.toPx()
@@ -163,9 +165,9 @@ internal fun DrawScope.drawIndicatorPanes(
                     drawPineVisuals(pine.result, localRange, pine.local(slots), candles, periodMs,
                         left, right, valueTop, valueBottom, step, textMeasurer,
                         barOrigin = pine.offset, textBudget = pineTextBudget, geometryBudget = PineGeometryBudget(pineGeometryLimit),
-                        tooltip = pineTooltip, hit = hit, x = localX, y = ::y)
+                        tooltip = pineTooltip, hit = hit, chinese = chinese, x = localX, y = ::y)
                 }
-                drawPineTables(pine.result.paneTables, left, right, valueTop, valueBottom, textMeasurer, pineTableTooltip, hit)
+                drawPineTables(pine.result.paneTables, left, right, valueTop, valueBottom, textMeasurer, pineTableTooltip, hit, chinese)
                 pineClick?.record(item.config.id, pine.title, hit)
             }
             item.series.forEach { s ->
@@ -208,7 +210,7 @@ internal fun DrawScope.drawIndicatorPanes(
         var cursor = left + labelPadding * 2
         val titleTop = paneTop + labelPadding
         val readout = item.readout(readoutIndex, instrument)
-        val title = textMeasurer.measure(readout.title, labelStyle.copy(color = palette.Muted))
+        val title = textMeasurer.measure(if (chinese) readout.title else englishLabel(readout.title), labelStyle.copy(color = palette.Muted))
         clipRect(left, paneTop, right, paneBottom) {
             drawText(title, topLeft = Offset(cursor, titleTop))
             cursor += title.size.width + labelPadding * 3

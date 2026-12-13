@@ -60,6 +60,7 @@ class AppearanceNavigationTest {
         render(runtime)
         compose.onNodeWithTag("trading-chart").assertExists()
         compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()
         compose.onNodeWithTag("open-theme").performScrollTo().performClick()
         compose.onNodeWithTag("theme-TRADINGV").performClick()
         compose.onNodeWithTag("theme-color-CHART").performScrollTo().assertTextContains("#0F0F0F")

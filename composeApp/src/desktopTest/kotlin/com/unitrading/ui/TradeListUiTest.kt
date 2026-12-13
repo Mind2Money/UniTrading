@@ -172,6 +172,7 @@ class TradeListUiTest {
     @Test fun desktopSettingsOpensActivityAndReturnsWithoutChangingTradingAccount() {
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
         compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-nav-SETTINGS_OTHER").performClick()
         compose.onNodeWithTag("open-activity").performScrollTo().performClick()
         compose.onNodeWithTag("activity-page").assertIsDisplayed()
         compose.onNodeWithText("${plugin.descriptor.name} · ${plugin.accounts.first().name}").assertIsDisplayed()

@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -44,6 +46,7 @@ private fun ratio(value: Double?, percent: Boolean = false): String = when {
 @Composable
 internal fun AccountAnalyticsPage(account: AccountInfo, trades: List<ClosedTrade>, modifier: Modifier = Modifier, name: String = account.name, cachedSinceMs: Long? = null,
     showHeading: Boolean = true, replayMode: Boolean = false) {
+    val language = LocalLanguage.current
     var symbol by remember { mutableStateOf<String?>(null) }
     var zoneId by remember { mutableStateOf("America/Chicago") }
     val zone = remember(zoneId) { TimeZone.of(zoneId) }
@@ -157,7 +160,7 @@ internal fun AccountAnalyticsPage(account: AccountInfo, trades: List<ClosedTrade
                                 .border(1.dp, if (!inMonth) colors.Border.copy(alpha = .45f) else if (selectedDay == date) colors.Accent else if (entries.isEmpty()) colors.Border else tint.copy(alpha = .5f), MaterialTheme.shapes.small)
                                 .clickable(enabled = inMonth) { selectedDay = date }
                                 .testTag("calendar-day-$date")
-                                .semantics { contentDescription = "$date，${dayStats.netMicros?.let { money(it, true) } ?: "暂无已知盈亏"}，${entries.size}笔" }
+                                .semantics { contentDescription = language.render("$date，${dayStats.netMicros?.let { money(it, true) } ?: "暂无已知盈亏"}，${entries.size}笔") }
                                 .padding(horizontal = 3.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text(date.day.toString(), color = if (inMonth) colors.Ink else colors.Muted.copy(alpha = .4f), fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1)
@@ -188,7 +191,7 @@ internal fun AccountAnalyticsPage(account: AccountInfo, trades: List<ClosedTrade
                     Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f)) {
                             Text(trade.symbol, fontWeight = FontWeight.SemiBold)
-                            Text(name, color = colors.Muted, style = MaterialTheme.typography.labelSmall)
+                            androidx.compose.material3.Text(name, color = colors.Muted, style = MaterialTheme.typography.labelSmall)
                             Text(kotlin.time.Instant.fromEpochMilliseconds(trade.closedAtMs).toLocalDateTime(zone).toString().replace('T', ' ').take(19), color = colors.Muted, style = MaterialTheme.typography.labelSmall)
                         }
                         Text(trade.netPnlMicros?.let { money(it, true) } ?: "待确认", color = colors.pnl(trade.netPnlMicros))
@@ -231,6 +234,7 @@ private fun compactPnl(micros: Long): String {
 
 @Composable
 private fun PnlPlot(daily: List<Double?>, cumulative: Boolean) {
+    val language = LocalLanguage.current
     val colors = TradingColors
     if (daily.none { it != null }) {
         Box(Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) { Text("暂无已知盈亏数据", color = colors.Muted) }
@@ -242,7 +246,7 @@ private fun PnlPlot(daily: List<Double?>, cumulative: Boolean) {
     val low = minOf(0.0, values.filterNotNull().min()); val high = maxOf(0.0, values.filterNotNull().max())
     val span = (high - low).coerceAtLeast(1.0)
     Text("${ratio(high)} / ${ratio(low)}", color = colors.Muted, style = MaterialTheme.typography.labelSmall)
-    Canvas(Modifier.fillMaxWidth().height(180.dp).semantics { contentDescription = if (cumulative) "已知平仓累计盈亏曲线" else "已知每日净盈亏柱状图" }) {
+    Canvas(Modifier.fillMaxWidth().height(180.dp).semantics { contentDescription = language.render(if (cumulative) "已知平仓累计盈亏曲线" else "已知每日净盈亏柱状图") }) {
         fun y(value: Double) = (12 + (high - value) / span * (size.height - 24)).toFloat()
         repeat(5) { index -> val yy = 12f + index * (size.height - 24) / 4; drawLine(colors.Border, Offset(0f, yy), Offset(size.width, yy)) }
         drawLine(colors.Muted.copy(alpha = .5f), Offset(0f, y(0.0)), Offset(size.width, y(0.0)))

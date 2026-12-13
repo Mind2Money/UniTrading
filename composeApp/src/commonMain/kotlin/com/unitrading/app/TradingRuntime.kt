@@ -136,7 +136,9 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     internal val replayHistory by lazy { ReplayHistoryCache(replayStore, replayHistoryArchive) }
     internal val replayRecords by lazy { ReplayRecords(store) }
     /** System notice (Android Live Update, iOS Live Activity) with the displayed account; the platform runs it with its presenter. */
-    val livePnl: LivePnlController by lazy { LivePnlController(store, names = accountAliases.aliases) }
+    val livePnl: LivePnlController by lazy {
+        LivePnlController(store, names = accountAliases.aliases, preferences = tradingPreferences.preferences)
+    }
     val brokers: List<DemoBroker> = (if (includeDemoBrokers) DemoConfigs.all else emptyList()).map { config ->
         try {
             DemoBroker(config, store.read(config.id))

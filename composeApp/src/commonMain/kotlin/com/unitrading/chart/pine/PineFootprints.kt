@@ -82,6 +82,7 @@ internal class PineFootprints(
     private val context: PineSecurityContext?,
     private val instrument: Instrument,
     private val frame: Timeframe,
+    private val includeIntrabars: (Timeframe, Int) -> Unit = { _, _ -> },
 ) {
     private data class Settings(val ticks: Int, val va: Double, val imbalance: Double)
     private var received: Settings? = null
@@ -214,15 +215,19 @@ internal class PineFootprints(
                 break
             }
         }
+        var completed = 0
         val trades = ArrayList<MarketTrade>(until - first)
         for (i in first until until) {
             val bar = bars[i]
             if (bar.timeMs + timeframe.millis > end) break
             val size = bar.volume ?: return null
+            completed++
             side = direction(i) ?: side
             if (size > 0) trades.add(MarketTrade(bar.timeMs, bar.close, size, side))
         }
-        return trades.takeIf { it.isNotEmpty() && volumeMatches(it, total) }
+        if (trades.isEmpty() || !volumeMatches(trades, total)) return null
+        includeIntrabars(timeframe, completed)
+        return trades
     }
 
     private fun volumeMatches(trades: List<MarketTrade>, total: Long?): Boolean {

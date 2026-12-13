@@ -34,6 +34,27 @@ class HistoryReplaySchedulerTest {
         otherBackground.await().release()
     }
 
+    @Test fun fourMatchingReadsLeaveRoomForTheChartAndRecheckFocusOnRelease() = runTest {
+        val scheduler = HistoryReplayScheduler()
+        val reads = List(4) { scheduler.acquireDailyMatch { false } }
+        val chart = scheduler.acquire { 0 }
+        val preload = async { scheduler.acquire { 2 } }
+        var focus = "ES"
+        val es = async { scheduler.acquireDailyMatch { focus == "ES" } }
+        val nq = async { scheduler.acquireDailyMatch { focus == "NQ" } }
+        runCurrent()
+        assertFalse(preload.isCompleted || es.isCompleted || nq.isCompleted)
+        focus = "NQ"
+        reads.first().release(); runCurrent()
+        assertTrue(nq.isCompleted)
+        assertFalse(preload.isCompleted || es.isCompleted)
+        es.cancel()
+        nq.await().release(); runCurrent()
+        preload.await().release()
+        reads.drop(1).forEach { it.release() }
+        chart.release()
+    }
+
     @Test fun cancellingAQueuedRequestDoesNotLeakCapacity() = runTest {
         val scheduler = HistoryReplayScheduler()
         val a = scheduler.acquire { 0 }

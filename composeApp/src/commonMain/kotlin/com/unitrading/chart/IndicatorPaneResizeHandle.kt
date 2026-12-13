@@ -1,5 +1,7 @@
 package com.unitrading.chart
 
+import com.unitrading.ui.LocalLanguage
+import com.unitrading.ui.render
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
@@ -29,6 +31,7 @@ internal fun IndicatorPaneResizeHandle(
     id: String, label: String, fraction: Float, minimum: Float, maximum: Float, chartHeight: Float,
     onChange: (Float) -> Unit, onFinish: () -> Unit, onReset: () -> Unit, modifier: Modifier = Modifier,
 ) {
+    val language = LocalLanguage.current
     val currentFraction by rememberUpdatedState(fraction)
     val currentMinimum by rememberUpdatedState(minimum)
     val currentMaximum by rememberUpdatedState(maximum)
@@ -59,13 +62,13 @@ internal fun IndicatorPaneResizeHandle(
             onDragStopped = { dragging = false; finish() })
         .pointerInput(id) { detectTapGestures(onPress = { focus.requestFocus() }, onDoubleTap = { reset() }) }
         .semantics {
-            contentDescription = "拖动调整${label}窗口高度，双击恢复默认"
+            contentDescription = language.render("拖动调整${label}窗口高度，双击恢复默认")
             stateDescription = "${(fraction * 100).roundToInt()}%"
             progressBarRangeInfo = ProgressBarRangeInfo(fraction, minimum..maximum)
             setProgress { value ->
                 if (value.isFinite()) { change(value.coerceIn(minimum, maximum)); finish(); true } else false
             }
-            customActions = listOf(CustomAccessibilityAction("恢复默认高度") { reset(); true })
+            customActions = listOf(CustomAccessibilityAction(language.render("恢复默认高度")) { reset(); true })
         }, contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.width(36.dp).height(if (dragging) 3.dp else 2.dp)

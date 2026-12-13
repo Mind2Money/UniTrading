@@ -240,6 +240,7 @@ internal data class PineScript(
     val usesChartViewport: Boolean = false,
     val usesChartType: Boolean = false,
     val priceScale: PinePriceScale = PinePriceScale.DEFAULT,
+    val referenceLookbacks: Map<String, Int> = emptyMap(),
 ) {
     val hasManyDeclarations get() = declarationCount > 512
     fun chartContext(context: PineChartContext): PineChartContext {
@@ -288,6 +289,7 @@ private class PineCompiler(
     private val userTypes = linkedMapOf<String, PineStmt.TypeDef>()
     private val globalConstants = mutableMapOf<String, Any?>()
     private val temporaryArrayCalls = mutableSetOf<Int>()
+    private val referenceLookbacks = mutableMapOf<String, Int>()
     private val customMethodNames = program.statements.filterIsInstance<PineStmt.Function>()
         .filter { it.isMethod }.map { it.methodName }.toSet()
     private var declaringType: String? = null
@@ -352,7 +354,8 @@ private class PineCompiler(
             integerPlotOffsets = typeAnalysis.integerPlotOffsets, tupleTypes = typeAnalysis.tupleTypes,
             numericVariables = typeAnalysis.numericVariables, localHistoryVariables = typeAnalysis.localHistoryVariables,
             dynamicRequests = dynamicRequests, staticRequestCaptures = typeAnalysis.staticRequestCaptures,
-            taCalls = typeAnalysis.taCalls, usesChartViewport = usesChartViewport, usesChartType = usesChartType, priceScale = priceScale)
+            taCalls = typeAnalysis.taCalls, usesChartViewport = usesChartViewport, usesChartType = usesChartType, priceScale = priceScale,
+            referenceLookbacks = referenceLookbacks.toMap())
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -803,6 +806,12 @@ private class PineCompiler(
             }
             is PineExpr.History -> {
                 if (expr.value !is PineExpr.Name) countVariable(expr.line)
+                // A dynamic index can still reach every slot. Shadowed names conservatively
+                // share the largest lookback. Expression histories have their own numeric IDs.
+                val key = (expr.value as? PineExpr.Name)?.path?.substringBefore('.') ?: expr.id.toString()
+                val literal = (expr.offset as? PineExpr.Literal)?.value as? Double
+                val depth = literal?.toInt()?.coerceIn(0, MAX_PINE_HISTORY) ?: MAX_PINE_HISTORY
+                referenceLookbacks[key] = maxOf(referenceLookbacks[key] ?: 0, depth)
                 expression(expr.value, scope); expression(expr.offset, scope)
             }
             is PineExpr.Call -> {

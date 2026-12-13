@@ -11,6 +11,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -196,6 +198,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     tradingDayDivider: TradingDayDividerSettings,
     displayZone: ChartTimeZone, selectDisplayZone: suspend (ChartTimeZone) -> Boolean,
     fullscreen: Boolean, onFullscreenChange: (Boolean) -> Unit, onDismiss: () -> Unit) {
+    val language = LocalLanguage.current
     val initialMark = initialBars[(initialBars.size - 100).coerceIn(0, initialBars.lastIndex)].takeIf { input.startTimeMs == null }
     val series = remember(input, initialBars) {
         val instruments = if (input.minuteWindows.isEmpty()) listOf(input.instrument) else input.instruments
@@ -550,11 +553,13 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             return
         }
         val first = playhead?.plus(1) ?: startTime
-        val target = playhead?.plus(selectedStep.millis) ?: startTime
-        val targetTime = if (playhead == null && executionRegular) {
-            products.single().bars.asSequence().drop(lowerBound(products.single().bars, target))
-                .firstOrNull { isRegularChartTime(it.timeMs) }?.timeMs
-        } else products.mapNotNull { it.next(target)?.timeMs }.minOrNull()
+        val next = if (executionRegular) {
+            val bars = products.single().bars
+            bars.subList(lowerBound(bars, first), bars.size).firstOrNull { isRegularChartTime(it.timeMs) }?.timeMs
+        } else products.mapNotNull { it.next(first)?.timeMs }.minOrNull()
+        val electronic = !executionRegular && selectedStep.seconds in Timeframe.HOUR until Timeframe.DAY &&
+            historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(spec.symbol)
+        val targetTime = next?.let { replayStepThrough(it, selectedStep, sourceFrame, spec.symbol, executionRegular, electronic) }
         val waiting = products.filter { it.moreAhead && (targetTime == null || it.bars.last().timeMs < targetTime) }
         if (waiting.isNotEmpty()) {
             queuedStep = !playing
@@ -775,6 +780,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     val exit = if (position.side == Side.BUY) quote.bid else quote.ask
                     state.positionGrossPnl(instrument, position, exit)
                 }.getOrNull()
+            },
+            positionGrossAtExit = { position, exit ->
+                runCatching { state.positionGrossPnl(instrument, position, exit) }.getOrNull()
             },
             positionExitPnlOverride = { position, quantity, exit ->
                 runCatching {
@@ -1232,7 +1240,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             visible.lastOrNull()?.close else mark?.close ?: revealed.lastOrNull()?.close
                         val cellDraft = draftFor(instrument).request(ticketInstrument(instrument)).takeIf { draftSymbol == instrument.symbol }
                         val orderSymbol = instrument.replayOrderSymbol
-                        Box(cellModifier.testTag("replay-chart-$id").semantics { contentDescription = "回放 ${instrument.symbol} ${frame.label}" }.pointerInput(id) {
+                        Box(cellModifier.testTag("replay-chart-$id").semantics { contentDescription = language.render("回放 ${instrument.symbol} ${frame.label}") }.pointerInput(id) {
                             awaitPointerEventScope { while (true) { if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) activeChart = id } }
                         }) {
                             TradingChart(accountKey = "local-historical-replay-$recordId-$id", instrument = instrument,
@@ -1447,7 +1455,17 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 Metric("模拟余额 · ${spec.currency}", balance?.let { money(it) } ?: "—")
                 Metric("净值 · ${spec.currency}", equity?.let { money(it) } ?: "—")
                 Metric("已实现盈亏", realizedPnl?.let { money(it, true) } ?: "—", color = TradingColors.pnl(realizedPnl), valueTag = "replay-realized")
-                Metric("浮动盈亏", floatingPnl?.let { money(it, true) } ?: "—", color = TradingColors.pnl(floatingPnl), valueTag = "replay-floating")
+                if (LocalFloatingUnit.current == com.unitrading.app.FloatingUnit.TICKS && state.positions.isNotEmpty()) {
+                    state.positions.forEachIndexed { index, position ->
+                        val product = byOrderSymbol.getValue(position.symbol)
+                        val mark = product.mark?.close
+                        val gross = mark?.let { runCatching { state.positionGrossPnl(product.instrument, position, it) }.getOrNull() }
+                        val result = if (gross == null || mark == null) "—" else
+                            positionTicks(product.instrument, position, Quote(mark, mark, replayTime), gross)
+                        Metric("浮动盈亏 · ${product.instrument.symbol}", result, color = TradingColors.pnl(gross),
+                            valueTag = if (index == 0) "replay-floating" else "replay-floating-$index")
+                    }
+                } else Metric("浮动盈亏", floatingPnl?.let { money(it, true) } ?: "—", color = TradingColors.pnl(floatingPnl), valueTag = "replay-floating")
                 Metric("回撤线 · ${when (riskConfig.mode) { ReplayDrawdown.STATIC -> "静态"; ReplayDrawdown.EOD -> "日终"; ReplayDrawdown.TDD -> "浮动" }}",
                     "${money(risk.threshold)}${if (risk.failed) " · 已触及" else ""}")
                 Metric("最大日亏损 · ${when (riskConfig.dailyLossMode) {
@@ -1560,7 +1578,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             Text("${spec.symbol} · ${if (order.side == Side.BUY) "买入" else "卖出"} · ${when (order.kind) { OrderKind.MARKET -> "市价"; OrderKind.LIMIT -> "限价"; OrderKind.STOP -> "止损" }}")
             Text("数量 ${spec.formatQuantity(order.quantity)} ${spec.quantityUnit}")
             order.price?.let { Text("价格 ${spec.formatPrice(it)}") }
-            Text("止损 ${order.stop?.let(spec::formatPrice) ?: "—"} · 止盈 ${order.target?.let(spec::formatPrice) ?: "—"}")
+            val levels = protectionDisplay(spec, order.side, order.price ?: quoteFor(spec, order.regular)?.bid)
+            Text("止损 ${levels.price(order.stop)} · 止盈 ${levels.price(order.target)}")
         } }, confirmButton = { TextButton(onClick = { orderToConfirm = null; executeOrder(order) }, modifier = Modifier.testTag("replay-confirm-order")) { Text("确认模拟下单") } },
         dismissButton = { TextButton(onClick = { orderToConfirm = null }, modifier = Modifier.testTag("replay-cancel-order")) { Text("取消") } }) }
     switchTo?.let { symbol -> AlertDialog(onDismissRequest = { switchTo = null }, title = { Text("切换回放品种？") },

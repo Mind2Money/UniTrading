@@ -89,6 +89,21 @@ internal data class PineIntrabarState(
     companion object { val Empty = PineIntrabarState() }
 }
 internal data class PineTuple(val values: List<Any?>)
+
+// Amortize tracing over new allocations. Near a hard limit, trace on the next
+// bar with growth even when the normal batch has not filled yet.
+internal const val HANDLE_BATCH = 512
+internal const val ELEMENT_BATCH = 8_192
+
+private fun isPineReference(value: Any?) = value is PineArray || value is PineRecordRef ||
+    value is PineMapRef || value is PineMatrixRef || value is PineTuple
+
+private fun remapArrays(value: Any?, arrays: Map<PineArray, PineArray>): Any? = when (value) {
+    is PineArray -> arrays[value] ?: value
+    is PineTuple -> PineTuple(value.values.map { remapArrays(it, arrays) })
+    else -> value
+}
+
 private object PineBreak : RuntimeException()
 private object PineContinue : RuntimeException()
 private const val MAX_RUNTIME_SERIES = 512
@@ -99,7 +114,6 @@ private const val MAX_RUNTIME_CALL_SITES = 2048
 private const val MAX_EXPANDED_RUNTIME_STATE = 8_192
 private const val MAX_HISTORICAL_BAR_WORK = 25_000
 private const val MAX_LONG_SCRIPT_BAR_WORK = 125_000
-private const val MAX_LAST_BAR_WORK = 500_000
 
 /** Snapshot replay makes the changing last bar deterministic: no speculative object or variable survives a replay. */
 internal fun runPine(
@@ -139,6 +153,7 @@ internal class PineRuntime(
     private var requestOrigin: PineRequestOrigin? = null,
     private val requestDepth: Int = 0,
     private val chartContext: PineChartContext = PineChartContext.wholeFeed(candles),
+    private val budget: PineWorkBudget = requestOrigin?.budget ?: PineWorkBudget(),
 ) {
     private val executionTime = security?.asOf ?: Clock.System.now().toEpochMilliseconds()
     private var logs = PineLogs()
@@ -181,7 +196,7 @@ internal class PineRuntime(
     private class Series(size: Int, val carry: Boolean, val intrabar: Boolean = false, var isBoolean: Boolean = false,
         private val localOnly: Boolean = false, val numeric: Boolean = false, private val reservePage: () -> Unit) {
         private class Page(private var objects: Array<Any?>?, private var numbers: DoubleArray?,
-            val stamps: IntArray?, var holdsArrays: Boolean = false) {
+            val stamps: IntArray?, var holdsReferences: Boolean = false) {
             constructor(numeric: Boolean, stamps: IntArray?) : this(
                 if (numeric) null else arrayOfNulls(PAGE_SIZE),
                 if (numeric) DoubleArray(PAGE_SIZE) { missingNumber } else null, stamps,
@@ -190,6 +205,7 @@ internal class PineRuntime(
             var shared = false
 
             val hasNumbers: Boolean get() = numbers != null
+            fun containsArrays() = holdsReferences && objects?.any { it is PineArray || it is PineTuple } == true
             fun get(index: Int): Any? = numbers?.let { boxedNumber(it[index]) } ?: objects?.get(index)
             fun getNumber(index: Int, line: Int): Double {
                 val data = numbers
@@ -208,7 +224,7 @@ internal class PineRuntime(
                     setNumber(index, value ?: missingNumber)
                 } else {
                     objectStorage()[index] = value
-                    if (value is PineArray) holdsArrays = true
+                    if (isPineReference(value)) holdsReferences = true
                 }
             }
 
@@ -222,7 +238,7 @@ internal class PineRuntime(
                 if (data != null && value is Double) data.fill(value, from, until)
                 else {
                     objectStorage().fill(value, from, until)
-                    if (value is PineArray) holdsArrays = true
+                    if (isPineReference(value)) holdsReferences = true
                 }
             }
 
@@ -233,7 +249,7 @@ internal class PineRuntime(
             }
 
             fun fork(nextStamps: IntArray? = stamps?.copyOf()) =
-                Page(objects?.copyOf(), numbers?.copyOf(), nextStamps, holdsArrays)
+                Page(objects?.copyOf(), numbers?.copyOf(), nextStamps, holdsReferences)
         }
 
         private val capacity = if (localOnly) 0 else minOf(size, MAX_PINE_HISTORY + 1)
@@ -360,6 +376,30 @@ internal class PineRuntime(
             last = bar
         }
 
+        // Only the next execution and later can observe these slots. Keep the last
+        // carried value even across a skipped conditional with no explicit lookback.
+        fun trace(first: Int, visit: (Any?) -> Unit) {
+            if (localOnly || last < 0) return
+            for (index in pages.indices) {
+                var page = pages[index] ?: continue
+                if (!page.holdsReferences) continue
+                var retained = false
+                for (offset in 0 until PAGE_SIZE) {
+                    val value = page.get(offset)
+                    if (!isPineReference(value)) continue
+                    val position = page.stamps?.get(offset) ?: (index * PAGE_SIZE + offset)
+                    if (position >= first || carry && position == last) {
+                        visit(value)
+                        retained = true
+                    } else {
+                        if (page.shared) page = writable(index)
+                        page.set(offset, null)
+                    }
+                }
+                if (!page.shared) page.holdsReferences = retained
+            }
+        }
+
         fun checkpoint(size: Int, arrays: Map<PineArray, PineArray>, reservePage: () -> Unit): Series {
             val copy = Series(size, carry, intrabar, isBoolean, localOnly, numeric, reservePage)
             // Current-bar locals are initialized anew each time their block executes.
@@ -367,8 +407,8 @@ internal class PineRuntime(
             for (index in pages.indices) {
                 val page = pages[index] ?: continue
                 val needsStamps = copy.ring && !ring
-                val remapArrays = page.holdsArrays && arrays.isNotEmpty()
-                if (!needsStamps && !remapArrays) {
+                val remap = arrays.isNotEmpty() && page.containsArrays()
+                if (!needsStamps && !remap) {
                     // Realtime ticks usually write to just the newest page of each series.
                     page.shared = true
                     copy.pages[index] = page
@@ -377,10 +417,10 @@ internal class PineRuntime(
                 val next = if (needsStamps) page.fork(IntArray(PAGE_SIZE) { offset ->
                     if (page.isMissing(offset)) -1 else index * PAGE_SIZE + offset
                 }) else page.fork()
-                if (remapArrays) {
+                if (remap) {
                     for (slot in 0 until PAGE_SIZE) {
                         val value = next.get(slot)
-                        if (value is PineArray) next.set(slot, arrays[value] ?: value)
+                        if (value is PineArray || value is PineTuple) next.set(slot, remapArrays(value, arrays))
                     }
                 }
                 copy.pages[index] = next
@@ -417,7 +457,11 @@ internal class PineRuntime(
     private var records = PineRecords()
     private var textFormats: PineTextFormats? = null
     private var collections = PineCollections(objects)
-    private val footprints by lazy { PineFootprints(security, instrument, timeframe) }
+    private val footprints by lazy {
+        PineFootprints(security, instrument, timeframe) { frame, count ->
+            includeIntrabars(instrument.symbol, PineResolution.fromChart(frame), sessionRegular, count)
+        }
+    }
     private val footprintSources by lazy { mutableSetOf<PineFootprintSource>() }
     private val localSecurity by lazy { PineSecurityContext(emptyMap()) }
     private val parsedInputs = buildMap<Int, Any> {
@@ -428,6 +472,10 @@ internal class PineRuntime(
     }
     private var tables = PineTables(script.overlay)
     private val securityObjects = mutableMapOf<PineSecurityObject, Any>()
+    private val currentRequests = mutableMapOf<PineTargetSite, Any>()
+    private var retainedHandles = 0
+    private var retainedElements = 0
+    private var tracedBar = -1
     private var visuals = PineVisuals(script.overlay, candles, factor)
     private var states = PineBarStates(candles.size)
     private var intrabarSeeds: Map<String, PineIntrabarValue> = emptyMap()
@@ -446,7 +494,7 @@ internal class PineRuntime(
     private var functionRange = Double.NaN
     private var barWork = 0
     private var barLimit = MAX_HISTORICAL_BAR_WORK
-    private var untilCancellationCheck = 512
+    private var intrabarCounts: PineIntrabarCounts? = null
     private var activeLine = 1
     private var seriesCount = 0
     private val expandedStateLimit = if (script.hasManyDeclarations)
@@ -481,13 +529,21 @@ internal class PineRuntime(
 
     private val charge: (Int) -> Unit = ::chargeWork
     private fun chargeWork(cost: Int) {
+        if (cost < 0 || cost > barLimit - barWork) throw PineException("单根 K 线的脚本计算量超过限制", activeLine)
         barWork += cost
-        untilCancellationCheck -= cost
-        if (barWork > barLimit) throw PineException("单根 K 线的脚本计算量超过限制", activeLine)
-        if (untilCancellationCheck <= 0) {
-            checkCancelled()
-            untilCancellationCheck = 512
-        }
+        budget.charge(cost, activeLine, checkCancelled)
+    }
+
+    private fun includeIntrabars(symbol: String, resolution: PineResolution, regular: Boolean, rows: Int) {
+        if (rows == 0 || (barLimit == MAX_PINE_BAR_WORK && security?.executionMetrics == null) ||
+            resolution.nominalFrame.seconds >= timeframe.seconds) return
+        val counts = intrabarCounts ?: PineIntrabarCounts().also { intrabarCounts = it }
+        val added = counts.include(symbol, resolution, regular, rows)
+        if (added == 0) return
+        // Count the aligned rows once, before materialising any tuple columns. A larger
+        // local allowance never refunds work or extends the script's deadline.
+        barLimit = minOf(MAX_PINE_BAR_WORK, barLimit + added * WORK_PER_INTRABAR)
+        security?.executionMetrics?.let { it.intrabarRows += added }
     }
 
     fun run(): PineResult {
@@ -502,15 +558,80 @@ internal class PineRuntime(
         return result()
     }
 
+    // Never collect while a loop, argument frame, request export or unconfirmed
+    // execution can still hold references outside the committed scopes.
+    private fun collectReferences(force: Boolean = false) {
+        if (tracedBar == bar || !states[bar].confirmed) return
+        val handles = arrays.count + records.count + collections.count
+        val elements = arrays.elementCount + collections.elementCount
+        if (handles == 0) return
+        if (!force && handles - retainedHandles < HANDLE_BATCH && elements - retainedElements < ELEMENT_BATCH) {
+            if (handles == retainedHandles && elements <= retainedElements) return
+            if (!arrays.nearLimit && !records.nearLimit && !collections.nearLimit) return
+        }
+        checkCancelled()
+        val live = mutableSetOf<Any>()
+        val pending = ArrayDeque<Any>()
+        var scanned = 0
+        fun visit(value: Any?) {
+            if (++scanned % 512 == 0) checkCancelled()
+            when (value) {
+                is PineTuple -> value.values.forEach(::visit)
+                is PineSecurityObject -> visit(securityObjects[value])
+                is PineArray, is PineRecordRef, is PineMapRef, is PineMatrixRef ->
+                    if (live.add(value)) pending.addLast(value)
+            }
+        }
+        fun roots(local: Scope) {
+            checkCancelled()
+            for ((name, series) in local.variables)
+                series.trace(bar + 1 - (script.referenceLookbacks[name] ?: 0), ::visit)
+            for ((id, series) in local.histories)
+                series.trace(bar + 1 - (script.referenceLookbacks[id.toString()] ?: MAX_PINE_HISTORY), ::visit)
+            local.children.values.forEach(::roots)
+        }
+        roots(scope)
+        targetScopes.values.forEach(::roots)
+        currentRequests.values.forEach(::visit)
+        while (pending.isNotEmpty()) {
+            when (val ref = pending.removeLast()) {
+                is PineArray -> {
+                    val parent = ref.sliceState?.parent
+                    if (parent != null) visit(parent)
+                    else if (carriesMutableReferences(ref)) ref.values.forEach(::visit)
+                }
+                is PineRecordRef -> if (ref.typeName != "chart.point") records.references(ref).forEach(::visit)
+                is PineMapRef -> if (carriesMutableReferences(ref)) collections.references(ref).forEach(::visit)
+                is PineMatrixRef -> if (carriesMutableReferences(ref)) collections.references(ref).forEach(::visit)
+            }
+        }
+        // The import table interns handles for repeated higher-timeframe values.
+        // Older snapshots must not pin every object ever returned by a request.
+        securityObjects.values.retainAll(live)
+        arrays.retain(live)
+        records.retain(live)
+        collections.retain(live)
+        retainedHandles = arrays.count + records.count + collections.count
+        retainedElements = arrays.elementCount + collections.elementCount
+        tracedBar = bar
+        security?.executionMetrics?.let {
+            it.collections++
+            it.reclaimedHandles += handles - retainedHandles
+            it.reclaimedElements += elements - retainedElements
+        }
+    }
+
     fun step(index: Int, state: PineBarState, seeds: PineIntrabarState = PineIntrabarState.Empty) {
+        if (index > 0) collectReferences()
         security?.executionMetrics?.let { if (requestDepth == 0) it.chartBars++ else it.targetBars++ }
         bar = index
         functionPriceBar = -1
         states[index] = state
         barWork = 0
+        intrabarCounts?.clear()
         // Indicators such as Volume Profile build their geometry on the last bar.
         barLimit = when {
-            state.last -> MAX_LAST_BAR_WORK
+            state.last -> MAX_PINE_BAR_WORK
             script.hasManyDeclarations -> MAX_LONG_SCRIPT_BAR_WORK
             else -> MAX_HISTORICAL_BAR_WORK
         }
@@ -519,7 +640,7 @@ internal class PineRuntime(
         restoredArrays.clear()
         intrabarInitialObjects.clear()
         if (state.realtime && !state.confirmed) intrabarInitialObjects.putAll(seeds.initialObjects)
-        intrabarRecordBoundary = records.size
+        intrabarRecordBoundary = records.nextRecordId
         hasIntrabarReferenceCollections = state.realtime && !state.confirmed && seeds.fields.isEmpty() &&
             records.hasIntrabarFieldValue(::carriesMutableReferences)
         try {
@@ -534,6 +655,7 @@ internal class PineRuntime(
 
     fun result(): PineResult {
         checkCancelled()
+        budget.checkTime(activeLine)
         val sources = if (script.usesFootprint) footprintSources.toSet() else emptySet()
         val warnings = security?.targetWarnings.orEmpty()
         val messages = logs.snapshot().let { original ->
@@ -556,6 +678,7 @@ internal class PineRuntime(
     /** A parked non-nested request never needs the old chart feeds or other request results. */
     fun parkTargetState(): Long {
         require(requestDepth > 0)
+        collectReferences(force = true)
         security = null
         requestOrigin = requestOrigin?.copy(candles = emptyList(), intervals = null)
         return 4096L + candles.size * 80L + historyPageCount * 4608L +
@@ -587,12 +710,19 @@ internal class PineRuntime(
 
     /** Fork the last committed execution. Series share pages until a write; mutable Pine arrays are remapped. */
     fun checkpoint(nextCandles: List<Candle>, nextSecurity: PineSecurityContext? = security,
-        nextFrameWindows: List<PineSecurityWindow>? = frameWindows, nextRequestOrigin: PineRequestOrigin? = requestOrigin): PineRuntime {
+        nextFrameWindows: List<PineSecurityWindow>? = frameWindows, nextRequestOrigin: PineRequestOrigin? = requestOrigin,
+        nextCheckCancelled: () -> Unit = checkCancelled): PineRuntime {
         require(nextCandles.size >= candles.size)
-        nextSecurity?.executionMetrics?.let { it.checkpoints++ }
+        collectReferences(force = true)
+        nextSecurity?.executionMetrics?.let {
+            it.checkpoints++
+            it.copiedArrays += arrays.count
+            it.copiedArrayElements += arrays.elementCount
+        }
         val copy = PineRuntime(script, nextCandles, instrument, timeframe, chartForeground, chartBackground,
-            lastBarConfirmed, inputOverrides, checkCancelled, nextSecurity, frameResolution, nextFrameWindows,
-            if (requestDepth > 0) sessionRegular else nextSecurity?.regular ?: sessionRegular, nextRequestOrigin, requestDepth, chartContext)
+            lastBarConfirmed, inputOverrides, nextCheckCancelled, nextSecurity, frameResolution, nextFrameWindows,
+            if (requestDepth > 0) sessionRegular else nextSecurity?.regular ?: sessionRegular, nextRequestOrigin, requestDepth, chartContext,
+            nextRequestOrigin?.budget ?: budget)
         copy.functions = functions.checkpoint()
         copy.textFormats = textFormats
         copy.logs = logs
@@ -600,6 +730,10 @@ internal class PineRuntime(
         copy.objects = objects.checkpoint()
         val (newArrays, references) = arrays.checkpoint(copy.objects)
         copy.arrays = newArrays
+        copy.currentRequests.putAll(currentRequests)
+        copy.retainedHandles = retainedHandles
+        copy.retainedElements = retainedElements
+        copy.tracedBar = tracedBar
         securityObjects.forEach { (source, result) ->
             if (result is PineArray) references[result]?.let { copy.securityObjects[source] = it }
             else copy.securityObjects[source] = result
@@ -871,8 +1005,7 @@ internal class PineRuntime(
                 when (field) {
                     is PineArray -> restoredArrays[field.identity] ?: arrays.findByIdentity(field.identity)
                     is PineTableRef -> field.takeIf(tables::hasReference)
-                    // Record slots are keyed by their original ID. They can safely link
-                    // to another record that is materialized later in this pass.
+                    // Stable handles can link to a record materialized later in this pass.
                     else -> field
                 }
             }
@@ -898,7 +1031,7 @@ internal class PineRuntime(
                 if (key !in this) put(key, captureIntrabarValue(restoreIntrabarValue(saved, activeLine), activeLine))
             }
         }
-        val fields = records.intrabarValues(::captureIntrabarValue, if (needsIntrabarSeeds()) intrabarRecordBoundary else records.size)
+        val fields = records.intrabarValues(::captureIntrabarValue, if (needsIntrabarSeeds()) intrabarRecordBoundary else records.nextRecordId)
         val initial = if (needsIntrabarSeeds()) closeIntrabarReferences(variables.values, fields) else emptyMap()
         return PineIntrabarState(variables, fields, functions.randomSnapshot(), initial)
     }
@@ -1800,7 +1933,7 @@ internal class PineRuntime(
             Builtin.INPUT -> defaultInput(name, call.id, args)
             Builtin.FUNCTION -> callFunction(name, binding.runtimeSite, args, candle, plan.ta)
             Builtin.TABLE -> tables.call(name, args, charge)
-            Builtin.DRAWING -> objects.call(name, args, script.overlay, records, charge)
+            Builtin.DRAWING -> objects.call(name, args, script.overlay, records, charge, security?.executionMetrics)
             Builtin.FOOTPRINT -> pineFootprintValue(name, args, arrays, charge)
             Builtin.COLLECTION -> collections.call(name, args, arrays, records, charge, temporaryArray)
             Builtin.NEW_COLLECTION -> collections.call(name, args, arrays, records, charge)
@@ -1872,6 +2005,8 @@ internal class PineRuntime(
             val interval = chartTimeWindow(bar) ?: data.chartWindow(candles, bar, timeframe, instrument)
             val result = data.staticRequestValue(requireNotNull(requestOrigin), call, scope.key, interval,
                 chartForeground, chartBackground, inputOverrides, checkCancelled)
+            if (isObjectResult(result)) currentRequests[PineTargetSite(scope.key, call.id, currentResolution,
+                false, instrument.symbol)] = checkNotNull(result)
             return receiveSecurityValue(result, call.line)
         }
         val lower = call.name == "request.security_lower_tf"
@@ -1932,14 +2067,20 @@ internal class PineRuntime(
                 target, expression, chartForeground, chartBackground, inputOverrides, checkCancelled, origin, requestDepth, chartInstrument = instrument,
                 sameContext = same, barsCount = barsCount, chartIntervals = frameWindows,
                 targetRegular = targetRegular, alternateFeed = alternateFeed)
+            includeIntrabars(requestedInstrument.symbol, target, targetRegular, rows.size)
             return intrabarArrays(call, scope, rows)
         }
         val result = data.value(script, call, scope.key, requestedInstrument, timeframe, candles, bar, states[bar], target, expression,
             gaps as PineBarMerge, lookahead as PineBarMerge, chartForeground, chartBackground, inputOverrides, checkCancelled, origin, requestDepth,
             chartInstrument = instrument, barsCount = barsCount, chartSource = candles.takeIf { same }, chartIntervals = frameWindows,
             targetRegular = targetRegular, alternateFeed = alternateFeed)
+        if (isObjectResult(result)) currentRequests[PineTargetSite(scope.key, call.id, target, false,
+            alternateFeed ?: requestedInstrument.symbol, barsCount)] = checkNotNull(result)
         return receiveSecurityValue(result, call.line)
     }
+
+    private fun isObjectResult(value: Any?): Boolean = value is PineSecurityObject ||
+        value is PineTuple && value.values.any(::isObjectResult)
 
     internal fun securityRecordFields(ref: PineRecordRef, line: Int): Map<String, Any?> = records.fieldsForRequest(ref, line)
     internal fun securityMapEntries(ref: PineMapRef, line: Int): Map<Any, Any?> = collections.mapEntries(ref, line)
@@ -1973,13 +2114,13 @@ internal class PineRuntime(
     }
 
     private val localRequestOrigin by lazy(LazyThreadSafetyMode.NONE) {
-        PineRequestOrigin(script, instrument, currentResolution, candles, frameWindows)
+        PineRequestOrigin(script, instrument, currentResolution, candles, frameWindows, budget)
     }
 
     private fun intrabarArrays(call: PineExpr.Call, scope: Scope, rows: List<Any?>, invalid: Boolean = false): Any? {
-        fun columns(type: PineSecurityType?, data: List<Any?>): Any? = when (type) {
+        fun columns(type: PineSecurityType?, valueAt: (Int) -> Any?): Any? = when (type) {
             is PineSecurityType.Tuple -> PineTuple(type.items.mapIndexed { index, member ->
-                columns(member, data.map { (it as? PineTuple)?.values?.getOrNull(index) })
+                columns(member) { row -> (valueAt(row) as? PineTuple)?.values?.getOrNull(index) }
             })
             else -> if (invalid) null else {
                 val kind = when (type) {
@@ -1987,11 +2128,11 @@ internal class PineRuntime(
                     is PineSecurityType.Value -> type.kind
                     else -> "float"
                 }
-                val values = if (kind in pineIntrabarScalarTypes) data else data.map { receiveSecurityValue(it, call.line) }
-                arrays.create(kind, values, call.line, charge, requested = true)
+                if (kind in pineIntrabarScalarTypes) arrays.intrabarColumn(kind, rows.size, call.line, charge, valueAt)
+                else arrays.intrabarColumn(kind, rows.size, call.line, charge) { receiveSecurityValue(valueAt(it), call.line) }
             }
         }
-        return columns(script.securityTypes["${scope.key}:${call.id}"], rows)
+        return columns(script.securityTypes["${scope.key}:${call.id}"]) { rows[it] }
     }
 
     private fun validateParameter(name: String, type: String?, value: Any?, line: Int) {

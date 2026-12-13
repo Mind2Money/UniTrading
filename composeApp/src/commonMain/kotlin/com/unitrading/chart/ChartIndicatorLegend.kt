@@ -9,10 +9,12 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
+import com.unitrading.ui.LocalLanguage
+import com.unitrading.ui.render
+import com.unitrading.ui.LocalizedText as Text
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -60,9 +62,10 @@ internal fun ChartIndicatorControls(configs: List<IndicatorConfig>, computed: Li
 
 @Composable
 private fun ChartIndicatorListToggle(count: Int, collapsed: Boolean, onClick: () -> Unit) {
+    val language = LocalLanguage.current
     val scheme = MaterialTheme.colorScheme
     val label = if (collapsed) "展开指标列表" else "收起指标列表"
-    Surface(onClick, Modifier.testTag("indicator-list-toggle").semantics { contentDescription = label },
+    Surface(onClick, Modifier.testTag("indicator-list-toggle").semantics { contentDescription = language.render(label) },
         shape = MaterialTheme.shapes.small, color = Color.Transparent, contentColor = scheme.onSurface,
         border = BorderStroke(1.dp, scheme.outlineVariant)) {
         Row(Modifier.heightIn(min = 30.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
@@ -78,6 +81,7 @@ private fun ChartIndicatorListToggle(count: Int, collapsed: Boolean, onClick: ()
 private fun ChartIndicatorLegend(configs: List<IndicatorConfig>, computed: List<ComputedIndicator>,
     barIndex: Int, instrument: Instrument, chrome: ChartChrome, touch: Boolean, timeframe: Timeframe,
     modifier: Modifier = Modifier) {
+    val language = LocalLanguage.current
     val scheme = MaterialTheme.colorScheme
     val controlSize = if (touch) 42.dp else 32.dp
     val controls = Modifier.size(controlSize)
@@ -98,7 +102,7 @@ private fun ChartIndicatorLegend(configs: List<IndicatorConfig>, computed: List<
             val title = readout?.title ?: remember(config) { config.indicatorTitle() }
             val revealActions = if (revealOnHover) Modifier.hoverable(interaction).onFocusChanged { focused = it.hasFocus }.focusGroup()
                 else Modifier.clickable(enabled = actionCount > 0, indication = null, interactionSource = null,
-                    onClickLabel = if (actionsVisible) "收起 $title 操作" else "显示 $title 操作") {
+                    onClickLabel = language.render(if (actionsVisible) "收起 $title 操作" else "显示 $title 操作")) {
                     touchedRow = config.id.takeUnless { actionsVisible }
                 }
             Row(Modifier.fillMaxWidth().heightIn(min = if (touch) 42.dp else 32.dp).padding(start = 8.dp, end = 2.dp)
@@ -117,7 +121,7 @@ private fun ChartIndicatorLegend(configs: List<IndicatorConfig>, computed: List<
                     }
                 }
                 Row(Modifier.alpha(if (actionsVisible) 1f else 0f).testTag("indicator-row-actions-${config.id}")
-                    .semantics { stateDescription = if (actionsVisible) "操作可见" else "操作已收起" }) {
+                    .semantics { stateDescription = language.render(if (actionsVisible) "操作可见" else "操作已收起") }) {
                     if (!actionsVisible && !revealOnHover) {
                         Spacer(Modifier.width(controlSize * actionCount))
                         return@Row

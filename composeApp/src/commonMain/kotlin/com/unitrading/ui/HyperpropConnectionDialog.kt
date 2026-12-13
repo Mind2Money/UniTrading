@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -93,8 +94,8 @@ internal fun HyperpropSourceDialog(sources: List<BrokerPlugin>, error: String? =
                             .padding(vertical = 5.dp).testTag("hyperprop-source-${source.descriptor.id}-${account.id}"), verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(selected, onClick = null, enabled = state.connected)
                             Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                                Text(aliases.account(source.descriptor.id, account))
-                                Text(aliases.login(source.descriptor) + " · " + source.descriptor.environment.label +
+                                androidx.compose.material3.Text(aliases.account(source.descriptor.id, account))
+                                androidx.compose.material3.Text(aliases.login(source.descriptor) + " · " + source.descriptor.environment.label +
                                     if (state.connected) " · 已连接" else " · 已断开", style = MaterialTheme.typography.bodySmall)
                             }
                         }

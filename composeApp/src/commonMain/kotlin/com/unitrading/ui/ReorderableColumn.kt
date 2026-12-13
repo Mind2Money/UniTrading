@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -123,6 +123,7 @@ internal fun <T> ReorderableColumn(
     modifier: Modifier = Modifier, spacing: Dp = 0.dp, heldShape: Shape = MaterialTheme.shapes.small,
     content: @Composable (ReorderableItem<T>) -> Unit,
 ) {
+    val language = LocalLanguage.current
     val scroll = viewport.scroll
     val spacingPx = with(LocalDensity.current) { spacing.toPx() }
     val zone = with(LocalDensity.current) { EdgeZone.toPx() }
@@ -202,8 +203,8 @@ internal fun <T> ReorderableColumn(
                         }
                         .semantics(mergeDescendants = true) {
                             customActions = listOfNotNull(
-                                CustomAccessibilityAction("上移 ${label(value)}") { reorder(items.moved(index, index - 1)); true }.takeIf { index > 0 },
-                                CustomAccessibilityAction("下移 ${label(value)}") { reorder(items.moved(index, index + 1)); true }.takeIf { index < items.lastIndex },
+                                CustomAccessibilityAction(language.render("上移 ${label(value)}")) { reorder(items.moved(index, index - 1)); true }.takeIf { index > 0 },
+                                CustomAccessibilityAction(language.render("下移 ${label(value)}")) { reorder(items.moved(index, index + 1)); true }.takeIf { index < items.lastIndex },
                             )
                         }
                     content(ReorderableItem(index, value, mine != null, held != null, grip))

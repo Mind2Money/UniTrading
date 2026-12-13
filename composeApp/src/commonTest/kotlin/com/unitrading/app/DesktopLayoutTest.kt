@@ -121,9 +121,9 @@ class DesktopLayoutTest {
             override fun read(key: String): String? { reads += key; return delegate.read(key) }
             override fun write(key: String, value: String) = delegate.write(key, value)
         })
-        // Besides the theme, only the analytics cache is read at start, in the background, to trim it.
+        // Startup reads the candle limit and theme, then trims analytics. The layout remains lazy.
         runtime.analyticsTrim.join()
-        assertEquals(listOf("theme-v1", "analytics-trades-v1"), reads)
+        assertEquals(listOf(CandleCacheSettings.KEY, "theme-v1", "analytics-trades-v1"), reads)
         val layout = runtime.desktopLayout
         layout.update(DesktopLayoutPreferences(sidebarWidth = 280f))
         val first = launch { layout.save() }

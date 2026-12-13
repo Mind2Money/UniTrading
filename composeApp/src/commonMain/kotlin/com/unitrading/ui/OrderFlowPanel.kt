@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -215,6 +216,7 @@ private fun FlowFootprint(analysis: OrderFlowAnalysis, instrument: Instrument, m
 
 @Composable
 private fun FlowProfile(analysis: OrderFlowAnalysis, instrument: Instrument, modifier: Modifier = Modifier) {
+    val language = LocalLanguage.current
     val colors = TradingColors
     val highest = analysis.levels.maxOfOrNull { it.totalVolume }?.coerceAtLeast(1) ?: 1
     Column(modifier.testTag("orderflow-profile")) {
@@ -235,7 +237,7 @@ private fun FlowProfile(analysis: OrderFlowAnalysis, instrument: Instrument, mod
                     .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(instrument.formatPrice(level.price), Modifier.width(86.dp), style = MaterialTheme.typography.labelSmall,
                         color = if (poc) colors.Accent else colors.Ink, fontFamily = FontFamily.Monospace, maxLines = 1)
-                    Canvas(Modifier.weight(1f).height(18.dp).semantics { contentDescription = "卖 ${level.sellVolume}，买 ${level.buyVolume}，未知 ${level.unknownVolume}" }) {
+                    Canvas(Modifier.weight(1f).height(18.dp).semantics { contentDescription = language.render("卖 ${level.sellVolume}，买 ${level.buyVolume}，未知 ${level.unknownVolume}") }) {
                         val unit = size.width / highest.toFloat()
                         val sell = level.sellVolume * unit
                         val buy = level.buyVolume * unit
@@ -253,6 +255,7 @@ private fun FlowProfile(analysis: OrderFlowAnalysis, instrument: Instrument, mod
 
 @Composable
 private fun FlowDelta(analysis: OrderFlowAnalysis, modifier: Modifier = Modifier) {
+    val language = LocalLanguage.current
     val colors = TradingColors
     val bars = analysis.bars
     val cvd = bars.lastOrNull()?.cumulativeDelta ?: 0
@@ -263,7 +266,7 @@ private fun FlowDelta(analysis: OrderFlowAnalysis, modifier: Modifier = Modifier
                 Text("CVD ${signedFlow(cvd)} · 从保留窗口起点累计", Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     color = colors.Accent, style = MaterialTheme.typography.labelMedium)
                 Canvas(Modifier.fillMaxWidth().height(160.dp).padding(horizontal = 16.dp, vertical = 8.dp)
-                    .semantics { contentDescription = "累计 Delta $cvd；各柱为对应时间段 Delta，曲线为 CVD。" }) {
+                    .semantics { contentDescription = language.render("累计 Delta $cvd；各柱为对应时间段 Delta，曲线为 CVD。") }) {
                     val low = minOf(0L, bars.minOfOrNull { it.cumulativeDelta } ?: 0).toDouble()
                     val high = maxOf(0L, bars.maxOfOrNull { it.cumulativeDelta } ?: 0).toDouble()
                     val padding = ((high - low) * .05).coerceAtLeast(1.0)
