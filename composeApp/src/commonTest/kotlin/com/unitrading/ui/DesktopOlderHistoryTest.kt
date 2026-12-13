@@ -69,6 +69,37 @@ class DesktopOlderHistoryTest {
         assertEquals(earliest - 120_000, loader.older.first().timeMs)
     }
 
+    @Test fun unavailableBoundaryStopsEmptyPagingAndANewSeriesLoadsFullPages() = runTest {
+        var version = 1L
+        var calls = 0
+        val broker = object : BrokerPlugin by Broker() {
+            override fun seriesVersion(symbol: String) = version
+        }
+        fun loader() = DesktopOlderHistory(broker, "ES1!", Timeframe.M1, false, backgroundScope,
+            fetchRange = { _, from, end ->
+                calls++
+                if (version == 1L) HistoricalRangeResult(emptyList(), "历史分界未核实", awaitingBoundary = true)
+                else HistoricalRangeResult((from until end step 60000).map(::bar), cacheable = true)
+            })
+        val old = loader()
+        val before = 1_800_000_000L
+        repeat(36) { old.request(before - it * 60000L); runCurrent() }
+        assertEquals(1, calls)
+        assertEquals("历史分界未核实", old.notice)
+        assertTrue(old.older.isEmpty())
+        version++
+        val restored = loader()
+        restored.request(before)
+        runCurrent()
+        val first = before - 3000 * 60000L
+        assertEquals((first until before step 60000).map(::bar), restored.older)
+        restored.request(first)
+        runCurrent()
+        assertEquals(6000, restored.older.size)
+        assertEquals(3, calls)
+        assertNull(restored.notice)
+    }
+
     @Test fun incompleteBrokerResultsAreNotShownAsConfirmedHistory() = runTest {
         val broker = Broker().apply { available = false }
         val loader = DesktopOlderHistory(broker, "@ES", Timeframe.M1, false, backgroundScope)

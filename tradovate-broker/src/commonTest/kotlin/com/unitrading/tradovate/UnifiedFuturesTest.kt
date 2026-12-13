@@ -46,6 +46,29 @@ private class Exchange(val root: String = "MES", months: String = "HMUZ") {
                 "startTime":"${instant(t-3600000)}","endTime":"${instant(t+close*3600000)}"}""")
         } })
     }
+    var historical = false
+    var omitDay: Long? = null
+    var wrongHour = false
+    val archive by lazy {
+        (stamp(20100101)..stamp(20261211) step DAY).filter { t ->
+            Instant.fromEpochMilliseconds(t).toLocalDateTime(TimeZone.UTC).dayOfWeek.ordinal < 5 &&
+                t !in listOf(stamp(20260907), stamp(20261126))
+        }.toHashSet()
+    }
+    // Synthetic ETH response. The winter opening is one UTC hour later than in September.
+    fun openOf(t: Long) = t - (if (t < stamp(20261101)) 2 else 1) * 3600000L
+    fun dayOf(t: Long) = (t + (if (t < stamp(20261101)) 2 else 1) * 3600000L) / DAY * DAY
+    fun inSession(t: Long): Boolean {
+        val day = dayOf(t)
+        return day in archive && t in openOf(day) until openOf(day) + 23 * 3600000L
+    }
+    fun intradayCount(symbol: String, t: Long, hours: Boolean): Long {
+        if (!historical || !hours || symbol != names[1]) return 10
+        val day = dayOf(t)
+        val volume = count(symbol,day) ?: return 0
+        val slot = (t - openOf(day)) / 3600000L
+        return volume / 23 + (if (slot < volume % 23) 1 else 0) + (if (wrongHour && slot == 0L) 1 else 0)
+    }
     var calendar: JsonArray? = null
     fun through(lastDay: Long, ids: LongRange = 299L..303L) {
         calendar = JsonArray(sessions.filter {
@@ -67,6 +90,12 @@ private class Exchange(val root: String = "MES", months: String = "HMUZ") {
     fun count(symbol: String, t: Long): Long? = when {
         missing == symbol -> null
         tie -> 1
+        historical && t == stamp(20261211) -> when (symbol) {
+            names[1] -> 1_634_755
+            names[2] -> 191_340
+            names[3] -> 48
+            else -> 10
+        }
         symbol == names[0] -> 100
         symbol == names[1] -> if (t < crossover) 100 else 200
         symbol == names[2] && t >= rollDay -> 300
@@ -275,6 +304,9 @@ class UnifiedFuturesTest {
         var minutes = 0
         var batch = 500
         var failOfficial = false
+        var unavailablePair = false
+        var conflictingDate = false
+        val ranges = mutableListOf<Triple<String,Long,Long>>()
         val sizes = mutableListOf<Int>()
         val dailyRanges = mutableListOf<Triple<String, Long, Long>>()
         var mode = "RealTime"
@@ -325,12 +357,16 @@ class UnifiedFuturesTest {
                     val ticks = if (isDaily) {
                         daily++
                         dailyRanges += Triple(symbol, start, last)
-                        if (emptyBar) emptyList() else e.days.filter { it in start..last }
+                        if (emptyBar || unavailablePair && symbol == e.names[0]) emptyList()
+                        else if (e.historical) e.archive.filter { it in start..last && (it != e.omitDay || symbol == e.spec.official) }.sorted()
+                        else e.days.filter { it in start..last }
                     } else {
                         minutes++
                         val step = desc.long("elementSize")!!*60000
                         val end = last / step * step
-                        (end downTo start step step).take(batch).reversed().also { sizes.add(it.size) }
+                        ranges += Triple(symbol,start,last)
+                        (end downTo start step step).asSequence().filter { !e.historical || e.inSession(it) }
+                            .take(batch).toList().reversed().also { sizes.add(it.size) }
                     }
                     val p = when {
                         symbol == e.spec.official -> 100
@@ -339,8 +375,11 @@ class UnifiedFuturesTest {
                         else -> 155
                     }
                     val bars = ticks.joinToString(",") {
-                        val volume = if (isDaily) e.count(symbol,it) else 10
-                        """{"timestamp":"${instant(it)}","open":$p,"high":${p+2},"low":${p-2},"close":${p+1},"upVolume":$volume,"downVolume":0}"""
+                        val volume = if (isDaily) e.count(symbol,it) else e.intradayCount(symbol,it,desc.long("elementSize") == 60L)
+                        val td = if (conflictingDate && isDaily && it == stamp(20260915) && symbol == e.names[0])
+                            """"td":20260916,""" else ""
+                        val up = if (isDaily && e.historical && volume != null) "$volume.0" else volume.toString()
+                        """{${td}"timestamp":"${instant(it)}","open":$p,"high":${p+2},"low":${p-2},"close":${p+1},"upVolume":$up,"downVolume":0}"""
                     }
                     sendPacket("""{"e":"chart","d":{"charts":[{"id":$id,"bars":[$bars],"eoh":${!incomplete}}]}}""")
                 }
@@ -638,6 +677,248 @@ class UnifiedFuturesTest {
             assertNull(b.row().priceSymbol)
             assertEquals(false, b.details().bool("executionAuthorized"))
             b.disconnect()
+        }
+    }
+
+    /** Only identity / verification inputs are from the reported DEMO observation.
+     * September volumes, the first crossover and all prices are controlled test evidence. */
+    private fun reported(root: String = "ES", full: Boolean = false) = Exchange(root, MONTH_CODES).apply {
+        historical = true
+        now = saturday
+        val oldYM = yms[0]
+        fun maturity(i: Int) = when (i) { 0 -> 53959; 1 -> 49067; else -> 299+i }
+        fun contract(i: Int) = when (i) { 0 -> 3570926; 1 -> 3267314; else -> 199+i }
+        maturities = JsonArray(maturities.mapIndexed { i,row ->
+            val expiry = if (i == 0) stamp(oldYM*100L+18) + 13*3600000 + 1800000 else timestamp(row.jsonObject.str("expirationDate")!!)!!
+            JsonObject(row.jsonObject + mapOf("id" to JsonPrimitive(maturity(i)), "expirationDate" to JsonPrimitive(instant(expiry))))
+        })
+        contracts = JsonArray(names.mapIndexed { i, name -> obj(
+            """{"id":${contract(i)},"name":"$name","contractMaturityId":${maturity(i)}}""") })
+        calendar = JsonArray(sessions.mapNotNull { item ->
+            val row = item.jsonObject
+            val i = row.long("contractMaturityId")!!.toInt() - 299
+            val day = timestamp(row.str("endTime")!!)!! / DAY * DAY
+            val expiry = stamp(oldYM*100L+18)
+            if (day > stamp(20261211) || (i == 0 && day > expiry) ||
+                (!full && day < if (i == 0) expiry else stamp(20261207))) return@mapNotNull null
+            val close = if (i == 0 && day == expiry) expiry + 13*3600000 + 1800000 else openOf(day) + 23*3600000
+            JsonObject(row + mapOf("contractMaturityId" to JsonPrimitive(maturity(i)),
+                "startTime" to JsonPrimitive(instant(openOf(day))), "endTime" to JsonPrimitive(instant(close))))
+        })
+    }
+
+    private fun TradovateBroker.config(alias: String = "ES1!") =
+        Json.decodeFromJsonElement(ContinuousConfig.serializer(), details(alias).getValue("config"))
+
+    /** Shared with the desktop drag regression through the test-fixtures jar. */
+    suspend fun reportedChart(scope: TestScope, frame: Timeframe): TradovateBroker {
+        val b = scope.broker(Wire(reported()), MemoryDisk(), resolve = false)
+        b.watchQuotes(setOf("ES1!"))
+        b.watch("ES1!", frame)
+        scope.advanceTimeBy(45000)
+        scope.runCurrent()
+        return b
+    }
+
+    @Test fun reportedTailResolvesSeptemberAndJoinsBothRawSourcesAtTheDatedOpen() = runTest {
+        val e = reported()
+        val w = Wire(e)
+        val b = weekendChart(w)
+        val c = b.config()
+        val prior = assertNotNull(c.previous)
+        assertEquals(3267314L, c.main.id)
+        assertEquals(49067L, c.main.maturityId)
+        assertEquals("ESZ6", c.main.symbol)
+        assertEquals(3570926L, prior.id)
+        assertEquals(53959L, prior.maturityId)
+        assertEquals("ESU6", prior.symbol)
+        assertEquals("2026-09-18T13:30:00Z", instant(prior.expiry))
+        assertEquals(listOf(1634755L,191340L,48L), c.volumes)
+        assertEquals(20261211L, c.verification.day)
+        assertTrue(c.calendarTail)
+        assertNull(c.effective)
+        assertFalse(b.details().bool("executionAuthorized")!!)
+        assertNull(b.row().tradeSymbol)
+        assertTrue(c.ready, c.toString())
+        assertEquals(20260914L, c.boundary?.day)
+        assertEquals("2026-09-13T22:00:00Z", instant(c.cut(Timeframe.M1)))
+        assertEquals(20260911L, c.reference)
+        assertEquals(101000000L, c.officialClose)
+        assertEquals(151000000L, c.mainClose)
+        assertEquals(50000000L, c.offset)
+        val dates = e.days.filter { it <= stamp(20260918) }.takeLast(15)
+        assertEquals(dates,c.window.map(::stamp))
+        assertFalse(20260907L in c.window)
+        assertEquals(c.window.map { Comparison(it,100,if (it < 20260914L) 100 else 200) }, c.comparisons)
+        val check = assertNotNull(c.boundaryCheck)
+        assertEquals("OFFICIAL_D1",check.source)
+        assertEquals(1,check.rawWindowCount)
+        assertFalse(check.hasFifteen)
+        assertTrue(check.coversReference && check.lagUnderWeek)
+        assertEquals(0L,check.lagMillis)
+        assertEquals(15,check.previousD1)
+        assertEquals(15,check.mainD1)
+        assertEquals("MAIN_H1",check.sessionSource)
+        assertEquals(2500,b.history("ES1!",Timeframe.M1).size)
+        val from = e.openOf(stamp(20260911))
+        val cut = e.openOf(stamp(20260914))
+        val end = cut + 23*3600000
+        val series = b.historicalRange("ES1!",Timeframe.M1,from,end)
+        val left = b.historicalRange("@ES",Timeframe.M1,from,cut).candles
+        val right = b.historicalRange("ESZ6",Timeframe.M1,cut,end).candles
+        assertTrue(series.cacheable)
+        assertEquals(1380,left.size)
+        assertEquals(1380,right.size)
+        assertEquals(left.map { it.translate(50000000) } + right,series.candles)
+        assertEquals(2760,series.candles.map { it.timeMs }.distinct().size)
+        assertEquals(150000000L,series.candles.first().open)
+        assertEquals(155000000L,series.candles.last().open)
+        assertTrue(left.all { it.open == 100000000L })
+        assertTrue(w.ranges.none { it.first == "ESU6" })
+        assertTrue(w.delegate.requests.none { it.path.startsWith("order/") })
+        println("REPORTED_DEMO_FIXTURE " + JsonObject(b.details() - "bars"))
+        b.disconnect()
+    }
+
+    @Test fun conflictingDailyLabelFailsOnlyTheAffectedHistoricalRead() = runTest {
+        val w = Wire(reported()).apply { conflictingDate = true }
+        val b = broker(w, MemoryDisk())
+        val c = b.config()
+        assertEquals("ESZ6", c.main.symbol)
+        assertEquals("ESZ6", b.row().quoteSymbol)
+        assertNull(c.boundary)
+        assertEquals(15, c.window.size)
+        assertEquals(15, c.boundaryCheck?.mainD1)
+        assertEquals("实际月份日线请求失败", c.boundaryCheck?.failure)
+        assertNull(b.row().executionSymbol)
+        b.disconnect()
+    }
+
+    @Test fun expiredMonthWithNoSessionsStillUsesHistoricalDailyBars() = runTest {
+        val e = reported()
+        e.calendar = JsonArray(e.calendar!!.filter { it.jsonObject.long("contractMaturityId") != 53959L })
+        val b = broker(Wire(e), MemoryDisk())
+        val c = b.config()
+        val check = assertNotNull(c.boundaryCheck)
+        assertEquals(CalendarSample("ESU6", null, null, 0), check.calendars.last())
+        assertEquals(0, check.rawWindowCount)
+        assertFalse(check.hasFifteen)
+        assertTrue(check.coversReference)
+        assertNull(check.lagMillis)
+        assertFalse(check.lagUnderWeek)
+        assertEquals(15, c.comparisons.size)
+        assertEquals(20260914L, c.boundary?.day)
+        assertEquals(50000000L, c.offset)
+        b.disconnect()
+    }
+
+    @Test fun shortFinalSessionUsesTheWinnersFullHoursAndOnlyDateLabels() = runTest {
+        val e = reported(full=true)
+        e.calendar = JsonArray(e.calendar!!.filter {
+            it.jsonObject.long("contractMaturityId") == 53959L ||
+                timestamp(it.jsonObject.str("endTime")!!)!! >= stamp(20260907)
+        })
+        e.crossover = stamp(20260918)
+        val b = weekendChart(Wire(e))
+        val c = b.config()
+        val cut = assertNotNull(c.boundary)
+        assertEquals(20260918L,cut.day)
+        assertEquals("2026-09-17T22:00:00Z",instant(cut.open))
+        assertEquals("2026-09-18T21:00:00Z",instant(cut.close))
+        assertTrue(cut.close > c.previous!!.expiry)
+        assertEquals(15,c.comparisons.size)
+        assertEquals("ESU6", c.boundaryCheck?.calendars?.last()?.symbol)
+        assertEquals("MAIN_SESSION",c.boundaryCheck?.sessionSource)
+        b.disconnect()
+    }
+
+    @Test fun missingSameDateInBothMonthsCannotShiftTheWindowAndRecoveryIsAutomatic() = runTest {
+        val e = reported().apply { omitDay = stamp(20260915) }
+        val w = Wire(e)
+        val disk = MemoryDisk()
+        val b = broker(w,disk)
+        b.watch("ES1!",Timeframe.H1)
+        advanceTimeBy(1000)
+        val c = b.config()
+        assertNull(c.boundary)
+        assertNull(c.offset)
+        assertEquals(15,c.window.size)
+        assertEquals(14,c.boundaryCheck?.previousD1)
+        assertEquals(14,c.boundaryCheck?.mainD1)
+        assertEquals(Comparison(20260915,null,null),c.comparisons.single { it.day==20260915L })
+        assertTrue(c.issue!!.contains("20260915"))
+        assertEquals(23,b.history("ES1!",Timeframe.H1).size)
+        println("MISSING_PAIR_FIXTURE " + JsonObject(b.details() - "bars"))
+        e.omitDay = null
+        advanceTimeBy(15000)
+        val fixed = b.config()
+        assertTrue(fixed.ready,fixed.toString())
+        assertEquals(20260914L, fixed.boundary?.day)
+        assertEquals(c.version + 1, fixed.version)
+        assertEquals(1,w.directories)
+        assertEquals(2500,b.history("ES1!",Timeframe.H1).size)
+        assertEquals(1634755L,b.history("ES1!",Timeframe.H1).takeLast(23).sumOf { it.volume!! })
+        assertEquals(50000000L,fixed.offset)
+        assertNull(b.row().tradeSymbol)
+        println("RECOVERED version=${fixed.version} bars=${b.history("ES1!",Timeframe.H1).size} mainChecks=${w.directories}")
+        b.disconnect()
+    }
+
+    @Test fun incompleteHistoryStopsAtTheBarrierWithoutEmptyPaginationOrRepeatedVolumeRanking() = runTest {
+        val w = Wire(reported()).apply { unavailablePair = true }
+        val b = weekendChart(w)
+        val plan = b.config()
+        val before = plan.verification.open
+        val calls = w.daily + w.minutes
+        val traces = b.details().getValue("reads").jsonArray.size
+        repeat(36) { i ->
+            val end = before - i * DAY
+            val r = b.historicalRange("ES1!", Timeframe.H1, end - DAY, end)
+            assertTrue(r.awaitingBoundary && !r.cacheable && r.candles.isEmpty())
+            assertTrue(r.warning!!.contains("历史分界"))
+        }
+        assertEquals(calls, w.daily + w.minutes)
+        assertEquals(traces,b.details().getValue("reads").jsonArray.size)
+        assertEquals(1,w.directories)
+        assertEquals(0,plan.boundaryCheck?.previousD1)
+        assertEquals(15,plan.boundaryCheck?.mainD1)
+        println("BARRIER count=36 addedRequests=0 addedTraces=0 sourceLimit=false")
+        b.disconnect()
+    }
+
+    @Test fun mismatchedWinnerVolumeCannotInventASessionWhenOnlyTheOldHoursExist() = runTest {
+        val w = Wire(reported().apply { wrongHour = true })
+        val b = broker(w,MemoryDisk())
+        assertEquals(20260914L,b.config().boundaryCheck?.firstCrossover)
+        assertEquals(15,b.config().comparisons.size)
+        assertNull(b.config().boundary)
+        assertNull(b.config().offset)
+        assertEquals("ESZ6",b.row().quoteSymbol)
+        w.e.wrongHour = false
+        b.watch("ES1!", Timeframe.H1)
+        advanceTimeBy(15000)
+        assertTrue(b.config().ready)
+        assertEquals(2500,b.history("ES1!",Timeframe.H1).size)
+        assertEquals(1,w.directories)
+        b.disconnect()
+    }
+
+    @Test fun differentCyclesUseTheSameHistoricalCalendarRepair() = runTest {
+        for (root in listOf("NQ","MES","MNQ","GC","CL","ZB","6E","ZC")) {
+            val e = reported(root)
+            val w = Wire(e)
+            val b = broker(w,MemoryDisk())
+            val c = b.config(e.spec.symbol)
+            assertTrue(c.ready,"$root $c")
+            assertEquals(e.names[1],c.main.symbol)
+            assertEquals(15,c.comparisons.size)
+            assertEquals(e.crossover,c.boundary?.stamp)
+            assertEquals(e.openOf(e.crossover),c.cut(Timeframe.M1))
+            assertEquals(50000000L,c.offset)
+            assertNull(b.row(e.spec.symbol).executionSymbol)
+            println("PRODUCT $root ${c.previous!!.symbol} ${c.main.symbol} ${c.window.first()} ${c.window.last()} ${c.comparisons.size} ${c.boundary?.day} ${c.reference} ${c.offset}")
+            b.disconnect()
+            runCurrent()
         }
     }
 

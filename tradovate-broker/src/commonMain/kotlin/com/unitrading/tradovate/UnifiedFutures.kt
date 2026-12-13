@@ -10,7 +10,7 @@ import kotlin.time.Instant
 internal const val MONTH_CODES = "FGHJKMNQUVXZ"
 internal const val DAY_MS_FUTURES = 86_400_000L
 internal fun String.isUnified() = endsWith("1!") && length > 2
-private fun Long.dateCode() = Instant.fromEpochMilliseconds(this).toString().take(10).replace("-", "").toLong()
+internal fun Long.dateCode() = Instant.fromEpochMilliseconds(this).toString().take(10).replace("-", "").toLong()
 
 /** Product metadata describes the cycle. A listed serial month need not be a lead month. */
 @Serializable
@@ -78,7 +78,7 @@ internal data class TradingDay(val day: Long, val open: Long, val close: Long) {
     val stamp get() = dailyBarTimestamp(day)
 }
 @Serializable
-internal data class Comparison(val day: Long, val previous: Long, val current: Long)
+internal data class Comparison(val day: Long, val previous: Long?, val current: Long?)
 
 @Serializable
 internal data class ContinuousConfig(
@@ -88,6 +88,7 @@ internal data class ContinuousConfig(
     val boundary: TradingDay? = null, val reference: Long? = null, val officialClose: Long? = null,
     val mainClose: Long? = null, val offset: Long? = null, val officialVersion: Long = 1, val version: Long = 1,
     val issue: String? = null, val window: List<Long> = emptyList(),
+    val boundaryCheck: BoundaryCheck? = null,
     val calendarLastDay: Long = effective?.day ?: verification.day,
     val publishedSessions: Int = if (effective == null) 0 else 3,
 ) {
@@ -122,6 +123,7 @@ internal typealias DailyRead = suspend (String, Long, Long) -> List<Candle>
 internal class MainContractResolver(
     private val read: DirectoryRead,
     private val tailVolume: suspend (String, CompletedSession) -> Long,
+    private val raw: SourceCandles? = null,
     private val daily: DailyRead,
 ) {
     suspend fun resolve(spec: ProductSpec, env: String, now: Long, old: ContinuousConfig?): ContinuousConfig {
@@ -198,48 +200,10 @@ internal class MainContractResolver(
         val base = ContinuousConfig(spec, env, three, counts, winner, previous, verified, live, until, now,
             calendarLastDay = lastDay, publishedSessions = published,
             version = (old?.version ?: 0) + 1, officialVersion = if (old == null) 1 else old.officialVersion + if (same) 0 else 1)
-        val resolved = try {
-            val predecessor = previous ?: recoverPrevious(spec, priorYM, ::dated)
-            require(predecessor.id !in listOf(winner.id) && predecessor.ym == spec.adjacent(winner.ym, -1))
-            // Another maturity of this product can already carry the reference week's schedule.
-            // Only extend through published days, and reject conflicting overlapping records.
-            val activeDays = sessions.maxBy { it.last().day }
-            val dates = if (activeDays.count { it.day <= predecessor.referenceDate } >= 15 || predecessor in three) activeDays else {
-                // Some directories provide the earlier sessions on the preceding maturity only.
-                val earlier = read("tradingSession/ldeps?masterids=${predecessor.maturityId}").jsonArray.map { it.jsonObject }
-                val oldDays = tradingDays(earlier, predecessor.maturityId)
-                val combined = (oldDays + activeDays).distinct().sortedBy { it.day }
-                require(combined.zipWithNext().all { (a, b) -> a.day < b.day && a.close <= b.open }) { "交易日历不一致" }
-                combined
-            }
-            val comparison = dates.filter { it.day <= predecessor.referenceDate }.takeLast(15)
-            require(comparison.size == 15 && predecessor.referenceDate <= dates.last().day &&
-                dailyBarTimestamp(predecessor.referenceDate) - comparison.last().stamp < 7 * DAY_MS_FUTURES) { "交割参考日前的15个交易日未核实" }
-            for (calendarDays in sessions) {
-                val common = comparison.first().day..predecessor.referenceDate
-                require(calendarDays.filter { it.day in common } ==
-                    comparison.filter { it.day in calendarDays.first().day..calendarDays.last().day }) { "交易日历不一致" }
-            }
-            val done = comparison.filter { it.close <= now }
-            require(done.isNotEmpty()) { "核实窗口尚未开始" }
-            val (a, b) = coroutineScope {
-                listOf(predecessor, winner).map { month -> async {
-                    daily(month.symbol, done.first().stamp, minOf(now, done.last().stamp + DAY_MS_FUTURES))
-                } }.awaitAll()
-            }
-            val rows = done.map { Comparison(it.day, volume(a, it), volume(b, it)) }
-            val cut = rows.firstOrNull { it.current > it.previous }?.let { row -> done.first { it.day == row.day } }
-            base.copy(previous = predecessor, comparisons = rows, window = comparison.map { it.day }, boundary = cut,
-                issue = if (cut == null) "15个交易日内未核实严格反超" else null)
-        } catch (e: CancellationException) { throw e }
-        catch (e: Exception) {
-            val detail = when (e.message) {
-                "完整交易日日成交量缺失" -> "核实窗口日成交量缺失"
-                "交割参考日前的15个交易日未核实", "核实窗口尚未开始", "交易日历不一致" -> e.message
-                else -> "上月身份或日行情不可用"
-            }
-            base.copy(issue = "历史分界未核实，$detail")
-        }
+        val predecessor = previous ?: try { recoverPrevious(spec, priorYM, ::dated) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+        val resolved = LatestRollBoundary(read, daily, raw).resolve(base.copy(previous = predecessor), sessions, now)
         return if (same && old != null && resolved.boundary == null && old.verification == verified)
             resolved.copy(version = old.version) else resolved
     }

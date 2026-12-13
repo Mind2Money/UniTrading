@@ -11,7 +11,9 @@ data class HistoricalRequestStatistics(val requests: Int, val largestReply: Int)
 data class HistoricalRangeResult(val candles: List<Candle>, val warning: String? = null,
     /** True only when the broker completed the requested history read; cache is not a completeness guarantee. */
     val cacheable: Boolean = false,
-    val requestStatistics: HistoricalRequestStatistics? = null)
+    val requestStatistics: HistoricalRequestStatistics? = null,
+    /** Older pages must wait for a new series version, not a source-history limit. */
+    val awaitingBoundary: Boolean = false)
 
 interface BrokerPlugin {
     /** Identity for discarding derived chart and Pine results after a change of source or price basis. */

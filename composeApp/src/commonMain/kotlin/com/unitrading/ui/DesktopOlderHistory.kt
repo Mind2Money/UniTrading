@@ -33,6 +33,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
     private val basis = broker.seriesVersion(symbol)
     private var previous = emptyList<Candle>()
     private var job: Job? = null
+    private var awaitingBoundary = false
     private var attempted: Long? = null
 
     /** Keep bars evicted by the rolling recent window while a user is looking at older pages. */
@@ -51,7 +52,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
     }
 
     fun request(before: Long) {
-        if (before <= earliest || job?.isActive == true || attempted == before) return
+        if (awaitingBoundary || before <= earliest || job?.isActive == true || attempted == before) return
         if (unified && (broker.seriesVersion(symbol) != basis || older.firstOrNull()?.timeMs?.let { before > it } == true)) return
         attempted = before
         notice = "正在读取更早的历史 K 线…"
@@ -90,6 +91,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                         val partial = if (regularIntraday) aggregateRegularMinutes(symbol, frame, response.candles, start)
                             .filter { regularBucketEnd(it.timeMs, frame) <= end } else response.candles
                         if (partial.isNotEmpty()) older = mergeCandleHistory(partial, older, 50_000)
+                        awaitingBoundary = response.awaitingBoundary
                         attempted = null
                         notice = response.warning ?: "连续历史尚未核实，请重试"
                         return@launch
