@@ -631,6 +631,10 @@ fun TradingChart(
             maxOf((if (compact) 28.dp else 23.dp).toPx(), tagText("0").size.height + 5.dp.toPx()),
             4.dp.toPx(), instrument::formatPrice) { tagText(it).size.width + 34.dp.toPx() }
     }
+    val alertGestures = remember(accountKey, viewKey, instrument.symbol, instrument.executionSymbol, size) { AlertGestures() }
+    val currentMarks by rememberUpdatedState(alertMarks)
+    val alertActions by rememberUpdatedState(chrome.alertActions)
+    val editAlert by rememberUpdatedState(chrome.onEditAlert)
     val currentTags by rememberUpdatedState(orderTags)
     val hoveredButton = hoverPoint?.let { orderTags.buttonAt(it) }
     val chartCursor = when {
@@ -938,6 +942,11 @@ fun TradingChart(
                                     lineMenu = LineMenu(point, line.cells.filter { it.action != null }, position)
                                 }
                                 else {
+                                    val mark = currentMarks.atLine(point.y, (if (touch) 10 else 5) * density.density)
+                                    if (mark?.bounds != null) {
+                                        alertGestures.menu = mark.levels
+                                        return true
+                                    }
                                     // Nothing under the pointer: the plot's own menu, at the price the crosshair shows there.
                                     val price = currentScale.price(point.y, instrument.tickSize)
                                     val orders = plotOrders(price, currentQuote, currentActions.entryKinds)
@@ -1054,6 +1063,17 @@ fun TradingChart(
                                     else button.cell.action?.let(currentActions.onLineAction)
                                     return@detectTapGestures
                                 }
+                                if (point.x in left..right && point.y in top..currentPlotBottom &&
+                                    lineAt(point, currentTags, currentLines, currentScale, 8 * density.density) == null) {
+                                    val mark = currentMarks.atLine(point.y, 5 * density.density)
+                                    if (mark != null) {
+                                        val first = chartTaps.tap(point, viewConfiguration.doubleTapTimeoutMillis, 8.dp.toPx())
+                                        if (first != null) {
+                                            if (mark.levels.size == 1) editAlert(mark.levels.first().id) else alertGestures.menu = mark.levels
+                                        }
+                                        return@detectTapGestures
+                                    }
+                                }
                                 val pane = paneAt(point)
                                 if (pane != null && (canEditDrawnPine || canMaximizePane) &&
                                     (pane != ChartPaneTarget.Price || lineAt(point, currentTags, currentLines, currentScale, 8 * density.density) == null)) {
@@ -1127,13 +1147,24 @@ fun TradingChart(
                                     if (grab != null) {
                                         labelDragOffset = if (grab.onTag) point.y - s.y(grab.line.price) else 0f
                                         drag = LineDrag(grab.line, s, grab.line.price)
+                                    } else if (mode == ChartDragMode.PLOT && inputAnchorPick == null && alertActions != null &&
+                                        lineAt(point, currentTags, currentLines, s, 8 * density.density) == null) {
+                                        val hit = currentMarks.atLine(point.y, 5 * density.density)?.levels?.singleOrNull()
+                                        if (hit?.movable == true) {
+                                            labelDragOffset = point.y - s.y(hit.price)
+                                            alertGestures.drag = AlertMove(hit, s)
+                                            mode = ChartDragMode.NONE
+                                        }
                                     }
                                     if (mode == ChartDragMode.PRICE || mode == ChartDragMode.PLOT && drag == null && !(axis.fitAllBars && manualScale == null)) manualScale = s
                                 },
                                 onDrag = { change, amount ->
                                     change.consume()
                                     val active = drag
-                                    if (active != null) {
+                                    val move = alertGestures.drag
+                                    if (move != null) {
+                                        alertGestures.drag = move.copy(price = move.scale.price(change.position.y - labelDragOffset, instrument.tickSize))
+                                    } else if (active != null) {
                                         drag = active.copy(price = active.scale.price(change.position.y - labelDragOffset, instrument.tickSize))
                                     } else when (mode) {
                                         ChartDragMode.PRICE -> { manualScale = currentScale.zoom(amount.y, instrument.tickSize * 4.0); ratio[0] = Double.NaN }
@@ -1149,6 +1180,7 @@ fun TradingChart(
                                     }
                                 },
                                 onDragEnd = { _ ->
+                                    if (alertGestures.drag != null) alertGestures.finish()
                                     drag?.takeIf { it.price != it.line.price }?.let { edit ->
                                         val act = currentActions
                                         when (val line = edit.line) {
@@ -1164,7 +1196,7 @@ fun TradingChart(
                                     }
                                     drag = null
                                 },
-                                onDragCancel = { drag = null },
+                                onDragCancel = { drag = null; alertGestures.drag = null },
                             )
                         }
                         .focusRequester(chartFocus)
@@ -1402,6 +1434,16 @@ fun TradingChart(
                         pineClick?.record(indicator.config.id, pane.title, hit)
                     }
                     drawAlertLines(alertMarks, plotRect, alertTint(colors.Chart))
+                    alertGestures.drag?.let { move ->
+                        val y = scale.y(move.price).coerceIn(top, plotBottom)
+                        val tint = alertTint(colors.Chart)
+                        drawLine(tint, Offset(left, y), Offset(right, y), 2.dp.toPx())
+                        val previewText = textMeasurer.measure(instrument.formatPrice(move.price), labelStyle.copy(color = colors.Chart))
+                        val pos = Offset((left + right - previewText.size.width) / 2, y - previewText.size.height / 2)
+                        drawRoundRect(tint, pos - Offset(6.dp.toPx(), 3.dp.toPx()),
+                            Size(previewText.size.width + 12.dp.toPx(), previewText.size.height + 6.dp.toPx()), CornerRadius(5.dp.toPx()))
+                        drawText(previewText, topLeft = pos)
+                    }
                     drawingFrame?.let { drawDrawingControls(it, plotRect, textMeasurer, colors.Chart) }
                     chartPrice?.let {
                         val isReference = it.rthClose || quote == null || marketState != MarketSessionState.OPEN
@@ -1551,7 +1593,14 @@ fun TradingChart(
                         drawText(tip, topLeft = Offset(tipLeft + labelPadding, tipTop + labelPadding))
                     }
                 }
-                if (alertMarks.isNotEmpty()) AlertMarkLabels(alertMarks, labelStyle, chrome.onEditAlert)
+                if (showPricePane && chrome.replayAxisSession == null && chrome.rangeBars == null && chrome.alertHits.isNotEmpty()) {
+                    AlertHistoryMarks(chrome.alertHits, candles, periodMs, plotViewport.start(candles.size), step,
+                        Rect(left, top, right, plotBottom), scale, reserved + orderTags.map { it.bounds } +
+                            alertMarks.mapNotNull { it.bounds }, alertGestures)
+                }
+                if (alertMarks.isNotEmpty()) AlertMarkLabels(alertMarks, labelStyle, chrome.onEditAlert, chrome.alertActions,
+                    alertGestures, scale, instrument.tickSize, hoverPoint?.takeIf { it.x in left..right })
+                AlertDialogs(alertGestures, chrome.alertActions, instrument::formatPrice)
                 if (actions.inlineDraftQuantity) orderTags.firstOrNull { it.line.preview && it.cells.any { cell -> cell.cell.action == LineAction.EditDraftQuantity } }
                     ?.cells?.firstOrNull { it.cell.action == LineAction.EditDraftQuantity }?.let { placed ->
                         Box(Modifier.offset(x = with(density) { placed.bounds.left.toDp() }, y = with(density) { placed.bounds.bottom.toDp() })) {
@@ -1822,6 +1871,7 @@ class ChartChrome(
     val onIndicatorListCollapsed: ((Boolean) -> Unit)? = null,
     val onIndicatorVisibility: ((String) -> Unit)? = null,
     val onEditIndicator: ((String, String) -> Unit)? = null,
+    val onIndicatorAlert: ((IndicatorConfig, List<Pair<String, String>>) -> Unit)? = null,
     val pineInputAnchorTitle: String? = null,
     val onPineInputAnchor: ((Long, Double) -> Unit)? = null,
     val onCancelPineInputAnchor: (() -> Unit)? = null,
@@ -1888,6 +1938,8 @@ class ChartChrome(
     val chartViewId: String? = null,
     val onAlerts: (() -> Unit)? = null,
     val alertLevels: List<ChartAlertLevel> = emptyList(),
+    val alertHits: List<ChartAlertHit> = emptyList(),
+    val alertActions: ChartAlertActions? = null,
     val onEditAlert: (String) -> Unit = {},
     val onPriceAlert: ((Long) -> Unit)? = null,
     val onDrawingAlert: ((com.unitrading.chart.drawing.Drawing) -> Unit)? = null,

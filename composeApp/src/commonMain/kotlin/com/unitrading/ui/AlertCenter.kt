@@ -32,14 +32,16 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToLong
 
 internal class AlertEntry(val feed: String, val chart: String, val spec: Instrument, val frame: Timeframe,
-    val quote: Quote?, val price: Long? = null, val drawing: Drawing? = null, val editId: String? = null) {
+    val quote: Quote?, val price: Long? = null, val drawing: Drawing? = null, val editId: String? = null,
+    val signal: IndicatorSignal? = null, val pine: List<Pair<String, String>> = emptyList(), val copyId: String? = null) {
     fun newRule(): AlertRule {
         val level = price ?: drawing?.points?.firstOrNull()?.price?.roundToLong() ?: quote?.lastTrade ?: quote?.bid ?: 0
-        return AlertRule(alertId(), feed, spec.symbol, spec.priceDecimals, spec.tickSize, frame,
+        val base = AlertRule(alertId(), feed, spec.symbol, spec.priceDecimals, spec.tickSize, frame,
             "${spec.symbol} · ${drawing?.tool?.label ?: spec.formatPrice(level)}",
             if (drawing?.tool == DrawingTool.RECTANGLE) AlertCondition.ENTER else AlertCondition.CROSS, level,
             drawing = drawing?.let { DrawingTarget(chart, spec.symbol, it.id, it.tool) },
             extend = drawing?.tool in listOf(DrawingTool.TREND_LINE, DrawingTool.INFO_LINE, DrawingTool.RECTANGLE))
+        return if (signal == null) base else base.withSignal(signal, pine.firstOrNull()?.second)
     }
 }
 
@@ -67,7 +69,10 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
             entry.editId != null -> controller.book.value.rules.firstOrNull {
                 it.id == entry.editId && it.feed == entry.feed && it.symbol == entry.spec.symbol
             }
-            entry.price != null || entry.drawing != null -> entry.newRule()
+            entry.copyId != null -> controller.book.value.rules.firstOrNull {
+                it.id == entry.copyId && it.feed == entry.feed && it.symbol == entry.spec.symbol
+            }?.copy(id = alertId(), firedAt = null, firedBar = null, firedKey = null)
+            entry.price != null || entry.drawing != null || entry.signal != null -> entry.newRule()
             else -> null
         })
     }
@@ -80,7 +85,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
     if (channels) { AlertChannelSettings(controller) { channels = false }; return }
     editor?.let { rule ->
         AlertEditor(controller, rule, player, onSaved = { editor = null; history = false },
-            cancel = { editor = null })
+            cancel = { editor = null }, pine = entry.pine.takeIf { rule.signal?.config == entry.signal?.config }.orEmpty())
         return
     }
     var now by remember { mutableLongStateOf(alertNow()) }
@@ -168,7 +173,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                         !rule.enabled -> "已暂停"
                         else -> states[rule.id] ?: "等待行情"
                     }
-                    val level = rule.drawing?.let { language.render(it.tool.label) } ?: (formatFixed(rule.price, rule.decimals) +
+                    val level = rule.signal?.description ?: rule.drawing?.let { language.render(it.tool.label) } ?: (formatFixed(rule.price, rule.decimals) +
                         (rule.upper?.let { " – " + formatFixed(it, rule.decimals) } ?: ""))
                     Column(Modifier.fillMaxWidth().testTag("alert-rule-${rule.id}").background(alertFill, AlertShape)
                         .border(1.dp, alertBorder, AlertShape).padding(horizontal = 14.dp, vertical = 12.dp),
@@ -183,7 +188,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                                 else -> c.Muted
                             }, Modifier.testTag("alert-state-${rule.id}").widthIn(max = 150.dp))
                         }
-                        Text(listOf(rule.symbol, language.render(rule.frame.label), language.render(rule.condition.label) + "  " + level)
+                        Text(listOf(rule.symbol, language.render(rule.frame.label), if (rule.signal?.fixedCondition == true) level else language.render(rule.condition.label) + "  " + level)
                             .joinToString("  ·  "), color = c.Accent, style = MaterialTheme.typography.bodyMedium)
                         AlertLabel(rule.feed + "  ·  " + language.render(rule.frequency.label))
                         rule.firedAt?.let { AlertLabel(language.render("最近触发") + "  " + alertTime(it)) }

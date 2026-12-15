@@ -1,16 +1,5 @@
 package com.unitrading.chart
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -18,23 +7,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import com.unitrading.ui.AppIcons
-import com.unitrading.ui.LocalizedIcon as Icon
-import com.unitrading.ui.LocalizedText as Text
-import com.unitrading.ui.TradingColors
-import kotlin.math.roundToInt
 
 /** An absolute broker price. A projected level is the current intersection of a sloping drawing, not a fixed line. */
-data class ChartAlertLevel(val id: String, val name: String, val price: Long, val projected: Boolean = false)
+data class ChartAlertLevel(val id: String, val name: String, val price: Long, val projected: Boolean = false, val movable: Boolean = true)
 
 internal data class AlertMark(
     val levels: List<ChartAlertLevel>, val y: Float, val label: String, val bounds: Rect?,
@@ -87,39 +64,6 @@ internal fun DrawScope.drawAlertLines(marks: List<AlertMark>, plot: Rect, color:
             mark.bounds?.let { box ->
                 drawLine(color, Offset(box.right, box.center.y), edge, 1.dp.toPx())
                 drawCircle(color, 2.dp.toPx(), edge.copy(x = plot.right - 1.dp.toPx()))
-            }
-        }
-    }
-}
-
-/** Only the bell label handles taps. A dashed line must never become an order or drawing drag target. */
-@Composable
-internal fun AlertMarkLabels(marks: List<AlertMark>, style: TextStyle, onEdit: (String) -> Unit) {
-    val density = LocalDensity.current
-    val back = TradingColors.Chart
-    val ink = alertTint(back)
-    val shape = RoundedCornerShape(6.dp)
-    marks.forEach { mark ->
-        val box = mark.bounds ?: return@forEach
-        val first = mark.levels.first()
-        key(first.price) {
-            var menu by remember(mark.levels) { mutableStateOf(false) }
-            Box(Modifier.offset { IntOffset(box.left.roundToInt(), box.top.roundToInt()) }) {
-                Row(Modifier.size(with(density) { box.width.toDp() }, with(density) { box.height.toDp() })
-                    .clip(shape).background(lerp(back, ink, .12f)).border(1.dp, ink.copy(alpha = .65f), shape)
-                    .testTag("chart-alert-${first.price}").clickable(role = Role.Button) {
-                        if (mark.levels.size == 1) onEdit(first.id) else menu = true
-                    }, verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
-                    Icon(AppIcons.Notifications, "警报", Modifier.size(15.dp), ink)
-                    Text(mark.label, style = style, color = ink, maxLines = 1)
-                }
-                if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
-                    mark.levels.forEach { level ->
-                        DropdownMenuItem(text = { Text(level.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            onClick = { menu = false; onEdit(level.id) }, modifier = Modifier.testTag("chart-alert-edit-${level.id}"))
-                    }
-                }
             }
         }
     }

@@ -48,12 +48,15 @@ internal data class AlertRule(
     val channels: Set<AlertChannel> = setOf(AlertChannel.POPUP, AlertChannel.SOUND),
     val tone: AlertTone = AlertTone.CHIME, val template: String = "",
     val enabled: Boolean = true, val firedAt: Long? = null, val firedBar: Long? = null,
+    val signal: IndicatorSignal? = null, val firedKey: Long? = null,
 ) {
     fun active(now: Long) = enabled && (expires == null || now < expires)
     fun validation(): String? = when {
         name.isBlank() || name.length > 80 || name.any { it < ' ' } -> "请输入有效的警报名称"
         symbol.isBlank() || feed.isBlank() || decimals !in 0..8 || tick <= 0 -> "品种信息无效"
-        drawing == null && (price % tick != 0L || (condition.zone && (upper == null || upper <= price || upper % tick != 0L))) ->
+        signal?.config?.kind == com.unitrading.chart.IndicatorKind.VWAP && frame.seconds >= 86400 -> "VWAP 需要使用日内周期"
+        signal != null && (drawing != null || !signal.valid(condition)) -> "请检查指标参数和比较条件"
+        signal == null && drawing == null && (price % tick != 0L || (condition.zone && (upper == null || upper <= price || upper % tick != 0L))) ->
             "请检查最小跳动单位和区间上下限"
         drawing != null && (drawing.tool == DrawingTool.RECTANGLE) != condition.zone -> "绘图条件不匹配"
         channels.isEmpty() -> "请至少选择一种通知方式"
@@ -93,14 +96,22 @@ internal fun Drawing.alertBounds(time: Long, frame: Timeframe, bars: List<Candle
     return AlertBounds(a.price + fraction * (b.price - a.price))
 }
 
-internal data class AlertSample(val time: Long, val price: Long, val bounds: AlertBounds, val bar: Long)
+internal data class AlertSample(val time: Long, val price: Long, val bounds: AlertBounds, val bar: Long,
+    val value: Double = price.toDouble(), val key: Long? = null, val live: Boolean = true)
 internal fun alertTime(ms: Long) = Instant.fromEpochMilliseconds(ms).toLocalDateTime(TimeZone.currentSystemDefault())
     .toString().replace('T', ' ').take(19)
 
 internal fun AlertRule.message(sample: AlertSample): String {
-    fun price(value: Double) = formatFixed(value.roundToLong(), decimals)
-    val threshold = if (condition.zone) "${price(sample.bounds.low)} – ${price(sample.bounds.high)}" else price(sample.bounds.low)
-    return template.ifBlank { "{{ticker}} · {{interval}} · {{condition}} {{alert_price}}\n{{close}} · {{time}}" }
+    fun price(value: Double) = signal?.formatted(value, decimals) ?: formatFixed(value.roundToLong(), decimals)
+    val threshold = if (condition.zone || signal?.gap == true) "${price(sample.bounds.low)} – ${price(sample.bounds.high)}" else price(sample.bounds.low)
+    val detail = when {
+        signal == null -> "{{condition}} {{alert_price}}"
+        signal.mode == SignalMode.PINE -> signal.description
+        signal.gap -> "${signal.description} · {{alert_price}}"
+        else -> "${signal.description} · {{value}} {{condition}} {{alert_price}}"
+    }
+    return template.ifBlank { "{{ticker}} · {{interval}} · $detail\n{{close}} · {{time}}" }
+        .replace("{{value}}", price(sample.value))
         .replace("{{ticker}}", symbol).replace("{{interval}}", frame.label)
         .replace("{{condition}}", condition.label).replace("{{alert_price}}", threshold)
         .replace("{{close}}", formatFixed(sample.price, decimals)).replace("{{time}}", alertTime(sample.time))
@@ -111,19 +122,26 @@ internal class AlertEvaluator {
     private var latest: AlertSample? = null
     private var previousClose: AlertSample? = null
 
-    fun observe(rule: AlertRule, sample: AlertSample): AlertSample? {
+    fun reset() { latest = null; previousClose = null }
+
+    fun observe(rule: AlertRule, sample: AlertSample, confirmed: Boolean = false): AlertSample? {
         val last = latest
-        if (last != null && (sample.time < last.time || sample == last)) return null
+        if (last != null && sample.time <= last.time) return null
+        if (last != null && sample.bar - last.bar > rule.frame.millis) {
+            reset()
+            latest = sample.copy(live = false)
+            return null
+        }
         latest = sample
-        val closed = rule.frequency == AlertFrequency.CLOSE
+        val closed = !confirmed && rule.frequency == AlertFrequency.CLOSE
         if (closed && (last == null || last.bar == sample.bar)) return null
         // A time bucket is confirmed by the first quote of the next bucket. Empty buckets are never synthesized.
         val current = if (closed) checkNotNull(last) else sample
         val prior = if (closed) previousClose.also { previousClose = current } else last
-        val value = current.price.toDouble()
+        val value = current.value
         val level = current.bounds.low
-        fun AlertSample.inside() = price.toDouble() in bounds.low..bounds.high
-        val was = prior?.let { it.price - it.bounds.low }
+        fun AlertSample.inside() = this.value in bounds.low..bounds.high
+        val was = prior?.let { it.value - it.bounds.low }
         val up = was != null && was < 0 && value >= level
         val down = was != null && was > 0 && value <= level
         val matches = when (rule.condition) {
@@ -135,10 +153,21 @@ internal class AlertEvaluator {
             AlertCondition.ENTER -> prior?.inside() == false && current.inside()
             AlertCondition.EXIT -> prior?.inside() == true && !current.inside()
         }
-        if (!matches || !rule.enabled || (!closed && prior == null)) return null
-        if (rule.frequency == AlertFrequency.ONCE && rule.firedAt != null) return null
-        if ((closed || rule.frequency == AlertFrequency.BAR) && rule.firedBar == current.bar) return null
-        if (rule.firedAt != null && current.time - rule.firedAt < rule.cooldownSeconds * 1000L) return null
-        return current
+        if (!matches || prior == null && !closed && !confirmed) return null
+        // Persistent indicator truth is one transition, even on a fast tick stream.
+        if (rule.signal != null && !confirmed && prior != null && when (rule.condition) {
+            AlertCondition.ABOVE -> prior.value > prior.bounds.low
+            AlertCondition.BELOW -> prior.value < prior.bounds.low
+            else -> false
+        }) return null
+        return current.takeIf { rule.canFire(it) }
     }
+}
+
+internal fun AlertRule.canFire(sample: AlertSample): Boolean {
+    if (!sample.live || !enabled || frequency == AlertFrequency.ONCE && firedAt != null) return false
+    if (firedAt != null && (sample.time <= firedAt || sample.time - firedAt < cooldownSeconds * 1000L)) return false
+    if ((frequency == AlertFrequency.CLOSE || frequency == AlertFrequency.BAR) && firedBar != null && sample.bar <= firedBar) return false
+    if (sample.key != null && firedKey == sample.key) return false
+    return true
 }

@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 新增本地指标、FVG 和单品种同周期 Pine v6 `alertcondition()` 警报。独立保留行情订阅和指标参数，切换品种、移除指标或关闭图表后继续监控。恢复连接后不补发历史信号。
+- 可拖动警报价签或固定价位虚线，确认后按最小跳动单位改价。右键或长按可暂停、复制或删除警报。点实时图表上的历史铃铛查看触发详情。
 - 新手引导增加警报示例。实时图表按行情源和品种显示已启用警报的铃铛价签，点价签可编辑。价格及区间警报用虚线标出触发价，超出画面的目标价用边缘箭头提示。
 - 桌面和平板可从右侧栏「分析」与「设置」之间打开「警报」，手机可点击品种与周期之间的铃铛。宽屏并排显示触发规则和通知方式，窄屏保留底部保存按钮。
 - 新增本地价格、区间和画线警报，支持按次、按周期或自定义间隔触发，提供弹窗、独立提示音、系统通知和触发历史。支持系统托盘的桌面端可最小化到托盘继续监控。
@@ -11,6 +13,8 @@
 
 ## English
 
+- Added local indicator, FVG and same-symbol, same-interval Pine v6 `alertcondition()` alerts. Saved inputs and independent subscriptions keep alerts running when you change symbols, remove indicators or close charts. Reconnecting never replays historical signals.
+- Drag a fixed alert line or its bell label to preview and confirm a tick-aligned price. Right-click or hold to pause, duplicate or delete. Select a historical bell on a live chart to review a trigger.
 - The workspace tour now explains alerts. Live charts show editable bell labels for enabled alerts on the same feed and symbol. Dashed lines mark price and range levels. Arrows point to the nearest off-screen levels.
 - Open Alerts between Analytics and Settings on the right rail, or tap the bell between the symbol and interval on phones. Wide screens show rules and notifications side by side. On narrow screens the save button stays visible as you scroll.
 - Added local price, range and drawing alerts with configurable frequency, pop-ups, dedicated sounds, system notifications and trigger history. On supported desktops, minimize to the tray to keep monitoring.

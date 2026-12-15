@@ -9,6 +9,34 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
     // Local market alerts
     addLabels("""
 警报|Alerts
+价格与指标线|Price vs indicator
+两条均线|Two moving averages
+指标与数值|Indicator vs value
+两条指标线|Two indicator lines
+成交量与均量倍数|Volume vs average multiple
+进入 FVG|Enter FVG
+完全回补 FVG|Fill FVG
+Pine 条件|Pine condition
+等待指标数据|Waiting for bars
+指标暂不可用|Indicator unavailable
+请检查指标参数和比较条件|Check the indicator inputs and comparison.
+VWAP 需要使用日内周期|VWAP requires an intraday interval.
+创建指标警报|Create indicator alert
+指标周期|Indicator period
+比较方式|Compare
+指标线|Indicator line
+对比线|Compare with
+均量周期|Volume period
+对比周期|Other period
+阈值|Threshold
+前 N 根已收盘均量的倍数|Multiple of the last N closed bars' average volume
+监控最近一个尚未完全回补的三根 K 线缺口，每个缺口仅提醒一次。|Tracks the newest unfilled three-bar gap. Each gap alerts once.
+保存当前参数，使用该行情源的完整时段。切换品种或关闭图表后继续本机监控。|Uses saved inputs and all sessions. Local monitoring continues after switching symbols or closing the chart.
+指标值|Indicator value
+修改警报价格？|Change the alert price?
+无法移动，请检查警报状态或区间上下限。|Check the alert status or range limits and try again.
+复制警报|Duplicate alert
+警报历史|Alert history
 触发规则|Trigger rules
 输入警报名称|Enter an alert name
 增加一个最小跳动|Increase by one tick
@@ -19,7 +47,7 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 触发价格|Trigger price
 设置目标价格和通知方式，也可从绘图菜单创建警报。保存后，点图表上的铃铛价签可编辑警报。|Choose a price and how to be notified, or create an alert from a drawing. Tap the bell label on the chart to edit a saved alert.
 创建和管理警报|Create and manage alerts
-点铃铛新建警报，选择触发条件和通知方式。例如给 MNQ 设置 26600 的价格警报，保存后同一行情源的 MNQ 图表会显示虚线和铃铛价签。点价签可编辑。监控需要应用运行并连接实时行情。|Tap the bell to create an alert and choose a condition and delivery method. For example, an MNQ alert at 26600 shows a dashed line and a bell label on MNQ charts using the same feed. Tap the label to edit. Keep the app running with live quotes.
+给 MNQ 设置 26600 的价格警报后，可拖动图表上的铃铛价签改价。也可以点指标旁的铃铛创建指标警报。触发后点实心铃铛查看详情。关闭图表后仍在本机监控，请保持应用运行并连接行情。|Set an MNQ price alert at 26600 and drag its bell label to change the price. The bell beside an indicator creates an indicator alert. Select a filled bell to review a trigger. Alerts keep running after the chart closes while the app stays open and connected.
 警报触发后，可在这里查看时间、消息和发送结果。|Trigger times, messages and delivery results will appear here.
 所有警报共用此设备的渠道配置|Settings apply to all alerts on this device
 已填写|Configured

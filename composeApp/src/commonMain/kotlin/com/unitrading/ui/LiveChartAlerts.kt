@@ -4,6 +4,7 @@ import androidx.compose.runtime.*
 import com.unitrading.app.*
 import com.unitrading.broker.*
 import com.unitrading.chart.ChartAlertLevel
+import com.unitrading.chart.ChartAlertHit
 import com.unitrading.chart.drawing.Drawing
 import com.unitrading.chart.drawing.DrawingTool
 import kotlinx.coroutines.delay
@@ -32,7 +33,7 @@ internal fun alertLevelsForChart(
     drawing: (DrawingTarget) -> Drawing?, history: (Timeframe) -> List<Candle>,
 ): List<ChartAlertLevel> = buildList {
     for (rule in active) {
-        if (rule.feed != feed || rule.symbol != instrument.symbol ||
+        if (rule.signal != null || rule.feed != feed || rule.symbol != instrument.symbol ||
             rule.decimals != instrument.priceDecimals || rule.tick != instrument.tickSize) continue
         val link = rule.drawing
         if (link == null) {
@@ -50,8 +51,8 @@ internal fun alertLevelsForChart(
         if (!bounds.low.isFinite() || !bounds.high.isFinite()) continue
         val low = bounds.low.roundToLong()
         val high = bounds.high.roundToLong()
-        add(ChartAlertLevel(rule.id, rule.name, low, projected = slope))
-        if (high != low) add(ChartAlertLevel(rule.id, rule.name, high))
+        add(ChartAlertLevel(rule.id, rule.name, low, projected = slope, movable = false))
+        if (high != low) add(ChartAlertLevel(rule.id, rule.name, high, movable = false))
     }
 }
 
@@ -71,6 +72,18 @@ internal fun liveChartLevels(
     return remember(matching, instrument, items, time, if (linked.isEmpty()) 0L else revision) {
         alertLevelsForChart(matching, feed.descriptor.id, instrument, time, items::get) {
             feed.history(instrument.symbol, it)
+        }
+    }
+}
+
+@Composable
+internal fun liveAlertHits(controller: AlertController, feed: BrokerPlugin, spec: Instrument): List<ChartAlertHit> {
+    val book by controller.book.collectAsState()
+    return remember(book.history, feed, spec) {
+        book.history.mapNotNull { record ->
+            if (record.feed != feed.descriptor.id || record.symbol != spec.symbol ||
+                record.contract != spec.executionSymbol || record.decimals != spec.priceDecimals || record.price == null) null
+            else ChartAlertHit(record.id, record.title, record.time, record.price, record.message)
         }
     }
 }

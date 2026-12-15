@@ -129,7 +129,7 @@ internal fun workspaceGuideSteps(tabs: Boolean, detachable: Boolean, range: Bool
         "顶部可切换图表样式、管理指标和图层。「布局」设置同一标签页显示几张图，也可设置实时分屏同步。回放与图表全屏也在这一栏。",
         listOf(GuideTarget.CHART)))
     add(GuideStep("创建和管理警报",
-        "点铃铛新建警报，选择触发条件和通知方式。例如给 MNQ 设置 26600 的价格警报，保存后同一行情源的 MNQ 图表会显示虚线和铃铛价签。点价签可编辑。监控需要应用运行并连接实时行情。",
+        "给 MNQ 设置 26600 的价格警报后，可拖动图表上的铃铛价签改价。也可以点指标旁的铃铛创建指标警报。触发后点实心铃铛查看详情。关闭图表后仍在本机监控，请保持应用运行并连接行情。",
         listOf(GuideTarget.ALERTS, GuideTarget.CHART)))
     add(GuideStep("绘图工具",
         "在图表左侧打开绘图工具。展开分类可选择工具，点工具旁的星标可加入收藏。",

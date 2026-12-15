@@ -25,7 +25,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun AlertEditor(controller: AlertController, initial: AlertRule, player: TradeSoundPlayer, onSaved: () -> Unit, cancel: () -> Unit) {
+internal fun AlertEditor(controller: AlertController, initial: AlertRule, player: TradeSoundPlayer, onSaved: () -> Unit, cancel: () -> Unit,
+    pine: List<Pair<String, String>> = emptyList()) {
     val scope = rememberCoroutineScope()
     var rule by remember(initial.id) { mutableStateOf(initial) }
     var price by remember { mutableStateOf(formatFixed(initial.price, initial.decimals)) }
@@ -40,13 +41,13 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
     val editing = controller.book.value.rules.any { it.id == initial.id }
     fun save() {
         val low = parseFixed(price, rule.decimals)
-        if (low == null && linked == null) { error = "请检查价格和小数位数"; return }
+        if (low == null && linked == null && rule.signal == null) { error = "请检查价格和小数位数"; return }
         val end = if (hours < 0) initial.expires else if (hours == 0) null else alertNow() + hours * 3_600_000L
         if (end != null && end <= alertNow()) { error = "请重新选择有效期"; return }
         val next = rule.copy(name = rule.name.trim(), price = low ?: initial.price,
-            upper = if (linked == null && rule.condition.zone) parseFixed(upper, rule.decimals) else null,
+            upper = if (linked == null && rule.signal == null && rule.condition.zone) parseFixed(upper, rule.decimals) else null,
             cooldownSeconds = if (rule.frequency == AlertFrequency.ONCE) 0 else cooldown.toIntOrNull() ?: -1,
-            expires = end, firedAt = null, firedBar = null, enabled = true)
+            expires = end, firedAt = null, firedBar = null, firedKey = null, enabled = true)
         next.validation()?.let { error = it; return }
         saving = true
         scope.launch {
@@ -75,44 +76,49 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
     @Composable fun conditions(modifier: Modifier) {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             AlertHeading("触发规则", AppIcons.Rule)
+            if (linked == null) AlertTypePicker(rule, initial) { rule = it; error = null }
             AlertInput("警报名称", "alert-name", rule.name, placeholder = "输入警报名称") {
                 rule = rule.copy(name = it.take(80))
             }
-            AlertSelect("价格来源", "alert-source", rule.source, AlertPrice.entries, { it.label }) { rule = rule.copy(source = it) }
-            val choices = AlertCondition.entries.filter { linked == null || it.zone == (linked.tool == DrawingTool.RECTANGLE) }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                AlertSelect("触发条件", "alert-condition", rule.condition, choices, { it.label }, Modifier.weight(1f)) {
-                    rule = rule.copy(condition = it)
+            if (rule.signal != null) {
+                AlertSignalFields(rule, initial, pine) { rule = it; error = null }
+            } else {
+                AlertSelect("价格来源", "alert-source", rule.source, AlertPrice.entries, { it.label }) { rule = rule.copy(source = it) }
+                val choices = AlertCondition.entries.filter { linked == null || it.zone == (linked.tool == DrawingTool.RECTANGLE) }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AlertSelect("触发条件", "alert-condition", rule.condition, choices, { it.label }, Modifier.weight(1f)) {
+                        rule = rule.copy(condition = it)
+                    }
+                    if (linked == null) AlertSelect("周期", "alert-frame", rule.frame, (listOf(initial.frame) + Timeframe.presets).distinct(),
+                        { it.label }, Modifier.weight(1f)) { rule = rule.copy(frame = it) }
                 }
-                if (linked == null) AlertSelect("周期", "alert-frame", rule.frame, (listOf(initial.frame) + Timeframe.presets).distinct(),
-                    { it.label }, Modifier.weight(1f)) { rule = rule.copy(frame = it) }
-            }
-            if (linked == null) {
-                if (rule.condition.zone) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        AlertInput("区间下限", "alert-price", price, Modifier.weight(1f), numeric = true) { price = it }
-                        AlertInput("区间上限", "alert-upper", upper, Modifier.weight(1f), numeric = true) { upper = it }
+                if (linked == null) {
+                    if (rule.condition.zone) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            AlertInput("区间下限", "alert-price", price, Modifier.weight(1f), numeric = true) { price = it }
+                            AlertInput("区间上限", "alert-upper", upper, Modifier.weight(1f), numeric = true) { upper = it }
+                        }
+                    } else {
+                        AlertInput("目标价格", "alert-price", price, numeric = true, trailing = {
+                            val value = parseFixed(price, rule.decimals)
+                            listOf(false, true).forEach { up ->
+                                val valid = value != null && if (up) value <= Long.MAX_VALUE - rule.tick else value >= Long.MIN_VALUE + rule.tick
+                                val tag = if (up) "alert-price-plus" else "alert-price-minus"
+                                IconButton({
+                                    if (value != null && valid) price = formatFixed(if (up) value + rule.tick else value - rule.tick, rule.decimals)
+                                }, Modifier.size(34.dp).testTag(tag), enabled = valid) {
+                                    Icon(if (up) AppIcons.Add else AppIcons.Remove, if (up) "增加一个最小跳动" else "减少一个最小跳动", Modifier.size(17.dp))
+                                }
+                            }
+                        }) { price = it }
                     }
                 } else {
-                    AlertInput("目标价格", "alert-price", price, numeric = true, trailing = {
-                        val value = parseFixed(price, rule.decimals)
-                        listOf(false, true).forEach { up ->
-                            val valid = value != null && if (up) value <= Long.MAX_VALUE - rule.tick else value >= Long.MIN_VALUE + rule.tick
-                            val tag = if (up) "alert-price-plus" else "alert-price-minus"
-                            IconButton({
-                                if (value != null && valid) price = formatFixed(if (up) value + rule.tick else value - rule.tick, rule.decimals)
-                            }, Modifier.size(34.dp).testTag(tag), enabled = valid) {
-                                Icon(if (up) AppIcons.Add else AppIcons.Remove, if (up) "增加一个最小跳动" else "减少一个最小跳动", Modifier.size(17.dp))
-                            }
+                    Column(Modifier.fillMaxWidth().background(alertFill, AlertShape).padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text(linked.tool.label, color = c.Accent, fontWeight = FontWeight.SemiBold)
+                        AlertNote("警报跟随原绘图，删除绘图后将停止触发。", icon = AppIcons.Link)
+                        if (linked.tool in listOf(DrawingTool.TREND_LINE, DrawingTool.INFO_LINE, DrawingTool.RECTANGLE)) {
+                            AlertCheck("向右延展监控", "alert-extend", rule.extend) { rule = rule.copy(extend = it) }
                         }
-                    }) { price = it }
-                }
-            } else {
-                Column(Modifier.fillMaxWidth().background(alertFill, AlertShape).padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text(linked.tool.label, color = c.Accent, fontWeight = FontWeight.SemiBold)
-                    AlertNote("警报跟随原绘图，删除绘图后将停止触发。", icon = AppIcons.Link)
-                    if (linked.tool in listOf(DrawingTool.TREND_LINE, DrawingTool.INFO_LINE, DrawingTool.RECTANGLE)) {
-                        AlertCheck("向右延展监控", "alert-extend", rule.extend) { rule = rule.copy(extend = it) }
                     }
                 }
             }
@@ -201,7 +207,7 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
                             color = c.Accent, style = MaterialTheme.typography.labelLarge)
                         DropdownMenu(tokens, { tokens = false }) {
                             listOf("ticker" to "商品代码", "interval" to "周期", "condition" to "触发条件",
-                                "alert_price" to "目标价格", "close" to "触发价格", "time" to "时间").forEach { (token, label) ->
+                                "alert_price" to "目标价格", "close" to "触发价格", "time" to "时间", "value" to "指标值").forEach { (token, label) ->
                                 val value = "{{$token}}"
                                 DropdownMenuItem({ Text(language.render(label) + "   " + value) }, {
                                     tokens = false
@@ -216,7 +222,7 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
     }
 
     AlertShell(if (editing) "编辑警报" else "创建警报", AppIcons.Notifications, "alert-editor", "alert-cancel",
-        cancel, 824.dp, 640.dp, rule.symbol + "  ·  " + language.render(rule.frame.label), !saving) { wide ->
+        cancel, 824.dp, 802.dp, rule.symbol + "  ·  " + language.render(rule.frame.label), !saving) { wide ->
         val content = Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll)
         val divider = alertBorder
         if (wide) {

@@ -17,7 +17,9 @@ internal fun alertNow() = Clock.System.now().toEpochMilliseconds()
 
 @Serializable
 internal data class AlertRecord(val id: String, val ruleId: String, val title: String, val message: String,
-    val time: Long, val results: Map<AlertChannel, String>)
+    val time: Long, val results: Map<AlertChannel, String>,
+    val feed: String? = null, val symbol: String? = null, val price: Long? = null, val decimals: Int? = null,
+    val contract: String? = null)
 
 @Serializable
 internal data class AlertBook(val rules: List<AlertRule> = emptyList(), val history: List<AlertRecord> = emptyList())
@@ -25,11 +27,18 @@ internal data class AlertBook(val rules: List<AlertRule> = emptyList(), val hist
 private const val ALERTS_KEY = "local-alerts-v1"
 private val alertJson = Json { ignoreUnknownKeys = true }
 private data class ChartDemand(val feed: BrokerPlugin, val symbols: Set<String>)
+private typealias AlertSeries = Pair<String, Timeframe>
+private data class SeriesDemand(val feed: BrokerPlugin, val series: List<AlertSeries>, val extended: Set<AlertSeries>,
+    val contract: String?)
+private data class AlertDemand(val symbols: Set<String>, val series: Set<AlertSeries>)
 private data class Delivery(val event: AlertEnvelope, val tone: AlertTone)
-private data class Cursor(val contract: String, val drawing: Drawing?, val fallback: Boolean,
-    val evaluator: AlertEvaluator = AlertEvaluator())
+private class Cursor(val contract: String, val drawing: Drawing?, val fallback: Boolean,
+    val evaluator: AlertEvaluator = AlertEvaluator(), val monitor: IndicatorMonitor = IndicatorMonitor(),
+    val evaluation: Mutex = Mutex()) {
+    var lastQuote = Long.MIN_VALUE
+}
 
-/** One controller per terminal, never per workspace. Only this object writes the union of watchQuotes subscriptions. */
+/** One terminal-wide owner of chart and alert subscriptions, independent of individual chart lifetimes. */
 internal class AlertController(
     private val store: SnapshotStore,
     val platform: AlertPlatform?,
@@ -40,6 +49,7 @@ internal class AlertController(
     private val writes = Mutex()
     private val vaultLock = Mutex()
     private val demand = MutableStateFlow<ChartDemand?>(null)
+    private val seriesDemand = MutableStateFlow<SeriesDemand?>(null)
     private val cursors = mutableMapOf<String, Cursor>()
     private var activeFeeds = emptyList<BrokerPlugin>()
     private val queues = AlertChannel.entries.associateWith { Channel<Delivery>(16) }
@@ -65,6 +75,11 @@ internal class AlertController(
     fun chartQuotes(feed: BrokerPlugin, symbols: Set<String>) { demand.value = ChartDemand(feed, symbols) }
     fun clearChartQuotes(feed: BrokerPlugin) { if (demand.value?.feed === feed) demand.value = null }
 
+    fun chartSeries(feed: BrokerPlugin, series: List<AlertSeries>, extended: Set<AlertSeries>, contract: String?) {
+        seriesDemand.value = SeriesDemand(feed, series, extended, contract)
+    }
+    fun clearChartSeries(feed: BrokerPlugin) { if (seriesDemand.value?.feed === feed) seriesDemand.value = null }
+
     private suspend fun update(transform: (AlertBook) -> AlertBook): Boolean = writes.withLock {
         if (unreadable) return false
         val next = transform(state.value)
@@ -89,10 +104,14 @@ internal class AlertController(
         }.also { if (it) rearm(rule.id) }
     }
 
+    suspend fun pause(id: String) = update { data ->
+        data.copy(rules = data.rules.map { if (it.id == id) it.copy(enabled = false) else it })
+    }.also { if (it) reset(id) }
+
     suspend fun toggle(id: String) = update { data ->
         data.copy(rules = data.rules.map { rule ->
             if (rule.id != id) rule else if (rule.enabled) rule.copy(enabled = false)
-            else rule.copy(enabled = true, firedAt = null, firedBar = null)
+            else rule.copy(enabled = true, firedAt = null, firedBar = null, firedKey = null)
         })
     }.also { if (it) rearm(id) }
 
@@ -103,6 +122,26 @@ internal class AlertController(
         val rule = state.value.rules.firstOrNull { it.id == id && it.active(clock()) } ?: return
         val feed = activeFeeds.firstOrNull { it.descriptor.id == rule.feed } ?: return
         inspect(feed, feed.market.value, onlyId = id)
+    }
+
+    /** Compare against the price the gesture started on, so an expired, triggered or edited rule cannot be revived. */
+    suspend fun moveLevel(id: String, from: Long, to: Long): Boolean {
+        var moved = false
+        val saved = update { data ->
+            val rule = data.rules.firstOrNull { it.id == id } ?: return@update data
+            if (!rule.active(clock()) || rule.drawing != null || rule.signal != null || from == to) return@update data
+            val next = when (from) {
+                rule.price -> rule.copy(price = to, name = if (rule.name == "${rule.symbol} · ${formatFixed(from, rule.decimals)}")
+                    "${rule.symbol} · ${formatFixed(to, rule.decimals)}" else rule.name)
+                rule.upper -> rule.copy(upper = to)
+                else -> return@update data
+            }
+            if (next.validation() != null) return@update data
+            moved = true
+            data.copy(rules = data.rules.map { if (it.id == id) next else it })
+        }
+        if (saved && moved) rearm(id)
+        return saved && moved
     }
 
     suspend fun delete(id: String) = update { data -> data.copy(rules = data.rules.filterNot { it.id == id }) }
@@ -157,19 +196,20 @@ internal class AlertController(
         }
     }
 
-    private suspend fun fire(rule: AlertRule, sample: AlertSample) {
+    private suspend fun fire(rule: AlertRule, sample: AlertSample, contract: String) {
         val message = rule.message(sample)
         val event = AlertEnvelope(alertId(), rule.name, message, rule.symbol, sample.time,
             formatFixed(sample.price, rule.decimals), rule.condition.name, rule.frame.seconds)
-        val record = AlertRecord(event.id, rule.id, rule.name, message, sample.time, rule.channels.associateWith { "待发送" })
+        val record = AlertRecord(event.id, rule.id, rule.name, message, sample.time, rule.channels.associateWith { "待发送" },
+            rule.feed, rule.symbol, sample.price, rule.decimals, contract)
         // Commit one-shot consumption and the journal entry together, before any irreversible delivery.
         var consumed = false
         val saved = update { data ->
-            if (rule !in data.rules || !rule.active(clock())) return@update data
+            if (rule !in data.rules || !rule.active(clock()) || !rule.canFire(sample)) return@update data
             consumed = true
             data.copy(rules = data.rules.map {
                 if (it.id == rule.id) it.copy(enabled = rule.frequency != AlertFrequency.ONCE,
-                    firedAt = sample.time, firedBar = sample.bar) else it
+                    firedAt = sample.time, firedBar = sample.bar, firedKey = sample.key) else it
             }, history = (listOf(record) + data.history).take(100))
         }
         if (!saved || !consumed) return
@@ -181,13 +221,15 @@ internal class AlertController(
 
     private fun availability(id: String, label: String) {
         if (status.value[id] != label) status.value = status.value + (id to label)
-        if (label != "监控中") cursors.remove(id)
+        if (label != "监控中" && label != "等待指标数据") cursors.remove(id)
     }
 
-    internal suspend fun inspect(feed: BrokerPlugin, market: MarketSnapshot, event: QuoteEvent? = null, onlyId: String? = null) {
+    internal suspend fun inspect(feed: BrokerPlugin, market: MarketSnapshot, event: QuoteEvent? = null, onlyId: String? = null,
+        indicators: Boolean? = null) {
         val now = clock()
         val specs = feed.catalog.value.instruments
         for (rule in state.value.rules) {
+            if (indicators != null && (rule.signal != null) != indicators) continue
             if (onlyId != null && rule.id != onlyId) continue
             if (rule.feed != feed.descriptor.id || !rule.active(now)) continue
             val spec = specs.firstOrNull { it.symbol == rule.symbol }
@@ -211,15 +253,52 @@ internal class AlertController(
             val period = rule.frame.millis
             val time = event?.timeMs ?: quote.timeMs
             val bucket = time.floorDiv(period) * period
-            val bounds = if (drawing == null) AlertBounds(rule.price.toDouble(), rule.upper?.toDouble() ?: rule.price.toDouble())
-                else drawing.alertBounds(bucket, rule.frame, feed.history(rule.symbol, rule.frame), rule.extend)
-            if (bounds == null) { availability(rule.id, "等待进入绘图时间范围"); continue }
             val fallback = rule.source == AlertPrice.AUTO && quote.lastTrade == null
             val previous = cursors[rule.id]
             val cursor = if (previous == null || previous.contract != key || previous.drawing != drawing || previous.fallback != fallback)
                 Cursor(key, drawing, fallback).also { cursors[rule.id] = it } else previous
+            // History-only revisions, including older chart pages, cannot advance a rule.
+            if (time <= cursor.lastQuote) continue
+            cursor.lastQuote = time
+            // Cached startup/reconnect quotes seed comparisons but may never confirm a close on their own.
+            val live = previous === cursor && event?.snapshot != true
+            if (rule.signal != null) {
+                val match = try {
+                    cursor.evaluation.withLock {
+                        val history = feed.history(rule.symbol, rule.frame)
+                        withContext(Dispatchers.Default) { cursor.monitor.observe(rule, spec, history, time, price, live) }
+                    }
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) {
+                    if (cursors[rule.id] === cursor) availability(rule.id, "指标暂不可用")
+                    continue
+                }
+                if (cursors[rule.id] !== cursor) continue
+                availability(rule.id, if (cursor.monitor.ready) "监控中" else "等待指标数据")
+                if (match != null) fire(rule, match, key)
+                continue
+            }
+            val bounds = if (drawing == null) AlertBounds(rule.price.toDouble(), rule.upper?.toDouble() ?: rule.price.toDouble())
+                else drawing.alertBounds(bucket, rule.frame, feed.history(rule.symbol, rule.frame), rule.extend)
+            if (bounds == null) { availability(rule.id, "等待进入绘图时间范围"); continue }
             availability(rule.id, "监控中")
-            cursor.evaluator.observe(rule, AlertSample(time, price, bounds, bucket))?.let { fire(rule, it) }
+            cursor.evaluator.observe(rule, AlertSample(time, price, bounds, bucket, live = live))?.let { fire(rule, it, key) }
+        }
+    }
+
+    private suspend fun monitorFeed(feed: BrokerPlugin, indicators: Boolean) {
+        fun seed() = state.value.rules.filter { it.feed == feed.descriptor.id && (it.signal != null) == indicators }
+            .forEach { availability(it.id, "等待行情") }
+        val events = feed.quoteEvents
+        if (events == null) {
+            feed.market.buffer(128).collect { inspect(feed, it, indicators = indicators) }
+        } else {
+            var previous: Long? = null
+            events.onSubscription { inspect(feed, feed.market.value, indicators = indicators) }.collect { tick ->
+                if (tick.symbol == null || previous?.let { it + 1 != tick.sequence } == true) seed()
+                previous = tick.sequence
+                if (tick.symbol != null) inspect(feed, feed.market.value, tick, indicators = indicators)
+            }
         }
     }
 
@@ -227,46 +306,56 @@ internal class AlertController(
         AlertChannel.entries.forEach { launch { dispatch(it, player) } }
         val jobs = mutableMapOf<BrokerPlugin, Job>()
         val watched = mutableMapOf<BrokerPlugin, Set<String>>()
+        val series = mutableMapOf<BrokerPlugin, SeriesDemand>()
         val time = flow { while (true) { emit(clock()); delay(5_000) } }
         val requests = combine(state.map { it.rules }.distinctUntilChanged(), time) { rules, now ->
-            rules.filter { it.active(now) }.groupBy { it.feed }.mapValues { (_, rows) -> rows.map { it.symbol }.toSet() }
+            rules.filter { it.active(now) }.groupBy { it.feed }.mapValues { (_, rows) ->
+                AlertDemand(rows.map { it.symbol }.toSet(), rows.filter { it.signal != null || it.drawing != null }
+                    .map { it.symbol to it.frame }.toSet())
+            }
         }.distinctUntilChanged()
         try {
-            combine(registry.state, requests, demand) { plugins, rules, chart -> Triple(plugins.map { it.chartFeed }.distinct(), rules, chart) }
-                .collect { (feeds, rules, chart) ->
-                    activeFeeds = feeds.filter { it.descriptor.id in rules }
-                    for (feed in watched.keys.toList()) if (feed !in feeds) {
-                        watched.remove(feed)
-                        feed.watchQuotes(emptySet())
+            combine(registry.state, requests, demand, seriesDemand) { plugins, rules, chart, bars ->
+                Triple(plugins.map { it.chartFeed }.distinct(), rules, chart to bars)
+            }.collect { (feeds, rules, demandPair) ->
+                val (chart, bars) = demandPair
+                for (feed in series.keys.toList()) if (feed !in feeds) {
+                    series.remove(feed)
+                    feed.watchAllWithExtendedHistory(emptyList(), emptySet())
+                }
+                activeFeeds = feeds.filter { it.descriptor.id in rules }
+                for (feed in watched.keys.toList()) if (feed !in feeds) {
+                    watched.remove(feed)
+                    feed.watchQuotes(emptySet())
+                }
+                for (feed in jobs.keys.toList()) if (feed !in feeds || feed.descriptor.id !in rules) {
+                    jobs.remove(feed)?.cancel()
+                    state.value.rules.filter { it.feed == feed.descriptor.id }.forEach { reset(it.id) }
+                }
+                for (feed in feeds) {
+                    val request = rules[feed.descriptor.id]
+                    val alerts = request?.symbols.orEmpty()
+                    val visible = bars?.takeIf { it.feed === feed }
+                    val required = (visible?.series.orEmpty() + request?.series.orEmpty()).distinct()
+                    val next = SeriesDemand(feed, required, visible?.extended.orEmpty(), visible?.contract)
+                    if ((visible != null || required.isNotEmpty() || feed in series) && series[feed] != next) {
+                        feed.watchAllWithExtendedHistory(required, next.extended)
+                        series[feed] = next
                     }
-                    for (feed in jobs.keys.toList()) if (feed !in feeds || feed.descriptor.id !in rules) {
-                        jobs.remove(feed)?.cancel()
-                        state.value.rules.filter { it.feed == feed.descriptor.id }.forEach { reset(it.id) }
+                    val symbols = chart?.takeIf { it.feed === feed }?.symbols.orEmpty() + alerts
+                    if (watched[feed].orEmpty() != symbols) {
+                        feed.watchQuotes(symbols)
+                        watched[feed] = symbols
                     }
-                    for (feed in feeds) {
-                        val alerts = rules[feed.descriptor.id].orEmpty()
-                        val symbols = chart?.takeIf { it.feed === feed }?.symbols.orEmpty() + alerts
-                        if (watched[feed].orEmpty() != symbols) {
-                            feed.watchQuotes(symbols)
-                            watched[feed] = symbols
-                        }
-                        if (alerts.isNotEmpty() && feed !in jobs) jobs[feed] = launch {
-                            val events = feed.quoteEvents
-                            if (events == null) feed.market.buffer(128).collect { inspect(feed, it) }
-                            else {
-                                var previous: Long? = null
-                                events.onSubscription { inspect(feed, feed.market.value) }.collect { tick ->
-                                    // Re-seed after a disconnect or a gap in the bounded stream. No invented crossing.
-                                    if (tick.symbol == null || previous?.let { it + 1 != tick.sequence } == true)
-                                        state.value.rules.filter { it.feed == feed.descriptor.id }.forEach { availability(it.id, "等待行情") }
-                                    previous = tick.sequence
-                                    if (tick.symbol != null) inspect(feed, feed.market.value, tick)
-                                }
-                            }
-                        }
+                    if (alerts.isNotEmpty() && feed !in jobs) jobs[feed] = launch {
+                        // Price alerts never wait for script evaluation. Each rule has one sequential consumer.
+                        launch { monitorFeed(feed, indicators = false) }
+                        launch { monitorFeed(feed, indicators = true) }
                     }
                 }
+            }
         } finally {
+            series.keys.forEach { it.watchAllWithExtendedHistory(emptyList(), emptySet()) }
             watched.keys.forEach { it.watchQuotes(emptySet()) }
             http?.close()
             http = null

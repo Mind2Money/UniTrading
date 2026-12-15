@@ -9,6 +9,8 @@ import androidx.compose.ui.unit.Density
 import com.unitrading.app.*
 import com.unitrading.broker.Quote
 import com.unitrading.broker.Timeframe
+import com.unitrading.chart.IndicatorConfig
+import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.drawing.DrawingTool
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
@@ -135,6 +137,92 @@ class AlertCenterUiTest {
         assertEquals(Timeframe.M1, list().single().frame)
         runBlocking { assertTrue(runtime.alerts.save(rule.copy(expires = alertNow() - 1))) }
         compose.onAllNodes(marker).assertCountEquals(0)
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun legendCopiesNamedPineSignalBeforeChartIndicatorIsRemoved() {
+        val config = IndicatorConfig("named", IndicatorKind.PINE, pineSource = """
+            //@version=6
+            indicator("Levels", overlay=true)
+            plot(close)
+            alertcondition(close > 5550, "Upper", "High {{close}}")
+            alertcondition(close < 5450, "Lower", "Low {{close}}")
+        """.trimIndent())
+        runBlocking { assertTrue(runtime.indicators.apply(IndicatorSettings(listOf(config)))) }
+        show()
+        node("indicator-row-named").performMouseInput { moveTo(center) }
+        compose.waitUntil(8000) {
+            compose.onAllNodes(hasTestTag("indicator-row-alert-named") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        tap("indicator-row-alert-named")
+        tap("alert-pine")
+        tap("alert-pine-1")
+        node("alert-message").assertTextEquals("Low {{close}}")
+        tap("alert-save")
+        waitForRule()
+        tap("alert-close")
+        runBlocking { assertTrue(runtime.indicators.apply(IndicatorSettings(emptyList()))) }
+        assertEquals("Lower", list().single().signal?.pineTitle)
+        assertEquals(config.pineSource, list().single().signal?.config?.pineSource)
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun historyBellShowsOriginalPriceAfterOneShotDisappears() {
+        val rule = AlertRule("history", broker.descriptor.id, broker.spec.symbol, 2, 25, Timeframe.M1,
+            "Trigger detail", AlertCondition.UP, 550100, channels = setOf(AlertChannel.POPUP))
+        runBlocking { assertTrue(runtime.alerts.save(rule)) }
+        show()
+        compose.waitUntil(5000) { runtime.alerts.status.value[rule.id] == "监控中" }
+        broker.market.value = broker.market.value.copy(quotes = mapOf(rule.symbol to Quote(550125, 550150, broker.time + 1)))
+        compose.waitUntil(5000) { runtime.alerts.book.value.history.isNotEmpty() }
+        node("chart-alert-550100").assertDoesNotExist()
+        val event = runtime.alerts.book.value.history.single()
+        node("alert-hit-${event.id}").assertIsDisplayed().performClick()
+        compose.onNodeWithText(alertTime(event.time) + "  ·  5501.25").assertIsDisplayed()
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun indicatorFormStoresInputsWithoutCreatingAPriceLine() {
+        show()
+        tap("open-alerts")
+        tap("alert-new")
+        tap("alert-type-1")
+        tap("alert-kind")
+        tap("alert-kind-RSI")
+        node("alert-param-RSI-period").performTextReplacement("12")
+        node("alert-threshold-RSI").performTextReplacement("")
+        tap("alert-save")
+        node("alert-error").assertExists()
+        node("alert-threshold-RSI").performTextReplacement("30")
+        tap("alert-condition")
+        tap("alert-condition-DOWN")
+        tap("alert-save")
+        waitForRule()
+        val rule = list().single()
+        assertEquals(AlertCondition.DOWN, rule.condition)
+        assertEquals(30.0, rule.signal?.level)
+        assertEquals(12.0, rule.signal?.config?.param("period"))
+        assertEquals(AlertFrequency.BAR, rule.frequency)
+        tap("alert-close")
+        node("chart-alert-${rule.price}").assertDoesNotExist()
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun markerDragConfirmsTickPriceAndLongPressPausesWithoutTrading() {
+        val rule = AlertRule("drag", broker.descriptor.id, broker.spec.symbol, 2, 25, Timeframe.M1,
+            "Reminder", AlertCondition.UP, 550000)
+        runBlocking { assertTrue(runtime.alerts.save(rule)) }
+        show()
+        node("chart-alert-550000").performTouchInput { swipe(center, center + Offset(0f, -52f), 350) }
+        assertEquals(550000L, list().single().price)
+        tap("alert-move-confirm")
+        compose.waitUntil(5000) { list().single().price != rule.price }
+        val changed = list().single().price
+        assertEquals(0L, changed % rule.tick)
+        assertTrue(changed > rule.price)
+        node("chart-alert-$changed").performTouchInput { longClick() }
+        tap("chart-alert-pause-drag")
+        compose.waitUntil(5000) { !list().single().enabled }
         assertTrue(broker.placed.isEmpty())
     }
 

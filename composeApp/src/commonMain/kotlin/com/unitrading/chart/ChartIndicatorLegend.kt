@@ -86,7 +86,7 @@ private fun ChartIndicatorLegend(configs: List<IndicatorConfig>, computed: List<
     val controlSize = if (touch) 42.dp else 32.dp
     val controls = Modifier.size(controlSize)
     val revealOnHover = LocalChartPlatform.current == ChartPlatform.DESKTOP
-    val actionCount = listOfNotNull(chrome.onIndicatorVisibility, chrome.onEditIndicator, chrome.onDeleteIndicator).size
+    val actionCount = listOfNotNull(chrome.onIndicatorVisibility, chrome.onEditIndicator, chrome.onDeleteIndicator, chrome.onIndicatorAlert).size
     var touchedRow by remember { mutableStateOf<String?>(null) }
     val computedById = remember(computed) { computed.groupBy { it.config.id } }
     Column(modifier.testTag("indicator-legend-list").verticalScroll(rememberScrollState())) {
@@ -130,6 +130,15 @@ private fun ChartIndicatorLegend(configs: List<IndicatorConfig>, computed: List<
                         ActionIcon(if (config.visible) AppIcons.Visibility else AppIcons.VisibilityOff,
                             if (config.visible) "隐藏 $title" else "显示 $title", "indicator-row-visibility-${config.id}", controls,
                             iconSize = 17.dp) { change(config.id) }
+                    }
+                    chrome.onIndicatorAlert?.takeIf { chrome.rangeBars == null && chrome.replayAxisSession == null }?.let { create ->
+                        val alerts = computedById[config.id]?.firstNotNullOfOrNull { it.pine?.result?.alerts }.orEmpty()
+                        val supported = remember(config.pineSource) {
+                            config.pineSource?.let { com.unitrading.app.supportsAlertScript(it) } == true
+                        }
+                        val allowed = config.kind != IndicatorKind.PINE || alerts.isNotEmpty() && supported
+                        ActionIcon(AppIcons.Notifications, "创建指标警报", "indicator-row-alert-${config.id}", controls,
+                            enabled = allowed, iconSize = 17.dp) { create(config, alerts.map { it.title to it.message }) }
                     }
                     chrome.onEditIndicator?.let { edit ->
                         ActionIcon(AppIcons.Settings, "$title 设置", "indicator-row-settings-${config.id}", controls,

@@ -59,6 +59,7 @@ import com.unitrading.chart.ChartToggle
 import com.unitrading.chart.ChartToolbar
 import com.unitrading.chart.ChartStyleMenu
 import com.unitrading.chart.ChartChrome
+import com.unitrading.chart.ChartAlertActions
 import com.unitrading.chart.ChartPineState
 import com.unitrading.chart.LocalChartPineState
 import com.unitrading.chart.ChartPaneSynchronization
@@ -711,7 +712,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 alternateSecuritySeries.filter { it.first.regular }.map { (feed, frame) -> feed.symbol to frame })
             .map { (symbol, frame) -> symbol to chartSessionSource(symbol, frame, true) }
             .filter { it.second == Timeframe.M1 || it.second == Timeframe.ofSeconds(1) }.toSet()
-        LaunchedEffect(chartFeed, executionSymbol, liveSeries, extendedSeries) { chartFeed.watchAllWithExtendedHistory(liveSeries, extendedSeries) }
+        LaunchedEffect(chartFeed, executionSymbol, liveSeries, extendedSeries) {
+            runtime.alerts.chartSeries(chartFeed, liveSeries, extendedSeries, executionSymbol)
+        }
+        DisposableEffect(chartFeed) { onDispose { runtime.alerts.clearChartSeries(chartFeed) } }
         LaunchedEffect(chartFeed, preload) { chartFeed.preloadHistory(preload) }
         if (regularHistory != null) {
             val regularPreload = remember(preload) { preload.filter { (name, frame) -> supportsRegularHistory(name, frame) } }
@@ -1835,6 +1839,18 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onAlerts = if (!hasAlertRail(chartWorkspace))
                                 ({ alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote) }) else null,
                             alertLevels = liveChartLevels(activeAlerts, runtime, chartFeed, shownInstrument, shownQuote, sourceMarket.revision),
+                            alertHits = liveAlertHits(runtime.alerts, chartFeed, shownInstrument),
+                            alertActions = ChartAlertActions(
+                                move = runtime.alerts::moveLevel,
+                                pause = { id -> scope.launch { runtime.alerts.pause(id) } },
+                                duplicate = { id -> alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument,
+                                    shownTimeframe, shownQuote, copyId = id) },
+                                remove = { id -> scope.launch { runtime.alerts.delete(id) } }),
+                            onIndicatorAlert = { config, options ->
+                                val signal = IndicatorSignal(config, pineTitle = options.firstOrNull()?.first.orEmpty())
+                                alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote,
+                                    signal = signal, pine = options)
+                            },
                             onEditAlert = { id -> alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote, editId = id) },
                             onPriceAlert = { price -> alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote, price) },
                             onDrawingAlert = { item -> alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote, drawing = item) },
