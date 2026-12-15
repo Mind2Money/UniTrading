@@ -1,6 +1,8 @@
 package com.unitrading.chart.pine
 
 // The interpreter produces only chart data. It has no references to Compose, orders or broker sessions.
+internal data class PineAlertCall(val message: String, val frequency: String)
+
 internal data class PineResult(
     val title: String,
     val overlay: Boolean,
@@ -24,6 +26,7 @@ internal data class PineResult(
     val logs: List<PineLogEntry> = emptyList(),
     val priceScale: PinePriceScale = PinePriceScale.DEFAULT,
     val footprintSources: Set<PineFootprintSource> = emptySet(),
+    val alertCalls: List<PineAlertCall> = emptyList(),
 )
 
 internal data class PinePlot(

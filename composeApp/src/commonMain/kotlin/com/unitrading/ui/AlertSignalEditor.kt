@@ -22,7 +22,11 @@ internal fun AlertRule.withSignal(next: IndicatorSignal?, message: String? = nul
     return copy(signal = next, name = if (auto) "$symbol · $display".take(80) else name,
         condition = if (next?.mode == signal?.mode && next?.config?.kind == signal?.config?.kind) condition
             else next?.defaultCondition ?: AlertCondition.CROSS,
-        frequency = if (next != null && signal == null) AlertFrequency.BAR else frequency,
+        frequency = when {
+            next?.dynamic == true && signal?.dynamic != true -> AlertFrequency.EVERY
+            next != null && signal == null -> AlertFrequency.BAR
+            else -> frequency
+        },
         source = if (next == null) source else AlertPrice.AUTO, upper = null,
         template = message?.take(1000) ?: if (signal?.mode == SignalMode.PINE && next?.mode != SignalMode.PINE) "" else template)
 }
@@ -87,13 +91,20 @@ internal fun AlertSignalFields(rule: AlertRule, initial: AlertRule, pine: List<P
         return
     }
     if (kind == IndicatorKind.PINE) {
-        val options = pine.indices.toList().ifEmpty { listOf(s.pineIndex) }
+        val dynamic = remember(config.pineSource) { hasDynamicAlerts(config.pineSource.orEmpty()) }
+        val original = initial.signal?.takeIf { it.config.pineSource == config.pineSource && it.pineIndex >= 0 }
+        val options = (pine.indices.toList() + (if (dynamic && !rule.combined) listOf(-1) else emptyList()) +
+            listOfNotNull(original?.pineIndex, s.pineIndex)).distinct()
         AlertSelect("Pine 条件", "alert-pine", s.pineIndex, options,
-            { i -> pine.getOrNull(i)?.first.orEmpty().ifBlank { if (i == s.pineIndex) s.pineTitle.ifBlank { "#${i+1}" } else "#${i+1}" } },
+            { i -> if (i == -1) "alert() · 动态消息" else
+                (pine.getOrNull(i)?.first ?: original?.takeIf { it.pineIndex == i }?.pineTitle ?: s.pineTitle)
+                    .ifBlank { "#${i+1}" } },
             enabled = options.size > 1) { index ->
-            val (title, message) = pine[index]
+            val (title, message) = pine.getOrNull(index)
+                ?: original?.takeIf { it.pineIndex == index }?.let { it.pineTitle to initial.template } ?: ("" to "")
             change(rule.withSignal(s.copy(pineIndex = index, pineTitle = title), message))
         }
+        if (s.dynamic) AlertNote("默认按脚本频率发送。可用自定义消息中的脚本消息变量引用实时内容。")
     } else {
         if (kind.params.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             kind.params.forEach { param ->

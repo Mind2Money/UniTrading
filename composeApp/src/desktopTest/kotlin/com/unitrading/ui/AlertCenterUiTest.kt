@@ -182,6 +182,65 @@ class AlertCenterUiTest {
         assertTrue(broker.placed.isEmpty())
     }
 
+    @Test fun combinedTemplateCopiesButNeverEnablesBeforeReview() {
+        show()
+        tap("open-alerts")
+        tap("alert-new")
+        node("alert-price").performTextReplacement("5501.00")
+        node("alert-add-clause").performScrollTo().performClick()
+        tap("alert-type-1")
+        tap("alert-kind")
+        node("alert-kind-RSI").performScrollTo().performClick()
+        tap("alert-frame")
+        node("alert-frame-${Timeframe.M15}").performScrollTo().performClick()
+        tap("clause-save")
+        node("alert-logic-ANY").performScrollTo().performClick()
+        tap("alert-save")
+        waitForRule()
+        val source = list().single()
+        assertEquals(AlertLogic.ANY, source.logic)
+        assertEquals(Timeframe.M15, source.additional.single().frame)
+        assertEquals(IndicatorKind.RSI, source.additional.single().signal?.config?.kind)
+        node("alert-health-${source.id}").performScrollTo().performClick()
+        compose.onNodeWithText("最后行情", substring = true).assertExists()
+        node("alert-preset-${source.id}").performScrollTo().performClick()
+        compose.waitUntil(5000) { runtime.alerts.book.value.templates.size == 1 }
+        val template = runtime.alerts.book.value.templates.single()
+        tap("alert-open-templates")
+        tap("template-use-${template.id}")
+        node("alert-clause-0").assertExists()
+        assertEquals(1, list().size)
+        tap("alert-cancel")
+        node("alert-duplicate-${source.id}").performScrollTo().performClick()
+        node("alert-clause-0").assertExists()
+        tap("alert-save")
+        compose.waitUntil(5000) { list().size == 2 }
+        assertNotEquals(source.id, list().first().id)
+        assertEquals(source.additional, list().first().additional)
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun dynamicPineIsAvailableFromLegendWithoutANamedCondition() {
+        val config = IndicatorConfig("calls", IndicatorKind.PINE, pineSource = """
+            //@version=6
+            indicator("Messages", overlay=true)
+            plot(close)
+            if close > 6000
+                alert("Quote " + str.tostring(close), alert.freq_once_per_bar)
+        """.trimIndent())
+        runBlocking { assertTrue(runtime.indicators.apply(IndicatorSettings(listOf(config)))) }
+        show()
+        node("indicator-row-calls").performMouseInput { moveTo(center) }
+        node("indicator-row-alert-calls").assertIsEnabled().performClick()
+        node("alert-pine").assertExists()
+        tap("alert-save")
+        waitForRule()
+        assertTrue(list().single().signal?.dynamic == true)
+        assertEquals(AlertFrequency.EVERY, list().single().frequency)
+        assertTrue(runtime.alerts.book.value.history.isEmpty())
+        assertTrue(broker.placed.isEmpty())
+    }
+
     @Test fun indicatorFormStoresInputsWithoutCreatingAPriceLine() {
         show()
         tap("open-alerts")

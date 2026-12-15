@@ -1847,7 +1847,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     shownTimeframe, shownQuote, copyId = id) },
                                 remove = { id -> scope.launch { runtime.alerts.delete(id) } }),
                             onIndicatorAlert = { config, options ->
-                                val signal = IndicatorSignal(config, pineTitle = options.firstOrNull()?.first.orEmpty())
+                                val signal = IndicatorSignal(config, pineTitle = options.firstOrNull()?.first.orEmpty(),
+                                    pineIndex = if (options.isEmpty() && hasDynamicAlerts(config.pineSource.orEmpty())) -1 else 0)
                                 alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote,
                                     signal = signal, pine = options)
                             },

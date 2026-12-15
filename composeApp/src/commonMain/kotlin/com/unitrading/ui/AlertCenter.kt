@@ -71,7 +71,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
             }
             entry.copyId != null -> controller.book.value.rules.firstOrNull {
                 it.id == entry.copyId && it.feed == entry.feed && it.symbol == entry.spec.symbol
-            }?.copy(id = alertId(), firedAt = null, firedBar = null, firedKey = null)
+            }?.fresh()
             entry.price != null || entry.drawing != null || entry.signal != null -> entry.newRule()
             else -> null
         })
@@ -80,8 +80,23 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
     var history by remember { mutableStateOf(false) }
     val book by controller.book.collectAsState()
     val states by controller.status.collectAsState()
+    val health by controller.health.collectAsState()
+    var templates by remember { mutableStateOf(false) }
+    var removeTemplate by remember { mutableStateOf<String?>(null) }
+    var savedTemplate by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val language = LocalLanguage.current
+    if (templates) {
+        TemplateList(book.templates, entry, use = { editor = it; templates = false }, remove = { removeTemplate = it },
+            close = { templates = false })
+        removeTemplate?.let { id ->
+            AlertDialog(onDismissRequest = { removeTemplate = null }, title = { Text("删除这份模板？") },
+                confirmButton = { TextButton({ scope.launch { controller.deleteTemplate(id); removeTemplate = null } },
+                    Modifier.testTag("template-confirm-remove")) { Text("删除") } },
+                dismissButton = { TextButton({ removeTemplate = null }) { Text("取消") } })
+        }
+        return
+    }
     if (channels) { AlertChannelSettings(controller) { channels = false }; return }
     editor?.let { rule ->
         AlertEditor(controller, rule, player, onSaved = { editor = null; history = false },
@@ -167,11 +182,13 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(book.rules, key = { it.id }) { rule ->
                     val expired = rule.expires?.let { it <= now } == true
+                    val info = health[rule.id]
+                    val detail = states[rule.id] ?: "等待行情"
                     val status = when {
                         expired -> "已过期"
                         !rule.enabled && rule.frequency == AlertFrequency.ONCE && rule.firedAt != null -> "已触发"
                         !rule.enabled -> "已暂停"
-                        else -> states[rule.id] ?: "等待行情"
+                        else -> info?.state(detail, now) ?: detail
                     }
                     val level = rule.signal?.description ?: rule.drawing?.let { language.render(it.tool.label) } ?: (formatFixed(rule.price, rule.decimals) +
                         (rule.upper?.let { " – " + formatFixed(it, rule.decimals) } ?: ""))
@@ -184,7 +201,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                             StatusBadge(status, when (status) {
                                 "监控中" -> c.Profit
                                 "已触发" -> c.Accent
-                                "绘图不存在或不可用" -> c.Loss
+                                "绘图不存在或不可用", "指标暂不可用", "行情静默" -> c.Loss
                                 else -> c.Muted
                             }, Modifier.testTag("alert-state-${rule.id}").widthIn(max = 150.dp))
                         }
@@ -193,6 +210,17 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                         AlertLabel(rule.feed + "  ·  " + language.render(rule.frequency.label))
                         rule.firedAt?.let { AlertLabel(language.render("最近触发") + "  " + alertTime(it)) }
                         rule.expires?.let { AlertLabel(language.render("到期时间") + "  " + alertTime(it)) }
+                        if (rule.active(now)) AlertMonitorDetails(rule, info, status)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton({ editor = rule.fresh() }, Modifier.testTag("alert-duplicate-${rule.id}")) { Text("复制警报") }
+                            if (rule.drawing == null) TextButton({
+                                scope.launch {
+                                    if (controller.saveTemplate(rule)) savedTemplate = rule.id
+                                }
+                            }, Modifier.testTag("alert-preset-${rule.id}"), enabled = savedTemplate != rule.id) {
+                                Text(if (savedTemplate == rule.id) "模板已保存" else "存为模板")
+                            }
+                        }
                         HorizontalDivider(Modifier.padding(top = 4.dp), color = alertBorder)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -210,6 +238,10 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
         HorizontalDivider(color = alertBorder)
         Row(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             AlertNote("本机运行，退出应用、休眠或行情断开后停止监控。", modifier = Modifier.weight(1f))
+            if (!history) TextButton({ templates = true; savedTemplate = null }, Modifier.testTag("alert-open-templates")) {
+                Text("警报模板")
+                if (book.templates.isNotEmpty()) Text("  ${book.templates.size}")
+            }
             if (history && rowCount > 0) TextButton({ removing = "" }, Modifier.testTag("alert-clear")) {
                 Text("清空历史", color = c.Loss)
             }

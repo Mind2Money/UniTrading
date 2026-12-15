@@ -35,6 +35,7 @@ internal data class IndicatorSignal(
     val period: Int = if (config.kind == IndicatorKind.VOLUME) 20 else if (config.params["period"] == 50.0) 20 else 50,
     val pineIndex: Int = 0, val pineTitle: String = "",
 ) {
+    val dynamic get() = mode == SignalMode.PINE && pineIndex == -1
     val gap get() = mode == SignalMode.GAP_ENTER || mode == SignalMode.GAP_FILL
     val fixedCondition get() = gap || mode == SignalMode.PINE
     val defaultCondition get() = when (mode) {
@@ -52,7 +53,7 @@ internal data class IndicatorSignal(
             SignalMode.LEVEL -> "${config.label} · $name / ${formatParam(level)}"
             SignalMode.LINES -> "${config.label} · $name / ${kind.lines.getOrNull(other)?.name.orEmpty()}"
             SignalMode.VOLUME -> "VOL / MA($period) × ${formatParam(level)}"
-            SignalMode.PINE -> "Pine · ${pineTitle.ifBlank { "#${pineIndex + 1}" }}"
+            SignalMode.PINE -> if (dynamic) "Pine · alert()" else "Pine · ${pineTitle.ifBlank { "#${pineIndex + 1}" }}"
             else -> mode.label
         }
     }
@@ -63,7 +64,7 @@ internal data class IndicatorSignal(
         if (gap) return true
         val kind = config.kind
         if (mode !in kind.signalModes() || !level.isFinite() || period !in 1..MAX_INDICATOR_PERIOD) return false
-        if (mode == SignalMode.PINE) return !config.pineSource.isNullOrBlank() && pineIndex >= 0
+        if (mode == SignalMode.PINE) return !config.pineSource.isNullOrBlank() && (pineIndex >= 0 || dynamic && hasDynamicAlerts(config.pineSource))
         if (line !in kind.lines.indices) return false
         return when (mode) {
             SignalMode.PAIR -> config.param("period").toInt() != period
@@ -76,6 +77,11 @@ internal data class IndicatorSignal(
     fun formatted(value: Double, decimals: Int): String =
         if (gap || config.kind.priceUnits && mode != SignalMode.PINE) formatFixed(value.roundToLong(), decimals)
         else formatParam(value)
+}
+
+internal fun hasDynamicAlerts(source: String): Boolean {
+    val code = source.replace(Regex("""//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""), " ")
+    return Regex("""\balert\s*\(""").containsMatchIn(code)
 }
 
 internal fun supportsAlertScript(source: String) =
@@ -106,6 +112,11 @@ internal class IndicatorMonitor {
     private var lastTime = Long.MIN_VALUE
     private var previousTick = 0L
     private var previousLive = false
+    private var previousOrdinal = 0L
+    var reading: AlertReading? = null
+        private set
+    var evaluated = false
+        private set
     private var pine: PineRealtimeSession? = null
     private val evaluator = AlertEvaluator()
     private var gap: Gap? = null
@@ -113,10 +124,12 @@ internal class IndicatorMonitor {
     var ready = false
         private set
 
-    fun observe(rule: AlertRule, spec: Instrument, history: List<Candle>, time: Long, price: Long, live: Boolean = true): AlertSample? {
-        val signal = checkNotNull(rule.signal)
+    fun observe(rule: AlertRule, spec: Instrument, history: List<Candle>, time: Long, price: Long, live: Boolean = true,
+        ordinal: Long = 0, calculations: AlertCalculations = AlertCalculations(), seedClose: Boolean = false): AlertSample? {
+        evaluated = false
+        val signal = rule.signal
         val width = rule.frame.millis
-        if (time <= lastTime) return null
+        if (time < lastTime || time == lastTime && ordinal <= previousOrdinal) return null
         lastTime = time
         val bar = time.floorDiv(width) * width
         val previous = forming
@@ -125,6 +138,7 @@ internal class IndicatorMonitor {
         if (fresh) {
             closed = null
             pine = null
+            reading = null
             evaluator.reset()
             ready = false
             lastPrice = null
@@ -139,9 +153,10 @@ internal class IndicatorMonitor {
         var hit: AlertSample? = null
         if (newBar && !fresh && closed != null) {
             val finished = checkNotNull(previous)
-            if (confirm) hit = evaluate(rule, spec, finished, previousTick, confirmed = true)?.takeIf { previousLive }
+            if (confirm) hit = evaluate(rule, spec, finished, previousTick, true, previousLive, previousOrdinal, calculations)
             closed = (closed.orEmpty() + finished).takeLast(MAX_BARS)
         }
+        if (signal == null && closed == null) closed = emptyList()
         if (closed == null || !ready && history.size > closed.orEmpty().size) {
             val prefix = history.takeLast(MAX_BARS + 1).filter { it.timeMs < bar }.takeLast(MAX_BARS)
             if (prefix.isEmpty() && closed == null) return null
@@ -151,35 +166,52 @@ internal class IndicatorMonitor {
                 evaluator.reset()
             }
         }
-        if (signal.gap && (prior == null || !ready)) gap = latestGap(closed.orEmpty())
+        if (seedClose && confirm && (previous == null || fresh) && closed.orEmpty().isNotEmpty()) {
+            val prefix = closed.orEmpty()
+            val last = prefix.last()
+            if (bar - last.timeMs == width && signal?.gap != true) {
+                evaluate(rule, spec, last, last.timeMs, true, false, 0, calculations, prefix.dropLast(1))
+            }
+        }
+        if (signal?.gap == true && (prior == null || !ready)) gap = latestGap(closed.orEmpty())
         forming = current
         previousTick = time
         previousLive = live && !fresh
-        if (!confirm) return evaluate(rule, spec, current, time, confirmed = false)?.takeIf { previousLive }
-        if (previous == null || fresh) ready = true
+        previousOrdinal = ordinal
+        if (!confirm) return evaluate(rule, spec, current, time, false, previousLive, ordinal, calculations)
+        if ((previous == null || fresh) && !evaluated) ready = true
         return hit
     }
 
-    private fun evaluate(rule: AlertRule, spec: Instrument, current: Candle, time: Long, confirmed: Boolean): AlertSample? {
-        val signal = checkNotNull(rule.signal)
-        val config = signal.config
-        val prefix = closed.orEmpty()
-        val bars = prefix + current
+    private fun evaluate(rule: AlertRule, spec: Instrument, current: Candle, time: Long, confirmed: Boolean,
+        live: Boolean, ordinal: Long, calculations: AlertCalculations, prefix: List<Candle> = closed.orEmpty()): AlertSample? {
+        evaluated = true
         val price = current.close
         val previousPrice = lastPrice
         lastPrice = price
-        fun test(value: Double, threshold: Double): AlertSample? {
+        fun test(value: Double, threshold: Double, high: Double = threshold): AlertSample? {
             ready = value.isFinite() && threshold.isFinite()
-            if (!ready) { evaluator.reset(); return null }
-            return evaluator.observe(rule, AlertSample(time, price, AlertBounds(threshold), current.timeMs, value),
-                confirmed = confirmed)
+            if (!ready) { evaluator.reset(); reading = null; return null }
+            val sample = AlertSample(time, price, AlertBounds(threshold, high), current.timeMs, value,
+                live = live, ordinal = ordinal)
+            val hit = evaluator.observe(rule, sample, confirmed = confirmed)
+            val state = when (rule.condition) {
+                AlertCondition.ABOVE -> value > threshold
+                AlertCondition.BELOW -> value < threshold
+                else -> null
+            }
+            reading = AlertReading(sample, state ?: (hit != null), state == null)
+            return hit
         }
+        val signal = rule.signal ?: return test(price.toDouble(), rule.price.toDouble(), (rule.upper ?: rule.price).toDouble())
+        val config = signal.config
+        val bars = prefix + current
         when (signal.mode) {
             SignalMode.PINE -> {
                 val session = pine ?: run {
                     val source = checkNotNull(config.pineSource)
                     require(supportsAlertScript(source))
-                    val script = compilePine(source)
+                    val script = calculations.compile(source)
                     require(!script.usesFootprint && !script.usesChartViewport &&
                         (script.declaredTimeframe == null || script.declaredTimeframe == PineResolution.fromChart(rule.frame)))
                     PineRealtimeSession(script, spec, rule.frame, 0xFF363A45.toInt(), -1, config.pineInputs)
@@ -192,6 +224,9 @@ internal class IndicatorMonitor {
             }
             SignalMode.GAP_ENTER, SignalMode.GAP_FILL -> {
                 ready = prefix.size >= 3
+                val observation = AlertSample(time, price, AlertBounds(price.toDouble()), current.timeMs,
+                    live = live, ordinal = ordinal)
+                reading = if (ready) AlertReading(observation, false, true) else null
                 val zone = gap ?: return null
                 val low = minOf(zone.near, zone.far)
                 val high = maxOf(zone.near, zone.far)
@@ -200,8 +235,8 @@ internal class IndicatorMonitor {
                 val matches = if (signal.mode == SignalMode.GAP_FILL) filled else
                     price in low..high && previousPrice != null && previousPrice !in low..high
                 if (!matches || previousPrice == null) return null
-                val sample = AlertSample(time, price, AlertBounds(low.toDouble(), high.toDouble()), current.timeMs,
-                    price.toDouble(), zone.time)
+                val sample = observation.copy(bounds = AlertBounds(low.toDouble(), high.toDouble()), key = zone.time)
+                reading = AlertReading(sample, live, true)
                 return sample.takeIf { rule.canFire(it) }
             }
             SignalMode.VOLUME -> {
@@ -210,13 +245,13 @@ internal class IndicatorMonitor {
                 return test(current.volume?.takeIf { it >= 0 }?.toDouble() ?: Double.NaN, mean * signal.level)
             }
             else -> {
-                val lines = computeIndicator(config, bars)
+                val lines = calculations.lines(rule, config, bars)
                 val selected = lines[signal.line].values.last()
                 return when (signal.mode) {
                     SignalMode.PRICE -> test(price.toDouble(), selected)
                     SignalMode.LEVEL -> test(selected, signal.level * if (config.kind.priceUnits) 10.0.pow(rule.decimals) else 1.0)
                     SignalMode.LINES -> test(selected, lines[signal.other].values.last())
-                    SignalMode.PAIR -> test(selected, computeIndicator(config.copy(params = mapOf("period" to signal.period.toDouble())),
+                    SignalMode.PAIR -> test(selected, calculations.lines(rule, config.copy(params = mapOf("period" to signal.period.toDouble())),
                         bars).first().values.last())
                     else -> error("Unknown indicator comparison")
                 }

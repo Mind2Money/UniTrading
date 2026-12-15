@@ -136,7 +136,10 @@ private fun ChartIndicatorLegend(configs: List<IndicatorConfig>, computed: List<
                         val supported = remember(config.pineSource) {
                             config.pineSource?.let { com.unitrading.app.supportsAlertScript(it) } == true
                         }
-                        val allowed = config.kind != IndicatorKind.PINE || alerts.isNotEmpty() && supported
+                        val dynamic = remember(config.pineSource) {
+                            config.pineSource?.let { com.unitrading.app.hasDynamicAlerts(it) } == true
+                        }
+                        val allowed = config.kind != IndicatorKind.PINE || (alerts.isNotEmpty() || dynamic) && supported
                         ActionIcon(AppIcons.Notifications, "创建指标警报", "indicator-row-alert-${config.id}", controls,
                             enabled = allowed, iconSize = 17.dp) { create(config, alerts.map { it.title to it.message }) }
                     }

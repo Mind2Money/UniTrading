@@ -9,6 +9,42 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
     // Local market alerts
     addLabels("""
 警报|Alerts
+全部满足 AND|All (AND)
+任一满足 OR|Any (OR)
+组合条件|Combined conditions
+添加条件|Add condition
+编辑条件|Edit condition
+请检查组合条件|Check the combined conditions.
+按最短周期判断，较长周期只使用已收盘的 K 线。|The shortest interval drives evaluation. Longer intervals use confirmed bars.
+全部条件同时满足才提醒。穿越信号在所属周期内有效，匹配后消耗。|All conditions must match. A crossing can be used once within its interval.
+任一条件触发即可提醒。同一笔行情只发送一次。|Any match can trigger. One notification per update.
+同一警报内的条件使用相同品种和价格来源。|Conditions share the symbol and price source.
+运行详情|Monitor details
+最后行情|Last quote
+最后计算|Last calculation
+已过滤重复或乱序行情|Duplicates or old updates filtered
+行情静默|No recent quotes
+部分条件待数据|Some inputs pending
+超过两分钟没有新报价，可能休市或行情中断。|No new quotes for two minutes. The market may be closed or the feed interrupted.
+请检查行情连接、合约映射和数据权限。|Check the connection, contract mapping and market data access.
+请检查脚本、参数和当前周期是否受支持。|Check whether the script, inputs and interval are supported.
+等待历史数据、成交量或下一次收盘确认。|Waiting for history, volume or a confirmed close.
+满足|Met
+未满足|Unmet
+等待数据|Waiting for data
+价格超出目标品种支持的范围。|Price out of range for this symbol.
+价格会按目标品种的最小跳动单位取整，请核对。|Review prices rounded to the new symbol's tick size.
+警报模板|Alert templates
+套用后先检查品种、价格和通知渠道，保存后才启动监控。|Check the symbol, prices and notification channels before saving to start monitoring.
+在警报列表选择「存为模板」，即可在其他品种使用。|Choose Save template on a rule to reuse it on another symbol.
+套用到当前品种|Use on this symbol
+删除这份模板？|Delete this template?
+模板已保存|Template saved
+存为模板|Save template
+脚本消息|Script message
+满足的条件|Matched conditions
+alert() · 动态消息|alert() · Dynamic message
+默认按脚本频率发送。可用自定义消息中的脚本消息变量引用实时内容。|Uses the frequency in the script by default. Add the script message variable for dynamic text.
 价格与指标线|Price vs indicator
 两条均线|Two moving averages
 指标与数值|Indicator vs value

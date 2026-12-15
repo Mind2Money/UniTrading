@@ -36,6 +36,7 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
     var configuring by remember { mutableStateOf<AlertChannel?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var editingPart by remember { mutableStateOf<Int?>(null) }
     val language = LocalLanguage.current
     val linked = rule.drawing
     val editing = controller.book.value.rules.any { it.id == initial.id }
@@ -47,7 +48,8 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
         val next = rule.copy(name = rule.name.trim(), price = low ?: initial.price,
             upper = if (linked == null && rule.signal == null && rule.condition.zone) parseFixed(upper, rule.decimals) else null,
             cooldownSeconds = if (rule.frequency == AlertFrequency.ONCE) 0 else cooldown.toIntOrNull() ?: -1,
-            expires = end, firedAt = null, firedBar = null, firedKey = null, enabled = true)
+            expires = end, firedAt = null, firedBar = null, firedKey = null, enabled = true,
+            firedOrdinal = 0, scriptOnceBar = null, firedGaps = emptyMap())
         next.validation()?.let { error = it; return }
         saving = true
         scope.launch {
@@ -71,6 +73,21 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
     val scroll = rememberScrollState()
     configuring?.let { channel ->
         AlertChannelSettings(controller, initialChannel = channel) { configuring = null; error = null }
+        return
+    }
+    editingPart?.let { index ->
+        val initialPart = rule.additional.getOrNull(index)
+        val part = initialPart ?: AlertClause(rule.frame, AlertCondition.ABOVE,
+            parseFixed(price, rule.decimals) ?: initial.price)
+        val seed = part.asRule(rule).fresh().copy(name = rule.symbol, frequency = AlertFrequency.BAR,
+            cooldownSeconds = 0, channels = setOf(AlertChannel.POPUP), template = "")
+        AlertPartEditor(seed, initialPart == null, save = { value ->
+            rule = rule.copy(additional = rule.additional.toMutableList().apply {
+                if (initialPart == null) add(value) else set(index, value)
+            })
+            error = null
+            editingPart = null
+        }, cancel = { editingPart = null })
         return
     }
     @Composable fun conditions(modifier: Modifier) {
@@ -122,6 +139,8 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
                     }
                 }
             }
+            if (linked == null && rule.signal?.dynamic != true)
+                CombinationControls(rule, { editingPart = it }) { rule = it; error = null }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 AlertSelect("触发频率", "alert-frequency", rule.frequency, AlertFrequency.entries, { it.label }, Modifier.weight(1f)) {
                     rule = rule.copy(frequency = it)
@@ -207,7 +226,8 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
                             color = c.Accent, style = MaterialTheme.typography.labelLarge)
                         DropdownMenu(tokens, { tokens = false }) {
                             listOf("ticker" to "商品代码", "interval" to "周期", "condition" to "触发条件",
-                                "alert_price" to "目标价格", "close" to "触发价格", "time" to "时间", "value" to "指标值").forEach { (token, label) ->
+                                "alert_price" to "目标价格", "close" to "触发价格", "time" to "时间", "value" to "指标值",
+                                "message" to "脚本消息", "matched" to "满足的条件").forEach { (token, label) ->
                                 val value = "{{$token}}"
                                 DropdownMenuItem({ Text(language.render(label) + "   " + value) }, {
                                     tokens = false
