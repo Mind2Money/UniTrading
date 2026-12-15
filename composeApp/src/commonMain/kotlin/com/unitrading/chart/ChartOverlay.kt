@@ -124,9 +124,11 @@ internal fun ChartToolbar(
     chartStyleControl: @Composable () -> Unit = {},
     additionalControls: @Composable () -> Unit = {},
     singleRow: Boolean = false,
+    onAlerts: (() -> Unit)? = null,
 ) {
-    val controls: @Composable () -> Unit = {
-        SymbolChip(instrument, instruments, onSymbol)
+    val controls: @Composable (Boolean) -> Unit = { narrow ->
+        SymbolChip(instrument, instruments, onSymbol, showSearch = !narrow)
+        onAlerts?.let { com.unitrading.ui.AlertButton(it) }
         IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow)
         indicators?.let { IndicatorChip(it, compact) }
         if (layers.isNotEmpty()) LayerMenu(layers, compact)
@@ -136,10 +138,14 @@ internal fun ChartToolbar(
     val toolbar = modifier.guideAnchor(GuideTarget.CHART)
     if (compact || singleRow) Row(toolbar.height(48.dp).padding(start = 8.dp, end = 4.dp).testTag("chart-toolbar"),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) { controls() }
+        BoxWithConstraints(Modifier.weight(1f)) {
+            // Keep the default interval menu in reach on small phones. The symbol itself still opens search.
+            val narrow = onAlerts != null && maxWidth < 340.dp
+            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (narrow) 1.dp else 8.dp)) { controls(narrow) }
+        }
         trailing()
-    } else FlowRow(toolbar.testTag("chart-toolbar"), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { controls() }
+    } else FlowRow(toolbar.testTag("chart-toolbar"), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { controls(false) }
 }
 
 /** Chart control chip; it stays legible when it floats over the candles. */
@@ -186,14 +192,14 @@ private fun LayerMenu(layers: List<ChartToggle>, compact: Boolean) {
 
 /** Current symbol with a menu over the market page's watch list, in its order. */
 @Composable
-private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, onSymbol: (String) -> Unit) {
+private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, onSymbol: (String) -> Unit, showSearch: Boolean) {
     val language = LocalLanguage.current
     val colors = TradingColors
     val type = MaterialTheme.typography
     var expanded by remember { mutableStateOf(false) }
     var query by remember(expanded) { mutableStateOf("") }
     Box {
-        ToolbarChip(instrument.symbol, { expanded = true }, "chart-symbol", Modifier.semantics { contentDescription = language.render("选择品种") }, trailing = AppIcons.Search)
+        ToolbarChip(instrument.symbol, { expanded = true }, "chart-symbol", Modifier.semantics { contentDescription = language.render("选择品种") }, trailing = if (showSearch) AppIcons.Search else null)
         DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 240.dp, max = 320.dp)) {
             MenuTextField(query, { query = it }, "筛选自选品种", "symbol-filter", Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
             val matches = instruments.filter { it.symbol.contains(query, true) || it.name.contains(query, true) }

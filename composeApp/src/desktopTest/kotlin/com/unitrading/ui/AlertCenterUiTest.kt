@@ -75,6 +75,29 @@ class AlertCenterUiTest {
         assertTrue(broker.placed.isEmpty())
     }
 
+    @Test fun priceStepsAndMessageSurviveChannelConfiguration() {
+        show()
+        tap("open-alerts")
+        tap("alert-new")
+        node("alert-price").performTextReplacement("5500.00")
+        tap("alert-price-plus")
+        node("alert-price").assertTextEquals("5500.25")
+        tap("alert-price-minus")
+        node("alert-price").assertTextEquals("5500.00")
+        tap("alert-tokens")
+        tap("alert-token-ticker")
+        node("alert-message").assertTextEquals("{{ticker}}")
+        tap("alert-channel-TELEGRAM")
+        tap("alert-configure")
+        node("channel-bot").assertExists()
+        tap("channels-cancel")
+        node("alert-channel-TELEGRAM").assertIsOn()
+        node("alert-message").assertTextEquals("{{ticker}}")
+        node("alert-price").assertTextEquals("5500.00")
+        node("alert-save").assertIsDisplayed()
+        assertTrue(list().isEmpty())
+    }
+
     @Test fun chartAndDrawingMenusUseTheRightTarget() {
         show()
         val chart = node("trading-chart")
@@ -106,7 +129,7 @@ class AlertCenterUiTest {
         tap("alert-settings")
         node("channel-smtp-host").assertExists()
         for (channel in listOf("TELEGRAM", "NTFY", "SYSTEM", "WEBHOOK")) {
-            tap("channel-type")
+            if (compose.onAllNodesWithTag("channel-type").fetchSemanticsNodes().isNotEmpty()) tap("channel-type")
             tap("channel-type-$channel")
         }
         node("channel-webhook").performTextReplacement("http://invalid.example")

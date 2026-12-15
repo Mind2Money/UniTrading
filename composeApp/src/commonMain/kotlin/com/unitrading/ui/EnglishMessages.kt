@@ -9,6 +9,24 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
     // Local market alerts
     addLabels("""
 警报|Alerts
+触发规则|Trigger rules
+输入警报名称|Enter an alert name
+增加一个最小跳动|Increase by one tick
+减少一个最小跳动|Decrease by one tick
+外部通知|External notifications
+留空使用默认警报消息|Leave blank for the default message
+插入变量|Insert variable
+触发价格|Trigger price
+为当前品种设置价格警报，或从图表上的绘图菜单创建警报。|Set a price alert for this symbol, or select a drawing on the chart to attach an alert.
+警报触发后，可在这里查看时间、消息和发送结果。|Trigger times, messages and delivery results will appear here.
+所有警报共用此设备的渠道配置|Settings apply to all alerts on this device
+已填写|Configured
+测试只发送示例数据|Tests send sample data only
+本机加密存储|Stored securely on this device
+清除配置|Clear settings
+登录名（可选）|Username (optional)
+默认使用发件邮箱|Defaults to the sender address
+邮件通知|Email notifications
 显示主窗口|Show main window
 最小化到托盘|Minimize to tray
 创建价格警报|Create price alert

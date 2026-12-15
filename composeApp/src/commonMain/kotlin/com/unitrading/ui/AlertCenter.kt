@@ -1,7 +1,18 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.*
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,7 +27,6 @@ import com.unitrading.broker.*
 import com.unitrading.chart.drawing.Drawing
 import com.unitrading.chart.drawing.DrawingTool
 import com.unitrading.ui.LocalizedText as Text
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToLong
@@ -50,30 +60,6 @@ internal fun AlertNotice(controller: AlertController) {
 }
 
 @Composable
-internal fun AlertHint(text: String, error: Boolean = false) {
-    Text(text, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodySmall)
-}
-
-@Composable
-internal fun <T> AlertSelect(title: String, tag: String, selected: T, items: List<T>, label: (T) -> String, choose: (T) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton({ expanded = true }, Modifier.fillMaxWidth().testTag(tag), shape = MaterialTheme.shapes.small) {
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-            Text(label(selected))
-            Icon(AppIcons.ChevronRight, null, Modifier.size(18.dp))
-        }
-        DropdownMenu(expanded, { expanded = false }) {
-            items.forEach { option ->
-                DropdownMenuItem({ Text(label(option)) }, onClick = { choose(option); expanded = false },
-                    modifier = Modifier.testTag("$tag-$option"))
-            }
-        }
-    }
-}
-
-@Composable
 internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player: TradeSoundPlayer, dismiss: () -> Unit) {
     var editor by remember(entry) { mutableStateOf(if (entry.price != null || entry.drawing != null) entry.newRule() else null) }
     var channels by remember { mutableStateOf(false) }
@@ -100,43 +86,71 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
             } }, Modifier.testTag("alert-confirm-remove")) { Text("确认") } },
             dismissButton = { TextButton({ removing = null }) { Text("取消") } })
     }
-    FormDialog("警报", "新建警报", true, { editor = entry.newRule() }, dismiss, "alert-center", "alert-close", "alert-new") {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(!history, { history = false }, { Text("警报列表") }, Modifier.testTag("alert-list"))
-            FilterChip(history, { history = true }, { Text("触发历史") }, Modifier.testTag("alert-history"))
-            TextButton({ channels = true }, Modifier.testTag("alert-settings")) { Text("通知渠道") }
-        }
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Text("${entry.spec.symbol} · ${language.render(entry.frame.label)}", style = MaterialTheme.typography.titleMedium)
-            AlertHint("本机运行，退出应用、休眠或行情断开后停止监控。")
-            controller.storageError.collectAsState().value?.let { AlertHint(it, true) }
-        }
-        if (history) {
-            if (book.history.isEmpty()) Text("暂无触发记录", Modifier.padding(16.dp))
-            else TextButton({ removing = "" }, Modifier.padding(horizontal = 8.dp).testTag("alert-clear")) { Text("清空历史") }
-            LazyColumn(Modifier.weight(1f).testTag("alert-events"), contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(book.history, key = { it.id }) { record ->
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(record.title, style = MaterialTheme.typography.titleSmall)
-                            AlertHint(alertTime(record.time))
-                            Text(record.message, style = MaterialTheme.typography.bodyMedium)
-                            record.results.forEach { (channel, result) ->
-                                AlertHint(language.render(channel.label) + " · " + language.render(result), result !in setOf("已发送", "待发送"))
-                            }
-                        }
+    val c = TradingColors
+    val rowCount = if (history) book.history.size else book.rules.size
+    val add = { editor = entry.newRule() }
+    AlertShell("警报", AppIcons.Notifications, "alert-center", "alert-close", dismiss, 656.dp, 574.dp,
+        "${entry.spec.symbol}  ·  ${language.render(entry.frame.label)}", action = {
+            if (book.rules.isNotEmpty() || history) AlertAction("新建警报", "alert-new", AppIcons.Add, click = add)
+        }) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            @Composable fun tab(label: String, tag: String, count: Int, past: Boolean) {
+                val active = history == past
+                val color = if (active) c.Accent else c.Muted
+                Column(Modifier.testTag(tag).selectable(active, role = Role.Tab) { history = past }.drawBehind {
+                    if (active) drawLine(color, Offset(0f, size.height - 1.dp.toPx()), Offset(size.width, size.height - 1.dp.toPx()), 2.dp.toPx())
+                }) {
+                    Row(Modifier.height(48.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text(label, fontWeight = FontWeight.SemiBold, color = color, fontSize = 14.sp)
+                        if (count > 0) Text(count.toString(), Modifier.background(color.copy(alpha = .12f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 6.dp, vertical = 1.dp), color = color, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
-        } else {
-            if (book.rules.isEmpty()) Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("暂无警报", style = MaterialTheme.typography.titleMedium)
-                AlertHint("点「新建警报」监控当前品种。也可在图表上右键或长按价格、水平线、趋势线、射线或矩形创建警报。")
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                tab("警报列表", "alert-list", book.rules.size, false)
+                tab("触发历史", "alert-history", book.history.size, true)
             }
-            LazyColumn(Modifier.weight(1f).testTag("alert-rules"), contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton({ channels = true }, Modifier.testTag("alert-settings"), shape = AlertShape) {
+                Icon(AppIcons.Tune, null, Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("通知渠道")
+            }
+        }
+        HorizontalDivider(color = alertBorder)
+        controller.storageError.collectAsState().value?.let { AlertNote(it, true, Modifier.padding(12.dp)) }
+        if (rowCount == 0) {
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                AlertEmptyState(history, compact = maxHeight < 280.dp, add)
+            }
+        } else if (history) {
+            LazyColumn(Modifier.weight(1f).testTag("alert-events"), contentPadding = PaddingValues(horizontal = 20.dp)) {
+                items(book.history, key = { it.id }) { record ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(record.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            AlertLabel(alertTime(record.time))
+                        }
+                        Text(record.message, style = MaterialTheme.typography.bodyMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            record.results.forEach { (channel, result) ->
+                                StatusBadge(language.render(channel.label) + " · " + language.render(result), when (result) {
+                                    "已发送" -> c.Profit
+                                    "待发送" -> c.Muted
+                                    else -> c.Loss
+                                })
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = alertBorder)
+                }
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f).testTag("alert-rules"), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(book.rules, key = { it.id }) { rule ->
                     val expired = rule.expires?.let { it <= now } == true
                     val status = when {
@@ -145,148 +159,79 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                         !rule.enabled -> "已暂停"
                         else -> states[rule.id] ?: "等待行情"
                     }
-                    Card(Modifier.fillMaxWidth().testTag("alert-rule-${rule.id}")) {
-                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(rule.name, style = MaterialTheme.typography.titleMedium)
-                            Text(status, color = if (status == "监控中") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelLarge, modifier = Modifier.testTag("alert-state-${rule.id}"))
-                            val level = rule.drawing?.let { language.render(it.tool.label) } ?: (formatFixed(rule.price, rule.decimals) +
-                                (rule.upper?.let { " – " + formatFixed(it, rule.decimals) } ?: ""))
-                            Text(listOf(rule.symbol, language.render(rule.frame.label), language.render(rule.condition.label), level).joinToString(" · "))
-                            AlertHint(rule.feed + " · " + language.render(rule.frequency.label))
-                            AlertHint(rule.channels.joinToString(" · ") { language.render(it.label) })
-                            rule.firedAt?.let { AlertHint(language.render("最近触发") + "  " + alertTime(it)) }
-                            rule.expires?.let { AlertHint(language.render("到期时间") + "  " + alertTime(it)) }
-                            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                                TextButton({ scope.launch { controller.toggle(rule.id) } }, Modifier.testTag("alert-toggle-${rule.id}"), enabled = !expired) {
-                                    Text(if (rule.enabled) "暂停" else "重新启用")
-                                }
-                                TextButton({ editor = rule }, Modifier.testTag("alert-edit-${rule.id}")) { Text("编辑") }
-                                TextButton({ removing = rule.id }, Modifier.testTag("alert-delete-${rule.id}")) { Text("删除") }
+                    val level = rule.drawing?.let { language.render(it.tool.label) } ?: (formatFixed(rule.price, rule.decimals) +
+                        (rule.upper?.let { " – " + formatFixed(it, rule.decimals) } ?: ""))
+                    Column(Modifier.fillMaxWidth().testTag("alert-rule-${rule.id}").background(alertFill, AlertShape)
+                        .border(1.dp, alertBorder, AlertShape).padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(rule.name, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            StatusBadge(status, when (status) {
+                                "监控中" -> c.Profit
+                                "已触发" -> c.Accent
+                                "绘图不存在或不可用" -> c.Loss
+                                else -> c.Muted
+                            }, Modifier.testTag("alert-state-${rule.id}").widthIn(max = 150.dp))
+                        }
+                        Text(listOf(rule.symbol, language.render(rule.frame.label), language.render(rule.condition.label) + "  " + level)
+                            .joinToString("  ·  "), color = c.Accent, style = MaterialTheme.typography.bodyMedium)
+                        AlertLabel(rule.feed + "  ·  " + language.render(rule.frequency.label))
+                        rule.firedAt?.let { AlertLabel(language.render("最近触发") + "  " + alertTime(it)) }
+                        rule.expires?.let { AlertLabel(language.render("到期时间") + "  " + alertTime(it)) }
+                        HorizontalDivider(Modifier.padding(top = 4.dp), color = alertBorder)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                rule.channels.forEach { Icon(it.glyph, it.label, Modifier.size(17.dp), c.Muted) }
                             }
+                            ActionIcon(if (rule.enabled) AppIcons.Pause else AppIcons.PlayArrow, if (rule.enabled) "暂停" else "重新启用",
+                                "alert-toggle-${rule.id}", enabled = !expired, iconSize = 19.dp) { scope.launch { controller.toggle(rule.id) } }
+                            ActionIcon(AppIcons.Edit, "编辑", "alert-edit-${rule.id}", iconSize = 18.dp) { editor = rule }
+                            ActionIcon(AppIcons.Delete, "删除", "alert-delete-${rule.id}", tint = c.Muted, iconSize = 18.dp) { removing = rule.id }
                         }
                     }
                 }
+            }
+        }
+        HorizontalDivider(color = alertBorder)
+        Row(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            AlertNote("本机运行，退出应用、休眠或行情断开后停止监控。", modifier = Modifier.weight(1f))
+            if (history && rowCount > 0) TextButton({ removing = "" }, Modifier.testTag("alert-clear")) {
+                Text("清空历史", color = c.Loss)
             }
         }
     }
 }
 
 @Composable
-private fun AlertEditor(controller: AlertController, initial: AlertRule, player: TradeSoundPlayer, onSaved: () -> Unit, cancel: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var rule by remember(initial.id) { mutableStateOf(initial) }
-    var price by remember { mutableStateOf(formatFixed(initial.price, initial.decimals)) }
-    var upper by remember { mutableStateOf(initial.upper?.let { formatFixed(it, initial.decimals) }.orEmpty()) }
-    var cooldown by remember { mutableStateOf(initial.cooldownSeconds.toString()) }
-    var hours by remember { mutableIntStateOf(if (rule.expires != null) -1 else 0) }
-    var configuring by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    val language = LocalLanguage.current
-    val linked = rule.drawing
-    val editing = controller.book.value.rules.any { it.id == initial.id }
-    fun save() {
-        val low = parseFixed(price, rule.decimals)
-        if (low == null && linked == null) { error = "请检查价格和小数位数"; return }
-        val end = if (hours < 0) initial.expires else if (hours == 0) null else alertNow() + hours * 3_600_000L
-        if (end != null && end <= alertNow()) { error = "请重新选择有效期"; return }
-        val next = rule.copy(name = rule.name.trim(), price = low ?: initial.price,
-            upper = if (linked == null && rule.condition.zone) parseFixed(upper, rule.decimals) else null,
-            cooldownSeconds = if (rule.frequency == AlertFrequency.ONCE) 0 else cooldown.toIntOrNull() ?: -1,
-            expires = end, firedAt = null, firedBar = null, enabled = true)
-        next.validation()?.let { error = it; return }
-        saving = true
-        scope.launch {
-            try {
-                val remote = next.channels.filter { it.remote }
-                if (remote.isNotEmpty()) {
-                    val settings = controller.loadDestinations()
-                    if (remote.any { !settings.valid(it, controller.platform?.startTls == true) }) {
-                        error = "请先配置所选通知渠道"
-                        return@launch
-                    }
+private fun AlertEmptyState(history: Boolean, compact: Boolean, add: () -> Unit) {
+    val c = TradingColors
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(if (compact) 8.dp else 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        if (!compact) {
+            Box(contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(168.dp, 72.dp)) {
+                    val y = size.height / 2
+                    drawLine(c.Accent.copy(alpha = .45f), Offset(0f, y), Offset(size.width, y), 1.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())))
+                    drawCircle(c.Accent.copy(alpha = .07f), y)
+                    drawCircle(c.Surface, y * .82f)
+                    drawCircle(c.Accent.copy(alpha = .14f), y * .82f)
                 }
-                if (controller.save(next)) onSaved() else error = "警报保存失败，请检查本机存储"
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { error = "无法读取通知渠道" }
-            finally { saving = false }
+                Icon(if (history) AppIcons.History else AppIcons.Notifications, null, Modifier.size(29.dp), c.Accent)
+            }
+            Spacer(Modifier.height(14.dp))
         }
-    }
-    FormDialog(if (editing) "编辑警报" else "创建警报", "保存并启用", !saving, ::save, cancel, "alert-editor", "alert-cancel",
-        "alert-save", dismissEnabled = !saving) {
-        error?.let { Box(Modifier.padding(12.dp).testTag("alert-error")) { AlertHint(it, true) } }
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(rule.symbol + " · " + language.render(rule.frame.label), style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(rule.name, { rule = rule.copy(name = it.take(80)) }, Modifier.fillMaxWidth().testTag("alert-name"),
-                label = { Text("警报名称") }, singleLine = true)
-            AlertSelect("价格来源", "alert-source", rule.source, AlertPrice.entries, { it.label }) { rule = rule.copy(source = it) }
-            val choices = AlertCondition.entries.filter { linked == null || it.zone == (linked.tool == DrawingTool.RECTANGLE) }
-            AlertSelect("触发条件", "alert-condition", rule.condition, choices, { it.label }) { rule = rule.copy(condition = it) }
-            if (linked == null) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(price, { price = it }, Modifier.weight(1f).testTag("alert-price"), singleLine = true,
-                        label = { Text(if (rule.condition.zone) "区间下限" else "目标价格") })
-                    if (rule.condition.zone) OutlinedTextField(upper, { upper = it }, Modifier.weight(1f).testTag("alert-upper"),
-                        label = { Text("区间上限") }, singleLine = true)
-                }
-                AlertSelect("周期", "alert-frame", rule.frame, (listOf(initial.frame) + Timeframe.presets).distinct(), { it.label }) {
-                    rule = rule.copy(frame = it)
-                }
-            } else {
-                Text(linked.tool.label)
-                AlertHint("警报跟随原绘图，删除绘图后将停止触发。")
-                if (linked.tool in listOf(DrawingTool.TREND_LINE, DrawingTool.INFO_LINE, DrawingTool.RECTANGLE)) {
-                    AlertCheck("向右延展监控", "alert-extend", rule.extend) { rule = rule.copy(extend = it) }
-                }
-            }
-            AlertSelect("触发频率", "alert-frequency", rule.frequency, AlertFrequency.entries, { it.label }) {
-                rule = rule.copy(frequency = it)
-                if (it == AlertFrequency.INTERVAL && cooldown == "0") cooldown = "60"
-            }
-            if (rule.frequency == AlertFrequency.CLOSE) AlertHint("收到下一周期报价后，用上一周期最后一笔已接收报价确认。")
-            if (rule.frequency != AlertFrequency.ONCE) OutlinedTextField(cooldown, { cooldown = it.filter(Char::isDigit).take(5) },
-                Modifier.fillMaxWidth().testTag("alert-cooldown"), label = { Text("冷却时间（秒）") }, singleLine = true)
-            val options = if (initial.expires != null) listOf(-1, 0, 1, 24, 168, 720) else listOf(0, 1, 24, 168, 720)
-            AlertSelect("有效期", "alert-expiry", hours, options, { when (it) {
-                -1 -> alertTime(initial.expires!!); 0 -> "永久有效"; 1 -> "1小时"; 24 -> "1天"; 168 -> "7天"; else -> "30天"
-            } }) { hours = it }
-            HorizontalDivider()
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("通知方式", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                TextButton({ configuring = true }, Modifier.testTag("alert-configure")) { Text("配置渠道") }
-            }
-            AlertChannel.entries.chunked(2).forEach { pair ->
-                Row(Modifier.fillMaxWidth()) { pair.forEach { channel ->
-                    Box(Modifier.weight(1f)) {
-                        AlertCheck(channel.label, "alert-channel-$channel", channel in rule.channels) { on ->
-                            rule = rule.copy(channels = if (on) rule.channels + channel else rule.channels - channel)
-                        }
-                    }
-                } }
-            }
-            if (AlertChannel.SOUND in rule.channels) {
-                AlertSelect("提示音", "alert-tone", rule.tone, AlertTone.entries, { it.label }) { rule = rule.copy(tone = it) }
-                TextButton({ scope.launch {
-                    try { player.play(rule.tone.path) } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { error = "无法播放提示音" }
-                } }, Modifier.testTag("alert-preview-sound")) { Text("试听") }
-            }
-            OutlinedTextField(rule.template, { rule = rule.copy(template = it.take(1000)) }, Modifier.fillMaxWidth().testTag("alert-message"),
-                label = { Text("自定义消息（可选）") }, minLines = 2, maxLines = 5)
-            AlertHint("{{ticker}}  {{interval}}  {{condition}}  {{alert_price}}  {{close}}  {{time}}")
-            if (rule.channels.any { it.remote }) AlertHint("触发后将向所选渠道发送警报内容，请勿在消息中填写密码或交易凭据。")
+        Text(if (history) "暂无触发记录" else "暂无警报", style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold)
+        if (!compact || history) {
+            Text(if (history) "警报触发后，可在这里查看时间、消息和发送结果。" else "为当前品种设置价格警报，或从图表上的绘图菜单创建警报。",
+                Modifier.widthIn(max = 340.dp).padding(top = 6.dp), color = c.Muted,
+                textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
         }
-    }
-    if (configuring) AlertChannelSettings(controller) { configuring = false }
-}
-
-@Composable
-internal fun AlertCheck(label: String, tag: String, on: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 42.dp).testTag(tag).toggleable(value = on, onValueChange = change),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Checkbox(on, null)
-        Text(label, style = MaterialTheme.typography.bodyMedium)
+        if (!history) {
+            Spacer(Modifier.height(if (compact) 8.dp else 20.dp))
+            AlertAction("新建警报", "alert-new", AppIcons.Add, click = add)
+        }
     }
 }
