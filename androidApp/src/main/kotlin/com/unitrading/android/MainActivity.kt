@@ -19,6 +19,7 @@ import androidx.lifecycle.ViewModelProvider
 import com.unitrading.app.LicenseController
 import com.unitrading.app.ReleaseUpdater
 import com.unitrading.app.updateBlock
+import com.unitrading.app.AlertMail
 import com.unitrading.app.TradingRuntime
 import com.unitrading.app.SnapshotStore
 import com.unitrading.app.jvmReplayCache
@@ -69,15 +70,18 @@ class MainActivity : ComponentActivity() {
 
 class TradingRuntimeModel(application: Application) : AndroidViewModel(application) {
     private val replayDirectory = File(application.filesDir, "replay-candles-v1")
+    val notifier = LivePnlNotifier(application)
+    private val alerts = com.unitrading.app.AlertPlatform(
+        AndroidCredentialStore(application, "alert-channels.enc", "unitrading.alert.channels.v1"),
+        ::AlertMail, true, notifier::alert,
+    )
     val runtime = TradingRuntime(AndroidSnapshotStore(File(application.filesDir, "demo-v1")),
-        credentialStore = AndroidCredentialStore(application),
+        credentialStore = AndroidCredentialStore(application), alertPlatform = alerts,
         replayStore = jvmReplayCache(replayDirectory, AndroidSnapshotStore(replayDirectory))).apply {
         useBundledAndroidReplay(application.assets)
     }
     /** Held here so the activation survives configuration changes; the gate keeps the trading UI closed until it is active. */
     val license = LicenseController(AndroidCredentialStore(application, AndroidCredentialStore.LICENSE_FILE, AndroidCredentialStore.LICENSE_KEY_ALIAS))
-    /** Live P&L notice; runs for the lifetime of the task and is cleared when the model is dropped. */
-    val notifier = LivePnlNotifier(application)
     /** Held here so a running download survives configuration changes. */
     val updates = ReleaseUpdater(application.packageManager.getPackageInfo(application.packageName, 0).versionName.orEmpty(), ApkUpdateTarget(application), blocked = { runtime.registry.updateBlock() })
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

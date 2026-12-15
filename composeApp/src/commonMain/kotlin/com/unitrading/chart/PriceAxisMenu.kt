@@ -20,10 +20,12 @@ internal fun PriceAxisMenu(
     onDismiss: () -> Unit,
     onChange: (PriceAxisSettings) -> Unit,
     onAuto: () -> Unit,
+    onAlert: (() -> Unit)? = null,
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, shape = RoundedCornerShape(8.dp)) {
         fun mark(selected: Boolean, label: String) = (if (selected) "✓  " else "     ") + label
         if (page == 0) {
+            if (onAlert != null) DropdownMenuItem(text = { Text("创建价格警报") }, onClick = { onDismiss(); onAlert() })
             DropdownMenuItem(text = { Text(mark(automatic, "自动适应屏幕")) }, onClick = onAuto)
             DropdownMenuItem(text = { Text(mark(settings.lockRatio, "锁定价格与 K 线比例")) }, onClick = { onChange(settings.copy(lockRatio = !settings.lockRatio)) })
             DropdownMenuItem(text = { Text(mark(settings.chartOnly, "仅缩放价格图表")) }, onClick = { onChange(settings.copy(chartOnly = !settings.chartOnly)) })

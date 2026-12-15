@@ -1,11 +1,13 @@
 import Foundation
+import Network
+import UserNotifications
 import Darwin
 import UIKit
 import WebKit
 import Security
 import UniTrading
 
-final class ApplePlatform: NSObject, NativeLoginPresenter, NativeCredentialStorage {
+final class ApplePlatform: NSObject, NativeLoginPresenter, NativeCredentialStorage, NativeAlertHost, UNUserNotificationCenterDelegate {
     let bridge = NativePlatformBridge()
     let livePnl = AppleLivePnl()
     weak var presentingController: UIViewController?
@@ -19,6 +21,32 @@ final class ApplePlatform: NSObject, NativeLoginPresenter, NativeCredentialStora
         bridge.storage = self
         bridge.licenseStorage = license
         bridge.livePnl = livePnl
+        bridge.alertStorage = KeychainCredentialStorage(SessionKeychain(service: "com.unitrading.alert.channels.v1", account: "channels"))
+        bridge.alertHost = self
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    func postNotice(title: String, body: String, result: NativeNoticeResult) {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert]) { allowed, _ in
+            guard allowed else { result.noticeFinished(accepted: false); return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) {
+                result.noticeFinished(accepted: $0 == nil)
+            }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list])
+    }
+
+    func openMail(hostname: String, port: Int32) -> NativeMailSocket? {
+        guard let number = UInt16(exactly: port), let destination = NWEndpoint.Port(rawValue: number) else { return nil }
+        return AppleAlertMail(host: hostname, port: destination)
     }
 
     func open(environment: String, script: String) {
@@ -255,3 +283,49 @@ enum NativePlatformSelfTest {
     }
 }
 #endif
+
+/// Used from the Kotlin IO dispatcher only. Network.framework performs hostname and certificate checks.
+private final class AppleAlertMail: NSObject, NativeMailSocket {
+    private let connection: NWConnection
+    private var pending = Data()
+    private let deadline = DispatchTime.now() + .seconds(23)
+
+    init(host: String, port: NWEndpoint.Port) {
+        connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tls)
+        super.init()
+        connection.start(queue: DispatchQueue(label: "com.unitrading.alert.smtp"))
+    }
+
+    func responseLine() -> String? {
+        while true {
+            if let end = pending.firstIndex(of: 10) {
+                let line = pending[..<end]
+                pending.removeSubrange(...end)
+                return String(decoding: line, as: UTF8.self).trimmingCharacters(in: .newlines)
+            }
+            guard pending.count < 2048 else { return nil }
+            let ready = DispatchSemaphore(value: 0)
+            var received: Data?
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 2048) { data, _, _, error in
+                if error == nil { received = data }
+                ready.signal()
+            }
+            guard ready.wait(timeout: min(deadline, .now() + .seconds(8))) == .success,
+                  let data = received, !data.isEmpty else { return nil }
+            pending.append(data)
+        }
+    }
+
+    func sendData(data: String) -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        var sent = false
+        connection.send(content: Data(data.utf8), completion: .contentProcessed { error in
+            sent = error == nil
+            done.signal()
+        })
+        return done.wait(timeout: min(deadline, .now() + .seconds(8))) == .success && sent
+    }
+
+    func negotiateTls() -> Bool { false } // Implicit TLS only.
+    func disconnectMail() { connection.cancel() }
+}

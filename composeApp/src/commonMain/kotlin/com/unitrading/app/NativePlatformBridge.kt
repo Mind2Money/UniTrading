@@ -26,7 +26,27 @@ interface NativeLivePnlPresenter {
     fun dismiss()
 }
 
+interface NativeNoticeResult {
+    fun noticeFinished(accepted: Boolean)
+}
+interface NativeAlertHost {
+    fun postNotice(title: String, body: String, result: NativeNoticeResult)
+    fun openMail(hostname: String, port: Int): NativeMailSocket?
+}
+
 class NativePlatformBridge {
+    var alertStorage: NativeCredentialStorage? = null
+    var alertHost: NativeAlertHost? = null
+    internal val alertPlatform = AlertPlatform(BridgedCredentialStore { alertStorage },
+        { host, port, upgrade -> if (upgrade) null else alertHost?.openMail(host, port) }, false) { title, body ->
+        val target = alertHost
+        if (target == null) false else suspendCancellableCoroutine { continuation ->
+            target.postNotice(title, body, object : NativeNoticeResult {
+                override fun noticeFinished(accepted: Boolean) { if (continuation.isActive) continuation.resume(accepted) }
+            })
+        }
+    }
+
     var englishInterface = false
     var presenter: NativeLoginPresenter? = null
     var storage: NativeCredentialStorage? = null

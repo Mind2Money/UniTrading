@@ -1,3 +1,15 @@
+# Unreleased
+
+## 简体中文
+
+- 新增本地价格、区间和画线警报，支持按次、按周期或自定义间隔触发，提供弹窗、独立提示音、系统通知和触发历史。支持系统托盘的桌面端可最小化到托盘继续监控。
+- 可按规则选用 SMTP 邮件、Telegram、ntfy 和 HTTPS Webhook，支持发送测试消息。警报需要设备保持运行并连接实时行情。详见[本地行情警报](local-alerts.md)。
+
+## English
+
+- Added local price, range and drawing alerts with configurable frequency, pop-ups, dedicated sounds, system notifications and trigger history. On supported desktops, minimize to the tray to keep monitoring.
+- Choose SMTP email, Telegram, ntfy or HTTPS webhooks per alert and test destinations before use. Alerts require the app to keep running with a live data connection.
+
 # v1.9.3
 
 ## 简体中文

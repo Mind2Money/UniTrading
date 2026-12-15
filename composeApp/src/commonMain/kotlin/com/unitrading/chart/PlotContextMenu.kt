@@ -121,7 +121,7 @@ internal fun BreakEvenMenuItem(modifier: Modifier, phone: Boolean, compact: Bool
 internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundredths: Long?, onDismiss: () -> Unit,
     onReset: () -> Unit, onLine: (() -> Unit)?, onOrder: (PlotOrder) -> Unit,
     stopRequiredForSizing: Boolean = false, attached: String? = null, desktopActions: PlotMenuActions? = null,
-    phone: Boolean = false, compact: Boolean = false, moveStopToEntry: (() -> Unit)? = null) {
+    phone: Boolean = false, compact: Boolean = false, moveStopToEntry: (() -> Unit)? = null, onAlert: (() -> Unit)? = null) {
     val colors = TradingColors
     val extended = menu.desktop || phone
     val shortcut = menu.desktop && !phone
@@ -173,6 +173,10 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
                     onClick = { onDismiss(); onReset() }, modifier = itemSize.testTag("plot-reset"))
                 if (menu.desktop) DividerLine()
             }
+            if (onAlert != null) DropdownMenuItem(
+                text = { Text(LocalLanguage.current.render("创建价格警报") + " · " + instrument.formatPrice(menu.price), style = itemText) },
+                leadingIcon = { PlotMenuIcon(AppIcons.Notifications, "alert", colors.Muted, compactVisual) },
+                onClick = { onDismiss(); onAlert() }, modifier = itemSize.testTag("plot-menu-alert"))
             if (!menu.desktop && !menu.longPress && onLine != null) DropdownMenuItem(
                 text = { Text("在 ${instrument.formatPrice(menu.price)} 画水平线", style = itemText) },
                 onClick = { onDismiss(); onLine() },

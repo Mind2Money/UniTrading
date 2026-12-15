@@ -32,13 +32,20 @@ class UnifiedToolbarUiTest {
             }
             onNodeWithTag("app-toolbar").assertIsDisplayed()
             onAllNodesWithTag("chart-toolbar").assertCountEquals(1)
-            onNodeWithTag("quick-login-picker").assertIsDisplayed()
-            onNodeWithTag("quick-account-picker").assertIsDisplayed()
+            onNodeWithTag("open-alerts").performScrollTo().assertIsDisplayed().performClick()
+            onNodeWithTag("alert-center").assertIsDisplayed()
+            onNodeWithTag("alert-close").performClick()
             val header = onNodeWithTag("app-toolbar").fetchSemanticsNode().boundsInRoot
             val chartBar = onNodeWithTag("chart-toolbar").fetchSemanticsNode().boundsInRoot
-            val login = onNodeWithTag("quick-login-picker").fetchSemanticsNode().boundsInRoot
             assertTrue(chartBar.top >= header.top && chartBar.bottom <= header.bottom + 1f)
-            assertTrue(login.top >= header.top && login.bottom <= header.bottom + 1f)
+            val tablet = platform != ChartPlatform.DESKTOP
+            val accountRow = if (tablet) onNodeWithTag("tablet-workspace-header").fetchSemanticsNode().boundsInRoot else header
+            val loginControl = onNodeWithTag(if (tablet) "tablet-account-toggle" else "quick-login-picker")
+            val login = loginControl.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(login.top >= accountRow.top && login.bottom <= accountRow.bottom + 1f)
+            if (tablet) loginControl.performClick()
+            onNodeWithTag("quick-login-picker").assertIsDisplayed()
+            onNodeWithTag("quick-account-picker").assertIsDisplayed()
             onNodeWithTag("quick-account-picker").performClick()
             onNodeWithTag("quick-account-${runtime.registry.plugins.first().accounts.first().id}").performClick()
             onNodeWithTag("chart-layout-menu").performScrollTo().performClick()

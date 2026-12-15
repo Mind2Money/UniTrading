@@ -224,6 +224,7 @@ fun TradingChart(
     val shortPane = chrome.sharedToolbar && size.height < with(density) { 132.dp.toPx() }
     val smallPane = narrowPane || shortPane
     var axisMenu by remember { mutableStateOf(false) }
+    var axisAlertPrice by remember { mutableStateOf<Long?>(null) }
     var axisPage by remember { mutableStateOf(0) }
     // The phone axis is measured from its displayed labels after the price scale is known.
     var phonePriceColumn by remember(instrument.symbol, axis.mode, density, chrome.replayAxisSession) { mutableStateOf(with(density) { 48.dp.toPx() }) }
@@ -757,6 +758,7 @@ fun TradingChart(
     // Phones pin one toolbar row above the chart in every mode; wider layouts float the full toolbar over the plot.
     val toolbar: @Composable (Modifier) -> Unit = { m ->
         ChartToolbar(instrument, pickable, onSymbol, timeframe, onTimeframe, intervals, layers, indicatorToggle, m, compact, chrome.toolbarEnd,
+            additionalControls = { chrome.onAlerts?.let { com.unitrading.ui.AlertButton(it) } },
             chartStyleControl = {
                 chrome.onChartStyle?.let { onStyle ->
                     ChartStyleMenu(chrome.chartStyle, framed = !chrome.phoneContextMenu, onStyle = onStyle)
@@ -916,7 +918,10 @@ fun TradingChart(
                             /** The menu of the order line at [point], or else the plot's own; whether one opened. */
                             fun openChartMenu(point: Offset, touch: Boolean): Boolean {
                                 if (!currentShowPricePane || inputAnchorPick != null) return false
-                                if ((if (axis.left) point.x < left else point.x > right) && point.y in top..currentPlotBottom) { axisPage = 0; axisMenu = true; return true }
+                                if ((if (axis.left) point.x < left else point.x > right) && point.y in top..currentPlotBottom) {
+                                    axisAlertPrice = currentScale.price(point.y, instrument.tickSize)
+                                    axisPage = 0; axisMenu = true; return true
+                                }
                                 if (point.x !in left..right || point.y !in top..currentPlotBottom) return false
                                 val line = lineAt(point, currentTags, currentLines, currentScale, (if (touch) 14 else 8) * density.density)
                                 if (line != null) {
@@ -1592,7 +1597,7 @@ fun TradingChart(
                 }).padding(start = if (axis.left) 18.dp else 0.dp, end = if (axis.left) 0.dp else 18.dp,
                     bottom = if (mobilePlatform) 0.dp else 2.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (showPricePane && !smallPane) IconButton(onClick = { axisPage = 0; axisMenu = true }, modifier = Modifier.size(48.dp)
+                        if (showPricePane && !smallPane) IconButton(onClick = { axisAlertPrice = null; axisPage = 0; axisMenu = true }, modifier = Modifier.size(48.dp)
                             .background(colors.Surface.copy(alpha = .94f), RoundedCornerShape(10.dp)).testTag("price-axis-menu-button")) {
                             Icon(AppIcons.Settings, contentDescription = "价格轴设置", modifier = Modifier.size(if (mobilePlatform) 24.dp else 25.dp), tint = colors.Accent)
                         }
@@ -1604,6 +1609,7 @@ fun TradingChart(
                         val fitting = axis.fitAllBars && manualScale == null
                         PriceAxisMenu(axisMenu, axisPage, axis, fitting, logarithmic || visible.all { it.low > 0 },
                             onPage = { axisPage = it }, onDismiss = { axisMenu = false },
+                            onAlert = chrome.onPriceAlert?.let { open -> axisAlertPrice?.let { price -> { open(price) } } },
                             onChange = chrome.onPriceAxis, onAuto = {
                                 // Keep the displayed bounds when switching to manual scaling.
                                 manualScale = if (fitting && visible.isNotEmpty()) scale else null
@@ -1629,6 +1635,7 @@ fun TradingChart(
                 plotMenu?.let { menu ->
                     val phoneMenu = chrome.phoneContextMenu && (menu.longPress || menu.desktop)
                     PlotContextMenu(menu, instrument, actions.entryLots, { plotMenu = null }, onReset = ::resetView,
+                        onAlert = chrome.onPriceAlert?.let { open -> { open(menu.price) } },
                         onLine = drawingLayer?.let { layer -> { layer.addHorizontalLine(menu.at, menu.price) } },
                         // A market order takes no price: it fills at the quote, as the trading keys' does.
                         onOrder = { order -> actions.onEntryOrder(order.side, order.kind, menu.price.takeUnless { order.kind == OrderKind.MARKET }) },
@@ -1731,7 +1738,7 @@ fun TradingChart(
                     }
                 }
                 drawingLayer?.let { DrawingChartOverlays(it, compact && !chrome.tabletCompactAxis, chrome.showDrawingFavorites,
-                    onObjects = { showObjectTree = true }, onPositionOrder = chrome.onDrawingPositionOrder,
+                    onObjects = { showObjectTree = true }, onPositionOrder = chrome.onDrawingPositionOrder, onAlert = chrome.onDrawingAlert,
                     showToolbarToggle = (compact && !chrome.tabletCompactAxis) || (chrome.tabletCompactAxis && chrome.showDrawingToolbarToggle)) }
                 if (showObjectTree && chrome.drawings != null) ChartObjectsDialog(chrome.drawings, chrome.allIndicators ?: indicators,
                     objectLayers, chrome.onIndicatorChanges, { showObjectTree = false }, phone = chrome.phoneContextMenu,
@@ -1869,6 +1876,9 @@ class ChartChrome(
     val pineHistoryRevision: Long = 0,
     /** Additional charts keep their viewport separate, even for the same instrument and interval. */
     val chartViewId: String? = null,
+    val onAlerts: (() -> Unit)? = null,
+    val onPriceAlert: ((Long) -> Unit)? = null,
+    val onDrawingAlert: ((com.unitrading.chart.drawing.Drawing) -> Unit)? = null,
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */

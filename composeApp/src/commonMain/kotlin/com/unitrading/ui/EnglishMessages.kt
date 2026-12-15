@@ -6,6 +6,122 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 无法保存语言设置，请重试。|Could not save the language setting. Please try again.
 验证通过后本机保持授权，重启应用无需再次输入。|This device stays activated after you restart the app.
 """)
+    // Local market alerts
+    addLabels("""
+警报|Alerts
+显示主窗口|Show main window
+最小化到托盘|Minimize to tray
+创建价格警报|Create price alert
+创建绘图警报|Create drawing alert
+创建警报|Create alert
+编辑警报|Edit alert
+新建警报|New alert
+警报名称|Alert name
+警报列表|Alerts
+触发历史|History
+通知渠道|Channels
+清空警报历史？|Clear alert history?
+删除这条警报？|Delete this alert?
+清空历史|Clear history
+暂无触发记录|No alerts have fired yet
+暂无警报|No alerts yet
+本机运行，退出应用、休眠或行情断开后停止监控。|Local monitoring stops when you quit, your device sleeps or the feed disconnects.
+点「新建警报」监控当前品种。也可在图表上右键或长按价格、水平线、趋势线、射线或矩形创建警报。|Choose New alert for this symbol, or right-click or hold a price, horizontal line, trend line, ray or rectangle on the chart.
+保存并启用|Save and enable
+监控中|Monitoring
+等待行情|Waiting for quotes
+绘图不存在或不可用|Drawing missing or unavailable
+等待进入绘图时间范围|Outside the drawing's time range
+已过期|Expired
+已触发|Triggered
+已暂停|Paused
+重新启用|Rearm
+最近触发|Last triggered
+到期时间|Expires
+价格来源|Price source
+最新成交价，无成交价时用买价|Last trade or bid
+最新成交价|Last trade
+买价 Bid|Bid
+卖价 Ask|Ask
+触发条件|Condition
+目标价格|Target price
+区间下限|Lower bound
+区间上限|Upper bound
+穿越|Crossing
+上穿|Crossing up
+下穿|Crossing down
+大于|Greater than
+小于|Less than
+进入区间|Entering range
+离开区间|Leaving range
+触发频率|Frequency
+仅一次|Only once
+每次触发|Every match
+每根 K 线一次|Once per bar
+每根 K 线收盘时|At bar close
+自定义间隔|Custom interval
+收到下一周期报价后，用上一周期最后一笔已接收报价确认。|The first quote in the next interval confirms the last observed quote of the previous one.
+冷却时间（秒）|Cooldown in seconds
+有效期|Duration
+永久有效|Until cancelled
+向右延展监控|Extend monitoring to the right
+警报跟随原绘图，删除绘图后将停止触发。|Tracks the original drawing. Deleting it stops the alert.
+通知方式|Deliver via
+配置渠道|Set up channels
+软件内弹窗|In-app notice
+系统通知|System notification
+提示音|Sound
+清脆|Chime
+铃声|Bell
+强调|Pulse
+试听|Preview sound
+自定义消息（可选）|Custom message (optional)
+触发后将向所选渠道发送警报内容，请勿在消息中填写密码或交易凭据。|Selected channels receive your message. Keep passwords and trading credentials out of it.
+警报保存失败，请检查本机存储|Couldn't save alerts. Check local storage.
+无法读取警报，已保留原文件|Couldn't read alerts. The original file is intact.
+请输入有效的警报名称|Enter a valid alert name
+品种信息无效|Invalid instrument details
+请检查最小跳动单位和区间上下限|Check tick size and range bounds
+绘图条件不匹配|Condition doesn't match the drawing
+请至少选择一种通知方式|Select at least one channel
+请检查冷却时间|Check the cooldown
+消息最多 1000 个字符|Message limited to 1,000 characters
+请检查价格和小数位数|Check the price and decimals
+请重新选择有效期|Choose a new expiry
+请先配置所选通知渠道|Set up the selected channels first
+无法读取通知渠道|Couldn't read notification channels
+加密保存失败，原配置保持不变|Couldn't save securely. Previous settings have been retained.
+请检查渠道配置|Check the channel settings
+无法播放提示音|Couldn't play the selected sound
+待发送|Queued
+已发送|Sent
+发送中断|Interrupted
+发送失败|Failed
+发送队列已满|Queue full
+正在发送测试消息|Sending test message
+通知渠道由本机所有警报共用。密钥使用系统凭据存储加密，发送测试只使用示例数据。|Channel settings apply to all alerts on this device. Secrets use system credential protection. Tests use sample data.
+此环境不支持保存通知凭据|Secure credential storage isn't available here
+渠道|Channel
+SMTP 服务器|SMTP server
+端口|Port
+使用 STARTTLS（通常为 587）|Use STARTTLS (usually 587)
+默认使用隐式 TLS（465）。支持 SMTP LOGIN 或 PLAIN，请使用邮箱授权码。|Implicit TLS (465) by default. Use an app password with SMTP LOGIN or PLAIN.
+发件邮箱|From address
+登录名（留空使用发件邮箱）|Username (defaults to sender)
+邮箱授权码|App password
+收件邮箱|To address
+请先在 Telegram 向机器人发送 /start，或把机器人加入目标群组。|Start the bot with /start in Telegram or invite it to your group.
+ntfy HTTPS 主题地址|ntfy HTTPS topic URL
+访问令牌（可选）|Access token (optional)
+请在手机端订阅相同主题。公共主题无法保证消息私密，建议使用受保护的主题。|Subscribe to this topic on your phone. Use a protected topic for privacy.
+Bearer Token（可选）|Bearer token (optional)
+仅向指定的 HTTPS 地址发送 JSON。测试请求包含 test=true，也可能触发对方的自动化操作。|Sends JSON over HTTPS. A test includes test=true and may trigger the recipient's automations.
+请允许 UniTrading 发送系统通知，并检查设备的勿扰模式。|Allow notifications for UniTrading and check Do Not Disturb settings.
+发送测试消息|Send test
+清除所有渠道配置|Clear all channel settings
+清除所有渠道配置？|Clear all channel settings?
+已创建的外部通知将无法发送，直至重新配置。|External delivery will stop until the channels are configured again.
+""")
     // Guides
     addLabels("""
 点右上方账户栏。「选择账户」切换已连接的平台登录，「子账户」选择该登录下的交易子账户。|Tap the account bar at the top right. Use Select account to switch logins and Subaccount to choose a trading account.

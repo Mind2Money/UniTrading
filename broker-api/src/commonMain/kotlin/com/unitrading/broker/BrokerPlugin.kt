@@ -20,6 +20,8 @@ interface BrokerPlugin {
     val accounts: List<AccountInfo>
     val catalog: StateFlow<BrokerCatalog>
     val market: StateFlow<MarketSnapshot>
+    /** Individual updates when available. Other plugins use the existing market snapshot. */
+    val quoteEvents: kotlinx.coroutines.flow.SharedFlow<QuoteEvent>? get() = null
     /** Best-effort live entry/protection notifications; never replays historical executions. */
     val tradeFills: Flow<TradeFill> get() = emptyFlow()
     /** Optional, read-only market tape and price-level depth for one explicitly watched contract. */

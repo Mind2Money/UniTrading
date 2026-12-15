@@ -40,7 +40,10 @@ internal data class CandleResetRevision(val generation: Long = 0, val all: Map<C
     }
 }
 
-class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 10_000, chartCacheMaximum: Int = 50_000, automaticHistoryLimit: Int = Int.MAX_VALUE, replayStore: SnapshotStore = store) {
+class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<com.unitrading.broker.BrokerPlugin> = emptyList(), credentialStore: CredentialStore? = null, includeDemoBrokers: Boolean = false, chartCacheBars: Int = 10_000, chartCacheMaximum: Int = 50_000, automaticHistoryLimit: Int = Int.MAX_VALUE, replayStore: SnapshotStore = store, alertPlatform: AlertPlatform? = null) {
+    internal val alerts by lazy {
+        AlertController(store, alertPlatform, { ref -> drawingsForChart(ref.chart).findDrawing(ref.symbol, ref.id) })
+    }
     val candleCacheSettings = CandleCacheSettings(store, chartCacheBars, chartCacheMaximum)
     internal var startupUpdateAttempted = false
     internal var startupUpdateWaiting = false

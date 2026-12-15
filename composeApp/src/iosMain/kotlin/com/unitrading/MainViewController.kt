@@ -55,7 +55,7 @@ import platform.posix.ftell
 fun MainViewController(platform: NativePlatformBridge) = ComposeUIViewController {
     val store = remember { AppleSnapshotStore() }
     val runtime = remember {
-        TradingRuntime(store, credentialStore = platform.credentials, replayStore = AppleReplaySnapshotStore().asKxzStore()).apply {
+        TradingRuntime(store, credentialStore = platform.credentials, alertPlatform = platform.alertPlatform, replayStore = AppleReplaySnapshotStore().asKxzStore()).apply {
             NSBundle.mainBundle.resourcePath?.let { resources ->
                 replayHistoryArchive = KxzReplayArchive(
                     { name -> openAppleReplayArchive("$resources/replay-data/$name") },

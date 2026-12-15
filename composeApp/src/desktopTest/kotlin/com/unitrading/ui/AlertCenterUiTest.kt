@@ -1,0 +1,117 @@
+package com.unitrading.ui
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.Density
+import com.unitrading.app.*
+import com.unitrading.broker.Quote
+import com.unitrading.chart.drawing.DrawingTool
+import kotlinx.coroutines.runBlocking
+import org.junit.Rule
+import org.junit.Test
+import kotlin.test.*
+
+@OptIn(ExperimentalTestApi::class)
+class AlertCenterUiTest {
+    @get:Rule val compose = createComposeRule()
+    private val broker = OfflineOrderBroker()
+    private val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
+    private fun show() {
+        runBlocking { runtime.tradingPreferences.finishGuide(InterfaceGuide.WORKSPACE) }
+        compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
+        compose.waitForIdle()
+    }
+    private fun node(tag: String) = compose.onNodeWithTag(tag)
+    private fun tap(tag: String) = node(tag).performClick()
+    private fun list() = runtime.alerts.book.value.rules
+    private fun waitForRule() {
+        compose.waitUntil(5_000) { list().size == 1 }
+        compose.waitForIdle()
+    }
+
+    @Test fun createFirePauseEditAndDelete() {
+        show()
+        tap("open-alerts")
+        tap("alert-new")
+        node("alert-name").performTextReplacement("Breakout")
+        node("alert-price").performTextReplacement("5501.01")
+        tap("alert-save")
+        node("alert-error").assertExists()
+        assertTrue(list().isEmpty())
+        node("alert-price").performTextReplacement("5501.00")
+        node("alert-channel-SOUND").performScrollTo().performClick()
+        tap("alert-save")
+        waitForRule()
+        val id = list().single().id
+        assertEquals(550100L, list().single().price)
+        assertEquals(setOf(AlertChannel.POPUP), list().single().channels)
+        compose.waitUntil(5_000) { runtime.alerts.status.value[id] == "监控中" }
+        tap("alert-close")
+        compose.runOnIdle {
+            broker.market.value = broker.market.value.copy(quotes = mapOf("TESTZ6" to Quote(550125, 550150, broker.time + 1)))
+        }
+        compose.waitUntil(5_000) { runtime.alerts.popup.value != null }
+        node("alert-notice").assertExists()
+        assertFalse(list().single().enabled)
+        tap("dismiss-alert-notice")
+        tap("open-alerts")
+        tap("alert-history")
+        compose.onNodeWithText("Breakout").assertExists()
+        tap("alert-list")
+        tap("alert-toggle-$id")
+        compose.waitUntil(5_000) { list().single().enabled }
+        tap("alert-toggle-$id")
+        compose.waitUntil(5_000) { !list().single().enabled }
+        tap("alert-edit-$id")
+        node("alert-price").performTextReplacement("5502.00")
+        tap("alert-save")
+        compose.waitUntil(5_000) { list().single().price == 550200L }
+        tap("alert-delete-$id")
+        tap("alert-confirm-remove")
+        compose.waitUntil(5_000) { list().isEmpty() }
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun chartAndDrawingMenusUseTheRightTarget() {
+        show()
+        val chart = node("trading-chart")
+        val size = chart.fetchSemanticsNode().size
+        fun click(x: Float, y: Float, button: MouseButton = MouseButton.Primary) {
+            chart.performMouseInput { moveTo(Offset(size.width * x, size.height * y)); press(button); release(button) }
+            compose.waitForIdle()
+        }
+        click(.65f, .47f, MouseButton.Secondary)
+        tap("plot-menu-alert")
+        node("alert-price").assertExists()
+        tap("alert-cancel")
+        tap("alert-close")
+        compose.runOnIdle { runtime.drawings.chooseTool(DrawingTool.HORIZONTAL_LINE) }
+        click(.42f, .62f)
+        val line = compose.runOnIdle { runtime.drawings.drawings.single() }
+        click(.63f, .62f, MouseButton.Secondary)
+        tap("drawing-menu-alert")
+        node("alert-price").assertDoesNotExist()
+        tap("alert-save")
+        waitForRule()
+        assertEquals(line.id, list().single().drawing?.id)
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun channelEditorHasAllDestinationsAndRejectsHttpWithoutSending() {
+        show()
+        tap("open-alerts")
+        tap("alert-settings")
+        node("channel-smtp-host").assertExists()
+        for (channel in listOf("TELEGRAM", "NTFY", "SYSTEM", "WEBHOOK")) {
+            tap("channel-type")
+            tap("channel-type-$channel")
+        }
+        node("channel-webhook").performTextReplacement("http://invalid.example")
+        node("channel-test").performScrollTo().performClick()
+        compose.onNodeWithText("请检查渠道配置").assertExists()
+        assertTrue(broker.placed.isEmpty())
+    }
+}

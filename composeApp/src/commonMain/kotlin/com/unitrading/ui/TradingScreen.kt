@@ -147,6 +147,7 @@ fun UniTradingApp(store: SnapshotStore, login: TradovateLogin? = null) {
 @Composable
 fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundPlayer: TradeSoundPlayer? = null, updates: AppUpdates? = null) {
     val player = remember(soundPlayer) { soundPlayer ?: platformTradeSoundPlayer() }
+    LaunchedEffect(runtime, player) { runtime.alerts.run(runtime.registry, player) }
     LaunchedEffect(runtime, player) {
         val enabled = runtime.tradingPreferences.preferences.map { it.tradeSounds }.stateIn(this)
         TradeSoundController(player, enabled = enabled).run(runtime.registry)
@@ -191,6 +192,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
         var showTheme by remember { mutableStateOf(false) }
         if (showTheme) ThemeSettingsDialog(runtime.theme) { showTheme = false }
+        var alertEntry by remember { mutableStateOf<AlertEntry?>(null) }
         var showIndicators by remember { mutableStateOf(false) }
         var showConnection by remember { mutableStateOf(false) }
         if (showConnection) TradovateConnectionDialog(runtime, login, ::selectBroker, { showConnection = false })
@@ -646,8 +648,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
         DisposableEffect(chartFeed) { onDispose { chartFeed.blurHistory() } }
         // Restore the selected chart's priority before starting watch-list discovery.
-        LaunchedEffect(chartFeed, watchSymbols, chartSymbols) { chartFeed.watchQuotes(watchSymbols + chartSymbols) }
-        DisposableEffect(chartFeed) { onDispose { chartFeed.watchQuotes(emptySet()) } }
+        LaunchedEffect(chartFeed, watchSymbols, chartSymbols) { runtime.alerts.chartQuotes(chartFeed, watchSymbols + chartSymbols) }
+        DisposableEffect(chartFeed) { onDispose { runtime.alerts.clearChartQuotes(chartFeed) } }
         LaunchedEffect(rangeFeed, rangeSeries) { rangeFeed?.watchRangeCharts(rangeSeries) }
         DisposableEffect(rangeFeed) { onDispose { rangeFeed?.watchRangeCharts(emptySet()) } }
         if (rangeFeed != null && showRangeDiagnostics) {
@@ -1823,6 +1825,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onCancelPineInputAnchor = inputPick?.let { pick -> { pineInputPick = null; pick.cancel() } },
                             onDeleteIndicator = { id -> scope.launch { indicatorController.update { items -> items.filterNot { it.id == id } } } },
                             objectLayers = runtime.objectLayersForChart(chartId),
+                            onAlerts = { alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote) },
+                            onPriceAlert = { price -> alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote, price) },
+                            onDrawingAlert = { item -> alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote, drawing = item) },
                             onDrawingPositionOrder = { drawing -> onActive { orderFromPositionDrawing(drawing) } },
                             keyboardTrading = keyboardTrading,
                             phoneContextMenu = phoneScreen,
@@ -1904,6 +1909,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         additionalControls = {
                             ChartLayoutMenu(layoutOf(workspace), syncSettings(workspace), { changeChartSync(workspace, it) }) {
                                 selectSplitLayout(workspace, it)
+                            }
+                            AlertButton {
+                                alertEntry = AlertEntry(chartSourceId, target, selectedInstrument, selectedFrame,
+                                    chartFeed.market.value.quotes[selectedInstrument.executionSymbol])
                             }
                             if (desktopStyle) ChartSessionControls(
                                 if (rangeTicksFor(target) != null) ChartSession.ELECTRONIC else chartPreferences.sessionForChart(target),
@@ -2005,6 +2014,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     .padding(start = 12.dp, end = 12.dp, top = top)
                     .widthIn(max = 420.dp).fillMaxWidth().heightIn(max = limit)
                     .verticalScroll(rememberScrollState()).testTag("notification-overlay"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AlertNotice(runtime.alerts)
                     storageError?.let { message ->
                         FloatingNoticeCard(TradingNotice(0, message, NoticeTone.ATTENTION, persistent = true), "storage-notice", null,
                             title = "保存失败", action = { TextButton({ scope.launch { runtime.save() } }, Modifier.testTag("retry-storage-save")) { Text("重试保存") } })
@@ -2028,6 +2038,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 // Everything a trade or a chart can ask for in a dialog; it opens in the window the user is working in.
                 val tradeDialogs: @Composable () -> Unit = {
+                alertEntry?.let { AlertCenter(runtime.alerts, it, player) { alertEntry = null } }
                 if (showIndicators) key(indicatorChartId) {
                     val controller = runtime.indicatorsForChart(indicatorChartId)
                     val edit = editingIndicator
@@ -2269,7 +2280,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     )
                 }
                 }
-                val dialogsOpen = showIndicators || showOrder || popupVisible || confirmation != null || pendingEdit != null || pendingProtection != null || protection != null ||
+                val dialogsOpen = alertEntry != null || showIndicators || showOrder || popupVisible || confirmation != null || pendingEdit != null || pendingProtection != null || protection != null ||
                     standaloneEdit != null || flattenReview != null || flattening || flattenResults != null
                 // A dialog stays in the window it opened in; notices follow the user from window to window. A window that
                 // has gone hands both back to the main one.

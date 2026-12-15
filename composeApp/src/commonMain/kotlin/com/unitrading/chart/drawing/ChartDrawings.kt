@@ -232,6 +232,7 @@ class ChartDrawings internal constructor(
         DrawingSyncScope.GLOBAL -> globalLibrary ?: library
     }
     private fun drawingsFor(target: String): List<Drawing> = scopedLibraries().flatMap { it.lists[target].orEmpty() }
+    internal fun findDrawing(target: String, id: String): Drawing? = drawingsFor(target).firstOrNull { it.id == id }
     private fun setDrawingsFor(target: String, value: List<Drawing>) {
         scopedLibraries().forEach { layer ->
             val next = value.filter { libraryFor(it.syncScope) === layer }
