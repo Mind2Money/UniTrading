@@ -169,7 +169,7 @@ internal val replayGuideSteps = listOf(
         "倍速控制自动推进的快慢，步长控制每次推进多少历史时间。回放控制栏也可收起或浮动。",
         listOf(GuideTarget.REPLAY_PACE, GuideTarget.REPLAY_CONTROLS)),
     GuideStep("回放布局",
-        "在「布局」选择分屏。各图可选择不同品种和周期，共用回放时间。将图表移到更早的时间可继续加载历史。",
+        "在「布局」选择分屏，设置是否同步商品代码、周期、十字线、时间和日期范围。各图始终共用回放时钟。向左查看更早的历史。",
         listOf(GuideTarget.REPLAY_LAYOUT, GuideTarget.CHART)),
     GuideStep("重新开始与保存",
         "点「重新开始」可选择是否保存本次记录，再回到原选定的开始日期。",

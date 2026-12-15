@@ -6,6 +6,8 @@
 - 桌面和平板可从右侧栏「分析」与「设置」之间打开「警报」，手机可点击品种与周期之间的铃铛。宽屏并排显示触发规则和通知方式，窄屏保留底部保存按钮。
 - 新增本地价格、区间和画线警报，支持按次、按周期或自定义间隔触发，提供弹窗、独立提示音、系统通知和触发历史。支持系统托盘的桌面端可最小化到托盘继续监控。
 - 可按规则选用 SMTP 邮件、Telegram、ntfy 和 HTTPS Webhook，支持发送测试消息。警报需要设备保持运行并连接实时行情。详见[本地行情警报](local-alerts.md)。
+- 回放的「布局」菜单新增商品代码、周期、十字线、时间和日期范围同步。默认同步十字线和时间。开启商品代码或周期同步时，其他分屏跟随当前选中的图表。回放时钟始终共用。
+- 绘制趋势线、射线、信息线和延长线或拖动端点时，按住 Shift 锁定最接近的 45° 倍数方向，松开即可自由调整。空白处的 Shift 测距保持不变。
 
 ## English
 
@@ -13,6 +15,8 @@
 - Open Alerts between Analytics and Settings on the right rail, or tap the bell between the symbol and interval on phones. Wide screens show rules and notifications side by side. On narrow screens the save button stays visible as you scroll.
 - Added local price, range and drawing alerts with configurable frequency, pop-ups, dedicated sounds, system notifications and trigger history. On supported desktops, minimize to the tray to keep monitoring.
 - Choose SMTP email, Telegram, ntfy or HTTPS webhooks per alert and test destinations before use. Alerts require the app to keep running with a live data connection.
+- The replay Layout menu now links symbols, intervals, crosshairs, time and date ranges. Crosshair and time sync are on by default. Enabling symbol or interval sync applies the selected pane's setting to all visible charts. The replay clock stays shared.
+- Hold Shift while drawing a trend line, ray, info line or extended line, or dragging an endpoint, to lock the nearest of eight directions in 45° increments. Release Shift to draw freely. Shift on empty chart space still starts a measurement.
 
 # v1.9.3
 

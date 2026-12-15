@@ -860,7 +860,9 @@ fun TradingChart(
                 "$index@" + (displayedCursorY?.takeIf { showPricePane && it in top..plotBottom }
                     ?.let { scale.price(it, instrument.tickSize).toString() } ?: "none")
             } ?: "none"
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            // The price-axis + button appears under the cursor. Entering it exits the canvas but
+            // not the pane. Clearing the cursor there would repeatedly remove and recreate the button.
+            Box(Modifier.weight(1f).fillMaxWidth().onPointerEvent(PointerEventType.Exit) { pointAt(null, null) }) {
                 Canvas(
                     Modifier.fillMaxSize().background(colors.Chart).onSizeChanged { size = it; chartMeasured = true }.testTag("trading-chart")
                         .pointerInput(accountKey, viewKey, size, priceColumn, axis.left, axis.mode, axis.lockRatio, axis.fitAllBars) {
@@ -1003,7 +1005,7 @@ fun TradingChart(
                                         pineTableTap = null
                                         if (lastChartPressWasTouch) hoverPoint = null
                                     }
-                                    else if (event.type == PointerEventType.Exit) { pointAt(null, null); hoverPoint = null; chartTaps.reset() }
+                                    else if (event.type == PointerEventType.Exit) { hoverPoint = null; chartTaps.reset() }
                                     else if (event.type == PointerEventType.Scroll) {
                                         val change = event.changes.firstOrNull() ?: continue
                                         chartTaps.reset()
