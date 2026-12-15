@@ -42,7 +42,7 @@ internal class ChartSyncWorkspace {
     }
 }
 
-/** Links one live pane to the other panes of its own workspace. */
+/** Links one chart to the other panes in the same live or replay workspace. */
 @Stable
 class ChartPaneSynchronization internal constructor(
     internal val workspace: ChartSyncWorkspace,

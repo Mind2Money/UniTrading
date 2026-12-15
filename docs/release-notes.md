@@ -1,3 +1,15 @@
+# Unreleased
+
+## 简体中文
+
+- 回放的「布局」菜单新增商品代码、周期、十字线、时间和日期范围同步。默认同步十字线和时间。开启商品代码或周期同步时，其他分屏跟随当前选中的图表。回放时钟始终共用。
+- 绘制趋势线、射线、信息线和延长线或拖动端点时，按住 Shift 锁定最接近的 45° 倍数方向，松开即可自由调整。空白处的 Shift 测距保持不变。
+
+## English
+
+- The replay Layout menu now links symbols, intervals, crosshairs, time and date ranges. Crosshair and time sync are on by default. Enabling symbol or interval sync applies the selected pane's setting to all visible charts. The replay clock stays shared.
+- Hold Shift while drawing a trend line, ray, info line or extended line, or dragging an endpoint, to lock the nearest of eight directions in 45° increments. Release Shift to draw freely. Shift on empty chart space still starts a measurement.
+
 # v1.9.3
 
 ## 简体中文

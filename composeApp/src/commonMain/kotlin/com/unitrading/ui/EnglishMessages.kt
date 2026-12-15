@@ -27,7 +27,7 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 时钟显示回放推进到的历史时间。分屏图表共用这个时间。|The clock shows the current replay time. All charts in the layout share this clock.
 点播放或暂停控制自动推进，点右侧箭头按当前步长推进一次。|Select Play or Pause to control playback. Use the right arrow to advance one step.
 倍速控制自动推进的快慢，步长控制每次推进多少历史时间。回放控制栏也可收起或浮动。|Speed controls playback. Step size sets how far to advance with each click. You can collapse or float the replay toolbar.
-在「布局」选择分屏。各图可选择不同品种和周期，共用回放时间。将图表移到更早的时间可继续加载历史。|Choose a split view in Layout. Each chart can use a different symbol and interval while sharing the replay clock. Pan left to load earlier history.
+在「布局」选择分屏，设置是否同步商品代码、周期、十字线、时间和日期范围。各图始终共用回放时钟。向左查看更早的历史。|Open Layout to split charts and sync the symbol, interval, crosshair, time or date range. All panes share the replay clock. Pan left to load earlier history.
 点「重新开始」可选择是否保存本次记录，再回到原选定的开始日期。|Select Restart to return to your original start date. You can choose whether to save this session first.
 快速查看图表、自选、绘图和工作区常用入口。|Get to know the charts, watchlist, drawing tools and workspace.
 添加或重新连接 Tradovate、Rithmic，查看当前登录与子账户状态。|Connect or reconnect Tradovate and Rithmic. Check the status of your login and subaccounts.

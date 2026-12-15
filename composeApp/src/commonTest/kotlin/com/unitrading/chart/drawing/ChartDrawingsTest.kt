@@ -6,6 +6,9 @@ import com.unitrading.broker.Quote
 import com.unitrading.broker.Timeframe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.test.*
 
 class ChartDrawingsTest {
@@ -242,6 +245,76 @@ class ChartDrawingsTest {
         assertTrue(down(a, shift = true))
         up(a)
         assertEquals(DrawingTool.MEASURE, drawings.tool)
+    }
+
+    @Test fun shiftChoosesTheClosestOfEightScreenDirectionsForEachLineTool() {
+        val origin = at(50, 40_000)
+        fun vector(degrees: Double): Offset {
+            val angle = degrees * PI / 180
+            return Offset(cos(angle).toFloat(), -sin(angle).toFloat()) * 140f
+        }
+        for (tool in listOf(DrawingTool.TREND_LINE, DrawingTool.RAY, DrawingTool.INFO_LINE, DrawingTool.EXTENDED_LINE)) {
+            for (degrees in 0 until 360 step 45) {
+                drawings.chooseTool(tool)
+                click(origin)
+                val pointer = origin + vector(degrees + 22.4)
+                drawings.pointerHover(info(pointer, pressed = false, shift = true), ctx, emptyList())
+                val preview = drawings.draft!!.points
+                val end = ctx.coords.offset(preview.last())
+                assertTrue(distance(origin + vector(degrees.toDouble()), end) < .01f, "$tool at $degrees°")
+                if (tool == DrawingTool.INFO_LINE) {
+                    val labels = frame().draft!!.parts.filterIsInstance<TextPart>()
+                    assertTrue(labels.any { it.text.endsWith("∠ $degrees°") })
+                }
+                down(pointer, shift = true)
+                up(pointer)
+                assertEquals(preview, drawings.drawings.last().points)
+            }
+        }
+    }
+
+    @Test fun shiftLocksUntilReleasedAndCanRelockWithoutMovingTheMouse() {
+        val origin = at(50, 40_000)
+        val right = origin + Offset(150f, -50f)
+        val up = origin + Offset(20f, -175f)
+        drawings.chooseTool(DrawingTool.RAY)
+        click(origin)
+        move(right)
+        drawings.lineShiftChanged(true, ctx) { emptyList() }
+        assertEquals(c(origin).price, drawings.draft!!.points.last().price)
+        drawings.pointerHover(info(up, pressed = false, shift = true), ctx, emptyList())
+        assertEquals(c(origin).price, drawings.draft!!.points.last().price)
+        drawings.lineShiftChanged(false, ctx) { emptyList() }
+        assertEquals(DrawingPoint(c(up).timeMs, 41_400.0), drawings.draft!!.points.last())
+        drawings.lineShiftChanged(true, ctx) { emptyList() }
+        assertEquals(c(origin).timeMs, drawings.draft!!.points.last().timeMs)
+        assertTrue(drawings.escape())
+        line(origin, right)
+        assertEquals(DrawingPoint(c(right).timeMs, 40_400.0), drawings.drawings.single().points.last())
+    }
+
+    @Test fun shiftDragAndEndpointEditingUseTheSameConstraintAndUndo() {
+        val a = at(30, 40_000)
+        val b = a + Offset(100f, 65f)
+        drawings.chooseTool(DrawingTool.INFO_LINE)
+        down(a, shift = true)
+        drawings.pointerMove(info(b, shift = true), ctx, emptyList())
+        val preview = drawings.draft!!.points
+        drawings.pointerUp(info(b, pressed = false, shift = true), ctx, emptyList()) { _, _ -> }
+        assertEquals(preview, drawings.drawings.single().points)
+        val end = ctx.coords.offset(preview[1])
+        assertEquals(end.x - a.x, end.y - a.y, .001f)
+        frame()
+        down(a, shift = true)
+        val target = end + Offset(-150f, 21f)
+        drawings.pointerMove(info(target, shift = true), ctx, emptyList())
+        drawings.pointerUp(info(target, pressed = false, shift = true), ctx, emptyList()) { _, _ -> }
+        val edited = drawings.drawings.single().points
+        assertEquals(preview[1], edited[1])
+        assertEquals(edited[1].price, edited[0].price)
+        assertTrue(edited[0].timeMs < edited[1].timeMs)
+        drawings.undo()
+        assertEquals(preview, drawings.drawings.single().points)
     }
 
     @Test fun pressingEmptyChartPassesThroughAndDeselects() {

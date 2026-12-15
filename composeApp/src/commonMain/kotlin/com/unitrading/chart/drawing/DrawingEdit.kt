@@ -6,9 +6,34 @@ import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 internal const val POSITION_ENTRY_LINE = 4
 internal val DrawingTool.isPosition: Boolean get() = this == DrawingTool.LONG_POSITION || this == DrawingTool.SHORT_POSITION
+internal val DrawingTool.supportsAngleLock: Boolean get() = when (this) {
+    DrawingTool.TREND_LINE, DrawingTool.RAY, DrawingTool.INFO_LINE, DrawingTool.EXTENDED_LINE -> true
+    else -> false
+}
+
+// Unit vectors in screen coordinates, counterclockwise from the positive x axis.
+private val lineDirections = listOf(
+    Offset(1f, 0f), Offset(1f, -1f), Offset(0f, -1f), Offset(-1f, -1f),
+    Offset(-1f, 0f), Offset(-1f, 1f), Offset(0f, 1f), Offset(1f, 1f),
+).map { it / it.getDistance() }
+
+internal fun nearestLineDirection(delta: Offset): Offset =
+    lineDirections.maxBy { it.x * delta.x + it.y * delta.y }
+
+/** Keep the screen angle exact even when the endpoint falls between ticks or between bar centres. */
+internal fun DrawingCoordinates.lockedEndpoint(fixed: DrawingPoint, direction: Offset, length: Float): DrawingPoint {
+    val origin = offset(fixed)
+    val end = origin + direction * length
+    if (direction.x == 0f) return fixed.copy(price = priceAt(end.y))
+    val point = pointAt(end, snapToBar = false)
+    if (direction.y == 0f) return point.copy(price = fixed.price)
+    // Time is stored in whole milliseconds. Use the actual horizontal distance after conversion.
+    return point.copy(price = priceAt(origin.y + abs(x(point) - origin.x) * direction.y.sign))
+}
 
 private fun DrawingPoint.withPrice(price: Double) = copy(price = price)
 private fun DrawingPoint.withTime(point: DrawingPoint) = copy(timeMs = point.timeMs, rangeAnchor = point.rangeAnchor)

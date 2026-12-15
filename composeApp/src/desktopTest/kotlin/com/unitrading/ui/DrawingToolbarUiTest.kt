@@ -11,11 +11,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
+import com.unitrading.app.InterfaceGuide
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
 import com.unitrading.chart.drawing.ChartCursor
 import com.unitrading.chart.drawing.DrawingTool
 import com.unitrading.chart.drawing.formatRatio
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -29,6 +31,8 @@ class DrawingToolbarUiTest {
     private val drawings get() = runtime.drawings
 
     private fun show() {
+        // The first-run guide otherwise covers the toolbar in this small test window.
+        runBlocking { runtime.tradingPreferences.finishGuide(InterfaceGuide.WORKSPACE) }
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { Box(Modifier.fillMaxSize()) { TradingScreen(runtime) } } }
         compose.waitForIdle()
     }
@@ -64,6 +68,25 @@ class DrawingToolbarUiTest {
         compose.waitForIdle()
         assertTrue(drawings.drawings.isEmpty())
         compose.onNodeWithTag("drawing-bar").assertDoesNotExist()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun shiftTogglesTheLinePreviewWithoutAnotherMouseMove() {
+        show()
+        compose.onNodeWithTag("drawing-group-TREND").performClick()
+        clickChart(.25f, .6f)
+        hoverChart(.65f, .5f)
+        val chart = compose.onNodeWithTag("trading-chart")
+        val free = compose.runOnIdle { drawings.draft!!.points }
+        assertNotEquals(free.first().price, free.last().price)
+        chart.performKeyInput { keyDown(Key.ShiftLeft) }
+        compose.runOnIdle { assertEquals(free.first().price, drawings.draft!!.points.last().price) }
+        chart.performKeyInput { keyUp(Key.ShiftLeft) }
+        compose.runOnIdle { assertEquals(free, drawings.draft!!.points) }
+        chart.performKeyInput { keyDown(Key.ShiftRight) }
+        clickChart(.6f, .48f)
+        chart.performKeyInput { keyUp(Key.ShiftRight) }
+        compose.runOnIdle { assertEquals(free.first().price, drawings.drawings.single().points.last().price) }
     }
 
     @Test fun flyoutChoosesFibonacciAndDeleteKeyRemovesIt() {

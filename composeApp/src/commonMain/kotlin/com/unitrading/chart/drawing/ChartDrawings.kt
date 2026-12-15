@@ -339,6 +339,8 @@ class ChartDrawings internal constructor(
     private var dragStart = Offset.Zero
     private var dragMoved = false
     private var dragCloned = false
+    private var linePointer: PointerInfo? = null
+    private var lockedDirection: Offset? = null
     private var downAt = Offset.Zero
     private var freehand = false
     /** A touch on an unselected drawing: selects it if the finger lifts without moving, otherwise the chart pans. */
@@ -365,6 +367,7 @@ class ChartDrawings internal constructor(
     fun requestRedo() { onRedoRequested?.invoke() ?: redo() }
 
     private fun cancelPlacement() {
+        clearLineLock()
         draft = null
         placed = 0
         freehand = false
@@ -599,7 +602,36 @@ class ChartDrawings internal constructor(
         return scenes.asReversed().firstOrNull { it.hits(point, tolerance) }?.let { DrawingHit.Body(it.drawing) }
     }
 
-    private fun anchorAt(point: Offset, ctx: DrawingContext, info: PointerInfo, indicatorValues: List<Double>, snapToBar: Boolean = true): DrawingPoint {
+    private fun clearLineLock() {
+        linePointer = null
+        lockedDirection = null
+    }
+
+    /** Recompute the preview immediately when Shift changes, even if the mouse has not moved. */
+    internal fun lineShiftChanged(shift: Boolean, ctx: DrawingContext, valuesAt: (Float) -> List<Double>) {
+        val last = linePointer ?: return
+        if (last.shift != shift) pointerMove(last.copy(shift = shift), ctx, valuesAt(last.position.x))
+    }
+
+    private fun anchorAt(
+        point: Offset, ctx: DrawingContext, info: PointerInfo, indicatorValues: List<Double>,
+        snapToBar: Boolean = true, drawing: Drawing? = null, handle: Int = 1,
+    ): DrawingPoint {
+        if (drawing != null && drawing.tool.supportsAngleLock && handle in 0..1 && !info.touch) {
+            linePointer = info
+            if (!info.shift) lockedDirection = null
+            else {
+                val fixed = drawing.points[1 - handle]
+                val delta = point - ctx.coords.offset(fixed)
+                val length = delta.getDistance()
+                if (length.isFinite() && length > 0f) {
+                    val direction = lockedDirection ?: nearestLineDirection(delta)
+                    // Ignore initial click jitter if Shift was held before starting the line.
+                    if (dragOriginal != null || distance(point, downAt) > 6f * ctx.density) lockedDirection = direction
+                    return ctx.coords.lockedEndpoint(fixed, direction, length)
+                }
+            }
+        }
         val raw = ctx.coords.pointAt(point, snapToBar)
         var mode = magnet
         if (info.ctrl) mode = if (mode == MagnetMode.OFF) MagnetMode.STRONG else MagnetMode.OFF
@@ -625,6 +657,7 @@ class ChartDrawings internal constructor(
 
     private fun finishDraft(ctx: DrawingContext, trimRubberBand: Boolean) {
         var finished = draft ?: return
+        clearLineLock()
         if (trimRubberBand) finished = finished.copy(points = finished.points.take(placed))
         finished = completeAnchors(finished, ctx)
         draft = null
@@ -655,9 +688,9 @@ class ChartDrawings internal constructor(
         if (zooming) { zoomBox = Rect(point, point); downAt = point; return true }
         val armed = tool
         if (armed != null) {
-            val anchor = anchorAt(point, ctx, info, indicatorValues, snapToBar = armed.anchors != FREEHAND)
-            downAt = point
             val current = draft
+            val anchor = anchorAt(point, ctx, info, indicatorValues, snapToBar = armed.anchors != FREEHAND, drawing = current)
+            downAt = point
             when {
                 armed.anchors == FREEHAND -> { startDraft(armed, anchor, ctx); freehand = true }
                 current == null -> {
@@ -690,7 +723,8 @@ class ChartDrawings internal constructor(
             if (hit != null && !(hit.drawing.locked || lockDrawings)) remove(hit.drawing.id)
             return hit != null
         }
-        if (info.shift && !info.touch) {
+        val lineHandle = hit is DrawingHit.Grab && hit.drawing.tool.supportsAngleLock && !hit.drawing.locked && !lockDrawings
+        if (info.shift && !info.touch && !lineHandle) {
             selectedId = null
             tool = DrawingTool.MEASURE
             startDraft(DrawingTool.MEASURE, anchorAt(point, ctx, info, indicatorValues), ctx)
@@ -741,7 +775,7 @@ class ChartDrawings internal constructor(
                 if (distance(last, point) >= 2f * ctx.density) draft = current.copy(points = current.points + anchor)
                 return true
             }
-            updateRubberBand(anchorAt(point, ctx, info, indicatorValues))
+            updateRubberBand(anchorAt(point, ctx, info, indicatorValues, drawing = current))
             return info.pressed
         }
         val original = dragOriginal ?: return false
@@ -753,7 +787,7 @@ class ChartDrawings internal constructor(
                 val x = if (handle in 0..1) ctx.coords.x(original.points[handle]) + point.x - dragStart.x else point.x
                 Offset(x, ctx.coords.y(original.points[0].price) + point.y - dragStart.y)
             } else point
-            replace(moveHandle(original, handle, anchorAt(target, ctx, info, indicatorValues), ctx))
+            replace(moveHandle(original, handle, anchorAt(target, ctx, info, indicatorValues, drawing = original, handle = handle), ctx))
         } else {
             val bars = ((point.x - dragStart.x) / ctx.coords.step).roundToInt().toDouble()
             val price = ctx.snapToTick(ctx.coords.priceAt(point.y) - ctx.coords.priceAt(dragStart.y))
@@ -794,13 +828,15 @@ class ChartDrawings internal constructor(
             if (freehand) { finishDraft(ctx, trimRubberBand = false); return true }
             // Press, drag, release draws the first two anchors in one motion.
             if (placed == 1 && armed.anchors == 2 && distance(point, downAt) > 6f * ctx.density) {
-                updateRubberBand(anchorAt(point, ctx, info, indicatorValues))
+                updateRubberBand(anchorAt(point, ctx, info, indicatorValues, drawing = current))
                 placed = 2
                 finishDraft(ctx, trimRubberBand = true)
             }
             return true
         }
         if (dragOriginal == null) return false
+        if (dragMoved && linePointer != null) pointerMove(info, ctx, indicatorValues)
+        clearLineLock()
         val before = dragBefore
         val moved = dragMoved
         val source = dragOriginal
@@ -872,4 +908,4 @@ class ChartDrawings internal constructor(
 }
 
 /** Where and how the pointer is, in one value. */
-internal class PointerInfo(val position: Offset, val ctrl: Boolean, val shift: Boolean, val touch: Boolean, val pressed: Boolean, val uptimeMs: Long)
+internal data class PointerInfo(val position: Offset, val ctrl: Boolean, val shift: Boolean, val touch: Boolean, val pressed: Boolean, val uptimeMs: Long)

@@ -236,9 +236,13 @@ internal fun Modifier.drawingCursor(layer: DrawingLayer): Modifier {
 }
 
 private fun handleKey(event: KeyEvent, layer: DrawingLayer): Boolean {
-    if (event.type != KeyEventType.KeyDown) return false
     val controller = layer.controller
     val ctx = layer.ctx
+    if (event.key == Key.ShiftLeft || event.key == Key.ShiftRight) {
+        if (ctx != null) controller.lineShiftChanged(event.type == KeyEventType.KeyDown, ctx, layer::indicatorValues)
+        return false
+    }
+    if (event.type != KeyEventType.KeyDown) return false
     val command = event.isCtrlPressed || event.isMetaPressed
     if (command) return when (event.key) {
         Key.Z -> { if (event.isShiftPressed) controller.requestRedo() else controller.requestUndo(); true }
