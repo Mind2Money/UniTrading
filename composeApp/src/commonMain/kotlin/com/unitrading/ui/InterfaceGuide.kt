@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 internal enum class GuideTarget(val preferBeside: Boolean = false, val preferAbove: Boolean = false) {
-    ACCOUNT, MARKET, CONTRACT_BINDING(true), INTERVAL, CHART, DRAWINGS(true), DRAWING_TOGGLE(true), FAVORITES, TABS, TAB_DETACH, PANELS(true),
+    ACCOUNT, MARKET, CONTRACT_BINDING(true), INTERVAL, CHART, ALERTS(true), DRAWINGS(true), DRAWING_TOGGLE(true), FAVORITES, TABS, TAB_DETACH, PANELS(true),
     REPLAY_PRODUCTS(preferAbove = true), REPLAY_DATES, REPLAY_CLOCK, REPLAY_PLAY, REPLAY_PACE, REPLAY_LAYOUT, REPLAY_RESTART, REPLAY_CONTROLS,
     SETTINGS_ACCOUNT(true), SETTINGS_TRADING(true), SETTINGS_RISK(true), SETTINGS_APPEARANCE(true), SETTINGS_LAYOUT,
     SETTINGS_NOTIFICATIONS(true), SETTINGS_LOGINS(true), SETTINGS_DEMO(true), SETTINGS_UPDATES(true), SETTINGS_OTHER(true),
@@ -128,6 +128,9 @@ internal fun workspaceGuideSteps(tabs: Boolean, detachable: Boolean, range: Bool
     add(GuideStep("图表工具",
         "顶部可切换图表样式、管理指标和图层。「布局」设置同一标签页显示几张图，也可设置实时分屏同步。回放与图表全屏也在这一栏。",
         listOf(GuideTarget.CHART)))
+    add(GuideStep("创建和管理警报",
+        "点铃铛新建警报，选择触发条件和通知方式。例如给 MNQ 设置 26600 的价格警报，保存后同一行情源的 MNQ 图表会显示虚线和铃铛价签。点价签可编辑。监控需要应用运行并连接实时行情。",
+        listOf(GuideTarget.ALERTS, GuideTarget.CHART)))
     add(GuideStep("绘图工具",
         "在图表左侧打开绘图工具。展开分类可选择工具，点工具旁的星标可加入收藏。",
         listOf(GuideTarget.DRAWINGS, GuideTarget.DRAWING_TOGGLE)))

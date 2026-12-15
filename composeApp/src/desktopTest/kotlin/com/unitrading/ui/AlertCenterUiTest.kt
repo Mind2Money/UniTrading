@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import com.unitrading.app.*
 import com.unitrading.broker.Quote
+import com.unitrading.broker.Timeframe
 import com.unitrading.chart.drawing.DrawingTool
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
@@ -50,12 +51,14 @@ class AlertCenterUiTest {
         assertEquals(setOf(AlertChannel.POPUP), list().single().channels)
         compose.waitUntil(5_000) { runtime.alerts.status.value[id] == "监控中" }
         tap("alert-close")
+        node("chart-alert-550100").assertIsDisplayed().assertTextContains("5501.00")
         compose.runOnIdle {
             broker.market.value = broker.market.value.copy(quotes = mapOf("TESTZ6" to Quote(550125, 550150, broker.time + 1)))
         }
         compose.waitUntil(5_000) { runtime.alerts.popup.value != null }
         node("alert-notice").assertExists()
         assertFalse(list().single().enabled)
+        node("chart-alert-550100").assertDoesNotExist()
         tap("dismiss-alert-notice")
         tap("open-alerts")
         tap("alert-history")
@@ -72,6 +75,66 @@ class AlertCenterUiTest {
         tap("alert-delete-$id")
         tap("alert-confirm-remove")
         compose.waitUntil(5_000) { list().isEmpty() }
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun chartLabelFollowsTheSymbolAndEditsTheExistingAlert() {
+        show()
+        tap("open-alerts")
+        tap("alert-new")
+        node("alert-price").performTextReplacement("5501.00")
+        tap("alert-save")
+        waitForRule()
+        val id = list().single().id
+        tap("alert-close")
+        node("chart-alert-550100").assertIsDisplayed()
+        tap("interval-inline-1")
+        node("chart-alert-550100").assertIsDisplayed()
+        tap("chart-symbol")
+        tap("symbol-option-OTHRZ6")
+        node("chart-alert-550100").assertDoesNotExist()
+        tap("chart-symbol")
+        tap("symbol-option-TESTZ6")
+        node("chart-alert-550100").assertIsDisplayed().performClick()
+        node("alert-price").assertTextEquals("5501.00").performTextReplacement("5502.00")
+        tap("alert-save")
+        compose.waitUntil(5_000) { list().single().price == 550200L }
+        tap("alert-close")
+        node("chart-alert-550100").assertDoesNotExist()
+        node("chart-alert-550200").assertIsDisplayed()
+        assertEquals(id, list().single().id)
+        runBlocking { runtime.alerts.toggle(id) }
+        node("chart-alert-550200").assertDoesNotExist()
+        runBlocking { runtime.alerts.toggle(id) }
+        node("chart-alert-550200").assertIsDisplayed()
+        runBlocking { runtime.alerts.delete(id) }
+        node("chart-alert-550200").assertDoesNotExist()
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun eachSplitPaneUsesItsOwnInstrumentAndInterval() {
+        show()
+        val rule = AlertEntry(broker.descriptor.id, "main", broker.spec, Timeframe.M1,
+            null, 550100L).newRule()
+        runBlocking { assertTrue(runtime.alerts.save(rule)) }
+        node("chart-layout-menu").performScrollTo().performClick()
+        tap("chart-layout-TWO_COLUMNS")
+        val right = compose.onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("split-cell-split1")))
+        right.performMouseInput { click() }
+        fun choose(symbol: String) {
+            tap("chart-symbol")
+            tap("symbol-option-$symbol")
+        }
+        choose("OTHRZ6")
+        val marker = hasTestTag("chart-alert-550100")
+        compose.onNode(marker and hasAnyAncestor(hasTestTag("split-cell-main"))).assertIsDisplayed()
+        compose.onNode(marker and hasAnyAncestor(hasTestTag("split-cell-split1"))).assertDoesNotExist()
+        choose("TESTZ6")
+        tap("interval-inline-15")
+        compose.onAllNodes(marker).assertCountEquals(2)
+        assertEquals(Timeframe.M1, list().single().frame)
+        runBlocking { assertTrue(runtime.alerts.save(rule.copy(expires = alertNow() - 1))) }
+        compose.onAllNodes(marker).assertCountEquals(0)
         assertTrue(broker.placed.isEmpty())
     }
 

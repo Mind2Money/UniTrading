@@ -208,7 +208,8 @@ internal fun DesktopWorkspace(
                     RailToggle(if (preferred.terminalOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "rail-terminal", preferred.terminalOpen) { setOpen(DesktopPanel.TERMINAL, !preferred.terminalOpen) }
                     if (analytics != null) RailToggle(AppIcons.Analytics, "分析", "rail-analytics", showAnalytics) { analyticsOpen = !analyticsOpen }
                     if (onOpenAlerts != null)
-                        RailToggle(AppIcons.Notifications, "警报", "open-alerts", alertsOpen, onToggle = onOpenAlerts)
+                        RailToggle(AppIcons.Notifications, "警报", "open-alerts", alertsOpen,
+                            modifier = Modifier.guideAnchor(GuideTarget.ALERTS, revealInScroll = true), onToggle = onOpenAlerts)
                     if (onOpenSettings != null)
                         RailToggle(AppIcons.Settings, "设置", "open-settings", false, onToggle = onOpenSettings)
                     if (orderFlow != null) RailToggle(if (flowOpen) AppIcons.CandlestickFilled else AppIcons.Candlestick, "订单流", "rail-order-flow", flowOpen) {

@@ -32,7 +32,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToLong
 
 internal class AlertEntry(val feed: String, val chart: String, val spec: Instrument, val frame: Timeframe,
-    val quote: Quote?, val price: Long? = null, val drawing: Drawing? = null) {
+    val quote: Quote?, val price: Long? = null, val drawing: Drawing? = null, val editId: String? = null) {
     fun newRule(): AlertRule {
         val level = price ?: drawing?.points?.firstOrNull()?.price?.roundToLong() ?: quote?.lastTrade ?: quote?.bid ?: 0
         return AlertRule(alertId(), feed, spec.symbol, spec.priceDecimals, spec.tickSize, frame,
@@ -45,7 +45,8 @@ internal class AlertEntry(val feed: String, val chart: String, val spec: Instrum
 
 @Composable
 internal fun AlertButton(open: () -> Unit) {
-    ActionIcon(AppIcons.Notifications, "警报", "open-alerts", iconSize = 21.dp, onClick = open)
+    ActionIcon(AppIcons.Notifications, "警报", "open-alerts", Modifier.guideAnchor(GuideTarget.ALERTS, revealInScroll = true),
+        iconSize = 21.dp, onClick = open)
 }
 
 @Composable
@@ -61,7 +62,15 @@ internal fun AlertNotice(controller: AlertController) {
 
 @Composable
 internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player: TradeSoundPlayer, dismiss: () -> Unit) {
-    var editor by remember(entry) { mutableStateOf(if (entry.price != null || entry.drawing != null) entry.newRule() else null) }
+    var editor by remember(entry) {
+        mutableStateOf(when {
+            entry.editId != null -> controller.book.value.rules.firstOrNull {
+                it.id == entry.editId && it.feed == entry.feed && it.symbol == entry.spec.symbol
+            }
+            entry.price != null || entry.drawing != null -> entry.newRule()
+            else -> null
+        })
+    }
     var channels by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
     val book by controller.book.collectAsState()
@@ -225,7 +234,7 @@ private fun AlertEmptyState(history: Boolean, compact: Boolean, add: () -> Unit)
         Text(if (history) "暂无触发记录" else "暂无警报", style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold)
         if (!compact || history) {
-            Text(if (history) "警报触发后，可在这里查看时间、消息和发送结果。" else "为当前品种设置价格警报，或从图表上的绘图菜单创建警报。",
+            Text(if (history) "警报触发后，可在这里查看时间、消息和发送结果。" else "设置目标价格和通知方式，也可从绘图菜单创建警报。保存后，点图表上的铃铛价签可编辑警报。",
                 Modifier.widthIn(max = 340.dp).padding(top = 6.dp), color = c.Muted,
                 textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
         }

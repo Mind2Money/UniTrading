@@ -622,9 +622,15 @@ fun TradingChart(
     val tagMetrics = with(density) {
         OrderTagMetrics(maxOf((if (compact) 24.dp else 20.dp).toPx(), tagText("0").size.height + 4.dp.toPx()), 6.dp.toPx(), (if (compact) 28.dp else 22.dp).toPx(), 4.dp.toPx(), 3.dp.toPx())
     }
-    val orderTags = layoutOrderTags(lines, scale, Rect(left + with(density) { 3.dp.toPx() }, top, right - with(density) { 8.dp.toPx() }, plotBottom),
-        listOfNotNull(legendArea?.takeIf { legendShown || configuredIndicators.isNotEmpty() }),
-        tagMetrics) { tagText(it).size.width.toFloat() }
+    val labelPlot = Rect(left + with(density) { 3.dp.toPx() }, top, right - with(density) { 8.dp.toPx() }, plotBottom)
+    val reserved = listOfNotNull(legendArea?.takeIf { legendShown || configuredIndicators.isNotEmpty() })
+    val orderTags = layoutOrderTags(lines, scale, labelPlot, reserved, tagMetrics) { tagText(it).size.width.toFloat() }
+    val alertMarks = if (!showPricePane || chrome.replayAxisSession != null || chrome.alertLevels.isEmpty()) emptyList()
+    else with(density) {
+        placeAlertMarks(chrome.alertLevels, scale, labelPlot, reserved + orderTags.map { it.bounds },
+            maxOf((if (compact) 28.dp else 23.dp).toPx(), tagText("0").size.height + 5.dp.toPx()),
+            4.dp.toPx(), instrument::formatPrice) { tagText(it).size.width + 34.dp.toPx() }
+    }
     val currentTags by rememberUpdatedState(orderTags)
     val hoveredButton = hoverPoint?.let { orderTags.buttonAt(it) }
     val chartCursor = when {
@@ -1393,6 +1399,7 @@ fun TradingChart(
                         drawPineTables(pane.result.priceTables, left, right, top, plotBottom, textMeasurer, pineTableTooltip, hit, chinese)
                         pineClick?.record(indicator.config.id, pane.title, hit)
                     }
+                    drawAlertLines(alertMarks, plotRect, alertTint(colors.Chart))
                     drawingFrame?.let { drawDrawingControls(it, plotRect, textMeasurer, colors.Chart) }
                     chartPrice?.let {
                         val isReference = it.rthClose || quote == null || marketState != MarketSessionState.OPEN
@@ -1542,6 +1549,7 @@ fun TradingChart(
                         drawText(tip, topLeft = Offset(tipLeft + labelPadding, tipTop + labelPadding))
                     }
                 }
+                if (alertMarks.isNotEmpty()) AlertMarkLabels(alertMarks, labelStyle, chrome.onEditAlert)
                 if (actions.inlineDraftQuantity) orderTags.firstOrNull { it.line.preview && it.cells.any { cell -> cell.cell.action == LineAction.EditDraftQuantity } }
                     ?.cells?.firstOrNull { it.cell.action == LineAction.EditDraftQuantity }?.let { placed ->
                         Box(Modifier.offset(x = with(density) { placed.bounds.left.toDp() }, y = with(density) { placed.bounds.bottom.toDp() })) {
@@ -1877,6 +1885,8 @@ class ChartChrome(
     /** Additional charts keep their viewport separate, even for the same instrument and interval. */
     val chartViewId: String? = null,
     val onAlerts: (() -> Unit)? = null,
+    val alertLevels: List<ChartAlertLevel> = emptyList(),
+    val onEditAlert: (String) -> Unit = {},
     val onPriceAlert: ((Long) -> Unit)? = null,
     val onDrawingAlert: ((com.unitrading.chart.drawing.Drawing) -> Unit)? = null,
 )

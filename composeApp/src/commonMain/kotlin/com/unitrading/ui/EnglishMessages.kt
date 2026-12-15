@@ -17,7 +17,9 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 留空使用默认警报消息|Leave blank for the default message
 插入变量|Insert variable
 触发价格|Trigger price
-为当前品种设置价格警报，或从图表上的绘图菜单创建警报。|Set a price alert for this symbol, or select a drawing on the chart to attach an alert.
+设置目标价格和通知方式，也可从绘图菜单创建警报。保存后，点图表上的铃铛价签可编辑警报。|Choose a price and how to be notified, or create an alert from a drawing. Tap the bell label on the chart to edit a saved alert.
+创建和管理警报|Create and manage alerts
+点铃铛新建警报，选择触发条件和通知方式。例如给 MNQ 设置 26600 的价格警报，保存后同一行情源的 MNQ 图表会显示虚线和铃铛价签。点价签可编辑。监控需要应用运行并连接实时行情。|Tap the bell to create an alert and choose a condition and delivery method. For example, an MNQ alert at 26600 shows a dashed line and a bell label on MNQ charts using the same feed. Tap the label to edit. Keep the app running with live quotes.
 警报触发后，可在这里查看时间、消息和发送结果。|Trigger times, messages and delivery results will appear here.
 所有警报共用此设备的渠道配置|Settings apply to all alerts on this device
 已填写|Configured
