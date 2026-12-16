@@ -28,6 +28,11 @@ internal data class AlertBook(val rules: List<AlertRule> = emptyList(), val hist
     val templates: List<AlertPreset> = emptyList(),
     val archivedRules: List<JsonObject> = emptyList(), val archivedTemplates: List<JsonObject> = emptyList())
 
+internal const val MAX_ALERT_RULES = 30
+
+internal fun AlertBook.atLimitFor(id: String) =
+    rules.size >= MAX_ALERT_RULES && rules.none { it.id == id }
+
 private const val ALERTS_KEY = "local-alerts-v1"
 private val alertJson = Json { ignoreUnknownKeys = true }
 // Keep the original objects out of the live model. Ignoring unknown fields alone would
@@ -127,9 +132,9 @@ internal class AlertController(
     }
     fun clearChartSeries(feed: BrokerPlugin) { if (seriesDemand.value?.feed === feed) seriesDemand.value = null }
 
-    private suspend fun update(transform: (AlertBook) -> AlertBook): Boolean = writes.withLock {
+    private suspend fun update(transform: (AlertBook) -> AlertBook?): Boolean = writes.withLock {
         if (unreadable) return false
-        val next = transform(state.value)
+        val next = transform(state.value) ?: return false
         if (next == state.value) return true
         withContext(NonCancellable) {
             try {
@@ -147,6 +152,8 @@ internal class AlertController(
     suspend fun save(rule: AlertRule): Boolean {
         if (rule.validation() != null) return false
         return update { data ->
+            // Check inside the write lock so simultaneous saves cannot take the same last slot.
+            if (data.atLimitFor(rule.id)) return@update null
             data.copy(rules = listOf(rule) + data.rules.filterNot { it.id == rule.id })
         }.also { if (it) rearm(rule.id) }
     }

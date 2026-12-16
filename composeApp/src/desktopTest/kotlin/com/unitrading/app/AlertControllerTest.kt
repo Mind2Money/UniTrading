@@ -24,6 +24,26 @@ class AlertControllerTest {
     private fun market(price: Long, offset: Int, connected: Boolean = true) = MarketSnapshot(
         mapOf(rule.symbol to Quote(price, price + 25, feed.time + offset)), connected = connected)
 
+    @Test fun onlyOneNewRuleCanTakeTheLastSlotAndExistingRulesStayEditable() = runBlocking {
+        val desk = AlertController(store, null, { null })
+        repeat(29) { assertTrue(desk.save(rule.copy(id = "saved-$it", enabled = false))) }
+        assertTrue(desk.saveTemplate(rule))
+        val candidates = listOf(rule, rule.fresh(), desk.book.value.templates.single().rule.fresh())
+        val results = candidates.map { async { desk.save(it) } }.awaitAll()
+        assertEquals(1, results.count { it })
+        val restored = AlertController(store, null, { null })
+        assertEquals(30, restored.book.value.rules.size)
+        val existing = restored.book.value.rules.first()
+        assertTrue(restored.pause(existing.id))
+        assertFalse(restored.save(existing.fresh()))
+        assertTrue(restored.save(existing.copy(name = "Edited")))
+        assertEquals("Edited", restored.book.value.rules.first().name)
+        assertTrue(restored.delete("saved-0"))
+        assertTrue(restored.save(existing.fresh()))
+        assertEquals(30, restored.book.value.rules.size)
+        assertNull(restored.storageError.value)
+    }
+
     @Test fun persistsOneShotAndNeverReplaysMissedEventsOnReconnect() = runBlocking {
         val desk = AlertController(store, null, { null })
         assertTrue(desk.save(rule))

@@ -504,9 +504,10 @@ class HistoricalReplayUiTest {
         val ruleY = listOf("replay-daily-soft", "replay-daily-hard", "replay-drawdown-STATIC", "replay-drawdown-EOD", "replay-drawdown-TDD")
             .map { compose.onNodeWithTag(it).fetchSemanticsNode().positionInRoot.y }
         assertTrue(ruleY.max() - ruleY.min() < 2f, "Daily loss and drawdown choices should share one row")
-        compose.onNodeWithTag("replay-overnight-allow").performScrollTo().assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithTag("replay-overnight-allow").performScrollTo().assertIsOff()
         compose.onNodeWithTag("replay-overnight-cutoff").assertExists()
         compose.onNodeWithTag("replay-overnight-allow").performScrollTo().performClick().assertIsOn()
+        compose.onNodeWithTag("replay-overnight-cutoff").assertDoesNotExist()
         compose.onNodeWithTag("replay-use-cache").performScrollTo().assertIsOn().performClick().assertIsOff().performClick().assertIsOn()
         compose.onNodeWithTag("replay-risk-row").performScrollTo().assertExists()
         val y = listOf("replay-target-amount", "replay-daily-loss", "replay-total-loss", "replay-consistency").map { compose.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot.top }

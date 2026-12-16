@@ -128,7 +128,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
     var consistencyPercent by remember { mutableIntStateOf(0) }
     var drawdownMode by remember { mutableStateOf(ReplayDrawdown.EOD) }
     var dailyMode by remember { mutableStateOf(ReplayDailyLoss.SOFT) }
-    var allowOvernight by remember { mutableStateOf(true) }
+    var allowOvernight by remember { mutableStateOf(false) }
     var cutoffText by remember { mutableStateOf("15:59") }
     var assetsExpanded by remember { mutableStateOf(false) }
     var guideDismissed by remember { mutableStateOf(false) }

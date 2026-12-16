@@ -25,7 +25,7 @@ internal enum class ReplayDrawdown { STATIC, EOD, TDD }
 internal enum class ReplayDailyLoss { SOFT, HARD, NONE }
 
 internal data class ReplayRiskConfig(val initialMicros: Long, val maxDrawdownMicros: Long, val targetMicros: Long,
-    val mode: ReplayDrawdown, val allowOvernight: Boolean = true, val overnightCutoffMinutes: Int = 15 * 60 + 59,
+    val mode: ReplayDrawdown, val allowOvernight: Boolean = false, val overnightCutoffMinutes: Int = 15 * 60 + 59,
     val maxDailyLossMicros: Long? = null, val dailyLossMode: ReplayDailyLoss = ReplayDailyLoss.SOFT,
     val consistencyPercent: Int = 0) {
     init {

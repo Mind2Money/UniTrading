@@ -39,7 +39,9 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
     var saving by remember { mutableStateOf(false) }
     val language = LocalLanguage.current
     val linked = rule.drawing
-    val editing = controller.book.value.rules.any { it.id == initial.id }
+    val book by controller.book.collectAsState()
+    val editing = book.rules.any { it.id == initial.id }
+    val atLimit = book.atLimitFor(initial.id)
     fun save() {
         val low = parseFixed(price, rule.decimals)
         if (low == null && linked == null && rule.signal == null) { error = "请检查价格和小数位数"; return }
@@ -246,7 +248,8 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
                 delivery(Modifier.fillMaxWidth())
             }
         }
-        AlertActions("保存并启用", "alert-save", true, saving, ::save, cancel, error) {
+        AlertActions("保存并启用", "alert-save", !atLimit, saving, ::save, cancel,
+            if (atLimit) "最多可保存 30 条警报，请先删除一条再添加" else error) {
             if (wide) AlertNote("本机运行，退出应用、休眠或行情断开后停止监控。", modifier = Modifier.widthIn(max = 370.dp))
         }
     }

@@ -184,6 +184,7 @@ VWAP 需要使用日内周期|VWAP requires an intraday interval.
 试听|Preview sound
 自定义消息（可选）|Custom message (optional)
 触发后将向所选渠道发送警报内容，请勿在消息中填写密码或交易凭据。|Selected channels receive your message. Keep passwords and trading credentials out of it.
+最多可保存 30 条警报，请先删除一条再添加|You can save up to 30 alerts. Delete an alert before adding another.
 警报保存失败，请检查本机存储|Couldn't save alerts. Check local storage.
 无法读取警报，已保留原文件|Couldn't read alerts. The original file is intact.
 请输入有效的警报名称|Enter a valid alert name

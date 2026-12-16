@@ -156,7 +156,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                     Row(Modifier.height(48.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         Text(label, fontWeight = FontWeight.SemiBold, color = color, fontSize = 14.sp)
-                        if (count > 0) Text(count.toString(), Modifier.background(color.copy(alpha = .12f), RoundedCornerShape(5.dp))
+                        if (count > 0) Text(if (past) count.toString() else "$count/$MAX_ALERT_RULES", Modifier.background(color.copy(alpha = .12f), RoundedCornerShape(5.dp))
                             .padding(horizontal = 6.dp, vertical = 1.dp), color = color, style = MaterialTheme.typography.labelSmall)
                     }
                 }

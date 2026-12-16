@@ -85,6 +85,29 @@ class AlertCenterUiTest {
         assertTrue(broker.placed.isEmpty())
     }
 
+    @Test fun limitStopsNewAndDuplicateButAllowsEditing() {
+        show()
+        tap("open-alerts")
+        tap("alert-new")
+        node("alert-price").performTextReplacement("5501.00")
+        tap("alert-save")
+        waitForRule()
+        val first = list().single()
+        runBlocking { repeat(29) { assertTrue(runtime.alerts.save(first.fresh())) } }
+        compose.waitForIdle()
+        compose.onNodeWithText("30/30").assertExists()
+        val id = list().first().id
+        tap("alert-new")
+        node("alert-save").assertIsNotEnabled()
+        node("alert-error").assertExists()
+        tap("alert-cancel")
+        node("alert-duplicate-$id").performScrollTo().performClick()
+        node("alert-save").assertIsNotEnabled()
+        tap("alert-cancel")
+        node("alert-edit-$id").performScrollTo().performClick()
+        node("alert-save").assertIsEnabled()
+    }
+
     @Test fun createFirePauseEditAndDelete() {
         show()
         tap("open-alerts")

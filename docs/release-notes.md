@@ -1,49 +1,42 @@
 # Unreleased
 
+# v1.9.4
+
 ## 简体中文
 
-- 新建警报只显示「价格」和「指标」。已加载或已保存的自定义 Pine 可以在指标列表中选择，支持同品种 `request.security()` 跨周期计算和「任意 alert() 函数调用」。旧版专用 FVG 规则及模板停用并保留配置，图表绘制不变。
-- 价格轴设置齿轮改用小尺寸、低对比度底色，悬停、聚焦或打开菜单时高亮。各端位置与点击范围不变。
-- 实时和回放图表的十字线底部、回放时钟均显示星期，跟随界面语言显示“周三”或“Wed”等简写。日内按图表时区显示，日线及以上保留交易日期。普通刻度仍显示原有格式。时间标签与浮动回放控制栏重叠时，标签会自动移到控制栏上方。
-- 图表左上角图例改为透明背景，保留下单和折叠按钮，缩小桌面端指标行距。行情详情仅显示按图表时区换算后的日期和时间。
-- 本地警报可按星期、起止时间和时区独立监控，支持跨午夜和地区夏令时。时段外保留图表价签、暂停异常提醒，重新开始时不补发。旧警报默认不限时段。
+**授权码** `propfirmvip`
 
-- 修复 Android 图表指针退出事件和 iOS 通知字符集的编译问题。
-- 本地警报区分账户连接与行情连接，提示持续断线、行情静默、指标或绘图异常和监控恢复。恢复后只用新报价建立基准。
-- 外部警报通知遇到临时失败最多重试两次，触发历史显示各渠道的尝试次数和结果。送达结果不明或应用重启后不会自动补发。
-- Windows 主窗口与独立图表在最大化、图表全屏和回放全屏时使用所在显示器的工作区，保留任务栏。退出全屏时恢复原窗口状态。
-- 每条本地警报独立设置触发条件和周期，增加运行详情、行情静默提示、报价去重和相同指标计算复用。旧测试版的多条件警报和模板会停用并保留原配置。
-- 新增 Pine `alert()` 动态消息和脚本触发频率，支持复制警报、保存本地模板和跨品种套用。保存后才开始监控。
-- 新增本地指标和单品种 Pine v6 `alertcondition()` 警报。独立保留行情订阅和指标参数，切换品种、移除指标或关闭图表后继续监控。恢复连接后不补发历史信号。
-- 可拖动警报价签或固定价位虚线，确认后按最小跳动单位改价。右键或长按可暂停、复制或删除警报。点实时图表上的历史铃铛查看触发详情。
-- 新手引导增加警报示例。实时图表按行情源和品种显示已启用警报的铃铛价签，点价签可编辑。价格及区间警报用虚线标出触发价，超出画面的目标价用边缘箭头提示。
-- 桌面和平板可从右侧栏「分析」与「设置」之间打开「警报」，手机可点击品种与周期之间的铃铛。宽屏并排显示触发规则和通知方式，窄屏保留底部保存按钮。
-- 新增本地价格、区间和画线警报，支持按次、按周期或自定义间隔触发，提供弹窗、独立提示音、系统通知和触发历史。支持系统托盘的桌面端可最小化到托盘继续监控。
-- 可按规则选用 SMTP 邮件、Telegram、ntfy 和 HTTPS Webhook，支持发送测试消息。警报需要设备保持运行并连接实时行情。详见[本地行情警报](local-alerts.md)。
-- 回放的「布局」菜单新增商品代码、周期、十字线、时间和日期范围同步。默认同步十字线和时间。开启商品代码或周期同步时，其他分屏跟随当前选中的图表。回放时钟始终共用。
-- 绘制趋势线、射线、信息线和延长线或拖动端点时，按住 Shift 锁定最接近的 45° 倍数方向，松开即可自由调整。空白处的 Shift 测距保持不变。
+### 本地警报
+
+- 在右侧栏「分析」与「设置」之间打开警报。手机点品种旁的铃铛。每台设备最多保存 **30 条**警报，暂停的警报也占名额。支持复制、存为模板和跨品种套用。
+- 可创建价格、区间和指标警报，也能从图表绘图菜单设置警报。自定义 Pine 指标支持 `alertcondition()`、`alert()` 和同品种跨周期计算。图表上的铃铛可查看、编辑警报，拖动价格线可调整目标价。
+- 警报可单独设置周期、星期、时段和时区。保持应用运行并连接行情后，切换品种或关闭图表仍可监控。断线或行情停滞时会提示，恢复后不补发历史信号。
+- 支持弹窗、声音、系统通知、邮件、Telegram、ntfy 和 HTTPS Webhook。可测试通知渠道，查看触发记录和送达结果。遇到临时发送故障最多重试两次。
+
+### 回放和图表
+
+- 新建回放默认关闭「允许持仓过夜」，每日平仓时间默认为芝加哥时间 15:59，可自行修改。回放布局可同步品种、周期、十字线、时间和日期范围。
+- 绘制趋势线、射线、信息线、延长线或拖动端点时，按住 Shift 可锁定到最近的 45° 整数倍方向，松开恢复自由调整。
+- 实时和回放图表的十字线时间标签、回放时钟新增星期显示。图例背景透明，桌面指标行距缩小，行情详情隐藏时区后缀，价格轴设置按钮更小巧。
+- Windows 窗口最大化、图表全屏及回放全屏时保留任务栏。
 
 ## English
 
-- The alert editor now offers Price and Indicator. Choose custom Pine scripts from the chart or local library, including same-symbol `request.security()` calls across timeframes and “Any alert() function call”. Retired standalone FVG rules and templates are archived. Chart drawings are unchanged.
-- The price scale settings button has a smaller, subdued gear that highlights on hover, focus or menu open. Its position and tap target are unchanged on all devices.
-- The live and replay crosshair labels and the replay clock show the weekday in the interface language (e.g. Wed). Intraday bars follow the chart time zone, and daily or longer bars keep their trading date. Regular axis ticks retain their original format. The time label moves above floating replay controls when they would cover it.
-- The chart legend now has a transparent background, tighter desktop indicator rows and date/time without a zone suffix. Order controls remain available.
-- Schedule local alerts by weekday, time and zone. Overnight windows use the start day. Regional zones follow daylight saving rules. Outside the window, chart labels remain editable and feed warnings pause. Each new window starts with a fresh quote. Existing alerts have no time restriction.
-- Fixed Android chart pointer exit handling and iOS notification text encoding at compile time.
-- Local alerts track the quote connection separately from account access. The app reports sustained disconnections, silent quotes, indicator and drawing problems, and recovery. New quotes reset the baseline after an interruption.
-- Temporary delivery failures on external channels get up to two retries. History shows each channel's attempts and result. Unconfirmed deliveries and interrupted jobs from a previous session are never replayed.
-- On Windows, maximizing a window or entering full screen in live charts, detached charts or replay keeps the taskbar accessible on the current monitor. Exiting full screen restores the previous window state.
-- Set one condition and interval per local alert. Inspect monitor status, detect silent feeds, filter duplicate quotes and reuse matching indicator calculations. Multi-condition alerts and templates from earlier test builds are preserved but inactive.
-- Use dynamic Pine `alert()` messages and script frequencies. Duplicate alerts or apply local templates to another symbol for review before activation.
-- Added local indicator and same-symbol Pine v6 `alertcondition()` alerts. Saved inputs and independent subscriptions keep alerts running when you change symbols, remove indicators or close charts. Reconnecting never replays historical signals.
-- Drag a fixed alert line or its bell label to preview and confirm a tick-aligned price. Right-click or hold to pause, duplicate or delete. Select a historical bell on a live chart to review a trigger.
-- The workspace tour now explains alerts. Live charts show editable bell labels for enabled alerts on the same feed and symbol. Dashed lines mark price and range levels. Arrows point to the nearest off-screen levels.
-- Open Alerts between Analytics and Settings on the right rail, or tap the bell between the symbol and interval on phones. Wide screens show rules and notifications side by side. On narrow screens the save button stays visible as you scroll.
-- Added local price, range and drawing alerts with configurable frequency, pop-ups, dedicated sounds, system notifications and trigger history. On supported desktops, minimize to the tray to keep monitoring.
-- Choose SMTP email, Telegram, ntfy or HTTPS webhooks per alert and test destinations before use. Alerts require the app to keep running with a live data connection.
-- The replay Layout menu now links symbols, intervals, crosshairs, time and date ranges. Crosshair and time sync are on by default. Enabling symbol or interval sync applies the selected pane's setting to all visible charts. The replay clock stays shared.
-- Hold Shift while drawing a trend line, ray, info line or extended line, or dragging an endpoint, to lock the nearest of eight directions in 45° increments. Release Shift to draw freely. Shift on empty chart space still starts a measurement.
+**Activation code** `propfirmvip`
+
+### Local alerts
+
+- Open Alerts between Analytics and Settings in the sidebar, or tap the bell beside the symbol on phones. Save up to **30 alerts** per device, including paused alerts. Duplicate alerts or save templates to reuse on other symbols.
+- Create price, range and indicator alerts, or attach an alert to a chart drawing. Custom Pine indicators support `alertcondition()`, `alert()` and same-symbol calculations across timeframes. Tap a chart bell to review or edit an alert, or drag a price line to adjust its target.
+- Choose a timeframe, weekdays, hours and time zone for each alert. Monitoring continues when you switch symbols or close a chart while the app is running and receiving quotes. The app warns about disconnections and stalled quotes. Recovery skips historical signals.
+- Use pop-ups, sounds, system notifications, email, Telegram, ntfy or HTTPS webhooks. Test a channel and review trigger and delivery history. Temporary delivery failures get up to two retries.
+
+### Replay and charts
+
+- New replays default to overnight positions off, with an adjustable daily close at 15:59 Chicago time. Replay layouts can sync symbols, timeframes, crosshairs, time and date ranges.
+- Hold Shift while drawing or adjusting a trend line, ray, info line or extended line to snap to the nearest multiple of 45°. Release Shift to move freely.
+- Live and replay crosshair labels and the replay clock now show the weekday. Chart legends have transparent backgrounds, desktop indicator rows are closer together, quote details omit the time zone suffix and the price scale settings button is more compact.
+- The Windows taskbar stays visible when maximizing a window or using full screen in charts and replay.
 
 # v1.9.3
 
