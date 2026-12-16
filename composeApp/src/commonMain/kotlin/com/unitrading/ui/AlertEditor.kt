@@ -29,6 +29,7 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
     pine: List<Pair<String, String>> = emptyList()) {
     val scope = rememberCoroutineScope()
     var rule by remember(initial.id) { mutableStateOf(initial) }
+    var schedule by remember(initial.id) { mutableStateOf(AlertScheduleDraft.from(initial.schedule)) }
     var price by remember { mutableStateOf(formatFixed(initial.price, initial.decimals)) }
     var upper by remember { mutableStateOf(initial.upper?.let { formatFixed(it, initial.decimals) }.orEmpty()) }
     var cooldown by remember { mutableStateOf(initial.cooldownSeconds.toString()) }
@@ -48,8 +49,12 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
             upper = if (linked == null && rule.signal == null && rule.condition.zone) parseFixed(upper, rule.decimals) else null,
             cooldownSeconds = if (rule.frequency == AlertFrequency.ONCE) 0 else cooldown.toIntOrNull() ?: -1,
             expires = end, firedAt = null, firedBar = null, firedKey = null, enabled = true,
-            firedOrdinal = 0, scriptOnceBar = null)
+            firedOrdinal = 0, scriptOnceBar = null, schedule = schedule.value())
         next.validation()?.let { error = it; return }
+        if (end != null && next.schedule != null && next.schedule.currentOrNext(alertNow()).start >= end) {
+            error = "有效期内没有监控时段，请延长有效期或修改时段"
+            return
+        }
         saving = true
         scope.launch {
             try {
@@ -137,6 +142,7 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
                 cooldown = it.filter(Char::isDigit).take(5)
             }
             if (rule.frequency == AlertFrequency.CLOSE) AlertNote("收到下一周期报价后，用上一周期最后一笔已接收报价确认。")
+            AlertScheduleFields(schedule) { schedule = it; error = null }
         }
     }
 

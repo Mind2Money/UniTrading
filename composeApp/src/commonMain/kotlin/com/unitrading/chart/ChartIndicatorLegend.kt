@@ -83,8 +83,11 @@ private fun ChartIndicatorLegend(configs: List<IndicatorConfig>, computed: List<
     modifier: Modifier = Modifier) {
     val language = LocalLanguage.current
     val scheme = MaterialTheme.colorScheme
-    val controlSize = if (touch) 42.dp else 32.dp
-    val controls = Modifier.size(controlSize)
+    val controlWidth = if (touch) 42.dp else 32.dp
+    val rowHeight = if (touch) 42.dp else 24.dp
+    val controls = Modifier.size(controlWidth, rowHeight)
+    val valueStyle = MaterialTheme.typography.labelMedium.onChart()
+    val hintStyle = MaterialTheme.typography.labelSmall.onChart()
     val revealOnHover = LocalChartPlatform.current == ChartPlatform.DESKTOP
     val actionCount = listOfNotNull(chrome.onIndicatorVisibility, chrome.onEditIndicator, chrome.onDeleteIndicator, chrome.onIndicatorAlert).size
     var touchedRow by remember { mutableStateOf<String?>(null) }
@@ -105,25 +108,25 @@ private fun ChartIndicatorLegend(configs: List<IndicatorConfig>, computed: List<
                     onClickLabel = language.render(if (actionsVisible) "收起 $title 操作" else "显示 $title 操作")) {
                     touchedRow = config.id.takeUnless { actionsVisible }
                 }
-            Row(Modifier.fillMaxWidth().heightIn(min = if (touch) 42.dp else 32.dp).padding(start = 8.dp, end = 2.dp)
+            Row(Modifier.fillMaxWidth().heightIn(min = rowHeight).padding(start = 8.dp, end = 2.dp)
                 .testTag("indicator-row-${config.id}").then(revealActions), verticalAlignment = Alignment.CenterVertically) {
                 val inRange = config.visibility.includes(timeframe, chrome.rangeBars != null)
                 val textColor = if (config.visible && inRange) scheme.onSurface else scheme.onSurfaceVariant
                 Row(Modifier.weight(1f).testTag("indicator-readout"), horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, color = textColor, style = MaterialTheme.typography.labelMedium, maxLines = 1,
+                    Text(title, color = textColor, style = valueStyle, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                     if (config.visible && !inRange) Text("周期限制", color = scheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        style = hintStyle, maxLines = 1)
                     readout?.values.orEmpty().forEach { (value, color) ->
                         Text(value, color = parseHexColor(color) ?: scheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            style = valueStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Row(Modifier.alpha(if (actionsVisible) 1f else 0f).testTag("indicator-row-actions-${config.id}")
                     .semantics { stateDescription = language.render(if (actionsVisible) "操作可见" else "操作已收起") }) {
                     if (!actionsVisible && !revealOnHover) {
-                        Spacer(Modifier.width(controlSize * actionCount))
+                        Spacer(Modifier.width(controlWidth * actionCount))
                         return@Row
                     }
                     chrome.onIndicatorVisibility?.let { change ->

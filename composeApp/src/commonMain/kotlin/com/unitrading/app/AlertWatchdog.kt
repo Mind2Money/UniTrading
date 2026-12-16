@@ -21,7 +21,7 @@ internal class AlertWatchdog {
 
     fun check(now: Long, rules: List<AlertRule>, states: Map<String, String>, health: Map<String, AlertHealth>): MonitorNotice? {
         val changes = mutableListOf<MonitorChange>()
-        val active = rules.filter { it.active(now) }
+        val active = rules.filter { it.monitoring(now) }
         incidents.keys.retainAll(active.mapTo(mutableSetOf()) { it.id })
         for (rule in active) {
             val status = states[rule.id] ?: "等待行情"

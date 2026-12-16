@@ -86,6 +86,7 @@ internal class AlertController(
     private val demand = MutableStateFlow<ChartDemand?>(null)
     private val seriesDemand = MutableStateFlow<SeriesDemand?>(null)
     private val cursors = mutableMapOf<String, Cursor>()
+    private val openWindows = mutableMapOf<String, Long>()
     private var activeFeeds = emptyList<BrokerPlugin>()
     private val queues = AlertChannel.entries.associateWith { Channel<Delivery>(MAX_PENDING) }
     private var unreadable = false
@@ -169,6 +170,7 @@ internal class AlertController(
     private suspend fun rearm(id: String) {
         reset(id)
         val rule = state.value.rules.firstOrNull { it.id == id && it.active(clock()) } ?: return
+        if (!inWindow(rule, clock())) return
         val feed = activeFeeds.firstOrNull { it.descriptor.id == rule.feed } ?: return
         inspect(feed, feed.market.value, onlyId = id)
     }
@@ -200,6 +202,7 @@ internal class AlertController(
 
     private fun reset(id: String) {
         watchdog.forget(id)
+        openWindows.remove(id)
         cursors.remove(id)
         status.value = status.value - id
         health.value = health.value - id
@@ -305,7 +308,10 @@ internal class AlertController(
         // Commit one-shot consumption and the journal entry together, before any irreversible delivery.
         var consumed = false
         val saved = update { data ->
-            if (rule !in data.rules || !rule.active(clock()) || !rule.canFire(sample)) return@update data
+            val now = clock()
+            if (rule !in data.rules || !rule.monitoring(now) || !rule.canFire(sample)) return@update data
+            // An indicator computation or a storage lock may straddle the end of its window.
+            if (rule.schedule != null && sample.time !in rule.schedule.currentOrNext(now)) return@update data
             consumed = true
             data.copy(rules = data.rules.map {
                 if (it.id == rule.id) it.copy(enabled = rule.frequency != AlertFrequency.ONCE,
@@ -325,6 +331,25 @@ internal class AlertController(
         if (label !in listOf("监控中", "等待指标数据")) cursors.remove(id)
     }
 
+    // Both the timer and the tick path enforce boundaries. The app may sleep through an entire
+    // closed period, and other rules may keep the same symbol subscribed while this one is idle.
+    private fun inWindow(rule: AlertRule, now: Long): Boolean {
+        val window = rule.schedule?.currentOrNext(now) ?: return true
+        if (now !in window) {
+            if (status.value[rule.id] != OUTSIDE_SCHEDULE) {
+                reset(rule.id)
+                availability(rule.id, OUTSIDE_SCHEDULE)
+            }
+            return false
+        }
+        if (openWindows[rule.id] != window.start) {
+            reset(rule.id)
+            openWindows[rule.id] = window.start
+            availability(rule.id, "等待行情")
+        }
+        return true
+    }
+
     internal suspend fun inspect(feed: BrokerPlugin, market: MarketSnapshot, event: QuoteEvent? = null, onlyId: String? = null,
         indicators: Boolean? = null) {
         val now = clock()
@@ -334,7 +359,7 @@ internal class AlertController(
         for (rule in state.value.rules) {
             if (indicators != null && (rule.signal != null) != indicators) continue
             if (onlyId != null && rule.id != onlyId) continue
-            if (rule.feed != feed.descriptor.id || !rule.active(now)) continue
+            if (rule.feed != feed.descriptor.id || !rule.active(now) || !inWindow(rule, now)) continue
             if (!feed.quotesOnline(market)) {
                 availability(rule.id, "行情已断开")
                 continue
@@ -351,6 +376,8 @@ internal class AlertController(
             }
             val trade = rule.source == AlertPrice.LAST || rule.source == AlertPrice.AUTO && quote.lastTrade != null
             if (event != null && !event.snapshot && !(if (trade) event.trade else event.book)) continue
+            val time = event?.timeMs ?: quote.timeMs
+            if (rule.schedule != null && time !in rule.schedule.currentOrNext(now)) continue
             if (event?.snapshot == true) cursors.remove(rule.id)
             val drawing = try {
                 rule.drawing?.let(drawingLookup)
@@ -361,7 +388,6 @@ internal class AlertController(
                 continue
             }
             val period = rule.frame.millis
-            val time = event?.timeMs ?: quote.timeMs
             val bucket = time.floorDiv(period) * period
             val fallback = rule.source == AlertPrice.AUTO && quote.lastTrade == null
             val previous = cursors[rule.id]
@@ -408,7 +434,7 @@ internal class AlertController(
                 for (hit in result.hits) {
                     if (cursors[rule.id] !== cursor) break
                     val activeRule = state.value.rules.firstOrNull { it.id == rule.id } ?: break
-                    if (!activeRule.active(clock())) break
+                    if (!activeRule.monitoring(clock())) break
                     fire(activeRule, hit, key)
                 }
                 continue
@@ -430,7 +456,7 @@ internal class AlertController(
 
     private suspend fun monitorFeed(feed: BrokerPlugin, indicators: Boolean) {
         fun seed() = state.value.rules.filter {
-            it.feed == feed.descriptor.id && (it.signal != null) == indicators && it.active(clock())
+            it.feed == feed.descriptor.id && (it.signal != null) == indicators && it.monitoring(clock())
         }.forEach { availability(it.id, if (feed.quotesOnline()) "等待行情" else "行情已断开") }
         val events = feed.quoteEvents
         if (events == null) {
@@ -450,7 +476,7 @@ internal class AlertController(
         val feeds = registry.plugins.map { it.chartFeed }.associateBy { it.descriptor.id }
         val rules = book.value.rules
         for (rule in rules) {
-            if (!rule.active(now)) continue
+            if (!rule.active(now) || !inWindow(rule, now)) continue
             if (feeds[rule.feed]?.quotesOnline() != true) availability(rule.id, "行情已断开")
             else if (status.value[rule.id] == "行情已断开") availability(rule.id, "等待行情")
         }
@@ -474,11 +500,12 @@ internal class AlertController(
                     }
                 }
                 emit(now)
-                delay(5_000)
+                // Also wake on whole minutes, including when no charts or quotes are active.
+                delay(minOf(5_000L, 60_000L - clock().mod(60_000L)))
             }
         }
         val requests = combine(state.map { it.rules }.distinctUntilChanged(), time) { rules, now ->
-            rules.filter { it.active(now) }.groupBy { it.feed }.mapValues { (_, rows) ->
+            rules.filter { it.monitoring(now) }.groupBy { it.feed }.mapValues { (_, rows) ->
                 AlertDemand(rows.map { it.symbol }.toSet(), rows.filter { it.signal != null || it.drawing != null }
                     .map { it.symbol to it.frame }.toSet())
             }
@@ -500,7 +527,9 @@ internal class AlertController(
                 for (feed in jobs.keys.toList()) if (feed !in feeds || feed.descriptor.id !in rules) {
                     jobs.remove(feed)?.cancel()
                     state.value.rules.filter { it.feed == feed.descriptor.id }.forEach {
-                        if (it.active(clock())) availability(it.id, "行情已断开") else reset(it.id)
+                        val now = clock()
+                        if (!it.active(now)) reset(it.id)
+                        else if (inWindow(it, now)) availability(it.id, "行情已断开")
                     }
                 }
                 for (feed in feeds) {
@@ -535,6 +564,7 @@ internal class AlertController(
             withContext(NonCancellable) { update { it.interruptPending() } }
             monitorNotice.value = null
             watchdog.clear()
+            openWindows.clear()
             cursors.clear()
             status.value = emptyMap()
             health.value = emptyMap()

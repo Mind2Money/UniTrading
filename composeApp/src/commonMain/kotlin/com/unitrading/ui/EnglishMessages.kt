@@ -9,6 +9,34 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
     // Local market alerts
     addLabels("""
 警报|Alerts
+监控时段|Schedule
+非监控时段|Outside schedule
+不限时段|Any time
+监控时区|Time zone
+监控日|Days
+周一至周五|Mon–Fri
+每天|Every day
+周一|Mon
+周二|Tue
+周三|Wed
+周四|Thu
+周五|Fri
+周六|Sat
+周日|Sun
+次日|next day
+结束时间|End time
+结束时间（次日）|End time (next day)
+地区时区自动适配夏令时。|Regional time zones follow local daylight saving rules.
+固定 UTC 偏移不随夏令时变化。|Fixed UTC offsets do not adjust for daylight saving time.
+跨午夜时按开始日选择星期。|Overnight windows use the starting weekday.
+到结束时间即停止监控。|Monitoring stops at the end time.
+本次结束（设备时间）|Ends in device time
+下次开始（设备时间）|Next start in device time
+到期前无监控时段|No window before expiry
+请至少选择一个监控日|Select at least one weekday.
+请输入有效时间，如 09:30|Enter a valid time such as 09:30.
+开始和结束时间不能相同，全天请用 00:00 至 24:00|Use different start and end times. For a full day use 00:00 to 24:00.
+有效期内没有监控时段，请延长有效期或修改时段|No window before expiry. Extend the expiry or change the schedule.
 旧版多条件警报和模板已停用，原配置已保留。|Older multi-condition alerts and templates are inactive. Their original settings are preserved.
 运行详情|Monitor details
 最后行情|Last quote
@@ -81,7 +109,7 @@ VWAP 需要使用日内周期|VWAP requires an intraday interval.
 触发价格|Trigger price
 设置目标价格和通知方式，也可从绘图菜单创建警报。保存后，点图表上的铃铛价签可编辑警报。|Choose a price and how to be notified, or create an alert from a drawing. Tap the bell label on the chart to edit a saved alert.
 创建和管理警报|Create and manage alerts
-给 MNQ 设置 26600 的价格警报后，可拖动图表上的铃铛价签改价。也可以点指标旁的铃铛创建指标警报。触发后点实心铃铛查看详情。关闭图表后仍在本机监控，请保持应用运行并连接行情。|Set an MNQ price alert at 26600 and drag its bell label to change the price. The bell beside an indicator creates an indicator alert. Select a filled bell to review a trigger. Alerts keep running after the chart closes while the app stays open and connected.
+给 MNQ 设置 26600 的价格警报后，可拖动图表上的铃铛价签改价。点指标旁的铃铛可创建指标警报。在「监控时段」选择星期、时间和时区。点实心铃铛查看触发详情。关闭图表后仍在本机监控，请保持应用运行并连接行情。|Set an MNQ price alert at 26600 and drag its bell label to change the price. The bell beside an indicator creates an indicator alert. Choose days, times and a time zone under Schedule. Select a filled bell to review a trigger. Alerts keep running after the chart closes while the app stays open and connected.
 警报触发后，可在这里查看时间、消息和发送结果。|Trigger times, messages and delivery results will appear here.
 所有警报共用此设备的渠道配置|Settings apply to all alerts on this device
 已填写|Configured

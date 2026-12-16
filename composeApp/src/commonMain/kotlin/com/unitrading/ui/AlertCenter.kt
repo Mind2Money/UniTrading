@@ -207,6 +207,8 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                         expired -> "已过期"
                         !rule.enabled && rule.frequency == AlertFrequency.ONCE && rule.firedAt != null -> "已触发"
                         !rule.enabled -> "已暂停"
+                        !rule.monitoring(now) -> OUTSIDE_SCHEDULE
+                        detail == OUTSIDE_SCHEDULE -> "等待行情"
                         else -> info?.state(detail, now) ?: detail
                     }
                     Column(Modifier.fillMaxWidth().testTag("alert-rule-${rule.id}").background(alertFill, AlertShape)
@@ -224,6 +226,10 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                         }
                         Text(rule.symbol + "  ·  " + rule.summary(language), color = c.Accent, style = MaterialTheme.typography.bodyMedium)
                         AlertLabel(rule.feed + "  ·  " + language.render(rule.frequency.label))
+                        rule.schedule?.let { schedule ->
+                            AlertLabel(schedule.summary(language))
+                            if (status == OUTSIDE_SCHEDULE) ScheduleBoundary(schedule, now, rule.expires)
+                        }
                         rule.firedAt?.let { AlertLabel(language.render("最近触发") + "  " + alertTime(it)) }
                         rule.expires?.let { AlertLabel(language.render("到期时间") + "  " + alertTime(it)) }
                         if (rule.active(now)) AlertMonitorDetails(rule, info, status)

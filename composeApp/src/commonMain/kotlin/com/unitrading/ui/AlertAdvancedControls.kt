@@ -72,6 +72,7 @@ internal fun TemplateList(templates: List<AlertPreset>, entry: AlertEntry, use: 
                     verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text(rule.name, fontWeight = FontWeight.SemiBold)
                     AlertLabel(rule.summary(LocalLanguage.current))
+                    rule.schedule?.let { AlertLabel(it.summary(LocalLanguage.current)) }
                     if (draft == null) AlertNote("价格超出目标品种支持的范围。")
                     else if (rule.decimals != entry.spec.priceDecimals || rule.tick != entry.spec.tickSize)
                         AlertNote("价格会按目标品种的最小跳动单位取整，请核对。")

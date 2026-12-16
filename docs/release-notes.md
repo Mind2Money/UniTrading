@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 图表左上角图例改为透明背景，保留下单和折叠按钮，缩小桌面端指标行距。行情详情仅显示按图表时区换算后的日期和时间。
+- 本地警报可按星期、起止时间和时区独立监控，支持跨午夜和地区夏令时。时段外保留图表价签、暂停异常提醒，重新开始时不补发。旧警报默认不限时段。
+
 - 修复 Android 图表指针退出事件和 iOS 通知字符集的编译问题。
 - 本地警报区分账户连接与行情连接，提示持续断线、行情静默、指标或绘图异常和监控恢复。恢复后只用新报价建立基准。
 - 外部警报通知遇到临时失败最多重试两次，触发历史显示各渠道的尝试次数和结果。送达结果不明或应用重启后不会自动补发。
@@ -19,6 +22,8 @@
 
 ## English
 
+- The chart legend now has a transparent background, tighter desktop indicator rows and date/time without a zone suffix. Order controls remain available.
+- Schedule local alerts by weekday, time and zone. Overnight windows use the start day. Regional zones follow daylight saving rules. Outside the window, chart labels remain editable and feed warnings pause. Each new window starts with a fresh quote. Existing alerts have no time restriction.
 - Fixed Android chart pointer exit handling and iOS notification text encoding at compile time.
 - Local alerts track the quote connection separately from account access. The app reports sustained disconnections, silent quotes, indicator and drawing problems, and recovery. New quotes reset the baseline after an interruption.
 - Temporary delivery failures on external channels get up to two retries. History shows each channel's attempts and result. Unconfirmed deliveries and interrupted jobs from a previous session are never replayed.

@@ -50,10 +50,13 @@ internal data class AlertRule(
     val enabled: Boolean = true, val firedAt: Long? = null, val firedBar: Long? = null,
     val signal: IndicatorSignal? = null, val firedKey: Long? = null,
     val firedOrdinal: Long = 0, val scriptOnceBar: Long? = null,
+    val schedule: AlertSchedule? = null,
 ) {
     fun fresh(id: String = alertId()) = copy(id = id, firedAt = null, firedBar = null, firedKey = null,
         firedOrdinal = 0, scriptOnceBar = null, expires = null, enabled = true)
     fun active(now: Long) = enabled && (expires == null || now < expires)
+    // Enabled levels stay visible and editable on the chart between monitoring windows.
+    fun monitoring(now: Long) = active(now) && (schedule == null || now in schedule.currentOrNext(now))
     fun validation(): String? = when {
         name.isBlank() || name.length > 80 || name.any { it < ' ' } -> "请输入有效的警报名称"
         symbol.isBlank() || feed.isBlank() || decimals !in 0..8 || tick <= 0 -> "品种信息无效"
@@ -65,7 +68,7 @@ internal data class AlertRule(
         channels.isEmpty() -> "请至少选择一种通知方式"
         cooldownSeconds !in 0..86400 || frequency == AlertFrequency.INTERVAL && cooldownSeconds == 0 -> "请检查冷却时间"
         template.length > 1000 -> "消息最多 1000 个字符"
-        else -> null
+        else -> schedule?.validation()
     }
 }
 
@@ -171,7 +174,7 @@ internal class AlertEvaluator {
 }
 
 internal fun AlertRule.canFire(sample: AlertSample): Boolean {
-    if (!sample.live || !enabled || frequency == AlertFrequency.ONCE && firedAt != null) return false
+    if (!sample.live || !monitoring(sample.time) || frequency == AlertFrequency.ONCE && firedAt != null) return false
     if (firedAt != null && (sample.time < firedAt || sample.time == firedAt && sample.ordinal <= firedOrdinal ||
             sample.time - firedAt < cooldownSeconds * 1000L)) return false
     if ((frequency == AlertFrequency.CLOSE || frequency == AlertFrequency.BAR) && firedBar != null && sample.bar <= firedBar) return false

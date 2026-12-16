@@ -52,6 +52,39 @@ class AlertCenterUiTest {
         assertTrue(broker.placed.isEmpty())
     }
 
+    @Test fun customScheduleValidatesAndSurvivesEditingAndChannelSettings() {
+        show()
+        tap("open-alerts")
+        tap("alert-new")
+        node("alert-schedule-always").assertIsSelected()
+        node("alert-schedule-custom").performScrollTo().performClick()
+        node("alert-schedule-start").performScrollTo().performTextReplacement("22:00")
+        node("alert-schedule-end").performTextReplacement("22:00")
+        tap("alert-save")
+        node("alert-error").assertExists()
+        assertTrue(list().isEmpty())
+        node("alert-schedule-end").performScrollTo().performTextReplacement("0130")
+        node("alert-days-all").performScrollTo().performClick()
+        node("alert-day-7").performScrollTo().assertIsDisplayed().assertIsOn().performClick()
+        node("alert-day-7").assertIsOff()
+        node("alert-schedule-zone").performScrollTo().performClick()
+        node("alert-schedule-zone-CHICAGO").performScrollTo().performClick()
+        node("alert-configure").performScrollTo().performClick()
+        tap("channels-cancel")
+        node("alert-schedule-start").assertTextEquals("22:00")
+        tap("alert-save")
+        waitForRule()
+        val saved = list().single()
+        assertEquals(AlertSchedule(ChartTimeZone.CHICAGO, (1..6).toSet(), 1320, 90), saved.schedule)
+        node("alert-edit-${saved.id}").performScrollTo().performClick()
+        node("alert-schedule-end").assertTextEquals("01:30")
+        node("alert-schedule-always").performScrollTo().performClick()
+        node("alert-schedule-end").assertDoesNotExist()
+        tap("alert-save")
+        compose.waitUntil(5_000) { list().single().schedule == null }
+        assertTrue(broker.placed.isEmpty())
+    }
+
     @Test fun createFirePauseEditAndDelete() {
         show()
         tap("open-alerts")

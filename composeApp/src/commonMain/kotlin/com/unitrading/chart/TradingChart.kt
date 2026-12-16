@@ -834,7 +834,7 @@ fun TradingChart(
                 DividerLine()
             }
             Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text("${environment.label} · ${if (rangeBars == null && timeframe.isDaily) "交易日" else chrome.chartTimeZoneLabel ?: chrome.chartTimeZone.label} / OHLC（${instrument.symbol}）", style = MaterialTheme.typography.labelMedium, color = colors.Muted)
+                Text("${environment.label} · OHLC（${instrument.symbol}）", style = MaterialTheme.typography.labelMedium, color = colors.Muted)
             }
             LazyColumn(Modifier.weight(1f).testTag("ohlc-table")) {
                 itemsIndexed(candles.asReversed(), key = { index, candle -> rangeBars?.get(candles.lastIndex - index)?.key ?: candle.timeMs }) { _, c ->
@@ -1753,7 +1753,7 @@ fun TradingChart(
                                 keysHint = actions.tradingKeys?.let {
                                     tradingKeysHint(it, chartFocused, instrument, actions.entryLots, actions.instantOrders, actions.stopRequiredForSizing, actions.attachedProtection)
                                 }, keysLive = chartFocused, zoneId = chrome.chartTimeZone.zoneId,
-                                zoneLabel = chrome.chartTimeZoneLabel ?: chrome.chartTimeZone.label, rangeTicks = rangeTicks)
+                                rangeTicks = rangeTicks)
                         }
                         if (showPricePane) {
                             val listHeight = with(density) { (size.height * .36f).toDp() }
