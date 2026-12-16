@@ -53,10 +53,23 @@ internal fun AlertButton(open: () -> Unit) {
 
 @Composable
 internal fun AlertNotice(controller: AlertController) {
+    val language = LocalLanguage.current
     val popup by controller.popup.collectAsState()
     popup?.let { event ->
         FloatingNoticeCard(TradingNotice(event.id.hashCode().toLong(), event.body), "alert-notice",
             { controller.popup.compareAndSet(event, null) }, title = event.title)
+    }
+    val monitoring by controller.monitorNotice.collectAsState()
+    monitoring?.let { notice ->
+        val tone = if (notice.recovered) NoticeTone.INFO else NoticeTone.ATTENTION
+        FloatingNoticeCard(TradingNotice(notice.id, notice.message(language::render), tone), "alert-monitor-notice",
+            { controller.monitorNotice.compareAndSet(notice, null) }, title = "警报监控")
+    }
+    val failure by controller.deliveryFailure.collectAsState()
+    failure?.let { problem ->
+        val message = problem.symbol + " · " + language.render(problem.channel.label) + " · " + language.render(problem.reason)
+        FloatingNoticeCard(TradingNotice(problem.id.hashCode().toLong(), message, NoticeTone.ATTENTION), "alert-delivery-notice",
+            { controller.deliveryFailure.compareAndSet(problem, null) }, title = "警报通知异常")
     }
     val error by controller.storageError.collectAsState()
     error?.let { FloatingNoticeCard(TradingNotice(-2, it, NoticeTone.ATTENTION, true), "alert-save-error", null, title = "警报") }
@@ -169,9 +182,12 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                         Text(record.message, style = MaterialTheme.typography.bodyMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             record.results.forEach { (channel, result) ->
-                                StatusBadge(language.render(channel.label) + " · " + language.render(result), when (result) {
+                                val attempts = record.attempts[channel] ?: 1
+                                val suffix = if (attempts > 1) " · " + language.render("尝试次数") + " " + attempts else ""
+                                StatusBadge(language.render(channel.label) + " · " + language.render(result) + suffix, when (result) {
                                     "已发送" -> c.Profit
                                     "待发送" -> c.Muted
+                                    "等待重试" -> c.Accent
                                     else -> c.Loss
                                 })
                             }
@@ -202,7 +218,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                             StatusBadge(status, when (status) {
                                 "监控中" -> c.Profit
                                 "已触发" -> c.Accent
-                                "绘图不存在或不可用", "指标暂不可用", "行情静默" -> c.Loss
+                                "绘图不存在或不可用", "指标暂不可用", "行情静默", "行情已断开" -> c.Loss
                                 else -> c.Muted
                             }, Modifier.testTag("alert-state-${rule.id}").widthIn(max = 150.dp))
                         }

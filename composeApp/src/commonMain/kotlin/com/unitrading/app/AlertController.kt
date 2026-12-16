@@ -19,7 +19,7 @@ internal fun alertNow() = Clock.System.now().toEpochMilliseconds()
 internal data class AlertRecord(val id: String, val ruleId: String, val title: String, val message: String,
     val time: Long, val results: Map<AlertChannel, String>,
     val feed: String? = null, val symbol: String? = null, val price: Long? = null, val decimals: Int? = null,
-    val contract: String? = null)
+    val contract: String? = null, val attempts: Map<AlertChannel, Int> = emptyMap())
 
 @Serializable
 internal data class AlertBook(val rules: List<AlertRule> = emptyList(), val history: List<AlertRecord> = emptyList(),
@@ -55,7 +55,17 @@ private typealias AlertSeries = Pair<String, Timeframe>
 private data class SeriesDemand(val feed: BrokerPlugin, val series: List<AlertSeries>, val extended: Set<AlertSeries>,
     val contract: String?)
 private data class AlertDemand(val symbols: Set<String>, val series: Set<AlertSeries>)
-private data class Delivery(val event: AlertEnvelope, val tone: AlertTone)
+private fun BrokerPlugin.quotesOnline(market: MarketSnapshot = this.market.value) =
+    market.connected && quoteConnection?.value != false
+private data class Delivery(val event: AlertEnvelope, val tone: AlertTone, val created: Long, val settings: Long,
+    val attempt: Int = 1)
+private const val DELIVERY_WINDOW = 60_000L
+private const val MAX_PENDING = 16
+private fun AlertBook.interruptPending() = copy(history = history.map { event ->
+    event.copy(results = event.results.mapValues {
+        if (it.value == "待发送" || it.value == "等待重试") "发送中断" else it.value
+    })
+})
 private class Cursor(val contract: String, val drawing: Drawing?, val fallback: Boolean,
     val restoredThrough: Long?, val quotes: AlertQuoteClock = AlertQuoteClock(),
     val evaluator: AlertEvaluator = AlertEvaluator(), val monitor: RuleMonitor = RuleMonitor(),
@@ -68,22 +78,22 @@ internal class AlertController(
     private val drawingLookup: (DrawingTarget) -> Drawing?,
     private val clock: () -> Long = ::alertNow,
     private val post: AlertPost? = null,
+    private val storageDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val writes = Mutex()
     private val vaultLock = Mutex()
+    private var settingsVersion = 0L
     private val demand = MutableStateFlow<ChartDemand?>(null)
     private val seriesDemand = MutableStateFlow<SeriesDemand?>(null)
     private val cursors = mutableMapOf<String, Cursor>()
     private var activeFeeds = emptyList<BrokerPlugin>()
-    private val queues = AlertChannel.entries.associateWith { Channel<Delivery>(16) }
+    private val queues = AlertChannel.entries.associateWith { Channel<Delivery>(MAX_PENDING) }
     private var unreadable = false
     val storageError = MutableStateFlow<String?>(null)
     private val state = MutableStateFlow(try {
         val saved = store.read(ALERTS_KEY)?.let(::readAlertBook) ?: AlertBook()
         require(saved.rules.all { it.validation() == null } && saved.rules.distinctBy { it.id }.size == saved.rules.size)
-        saved.copy(history = saved.history.map { event -> event.copy(results = event.results.mapValues {
-            if (it.value == "待发送") "发送中断" else it.value
-        }) })
+        saved.interruptPending()
     } catch (_: Exception) {
         unreadable = true
         storageError.value = "无法读取警报，已保留原文件"
@@ -91,6 +101,9 @@ internal class AlertController(
     })
     val book = state.asStateFlow()
     val popup = MutableStateFlow<AlertEnvelope?>(null)
+    val deliveryFailure = MutableStateFlow<AlertDeliveryFailure?>(null)
+    val monitorNotice = MutableStateFlow<MonitorNotice?>(null)
+    private val watchdog = AlertWatchdog()
     val status = MutableStateFlow<Map<String, String>>(emptyMap())
     val health = MutableStateFlow<Map<String, AlertHealth>>(emptyMap())
     internal var lastComputations = 0
@@ -114,7 +127,7 @@ internal class AlertController(
         if (next == state.value) return true
         withContext(NonCancellable) {
             try {
-                withContext(Dispatchers.IO) { store.write(ALERTS_KEY, alertJson.encodeToString(next)) }
+                withContext(storageDispatcher) { store.write(ALERTS_KEY, alertJson.encodeToString(next)) }
                 state.value = next
                 storageError.value = null
                 true
@@ -186,6 +199,7 @@ internal class AlertController(
     suspend fun clearHistory() = update { it.copy(history = emptyList()) }
 
     private fun reset(id: String) {
+        watchdog.forget(id)
         cursors.remove(id)
         status.value = status.value - id
         health.value = health.value - id
@@ -198,38 +212,85 @@ internal class AlertController(
         val vault = platform?.vault ?: return false
         try {
             if (value == null) vault.clear() else vault.write(alertJson.encodeToString(value))
+            settingsVersion++
             true
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { false }
     }
 
     private suspend fun attempt(operation: suspend () -> Boolean): String = try {
-        if (withTimeoutOrNull(25_000) { operation() } == true) "已发送" else "发送失败"
+        when (withTimeoutOrNull(25_000) { operation() }) {
+            true -> "已发送"
+            false -> "发送失败"
+            null -> "发送结果未知"
+        }
     } catch (cancel: CancellationException) { throw cancel }
+    catch (retry: RetryAlert) { throw retry }
+    catch (_: AlertUnconfirmed) { "发送结果未知" }
     catch (_: Exception) { "发送失败" } // An HTTP exception can contain a bot token or a secret webhook URL.
 
-    suspend fun test(channel: AlertChannel, addresses: AlertDestinations): String = attempt {
+    suspend fun test(channel: AlertChannel, addresses: AlertDestinations): String = try {
         val event = AlertEnvelope(alertId(), "UniTrading", "警报渠道测试 · Test notification", "TEST", clock(), "0", "TEST", 60, true)
-        deliverAlert(channel, addresses, event, platform, ::httpClient)
-    }
+        attempt { deliverAlert(channel, addresses, event, platform, ::httpClient) }
+    } catch (_: RetryAlert) { "发送失败" }
 
-    private suspend fun result(id: String, channel: AlertChannel, value: String) {
-        update { data -> data.copy(history = data.history.map {
-            if (it.id == id) it.copy(results = it.results + (channel to value)) else it
+    private suspend fun result(item: Delivery, channel: AlertChannel, value: String): Boolean {
+        val saved = update { data -> data.copy(history = data.history.map {
+            if (it.id == item.event.id) it.copy(results = it.results + (channel to value),
+                attempts = it.attempts + (channel to item.attempt)) else it
         }) }
+        if (value != "已发送" && value != "等待重试") {
+            deliveryFailure.value = AlertDeliveryFailure(item.event.id, item.event.symbol, channel, value)
+        }
+        return saved
     }
 
-    private suspend fun dispatch(channel: AlertChannel, player: TradeSoundPlayer) {
-        for ((event, tone) in queues.getValue(channel)) {
-            val outcome = attempt {
-                when (channel) {
-                    AlertChannel.POPUP -> { popup.value = event; true }
-                    AlertChannel.SOUND -> { player.play(tone.path); true }
-                    else -> deliverAlert(channel, if (channel.remote) loadDestinations() else AlertDestinations(), event,
-                        platform, ::httpClient)
+    private suspend fun send(item: Delivery, channel: AlertChannel, player: TradeSoundPlayer): String {
+        val (event, tone) = item
+        if (channel.remote && clock() - item.created !in 0L until DELIVERY_WINDOW) return "已超过发送时限"
+        if (channel.remote && item.settings != settingsVersion) return "渠道设置已更改"
+        return attempt {
+            when (channel) {
+                AlertChannel.POPUP -> { popup.value = event; true }
+                AlertChannel.SOUND -> { player.play(tone.path); true }
+                else -> {
+                    val addresses = if (channel.remote) loadDestinations() else AlertDestinations()
+                    if (channel.remote && item.settings != settingsVersion) return@attempt false
+                    deliverAlert(channel, addresses, event, platform, ::httpClient)
                 }
             }
-            result(event.id, channel, outcome)
+        }
+    }
+
+    // Delayed attempts return to the same serial worker. They neither hold up fresh alerts
+    // nor create an unbounded backlog of sleeping jobs during an outage.
+    private suspend fun dispatch(channel: AlertChannel, player: TradeSoundPlayer) = coroutineScope {
+        val queue = queues.getValue(channel)
+        var sleeping = 0
+        for (item in queue) {
+            if (item.attempt > 1 && book.value.history.none { it.id == item.event.id && it.results[channel] == "等待重试" }) continue
+            val outcome = try {
+                send(item, channel, player)
+            } catch (retry: RetryAlert) {
+                val wait = maxOf(if (item.attempt == 1) 2_000L else 8_000L, retry.afterMillis)
+                when {
+                    !channel.remote || item.attempt >= 3 -> "发送失败"
+                    clock() - item.created + wait >= DELIVERY_WINDOW -> "已超过发送时限"
+                    sleeping >= MAX_PENDING -> "发送队列已满"
+                    else -> {
+                        if (!result(item, channel, "等待重试")) continue
+                        sleeping++
+                        launch {
+                            delay(wait)
+                            sleeping--
+                            if (queue.trySend(item.copy(attempt = item.attempt + 1)).isFailure)
+                                result(item, channel, "发送队列已满")
+                        }
+                        continue
+                    }
+                }
+            }
+            result(item, channel, outcome)
         }
     }
 
@@ -240,6 +301,7 @@ internal class AlertController(
             if (rule.signal?.dynamic == true) "PINE_ALERT" else rule.condition.name, rule.frame.seconds)
         val record = AlertRecord(event.id, rule.id, rule.name, message, sample.time, rule.channels.associateWith { "待发送" },
             rule.feed, rule.symbol, sample.price, rule.decimals, contract)
+        val delivery = Delivery(event, rule.tone, clock(), settingsVersion)
         // Commit one-shot consumption and the journal entry together, before any irreversible delivery.
         var consumed = false
         val saved = update { data ->
@@ -254,7 +316,7 @@ internal class AlertController(
         if (!saved || !consumed) return
         if (rule.frequency == AlertFrequency.ONCE) reset(rule.id)
         rule.channels.forEach { channel ->
-            if (queues.getValue(channel).trySend(Delivery(event, rule.tone)).isFailure) result(event.id, channel, "发送队列已满")
+            if (queues.getValue(channel).trySend(delivery).isFailure) result(delivery, channel, "发送队列已满")
         }
     }
 
@@ -273,12 +335,16 @@ internal class AlertController(
             if (indicators != null && (rule.signal != null) != indicators) continue
             if (onlyId != null && rule.id != onlyId) continue
             if (rule.feed != feed.descriptor.id || !rule.active(now)) continue
+            if (!feed.quotesOnline(market)) {
+                availability(rule.id, "行情已断开")
+                continue
+            }
             val spec = specs.firstOrNull { it.symbol == rule.symbol }
             val key = spec?.executionSymbol
             if (event != null && event.symbol != key) continue
             val quote = if (event != null) event.quote else key?.let(market.quotes::get)
             val price = quote?.let(rule.source::of)
-            if (!market.connected || spec == null || key == null || price == null ||
+            if (spec == null || key == null || price == null ||
                 spec.priceDecimals != rule.decimals || spec.tickSize != rule.tick) {
                 availability(rule.id, "等待行情")
                 continue
@@ -286,7 +352,10 @@ internal class AlertController(
             val trade = rule.source == AlertPrice.LAST || rule.source == AlertPrice.AUTO && quote.lastTrade != null
             if (event != null && !event.snapshot && !(if (trade) event.trade else event.book)) continue
             if (event?.snapshot == true) cursors.remove(rule.id)
-            val drawing = rule.drawing?.let(drawingLookup)
+            val drawing = try {
+                rule.drawing?.let(drawingLookup)
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { null }
             if (rule.drawing != null && (drawing == null || drawing.tool != rule.drawing.tool || !drawing.canAlert())) {
                 availability(rule.id, "绘图不存在或不可用")
                 continue
@@ -296,11 +365,14 @@ internal class AlertController(
             val bucket = time.floorDiv(period) * period
             val fallback = rule.source == AlertPrice.AUTO && quote.lastTrade == null
             val previous = cursors[rule.id]
+            val oldHealth = health.value[rule.id]
+            // An account reconnect can republish its cached book before the first new quote.
+            // It must not restore monitoring or act as a baseline across the outage.
+            if (previous == null && oldHealth != null && time <= oldHealth.quoteTime) continue
             val current = if (previous == null || previous.contract != key || previous.drawing != drawing || previous.fallback != fallback)
                 Cursor(key, drawing, fallback, rule.firedAt).also { cursors[rule.id] = it } else previous
             // History-only revisions, including older chart pages, cannot advance a rule.
             val ordinal = current.quotes.accept(time, price, event?.sequence)
-            val oldHealth = health.value[rule.id]
             if (ordinal == null) {
                 if (oldHealth != null && event != null) health.value = health.value +
                     (rule.id to oldHealth.copy(ignored = oldHealth.ignored + 1))
@@ -327,7 +399,7 @@ internal class AlertController(
                     }
                     continue
                 }
-                if (cursors[rule.id] !== cursor) continue
+                if (cursors[rule.id] !== cursor || !feed.quotesOnline()) continue
                 lastComputations = calculations.computations
                 lastReused = calculations.reused
                 health.value = health.value + (rule.id to latest.copy(
@@ -342,7 +414,13 @@ internal class AlertController(
                 continue
             }
             val bounds = if (drawing == null) AlertBounds(rule.price.toDouble(), rule.upper?.toDouble() ?: rule.price.toDouble())
-                else drawing.alertBounds(bucket, rule.frame, feed.history(rule.symbol, rule.frame), rule.extend)
+                else try {
+                    drawing.alertBounds(bucket, rule.frame, feed.history(rule.symbol, rule.frame), rule.extend)
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) {
+                    availability(rule.id, "绘图不存在或不可用")
+                    continue
+                }
             if (bounds == null) { availability(rule.id, "等待进入绘图时间范围"); continue }
             availability(rule.id, "监控中")
             health.value = health.value + (rule.id to latest.copy(calculated = clock()))
@@ -351,8 +429,9 @@ internal class AlertController(
     }
 
     private suspend fun monitorFeed(feed: BrokerPlugin, indicators: Boolean) {
-        fun seed() = state.value.rules.filter { it.feed == feed.descriptor.id && (it.signal != null) == indicators }
-            .forEach { availability(it.id, "等待行情") }
+        fun seed() = state.value.rules.filter {
+            it.feed == feed.descriptor.id && (it.signal != null) == indicators && it.active(clock())
+        }.forEach { availability(it.id, if (feed.quotesOnline()) "等待行情" else "行情已断开") }
         val events = feed.quoteEvents
         if (events == null) {
             feed.market.buffer(128).collect { inspect(feed, it, indicators = indicators) }
@@ -367,12 +446,37 @@ internal class AlertController(
         }
     }
 
-    suspend fun run(registry: BrokerRegistry, player: TradeSoundPlayer): Unit = coroutineScope {
+    private fun checkMonitoring(registry: BrokerRegistry, now: Long): MonitorNotice? {
+        val feeds = registry.plugins.map { it.chartFeed }.associateBy { it.descriptor.id }
+        val rules = book.value.rules
+        for (rule in rules) {
+            if (!rule.active(now)) continue
+            if (feeds[rule.feed]?.quotesOnline() != true) availability(rule.id, "行情已断开")
+            else if (status.value[rule.id] == "行情已断开") availability(rule.id, "等待行情")
+        }
+        return watchdog.check(now, rules, status.value, health.value)
+    }
+
+    suspend fun run(registry: BrokerRegistry, player: TradeSoundPlayer, render: (String) -> String = { it }): Unit = coroutineScope {
         AlertChannel.entries.forEach { launch { dispatch(it, player) } }
         val jobs = mutableMapOf<BrokerPlugin, Job>()
         val watched = mutableMapOf<BrokerPlugin, Set<String>>()
         val series = mutableMapOf<BrokerPlugin, SeriesDemand>()
-        val time = flow { while (true) { emit(clock()); delay(5_000) } }
+        val time = flow {
+            while (true) {
+                val now = clock()
+                checkMonitoring(registry, now)?.let { notice ->
+                    monitorNotice.value = notice
+                    val system = notice.changes.filter { it.system }
+                    if (system.isNotEmpty() && platform != null) launch {
+                        val summary = notice.copy(changes = system)
+                        attempt { platform.notify(render("警报监控"), summary.message(render)) }
+                    }
+                }
+                emit(now)
+                delay(5_000)
+            }
+        }
         val requests = combine(state.map { it.rules }.distinctUntilChanged(), time) { rules, now ->
             rules.filter { it.active(now) }.groupBy { it.feed }.mapValues { (_, rows) ->
                 AlertDemand(rows.map { it.symbol }.toSet(), rows.filter { it.signal != null || it.drawing != null }
@@ -395,7 +499,9 @@ internal class AlertController(
                 }
                 for (feed in jobs.keys.toList()) if (feed !in feeds || feed.descriptor.id !in rules) {
                     jobs.remove(feed)?.cancel()
-                    state.value.rules.filter { it.feed == feed.descriptor.id }.forEach { reset(it.id) }
+                    state.value.rules.filter { it.feed == feed.descriptor.id }.forEach {
+                        if (it.active(clock())) availability(it.id, "行情已断开") else reset(it.id)
+                    }
                 }
                 for (feed in feeds) {
                     val request = rules[feed.descriptor.id]
@@ -425,6 +531,10 @@ internal class AlertController(
             http?.close()
             http = null
             activeFeeds = emptyList()
+            for (queue in queues.values) while (queue.tryReceive().isSuccess) { /* discard this run's unsent work */ }
+            withContext(NonCancellable) { update { it.interruptPending() } }
+            monitorNotice.value = null
+            watchdog.clear()
             cursors.clear()
             status.value = emptyMap()
             health.value = emptyMap()

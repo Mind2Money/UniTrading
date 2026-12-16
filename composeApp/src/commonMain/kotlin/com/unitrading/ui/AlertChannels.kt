@@ -173,6 +173,7 @@ internal fun AlertChannelSettings(controller: AlertController, initialChannel: A
                         }
                         else -> AlertNote("请允许 UniTrading 发送系统通知，并检查设备的勿扰模式。")
                     }
+                    if (selected.remote) AlertNote("临时失败最多重试两次。测试消息和送达结果不明的消息不会重试。")
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedButton(::test, Modifier.testTag("channel-test"), shape = AlertShape, enabled = !busy,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {

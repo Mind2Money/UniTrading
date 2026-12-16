@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 修复 Android 图表指针退出事件和 iOS 通知字符集的编译问题。
+- 本地警报区分账户连接与行情连接，提示持续断线、行情静默、指标或绘图异常和监控恢复。恢复后只用新报价建立基准。
+- 外部警报通知遇到临时失败最多重试两次，触发历史显示各渠道的尝试次数和结果。送达结果不明或应用重启后不会自动补发。
 - Windows 主窗口和独立图表窗口点右上角最大化时使用当前显示器的工作区，留出任务栏位置。
 - 每条本地警报独立设置触发条件和周期，增加运行详情、行情静默提示、报价去重和相同指标计算复用。旧测试版的多条件警报和模板会停用并保留原配置。
 - 新增 Pine `alert()` 动态消息和脚本触发频率，支持复制警报、保存本地模板和跨品种套用。保存后才开始监控。
@@ -16,6 +19,9 @@
 
 ## English
 
+- Fixed Android chart pointer exit handling and iOS notification text encoding at compile time.
+- Local alerts track the quote connection separately from account access. The app reports sustained disconnections, silent quotes, indicator and drawing problems, and recovery. New quotes reset the baseline after an interruption.
+- Temporary delivery failures on external channels get up to two retries. History shows each channel's attempts and result. Unconfirmed deliveries and interrupted jobs from a previous session are never replayed.
 - Maximizing the main window or a detached chart on Windows now respects the current monitor’s taskbar.
 - Set one condition and interval per local alert. Inspect monitor status, detect silent feeds, filter duplicate quotes and reuse matching indicator calculations. Multi-condition alerts and templates from earlier test builds are preserved but inactive.
 - Use dynamic Pine `alert()` messages and script frequencies. Duplicate alerts or apply local templates to another symbol for review before activation.

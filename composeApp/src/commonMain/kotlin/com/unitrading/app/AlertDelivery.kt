@@ -1,9 +1,14 @@
 package com.unitrading.app
 
-import io.ktor.client.HttpClient
+import com.unitrading.broker.createBrokerHttpClient
+import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.network.sockets.SocketTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.*
 import io.ktor.http.*
+import io.ktor.http.content.OutgoingContent
+import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -57,18 +62,51 @@ internal fun interface AlertPost {
     suspend fun post(url: String, token: String, body: String, json: Boolean): Boolean
 }
 
-/** One attempt per destination. Don't follow a redirect carrying a webhook secret or resend an ambiguous POST. */
+/** Only explicit temporary rejections and failures before submission are safe to retry. */
+internal class RetryAlert(val afterMillis: Long = 0) : Exception()
+internal class AlertUnconfirmed : Exception()
+internal expect fun Throwable.failedBeforeAlertPost(): Boolean
+internal data class AlertDeliveryFailure(val id: String, val symbol: String, val channel: AlertChannel, val reason: String)
+
+internal fun acceptAlertResponse(status: Int, retryAfter: String?): Boolean {
+    if (status in 200..299) return true
+    if (status !in listOf(408, 429, 503)) return false
+    // A date (or a delay beyond the delivery window) must never turn into an immediate retry.
+    val seconds = if (retryAfter == null) 0L else retryAfter.trim().toLongOrNull() ?: return false
+    if (seconds !in 0L..60L) return false
+    throw RetryAlert(seconds * 1000L)
+}
+
+/** One HTTP attempt. Do not follow redirects carrying secrets or replay a POST with a lost reply. */
 internal class AlertHttp : AlertPost {
-    private val client = HttpClient {
+    private val client = createBrokerHttpClient {
         followRedirects = false
         install(HttpTimeout) { requestTimeoutMillis = 12_000; connectTimeoutMillis = 6_000; socketTimeoutMillis = 8_000 }
     }
-    override suspend fun post(url: String, token: String, body: String, json: Boolean): Boolean =
+    override suspend fun post(url: String, token: String, body: String, json: Boolean): Boolean = try {
+        val payload = body.encodeToByteArray()
         client.preparePost(url) {
-            contentType(if (json) ContentType.Application.Json else ContentType.Text.Plain.withParameter("charset", "UTF-8"))
             if (token.isNotBlank()) bearerAuth(token)
-            setBody(body)
-        }.execute { it.status.isSuccess() }
+            // A channel body is one-shot on OkHttp. Only the alert worker may schedule another POST.
+            setBody(object : OutgoingContent.ReadChannelContent() {
+                override val contentType = if (json) ContentType.Application.Json else
+                    ContentType.Text.Plain.withParameter("charset", "UTF-8")
+                override val contentLength = payload.size.toLong()
+                override fun readFrom() = ByteReadChannel(payload)
+            })
+        }.execute { acceptAlertResponse(it.status.value, it.headers[HttpHeaders.RetryAfter]) }
+    } catch (_: ConnectTimeoutException) {
+        throw RetryAlert()
+    } catch (_: HttpRequestTimeoutException) {
+        throw AlertUnconfirmed()
+    } catch (_: SocketTimeoutException) {
+        throw AlertUnconfirmed()
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (error: Exception) {
+        if (error.failedBeforeAlertPost()) throw RetryAlert()
+        throw error
+    }
     fun close() = client.close()
 }
 
@@ -81,7 +119,7 @@ internal suspend fun deliverAlert(channel: AlertChannel, addresses: AlertDestina
         AlertChannel.EMAIL -> withContext(Dispatchers.IO) {
             val socket = platform?.mail?.invoke(addresses.smtpHost, addresses.smtpPort.toInt(), addresses.startTls)
                 ?: return@withContext false
-            try { sendMail(socket, addresses, event) } finally { socket.disconnectMail() }
+            try { sendMail(socket, addresses, event) } finally { runCatching { socket.disconnectMail() } }
         }
         AlertChannel.TELEGRAM -> http().post("https://api.telegram.org/bot${addresses.bot}/sendMessage", "",
             buildJsonObject { put("chat_id", addresses.chat); put("text", text) }.toString(), true)
@@ -99,18 +137,22 @@ internal suspend fun deliverAlert(channel: AlertChannel, addresses: AlertDestina
 internal fun sendMail(socket: NativeMailSocket, config: AlertDestinations, event: AlertEnvelope): Boolean {
     require(config.valid(AlertChannel.EMAIL, true))
     fun encode(s: String) = Base64.encode(s.encodeToByteArray())
+    var submitted = false
+    fun lostConnection(): Nothing = if (submitted) throw AlertUnconfirmed() else throw RetryAlert()
     fun reply(vararg accepted: Int): String {
         val response = mutableListOf<String>()
         repeat(64) {
-            val line = checkNotNull(socket.responseLine())
-            check(line.length in 3..2048 && (line.take(3).toIntOrNull() ?: -1) in accepted)
+            val line = socket.responseLine() ?: lostConnection()
+            val code = line.take(3).toIntOrNull()
+            if (code != null && code in 400..499) throw RetryAlert()
+            check(line.length in 3..2048 && code != null && code in accepted)
             response += line
             if (line.getOrNull(3) != '-') return response.joinToString("\n").uppercase()
         }
         error("Invalid reply")
     }
     fun command(value: String, vararg accepted: Int): String {
-        check(socket.sendData(value + "\r\n"))
+        if (!socket.sendData(value + "\r\n")) lostConnection()
         return reply(*accepted)
     }
     reply(220)
@@ -147,6 +189,7 @@ internal fun sendMail(socket: NativeMailSocket, config: AlertDestinations, event
     val data = listOf("From: <${config.sender}>", "To: <${config.recipient}>", "Subject: $subject",
         "MIME-Version: 1.0", "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: base64", "",
         encode(event.body).chunked(76).joinToString("\r\n"), ".").joinToString("\r\n")
+    submitted = true
     command(data, 250)
     runCatching { socket.sendData("QUIT\r\n") }
     return true

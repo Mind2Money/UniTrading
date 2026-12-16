@@ -15,6 +15,18 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 最后计算|Last calculation
 已过滤重复或乱序行情|Duplicates or old updates filtered
 行情静默|No recent quotes
+行情已断开|Feed disconnected
+尚未收到有效行情|No usable quotes yet
+监控已恢复|Monitoring resumed
+警报监控|Alert monitoring
+警报通知异常|Alert delivery problem
+请检查行情源连接。收到新报价后重新建立基准，不补发断线期间的警报。|Check the market data connection. New quotes reset the baseline. Missed alerts are not replayed.
+临时失败最多重试两次。测试消息和送达结果不明的消息不会重试。|Temporary failures get up to two retries. Test messages and uncertain deliveries are never retried.
+等待重试|Retry pending
+尝试次数|Attempts
+发送结果未知|Delivery unconfirmed
+已超过发送时限|Delivery expired
+渠道设置已更改|Channel settings changed
 超过两分钟没有新报价，可能休市或行情中断。|No new quotes for two minutes. The market may be closed or the feed interrupted.
 请检查行情连接、合约映射和数据权限。|Check the connection, contract mapping and market data access.
 请检查脚本、参数和当前周期是否受支持。|Check whether the script, inputs and interval are supported.

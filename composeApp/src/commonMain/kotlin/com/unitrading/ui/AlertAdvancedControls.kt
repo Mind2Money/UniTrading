@@ -43,6 +43,7 @@ internal fun AlertMonitorDetails(rule: AlertRule, health: AlertHealth?, status: 
             AlertLabel(language.render("最后计算") + "   " + stamp(health?.calculated))
             AlertLabel(language.render("已过滤重复或乱序行情") + "   " + (health?.ignored ?: 0))
             when (status) {
+                "行情已断开" -> AlertNote("请检查行情源连接。收到新报价后重新建立基准，不补发断线期间的警报。")
                 "行情静默" -> AlertNote("超过两分钟没有新报价，可能休市或行情中断。")
                 "等待行情" -> AlertNote("请检查行情连接、合约映射和数据权限。")
                 "指标暂不可用" -> AlertNote("请检查脚本、参数和当前周期是否受支持。")

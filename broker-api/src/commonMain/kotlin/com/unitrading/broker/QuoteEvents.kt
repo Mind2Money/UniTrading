@@ -2,7 +2,9 @@ package com.unitrading.broker
 
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Optional, bounded, read-only stream for local price monitors. A null symbol resets all baselines.
@@ -16,14 +18,15 @@ class QuoteEvents {
     private val stream = MutableSharedFlow<QuoteEvent>(extraBufferCapacity = 1024, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val events = stream.asSharedFlow()
     private var sequence = 0L
-    private var ready = false
+    private val ready = MutableStateFlow(false)
+    val connection = ready.asStateFlow()
     fun connected(value: Boolean) {
-        if (ready == value) return
-        ready = value
+        if (ready.value == value) return
+        ready.value = value
         stream.tryEmit(QuoteEvent(++sequence, null, null, 0L, false, false, true))
     }
     fun publish(symbol: String, quote: Quote?, timeMs: Long, trade: Boolean, book: Boolean, snapshot: Boolean = false) {
-        if (ready && stream.subscriptionCount.value != 0) {
+        if (ready.value && stream.subscriptionCount.value != 0) {
             stream.tryEmit(QuoteEvent(++sequence, symbol, quote, timeMs, trade, book, snapshot))
         }
     }

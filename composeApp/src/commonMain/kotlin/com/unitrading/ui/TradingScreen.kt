@@ -148,7 +148,9 @@ fun UniTradingApp(store: SnapshotStore, login: TradovateLogin? = null) {
 @Composable
 fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundPlayer: TradeSoundPlayer? = null, updates: AppUpdates? = null) {
     val player = remember(soundPlayer) { soundPlayer ?: platformTradeSoundPlayer() }
-    LaunchedEffect(runtime, player) { runtime.alerts.run(runtime.registry, player) }
+    LaunchedEffect(runtime, player) {
+        runtime.alerts.run(runtime.registry, player) { runtime.tradingPreferences.preferences.value.language.render(it) }
+    }
     LaunchedEffect(runtime, player) {
         val enabled = runtime.tradingPreferences.preferences.map { it.tradeSounds }.stateIn(this)
         TradeSoundController(player, enabled = enabled).run(runtime.registry)

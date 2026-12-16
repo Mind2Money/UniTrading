@@ -35,6 +35,23 @@ class AlertCenterUiTest {
         compose.waitForIdle()
     }
 
+    @Test fun monitoringAndDeliveryWarningsCanBeDismissedWithoutClearingAPriceAlert() {
+        show()
+        compose.runOnIdle {
+            runtime.alerts.popup.value = AlertEnvelope("live", "MNQ", "26600", "MNQ", 0, "26600", "UP", 60)
+            runtime.alerts.monitorNotice.value = MonitorNotice(listOf(MonitorChange("feed", "MNQ", "行情已断开", false)), 123)
+            runtime.alerts.deliveryFailure.value = AlertDeliveryFailure("live", "MNQ", AlertChannel.EMAIL, "发送结果未知")
+        }
+        node("alert-monitor-notice").assertTextContains("行情已断开", substring = true)
+        node("alert-delivery-notice").assertTextContains("发送结果未知", substring = true)
+        tap("dismiss-alert-monitor-notice")
+        node("alert-monitor-notice").assertDoesNotExist()
+        node("alert-delivery-notice").assertExists()
+        tap("dismiss-alert-delivery-notice")
+        node("alert-notice").assertTextEquals("26600")
+        assertTrue(broker.placed.isEmpty())
+    }
+
     @Test fun createFirePauseEditAndDelete() {
         show()
         tap("open-alerts")

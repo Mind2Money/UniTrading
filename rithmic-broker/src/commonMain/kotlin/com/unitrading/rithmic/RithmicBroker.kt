@@ -73,6 +73,7 @@ class RithmicBroker(
     override val market: StateFlow<MarketSnapshot> = mutableMarket.asStateFlow()
     private val alertQuotes = QuoteEvents()
     override val quoteEvents = alertQuotes.events
+    override val quoteConnection = alertQuotes.connection
     private val tradeEvents = MutableSharedFlow<TradeFill>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val tradeFills = tradeEvents.asSharedFlow()
     private val flowWindow = RithmicOrderFlow()

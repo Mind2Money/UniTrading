@@ -59,6 +59,24 @@ class AlertDeliveryTest {
         assertEquals("AUTH LOGIN\r\n", socket.sent[1])
         assertTrue(socket.sent.any { "Subject: =?UTF-8?B?" in it && Base64.encode(event.body.encodeToByteArray()) in it && it.endsWith("\r\n.\r\n") })
     }
+    @Test fun smtpRetriesTemporaryRejectionsButNeverReplaysALostFinalReply() {
+        val replies = arrayOf("220 ready", "250 AUTH PLAIN", "235 ok", "250 ok", "250 ok", "354 proceed")
+        assertFailsWith<RetryAlert> { sendMail(FakeMail("421 busy"), settings, event) }
+        assertFailsWith<RetryAlert> { sendMail(FakeMail("220 ready"), settings, event) }
+        assertFailsWith<RetryAlert> { sendMail(FakeMail(*replies, "451 try later"), settings, event) }
+        assertFailsWith<AlertUnconfirmed> { sendMail(FakeMail(*replies), settings, event) }
+        assertFailsWith<IllegalStateException> {
+            sendMail(FakeMail("220 ready", "250 AUTH PLAIN", "535 invalid credentials"), settings, event)
+        }
+    }
+    @Test fun httpRetriesAreLimitedToTemporaryRejectionsAndRespectTheServerDelay() {
+        assertTrue(acceptAlertResponse(202, null))
+        for (status in listOf(301, 400, 401, 403, 404, 500, 504)) assertFalse(acceptAlertResponse(status, null))
+        for (status in listOf(408, 429, 503)) assertFailsWith<RetryAlert> { acceptAlertResponse(status, null) }
+        assertEquals(7_000L, assertFailsWith<RetryAlert> { acceptAlertResponse(429, "7") }.afterMillis)
+        for (delay in listOf("99999999999999999999", "invalid", "-1", "120"))
+            assertFalse(acceptAlertResponse(503, delay))
+    }
     @Test fun upgradeBeforeCredentialsAndNoPlaintextFallback() {
         val config = AlertDestinations("smtp.example.org", "587", true, "a@example.org", "", "not-a-real-password", "b@example.org")
         assertFalse(config.valid(AlertChannel.EMAIL, false))

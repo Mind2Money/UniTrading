@@ -1,9 +1,17 @@
 package com.unitrading.app
 
+import java.io.IOException
+import java.net.ConnectException
 import java.net.InetSocketAddress
+import java.net.NoRouteToHostException
 import java.net.Socket
+import java.net.UnknownHostException
 import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocketFactory
+
+internal actual fun Throwable.failedBeforeAlertPost() =
+    this is UnknownHostException || this is ConnectException || this is NoRouteToHostException
 
 /** Port 465 uses TLS from the first byte. A STARTTLS connection cannot send credentials until the upgrade succeeds. */
 class AlertMail(private val host: String, private val port: Int, startTls: Boolean) : NativeMailSocket {
@@ -16,6 +24,7 @@ class AlertMail(private val host: String, private val port: Int, startTls: Boole
             if (!startTls) negotiateTls()
         } catch (error: Exception) {
             socket.close()
+            if (error is IOException && error !is SSLException) throw RetryAlert()
             throw error
         }
     }
@@ -31,21 +40,23 @@ class AlertMail(private val host: String, private val port: Int, startTls: Boole
     }
 
     override fun responseLine(): String? {
-        val input = socket.getInputStream()
-        val line = StringBuilder()
-        while (line.length < 2048) {
-            when (val byte = input.read()) {
-                -1 -> return null
-                10 -> return line.toString().removeSuffix("\r")
-                else -> line.append(byte.toChar())
+        try {
+            val input = socket.getInputStream()
+            val line = StringBuilder()
+            while (line.length < 2048) {
+                when (val byte = input.read()) {
+                    -1 -> return null
+                    10 -> return line.toString().removeSuffix("\r")
+                    else -> line.append(byte.toChar())
+                }
             }
-        }
+        } catch (_: IOException) { return null }
         return null
     }
 
-    override fun sendData(data: String): Boolean {
+    override fun sendData(data: String): Boolean = try {
         socket.getOutputStream().apply { write(data.encodeToByteArray()); flush() }
-        return true
-    }
+        true
+    } catch (_: IOException) { false }
     override fun disconnectMail() = socket.close()
 }
