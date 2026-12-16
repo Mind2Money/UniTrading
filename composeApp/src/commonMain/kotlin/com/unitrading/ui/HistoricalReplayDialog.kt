@@ -1036,7 +1036,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     Text("${spec.symbol} · 图表 ${chartFrame.label} · 推进 ${selectedStep.label}", Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(chartBarDateTime(replayTime, sourceFrame, displayZone.zoneId),
+                        Text(crosshairTimeLabel(replayTime, sourceFrame, displayZone.zoneId, language),
                             Modifier.guideAnchor(GuideTarget.REPLAY_CLOCK).testTag("replay-clock"),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         Text(replayZoneLabel, style = MaterialTheme.typography.labelSmall,

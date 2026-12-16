@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import com.unitrading.broker.*
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.ChartStyle
+import com.unitrading.app.UiLanguage
 import com.unitrading.app.TradingDayDividerSettings
 import com.unitrading.chart.drawing.*
 import com.unitrading.chart.pine.PineChartContext
@@ -1255,6 +1256,30 @@ fun TradingChart(
                     }
                     val labelHeight = textMeasurer.measure("0", labelStyle).size.height.toFloat()
                     val labelPadding = 3.dp.toPx()
+                    // Reserve the measured badge before drawing ticks, so a wider weekday never cuts a tick in half.
+                    val cursorIndex = displayedCrosshair?.takeIf { it in crosshairSlots && drawingLayer?.showsCrosshair != false }
+                        ?.let { range.first + it }
+                    val cursorX = cursorIndex?.let { barX(it.toDouble()) }?.takeIf { it in left..right }
+                    val badge = if (cursorX != null && cursorIndex != null) {
+                        val stamp = if (rangeBars == null) slotTime(candles, cursorIndex, periodMs) else rangeSlotTime(rangeBars, cursorIndex)
+                        stamp?.let {
+                            val full = crosshairTimeLabel(it, timeframe, chrome.chartTimeZone.zoneId, language, rangeBars != null)
+                            fun measure(s: String) = textMeasurer.measure(s, labelStyle.copy(color = colors.Surface), softWrap = false)
+                            val room = plotWidth - 2 * labelPadding
+                            val first = measure(full)
+                            if (first.size.width <= room) first else {
+                                val shorter = measure(full.substringAfter('-'))
+                                if (shorter.size.width <= room) shorter else measure(full.substringAfter(' '))
+                            }
+                        }
+                    } else null
+                    val badgeWidth = (badge?.size?.width ?: 0) + labelPadding * 2
+                    val badgeLeft = ((cursorX ?: left) - badgeWidth / 2).coerceIn(left, maxOf(left, right - badgeWidth))
+                    fun timeTick(value: String, x: Float) {
+                        if (badge != null && x < badgeLeft + badgeWidth + labelPadding &&
+                            x + textMeasurer.measure(value, labelStyle).size.width > badgeLeft - labelPadding) return
+                        text(value, x, bottom + 9f)
+                    }
                     val priceTags = mutableListOf<PriceTag>()
                     val priceIntervals = priceAxisIntervals(plotBottom - top, density.density, labelHeight)
                     val drawnPriceLabels = mutableSetOf<String>()
@@ -1280,7 +1305,7 @@ fun TradingChart(
                             val labelLeft = (x - width / 2).coerceIn(left, maxOf(left, right - width))
                             if (x !in left..right || labelLeft < rightOfLabel + 8.dp.toPx() || labelLeft + width > right) continue
                             drawLine(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
-                            text(label, labelLeft, bottom + 9f)
+                            timeTick(label, labelLeft)
                             rightOfLabel = labelLeft + width
                         }
                     } else if (chrome.replayAxisSession != null) {
@@ -1292,7 +1317,7 @@ fun TradingChart(
                             val label = axisTimeLabel(candles[index].timeMs, timeframe, chrome.chartTimeZone.zoneId)
                             val width = textMeasurer.measure(label, labelStyle).size.width.toFloat()
                             drawLine(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
-                            if (x - width / 2 >= left && x + width / 2 <= right) text(label, x - width / 2, bottom + 9f)
+                            if (x - width / 2 >= left && x + width / 2 <= right) timeTick(label, x - width / 2)
                         }
                     } else for (i in 0..4) {
                         if (visible.isEmpty()) break
@@ -1300,7 +1325,7 @@ fun TradingChart(
                         val x = left + (range.first + index - plotViewport.start(candles.size) + .5).toFloat() * step
                         drawLine(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
                         if (right - left >= 28f) {
-                            text(axisTimeLabel(visible[index].timeMs, timeframe, chrome.chartTimeZone.zoneId), (x - 14f).coerceIn(left, right - 28f), bottom + 9f)
+                            timeTick(axisTimeLabel(visible[index].timeMs, timeframe, chrome.chartTimeZone.zoneId), (x - 14f).coerceIn(left, right - 28f))
                         }
                     }
                     if (dividerSlots.isNotEmpty()) {
@@ -1562,20 +1587,15 @@ fun TradingChart(
                         }
                     }
                     // A view that moved under a resting crosshair (zoom buttons, a jump to a trade) can leave its slot outside the plot.
-                    displayedCrosshair?.takeIf { it in crosshairSlots && drawingLayer?.showsCrosshair != false }?.let { index ->
-                        val x = left + (range.first + index - plotViewport.start(candles.size) + .5).toFloat() * step
-                        if (x !in left..right) return@let
+                    cursorX?.let { x ->
                         val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 4f))
                         val line = colors.Ink.copy(alpha = if (drawingLayer?.showsCrosshairLines != false) .55f else 0f)
                         drawLine(line, Offset(x, top), Offset(x, bottom), 1f, pathEffect = dash)
-                        val slotIndex = range.first + index
-                        val slotStamp = if (rangeBars == null) slotTime(candles, slotIndex, periodMs) else rangeSlotTime(rangeBars, slotIndex)
-                        if (slotStamp != null) {
-                            val timeLabel = barDateTime(slotStamp)
-                            val timeWidth = textMeasurer.measure(timeLabel, labelStyle).size.width + labelPadding * 2
-                            val timeLeft = (x - timeWidth / 2).coerceIn(left, maxOf(left, right - timeWidth))
-                            drawRect(colors.Ink, Offset(timeLeft, bottom + 1f), Size(timeWidth, lineHeight))
-                            text(timeLabel, timeLeft + labelPadding, bottom + 1f + labelPadding, colors.Surface)
+                        if (badge != null) {
+                            val height = badge.size.height + labelPadding * 2
+                            val y = minOf(bottom + 1f, size.height - height)
+                            drawRect(colors.Ink, Offset(badgeLeft, y), Size(badgeWidth, height))
+                            drawText(badge, topLeft = Offset(badgeLeft + labelPadding, y + labelPadding))
                         }
                         val y = displayedCursorY ?: return@let
                         val value = when {
@@ -1662,9 +1682,8 @@ fun TradingChart(
                 }).padding(start = if (axis.left) 18.dp else 0.dp, end = if (axis.left) 0.dp else 18.dp,
                     bottom = if (mobilePlatform) 0.dp else 2.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (showPricePane && !smallPane) IconButton(onClick = { axisAlertPrice = null; axisPage = 0; axisMenu = true }, modifier = Modifier.size(48.dp)
-                            .background(colors.Surface.copy(alpha = .94f), RoundedCornerShape(10.dp)).testTag("price-axis-menu-button")) {
-                            Icon(AppIcons.Settings, contentDescription = "价格轴设置", modifier = Modifier.size(if (mobilePlatform) 24.dp else 25.dp), tint = colors.Accent)
+                        if (showPricePane && !smallPane) PriceAxisSettingsButton(axisMenu, mobilePlatform) {
+                            axisAlertPrice = null; axisPage = 0; axisMenu = true
                         }
                         if (focusedPane != null && !nativeDesktop) ActionIcon(AppIcons.FullscreenExit, "还原图表面板", "restore-chart-panes",
                             Modifier.size(if (smallPane) 34.dp else 44.dp).background(colors.Surface.copy(alpha = .94f), RoundedCornerShape(10.dp)),
@@ -1961,8 +1980,12 @@ fun beijingDateTime(timeMs: Long, seconds: Boolean = false): String = chartDateT
 
 fun chartDateTime(timeMs: Long, seconds: Boolean = false, zoneId: String = "Asia/Shanghai"): String {
     val local = Instant.fromEpochMilliseconds(timeMs).toLocalDateTime(TimeZone.of(zoneId))
+    return "${local.date} ${local.chartClock(seconds)}"
+}
+
+private fun LocalDateTime.chartClock(seconds: Boolean): String {
     fun two(value: Int) = value.toString().padStart(2, '0')
-    return "${local.date} ${two(local.hour)}:${two(local.minute)}" + if (seconds) ":${two(local.second)}" else ""
+    return "${two(hour)}:${two(minute)}" + if (seconds) ":${two(second)}" else ""
 }
 
 /** Daily-or-longer broker bars carry a trading date rather than an intraday instant. */
@@ -1986,7 +2009,17 @@ fun parseChartTime(text: String, zoneId: String): Long? = runCatching {
     ms
 }.getOrNull()
 
-/** Chart crosshair: Beijing time intraday, trading date for daily and longer bars. */
-fun crosshairTimeLabel(timeMs: Long, timeframe: Timeframe, zoneId: String = "Asia/Shanghai"): String = chartBarDateTime(timeMs, timeframe, zoneId)
+/** The crosshair and replay clock share a localized weekday. A daily bar is stamped with its trading date in UTC. */
+fun crosshairTimeLabel(timeMs: Long, timeframe: Timeframe, zoneId: String = "Asia/Shanghai",
+    language: UiLanguage = UiLanguage.CHINESE, rangeBar: Boolean = false): String {
+    val daily = !rangeBar && timeframe.seconds >= Timeframe.DAY
+    val local = Instant.fromEpochMilliseconds(timeMs).toLocalDateTime(if (daily) TimeZone.UTC else TimeZone.of(zoneId))
+    val weekday = language.render("周" + "一二三四五六日"[local.dayOfWeek.ordinal])
+    val date = "${local.date} $weekday"
+    if (daily) return date
+    val millis = local.nanosecond / 1_000_000
+    val fraction = if (rangeBar && millis != 0) "." + millis.toString().padStart(3, '0') else ""
+    return "$date ${local.chartClock(rangeBar || timeframe.isSeconds)}$fraction"
+}
 
 

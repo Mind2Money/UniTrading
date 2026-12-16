@@ -136,7 +136,7 @@ class ReplayMultiProductUiTest {
         compose.onNodeWithTag("chart-layout-TWO_ROWS").performScrollTo().performClick()
         chart("main").performMouseInput { moveTo(center); scroll(-2f) }
         assertEquals(bars("main"), bars("split1") * 5, .001)
-        val clock = com.unitrading.chart.chartBarDateTime(start, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
+        val clock = com.unitrading.chart.crosshairTimeLabel(start, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
         compose.onNodeWithTag("replay-clock").assertTextEquals(clock)
     }
 
@@ -179,7 +179,7 @@ class ReplayMultiProductUiTest {
     @Test fun largerStepCompletesTheRevealedCandleBeforeMovingOn() {
         openReplay(listOf(mes), last = 160)
         fun assertClock(time: Long) {
-            val clock = com.unitrading.chart.chartBarDateTime(time, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
+            val clock = com.unitrading.chart.crosshairTimeLabel(time, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
             compose.onNodeWithTag("replay-clock").assertTextEquals(clock)
         }
         changePeriod(Timeframe.M1)
@@ -227,7 +227,7 @@ class ReplayMultiProductUiTest {
             calls.add(from to until)
             ReplayHistoryPage(listOf(Candle(earliest, 10_000, 10_025, 9_975, 10_000)))
         }
-        val clock = com.unitrading.chart.chartBarDateTime(start, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
+        val clock = com.unitrading.chart.crosshairTimeLabel(start, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
         val chart = chart("main")
         chart.performMouseInput { moveTo(Offset(width * .25f, height * .5f)); press(); moveBy(Offset(width * .6f, 0f)); release() }
         compose.waitUntil(5_000) { calls.isNotEmpty() }

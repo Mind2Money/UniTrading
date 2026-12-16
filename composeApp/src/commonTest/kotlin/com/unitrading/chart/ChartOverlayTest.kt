@@ -52,10 +52,10 @@ class ChartOverlayTest {
         val before = kotlin.time.Instant.parse("2026-12-31T15:59:59Z").toEpochMilliseconds()
         assertEquals("23:59:59", axisTimeLabel(before, Timeframe.ofSeconds(1)))
         assertEquals("00:00:00", axisTimeLabel(before + 1000, Timeframe.ofSeconds(1)))
-        assertEquals("2027-01-01 00:00", crosshairTimeLabel(before + 1000, Timeframe.M5))
+        assertEquals("2027-01-01 周五 00:00", crosshairTimeLabel(before + 1000, Timeframe.M5))
         val dateOnly = kotlin.time.Instant.parse("2026-12-31T20:00:00Z").toEpochMilliseconds()
         assertEquals("12-31", axisTimeLabel(dateOnly, Timeframe.D1))
-        assertEquals("2026-12-31", crosshairTimeLabel(dateOnly, Timeframe.D1))
+        assertEquals("2026-12-31 周四", crosshairTimeLabel(dateOnly, Timeframe.D1))
     }
 
     @Test fun secondIntervalsLabelTheAxisToTheSecond() {

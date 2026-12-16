@@ -13,8 +13,10 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.unit.sp
 import java.io.File
 import javax.imageio.ImageIO
+import com.unitrading.app.UiLanguage
 import com.unitrading.app.ThemeSettings
 import com.unitrading.app.ThemePreset
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -176,7 +178,7 @@ class HistoricalReplayUiTest {
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
             ChartTimeZone.SHANGHAI, listOf(bar), emptyList(), startTimeMs = bar.timeMs)) {} } }
         awaitReplay()
-        val start = com.unitrading.chart.chartBarDateTime(bar.timeMs, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
+        val start = com.unitrading.chart.crosshairTimeLabel(bar.timeMs, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
         compose.onNodeWithTag("replay-clock").assertTextEquals(start)
         compose.onNodeWithText("点击播放或前进一步显示首根 K 线").assertExists()
         compose.onNodeWithTag("review-order").assertIsNotEnabled()
@@ -195,13 +197,33 @@ class HistoricalReplayUiTest {
                 bars, emptyList(), startTimeMs = start)) {}
         } }
         awaitReplay()
-        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 22:30")
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 周一 22:30")
         compose.onNodeWithTag("replay-next").performClick()
         compose.onNodeWithTag("replay-clock-zone").performClick()
         compose.onNodeWithTag("replay-timezone-CHICAGO").performScrollTo().performClick()
-        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 09:30")
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 周一 09:30")
         compose.onNodeWithTag("replay-next").performClick()
-        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 09:31")
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 周一 09:31")
+    }
+
+    @Test fun replayClockFollowsLanguageAndZoneAcrossLocalMidnight() {
+        val market = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000)
+        val start = requireNotNull(com.unitrading.chart.parseChartTime("2026-12-16 16:19", "UTC"))
+        val bars = List(2) { Candle(start + it * Timeframe.M1.millis, 10_000, 10_025, 9_975, 10_000) }
+        val input = ReplayInput(market, Timeframe.M1, false, ChartTimeZone.SHANGHAI, bars, emptyList(), startTimeMs = start)
+        var language by mutableStateOf(UiLanguage.CHINESE)
+        compose.setContent {
+            CompositionLocalProvider(LocalLanguage provides language) {
+                TradingTheme { HistoricalReplayDialog(input) {} }
+            }
+        }
+        awaitReplay()
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-12-17 周四 00:19")
+        compose.runOnIdle { language = UiLanguage.ENGLISH }
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-12-17 Thu 00:19")
+        compose.onNodeWithTag("replay-clock-zone").performClick()
+        compose.onNodeWithTag("replay-timezone-CHICAGO").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-12-16 Wed 10:19")
     }
 
     @Test fun continuousHistoryNoticeIsHiddenButErrorsRemainVisible() {
@@ -219,7 +241,7 @@ class HistoricalReplayUiTest {
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
             ChartTimeZone.SHANGHAI, bars, emptyList(), startTimeMs = bars[1].timeMs), records = records) {} } }
         awaitReplay()
-        val start = com.unitrading.chart.chartBarDateTime(bars[1].timeMs, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
+        val start = com.unitrading.chart.crosshairTimeLabel(bars[1].timeMs, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
         compose.onNodeWithTag("replay-clock").assertTextEquals(start)
         compose.onNodeWithTag("review-order").assertIsNotEnabled()
         compose.onNodeWithTag("replay-next").performClick()
@@ -260,7 +282,7 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("replay-next").performClick()
         fun assertMinute(index: Int) {
             compose.onNodeWithTag("replay-clock").assertTextEquals(
-                com.unitrading.chart.chartBarDateTime(bars[index].timeMs, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId))
+                com.unitrading.chart.crosshairTimeLabel(bars[index].timeMs, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId))
         }
         assertMinute(2) // 22:14 is the last minute of the partial candle.
         compose.onNodeWithTag("replay-trade-count").assertTextContains("成交 0 笔", substring = true)

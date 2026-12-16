@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 价格轴设置齿轮改用小尺寸、低对比度底色，悬停、聚焦或打开菜单时高亮。各端位置与点击范围不变。
+- 实时和回放图表的十字线底部、回放时钟均显示星期，跟随界面语言显示“周三”或“Wed”等简写。日内按图表时区显示，日线及以上保留交易日期。普通刻度仍显示原有格式。
 - 图表左上角图例改为透明背景，保留下单和折叠按钮，缩小桌面端指标行距。行情详情仅显示按图表时区换算后的日期和时间。
 - 本地警报可按星期、起止时间和时区独立监控，支持跨午夜和地区夏令时。时段外保留图表价签、暂停异常提醒，重新开始时不补发。旧警报默认不限时段。
 
@@ -22,6 +24,8 @@
 
 ## English
 
+- The price scale settings button has a smaller, subdued gear that highlights on hover, focus or menu open. Its position and tap target are unchanged on all devices.
+- The live and replay crosshair labels and the replay clock show the weekday in the interface language (e.g. Wed). Intraday bars follow the chart time zone, and daily or longer bars keep their trading date. Regular axis ticks retain their original format.
 - The chart legend now has a transparent background, tighter desktop indicator rows and date/time without a zone suffix. Order controls remain available.
 - Schedule local alerts by weekday, time and zone. Overnight windows use the start day. Regional zones follow daylight saving rules. Outside the window, chart labels remain editable and feed warnings pause. Each new window starts with a fresh quote. Existing alerts have no time restriction.
 - Fixed Android chart pointer exit handling and iOS notification text encoding at compile time.
