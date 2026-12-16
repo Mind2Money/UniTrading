@@ -21,6 +21,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -33,6 +34,8 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -255,6 +258,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     var floatingReplayControls by remember { mutableStateOf(false) }
     var controlsBeforeFullscreen by remember { mutableStateOf(false) }
     var replayControlsCollapsed by remember { mutableStateOf(false) }
+    val replayControlsBounds = remember { mutableStateOf<Rect?>(null) }
     var replayControlsPosition by remember { mutableStateOf<Offset?>(null) }
     fun setFullscreen(enabled: Boolean) {
         if (enabled && !fullscreen) {
@@ -1326,6 +1330,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     desktopAxisStyle = true, tabletCompactAxis = tablet, phoneContextMenu = phone, compactContextMenu = tablet,
                                     onNeedEarlierHistory = earlier, historyNotice = if (window != null && useSource) product.earlierNotice else olderHistory?.notice,
                                     replayAxisSession = "$recordId:$cellRegular",
+                                    replayControlsBounds = if (floatingReplayControls) replayControlsBounds else null,
                                     pineReplayTime = replayEnd,
                                     pineSecurityFeeds = pineFeeds, pineReplayPartialFrames = pinePartial, pineUnavailableFrames = pineUnavailable,
                                     pineLibraries = pineLibraries,
@@ -1442,7 +1447,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 replayControls(
                     Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }
                         .widthIn(max = (maxWidth - 16.dp).coerceAtLeast(1.dp))
-                        .onSizeChanged { controlSize = it },
+                        .onSizeChanged { controlSize = it }
+                        .onGloballyPositioned { replayControlsBounds.value = it.boundsInRoot() },
                     Modifier.pointerInput(maxX, maxY) {
                         detectDragGestures { change, amount ->
                             change.consume()

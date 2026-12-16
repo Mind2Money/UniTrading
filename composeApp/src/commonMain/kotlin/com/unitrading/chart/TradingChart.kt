@@ -38,6 +38,8 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.*
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
@@ -145,6 +147,11 @@ fun TradingChart(
     val viewKey = chrome.chartViewId?.let { "$it/$seriesViewKey" } ?: seriesViewKey
     fun barDateTime(time: Long): String = if (rangeBars != null) rangeDateTime(time, chrome.chartTimeZone.zoneId)
         else chartBarDateTime(time, timeframe, chrome.chartTimeZone.zoneId)
+    // The floating controls and charts (including split panes) share a root, not a local origin.
+    val replayChartOrigin = remember { mutableStateOf(Offset.Zero) }
+    val replayPlacement = if (chrome.replayControlsBounds == null) Modifier else Modifier.onGloballyPositioned {
+        replayChartOrigin.value = it.positionInRoot()
+    }
     val replayRunKey = accountKey.takeIf { chrome.replayAxisSession != null }
     /** This chart's bar count before a change of series: a series it has not shown before opens with it, on the newest bar. */
     val shownCount = remember(replayRunKey) {
@@ -875,7 +882,8 @@ fun TradingChart(
                 }
             }) {
                 Canvas(
-                    Modifier.fillMaxSize().background(colors.Chart).onSizeChanged { size = it; chartMeasured = true }.testTag("trading-chart")
+                    Modifier.fillMaxSize().background(colors.Chart).then(replayPlacement)
+                        .onSizeChanged { size = it; chartMeasured = true }.testTag("trading-chart")
                         .pointerInput(accountKey, viewKey, size, priceColumn, axis.left, axis.mode, axis.lockRatio, axis.fitAllBars) {
                             // Initial pass wins over drawing/order-line gestures. Once two fingers take
                             // ownership, consume through the LAST finger up: never commit a leftover drag.
@@ -1593,7 +1601,10 @@ fun TradingChart(
                         drawLine(line, Offset(x, top), Offset(x, bottom), 1f, pathEffect = dash)
                         if (badge != null) {
                             val height = badge.size.height + labelPadding * 2
-                            val y = minOf(bottom + 1f, size.height - height)
+                            val preferred = minOf(bottom + 1f, size.height - height)
+                            val controls = chrome.replayControlsBounds?.value?.translate(-replayChartOrigin.value)
+                            val y = crosshairLabelTop(Rect(badgeLeft, preferred, badgeLeft + badgeWidth, preferred + height),
+                                controls, 4.dp.toPx())
                             drawRect(colors.Ink, Offset(badgeLeft, y), Size(badgeWidth, height))
                             drawText(badge, topLeft = Offset(badgeLeft + labelPadding, y + labelPadding))
                         }
@@ -1934,6 +1945,8 @@ class ChartChrome(
     val objectLayers: ChartObjectLayers? = null,
     /** Identifies the replay start and session whose automatically following price axis should stay stable. */
     val replayAxisSession: String? = null,
+    /** Root coordinates, sampled during drawing so dragging the controls does not recompose every pane. */
+    val replayControlsBounds: State<Rect?>? = null,
     /** Replay has its own clock even when there is no quote for this chart. */
     val pineReplayTime: Long? = null,
     /** Higher-timeframe inputs are supplied by the current market or replay, never by the order account. */
@@ -2008,6 +2021,11 @@ fun parseChartTime(text: String, zoneId: String): Long? = runCatching {
     require(listOf(-7_200_000L, -3_600_000L, -1_800_000L, 1_800_000L, 3_600_000L, 7_200_000L).none { Instant.fromEpochMilliseconds(ms + it).toLocalDateTime(zone) == local })
     ms
 }.getOrNull()
+
+/** Move the time label only if the floating replay controls would obscure it. */
+internal fun crosshairLabelTop(label: Rect, controls: Rect?, gap: Float): Float =
+    if (controls != null && controls.overlaps(label)) (controls.top - gap - label.height).coerceAtLeast(0f)
+    else label.top
 
 /** The crosshair and replay clock share a localized weekday. A daily bar is stamped with its trading date in UTC. */
 fun crosshairTimeLabel(timeMs: Long, timeframe: Timeframe, zoneId: String = "Asia/Shanghai",

@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
 import com.unitrading.chart.ChartViewMemory
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import kotlin.test.*
@@ -32,8 +33,8 @@ class ChartViewMemoryUiTest {
     private var runtime by mutableStateOf(newRuntime())
 
     private fun newRuntime() = TradingRuntime(store, listOf(broker)).apply { paused.value = true }
-    private fun render(width: Dp = 1400.dp, height: Dp = 900.dp) {
-        compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) {
+    private fun render(width: Dp = 1400.dp, height: Dp = 900.dp, platform: ChartPlatform = ChartPlatform.DESKTOP) {
+        compose.setContent { CompositionLocalProvider(LocalChartPlatform provides platform, LocalDensity provides Density(.6f)) {
             Box(Modifier.requiredSize(width, height)) { key(runtime) { TradingScreen(runtime) } }
         } }
         compose.waitForIdle()
@@ -45,6 +46,13 @@ class ChartViewMemoryUiTest {
     private fun state(): Map<String, String> = compose.onNodeWithTag("trading-chart").fetchSemanticsNode().config[SemanticsProperties.StateDescription]
         .split(';').associate { it.substringBefore(':') to it.substringAfter(':') }
     private fun view() = state().let { Triple(it.getValue("bars").toDouble(), it.getValue("offset").toDouble(), it.getValue("auto").toBoolean()) }
+    private fun assertRestored(expected: Triple<Double, Double, Boolean>) {
+        val actual = view()
+        assertEquals(expected.first, actual.first)
+        // Drag offsets round-trip through a fractional start index.
+        assertEquals(expected.second, actual.second, 1e-9)
+        assertEquals(expected.third, actual.third)
+    }
     private fun tap(tag: String) { compose.onNodeWithTag(tag).performClick(); compose.waitForIdle() }
     private fun symbol(value: String) { tap("chart-symbol"); tap("symbol-option-$value") }
     /** Waits until the store holds the view of [key] as the chart shows it now. */
@@ -56,12 +64,19 @@ class ChartViewMemoryUiTest {
     @Test fun aSeriesOpensAsItWasLeftAndAnUnseenOneKeepsTheBarCount() {
         render()
         assertEquals(Triple(80.0, 0.0, true), view(), "nothing saved: the default view")
-        tap("chart-zoom-in"); tap("chart-zoom-in"); tap("chart-earlier")
+        // Use the desktop workspace’s wheel and drag gestures.
+        val plot = compose.onNodeWithTag("trading-chart")
+        val size = plot.fetchSemanticsNode().size
+        val center = Offset(size.width * .65f, size.height * .5f)
+        plot.performMouseInput { moveTo(center); scroll(-5f) }
+        compose.waitForIdle()
+        plot.performMouseInput {
+            moveTo(center); press(); moveBy(Offset(size.width * .2f, 0f)); release()
+        }
+        compose.waitForIdle()
         val five = view()
         assertTrue(five.first < 80.0 && five.second > 0.0, "$five")
         // The price axis set by hand comes back with a view of the past.
-        val plot = compose.onNodeWithTag("trading-chart")
-        val size = plot.fetchSemanticsNode().size
         plot.performMouseInput { moveTo(Offset(size.width - 20f, size.height * .4f)); scroll(2f) }
         compose.waitForIdle()
         val axis = state().let { it.getValue("low") to it.getValue("high") }
@@ -69,10 +84,11 @@ class ChartViewMemoryUiTest {
 
         tap("interval-inline-15")
         assertEquals(Triple(five.first, 0.0, true), view(), "a series not seen yet: the same bar count, on the newest bar, the axis fitted")
-        tap("chart-zoom-out")
+        plot.performMouseInput { moveTo(center); scroll(2.5f) }
+        compose.waitForIdle()
         val fifteen = view()
         tap("interval-inline-5")
-        assertEquals(Triple(five.first, five.second, false), view())
+        assertRestored(Triple(five.first, five.second, false))
         assertEquals(axis, state().let { it.getValue("low") to it.getValue("high") })
         symbol("OTHRZ6")
         assertEquals(Triple(five.first, 0.0, true), view())
@@ -82,14 +98,15 @@ class ChartViewMemoryUiTest {
         restart()
         assertEquals(Triple(five.first, 0.0, true), view())
         symbol("TESTZ6")
-        assertEquals(Triple(five.first, five.second, false), view())
+        assertRestored(Triple(five.first, five.second, false))
         tap("interval-inline-15")
-        assertEquals(fifteen, view())
-        // The reset button still brings the default view back, and that is kept too.
-        tap("chart-reset")
-        assertEquals(Triple(80.0, 0.0, true), view())
+        assertRestored(fifteen)
+        // Desktop reset from the context menu uses a 120-bar window, including after reopening the series.
+        plot.performMouseInput { moveTo(center); press(MouseButton.Secondary); release(MouseButton.Secondary) }
+        tap("plot-reset")
+        assertEquals(Triple(120.0, 0.0, true), view())
         tap("interval-inline-5"); tap("interval-inline-15")
-        assertEquals(Triple(80.0, 0.0, true), view())
+        assertEquals(Triple(120.0, 0.0, true), view())
     }
 
     @Test fun aViewOnTheNewestBarOpensCentredOnThePriceEvenAfterAHandSetAxis() {
@@ -117,7 +134,8 @@ class ChartViewMemoryUiTest {
         wheel(-2f)
         assertTrue(view().first < 80.0, "unlocked, the wheel zooms")
         val zoomed = view()
-        tap("chart-lock")
+        // Load the lock from the persisted preferences used by the desktop chart.
+        runBlocking { assertTrue(runtime.chartPreferences.setChartLocked(true)) }
         assertEquals("true", state()["locked"])
         wheel(-3f)
         assertEquals(zoomed.first, view().first, "locked, the wheel does not zoom")
@@ -132,12 +150,12 @@ class ChartViewMemoryUiTest {
         compose.waitUntil(5_000) { com.unitrading.app.ChartPreferencesController(store).preferences.value.chartLocked }
         restart()
         assertEquals("true", state()["locked"])
-        tap("chart-lock")
+        runBlocking { assertTrue(runtime.chartPreferences.setChartLocked(false)) }
         assertEquals("false", state()["locked"])
     }
 
     @Test fun aPhoneKeepsTheViewWhileAnotherPageIsShown() {
-        render(400.dp, 800.dp)
+        render(400.dp, 800.dp, ChartPlatform.ANDROID)
         tap("chart-zoom-in"); tap("chart-zoom-in")
         val zoomed = view()
         assertTrue(zoomed.first < 80.0)

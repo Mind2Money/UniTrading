@@ -1,5 +1,6 @@
 package com.unitrading.chart
 
+import androidx.compose.ui.geometry.Rect
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
@@ -7,6 +8,16 @@ import kotlin.test.*
 
 class ChartOverlayTest {
     private val es = Instrument("ESZ6", "E-Mini S&P 500", "期货 · 202612", 6, 250_000, 12_500_000, displayPriceDecimals = 2)
+
+    @Test fun floatingPlaybackControlsLeaveCrosshairDateVisibleOnlyMovingItOnCollision() {
+        val label = Rect(410f, 700f, 570f, 722f)
+        val controls = Rect(250f, 698f, 450f, 744f)
+        assertEquals(672f, crosshairLabelTop(label, controls, 4f))
+        assertEquals(700f, crosshairLabelTop(label, null, 4f))
+        assertEquals(700f, crosshairLabelTop(label, controls.translate(-50f, 0f), 4f))
+        assertEquals(700f, crosshairLabelTop(label, controls.translate(0f, -60f), 4f))
+        assertEquals(0f, crosshairLabelTop(Rect(1f, 4f, 99f, 26f), Rect(4f, 1f, 70f, 23f), 4f))
+    }
 
     @Test fun barChangeUsesPreviousCloseAndFallsBackToOpen() {
         val previous = Candle(0, 7_770_000_000, 7_775_000_000, 7_769_000_000, 7_773_750_000)
