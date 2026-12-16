@@ -1,5 +1,7 @@
 package com.unitrading
 
+import com.unitrading.app.AlertHttp
+import com.unitrading.app.RetryAlert
 import com.unitrading.rithmic.KtorRithmicWire
 import com.unitrading.broker.createBrokerHttpClient
 import com.unitrading.tradovate.KtorTradovateWire
@@ -24,6 +26,7 @@ import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
@@ -163,6 +166,20 @@ private suspend fun checkRithmicSocket(wire: KtorRithmicWire, proxy: RejectingPr
 }
 
 class SystemProxyTest {
+    @Test fun temporaryAlertFailureIsReturnedToTheWorkerWithoutATransportRetry() = runBlocking {
+        RetryAfterServer().use { server ->
+            val client = AlertHttp()
+            try {
+                assertFailsWith<RetryAlert> {
+                    client.post("http://127.0.0.1:${server.port}/alert", "", "测试警报", false)
+                }
+                assertEquals(1, server.requests.get())
+            } finally {
+                client.close()
+            }
+        }
+    }
+
     @Test fun tradingPostIsNotAutomaticallyReplayed() = runBlocking {
         RetryAfterServer().use { server ->
             val client = createBrokerHttpClient { }

@@ -33,8 +33,6 @@ internal class DrawingCoordinates(
     /** Fractional bar index of [timeMs]; a time inside a bar lies between its centre and the next one. */
     fun index(timeMs: Long): Double {
         if (candles.isEmpty()) return 0.0
-        val first = candles.first().timeMs
-        val last = candles.last().timeMs
         if (rangeBars != null) {
             // An absolute time can still locate a drawing from a different series. Range anchors
             // use their bar key because different bars can have exactly the same absolute time.
@@ -43,12 +41,7 @@ internal class DrawingCoordinates(
             val gap = following - candles[bar].timeMs
             return if (gap <= 0) bar.toDouble() else bar + ((timeMs - candles[bar].timeMs).toDouble() / gap).coerceIn(0.0, 1.0)
         }
-        if (timeMs < first) return (timeMs - first).toDouble() / periodMs
-        if (timeMs >= last) return candles.lastIndex + (timeMs - last).toDouble() / periodMs
-        val found = candles.binarySearchBy(timeMs) { it.timeMs }
-        if (found >= 0) return found.toDouble()
-        val bar = -found - 2
-        return bar + ((timeMs - candles[bar].timeMs).toDouble() / periodMs).coerceAtMost(1.0)
+        return timeBarIndex(candles, periodMs, timeMs)
     }
 
     fun timeAt(index: Double): Long {
@@ -103,4 +96,16 @@ internal fun DrawingCoordinates.magnetize(point: DrawingPoint, mode: MagnetMode,
     val y = y(point.price)
     val nearest = (listOf(bar.open, bar.high, bar.low, bar.close).map(Long::toDouble) + extraValues).minByOrNull { kotlin.math.abs(y(it) - y) } ?: return point
     return if (mode == MagnetMode.STRONG || kotlin.math.abs(y(nearest) - y) <= weakPixels) point.copy(price = nearest) else point
+}
+
+/** Continuous bar coordinate shared with live line alerts, excluding gaps between trading sessions. */
+internal fun timeBarIndex(candles: List<Candle>, periodMs: Long, timeMs: Long): Double {
+    val first = candles.first().timeMs
+    val last = candles.last().timeMs
+    if (timeMs < first) return (timeMs - first).toDouble() / periodMs
+    if (timeMs >= last) return candles.lastIndex + (timeMs - last).toDouble() / periodMs
+    val found = candles.binarySearchBy(timeMs) { it.timeMs }
+    if (found >= 0) return found.toDouble()
+    val bar = -found - 2
+    return bar + ((timeMs - candles[bar].timeMs).toDouble() / periodMs).coerceAtMost(1.0)
 }

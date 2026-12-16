@@ -52,6 +52,9 @@ class TradovateBroker(
     override val continuousContractBinding: ContinuousContractBinding get() = this
     private val mutableMarket = MutableStateFlow(MarketSnapshot(connected = false, tradingReady = false, statusMessage = "尚未连接"))
     override val market: StateFlow<MarketSnapshot> = mutableMarket.asStateFlow()
+    private val alertQuotes = QuoteEvents()
+    override val quoteEvents = alertQuotes.events
+    override val quoteConnection = alertQuotes.connection
     private val tradeEvents = MutableSharedFlow<TradeFill>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val tradeFills = tradeEvents.asSharedFlow()
     private val mutableOrderFlow = MutableStateFlow(OrderFlowSnapshot())
@@ -2513,7 +2516,11 @@ class TradovateBroker(
                 val ask = next.ask ?: continue
                 if (ask < bid) continue
                 val quoteTime = minOf(bidTime ?: continue, askTime ?: continue)
-                quotes = quotes + (spec.symbol to Quote(bid, ask, quoteTime, next.lastTrade, next.settlement))
+                val nextQuote = Quote(bid, ask, quoteTime, next.lastTrade, next.settlement)
+                quotes = quotes + (spec.symbol to nextQuote)
+                if (incomingTrade != null || incomingBid != null || incomingAsk != null)
+                    alertQuotes.publish(spec.symbol, nextQuote, time, trade = incomingTrade != null,
+                        book = incomingBid != null || incomingAsk != null)
             }
         }
         if (frame.str("e") == "md") for (dom in data.array("doms")) {
@@ -2796,6 +2803,7 @@ class TradovateBroker(
             pending -> "指令已受理，等待服务端订单/仓位更新"
             else -> problem
         }
+        alertQuotes.connected(connected && marketReady)
         mutableMarket.value = MarketSnapshot(quotes, now(), mutableMarket.value.revision + 1, connected,
             statusMessage = message, tradingReady = connected && marketReady && !connecting && !synchronizing && !unresolved && !pending,
             connectionLatencyMs = latencyMs.takeIf { connected && !stopped && latencySampleAtMs?.let { now() - it in 0..LATENCY_VALID_MS } == true })

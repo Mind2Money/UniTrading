@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 internal enum class GuideTarget(val preferBeside: Boolean = false, val preferAbove: Boolean = false) {
-    ACCOUNT, MARKET, CONTRACT_BINDING(true), INTERVAL, CHART, DRAWINGS(true), DRAWING_TOGGLE(true), FAVORITES, TABS, TAB_DETACH, PANELS(true),
+    ACCOUNT, MARKET, CONTRACT_BINDING(true), INTERVAL, CHART, ALERTS(true), DRAWINGS(true), DRAWING_TOGGLE(true), FAVORITES, TABS, TAB_DETACH, PANELS(true),
     REPLAY_PRODUCTS(preferAbove = true), REPLAY_DATES, REPLAY_CLOCK, REPLAY_PLAY, REPLAY_PACE, REPLAY_LAYOUT, REPLAY_RESTART, REPLAY_CONTROLS,
     SETTINGS_ACCOUNT(true), SETTINGS_TRADING(true), SETTINGS_RISK(true), SETTINGS_APPEARANCE(true), SETTINGS_LAYOUT,
     SETTINGS_NOTIFICATIONS(true), SETTINGS_LOGINS(true), SETTINGS_DEMO(true), SETTINGS_UPDATES(true), SETTINGS_OTHER(true),
@@ -128,6 +128,9 @@ internal fun workspaceGuideSteps(tabs: Boolean, detachable: Boolean, range: Bool
     add(GuideStep("图表工具",
         "顶部可切换图表样式、管理指标和图层。「布局」设置同一标签页显示几张图，也可设置实时分屏同步。回放与图表全屏也在这一栏。",
         listOf(GuideTarget.CHART)))
+    add(GuideStep("创建和管理警报",
+        "给 MNQ 设置 26600 的价格警报后，可拖动图表上的铃铛价签改价。点指标旁的铃铛可创建指标警报。在「监控时段」选择星期、时间和时区。点实心铃铛查看触发详情。关闭图表后仍在本机监控，请保持应用运行并连接行情。",
+        listOf(GuideTarget.ALERTS, GuideTarget.CHART)))
     add(GuideStep("绘图工具",
         "在图表左侧打开绘图工具。展开分类可选择工具，点工具旁的星标可加入收藏。",
         listOf(GuideTarget.DRAWINGS, GuideTarget.DRAWING_TOGGLE)))
@@ -166,7 +169,7 @@ internal val replayGuideSteps = listOf(
         "倍速控制自动推进的快慢，步长控制每次推进多少历史时间。回放控制栏也可收起或浮动。",
         listOf(GuideTarget.REPLAY_PACE, GuideTarget.REPLAY_CONTROLS)),
     GuideStep("回放布局",
-        "在「布局」选择分屏。各图可选择不同品种和周期，共用回放时间。将图表移到更早的时间可继续加载历史。",
+        "在「布局」选择分屏，设置是否同步商品代码、周期、十字线、时间和日期范围。各图始终共用回放时钟。向左查看更早的历史。",
         listOf(GuideTarget.REPLAY_LAYOUT, GuideTarget.CHART)),
     GuideStep("重新开始与保存",
         "点「重新开始」可选择是否保存本次记录，再回到原选定的开始日期。",

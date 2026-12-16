@@ -66,6 +66,7 @@ kotlin {
             implementation(libs.datetime)
         }
         getByName("androidMain").dependencies { implementation(libs.activity.compose) }
+        getByName("iosMain").dependencies { implementation("io.ktor:ktor-client-darwin:3.1.0") }
         getByName("desktopMain").dependencies {
             implementation(compose.desktop.currentOs)
             implementation(libs.coroutines.swing)
@@ -213,7 +214,7 @@ compose.desktop {
             appResourcesRootDir.set(layout.buildDirectory.dir("appResources"))
             targetFormats(TargetFormat.Msi, TargetFormat.Dmg, TargetFormat.Deb)
             packageName = "UniTrading"
-            packageVersion = "1.9.3"
+            packageVersion = "1.9.4"
             // jlink keeps only listed modules; `suggestRuntimeModules` lists what the jars need beyond the defaults.
             modules("java.instrument", "java.management", "jdk.unsupported")
             windows { iconFile.set(project.file("icons/unitrading.ico")) }

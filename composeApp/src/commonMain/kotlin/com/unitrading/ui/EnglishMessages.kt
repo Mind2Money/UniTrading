@@ -6,6 +6,230 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 无法保存语言设置，请重试。|Could not save the language setting. Please try again.
 验证通过后本机保持授权，重启应用无需再次输入。|This device stays activated after you restart the app.
 """)
+    // Local market alerts
+    addLabels("""
+警报|Alerts
+监控时段|Schedule
+非监控时段|Outside schedule
+不限时段|Any time
+监控时区|Time zone
+监控日|Days
+周一至周五|Mon–Fri
+每天|Every day
+周一|Mon
+周二|Tue
+周三|Wed
+周四|Thu
+周五|Fri
+周六|Sat
+周日|Sun
+次日|next day
+结束时间|End time
+结束时间（次日）|End time (next day)
+地区时区自动适配夏令时。|Regional time zones follow local daylight saving rules.
+固定 UTC 偏移不随夏令时变化。|Fixed UTC offsets do not adjust for daylight saving time.
+跨午夜时按开始日选择星期。|Overnight windows use the starting weekday.
+到结束时间即停止监控。|Monitoring stops at the end time.
+本次结束（设备时间）|Ends in device time
+下次开始（设备时间）|Next start in device time
+到期前无监控时段|No window before expiry
+请至少选择一个监控日|Select at least one weekday.
+请输入有效时间，如 09:30|Enter a valid time such as 09:30.
+开始和结束时间不能相同，全天请用 00:00 至 24:00|Use different start and end times. For a full day use 00:00 to 24:00.
+有效期内没有监控时段，请延长有效期或修改时段|No window before expiry. Extend the expiry or change the schedule.
+已停用不再支持的旧警报和模板，原配置已保留。|Unsupported legacy alerts and templates are inactive. Their original settings are preserved.
+运行详情|Monitor details
+最后行情|Last quote
+最后计算|Last calculation
+已过滤重复或乱序行情|Duplicates or old updates filtered
+行情静默|No recent quotes
+行情已断开|Feed disconnected
+尚未收到有效行情|No usable quotes yet
+监控已恢复|Monitoring resumed
+警报监控|Alert monitoring
+警报通知异常|Alert delivery problem
+请检查行情源连接。收到新报价后重新建立基准，不补发断线期间的警报。|Check the market data connection. New quotes reset the baseline. Missed alerts are not replayed.
+临时失败最多重试两次。测试消息和送达结果不明的消息不会重试。|Temporary failures get up to two retries. Test messages and uncertain deliveries are never retried.
+等待重试|Retry pending
+尝试次数|Attempts
+发送结果未知|Delivery unconfirmed
+已超过发送时限|Delivery expired
+渠道设置已更改|Channel settings changed
+超过两分钟没有新报价，可能休市或行情中断。|No new quotes for two minutes. The market may be closed or the feed interrupted.
+请检查行情连接、合约映射和数据权限。|Check the connection, contract mapping and market data access.
+请检查脚本、参数和当前周期是否受支持。|Check whether the script, inputs and interval are supported.
+等待历史数据、成交量或下一次收盘确认。|Waiting for history, volume or a confirmed close.
+价格超出目标品种支持的范围。|Price out of range for this symbol.
+价格会按目标品种的最小跳动单位取整，请核对。|Review prices rounded to the new symbol's tick size.
+警报模板|Alert templates
+套用后先检查品种、价格和通知渠道，保存后才启动监控。|Check the symbol, prices and notification channels before saving to start monitoring.
+在警报列表选择「存为模板」，即可在其他品种使用。|Choose Save template on a rule to reuse it on another symbol.
+套用到当前品种|Use on this symbol
+删除这份模板？|Delete this template?
+模板已保存|Template saved
+存为模板|Save template
+脚本消息|Script message
+任意 alert() 函数调用|Any alert() function call
+默认按脚本频率发送。可用自定义消息中的脚本消息变量引用实时内容。|Uses the frequency in the script by default. Add the script message variable for dynamic text.
+价格与指标线|Price vs indicator
+两条均线|Two moving averages
+指标与数值|Indicator vs value
+两条指标线|Two indicator lines
+成交量与均量倍数|Volume vs average multiple
+Pine 条件|Pine condition
+等待指标数据|Waiting for bars
+指标暂不可用|Indicator unavailable
+请检查指标参数和比较条件|Check the indicator inputs and comparison.
+VWAP 需要使用日内周期|VWAP requires an intraday interval.
+创建指标警报|Create indicator alert
+指标周期|Indicator period
+比较方式|Compare
+指标线|Indicator line
+对比线|Compare with
+均量周期|Volume period
+对比周期|Other period
+阈值|Threshold
+前 N 根已收盘均量的倍数|Multiple of the last N closed bars' average volume
+保存当前参数，使用该行情源的完整时段。切换品种或关闭图表后继续本机监控。|Uses saved inputs and all sessions. Local monitoring continues after switching symbols or closing the chart.
+指标值|Indicator value
+修改警报价格？|Change the alert price?
+无法移动，请检查警报状态或区间上下限。|Check the alert status or range limits and try again.
+复制警报|Duplicate alert
+警报历史|Alert history
+触发规则|Trigger rules
+输入警报名称|Enter an alert name
+增加一个最小跳动|Increase by one tick
+减少一个最小跳动|Decrease by one tick
+外部通知|External notifications
+留空使用默认警报消息|Leave blank for the default message
+插入变量|Insert variable
+触发价格|Trigger price
+设置目标价格和通知方式，也可从绘图菜单创建警报。保存后，点图表上的铃铛价签可编辑警报。|Choose a price and how to be notified, or create an alert from a drawing. Tap the bell label on the chart to edit a saved alert.
+创建和管理警报|Create and manage alerts
+给 MNQ 设置 26600 的价格警报后，可拖动图表上的铃铛价签改价。点指标旁的铃铛可创建指标警报。在「监控时段」选择星期、时间和时区。点实心铃铛查看触发详情。关闭图表后仍在本机监控，请保持应用运行并连接行情。|Set an MNQ price alert at 26600 and drag its bell label to change the price. The bell beside an indicator creates an indicator alert. Choose days, times and a time zone under Schedule. Select a filled bell to review a trigger. Alerts keep running after the chart closes while the app stays open and connected.
+警报触发后，可在这里查看时间、消息和发送结果。|Trigger times, messages and delivery results will appear here.
+所有警报共用此设备的渠道配置|Settings apply to all alerts on this device
+已填写|Configured
+测试只发送示例数据|Tests send sample data only
+本机加密存储|Stored securely on this device
+清除配置|Clear settings
+登录名（可选）|Username (optional)
+默认使用发件邮箱|Defaults to the sender address
+邮件通知|Email notifications
+显示主窗口|Show main window
+最小化到托盘|Minimize to tray
+创建价格警报|Create price alert
+创建绘图警报|Create drawing alert
+创建警报|Create alert
+编辑警报|Edit alert
+新建警报|New alert
+警报名称|Alert name
+警报列表|Alerts
+触发历史|History
+通知渠道|Channels
+清空警报历史？|Clear alert history?
+删除这条警报？|Delete this alert?
+清空历史|Clear history
+暂无触发记录|No alerts have fired yet
+暂无警报|No alerts yet
+本机运行，退出应用、休眠或行情断开后停止监控。|Local monitoring stops when you quit, your device sleeps or the feed disconnects.
+点「新建警报」监控当前品种。也可在图表上右键或长按价格、水平线、趋势线、射线或矩形创建警报。|Choose New alert for this symbol, or right-click or hold a price, horizontal line, trend line, ray or rectangle on the chart.
+保存并启用|Save and enable
+监控中|Monitoring
+等待行情|Waiting for quotes
+绘图不存在或不可用|Drawing missing or unavailable
+等待进入绘图时间范围|Outside the drawing's time range
+已过期|Expired
+已触发|Triggered
+已暂停|Paused
+重新启用|Rearm
+最近触发|Last triggered
+到期时间|Expires
+价格来源|Price source
+最新成交价，无成交价时用买价|Last trade or bid
+最新成交价|Last trade
+买价 Bid|Bid
+卖价 Ask|Ask
+触发条件|Condition
+目标价格|Target price
+区间下限|Lower bound
+区间上限|Upper bound
+穿越|Crossing
+上穿|Crossing up
+下穿|Crossing down
+大于|Greater than
+小于|Less than
+进入区间|Entering range
+离开区间|Leaving range
+触发频率|Frequency
+仅一次|Only once
+每次触发|Every match
+每根 K 线一次|Once per bar
+每根 K 线收盘时|At bar close
+自定义间隔|Custom interval
+收到下一周期报价后，用上一周期最后一笔已接收报价确认。|The first quote in the next interval confirms the last observed quote of the previous one.
+冷却时间（秒）|Cooldown in seconds
+有效期|Duration
+永久有效|Until cancelled
+向右延展监控|Extend monitoring to the right
+警报跟随原绘图，删除绘图后将停止触发。|Tracks the original drawing. Deleting it stops the alert.
+通知方式|Deliver via
+配置渠道|Set up channels
+软件内弹窗|In-app notice
+系统通知|System notification
+提示音|Sound
+清脆|Chime
+铃声|Bell
+强调|Pulse
+试听|Preview sound
+自定义消息（可选）|Custom message (optional)
+触发后将向所选渠道发送警报内容，请勿在消息中填写密码或交易凭据。|Selected channels receive your message. Keep passwords and trading credentials out of it.
+最多可保存 30 条警报，请先删除一条再添加|You can save up to 30 alerts. Delete an alert before adding another.
+警报保存失败，请检查本机存储|Couldn't save alerts. Check local storage.
+无法读取警报，已保留原文件|Couldn't read alerts. The original file is intact.
+请输入有效的警报名称|Enter a valid alert name
+品种信息无效|Invalid instrument details
+请检查最小跳动单位和区间上下限|Check tick size and range bounds
+绘图条件不匹配|Condition doesn't match the drawing
+请至少选择一种通知方式|Select at least one channel
+请检查冷却时间|Check the cooldown
+消息最多 1000 个字符|Message limited to 1,000 characters
+请检查价格和小数位数|Check the price and decimals
+请重新选择有效期|Choose a new expiry
+请先配置所选通知渠道|Set up the selected channels first
+无法读取通知渠道|Couldn't read notification channels
+加密保存失败，原配置保持不变|Couldn't save securely. Previous settings have been retained.
+请检查渠道配置|Check the channel settings
+无法播放提示音|Couldn't play the selected sound
+待发送|Queued
+已发送|Sent
+发送中断|Interrupted
+发送失败|Failed
+发送队列已满|Queue full
+正在发送测试消息|Sending test message
+通知渠道由本机所有警报共用。密钥使用系统凭据存储加密，发送测试只使用示例数据。|Channel settings apply to all alerts on this device. Secrets use system credential protection. Tests use sample data.
+此环境不支持保存通知凭据|Secure credential storage isn't available here
+渠道|Channel
+SMTP 服务器|SMTP server
+端口|Port
+使用 STARTTLS（通常为 587）|Use STARTTLS (usually 587)
+默认使用隐式 TLS（465）。支持 SMTP LOGIN 或 PLAIN，请使用邮箱授权码。|Implicit TLS (465) by default. Use an app password with SMTP LOGIN or PLAIN.
+发件邮箱|From address
+登录名（留空使用发件邮箱）|Username (defaults to sender)
+邮箱授权码|App password
+收件邮箱|To address
+请先在 Telegram 向机器人发送 /start，或把机器人加入目标群组。|Start the bot with /start in Telegram or invite it to your group.
+ntfy HTTPS 主题地址|ntfy HTTPS topic URL
+访问令牌（可选）|Access token (optional)
+请在手机端订阅相同主题。公共主题无法保证消息私密，建议使用受保护的主题。|Subscribe to this topic on your phone. Use a protected topic for privacy.
+Bearer Token（可选）|Bearer token (optional)
+仅向指定的 HTTPS 地址发送 JSON。测试请求包含 test=true，也可能触发对方的自动化操作。|Sends JSON over HTTPS. A test includes test=true and may trigger the recipient's automations.
+请允许 UniTrading 发送系统通知，并检查设备的勿扰模式。|Allow notifications for UniTrading and check Do Not Disturb settings.
+发送测试消息|Send test
+清除所有渠道配置|Clear all channel settings
+清除所有渠道配置？|Clear all channel settings?
+已创建的外部通知将无法发送，直至重新配置。|External delivery will stop until the channels are configured again.
+""")
     // Guides
     addLabels("""
 点右上方账户栏。「选择账户」切换已连接的平台登录，「子账户」选择该登录下的交易子账户。|Tap the account bar at the top right. Use Select account to switch logins and Subaccount to choose a trading account.
@@ -27,7 +251,7 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 时钟显示回放推进到的历史时间。分屏图表共用这个时间。|The clock shows the current replay time. All charts in the layout share this clock.
 点播放或暂停控制自动推进，点右侧箭头按当前步长推进一次。|Select Play or Pause to control playback. Use the right arrow to advance one step.
 倍速控制自动推进的快慢，步长控制每次推进多少历史时间。回放控制栏也可收起或浮动。|Speed controls playback. Step size sets how far to advance with each click. You can collapse or float the replay toolbar.
-在「布局」选择分屏。各图可选择不同品种和周期，共用回放时间。将图表移到更早的时间可继续加载历史。|Choose a split view in Layout. Each chart can use a different symbol and interval while sharing the replay clock. Pan left to load earlier history.
+在「布局」选择分屏，设置是否同步商品代码、周期、十字线、时间和日期范围。各图始终共用回放时钟。向左查看更早的历史。|Open Layout to split charts and sync the symbol, interval, crosshair, time or date range. All panes share the replay clock. Pan left to load earlier history.
 点「重新开始」可选择是否保存本次记录，再回到原选定的开始日期。|Select Restart to return to your original start date. You can choose whether to save this session first.
 快速查看图表、自选、绘图和工作区常用入口。|Get to know the charts, watchlist, drawing tools and workspace.
 添加或重新连接 Tradovate、Rithmic，查看当前登录与子账户状态。|Connect or reconnect Tradovate and Rithmic. Check the status of your login and subaccounts.

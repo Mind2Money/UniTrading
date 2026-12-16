@@ -12,6 +12,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.Tray
+import androidx.compose.ui.window.isTraySupported
+import androidx.compose.ui.window.Notification
+import androidx.compose.ui.window.rememberTrayState
+import com.unitrading.app.AlertPlatform
+import com.unitrading.app.AlertMail
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.ui.unit.dp
@@ -20,6 +26,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import com.unitrading.ui.DesktopTitleBarSlot
 import com.unitrading.ui.LocalDesktopTitleBarSlot
+import com.unitrading.ui.LocalChartFullscreenHost
+import com.unitrading.ui.rememberWindowsFullscreenHost
 import com.unitrading.ui.TradingTheme
 import com.unitrading.ui.WindowsTitleBar
 import com.unitrading.app.AnalyticsTradeCache
@@ -96,15 +104,25 @@ private fun desktopApplication(args: Array<String>) = application {
         if (localDemo) DesktopWorkspaceSessionStore(demoStore) { demoValues.remove(it) }
         else DesktopWorkspaceSessionStore(diskStore, diskStore::delete)
     }
+    val tray = rememberTrayState()
+    val trayAvailable = remember { isTraySupported }
+    val alerts = remember {
+        val vault = if (isMacOs || System.getProperty("os.name").startsWith("Windows", ignoreCase = true))
+            DesktopCredentialStore(fileName = if (localDemo) "demo-alert-channels.dpapi" else "alert-channels.dpapi") else null
+        AlertPlatform(vault, ::AlertMail, true) { title, body ->
+            if (trayAvailable) tray.sendNotification(Notification(title, body))
+            trayAvailable
+        }
+    }
     val runtime = remember {
-        if (localDemo) TradingRuntime(workspaceStore, includeDemoBrokers = true, chartCacheBars = 10_000, chartCacheMaximum = 100_000, automaticHistoryLimit = 10_000).also {
+        if (localDemo) TradingRuntime(workspaceStore, alertPlatform = alerts, includeDemoBrokers = true, chartCacheBars = 10_000, chartCacheMaximum = 100_000, automaticHistoryLimit = 10_000).also {
             // The demo keeps its state in memory, so its runtime trims nothing on disk; the trades normal runs cached
             // still leave the data folder after 30 days.
             AnalyticsTradeCache(DesktopSnapshotStore()).pruneInBackground()
         }
         else {
             val cacheDirectory = defaultDataDirectory().resolve("replay-candles-v1")
-            TradingRuntime(workspaceStore, credentialStore = DesktopCredentialStore(), chartCacheBars = 10_000,
+            TradingRuntime(workspaceStore, alertPlatform = alerts, credentialStore = DesktopCredentialStore(), chartCacheBars = 10_000,
                 chartCacheMaximum = 100_000, automaticHistoryLimit = 10_000,
                 replayStore = jvmReplayCache(cacheDirectory.toFile(), DesktopSnapshotStore(cacheDirectory))).apply {
                 val launcherDirectory = System.getProperty("jpackage.app-path")?.let(::File)?.absoluteFile?.parentFile
@@ -126,6 +144,7 @@ private fun desktopApplication(args: Array<String>) = application {
     // One activation per OS user, shared by both modes; the local demo is gated like the real terminal.
     val license = remember { LicenseController(DesktopCredentialStore(fileName = DesktopCredentialStore.LICENSE_FILE)) }
     val scope = rememberCoroutineScope()
+    var inTray by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
     var exitError by remember { mutableStateOf<String?>(null) }
     fun requestClose() {
@@ -145,7 +164,7 @@ private fun desktopApplication(args: Array<String>) = application {
             if (failure == null) {
                 runtime.registry.plugins.forEach { it.disconnect() }
                 exitApplication()
-            } else { exitError = failure; closing = false }
+            } else { inTray = false; exitError = failure; closing = false }
         }
     }
     LaunchedEffect(updateTarget) { updateTarget?.exit = { withContext(Dispatchers.Main) { requestClose() } } }
@@ -154,7 +173,16 @@ private fun desktopApplication(args: Array<String>) = application {
     val titleSlot = remember { DesktopTitleBarSlot() }
     val preferences by runtime.tradingPreferences.preferences.collectAsState()
     val windowTitle = preferences.language.render(if (localDemo) "UniTrading · 本地模拟 · 不连接真实账户" else "UniTrading · 交易终端")
-    Window(onCloseRequest = ::requestClose, title = windowTitle, state = windowState, undecorated = customTitle,
+    if (trayAvailable) {
+        fun restore() { inTray = false; windowState.isMinimized = false }
+        Tray(rememberVectorPainter(AppIcons.LogoTile), tray, windowTitle, onAction = ::restore) {
+            Item(preferences.language.render("显示主窗口"), onClick = ::restore)
+            Item(preferences.language.render("最小化到托盘"), onClick = { inTray = true })
+            Separator()
+            Item(preferences.language.render("退出"), onClick = ::requestClose)
+        }
+    }
+    Window(onCloseRequest = ::requestClose, visible = !inTray, title = windowTitle, state = windowState, undecorated = customTitle,
         icon = rememberVectorPainter(AppIcons.LogoTile)) {
         CompositionLocalProvider(LocalLanguage provides preferences.language) {
             val content: @Composable () -> Unit = {
@@ -167,7 +195,8 @@ private fun desktopApplication(args: Array<String>) = application {
             }
             if (customTitle) {
                 val theme by runtime.theme.settings.collectAsState()
-                CompositionLocalProvider(LocalDesktopTitleBarSlot provides titleSlot) {
+                val fullscreenHost = rememberWindowsFullscreenHost(window, windowState)
+                CompositionLocalProvider(LocalDesktopTitleBarSlot provides titleSlot, LocalChartFullscreenHost provides fullscreenHost) {
                     Column(Modifier.fillMaxSize()) {
                         TradingTheme(theme) { WindowsTitleBar(titleSlot, windowState, windowTitle, ::requestClose) }
                         Box(Modifier.weight(1f).fillMaxSize()) { content() }

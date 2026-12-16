@@ -19,7 +19,7 @@ class ReplayRecordDeleteUiTest {
     @get:Rule val compose = createComposeRule()
     private val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
         minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
-    private val bars = (0..5).map { Candle(1_700_000_000_000L + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+    private val bars = (0..5).map { Candle(replayOrderStartMs + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
 
     private fun open(records: ReplayRecords) {
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,

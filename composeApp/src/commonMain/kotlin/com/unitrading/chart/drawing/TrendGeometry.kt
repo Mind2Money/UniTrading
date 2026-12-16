@@ -14,7 +14,11 @@ internal fun SceneBuilder.statsLines(first: DrawingPoint, second: DrawingPoint, 
     return buildList {
         add("${ctx.priceDiff(diff)} (${signed(percent)}%) ${ctx.ticks(diff)}")
         add("$bars 根K线, ${formatSpan(second.timeMs - first.timeMs)}")
-        if (withAngle) add("∠ ${formatRatio(-angleOf(a, b) * 180 / PI, 2)}°")
+        if (withAngle) {
+            val degrees = -angleOf(a, b) * 180 / PI
+            val angle = if (d.tool.supportsAngleLock) (degrees * 100).roundToInt().mod(36_000) / 100.0 else degrees
+            add("∠ ${formatRatio(angle, 2)}°")
+        }
     }
 }
 

@@ -24,8 +24,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -124,9 +126,11 @@ internal fun ChartToolbar(
     chartStyleControl: @Composable () -> Unit = {},
     additionalControls: @Composable () -> Unit = {},
     singleRow: Boolean = false,
+    onAlerts: (() -> Unit)? = null,
 ) {
-    val controls: @Composable () -> Unit = {
-        SymbolChip(instrument, instruments, onSymbol)
+    val controls: @Composable (Boolean) -> Unit = { narrow ->
+        SymbolChip(instrument, instruments, onSymbol, showSearch = !narrow)
+        onAlerts?.let { com.unitrading.ui.AlertButton(it) }
         IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow)
         indicators?.let { IndicatorChip(it, compact) }
         if (layers.isNotEmpty()) LayerMenu(layers, compact)
@@ -136,10 +140,14 @@ internal fun ChartToolbar(
     val toolbar = modifier.guideAnchor(GuideTarget.CHART)
     if (compact || singleRow) Row(toolbar.height(48.dp).padding(start = 8.dp, end = 4.dp).testTag("chart-toolbar"),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) { controls() }
+        BoxWithConstraints(Modifier.weight(1f)) {
+            // Keep the default interval menu in reach on small phones. The symbol itself still opens search.
+            val narrow = onAlerts != null && maxWidth < 340.dp
+            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (narrow) 1.dp else 8.dp)) { controls(narrow) }
+        }
         trailing()
-    } else FlowRow(toolbar.testTag("chart-toolbar"), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { controls() }
+    } else FlowRow(toolbar.testTag("chart-toolbar"), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { controls(false) }
 }
 
 /** Chart control chip; it stays legible when it floats over the candles. */
@@ -186,14 +194,14 @@ private fun LayerMenu(layers: List<ChartToggle>, compact: Boolean) {
 
 /** Current symbol with a menu over the market page's watch list, in its order. */
 @Composable
-private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, onSymbol: (String) -> Unit) {
+private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, onSymbol: (String) -> Unit, showSearch: Boolean) {
     val language = LocalLanguage.current
     val colors = TradingColors
     val type = MaterialTheme.typography
     var expanded by remember { mutableStateOf(false) }
     var query by remember(expanded) { mutableStateOf("") }
     Box {
-        ToolbarChip(instrument.symbol, { expanded = true }, "chart-symbol", Modifier.semantics { contentDescription = language.render("选择品种") }, trailing = AppIcons.Search)
+        ToolbarChip(instrument.symbol, { expanded = true }, "chart-symbol", Modifier.semantics { contentDescription = language.render("选择品种") }, trailing = if (showSearch) AppIcons.Search else null)
         DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 240.dp, max = 320.dp)) {
             MenuTextField(query, { query = it }, "筛选自选品种", "symbol-filter", Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
             val matches = instruments.filter { it.symbol.contains(query, true) || it.name.contains(query, true) }
@@ -365,9 +373,17 @@ internal fun ChartNavigation(
     }
 }
 
+/** A narrow halo follows the glyphs without covering the chart between labels. */
+@Composable
+internal fun TextStyle.onChart(): TextStyle {
+    val background = TradingColors.Chart
+    val radius = with(LocalDensity.current) { 1.2.dp.toPx() }
+    return remember(this, background, radius) { copy(shadow = Shadow(background, blurRadius = radius)) }
+}
+
 /**
  * Legend in the top-left corner of the plot: instrument title, hovered-bar OHLC and change, Bid/Ask trade buttons with
- * the spread, volume, and a collapse toggle. The card itself does not take pointer input, so panning that starts over
+ * the spread, volume, and a collapse toggle. The transparent legend takes no pointer input, so panning that starts over
  * its text still reaches the chart; only the buttons consume clicks. [compact] (phones) leaves the trade buttons to the
  * order bar below the chart and folds the volume into the OHLC line. [keysHint] is the line about the trading keys while
  * keyboard trading is on, highlighted while they are live ([keysLive]); it stays when the legend is folded, because a
@@ -392,43 +408,43 @@ internal fun ChartLegend(
     keysHint: String? = null,
     keysLive: Boolean = false,
     zoneId: String = "Asia/Shanghai",
-    zoneLabel: String = "北京时间",
     rangeTicks: Int? = null,
 ) {
     val language = LocalLanguage.current
     val colors = TradingColors
-    val type = MaterialTheme.typography
+    val titleStyle = MaterialTheme.typography.labelMedium.onChart()
+    val readoutStyle = MaterialTheme.typography.labelSmall.onChart()
     @Composable
     fun Figure(label: String, value: String, color: Color) = Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = type.labelSmall, color = colors.Muted)
-        Text(value, style = type.labelSmall, color = color)
+        Text(label, style = readoutStyle, color = colors.Muted)
+        Text(value, style = readoutStyle, color = color)
     }
-    Column(modifier.background(colors.Surface.copy(alpha = .9f), MaterialTheme.shapes.small)
+    Column(modifier
         .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp).testTag("chart-legend"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("${instrument.name} · ${rangeTicks?.let { "${it}r" } ?: timeframe.label} · ${instrument.category}", Modifier.weight(1f, fill = false), style = type.labelMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text("${instrument.name} · ${rangeTicks?.let { "${it}r" } ?: timeframe.label} · ${instrument.category}", Modifier.weight(1f, fill = false), style = titleStyle, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             StatusDot(if (connected) colors.Profit else colors.Loss, Modifier.semantics { contentDescription = language.render(if (connected) "行情已连接" else "行情未连接") })
             MarketSessionBadge(marketState)
             ActionIcon(if (collapsed) AppIcons.ExpandMore else AppIcons.ExpandLess, if (collapsed) "展开图例" else "收起图例", "legend-toggle", Modifier.size(28.dp), tint = colors.Muted, iconSize = 20.dp, onClick = onToggleCollapsed)
         }
         // A line drag's estimate shows even when the legend is folded: it is the only live feedback until the drag ends.
-        if (readout != null) Text(readout, Modifier.testTag("chart-readout"), style = type.labelSmall)
-        if (keysHint != null) Text(keysHint, Modifier.padding(end = 4.dp).testTag("trading-keys-hint"), style = type.labelSmall, color = if (keysLive) colors.Accent else colors.Muted)
+        if (readout != null) Text(readout, Modifier.testTag("chart-readout"), style = readoutStyle)
+        if (keysHint != null) Text(keysHint, Modifier.padding(end = 4.dp).testTag("trading-keys-hint"), style = readoutStyle, color = if (keysLive) colors.Accent else colors.Muted)
         if (!collapsed) {
             if (readout == null && bar != null) {
                 val tone = if (bar.close >= bar.open) colors.UpText else colors.DownText
                 val change = barChange(bar, previous)
                 FlowRow(Modifier.testTag("chart-readout").padding(end = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     listOf("开" to bar.open, "高" to bar.high, "低" to bar.low, "收" to bar.close).forEach { (label, value) -> Figure(label, instrument.formatPrice(value), tone) }
-                    Text(change.label(instrument), style = type.labelSmall, color = if (change.diff >= 0) colors.UpText else colors.DownText)
+                    Text(change.label(instrument), style = readoutStyle, color = if (change.diff >= 0) colors.UpText else colors.DownText)
                     Figure("量", formatVolume(bar.volume), colors.Ink)
                     val barTime = if (rangeTicks != null) rangeDateTime(bar.timeMs, zoneId) else chartBarDateTime(bar.timeMs, timeframe, zoneId)
-                    Text("$barTime ${if (rangeTicks == null && timeframe.isDaily) "交易日" else zoneLabel}", style = type.labelSmall, color = colors.Muted)
+                    Text(barTime, Modifier.testTag("legend-bar-time"), style = readoutStyle, color = colors.Muted)
                 }
             }
             if (!compact) Row(Modifier.padding(top = 4.dp, bottom = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TradeButton(Side.SELL, quote?.let { instrument.formatPrice(it.bid) } ?: "—", colors.DownText, Modifier.testTag("legend-sell")) { onSide(Side.SELL) }
-                Text(quote?.let { instrument.formatPrice(it.ask - it.bid) } ?: "—", style = type.labelSmall, color = colors.Muted)
+                Text(quote?.let { instrument.formatPrice(it.ask - it.bid) } ?: "—", style = readoutStyle, color = colors.Muted)
                 TradeButton(Side.BUY, quote?.let { instrument.formatPrice(it.ask) } ?: "—", colors.UpText, Modifier.testTag("legend-buy")) { onSide(Side.BUY) }
             }
         }
@@ -474,7 +490,8 @@ internal fun MenuTextField(value: String, onValue: (String) -> Unit, placeholder
 internal fun TradeButton(side: Side, price: String, color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val shape = MaterialTheme.shapes.small
     Column(
-        modifier.clip(shape).background(color.copy(alpha = .14f)).border(1.dp, color.copy(alpha = .6f), shape)
+        modifier.clip(shape).background(TradingColors.Surface).background(color.copy(alpha = .14f))
+            .border(1.dp, color.copy(alpha = .6f), shape)
             .clickable(role = Role.Button, onClick = onClick).widthIn(min = 84.dp).padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

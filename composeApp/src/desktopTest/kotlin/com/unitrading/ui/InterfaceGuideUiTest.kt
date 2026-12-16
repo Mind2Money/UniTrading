@@ -129,6 +129,9 @@ class InterfaceGuideUiTest {
             next()
             check("图表工具", GuideTarget.CHART)
             next()
+            check("创建和管理警报", GuideTarget.ALERTS)
+            onNodeWithText("MNQ 设置 26600", substring = true).assertIsDisplayed()
+            next()
             check("绘图工具", GuideTarget.DRAWINGS)
             next()
             check("收藏工具栏", GuideTarget.FAVORITES)
@@ -178,6 +181,9 @@ class InterfaceGuideUiTest {
             check("周期与 Range K", GuideTarget.INTERVAL)
             next()
             check("图表工具", GuideTarget.CHART)
+            next()
+            check("创建和管理警报", GuideTarget.ALERTS)
+            onNodeWithText("MNQ 设置 26600", substring = true).assertIsDisplayed()
             next()
             check("绘图工具", GuideTarget.DRAWING_TOGGLE)
             onNodeWithTag("chart-drawing-tools").performClick()
@@ -239,6 +245,7 @@ class InterfaceGuideUiTest {
                 "修改绑定合约" to GuideTarget.PANELS,
                 "周期与 Range K" to GuideTarget.INTERVAL,
                 "图表工具" to GuideTarget.CHART,
+                "创建和管理警报" to GuideTarget.ALERTS,
                 "绘图工具" to GuideTarget.DRAWINGS,
                 "收藏工具栏" to GuideTarget.FAVORITES,
                 "紧凑窗口导航" to GuideTarget.PANELS,

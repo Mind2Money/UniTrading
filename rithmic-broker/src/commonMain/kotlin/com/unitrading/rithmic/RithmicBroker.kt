@@ -71,6 +71,9 @@ class RithmicBroker(
     override val accounts get() = catalog.value.accounts
     private val mutableMarket = MutableStateFlow(MarketSnapshot(connected = false, tradingReady = false, statusMessage = "尚未连接"))
     override val market: StateFlow<MarketSnapshot> = mutableMarket.asStateFlow()
+    private val alertQuotes = QuoteEvents()
+    override val quoteEvents = alertQuotes.events
+    override val quoteConnection = alertQuotes.connection
     private val tradeEvents = MutableSharedFlow<TradeFill>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val tradeFills = tradeEvents.asSharedFlow()
     private val flowWindow = RithmicOrderFlow()
@@ -636,9 +639,19 @@ class RithmicBroker(
                 val b = next.bid
                 val a = next.ask
                 // One side gone (cleared or never seen) means no tradable quote; stale prices never linger.
-                if (b == null || a == null || a < b) { if (symbol in quotes) { quotes = quotes - symbol; publish() }; return@withLock }
+                if (b == null || a == null || a < b) {
+                    if (symbol in quotes) {
+                        quotes = quotes - symbol
+                        alertQuotes.publish(symbol, null, time, trade = false, book = true)
+                        publish()
+                    }
+                    return@withLock
+                }
                 val trade = quoteTrades[symbol]
-                quotes = quotes + (symbol to Quote(b, a, time, trade?.price, trade?.reference))
+                val nextQuote = Quote(b, a, time, trade?.price, trade?.reference)
+                quotes = quotes + (symbol to nextQuote)
+                alertQuotes.publish(symbol, nextQuote, time, trade = false, book = true,
+                    snapshot = message.bool(Rf.IS_SNAPSHOT) == true)
                 publish()
             }
             Rt.LAST_TRADE -> {
@@ -660,7 +673,10 @@ class RithmicBroker(
                 else previous?.reference
                 quoteTrades[symbol] = QuoteTrade(current, reference, time)
                 quotes[symbol]?.let { quote ->
-                    quotes = quotes + (symbol to quote.copy(lastTrade = current, settlement = reference))
+                    val nextQuote = quote.copy(lastTrade = current, settlement = reference)
+                    quotes = quotes + (symbol to nextQuote)
+                    if (price != null || tradeCleared) alertQuotes.publish(symbol, nextQuote, time, trade = true,
+                        book = false, snapshot = message.bool(Rf.IS_SNAPSHOT) == true)
                     publish()
                 }
                 // A subscription snapshot seeds the quote but must not be counted as a new trade.
@@ -2333,6 +2349,7 @@ class RithmicBroker(
             watching?.let { focused -> joiningBars.keys.any { it.first == focused.first } } == true -> "$problem · 当前K线正在补齐"
             else -> problem
         }
+        alertQuotes.connected(connected && marketReady)
         mutableMarket.value = MarketSnapshot(quotes, now(), mutableMarket.value.revision + 1, connected, statusMessage = message,
             tradingReady = connected && marketReady && !connecting && !synchronizing && !unresolved && !pending)
     }

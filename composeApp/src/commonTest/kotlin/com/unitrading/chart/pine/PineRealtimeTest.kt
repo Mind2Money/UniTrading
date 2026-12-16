@@ -19,6 +19,25 @@ class PineRealtimeTest {
     )
     private fun PineResult.last(plot: Int) = plots[plot].values.last()
 
+    @Test fun alertCallsOnlyDescribeTheCurrentLiveExecution() {
+        val body = """
+            plot(close)
+            if close > 10
+                alert("tick")
+                alert(message="close", freq=alert.freq_once_per_bar_close)
+        """
+        val bars = List(3) { candle(it, 1200) }
+        val replay = PineSecurityContext(emptyMap(), replay = true)
+        assertTrue(assertNotNull(session(body).update(bars, false, true)).alertCalls.isEmpty())
+        assertTrue(assertNotNull(session(body).update(bars, true, false, replay)).alertCalls.isEmpty())
+        val worker = session(body)
+        val open = assertNotNull(worker.update(bars, true, false))
+        assertEquals(listOf(PineAlertCall("tick", "freq_once_per_bar")), open.alertCalls)
+        assertTrue(assertNotNull(worker.update(bars.dropLast(1) + candle(2, 800), true, false)).alertCalls.isEmpty())
+        val closed = assertNotNull(worker.update(bars, true, true))
+        assertEquals(listOf("tick", "close"), closed.alertCalls.map { it.message })
+    }
+
     @Test fun intrabarFieldsPersistOnlyOnTheSameObjectAcrossTicks() {
         val worker = session("""
             type Counter

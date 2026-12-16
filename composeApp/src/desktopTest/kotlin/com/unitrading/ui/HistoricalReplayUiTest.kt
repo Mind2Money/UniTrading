@@ -13,8 +13,10 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.unit.sp
 import java.io.File
 import javax.imageio.ImageIO
+import com.unitrading.app.UiLanguage
 import com.unitrading.app.ThemeSettings
 import com.unitrading.app.ThemePreset
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -23,8 +25,6 @@ import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
-import com.unitrading.chart.ReplayRiskConfig
-import com.unitrading.chart.ReplayDrawdown
 import com.unitrading.chart.IndicatorConfig
 import com.unitrading.chart.IndicatorKind
 import com.unitrading.chart.OrderTagButtons
@@ -34,6 +34,9 @@ import kotlin.test.assertTrue
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertEquals
+
+// 14:12 Chicago time. Ordinary order scenarios must finish before the default 15:59 close.
+internal val replayOrderStartMs = java.time.Instant.parse("2026-11-23T20:12:00Z").toEpochMilli()
 
 @OptIn(ExperimentalTestApi::class)
 class HistoricalReplayUiTest {
@@ -176,7 +179,7 @@ class HistoricalReplayUiTest {
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
             ChartTimeZone.SHANGHAI, listOf(bar), emptyList(), startTimeMs = bar.timeMs)) {} } }
         awaitReplay()
-        val start = com.unitrading.chart.chartBarDateTime(bar.timeMs, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
+        val start = com.unitrading.chart.crosshairTimeLabel(bar.timeMs, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
         compose.onNodeWithTag("replay-clock").assertTextEquals(start)
         compose.onNodeWithText("点击播放或前进一步显示首根 K 线").assertExists()
         compose.onNodeWithTag("review-order").assertIsNotEnabled()
@@ -195,13 +198,33 @@ class HistoricalReplayUiTest {
                 bars, emptyList(), startTimeMs = start)) {}
         } }
         awaitReplay()
-        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 22:30")
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 周一 22:30")
         compose.onNodeWithTag("replay-next").performClick()
         compose.onNodeWithTag("replay-clock-zone").performClick()
         compose.onNodeWithTag("replay-timezone-CHICAGO").performScrollTo().performClick()
-        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 09:30")
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 周一 09:30")
         compose.onNodeWithTag("replay-next").performClick()
-        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 09:31")
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 周一 09:31")
+    }
+
+    @Test fun replayClockFollowsLanguageAndZoneAcrossLocalMidnight() {
+        val market = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000)
+        val start = requireNotNull(com.unitrading.chart.parseChartTime("2026-12-16 16:19", "UTC"))
+        val bars = List(2) { Candle(start + it * Timeframe.M1.millis, 10_000, 10_025, 9_975, 10_000) }
+        val input = ReplayInput(market, Timeframe.M1, false, ChartTimeZone.SHANGHAI, bars, emptyList(), startTimeMs = start)
+        var language by mutableStateOf(UiLanguage.CHINESE)
+        compose.setContent {
+            CompositionLocalProvider(LocalLanguage provides language) {
+                TradingTheme { HistoricalReplayDialog(input) {} }
+            }
+        }
+        awaitReplay()
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-12-17 周四 00:19")
+        compose.runOnIdle { language = UiLanguage.ENGLISH }
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-12-17 Thu 00:19")
+        compose.onNodeWithTag("replay-clock-zone").performClick()
+        compose.onNodeWithTag("replay-timezone-CHICAGO").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-clock").assertTextEquals("2026-12-16 Wed 10:19")
     }
 
     @Test fun continuousHistoryNoticeIsHiddenButErrorsRemainVisible() {
@@ -213,13 +236,13 @@ class HistoricalReplayUiTest {
     @Test fun replayRestartConfirmsAndSavesSettledPositionsAtTheSameStart() {
         val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
             minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
-        val bars = (0..5).map { i -> Candle(1_700_000_040_000L + i * 60_000L, 10_000 + i * 25L,
+        val bars = (0..5).map { i -> Candle(replayOrderStartMs + i * 60_000L, 10_000 + i * 25L,
             10_025 + i * 25L, 9_975 + i * 25L, 10_000 + i * 25L) }
         val records = com.unitrading.app.ReplayRecords(MemorySnapshotStore())
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
             ChartTimeZone.SHANGHAI, bars, emptyList(), startTimeMs = bars[1].timeMs), records = records) {} } }
         awaitReplay()
-        val start = com.unitrading.chart.chartBarDateTime(bars[1].timeMs, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
+        val start = com.unitrading.chart.crosshairTimeLabel(bars[1].timeMs, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
         compose.onNodeWithTag("replay-clock").assertTextEquals(start)
         compose.onNodeWithTag("review-order").assertIsNotEnabled()
         compose.onNodeWithTag("replay-next").performClick()
@@ -244,8 +267,8 @@ class HistoricalReplayUiTest {
     @Test fun fifteenMinuteUpdatesStillProcessIntermediateStopLoss() {
         val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
             minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
-        // Enter at 22:12 UTC. The stop at 22:22 belongs to the next quarter hour.
-        val bars = (0..20).map { index -> Candle(1_699_999_920_000L + index * Timeframe.M1.millis,
+        // Enter at 20:12 UTC. The stop at 20:22 belongs to the next quarter hour.
+        val bars = (0..20).map { index -> Candle(replayOrderStartMs + index * Timeframe.M1.millis,
             10_000, 10_025, if (index == 10) 9_900 else 9_975, 10_000) }
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M15, false,
             ChartTimeZone.SHANGHAI, bars, emptyList(), rawFrame = Timeframe.M1)) {} } }
@@ -260,12 +283,12 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("replay-next").performClick()
         fun assertMinute(index: Int) {
             compose.onNodeWithTag("replay-clock").assertTextEquals(
-                com.unitrading.chart.chartBarDateTime(bars[index].timeMs, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId))
+                com.unitrading.chart.crosshairTimeLabel(bars[index].timeMs, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId))
         }
-        assertMinute(2) // 22:14 is the last minute of the partial candle.
+        assertMinute(2) // 20:14 is the last minute of the partial candle.
         compose.onNodeWithTag("replay-trade-count").assertTextContains("成交 0 笔", substring = true)
         compose.onNodeWithTag("replay-next").performClick()
-        assertMinute(17) // 22:29. Process the stop even though the last close has recovered.
+        assertMinute(17) // 20:29. Process the stop even though the last close has recovered.
         compose.onNodeWithTag("replay-trade-count").assertTextContains("成交 1 笔", substring = true)
         compose.onNodeWithTag("replay-realized").assertTextContains("-2.50", substring = true)
     }
@@ -340,14 +363,13 @@ class HistoricalReplayUiTest {
         compose.onNode(ict).assertExists()
     }
 
-    @Test fun disallowedOvernightClosesAtTheCutoff() {
+    @Test fun defaultReplayClosesAtTheCutoffAndBlocksNewOrders() {
         val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
             minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
         val start = java.time.Instant.parse("2026-01-05T21:57:00Z").toEpochMilli()
         val bars = (0..3).map { Candle(start + it * 60_000, 10_000, 10_025, 9_975, 10_000) }
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
-            ChartTimeZone.SHANGHAI, bars, emptyList(), skipConfirmation = true,
-            riskConfig = ReplayRiskConfig(50_000_000_000L, 2_000_000_000L, 3_000_000_000L, ReplayDrawdown.STATIC, allowOvernight = false))) {} } }
+            ChartTimeZone.SHANGHAI, bars, emptyList(), skipConfirmation = true)) {} } }
         awaitReplay()
         compose.onNodeWithTag("review-order").performClick()
         compose.onNodeWithTag("replay-next").performClick()
@@ -359,9 +381,9 @@ class HistoricalReplayUiTest {
     @Test fun replayTradesOnlyLocallyAndAppliesStopOnNextBar() {
         val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
             minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0, quantityUnit = "张")
-        val bars = listOf(Candle(1_700_000_000_000, 10_000, 10_025, 9_975, 10_000),
-            Candle(1_700_000_060_000, 10_000, 10_075, 9_925, 10_000),
-            Candle(1_700_000_120_000, 90_000, 90_025, 89_975, 90_000))
+        val bars = listOf(Candle(replayOrderStartMs, 10_000, 10_025, 9_975, 10_000),
+            Candle(replayOrderStartMs + 60_000, 10_000, 10_075, 9_925, 10_000),
+            Candle(replayOrderStartMs + 120_000, 90_000, 90_025, 89_975, 90_000))
         compose.setContent { TradingTheme { Box(Modifier.fillMaxSize()) { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false, ChartTimeZone.SHANGHAI, bars, emptyList())) {} } } }
         awaitReplay()
         val chart = compose.onNodeWithTag("trading-chart").fetchSemanticsNode().config[SemanticsProperties.StateDescription]
@@ -482,9 +504,10 @@ class HistoricalReplayUiTest {
         val ruleY = listOf("replay-daily-soft", "replay-daily-hard", "replay-drawdown-STATIC", "replay-drawdown-EOD", "replay-drawdown-TDD")
             .map { compose.onNodeWithTag(it).fetchSemanticsNode().positionInRoot.y }
         assertTrue(ruleY.max() - ruleY.min() < 2f, "Daily loss and drawdown choices should share one row")
-        compose.onNodeWithTag("replay-overnight-allow").performScrollTo().assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithTag("replay-overnight-allow").performScrollTo().assertIsOff()
         compose.onNodeWithTag("replay-overnight-cutoff").assertExists()
         compose.onNodeWithTag("replay-overnight-allow").performScrollTo().performClick().assertIsOn()
+        compose.onNodeWithTag("replay-overnight-cutoff").assertDoesNotExist()
         compose.onNodeWithTag("replay-use-cache").performScrollTo().assertIsOn().performClick().assertIsOff().performClick().assertIsOn()
         compose.onNodeWithTag("replay-risk-row").performScrollTo().assertExists()
         val y = listOf("replay-target-amount", "replay-daily-loss", "replay-total-loss", "replay-consistency").map { compose.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot.top }
@@ -514,7 +537,7 @@ class HistoricalReplayUiTest {
     @Test fun replayAxisMenuRetainsSelectionsAndRightClickUsesLocalConfirmation() {
         val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
             minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0, quantityUnit = "张")
-        val bars = (0..30).map { Candle(1_700_000_000_000L + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+        val bars = (0..30).map { Candle(replayOrderStartMs + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M15, false,
             ChartTimeZone.SHANGHAI, bars, emptyList(), rawFrame = Timeframe.M1)) {} } }
         awaitReplay()
@@ -560,7 +583,7 @@ class HistoricalReplayUiTest {
     @Test fun rightClickCanSubmitDirectlyWhenConfirmationIsSkipped() {
         val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
             minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
-        val bars = (0..3).map { Candle(1_700_000_000_000L + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+        val bars = (0..3).map { Candle(replayOrderStartMs + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
             ChartTimeZone.SHANGHAI, bars, emptyList(), skipConfirmation = true)) {} } }
         awaitReplay()
@@ -581,7 +604,7 @@ class HistoricalReplayUiTest {
     @Test fun replayCloseUsesConfirmationAndRecordsTheClosedTrade() {
         val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
             minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
-        val bars = (0..3).map { Candle(1_700_000_000_000L + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+        val bars = (0..3).map { Candle(replayOrderStartMs + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
             ChartTimeZone.SHANGHAI, bars, emptyList())) {} } }
         awaitReplay()
@@ -681,7 +704,7 @@ class HistoricalReplayUiTest {
     @Test fun replaySidebarTogglesAndChartDraftQuantityCanBeEditedAndSubmitted() {
         val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
             minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
-        val bars = (0..3).map { Candle(1_700_000_000_000L + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+        val bars = (0..3).map { Candle(replayOrderStartMs + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
             ChartTimeZone.SHANGHAI, bars, emptyList())) {} } }
         awaitReplay()

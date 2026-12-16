@@ -9,7 +9,7 @@ import kotlin.test.*
 
 class TradeSoundResourcesTest {
     @Test fun allBundledClipsDecodeAsShortMonoPcmAudio() = runBlocking {
-        val durations = (listOf(TradeSounds.takeProfit, TradeSounds.entry) + TradeSounds.stopLoss).map { path ->
+        val durations = (listOf(TradeSounds.takeProfit, TradeSounds.entry) + TradeSounds.stopLoss + AlertTone.entries.map { it.path }).map { path ->
             val bytes = Res.readBytes(path)
             AudioSystem.getAudioInputStream(ByteArrayInputStream(bytes)).use { audio ->
                 assertEquals(AudioFormat.Encoding.PCM_SIGNED, audio.format.encoding)
@@ -22,7 +22,9 @@ class TradeSoundResourcesTest {
         }
         assertEquals(1.08, durations.first(), .001)
         assertEquals(.62, durations[1], .001)
-        assertEquals(14, durations.size)
-        assertTrue(durations.drop(2).all { it in .8..3.0 })
+        assertEquals(14 + AlertTone.entries.size, durations.size)
+        assertTrue(durations.subList(2, 14).all { it in .8..3.0 })
+        assertTrue(durations.drop(14).all { it in .3..1.0 })
+        assertTrue(AlertTone.entries.none { it.path in TradeSounds.stopLoss || it.path == TradeSounds.entry || it.path == TradeSounds.takeProfit })
     }
 }

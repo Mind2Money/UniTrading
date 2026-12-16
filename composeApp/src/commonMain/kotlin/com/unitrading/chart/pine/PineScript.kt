@@ -241,6 +241,7 @@ internal data class PineScript(
     val usesChartType: Boolean = false,
     val priceScale: PinePriceScale = PinePriceScale.DEFAULT,
     val referenceLookbacks: Map<String, Int> = emptyMap(),
+    val alertConditions: List<Pair<String, String>> = emptyList(),
 ) {
     val hasManyDeclarations get() = declarationCount > 512
     fun chartContext(context: PineChartContext): PineChartContext {
@@ -275,6 +276,7 @@ private class PineCompiler(
     private val observeCallType: ((PineCallType) -> Unit)?,
 ) {
     private val arguments = mutableMapOf<Int, List<String>>()
+    private val alertConditions = mutableListOf<Pair<String, String>>()
     private var usesChartViewport = false
     private var usesChartType = false
     private var variables = 0
@@ -355,7 +357,7 @@ private class PineCompiler(
             numericVariables = typeAnalysis.numericVariables, localHistoryVariables = typeAnalysis.localHistoryVariables,
             dynamicRequests = dynamicRequests, staticRequestCaptures = typeAnalysis.staticRequestCaptures,
             taCalls = typeAnalysis.taCalls, usesChartViewport = usesChartViewport, usesChartType = usesChartType, priceScale = priceScale,
-            referenceLookbacks = referenceLookbacks.toMap())
+            referenceLookbacks = referenceLookbacks.toMap(), alertConditions = alertConditions.toList())
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -866,6 +868,12 @@ private class PineCompiler(
                     } ?: bindPineArguments(expr, signature)
                 }
                 arguments[expr.id] = names
+                if (expr.name == "alertcondition") {
+                    // Resolve named/positional arguments without running the script or waiting for a tick.
+                    fun text(key: String) = expr.arguments.getOrNull(names.indexOf(key))
+                        ?.let { staticInput(it.value) as? String }.orEmpty()
+                    alertConditions += text("title") to text("message")
+                }
                 val arrayReader = expr.name in pineArrayReaders && expr.name !in userFunctions
                 expr.arguments.forEachIndexed { index, argument ->
                     expression(argument.value, scope, readsArray = arrayReader && names[index] == "id")

@@ -21,6 +21,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -33,6 +34,8 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +51,7 @@ import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.unitrading.app.ChartPreferences
+import com.unitrading.app.ChartSyncSettings
 import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.ReplayHistoryPage
 import com.unitrading.app.REPLAY_MINUTE_BATCH
@@ -137,6 +141,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     }
     val raw = window?.candles ?: fineSnapshot ?: if (selected.symbol == input.instrument.symbol) input.raw else emptyList()
     var fullscreen by remember(input) { mutableStateOf(false) }
+    ChartFullscreenEffect(fullscreen)
     var guideDismissed by remember(input) { mutableStateOf(false) }
     val showGuide = onGuideFinished != null && !phone && !guideDismissed
     val rawFrame = input.rawFrame
@@ -253,6 +258,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     var floatingReplayControls by remember { mutableStateOf(false) }
     var controlsBeforeFullscreen by remember { mutableStateOf(false) }
     var replayControlsCollapsed by remember { mutableStateOf(false) }
+    val replayControlsBounds = remember { mutableStateOf<Rect?>(null) }
     var replayControlsPosition by remember { mutableStateOf<Offset?>(null) }
     fun setFullscreen(enabled: Boolean) {
         if (enabled && !fullscreen) {
@@ -270,18 +276,28 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     var risk by remember { mutableStateOf(ReplayRiskState.initial(riskConfig)) }
     var layout by remember { mutableStateOf(ChartSplitLayout.SINGLE) }
     var activeChart by remember { mutableStateOf("main") }
+    var sync by remember { mutableStateOf(ChartSyncSettings()) }
+    val link = remember(recordId) {
+        ChartSyncWorkspace().apply {
+            alignFrom(activeChart.takeIf { layout.count > 1 && (sync.time || sync.dateRange) })
+        }
+    }
     val chartIds = replayChartIds.take(layout.count)
-    val symbols = remember { mutableStateMapOf<String, String>() }
-    fun seriesFor(id: String) = series.getValue(symbols[id] ?: input.instrument.symbol)
+    val slots = remember {
+        val symbols = listOf(input.instrument.symbol) + (series.keys - input.instrument.symbol)
+        replayChartIds.mapIndexed { index, id ->
+            id to ChartSlot(id, symbols.getOrElse(index) { input.instrument.symbol }, input.timeframe)
+        }.toMutableStateMap()
+    }
+    fun seriesFor(id: String) = series.getValue(slots.getValue(id).symbol)
     val spec = seriesFor(activeChart).instrument
-    val frames = remember { mutableStateMapOf<String, Timeframe>() }
-    val chartFrame = frames[activeChart] ?: input.timeframe
+    val chartFrame = slots.getValue(activeChart).timeframe
     val chartSessions = remember { mutableStateMapOf<String, Boolean>() }
     val regular = chartSessions[activeChart] ?: input.regular
     var pendingSource by remember { mutableStateOf<Timeframe?>(null) }
     var requestedRegularChart by remember { mutableStateOf<String?>(null) }
     var priceAxis by remember { mutableStateOf(input.priceAxis) }
-    val shortestFrame = replayShortestVisibleFrame(chartIds.map { frames[it] ?: input.timeframe })
+    val shortestFrame = replayShortestVisibleFrame(chartIds.map { slots.getValue(it).timeframe })
     val stepChoices = remember(shortestFrame, sourceFrame) { replayStepOptions(shortestFrame, sourceFrame) }
     val selectedStep = if (autoStep) stepChoices.firstOrNull() ?: shortestFrame else
         stepFrame.takeIf { it in stepChoices } ?: stepChoices.firstOrNull() ?: shortestFrame
@@ -376,6 +392,51 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             pendingSource = frame; requestedRegularChart = regularChart
             message = "正在向券商获取 ${frame.label} 历史…"
         }
+    }
+    // Validate all visible panes before changing any of them. Hidden panes keep their independent choices.
+    fun updateLayout(
+        next: ChartSplitLayout = layout, settings: ChartSyncSettings = sync, source: ChartSlot = slots.getValue(activeChart),
+    ): Boolean {
+        val ids = replayChartIds.take(next.count)
+        val selected = if (source.id in ids) source else slots.getValue("main")
+        val updated = ids.associateWith { id ->
+            val slot = slots.getValue(id)
+            if (id == selected.id) selected else slot.copy(
+                symbol = if (settings.symbol) selected.symbol else slot.symbol,
+                timeframe = if (settings.interval) selected.timeframe else slot.timeframe,
+            )
+        }
+        for ((id, slot) in updated) {
+            if (slot == slots[id]) continue
+            if (!replayChartPeriodAvailable(slot.symbol, slot.timeframe, input.minuteReplay)) {
+                message = "该品种的回放使用 1 分钟历史，请选择可用的图表周期"
+                return false
+            }
+            if (chartSessions[id] ?: input.regular) {
+                val error = chartSessionCandles(emptyList(), slot.symbol, slot.timeframe, true).second
+                if (error != null) { message = error; return false }
+            }
+        }
+        val changed = updated.any { (id, slot) -> slots[id] != slot }
+        if (!settings.crosshair || next != layout || changed) link.clearCursor()
+        if (next != layout || changed || settings.time != sync.time || settings.dateRange != sync.dateRange) {
+            link.alignFrom(selected.id.takeIf { next.count > 1 && (settings.time || settings.dateRange) })
+        }
+        slots.putAll(updated)
+        activeChart = selected.id
+        layout = next
+        sync = settings
+        return true
+    }
+    fun changeFrame(id: String, frame: Timeframe) {
+        val source = slots.getValue(id).copy(timeframe = frame)
+        if (!updateLayout(source = source)) return
+        pendingSource = null; requestedRegularChart = null
+        val regularChart = (if (sync.interval) chartIds else listOf(id)).firstOrNull { chartSessions[it] ?: input.regular }
+        val required = regularChart?.let { chartSessionSource(slots.getValue(it).symbol, frame, true) }
+        if (required != null && sourceFrame != required) requestFinerHistory(required, regularChart)
+        else if (frame.seconds < sourceFrame.seconds && sourceFrame.seconds % frame.seconds == 0) requestFinerHistory(frame)
+        else message = null
     }
     fun loadAhead(requested: List<ReplaySeries>) {
         if (forwardJob?.isActive == true || minutePage == null) return
@@ -979,7 +1040,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     Text("${spec.symbol} · 图表 ${chartFrame.label} · 推进 ${selectedStep.label}", Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(chartBarDateTime(replayTime, sourceFrame, displayZone.zoneId),
+                        Text(crosshairTimeLabel(replayTime, sourceFrame, displayZone.zoneId, language),
                             Modifier.guideAnchor(GuideTarget.REPLAY_CLOCK).testTag("replay-clock"),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         Text(replayZoneLabel, style = MaterialTheme.typography.labelSmall,
@@ -1016,24 +1077,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     ChartToolbar(spec, input.instruments, { sym ->
                         if (sym != spec.symbol) {
                             if (sym in series) {
-                                symbols[activeChart] = sym
-                                message = null
+                                if (updateLayout(source = slots.getValue(activeChart).copy(symbol = sym))) message = null
                             } else if (started) { playing = false; switchTo = sym } else changeSymbol(sym)
                         }
-                    }, chartFrame, { frame ->
-                        if (!replayChartPeriodAvailable(spec.symbol, frame, input.minuteReplay)) {
-                            message = "该品种的回放使用 1 分钟历史，请选择可用的图表周期"
-                        } else if (regular && frame.seconds > Timeframe.DAY) message = "多日周期暂不支持常规时段"
-                        else {
-                            pendingSource = null; requestedRegularChart = null
-                            frames[activeChart] = frame
-                            if (regular && sourceFrame != chartSessionSource(spec.symbol, frame, true)) {
-                                requestFinerHistory(chartSessionSource(spec.symbol, frame, true), activeChart)
-                            } else if (frame.seconds < sourceFrame.seconds && sourceFrame.seconds % frame.seconds == 0) {
-                                requestFinerHistory(frame)
-                            } else message = null
-                        }
-                    }, intervals.copy(range = null), emptyList(), ChartToggle("指标 ${indicatorSettings.indicators.size}", true) {
+                    }, chartFrame, { changeFrame(activeChart, it) }, intervals.copy(range = null), emptyList(), ChartToggle("指标 ${indicatorSettings.indicators.size}", true) {
                         editingIndicator = null
                         showIndicators = true
                     },
@@ -1043,16 +1090,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 colors = AssistChipDefaults.assistChipColors(containerColor = if (showHistory) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh),
                                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                             Box(Modifier.guideAnchor(GuideTarget.REPLAY_LAYOUT)) {
-                                ChartLayoutMenu(layout) { next ->
-                                    for (index in layout.count until next.count) {
-                                        val id = replayChartIds[index]
-                                        if (id !in symbols && multiProduct) symbols[id] =
-                                            products.filter { it.instrument != input.instrument }
-                                                .getOrNull(index - 1)?.instrument?.symbol ?: input.instrument.symbol
-                                    }
-                                    layout = next
-                                    if (activeChart !in replayChartIds.take(next.count)) activeChart = "main"
-                                }
+                                ChartLayoutMenu(layout, sync, { updateLayout(settings = it) }) { updateLayout(next = it) }
                             }
                             ChartSessionControls(if (regular) ChartSession.REGULAR else ChartSession.ELECTRONIC) { selected ->
                                 pendingSource = null; requestedRegularChart = null
@@ -1075,7 +1113,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         val product = seriesFor(id)
                         val instrument = product.instrument
                         val window = product.window
-                        val frame = frames[id] ?: input.timeframe
+                        val frame = slots.getValue(id).timeframe
+                        val synchronization = if (layout.count > 1) remember(link, id, sync) {
+                            ChartPaneSynchronization(link, id, sync)
+                        } else null
                         val cellDrawings = drawingsFor(id)
                         val cellRegular = chartSessions[id] ?: input.regular
                         val electronic = !cellRegular && frame.seconds in Timeframe.HOUR until Timeframe.DAY &&
@@ -1245,7 +1286,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         }) {
                             TradingChart(accountKey = "local-historical-replay-$recordId-$id", instrument = instrument,
                                 quote = price?.let { Quote(it, it, replayEnd) }, candles = shown, timeframe = frame,
-                                onTimeframe = { if (replayChartPeriodAvailable(instrument.symbol, it, input.minuteReplay)) frames[id] = it },
+                                onTimeframe = { changeFrame(id, it) },
                                 positions = state.positions.filter { it.symbol == orderSymbol },
                                 trades = historyTrades.filter { it.symbol == orderSymbol }, selectedPositionId = null, focusedTrade = null,
                                 draft = cellDraft, preview = cellDraft?.let { previewOrder(instrument, cellRegular, it) },
@@ -1256,7 +1297,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     openDraft(instrument, draftFor(instrument).withSide(side, ticketInstrument(instrument), quoteFor(instrument, cellRegular)))
                                 },
                                 modifier = Modifier.fillMaxSize(), indicators = if (cellDrawings.hideIndicators) emptyList() else indicatorSettings.indicators,
-                                chrome = ChartChrome(drawings = cellDrawings, showDrawingFavorites = false,
+                                chrome = ChartChrome(drawings = cellDrawings, showDrawingFavorites = false, synchronization = synchronization,
                                     priceAxis = priceAxis, onPriceAxis = { priceAxis = it }, sharedToolbar = true, showHistory = showHistory,
                                     allIndicators = indicatorSettings.indicators,
                                     onIndicatorChanges = { configs -> scope.launch { indicatorController.apply(IndicatorSettings(configs)) } },
@@ -1289,6 +1330,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     desktopAxisStyle = true, tabletCompactAxis = tablet, phoneContextMenu = phone, compactContextMenu = tablet,
                                     onNeedEarlierHistory = earlier, historyNotice = if (window != null && useSource) product.earlierNotice else olderHistory?.notice,
                                     replayAxisSession = "$recordId:$cellRegular",
+                                    replayControlsBounds = if (floatingReplayControls) replayControlsBounds else null,
                                     pineReplayTime = replayEnd,
                                     pineSecurityFeeds = pineFeeds, pineReplayPartialFrames = pinePartial, pineUnavailableFrames = pineUnavailable,
                                     pineLibraries = pineLibraries,
@@ -1405,7 +1447,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 replayControls(
                     Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }
                         .widthIn(max = (maxWidth - 16.dp).coerceAtLeast(1.dp))
-                        .onSizeChanged { controlSize = it },
+                        .onSizeChanged { controlSize = it }
+                        .onGloballyPositioned { replayControlsBounds.value = it.boundsInRoot() },
                     Modifier.pointerInput(maxX, maxY) {
                         detectDragGestures { change, amount ->
                             change.consume()

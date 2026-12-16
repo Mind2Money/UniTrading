@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import com.unitrading.ui.LocalizedText as Text
@@ -47,3 +48,20 @@ internal interface PanelWindowHost {
 internal expect val platformPanelWindowHost: PanelWindowHost?
 
 internal val LocalPanelWindowHost = staticCompositionLocalOf { platformPanelWindowHost }
+
+/** Each native chart window owns its own placement, including a replay shown over that chart. */
+internal fun interface ChartFullscreenHost {
+    fun enter(): () -> Unit
+}
+
+internal val LocalChartFullscreenHost = staticCompositionLocalOf<ChartFullscreenHost?> { null }
+
+@Composable
+internal fun ChartFullscreenEffect(enabled: Boolean) {
+    if (!enabled) return
+    val host = LocalChartFullscreenHost.current ?: return
+    DisposableEffect(host) {
+        val leave = host.enter()
+        onDispose { leave() }
+    }
+}

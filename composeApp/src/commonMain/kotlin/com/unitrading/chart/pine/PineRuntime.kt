@@ -621,7 +621,11 @@ internal class PineRuntime(
         }
     }
 
+    // Values from this execution only. No I/O, no callbacks and no copying into checkpoints.
+    private val alertCalls = mutableListOf<PineAlertCall>()
+
     fun step(index: Int, state: PineBarState, seeds: PineIntrabarState = PineIntrabarState.Empty) {
+        alertCalls.clear()
         if (index > 0) collectReferences()
         security?.executionMetrics?.let { if (requestDepth == 0) it.chartBars++ else it.targetBars++ }
         bar = index
@@ -670,7 +674,7 @@ internal class PineRuntime(
         )
         return visuals.result(script.title, objects.snapshot()).copy(priceTables = tables.snapshot(true), paneTables = tables.snapshot(false), valueFormat = script.valueFormat, precision = script.precision,
             explicitPlotZorder = script.explicitPlotZorder, behindChart = script.behindChart, logs = note, priceScale = script.priceScale,
-            footprintSources = sources)
+            footprintSources = sources, alertCalls = alertCalls.toList())
     }
 
     private val targetScopes = mutableMapOf<String, Scope>()
@@ -1850,7 +1854,16 @@ internal class PineRuntime(
         plan.randomSite?.let { return functions.random(it, args).finiteOrNaN() }
         val candle = candles[bar]
         when (name) {
-            "alert" -> return null // Indicator imports have no alert dispatcher.
+            "alert" -> {
+                if (bar == candles.lastIndex && states[bar].realtime && requestDepth == 0 && security?.replay != true) {
+                    val frequency = args.text("freq", "freq_once_per_bar")
+                    if (frequency !in listOf("freq_once_per_bar", "freq_once_per_bar_close", "freq_all"))
+                        throw PineException("alert 的频率无效", call.line)
+                    if (alertCalls.size < 32 && (frequency != "freq_once_per_bar_close" || states[bar].confirmed))
+                        alertCalls += PineAlertCall(args.text("message").take(1000), frequency)
+                }
+                return null
+            }
             in pineChartPointSignatures -> return records.point(name, args, marketNumber("time", bar), bar, marketNumber("close", bar))
             "request.footprint" -> return footprints.request(bar, candle, states[bar], args, charge).also {
                 footprintSources.add(it?.source ?: PineFootprintSource.UNAVAILABLE)

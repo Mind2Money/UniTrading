@@ -35,6 +35,11 @@ class LivePnlNotifier(private val context: Context) : LivePnlPresenter {
 
     fun updateChannel(language: UiLanguage) {
         val english = language == UiLanguage.ENGLISH
+        manager.createNotificationChannel(NotificationChannel("market-alerts", if (english) "Market alerts" else "行情警报",
+            NotificationManager.IMPORTANCE_HIGH).apply {
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            setSound(null, null) // The rule has its own optional sound.
+        })
         val name = if (english) "Live P&L" else "实时盈亏"
         manager.createNotificationChannel(NotificationChannel(CHANNEL, name, NotificationManager.IMPORTANCE_LOW).apply {
             description = if (english) "Ongoing notification for the active account’s open P&L" else "当前账户浮动盈亏的常驻通知"
@@ -51,6 +56,24 @@ class LivePnlNotifier(private val context: Context) : LivePnlPresenter {
 
     /** Whether the system lets this app post Live Updates (user-controllable from Android 16 on). */
     fun promotionAllowed(): Boolean = Build.VERSION.SDK_INT >= 36 && manager.canPostPromotedNotifications()
+
+    private var alertId = 20_000
+    suspend fun alert(title: String, body: String): Boolean {
+        if (!permitted()) {
+            if (!permissionRequested) { permissionRequested = true; requestPermission?.invoke() }
+            return false
+        }
+        if (!manager.areNotificationsEnabled() ||
+            manager.getNotificationChannel("market-alerts")?.importance == NotificationManager.IMPORTANCE_NONE) return false
+        val launch = PendingIntent.getActivity(context, 1, Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        manager.notify("market-alert", alertId++, NotificationCompat.Builder(context, "market-alerts")
+            .setSmallIcon(R.drawable.ic_live_pnl).setContentTitle(title).setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body)).setContentIntent(launch)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setAutoCancel(true).build())
+        return true
+    }
 
     override fun show(update: LivePnlUpdate) {
         if (!permitted()) {

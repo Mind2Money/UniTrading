@@ -1,3 +1,43 @@
+# Unreleased
+
+# v1.9.4
+
+## 简体中文
+
+**授权码** `propfirmvip`
+
+### 本地警报
+
+- 在右侧栏「分析」与「设置」之间打开警报。手机点品种旁的铃铛。每台设备最多保存 **30 条**警报，暂停的警报也占名额。支持复制、存为模板和跨品种套用。
+- 可创建价格、区间和指标警报，也能从图表绘图菜单设置警报。自定义 Pine 指标支持 `alertcondition()`、`alert()` 和同品种跨周期计算。图表上的铃铛可查看、编辑警报，拖动价格线可调整目标价。
+- 警报可单独设置周期、星期、时段和时区。保持应用运行并连接行情后，切换品种或关闭图表仍可监控。断线或行情停滞时会提示，恢复后不补发历史信号。
+- 支持弹窗、声音、系统通知、邮件、Telegram、ntfy 和 HTTPS Webhook。可测试通知渠道，查看触发记录和送达结果。遇到临时发送故障最多重试两次。
+
+### 回放和图表
+
+- 新建回放默认关闭「允许持仓过夜」，每日平仓时间默认为芝加哥时间 15:59，可自行修改。回放布局可同步品种、周期、十字线、时间和日期范围。
+- 绘制趋势线、射线、信息线、延长线或拖动端点时，按住 Shift 可锁定到最近的 45° 整数倍方向，松开恢复自由调整。
+- 实时和回放图表的十字线时间标签、回放时钟新增星期显示。图例背景透明，桌面指标行距缩小，行情详情隐藏时区后缀，价格轴设置按钮更小巧。
+- Windows 窗口最大化、图表全屏及回放全屏时保留任务栏。
+
+## English
+
+**Activation code** `propfirmvip`
+
+### Local alerts
+
+- Open Alerts between Analytics and Settings in the sidebar, or tap the bell beside the symbol on phones. Save up to **30 alerts** per device, including paused alerts. Duplicate alerts or save templates to reuse on other symbols.
+- Create price, range and indicator alerts, or attach an alert to a chart drawing. Custom Pine indicators support `alertcondition()`, `alert()` and same-symbol calculations across timeframes. Tap a chart bell to review or edit an alert, or drag a price line to adjust its target.
+- Choose a timeframe, weekdays, hours and time zone for each alert. Monitoring continues when you switch symbols or close a chart while the app is running and receiving quotes. The app warns about disconnections and stalled quotes. Recovery skips historical signals.
+- Use pop-ups, sounds, system notifications, email, Telegram, ntfy or HTTPS webhooks. Test a channel and review trigger and delivery history. Temporary delivery failures get up to two retries.
+
+### Replay and charts
+
+- New replays default to overnight positions off, with an adjustable daily close at 15:59 Chicago time. Replay layouts can sync symbols, timeframes, crosshairs, time and date ranges.
+- Hold Shift while drawing or adjusting a trend line, ray, info line or extended line to snap to the nearest multiple of 45°. Release Shift to move freely.
+- Live and replay crosshair labels and the replay clock now show the weekday. Chart legends have transparent backgrounds, desktop indicator rows are closer together, quote details omit the time zone suffix and the price scale settings button is more compact.
+- The Windows taskbar stays visible when maximizing a window or using full screen in charts and replay.
+
 # v1.9.3
 
 ## 简体中文

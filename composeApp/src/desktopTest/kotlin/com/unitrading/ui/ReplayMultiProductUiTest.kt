@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.unitrading.app.ChartTimeZone
@@ -15,12 +16,13 @@ import com.unitrading.chart.OrderTagButtons
 import org.junit.Rule
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class ReplayMultiProductUiTest {
     @get:Rule val compose = createComposeRule()
-    private val start = 1_700_000_040_000L
+    private val start = replayOrderStartMs + 2 * Timeframe.M1.millis
     private val minute = Timeframe.M1.millis
     private val mes = Instrument("@MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
         minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
@@ -70,6 +72,74 @@ class ReplayMultiProductUiTest {
     }
     private fun hasPosition(id: String) = chart(id).fetchSemanticsNode().config[OrderTagButtons].keys.any { it.startsWith("平仓 ") }
 
+    @Test fun layoutLinksSymbolAndIntervalFromTheSelectedReplayPaneAndCanUnlinkThem() {
+        openReplay()
+        tap("chart-layout-menu")
+        tap("chart-layout-TWO_COLUMNS")
+        activate("split1")
+        changePeriod(Timeframe.M1)
+        pane("main").assertContentDescriptionEquals("回放 @MES 5分钟")
+        tap("chart-layout-menu")
+        compose.onNodeWithTag("chart-sync-interval").performScrollTo().assertIsOff().performClick().assertIsOn()
+        pane("main").assertContentDescriptionEquals("回放 @MES 1分钟")
+        compose.onNodeWithTag("chart-sync-symbol").performScrollTo().assertIsOff().performClick().assertIsOn()
+        pane("main").assertContentDescriptionEquals("回放 @MCL 1分钟")
+        compose.onNodeWithTag("chart-layout-THREE_TOP").performScrollTo().performClick()
+        pane("split2").assertContentDescriptionEquals("回放 @MCL 1分钟")
+        changeSymbol(mes)
+        changePeriod(Timeframe.M15)
+        for (id in listOf("main", "split1", "split2")) pane(id).assertContentDescriptionEquals("回放 @MES 15分钟")
+        tap("chart-layout-menu")
+        compose.onNodeWithTag("chart-sync-symbol").performScrollTo().performClick().assertIsOff()
+        compose.onNodeWithTag("chart-sync-interval").performScrollTo().performClick().assertIsOff()
+        compose.onNodeWithTag("chart-layout-TWO_COLUMNS").performScrollTo().performClick()
+        activate("main")
+        changeSymbol(mcl)
+        changePeriod(Timeframe.M1)
+        pane("main").assertContentDescriptionEquals("回放 @MCL 1分钟")
+        pane("split1").assertContentDescriptionEquals("回放 @MES 15分钟")
+    }
+
+    @Test fun replayCrosshairTimeAndDateRangeCanBeLinkedWithoutSeekingTheClock() {
+        openReplay()
+        tap("chart-layout-menu")
+        compose.onNodeWithTag("chart-sync-crosshair").performScrollTo().assertIsOn()
+        compose.onNodeWithTag("chart-sync-time").performScrollTo().assertIsOn()
+        compose.onNodeWithTag("chart-sync-date-range").performScrollTo().assertIsOff()
+        compose.onNodeWithTag("chart-layout-TWO_ROWS").performScrollTo().performClick()
+        changePeriod(Timeframe.M1)
+        fun state(id: String, key: String) = chart(id).fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+            .split(';').single { it.startsWith("$key:") }.substringAfter(':')
+        fun bars(id: String) = state(id, "bars").toDouble()
+        fun pan() = chart("main").performTouchInput {
+            down(center)
+            repeat(4) { moveBy(Offset(width / 16f, 0f)) }
+            up()
+        }
+        val before = bars("split1")
+        chart("main").performMouseInput { moveTo(center) }
+        assertNotEquals("none", state("split1", "cross"))
+        pan()
+        assertEquals(before, bars("split1"))
+        assertTrue(state("split1", "offset").toDouble() > 0.0)
+        tap("chart-layout-menu")
+        compose.onNodeWithTag("chart-sync-crosshair").performScrollTo().performClick().assertIsOff()
+        compose.onNodeWithTag("chart-sync-time").performScrollTo().performClick().assertIsOff()
+        compose.onNodeWithTag("chart-layout-TWO_ROWS").performScrollTo().performClick()
+        val offset = state("split1", "offset")
+        pan()
+        assertEquals(offset, state("split1", "offset"))
+        chart("main").performMouseInput { moveTo(center + Offset(10f, 0f)) }
+        assertEquals("none", state("split1", "cross"))
+        tap("chart-layout-menu")
+        compose.onNodeWithTag("chart-sync-date-range").performScrollTo().performClick().assertIsOn()
+        compose.onNodeWithTag("chart-layout-TWO_ROWS").performScrollTo().performClick()
+        chart("main").performMouseInput { moveTo(center); scroll(-2f) }
+        assertEquals(bars("main"), bars("split1") * 5, .001)
+        val clock = com.unitrading.chart.crosshairTimeLabel(start, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
+        compose.onNodeWithTag("replay-clock").assertTextEquals(clock)
+    }
+
     @Test fun panesCanSwitchProductsWithTwoPositionsAndMatchEachProductsOwnBar() {
         openReplay()
         tap("chart-layout-menu")
@@ -109,7 +179,7 @@ class ReplayMultiProductUiTest {
     @Test fun largerStepCompletesTheRevealedCandleBeforeMovingOn() {
         openReplay(listOf(mes), last = 160)
         fun assertClock(time: Long) {
-            val clock = com.unitrading.chart.chartBarDateTime(time, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
+            val clock = com.unitrading.chart.crosshairTimeLabel(time, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
             compose.onNodeWithTag("replay-clock").assertTextEquals(clock)
         }
         changePeriod(Timeframe.M1)
@@ -157,7 +227,7 @@ class ReplayMultiProductUiTest {
             calls.add(from to until)
             ReplayHistoryPage(listOf(Candle(earliest, 10_000, 10_025, 9_975, 10_000)))
         }
-        val clock = com.unitrading.chart.chartBarDateTime(start, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
+        val clock = com.unitrading.chart.crosshairTimeLabel(start, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
         val chart = chart("main")
         chart.performMouseInput { moveTo(Offset(width * .25f, height * .5f)); press(); moveBy(Offset(width * .6f, 0f)); release() }
         compose.waitUntil(5_000) { calls.isNotEmpty() }

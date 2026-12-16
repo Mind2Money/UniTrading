@@ -32,13 +32,26 @@ class UnifiedToolbarUiTest {
             }
             onNodeWithTag("app-toolbar").assertIsDisplayed()
             onAllNodesWithTag("chart-toolbar").assertCountEquals(1)
-            onNodeWithTag("quick-login-picker").assertIsDisplayed()
-            onNodeWithTag("quick-account-picker").assertIsDisplayed()
+            onAllNodesWithTag("open-alerts").assertCountEquals(1)
+            val bell = onNode(hasTestTag("open-alerts") and hasAnyAncestor(hasTestTag("desktop-panel-rail")))
+            bell.performScrollTo().assertIsDisplayed()
+            val centerY = bell.fetchSemanticsNode().boundsInRoot.center.y
+            assertTrue(centerY > onNodeWithTag("rail-analytics").fetchSemanticsNode().boundsInRoot.center.y)
+            assertTrue(centerY < onNodeWithTag("open-settings").fetchSemanticsNode().boundsInRoot.center.y)
+            bell.performClick()
+            onNodeWithTag("alert-center").assertIsDisplayed()
+            onNodeWithTag("alert-close").performClick()
             val header = onNodeWithTag("app-toolbar").fetchSemanticsNode().boundsInRoot
             val chartBar = onNodeWithTag("chart-toolbar").fetchSemanticsNode().boundsInRoot
-            val login = onNodeWithTag("quick-login-picker").fetchSemanticsNode().boundsInRoot
             assertTrue(chartBar.top >= header.top && chartBar.bottom <= header.bottom + 1f)
-            assertTrue(login.top >= header.top && login.bottom <= header.bottom + 1f)
+            val tablet = platform != ChartPlatform.DESKTOP
+            val accountRow = if (tablet) onNodeWithTag("tablet-workspace-header").fetchSemanticsNode().boundsInRoot else header
+            val loginControl = onNodeWithTag(if (tablet) "tablet-account-toggle" else "quick-login-picker")
+            val login = loginControl.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(login.top >= accountRow.top && login.bottom <= accountRow.bottom + 1f)
+            if (tablet) loginControl.performClick()
+            onNodeWithTag("quick-login-picker").assertIsDisplayed()
+            onNodeWithTag("quick-account-picker").assertIsDisplayed()
             onNodeWithTag("quick-account-picker").performClick()
             onNodeWithTag("quick-account-${runtime.registry.plugins.first().accounts.first().id}").performClick()
             onNodeWithTag("chart-layout-menu").performScrollTo().performClick()
@@ -53,6 +66,29 @@ class UnifiedToolbarUiTest {
     @Test fun ipadUsesOneRow() = screenshotTest(1024, 768, ChartPlatform.IOS, "ipad-preview")
     @Test fun desktopUsesOneRow() = screenshotTest(1600, 900, ChartPlatform.DESKTOP, "desktop-preview")
 
+    @Test fun phoneBellOpensTheEditorNextToTheSymbolWithoutASidebar() = runDesktopComposeUiTest(width = 320, height = 640) {
+        val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply { paused.value = true }
+        setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.ANDROID) {
+            Box(Modifier.requiredSize(320.dp, 640.dp)) { TradingScreen(runtime) }
+        } }
+        onNodeWithTag("desktop-panel-rail").assertDoesNotExist()
+        val symbol = onNodeWithTag("chart-symbol").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val bell = onNodeWithTag("open-alerts").assertIsDisplayed()
+        val bellBounds = bell.fetchSemanticsNode().boundsInRoot
+        assertTrue(bellBounds.left >= symbol.right)
+        val menu = onNodeWithTag("interval-menu").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(menu.left >= bellBounds.right && menu.width >= 24f)
+        bell.performClick()
+        onNodeWithTag("alert-new").performClick()
+        onNodeWithTag("alert-editor-columns").assertDoesNotExist()
+        onNodeWithTag("alert-name").assertIsDisplayed()
+        onNodeWithTag("alert-message").performScrollTo().assertIsDisplayed()
+        onNodeWithTag("alert-save").assertIsDisplayed()
+        onNodeWithTag("alert-configure").performScrollTo().performClick()
+        onNodeWithTag("channel-type").assertIsDisplayed()
+        onNodeWithTag("channel-smtp-host").assertIsDisplayed()
+    }
+
     @Test fun landscapePhoneKeepsItsExistingAccountBar() = runDesktopComposeUiTest(width = 840, height = 400) {
         val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply { paused.value = true }
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.ANDROID) {
@@ -60,5 +96,8 @@ class UnifiedToolbarUiTest {
         } }
         onNodeWithTag("app-toolbar").assertDoesNotExist()
         onNodeWithTag("quick-account-picker").assertIsDisplayed()
+        onNodeWithTag("open-alerts").assertIsDisplayed().performClick()
+        onNodeWithTag("alert-new").assertIsDisplayed().performClick()
+        onNodeWithTag("alert-save").assertIsDisplayed()
     }
 }

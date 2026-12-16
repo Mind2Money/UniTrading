@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.window.WindowDraggableArea
@@ -99,9 +100,7 @@ private object DesktopPanelWindows : PanelWindowHost {
                         header(Modifier.widthIn(max = 340.dp).fillMaxHeight())
                         WindowDraggableArea(Modifier.weight(1f).fillMaxHeight().testTag("detached-title-drag-area-$id")) { }
                         WindowButton("最小化", "detached-window-minimize-$id", "−") { state.isMinimized = true }
-                        WindowButton(if (state.placement == WindowPlacement.Maximized) "还原" else "最大化", "detached-window-maximize-$id", "□") {
-                            state.placement = if (state.placement == WindowPlacement.Maximized) WindowPlacement.Floating else WindowPlacement.Maximized
-                        }
+                        WindowMaximizeButton(state, "detached-window-maximize-$id")
                         WindowButton("收回标签", "detached-window-close-$id", "×", onClose)
                     } else {
                         AppLogo(20.dp, Modifier.padding(start = 4.dp))
@@ -109,7 +108,10 @@ private object DesktopPanelWindows : PanelWindowHost {
                         header(Modifier.weight(1f))
                     }
                 }
-                Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+                val fullscreenHost = if (customTitle) rememberWindowsFullscreenHost(window, state) else null
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    CompositionLocalProvider(LocalChartFullscreenHost provides fullscreenHost) { content() }
+                }
             }
         }
     }

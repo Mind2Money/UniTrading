@@ -13,7 +13,7 @@ import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 
-private const val MAX_SECURITY_FRAMES = 8
+internal const val MAX_SECURITY_FRAMES = 8
 internal const val MAX_PINE_REQUEST_DEPTH = 8
 
 internal class PineSecurityPending(val frame: Timeframe, val symbol: String? = null) : RuntimeException()

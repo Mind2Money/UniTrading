@@ -30,7 +30,7 @@ class ReplayFullscreenUiTest {
     private fun verifyTicketCloses(skipConfirmation: Boolean) = runDesktopComposeUiTest(width = 1440, height = 900) {
         val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
             minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
-        val bars = (0..30).map { Candle(1_700_000_000_000L + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+        val bars = (0..30).map { Candle(replayOrderStartMs + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
                 TradingTheme {
@@ -70,10 +70,12 @@ class ReplayFullscreenUiTest {
     }
 
     @Test fun fullscreenPlaybackControlsFloatCollapseAndRestoreTheirPreviousLayout() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        var active = 0
+        val host = ChartFullscreenHost { active++; { active-- } }
         val broker = OfflineOrderBroker(replaySymbols = true)
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true; replayHistoryArchive = broker.replayArchive }
         setContent {
-            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP, LocalChartFullscreenHost provides host) {
                 Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
             }
         }
@@ -85,6 +87,7 @@ class ReplayFullscreenUiTest {
 
         onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
         onNodeWithTag("replay-controls-floating").assertIsDisplayed()
+        kotlin.test.assertEquals(1, active)
         val before = onNodeWithTag("replay-controls").fetchSemanticsNode().boundsInRoot
         onNodeWithTag("replay-controls-drag").performTouchInput { down(center); moveBy(Offset(-45f, -40f)); up() }
         val after = onNodeWithTag("replay-controls").fetchSemanticsNode().boundsInRoot
@@ -103,6 +106,7 @@ class ReplayFullscreenUiTest {
         onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
         onNodeWithTag("replay-controls-floating").assertDoesNotExist()
         onNodeWithTag("replay-controls").assertExists()
+        kotlin.test.assertEquals(0, active)
         onNodeWithTag("replay-next").performClick()
 
         // A user-selected floating layout is restored after temporarily entering fullscreen.

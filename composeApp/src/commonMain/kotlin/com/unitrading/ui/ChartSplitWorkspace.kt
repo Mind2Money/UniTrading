@@ -91,8 +91,8 @@ private fun LayoutIcon(layout: ChartSplitLayout, color: Color, modifier: Modifie
 @Composable
 internal fun ChartLayoutMenu(
     layout: ChartSplitLayout,
-    synchronization: ChartSyncSettings? = null,
-    onSynchronization: (ChartSyncSettings) -> Unit = {},
+    synchronization: ChartSyncSettings,
+    onSynchronization: (ChartSyncSettings) -> Unit,
     onLayout: (ChartSplitLayout) -> Unit,
 ) {
     val language = LocalLanguage.current
@@ -124,16 +124,14 @@ internal fun ChartLayoutMenu(
                         }
                     }
                 }
-                if (synchronization != null) {
-                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                    Text("同步到当前布局", Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-                    ChartSyncToggle("商品代码", "symbol", synchronization.symbol) { onSynchronization(synchronization.copy(symbol = it)) }
-                    ChartSyncToggle("周期", "interval", synchronization.interval) { onSynchronization(synchronization.copy(interval = it)) }
-                    ChartSyncToggle("十字线", "crosshair", synchronization.crosshair) { onSynchronization(synchronization.copy(crosshair = it)) }
-                    ChartSyncToggle("时间", "time", synchronization.time) { onSynchronization(synchronization.copy(time = it)) }
-                    ChartSyncToggle("日期范围", "date-range", synchronization.dateRange) { onSynchronization(synchronization.copy(dateRange = it)) }
-                }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                Text("同步到当前布局", Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                ChartSyncToggle("商品代码", "symbol", synchronization.symbol) { onSynchronization(synchronization.copy(symbol = it)) }
+                ChartSyncToggle("周期", "interval", synchronization.interval) { onSynchronization(synchronization.copy(interval = it)) }
+                ChartSyncToggle("十字线", "crosshair", synchronization.crosshair) { onSynchronization(synchronization.copy(crosshair = it)) }
+                ChartSyncToggle("时间", "time", synchronization.time) { onSynchronization(synchronization.copy(time = it)) }
+                ChartSyncToggle("日期范围", "date-range", synchronization.dateRange) { onSynchronization(synchronization.copy(dateRange = it)) }
             }
         }
     }

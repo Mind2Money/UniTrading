@@ -38,7 +38,7 @@ class PositionUnitUiTest {
     @Test fun replayDisplaysSignedTicksAsTheMarkChanges() = runDesktopComposeUiTest(width = 1400, height = 900) {
         val instrument = OfflineOrderBroker().spec
         val bars = listOf(550_000L, 550_075L, 549_950L).mapIndexed { i, price ->
-            Candle(1_700_000_040_000L + i * Timeframe.M1.millis, price, price, price, price)
+            Candle(replayOrderStartMs + 2 * Timeframe.M1.millis + i * Timeframe.M1.millis, price, price, price, price)
         }
         val records = ReplayRecords(MemorySnapshotStore())
         setContent {

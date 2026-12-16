@@ -1,5 +1,7 @@
 package com.unitrading.chart.drawing
 
+import com.unitrading.app.canAlert
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -152,7 +154,7 @@ internal fun DrawingFloatingBar(drawings: ChartDrawings, modifier: Modifier = Mo
 }
 
 @Composable
-internal fun DrawingContextMenu(layer: DrawingLayer, onObjects: (() -> Unit)? = null, onPositionOrder: ((Drawing) -> Unit)? = null) {
+internal fun DrawingContextMenu(layer: DrawingLayer, onAlert: ((Drawing) -> Unit)? = null, onObjects: (() -> Unit)? = null, onPositionOrder: ((Drawing) -> Unit)? = null) {
     val drawings = layer.controller
     val at = drawings.menuAt ?: return
     val d = drawings.selected ?: return
@@ -199,6 +201,10 @@ internal fun DrawingContextMenu(layer: DrawingLayer, onObjects: (() -> Unit)? = 
             }
             DropdownMenuItem(text = { Text("对象树") }, leadingIcon = { Icon(AppIcons.Layers, null, Modifier.size(20.dp).testTag("drawing-menu-icon-objects")) }, enabled = onObjects != null, onClick = { drawings.closeMenu(); onObjects?.invoke() }, modifier = Modifier.testTag("drawing-menu-objects"))
             DividerLine(Modifier.padding(vertical = 4.dp))
+            if (onAlert != null && d.canAlert()) item("创建绘图警报", "alert", AppIcons.Notifications) {
+                drawings.closeMenu()
+                onAlert(d)
+            }
             item("复制", "copy", DrawingIcons.Clone) { drawings.copySelected(); drawings.closeMenu() }
             if (onPositionOrder != null && d.tool in listOf(DrawingTool.LONG_POSITION, DrawingTool.SHORT_POSITION)) {
                 item("创建挂单…", "create-order", AppIcons.OrderEntry) { drawings.closeMenu(); onPositionOrder(d) }
@@ -485,9 +491,9 @@ internal fun DrawingSettingsDialog(layer: DrawingLayer) {
 @Composable
 internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, compact: Boolean, showFavorites: Boolean = true,
     onObjects: (() -> Unit)? = null, onPositionOrder: ((Drawing) -> Unit)? = null,
-    showToolbarToggle: Boolean = compact) {
+    showToolbarToggle: Boolean = compact, onAlert: ((Drawing) -> Unit)? = null) {
     val drawings = layer.controller
-    DrawingContextMenu(layer, onObjects, onPositionOrder)
+    DrawingContextMenu(layer, onAlert, onObjects, onPositionOrder)
     DrawingValuesTooltip(layer)
     // A phone's legend and toolbar leave no room at the top, so the bar sits above the navigation there.
     DrawingFloatingBar(drawings, if (compact) Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp) else Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 92.dp))
