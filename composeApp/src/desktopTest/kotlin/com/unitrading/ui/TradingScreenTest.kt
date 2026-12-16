@@ -346,6 +346,9 @@ class TradingScreenTest {
     }
     @Test fun legendFloatsOverChartAndTradeButtonsPickSide() {
         render()
+        // The first-run guide covers the legend on a fresh workspace. Dismiss it before using the buttons.
+        compose.onNodeWithTag("workspace-guide-skip").performClick()
+        compose.onNodeWithTag("workspace-guide-skip").assertDoesNotExist()
         val chart = compose.onNodeWithTag("trading-chart").fetchSemanticsNode().boundsInRoot
         val legend = compose.onNodeWithTag("chart-legend").fetchSemanticsNode().boundsInRoot
         assertTrue(legend.left >= chart.left && legend.top >= chart.top && legend.right <= chart.right && legend.bottom <= chart.bottom, "Legend must float inside the chart, not in a separate banner")
