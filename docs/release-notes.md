@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 新建警报只显示「价格」和「指标」。已加载或已保存的自定义 Pine 可以在指标列表中选择，支持同品种 `request.security()` 跨周期计算和「任意 alert() 函数调用」。旧版专用 FVG 规则及模板停用并保留配置，图表绘制不变。
 - 价格轴设置齿轮改用小尺寸、低对比度底色，悬停、聚焦或打开菜单时高亮。各端位置与点击范围不变。
 - 实时和回放图表的十字线底部、回放时钟均显示星期，跟随界面语言显示“周三”或“Wed”等简写。日内按图表时区显示，日线及以上保留交易日期。普通刻度仍显示原有格式。时间标签与浮动回放控制栏重叠时，标签会自动移到控制栏上方。
 - 图表左上角图例改为透明背景，保留下单和折叠按钮，缩小桌面端指标行距。行情详情仅显示按图表时区换算后的日期和时间。
@@ -13,7 +14,7 @@
 - Windows 主窗口与独立图表在最大化、图表全屏和回放全屏时使用所在显示器的工作区，保留任务栏。退出全屏时恢复原窗口状态。
 - 每条本地警报独立设置触发条件和周期，增加运行详情、行情静默提示、报价去重和相同指标计算复用。旧测试版的多条件警报和模板会停用并保留原配置。
 - 新增 Pine `alert()` 动态消息和脚本触发频率，支持复制警报、保存本地模板和跨品种套用。保存后才开始监控。
-- 新增本地指标、FVG 和单品种同周期 Pine v6 `alertcondition()` 警报。独立保留行情订阅和指标参数，切换品种、移除指标或关闭图表后继续监控。恢复连接后不补发历史信号。
+- 新增本地指标和单品种 Pine v6 `alertcondition()` 警报。独立保留行情订阅和指标参数，切换品种、移除指标或关闭图表后继续监控。恢复连接后不补发历史信号。
 - 可拖动警报价签或固定价位虚线，确认后按最小跳动单位改价。右键或长按可暂停、复制或删除警报。点实时图表上的历史铃铛查看触发详情。
 - 新手引导增加警报示例。实时图表按行情源和品种显示已启用警报的铃铛价签，点价签可编辑。价格及区间警报用虚线标出触发价，超出画面的目标价用边缘箭头提示。
 - 桌面和平板可从右侧栏「分析」与「设置」之间打开「警报」，手机可点击品种与周期之间的铃铛。宽屏并排显示触发规则和通知方式，窄屏保留底部保存按钮。
@@ -24,6 +25,7 @@
 
 ## English
 
+- The alert editor now offers Price and Indicator. Choose custom Pine scripts from the chart or local library, including same-symbol `request.security()` calls across timeframes and “Any alert() function call”. Retired standalone FVG rules and templates are archived. Chart drawings are unchanged.
 - The price scale settings button has a smaller, subdued gear that highlights on hover, focus or menu open. Its position and tap target are unchanged on all devices.
 - The live and replay crosshair labels and the replay clock show the weekday in the interface language (e.g. Wed). Intraday bars follow the chart time zone, and daily or longer bars keep their trading date. Regular axis ticks retain their original format. The time label moves above floating replay controls when they would cover it.
 - The chart legend now has a transparent background, tighter desktop indicator rows and date/time without a zone suffix. Order controls remain available.
@@ -34,7 +36,7 @@
 - On Windows, maximizing a window or entering full screen in live charts, detached charts or replay keeps the taskbar accessible on the current monitor. Exiting full screen restores the previous window state.
 - Set one condition and interval per local alert. Inspect monitor status, detect silent feeds, filter duplicate quotes and reuse matching indicator calculations. Multi-condition alerts and templates from earlier test builds are preserved but inactive.
 - Use dynamic Pine `alert()` messages and script frequencies. Duplicate alerts or apply local templates to another symbol for review before activation.
-- Added local indicator, FVG and same-symbol, same-interval Pine v6 `alertcondition()` alerts. Saved inputs and independent subscriptions keep alerts running when you change symbols, remove indicators or close charts. Reconnecting never replays historical signals.
+- Added local indicator and same-symbol Pine v6 `alertcondition()` alerts. Saved inputs and independent subscriptions keep alerts running when you change symbols, remove indicators or close charts. Reconnecting never replays historical signals.
 - Drag a fixed alert line or its bell label to preview and confirm a tick-aligned price. Right-click or hold to pause, duplicate or delete. Select a historical bell on a live chart to review a trigger.
 - The workspace tour now explains alerts. Live charts show editable bell labels for enabled alerts on the same feed and symbol. Dashed lines mark price and range levels. Arrows point to the nearest off-screen levels.
 - Open Alerts between Analytics and Settings on the right rail, or tap the bell between the symbol and interval on phones. Wide screens show rules and notifications side by side. On narrow screens the save button stays visible as you scroll.

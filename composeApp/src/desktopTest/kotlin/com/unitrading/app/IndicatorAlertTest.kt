@@ -182,16 +182,42 @@ class IndicatorAlertTest {
         }
     }
 
-    @Test fun newestFvgEntryAndFillAreDistinctAndEachNotifiedOnce() = runBlocking {
-        val desk = controller()
-        candles = prefix.dropLast(2) + bar(-2, 550100) + bar(-1, 550200)
-        desk.save(rule.copy(signal = ma.copy(mode = SignalMode.GAP_ENTER), condition = AlertCondition.ENTER, frequency = AlertFrequency.EVERY))
-        desk.save(rule.copy(id = "fill", signal = ma.copy(mode = SignalMode.GAP_FILL),
-            condition = AlertCondition.ABOVE, frequency = AlertFrequency.EVERY))
-        listOf(550300L, 550150, 550250, 550150, 549975).forEachIndexed { i, price ->
-            desk.inspect(feed, market(price, start + i))
+    @Test fun pineRequestsStaySubscribedWithoutAChartAndReleaseOnPause() = runBlocking {
+        withTimeout(12_000) {
+            val desk = controller()
+            val src = """
+                //@version=6
+                indicator("MTF", overlay=true)
+                tf = input.string("5", "Source")
+                [lastTime, lastClose] = request.security(syminfo.tickerid, tf, [time[1], close[1]], lookahead=barmerge.lookahead_on)
+                if close > lastClose
+                    alert("Above " + str.tostring(lastClose), alert.freq_once_per_bar)
+            """.trimIndent()
+            val config = IndicatorConfig("mtf", IndicatorKind.PINE, pineSource = src)
+            val study = IndicatorSignal(config, pineIndex = -1)
+            val target = spec.symbol to Timeframe.M1
+            val requested = spec.symbol to Timeframe.M5
+            val five = Timeframe.M5.millis
+            val plugin = object : BrokerPlugin by broker {
+                override fun history(symbol: String, timeframe: Timeframe) = if (timeframe == Timeframe.M1) prefix
+                    else (-20..0).map { Candle((start / five + it) * five, 550000, 550000, 550000, 550000) }
+            }
+            broker.market.value = market(549900, start + 1)
+            desk.chartSeries(plugin, listOf(target, requested), emptySet(), spec.executionSymbol)
+            assertTrue(desk.save(rule.copy(signal = study, condition = AlertCondition.ABOVE, frequency = AlertFrequency.EVERY)))
+            val task = launch { desk.run(BrokerRegistry(listOf(plugin)), player) }
+            try {
+                desk.status.first { it[rule.id] == "监控中" }
+                desk.clearChartSeries(plugin)
+                broker.market.value = market(550125, start + 2)
+                desk.popup.first { it != null }
+                assertEquals(setOf(target, requested), broker.watched.last().toSet())
+                assertEquals("Above 5500", desk.book.value.history.single().message)
+                desk.pause(rule.id)
+                while (broker.watched.last().isNotEmpty()) delay(5)
+                assertTrue(broker.placed.isEmpty())
+            } finally { task.cancelAndJoin() }
         }
-        assertEquals(listOf("fill", rule.id), desk.book.value.history.map { it.ruleId })
     }
 
     @Test fun movesRespectTickAndZoneAndCannotRevivePausedRules() = runBlocking {

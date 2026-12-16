@@ -24,9 +24,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.*
 import com.unitrading.broker.*
+import com.unitrading.chart.IndicatorConfig
 import com.unitrading.chart.drawing.Drawing
 import com.unitrading.chart.drawing.DrawingTool
 import com.unitrading.ui.LocalizedText as Text
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToLong
@@ -76,7 +79,8 @@ internal fun AlertNotice(controller: AlertController) {
 }
 
 @Composable
-internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player: TradeSoundPlayer, dismiss: () -> Unit) {
+internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player: TradeSoundPlayer,
+    indicators: List<IndicatorConfig>, library: List<SavedPineIndicator>, dismiss: () -> Unit) {
     var editor by remember(entry) {
         mutableStateOf(when {
             entry.editId != null -> controller.book.value.rules.firstOrNull {
@@ -112,8 +116,14 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
     }
     if (channels) { AlertChannelSettings(controller) { channels = false }; return }
     editor?.let { rule ->
+        val snapshot = rule.signal?.takeIf { it.mode == SignalMode.PINE }?.config
+        val choices by produceState(emptyList<PineAlertChoice>(), indicators, library, snapshot) {
+            val configs = if (snapshot == null || snapshot in indicators) indicators else listOf(snapshot) + indicators
+            value = withContext(Dispatchers.Default) { pineAlertChoices(configs, library) }
+        }
         AlertEditor(controller, rule, player, onSaved = { editor = null; history = false },
-            cancel = { editor = null }, pine = entry.pine.takeIf { rule.signal?.config == entry.signal?.config }.orEmpty())
+            cancel = { editor = null }, choices = choices,
+            pine = entry.pine.takeIf { rule.signal?.config == entry.signal?.config }.orEmpty())
         return
     }
     var now by remember { mutableLongStateOf(alertNow()) }
@@ -164,7 +174,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
         HorizontalDivider(color = alertBorder)
         controller.storageError.collectAsState().value?.let { AlertNote(it, true, Modifier.padding(12.dp)) }
         if (!history && (book.archivedRules.isNotEmpty() || book.archivedTemplates.isNotEmpty())) {
-            AlertNote("旧版多条件警报和模板已停用，原配置已保留。", modifier = Modifier.padding(12.dp))
+            AlertNote("已停用不再支持的旧警报和模板，原配置已保留。", modifier = Modifier.padding(12.dp))
         }
         if (rowCount == 0) {
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {

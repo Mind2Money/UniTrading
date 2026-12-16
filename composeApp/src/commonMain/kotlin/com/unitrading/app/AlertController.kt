@@ -2,6 +2,8 @@ package com.unitrading.app
 
 import com.unitrading.broker.*
 import com.unitrading.chart.drawing.Drawing
+import com.unitrading.chart.pine.MAX_SECURITY_FRAMES
+import com.unitrading.chart.pine.PineSecurityPending
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
@@ -29,7 +31,8 @@ internal data class AlertBook(val rules: List<AlertRule> = emptyList(), val hist
 private const val ALERTS_KEY = "local-alerts-v1"
 private val alertJson = Json { ignoreUnknownKeys = true }
 // Keep the original objects out of the live model. Ignoring unknown fields alone would
-// turn an old group into a live alert on its first condition, including when applying a template.
+// turn an old group into a live alert on its first condition. Removed FVG modes also need
+// separating before enum decoding, otherwise they make the entire book unreadable.
 private fun readAlertBook(text: String): AlertBook {
     val root = alertJson.parseToJsonElement(text).jsonObject
     val fields = root.toMutableMap()
@@ -38,7 +41,8 @@ private fun readAlertBook(text: String): AlertBook {
         val (legacy, single) = rows.partition { row ->
             val rule = if (key == "templates") row.jsonObject.getValue("rule") else row
             val extra = rule.jsonObject["additional"]
-            extra != null && (extra !is JsonArray || extra.isNotEmpty())
+            val mode = (rule.jsonObject["signal"] as? JsonObject)?.get("mode")?.jsonPrimitive?.contentOrNull
+            mode == "GAP_ENTER" || mode == "GAP_FILL" || extra != null && (extra !is JsonArray || extra.isNotEmpty())
         }
         if (legacy.isNotEmpty()) {
             fields[key] = JsonArray(single)
@@ -68,8 +72,8 @@ private fun AlertBook.interruptPending() = copy(history = history.map { event ->
 })
 private class Cursor(val contract: String, val drawing: Drawing?, val fallback: Boolean,
     val restoredThrough: Long?, val quotes: AlertQuoteClock = AlertQuoteClock(),
-    val evaluator: AlertEvaluator = AlertEvaluator(), val monitor: RuleMonitor = RuleMonitor(),
-    val evaluation: Mutex = Mutex())
+    val evaluator: AlertEvaluator = AlertEvaluator(), var monitor: RuleMonitor = RuleMonitor(),
+    val evaluation: Mutex = Mutex(), var warming: Boolean = false)
 
 /** One terminal-wide owner of chart and alert subscriptions, independent of individual chart lifetimes. */
 internal class AlertController(
@@ -86,6 +90,7 @@ internal class AlertController(
     private val demand = MutableStateFlow<ChartDemand?>(null)
     private val seriesDemand = MutableStateFlow<SeriesDemand?>(null)
     private val cursors = mutableMapOf<String, Cursor>()
+    private val pineFrames = MutableStateFlow<Map<String, Set<Timeframe>>>(emptyMap())
     private val openWindows = mutableMapOf<String, Long>()
     private var activeFeeds = emptyList<BrokerPlugin>()
     private val queues = AlertChannel.entries.associateWith { Channel<Delivery>(MAX_PENDING) }
@@ -204,6 +209,7 @@ internal class AlertController(
         watchdog.forget(id)
         openWindows.remove(id)
         cursors.remove(id)
+        if (id in pineFrames.value) pineFrames.value = pineFrames.value - id
         status.value = status.value - id
         health.value = health.value - id
     }
@@ -315,7 +321,7 @@ internal class AlertController(
             consumed = true
             data.copy(rules = data.rules.map {
                 if (it.id == rule.id) it.copy(enabled = rule.frequency != AlertFrequency.ONCE,
-                    firedAt = sample.time, firedBar = sample.bar, firedKey = sample.key, firedOrdinal = sample.ordinal,
+                    firedAt = sample.time, firedBar = sample.bar, firedOrdinal = sample.ordinal,
                     scriptOnceBar = if (sample.scriptOnce) sample.bar else it.scriptOnceBar) else it
             }, history = (listOf(record) + data.history).take(100))
         }
@@ -348,6 +354,37 @@ internal class AlertController(
             availability(rule.id, "等待行情")
         }
         return true
+    }
+
+    // Pine resolves timeframe inputs and expressions at runtime. Keep requests with the rule, not
+    // the chart. A missing series must warm up silently, even if its first quote arrives much later.
+    private suspend fun observeIndicator(rule: AlertRule, cursor: Cursor, spec: Instrument, time: Long,
+        price: Long, live: Boolean, ordinal: Long, calculations: AlertCalculations,
+        history: (Timeframe) -> List<Candle>): MonitorResult {
+        val bars = history(rule.frame)
+        val waiting = MonitorResult(emptyList(), false, false)
+        var frames = pineFrames.value[rule.id].orEmpty()
+        var deliver = live && !cursor.warming
+        while (true) {
+            val feeds = if (frames.isEmpty()) emptyMap() else frames.associateWith { history(it) }
+            if (feeds.values.any { it.isEmpty() }) {
+                if (!cursor.warming) cursor.monitor = RuleMonitor()
+                cursor.warming = true
+                return waiting
+            }
+            try {
+                return withContext(Dispatchers.Default) {
+                    cursor.monitor.observe(rule, spec, bars, time, price, deliver, ordinal, calculations, feeds)
+                }.also { cursor.warming = !it.ready && rule.signal?.mode == SignalMode.PINE }
+            } catch (pending: PineSecurityPending) {
+                if (cursors[rule.id] !== cursor) return waiting
+                require(pending.symbol == null && frames.size < MAX_SECURITY_FRAMES && pending.frame !in frames)
+                frames = frames + pending.frame
+                pineFrames.value = pineFrames.value + (rule.id to frames)
+                cursor.monitor = RuleMonitor()
+                deliver = false
+            }
+        }
     }
 
     internal suspend fun inspect(feed: BrokerPlugin, market: MarketSnapshot, event: QuoteEvent? = null, onlyId: String? = null,
@@ -412,9 +449,8 @@ internal class AlertController(
             if (rule.signal != null) {
                 val result = try {
                     cursor.evaluation.withLock {
-                        val bars = batches.getOrPut(rule.symbol to rule.frame) { feed.history(rule.symbol, rule.frame) }
-                        withContext(Dispatchers.Default) {
-                            cursor.monitor.observe(rule, spec, bars, time, price, live, ordinal, calculations)
+                        observeIndicator(rule, cursor, spec, time, price, live, ordinal, calculations) { frame ->
+                            batches.getOrPut(rule.symbol to frame) { feed.history(rule.symbol, frame) }
                         }
                     }
                 } catch (cancel: CancellationException) { throw cancel }
@@ -504,10 +540,10 @@ internal class AlertController(
                 delay(minOf(5_000L, 60_000L - clock().mod(60_000L)))
             }
         }
-        val requests = combine(state.map { it.rules }.distinctUntilChanged(), time) { rules, now ->
+        val requests = combine(state.map { it.rules }.distinctUntilChanged(), time, pineFrames) { rules, now, frames ->
             rules.filter { it.monitoring(now) }.groupBy { it.feed }.mapValues { (_, rows) ->
                 AlertDemand(rows.map { it.symbol }.toSet(), rows.filter { it.signal != null || it.drawing != null }
-                    .map { it.symbol to it.frame }.toSet())
+                    .flatMap { rule -> (frames[rule.id].orEmpty() + rule.frame).map { rule.symbol to it } }.toSet())
             }
         }.distinctUntilChanged()
         try {
@@ -566,6 +602,7 @@ internal class AlertController(
             watchdog.clear()
             openWindows.clear()
             cursors.clear()
+            pineFrames.value = emptyMap()
             status.value = emptyMap()
             health.value = emptyMap()
         }

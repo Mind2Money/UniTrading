@@ -37,7 +37,7 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 请输入有效时间，如 09:30|Enter a valid time such as 09:30.
 开始和结束时间不能相同，全天请用 00:00 至 24:00|Use different start and end times. For a full day use 00:00 to 24:00.
 有效期内没有监控时段，请延长有效期或修改时段|No window before expiry. Extend the expiry or change the schedule.
-旧版多条件警报和模板已停用，原配置已保留。|Older multi-condition alerts and templates are inactive. Their original settings are preserved.
+已停用不再支持的旧警报和模板，原配置已保留。|Unsupported legacy alerts and templates are inactive. Their original settings are preserved.
 运行详情|Monitor details
 最后行情|Last quote
 最后计算|Last calculation
@@ -69,15 +69,13 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 模板已保存|Template saved
 存为模板|Save template
 脚本消息|Script message
-alert() · 动态消息|alert() · Dynamic message
+任意 alert() 函数调用|Any alert() function call
 默认按脚本频率发送。可用自定义消息中的脚本消息变量引用实时内容。|Uses the frequency in the script by default. Add the script message variable for dynamic text.
 价格与指标线|Price vs indicator
 两条均线|Two moving averages
 指标与数值|Indicator vs value
 两条指标线|Two indicator lines
 成交量与均量倍数|Volume vs average multiple
-进入 FVG|Enter FVG
-完全回补 FVG|Fill FVG
 Pine 条件|Pine condition
 等待指标数据|Waiting for bars
 指标暂不可用|Indicator unavailable
@@ -92,7 +90,6 @@ VWAP 需要使用日内周期|VWAP requires an intraday interval.
 对比周期|Other period
 阈值|Threshold
 前 N 根已收盘均量的倍数|Multiple of the last N closed bars' average volume
-监控最近一个尚未完全回补的三根 K 线缺口，每个缺口仅提醒一次。|Tracks the newest unfilled three-bar gap. Each gap alerts once.
 保存当前参数，使用该行情源的完整时段。切换品种或关闭图表后继续本机监控。|Uses saved inputs and all sessions. Local monitoring continues after switching symbols or closing the chart.
 指标值|Indicator value
 修改警报价格？|Change the alert price?

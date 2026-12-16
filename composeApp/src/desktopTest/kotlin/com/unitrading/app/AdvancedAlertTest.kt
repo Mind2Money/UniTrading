@@ -62,6 +62,34 @@ class AdvancedAlertTest {
         assertEquals(2, reads[Timeframe.M1])
     }
 
+    @Test fun oldGapRulesAndTemplatesArePreservedWithoutBreakingTheRestOfTheBook() = runBlocking {
+        val key = "local-alerts-v1"
+        val desk = desk()
+        assertTrue(desk.save(rule.copy(signal = ma)))
+        assertTrue(desk.saveTemplate(rule.copy(signal = ma)))
+        val raw = Json.parseToJsonElement(checkNotNull(store.read(key))).jsonObject
+        val original = raw.getValue("rules").jsonArray.single().jsonObject
+        val template = raw.getValue("templates").jsonArray.single()
+        fun retired(mode: String): JsonObject {
+            val signal = original.getValue("signal").jsonObject
+            return JsonObject(original + mapOf("id" to JsonPrimitive(mode),
+                "signal" to JsonObject(signal + ("mode" to JsonPrimitive(mode)))))
+        }
+        val old = listOf(retired("GAP_ENTER"), retired("GAP_FILL"))
+        val oldTemplate = buildJsonObject { put("id", "legacy"); put("rule", old.last()) }
+        store.write(key, JsonObject(raw + mapOf("rules" to JsonArray(old + original),
+            "templates" to JsonArray(listOf(template, oldTemplate)))).toString())
+        val restored = desk()
+        assertNull(restored.storageError.value)
+        assertEquals(rule.id, restored.book.value.rules.single().id)
+        assertEquals(1, restored.book.value.templates.size)
+        assertTrue(restored.pause(rule.id))
+        val again = desk().book.value
+        assertEquals(old, again.archivedRules)
+        assertEquals(oldTemplate, again.archivedTemplates.single())
+        assertTrue(again.history.isEmpty())
+    }
+
     @Test fun oldGroupsAndTemplatesAreArchivedWithoutActivatingTheirFirstCondition() = runBlocking {
         val key = "local-alerts-v1"
         val original = desk()
@@ -156,6 +184,59 @@ class AdvancedAlertTest {
         return rule.copy(signal = IndicatorSignal(IndicatorConfig("live", IndicatorKind.PINE, pineSource = source),
             pineIndex = -1), condition = AlertCondition.ABOVE)
     }
+    @Test fun customPineCatalogUsesChartInputsAndIgnoresCommentsAndTooltipExamples() = runBlocking {
+        val source = """
+            //@version=6
+            indicator("Levels")
+            tf = input.string("5", "Source")
+            value = request.security(syminfo.tickerid, tf, close)
+            alertcondition(close > value, message="Crossed", title="Upper")
+            if close < value
+                alert("Below", alert.freq_once_per_bar)
+        """.trimIndent()
+        val key = com.unitrading.chart.pine.compilePine(source).inputs.first().key
+        val config = IndicatorConfig("active", IndicatorKind.PINE, pineSource = source, pineInputs = mapOf(key to "15"))
+        val library = listOf(SavedPineIndicator("dup", "Levels", source),
+            SavedPineIndicator("only", "Saved", source.replace("Levels", "Saved")))
+        val options = pineAlertChoices(listOf(config), library)
+        assertEquals(listOf("Levels", "Saved"), options.map { it.title })
+        assertTrue(options.first().dynamic)
+        assertEquals(listOf("Upper" to "Crossed"), options.first().conditions)
+        assertEquals(config, options.first().firstSignal().config)
+        assertFalse(hasDynamicAlerts("""// alert("test")
+            input.bool(true, "Any alert() function call")"""))
+        assertFalse(supportsAlertScript("""request.security("OTHER", "5", close)"""))
+        assertFalse(supportsAlertScript("""import user/library/1"""))
+    }
+
+    @Test fun oncePerBarSkipsBaselineAndSurvivesASecondaryFeedWarmup() = runBlocking {
+        val desk = desk()
+        val baseRule = dynamic("freq_once_per_bar")
+        val signal = checkNotNull(baseRule.signal)
+        val src = checkNotNull(signal.config.pineSource).replace("plot(close)",
+            """[previous, highNow] = request.security(syminfo.tickerid, "5", [close[1], high], lookahead=barmerge.lookahead_on)
+plot(previous)""")
+        val config = signal.config.copy(pineSource = src)
+        val monitored = baseRule.copy(signal = signal.copy(config = config))
+        assertTrue(desk.save(monitored))
+        var ready = false
+        val plugin = object : BrokerPlugin by feed {
+            override fun history(symbol: String, timeframe: Timeframe) =
+                if (timeframe == Timeframe.M5 && !ready) emptyList() else feed.history(symbol, timeframe)
+        }
+        suspend fun step(offset: Long, value: Long) = desk.inspect(plugin, market(value, offset))
+        step(1, 550100)
+        assertEquals("等待指标数据", desk.status.value[rule.id])
+        ready = true
+        step(2, 550125)
+        step(3, 550150)
+        assertTrue(desk.book.value.history.isEmpty())
+        step(60001, 550175)
+        step(60002, 550200)
+        assertEquals(1, desk.book.value.history.size)
+        assertEquals("监控中", desk.status.value[rule.id])
+    }
+
     @Test fun dynamicPineAllUsesLiveValuesWithoutHistoricalOrSyntheticCloseCalls() = runBlocking {
         val desk = desk()
         assertTrue(desk.save(dynamic("freq_all")))

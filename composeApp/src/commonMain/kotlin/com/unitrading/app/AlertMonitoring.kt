@@ -69,12 +69,13 @@ internal class RuleMonitor {
     private var dynamic: DynamicPineMonitor? = null
 
     fun observe(rule: AlertRule, spec: Instrument, bars: List<Candle>, time: Long, price: Long,
-        live: Boolean, ordinal: Long, calculations: AlertCalculations): MonitorResult {
+        live: Boolean, ordinal: Long, calculations: AlertCalculations,
+        feeds: Map<Timeframe, List<Candle>> = emptyMap()): MonitorResult {
         if (rule.signal?.dynamic == true) {
             val monitor = dynamic ?: DynamicPineMonitor().also { dynamic = it }
-            return monitor.observe(rule, spec, bars, time, price, live, ordinal, calculations)
+            return monitor.observe(rule, spec, bars, time, price, live, ordinal, calculations, feeds)
         }
-        val match = single.observe(rule, spec, bars, time, price, live, ordinal, calculations)
+        val match = single.observe(rule, spec, bars, time, price, live, ordinal, calculations, feeds)
         return MonitorResult(listOfNotNull(match), single.ready, single.evaluated)
     }
 }
@@ -82,16 +83,17 @@ internal class RuleMonitor {
 /** Runtime returns data only. This monitor is the only consumer of live script messages.
  * No historical callback is ever replayed. A close belongs to the final tick actually observed. */
 private class DynamicPineMonitor {
-    private var session: PineRealtimeSession? = null
+    private var session: PineAlertSession? = null
     private var closed = emptyList<Candle>()
     private var forming: Candle? = null
     private var last: AlertSample? = null
     private var priorCalls = emptyList<PineAlertCall>()
+    private var priorFeeds = emptyMap<Timeframe, List<Candle>>()
     private var onceBar: Long? = null
 
     fun observe(rule: AlertRule, spec: Instrument, history: List<Candle>, time: Long, price: Long,
-        live: Boolean, ordinal: Long, calculations: AlertCalculations): MonitorResult {
-        val config = checkNotNull(rule.signal).config
+        live: Boolean, ordinal: Long, calculations: AlertCalculations,
+        feeds: Map<Timeframe, List<Candle>> = emptyMap()): MonitorResult {
         val width = rule.frame.millis
         val bar = time.floorDiv(width) * width
         val previous = forming
@@ -101,14 +103,7 @@ private class DynamicPineMonitor {
             closed = history.takeLast(4097).filter { it.timeMs < bar }.takeLast(4096)
             if (closed.isEmpty()) return MonitorResult(emptyList(), false, false)
         }
-        val interpreter = session ?: run {
-            val source = checkNotNull(config.pineSource)
-            require(supportsAlertScript(source) && hasDynamicAlerts(source))
-            val script = calculations.compile(source)
-            require(!script.usesFootprint && !script.usesChartViewport &&
-                (script.declaredTimeframe == null || script.declaredTimeframe == PineResolution.fromChart(rule.frame)))
-            PineRealtimeSession(script, spec, rule.frame, 0xFF363A45.toInt(), -1, config.pineInputs).also { session = it }
-        }
+        val interpreter = session ?: PineAlertSession(rule, spec, calculations).also { session = it }
         val hits = mutableListOf<AlertSample>()
         fun record(calls: List<PineAlertCall>, tick: AlertSample, confirmed: Boolean) {
             if (!tick.live || !confirmed && rule.frequency == AlertFrequency.CLOSE) return
@@ -137,8 +132,8 @@ private class DynamicPineMonitor {
             }
         }
         if (!gap && previous != null && previous.timeMs != bar) {
-            val result = interpreter.update(closed + previous, realtime = true, lastConfirmed = true)
             val tick = checkNotNull(last)
+            val result = interpreter.update(closed + previous, tick.time, true, priorFeeds)
             // An all-frequency call on the final update and a close-only call may share a timestamp.
             record(result?.alertCalls.orEmpty(), tick.copy(ordinal = tick.ordinal + 1), true)
             closed = (closed + previous).takeLast(4096)
@@ -150,9 +145,12 @@ private class DynamicPineMonitor {
                 volume = latest?.volume ?: it.volume)
         }
         val tick = AlertSample(time, price, AlertBounds(price.toDouble()), bar, live = live && !gap, ordinal = ordinal)
-        val calls = interpreter.update(closed + candle, realtime = true, lastConfirmed = false)?.alertCalls.orEmpty()
+        val calls = interpreter.update(closed + candle, time, false, feeds)?.alertCalls.orEmpty()
+        // A signal already true when arming or reconnecting is not a fresh once-per-bar call.
+        if (!tick.live && rule.frequency != AlertFrequency.CLOSE && calls.any { it.frequency == "freq_once_per_bar" }) onceBar = bar
         record(calls, tick, false)
         priorCalls = calls
+        priorFeeds = feeds
         last = tick
         forming = candle
         return MonitorResult(hits, true, true)

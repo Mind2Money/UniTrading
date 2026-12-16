@@ -48,11 +48,11 @@ internal data class AlertRule(
     val channels: Set<AlertChannel> = setOf(AlertChannel.POPUP, AlertChannel.SOUND),
     val tone: AlertTone = AlertTone.CHIME, val template: String = "",
     val enabled: Boolean = true, val firedAt: Long? = null, val firedBar: Long? = null,
-    val signal: IndicatorSignal? = null, val firedKey: Long? = null,
+    val signal: IndicatorSignal? = null,
     val firedOrdinal: Long = 0, val scriptOnceBar: Long? = null,
     val schedule: AlertSchedule? = null,
 ) {
-    fun fresh(id: String = alertId()) = copy(id = id, firedAt = null, firedBar = null, firedKey = null,
+    fun fresh(id: String = alertId()) = copy(id = id, firedAt = null, firedBar = null,
         firedOrdinal = 0, scriptOnceBar = null, expires = null, enabled = true)
     fun active(now: Long) = enabled && (expires == null || now < expires)
     // Enabled levels stay visible and editable on the chart between monitoring windows.
@@ -103,18 +103,17 @@ internal fun Drawing.alertBounds(time: Long, frame: Timeframe, bars: List<Candle
 }
 
 internal data class AlertSample(val time: Long, val price: Long, val bounds: AlertBounds, val bar: Long,
-    val value: Double = price.toDouble(), val key: Long? = null, val live: Boolean = true,
+    val value: Double = price.toDouble(), val live: Boolean = true,
     val ordinal: Long = 0, val scriptText: String? = null, val scriptOnce: Boolean = false)
 internal fun alertTime(ms: Long) = Instant.fromEpochMilliseconds(ms).toLocalDateTime(TimeZone.currentSystemDefault())
     .toString().replace('T', ' ').take(19)
 
 internal fun AlertRule.message(sample: AlertSample): String {
     fun price(value: Double) = signal?.formatted(value, decimals) ?: formatFixed(value.roundToLong(), decimals)
-    val threshold = if (condition.zone || signal?.gap == true) "${price(sample.bounds.low)} – ${price(sample.bounds.high)}" else price(sample.bounds.low)
+    val threshold = if (condition.zone) "${price(sample.bounds.low)} – ${price(sample.bounds.high)}" else price(sample.bounds.low)
     val detail = when {
         signal == null -> "{{condition}} {{alert_price}}"
         signal.mode == SignalMode.PINE -> signal.description
-        signal.gap -> "${signal.description} · {{alert_price}}"
         else -> "${signal.description} · {{value}} {{condition}} {{alert_price}}"
     }
     return template.ifBlank { sample.scriptText ?: "{{ticker}} · {{interval}} · $detail\n{{close}} · {{time}}" }
@@ -178,6 +177,5 @@ internal fun AlertRule.canFire(sample: AlertSample): Boolean {
     if (firedAt != null && (sample.time < firedAt || sample.time == firedAt && sample.ordinal <= firedOrdinal ||
             sample.time - firedAt < cooldownSeconds * 1000L)) return false
     if ((frequency == AlertFrequency.CLOSE || frequency == AlertFrequency.BAR) && firedBar != null && sample.bar <= firedBar) return false
-    if (sample.key != null && firedKey == sample.key) return false
     return true
 }

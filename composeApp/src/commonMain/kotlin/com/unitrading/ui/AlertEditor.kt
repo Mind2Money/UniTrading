@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun AlertEditor(controller: AlertController, initial: AlertRule, player: TradeSoundPlayer, onSaved: () -> Unit, cancel: () -> Unit,
-    pine: List<Pair<String, String>> = emptyList()) {
+    choices: List<PineAlertChoice>, pine: List<Pair<String, String>> = emptyList()) {
     val scope = rememberCoroutineScope()
     var rule by remember(initial.id) { mutableStateOf(initial) }
     var schedule by remember(initial.id) { mutableStateOf(AlertScheduleDraft.from(initial.schedule)) }
@@ -48,7 +48,7 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
         val next = rule.copy(name = rule.name.trim(), price = low ?: initial.price,
             upper = if (linked == null && rule.signal == null && rule.condition.zone) parseFixed(upper, rule.decimals) else null,
             cooldownSeconds = if (rule.frequency == AlertFrequency.ONCE) 0 else cooldown.toIntOrNull() ?: -1,
-            expires = end, firedAt = null, firedBar = null, firedKey = null, enabled = true,
+            expires = end, firedAt = null, firedBar = null, enabled = true,
             firedOrdinal = 0, scriptOnceBar = null, schedule = schedule.value())
         next.validation()?.let { error = it; return }
         if (end != null && next.schedule != null && next.schedule.currentOrNext(alertNow()).start >= end) {
@@ -87,7 +87,7 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
                 rule = rule.copy(name = it.take(80))
             }
             if (rule.signal != null) {
-                AlertSignalFields(rule, initial, pine) { rule = it; error = null }
+                AlertSignalFields(rule, initial, choices, pine) { rule = it; error = null }
             } else {
                 AlertSelect("价格来源", "alert-source", rule.source, AlertPrice.entries, { it.label }) { rule = rule.copy(source = it) }
                 val choices = AlertCondition.entries.filter { linked == null || it.zone == (linked.tool == DrawingTool.RECTANGLE) }

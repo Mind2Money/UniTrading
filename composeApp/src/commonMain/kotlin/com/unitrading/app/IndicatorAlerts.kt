@@ -9,7 +9,7 @@ import kotlin.math.roundToLong
 
 internal enum class SignalMode(val label: String) {
     PRICE("价格与指标线"), PAIR("两条均线"), LEVEL("指标与数值"), LINES("两条指标线"),
-    VOLUME("成交量与均量倍数"), GAP_ENTER("进入 FVG"), GAP_FILL("完全回补 FVG"), PINE("Pine 条件")
+    VOLUME("成交量与均量倍数"), PINE("Pine 条件")
 }
 
 internal fun IndicatorKind.signalModes(): List<SignalMode> = when (this) {
@@ -36,11 +36,9 @@ internal data class IndicatorSignal(
     val pineIndex: Int = 0, val pineTitle: String = "",
 ) {
     val dynamic get() = mode == SignalMode.PINE && pineIndex == -1
-    val gap get() = mode == SignalMode.GAP_ENTER || mode == SignalMode.GAP_FILL
-    val fixedCondition get() = gap || mode == SignalMode.PINE
+    val fixedCondition get() = mode == SignalMode.PINE
     val defaultCondition get() = when (mode) {
-        SignalMode.VOLUME, SignalMode.PINE, SignalMode.GAP_FILL -> AlertCondition.ABOVE
-        SignalMode.GAP_ENTER -> AlertCondition.ENTER
+        SignalMode.VOLUME, SignalMode.PINE -> AlertCondition.ABOVE
         else -> AlertCondition.CROSS
     }
     val description: String get() {
@@ -53,15 +51,13 @@ internal data class IndicatorSignal(
             SignalMode.LEVEL -> "${config.label} · $name / ${formatParam(level)}"
             SignalMode.LINES -> "${config.label} · $name / ${kind.lines.getOrNull(other)?.name.orEmpty()}"
             SignalMode.VOLUME -> "VOL / MA($period) × ${formatParam(level)}"
-            SignalMode.PINE -> if (dynamic) "Pine · alert()" else "Pine · ${pineTitle.ifBlank { "#${pineIndex + 1}" }}"
-            else -> mode.label
+            SignalMode.PINE -> "${config.indicatorTitle()} · " + if (dynamic) "alert()" else pineTitle.ifBlank { "#${pineIndex + 1}" }
         }
     }
 
     fun valid(condition: AlertCondition): Boolean {
         try { config.validate() } catch (_: IllegalArgumentException) { return false }
         if (fixedCondition && condition != defaultCondition || !fixedCondition && condition.zone) return false
-        if (gap) return true
         val kind = config.kind
         if (mode !in kind.signalModes() || !level.isFinite() || period !in 1..MAX_INDICATOR_PERIOD) return false
         if (mode == SignalMode.PINE) return !config.pineSource.isNullOrBlank() && (pineIndex >= 0 || dynamic && hasDynamicAlerts(config.pineSource))
@@ -75,33 +71,8 @@ internal data class IndicatorSignal(
         }
     }
     fun formatted(value: Double, decimals: Int): String =
-        if (gap || config.kind.priceUnits && mode != SignalMode.PINE) formatFixed(value.roundToLong(), decimals)
+        if (config.kind.priceUnits && mode != SignalMode.PINE) formatFixed(value.roundToLong(), decimals)
         else formatParam(value)
-}
-
-internal fun hasDynamicAlerts(source: String): Boolean {
-    val code = source.replace(Regex("""//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""), " ")
-    return Regex("""\balert\s*\(""").containsMatchIn(code)
-}
-
-internal fun supportsAlertScript(source: String) =
-    !Regex("""\brequest\s*\.|\bimport\s+""").containsMatchIn(source.lineSequence().joinToString("\n") { it.substringBefore("//") })
-
-private data class Gap(val time: Long, val bullish: Boolean, val near: Long, val far: Long)
-
-/** Newest unfilled three-bar gap. Only completed bars form zones. */
-private fun latestGap(bars: List<Candle>): Gap? {
-    var low = Long.MAX_VALUE
-    var high = Long.MIN_VALUE
-    for (i in bars.lastIndex downTo 2) {
-        val left = bars[i - 2]
-        val right = bars[i]
-        if (right.low > left.high && low > left.high) return Gap(right.timeMs, true, right.low, left.high)
-        if (right.high < left.low && high < left.low) return Gap(right.timeMs, false, right.high, left.low)
-        low = minOf(low, right.low)
-        high = maxOf(high, right.high)
-    }
-    return null
 }
 
 /** Per-rule, sequential state. Freeze the warm-up prefix. A chart backfill cannot rewrite a live comparison.
@@ -113,17 +84,17 @@ internal class IndicatorMonitor {
     private var previousTick = 0L
     private var previousLive = false
     private var previousOrdinal = 0L
+    private var previousFeeds = emptyMap<Timeframe, List<Candle>>()
     var evaluated = false
         private set
-    private var pine: PineRealtimeSession? = null
+    private var pine: PineAlertSession? = null
     private val evaluator = AlertEvaluator()
-    private var gap: Gap? = null
-    private var lastPrice: Long? = null
     var ready = false
         private set
 
     fun observe(rule: AlertRule, spec: Instrument, history: List<Candle>, time: Long, price: Long, live: Boolean = true,
-        ordinal: Long = 0, calculations: AlertCalculations = AlertCalculations()): AlertSample? {
+        ordinal: Long = 0, calculations: AlertCalculations = AlertCalculations(),
+        feeds: Map<Timeframe, List<Candle>> = emptyMap()): AlertSample? {
         evaluated = false
         val signal = checkNotNull(rule.signal)
         val width = rule.frame.millis
@@ -138,7 +109,6 @@ internal class IndicatorMonitor {
             pine = null
             evaluator.reset()
             ready = false
-            lastPrice = null
         }
         val prior = if (newBar) null else previous
         val latest = history.lastOrNull()?.takeIf { it.timeMs == bar }
@@ -150,7 +120,7 @@ internal class IndicatorMonitor {
         var hit: AlertSample? = null
         if (newBar && !fresh && closed != null) {
             val finished = checkNotNull(previous)
-            if (confirm) hit = evaluate(rule, spec, finished, previousTick, true, previousLive, previousOrdinal, calculations)
+            if (confirm) hit = evaluate(rule, spec, finished, previousTick, true, previousLive, previousOrdinal, calculations, previousFeeds)
             closed = (closed.orEmpty() + finished).takeLast(MAX_BARS)
         }
         if (closed == null || !ready && history.size > closed.orEmpty().size) {
@@ -162,23 +132,22 @@ internal class IndicatorMonitor {
                 evaluator.reset()
             }
         }
-        if (signal.gap && (prior == null || !ready)) gap = latestGap(closed.orEmpty())
         forming = current
         previousTick = time
         previousLive = live && !fresh
         previousOrdinal = ordinal
-        if (!confirm) return evaluate(rule, spec, current, time, false, previousLive, ordinal, calculations)
+        previousFeeds = feeds
+        if (!confirm) return evaluate(rule, spec, current, time, false, previousLive, ordinal, calculations, feeds)
         if ((previous == null || fresh) && !evaluated) ready = true
         return hit
     }
 
     private fun evaluate(rule: AlertRule, spec: Instrument, current: Candle, time: Long, confirmed: Boolean,
-        live: Boolean, ordinal: Long, calculations: AlertCalculations): AlertSample? {
+        live: Boolean, ordinal: Long, calculations: AlertCalculations,
+        feeds: Map<Timeframe, List<Candle>>): AlertSample? {
         val prefix = closed.orEmpty()
         evaluated = true
         val price = current.close
-        val previousPrice = lastPrice
-        lastPrice = price
         fun test(value: Double, threshold: Double, high: Double = threshold): AlertSample? {
             ready = value.isFinite() && threshold.isFinite()
             if (!ready) { evaluator.reset(); return null }
@@ -191,34 +160,11 @@ internal class IndicatorMonitor {
         val bars = prefix + current
         when (signal.mode) {
             SignalMode.PINE -> {
-                val session = pine ?: run {
-                    val source = checkNotNull(config.pineSource)
-                    require(supportsAlertScript(source))
-                    val script = calculations.compile(source)
-                    require(!script.usesFootprint && !script.usesChartViewport &&
-                        (script.declaredTimeframe == null || script.declaredTimeframe == PineResolution.fromChart(rule.frame)))
-                    PineRealtimeSession(script, spec, rule.frame, 0xFF363A45.toInt(), -1, config.pineInputs)
-                        .also { pine = it }
-                }
-                val result = session.update(bars, realtime = true, lastConfirmed = confirmed)
+                val session = pine ?: PineAlertSession(rule, spec, calculations).also { pine = it }
+                val result = session.update(bars, time, confirmed, feeds)
                 val alert = result?.alerts?.getOrNull(signal.pineIndex)
                 require(alert != null && alert.title == signal.pineTitle)
                 return test(if (alert.values.lastOrNull() == true) 1.0 else 0.0, 0.5)
-            }
-            SignalMode.GAP_ENTER, SignalMode.GAP_FILL -> {
-                ready = prefix.size >= 3
-                val observation = AlertSample(time, price, AlertBounds(price.toDouble()), current.timeMs,
-                    live = live, ordinal = ordinal)
-                val zone = gap ?: return null
-                val low = minOf(zone.near, zone.far)
-                val high = maxOf(zone.near, zone.far)
-                val filled = if (zone.bullish) price <= zone.far else price >= zone.far
-                if (filled) gap = null
-                val matches = if (signal.mode == SignalMode.GAP_FILL) filled else
-                    price in low..high && previousPrice != null && previousPrice !in low..high
-                if (!matches || previousPrice == null) return null
-                val sample = observation.copy(bounds = AlertBounds(low.toDouble(), high.toDouble()), key = zone.time)
-                return sample.takeIf { rule.canFire(it) }
             }
             SignalMode.VOLUME -> {
                 val values = prefix.takeLast(signal.period).mapNotNull { it.volume?.takeIf { v -> v >= 0 } }
@@ -234,7 +180,6 @@ internal class IndicatorMonitor {
                     SignalMode.LINES -> test(selected, lines[signal.other].values.last())
                     SignalMode.PAIR -> test(selected, calculations.lines(rule, config.copy(params = mapOf("period" to signal.period.toDouble())),
                         bars).first().values.last())
-                    else -> error("Unknown indicator comparison")
                 }
             }
         }

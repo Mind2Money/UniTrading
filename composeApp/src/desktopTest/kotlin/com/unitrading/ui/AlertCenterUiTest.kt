@@ -268,6 +268,37 @@ class AlertCenterUiTest {
         assertTrue(broker.placed.isEmpty())
     }
 
+    @Test fun newIndicatorAlertOffersCustomPineWithoutASeparateGapTab() {
+        val config = IndicatorConfig("custom", IndicatorKind.PINE, pineSource = """
+            //@version=6
+            indicator("Signal assistant", overlay=true)
+            tf = input.string("60", "Source")
+            [prior, limit] = request.security(syminfo.tickerid, tf, [time[1], high[1]], lookahead=barmerge.lookahead_on)
+            if close > limit
+                alert("New signal", alert.freq_once_per_bar)
+        """.trimIndent())
+        runBlocking { assertTrue(runtime.indicators.apply(IndicatorSettings(listOf(config)))) }
+        show()
+        node("indicator-row-custom").performMouseInput { moveTo(center) }
+        node("indicator-row-alert-custom").assertIsEnabled()
+        tap("open-alerts")
+        tap("alert-new")
+        node("alert-type-0").assertExists()
+        node("alert-type-2").assertDoesNotExist()
+        tap("alert-type-1")
+        tap("alert-kind")
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("alert-kind-pine-0").fetchSemanticsNodes().isNotEmpty() }
+        tap("alert-kind-pine-0")
+        node("alert-pine").assertExists()
+        tap("alert-save")
+        waitForRule()
+        val rule = list().single()
+        assertEquals(config, rule.signal?.config)
+        assertTrue(rule.signal?.dynamic == true)
+        assertEquals(AlertFrequency.EVERY, rule.frequency)
+        assertTrue(broker.placed.isEmpty())
+    }
+
     @Test fun dynamicPineIsAvailableFromLegendWithoutANamedCondition() {
         val config = IndicatorConfig("calls", IndicatorKind.PINE, pineSource = """
             //@version=6

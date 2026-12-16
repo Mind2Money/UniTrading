@@ -33,20 +33,17 @@ internal fun AlertRule.withSignal(next: IndicatorSignal?, message: String? = nul
 
 @Composable
 internal fun AlertTypePicker(rule: AlertRule, initial: AlertRule, change: (AlertRule) -> Unit) {
-    val selected = when { rule.signal == null -> 0; rule.signal.gap -> 2; else -> 1 }
+    val selected = if (rule.signal == null) 0 else 1
     Row(Modifier.fillMaxWidth().clip(AlertShape).background(alertFill).padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        listOf("价格", "指标", "FVG").forEachIndexed { index, title ->
+        listOf("价格", "指标").forEachIndexed { index, title ->
             val active = index == selected
             Box(Modifier.weight(1f).height(34.dp).clip(AlertShape)
                 .then(if (active) Modifier.background(TradingColors.Accent.copy(alpha = .15f)) else Modifier)
                 .testTag("alert-type-$index").selectable(active, role = Role.Tab) {
                     if (!active) {
-                        val next = when (index) {
-                            0 -> null
-                            1 -> initial.signal?.takeUnless { it.gap } ?: IndicatorSignal(IndicatorConfig("alert", IndicatorKind.EXPMA))
-                            else -> IndicatorSignal(IndicatorConfig("gap", IndicatorKind.MA), SignalMode.GAP_ENTER)
-                        }
+                        val next = if (index == 0) null else initial.signal
+                            ?: IndicatorSignal(IndicatorConfig("alert", IndicatorKind.EXPMA))
                         change(rule.withSignal(next, initial.template.takeIf { next?.mode == SignalMode.PINE }))
                     }
                 }, contentAlignment = Alignment.Center) {
@@ -66,40 +63,65 @@ private fun SignalNumber(label: String, tag: String, value: Double, modifier: Mo
 }
 
 @Composable
-internal fun AlertSignalFields(rule: AlertRule, initial: AlertRule, pine: List<Pair<String, String>>, change: (AlertRule) -> Unit) {
+internal fun AlertSignalFields(rule: AlertRule, initial: AlertRule, choices: List<PineAlertChoice>,
+    fromLegend: List<Pair<String, String>>, change: (AlertRule) -> Unit) {
     val s = checkNotNull(rule.signal)
     val config = s.config
     val kind = config.kind
     fun update(next: IndicatorSignal) = change(rule.withSignal(next))
-    val modes = if (s.gap) listOf(SignalMode.GAP_ENTER, SignalMode.GAP_FILL) else kind.signalModes()
+    val modes = kind.signalModes()
+    // Keep an edited rule's original snapshot selectable even after the chart indicator was removed.
+    val options = remember(choices, initial.signal, fromLegend) {
+        val saved = initial.signal?.takeIf { it.mode == SignalMode.PINE }
+        val available = choices.toMutableList()
+        if (saved != null) {
+            val old = available.firstOrNull { it.config == saved.config }
+            if (old == null || fromLegend.isNotEmpty()) {
+                available.remove(old)
+                available.add(0, PineAlertChoice(saved.config, saved.config.indicatorTitle(), fromLegend,
+                    hasDynamicAlerts(saved.config.pineSource.orEmpty())))
+            }
+        }
+        available.mapIndexed { index, choice -> "pine-$index" to choice }.toMap()
+    }
+    val current = options.entries.firstOrNull { it.value.config == config }
+    val kinds = IndicatorKind.entries.filter { it != IndicatorKind.PINE }.associateBy { it.name }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (!s.gap && kind != IndicatorKind.PINE) {
-            AlertSelect("指标", "alert-kind", kind, IndicatorKind.entries.filter { it != IndicatorKind.PINE },
-                { if (it == IndicatorKind.EXPMA) "EMA · EXPMA" else it.label }, Modifier.weight(1f)) { selected ->
-                update(initial.signal?.takeIf { !it.gap && it.config.kind == selected }
-                    ?: IndicatorSignal(IndicatorConfig("alert", selected)))
+        AlertSelect("指标", "alert-kind", current?.key ?: kind.name, options.keys.toList() + kinds.keys,
+            { key ->
+                val item = options[key]
+                when {
+                    item != null -> "Pine · ${item.title}"
+                    key == IndicatorKind.EXPMA.name -> "EMA · EXPMA"
+                    else -> kinds[key]?.label ?: config.indicatorTitle()
+                }
+            }, Modifier.weight(1f)) { selected ->
+            val choice = options[selected]
+            when {
+                choice == null -> {
+                    val next = kinds.getValue(selected)
+                    update(initial.signal?.takeIf { it.config.kind == next } ?: IndicatorSignal(IndicatorConfig("alert", next)))
+                }
+                choice.config == config -> Unit
+                choice.config == initial.signal?.config -> change(rule.withSignal(initial.signal, initial.template))
+                else -> change(rule.withSignal(choice.firstSignal(), choice.conditions.firstOrNull()?.second.orEmpty()))
             }
         }
         AlertSelect("周期", "alert-frame", rule.frame, (listOf(initial.frame) + Timeframe.presets).distinct(),
             { it.label }, Modifier.weight(1f)) { change(rule.copy(frame = it)) }
-        if (s.gap) AlertSelect("触发条件", "alert-mode", s.mode, modes, { it.label }, Modifier.weight(1f)) {
-            update(s.copy(mode = it))
-        }
-    }
-    if (s.gap) {
-        AlertNote("监控最近一个尚未完全回补的三根 K 线缺口，每个缺口仅提醒一次。")
-        return
     }
     if (kind == IndicatorKind.PINE) {
-        val dynamic = remember(config.pineSource) { hasDynamicAlerts(config.pineSource.orEmpty()) }
+        val pine = current?.value?.conditions.orEmpty()
+        val dynamic = current?.value?.dynamic ?: s.dynamic
         val original = initial.signal?.takeIf { it.config.pineSource == config.pineSource && it.pineIndex >= 0 }
-        val options = (pine.indices.toList() + (if (dynamic) listOf(-1) else emptyList()) +
+        val indices = (pine.indices.toList() + (if (dynamic) listOf(-1) else emptyList()) +
             listOfNotNull(original?.pineIndex, s.pineIndex)).distinct()
-        AlertSelect("Pine 条件", "alert-pine", s.pineIndex, options,
-            { i -> if (i == -1) "alert() · 动态消息" else
+        AlertSelect("Pine 条件", "alert-pine", s.pineIndex, indices,
+            { i -> if (i == -1) "任意 alert() 函数调用" else
                 (pine.getOrNull(i)?.first ?: original?.takeIf { it.pineIndex == i }?.pineTitle ?: s.pineTitle)
                     .ifBlank { "#${i+1}" } },
-            enabled = options.size > 1) { index ->
+            enabled = indices.size > 1) { index ->
+            if (index == s.pineIndex) return@AlertSelect
             val (title, message) = pine.getOrNull(index)
                 ?: original?.takeIf { it.pineIndex == index }?.let { it.pineTitle to initial.template } ?: ("" to "")
             change(rule.withSignal(s.copy(pineIndex = index, pineTitle = title), message))

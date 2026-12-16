@@ -2065,7 +2065,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 // Everything a trade or a chart can ask for in a dialog; it opens in the window the user is working in.
                 val tradeDialogs: @Composable () -> Unit = {
-                alertEntry?.let { AlertCenter(runtime.alerts, it, player) { alertEntry = null } }
+                alertEntry?.let { entry ->
+                    val indicators by runtime.indicatorsForChart(entry.chart).settings.collectAsState()
+                    AlertCenter(runtime.alerts, entry, player, indicators.indicators, indicatorLibrarySettings.scripts) {
+                        alertEntry = null
+                    }
+                }
                 if (showIndicators) key(indicatorChartId) {
                     val controller = runtime.indicatorsForChart(indicatorChartId)
                     val edit = editingIndicator
