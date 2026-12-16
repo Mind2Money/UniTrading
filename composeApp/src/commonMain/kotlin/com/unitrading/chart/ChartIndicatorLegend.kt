@@ -85,14 +85,18 @@ private fun ChartIndicatorLegend(configs: List<IndicatorConfig>, computed: List<
     val scheme = MaterialTheme.colorScheme
     val controlWidth = if (touch) 42.dp else 32.dp
     val rowHeight = if (touch) 42.dp else 24.dp
-    val controls = Modifier.size(controlWidth, rowHeight)
+    // Leave a little room for Material's icon centering at fractional desktop scales.
+    // A clipped final pixel makes it impossible to scroll the button fully into view.
+    val controls = Modifier.size(controlWidth, if (touch) rowHeight else 20.dp)
     val valueStyle = MaterialTheme.typography.labelMedium.onChart()
     val hintStyle = MaterialTheme.typography.labelSmall.onChart()
     val revealOnHover = LocalChartPlatform.current == ChartPlatform.DESKTOP
     val actionCount = listOfNotNull(chrome.onIndicatorVisibility, chrome.onEditIndicator, chrome.onDeleteIndicator, chrome.onIndicatorAlert).size
     var touchedRow by remember { mutableStateOf<String?>(null) }
     val computedById = remember(computed) { computed.groupBy { it.config.id } }
-    Column(modifier.testTag("indicator-legend-list").verticalScroll(rememberScrollState())) {
+    // Keep the original outer spacing around the stack, only tightening the gaps between rows.
+    Column(modifier.testTag("indicator-legend-list").verticalScroll(rememberScrollState())
+        .padding(vertical = if (touch) 0.dp else 4.dp)) {
         for (config in configs) key(config.id) {
             val interaction = remember { MutableInteractionSource() }
             val hovered by interaction.collectIsHoveredAsState()
