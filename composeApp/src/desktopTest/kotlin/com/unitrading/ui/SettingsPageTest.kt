@@ -50,6 +50,9 @@ class SettingsPageTest {
             compose.onNodeWithTag("nav-3").performClick()
             compose.onNodeWithTag("settings-font-STANDARD").assertDoesNotExist()
             compose.onNodeWithTag("settings-nav-SETTINGS_RISK").assertDoesNotExist()
+            compose.onNodeWithTag("edit-account-order-limits").performScrollTo().performClick()
+            compose.onNodeWithText("最大持仓（张，留空不限）", useUnmergedTree = true).assertExists()
+            compose.onNodeWithTag("cancel-account-order-limits").performClick()
             compose.onNodeWithTag("edit-account-brackets").performScrollTo().performClick()
             compose.onNodeWithTag("risk-account-context").assertDoesNotExist()
             val top = compose.onNodeWithTag("account-bracket-loss").fetchSemanticsNode().boundsInRoot

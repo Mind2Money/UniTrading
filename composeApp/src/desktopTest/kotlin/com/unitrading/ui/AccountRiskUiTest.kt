@@ -493,7 +493,10 @@ class AccountRiskUiTest {
         val risk = AccountRiskController(MemorySnapshotStore())
         setContent { TradingTheme { AccountOrderLimitSettings(risk, broker, broker.accounts.first(), busy = false) } }
         onNodeWithTag("edit-account-order-limits").performClick()
-        onNodeWithText("最大持仓（张，留空不限）", useUnmergedTree = true).assertExists()
+        onNodeWithTag("account-max-lots").assertContentDescriptionEquals("最大持仓")
+        val inLimit = hasAnyAncestor(hasTestTag("account-max-lots"))
+        onNode(hasText("张") and inLimit, useUnmergedTree = true).assertExists()
+        onNode(hasText("留空不限") and inLimit, useUnmergedTree = true).assertExists()
         onNodeWithTag("account-max-lots").performTextInput("2.5")
         onNodeWithTag("save-account-order-limits").assertIsNotEnabled()
         onNodeWithTag("account-max-lots").performTextReplacement("3")
@@ -515,9 +518,11 @@ class AccountRiskUiTest {
         onNodeWithTag("edit-account-order-limits").assertTextContains("最大 3 张", substring = true).performClick()
         val field = onNodeWithTag("account-max-lots")
         assertEquals("3", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
-        onNodeWithText("最大持仓（张，留空不限）", useUnmergedTree = true).assertExists()
+        field.assertContentDescriptionEquals("最大持仓")
+        onNode(hasText("张") and hasAnyAncestor(hasTestTag("account-max-lots")), useUnmergedTree = true).assertExists()
         runOnIdle { broker.catalog.value = BrokerCatalog(broker.source.instruments, broker.accounts) }
-        onNodeWithText("最大持仓（张，留空不限）", useUnmergedTree = true).assertExists()
+        field.assertContentDescriptionEquals("最大持仓")
+        onNode(hasText("张") and hasAnyAncestor(hasTestTag("account-max-lots")), useUnmergedTree = true).assertExists()
         field.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Error))
         onNodeWithTag("save-account-order-limits").assertIsEnabled().performClick()
         waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("account-order-limits-editor").fetchSemanticsNodes().isEmpty() }
