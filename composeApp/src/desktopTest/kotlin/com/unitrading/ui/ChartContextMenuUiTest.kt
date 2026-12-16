@@ -231,7 +231,7 @@ class ChartContextMenuUiTest {
         compose.runOnIdle { runtime.drawings.addHorizontalLine(com.unitrading.chart.drawing.DrawingPoint(broker.time - 60_000, 548_500.0)) }
         rightClick(549_000)
         compose.onNodeWithTag("plot-objects").performScrollTo().performClick()
-        fun treeItem(label: String) = compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("chart-object-tree")))
+        fun treeItem(label: String) = compose.onNode(hasContentDescription(label) and hasAnyAncestor(hasTestTag("chart-object-tree")))
         treeItem("隐藏").performClick()
         compose.waitForIdle()
         assertTrue(runtime.drawings.drawings.single().hidden)
@@ -289,7 +289,7 @@ class ChartContextMenuUiTest {
         compose.onNodeWithTag("object-layer-menu-$drawing").performScrollTo().performClick()
         compose.onNodeWithTag("object-layer-back-$drawing").performClick()
         compose.waitUntil(5_000) { (runtime.objectLayersForChart("main").forSymbol(runtime.drawings.symbol)[drawing] ?: 0) < 0 }
-        compose.onNode(hasText("关闭") and hasAnyAncestor(hasTestTag("chart-object-tree"))).performClick()
+        compose.onNode(hasContentDescription("关闭") and hasAnyAncestor(hasTestTag("chart-object-tree"))).performClick()
         rightClick(548_500)
         compose.onNodeWithTag("drawing-menu-order").performClick()
         compose.onNodeWithTag("drawing-menu-front").performClick()

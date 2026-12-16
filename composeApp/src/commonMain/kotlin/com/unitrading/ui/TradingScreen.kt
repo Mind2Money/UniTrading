@@ -2986,7 +2986,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 ActivityLogPage("$loginName · $accountName", account.events,
                                     onBack = { showActivity = false }, modifier = Modifier.weight(1f).fillMaxWidth())
                             } else SettingsPage(runtime, plugin, accountId, market, busy,
-                                ::chooseBroker, ::chooseAccount, onTheme = { showTheme = true },
+                                ::chooseBroker, ::chooseAccount,
                                 onActivity = { showActivity = true }, onConnect = { showConnection = true }, onDisconnect = ::disconnectCurrent,
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
                                 modifier = Modifier.weight(1f).fillMaxWidth(), onConnectRithmic = connectRithmic,
@@ -3009,17 +3009,24 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     }
                 }
                 if (desktop && showSettings) {
-                    Dialog(onDismissRequest = { if (showActivity) showActivity = false else showSettings = false },
+                    val navigation = remember { SettingsNavigation() }
+                    Dialog(onDismissRequest = {
+                        when {
+                            showActivity -> showActivity = false
+                            navigation.detail != null -> navigation.back()
+                            else -> showSettings = false
+                        }
+                    },
                         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
                         SettingsDialogSurface(tablet, observedHeight) {
                             if (showActivity) {
                                 ActivityLogPage("$loginName · $accountName", account.events,
                                     onBack = { showActivity = false }, modifier = Modifier.fillMaxSize())
                             } else SettingsPage(runtime, plugin, accountId, market, busy,
-                                ::chooseBroker, ::chooseAccount, onTheme = { showTheme = true },
+                                ::chooseBroker, ::chooseAccount,
                                 onActivity = { showActivity = true }, onConnect = { showConnection = true }, onDisconnect = ::disconnectCurrent,
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
-                                modifier = Modifier.fillMaxWidth(), onClose = { showSettings = false }, onConnectRithmic = connectRithmic,
+                                modifier = Modifier.fillMaxWidth(), navigation = navigation, onClose = { showSettings = false }, onConnectRithmic = connectRithmic,
                                 onConnectHyperprop = { showHyperpropConnection = true },
                                 onChooseHyperpropSource = if (plugin is HyperpropChartBroker) ({ if (!accountOperationPending()) { pendingHyperpropAccount = null; showHyperpropSource = true } }) else null, updates = updates,
                                 showOrderLayout = !nativeDesktop && !tablet, phone = phoneScreen, showChartSessionControls = !desktopStyle || !splitAvailable,

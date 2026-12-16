@@ -1835,7 +1835,7 @@ fun TradingChart(
                 drawingLayer?.let { DrawingChartOverlays(it, compact && !chrome.tabletCompactAxis, chrome.showDrawingFavorites,
                     onObjects = { showObjectTree = true }, onPositionOrder = chrome.onDrawingPositionOrder, onAlert = chrome.onDrawingAlert,
                     showToolbarToggle = (compact && !chrome.tabletCompactAxis) || (chrome.tabletCompactAxis && chrome.showDrawingToolbarToggle)) }
-                if (showObjectTree && chrome.drawings != null) ChartObjectsDialog(chrome.drawings, chrome.allIndicators ?: indicators,
+                if (showObjectTree && chrome.drawings != null) ChartObjectsDialog(instrument, chrome.drawings, chrome.allIndicators ?: indicators,
                     objectLayers, chrome.onIndicatorChanges, { showObjectTree = false }, phone = chrome.phoneContextMenu,
                     pineLibraries = chrome.pineLibraries)
                 if (showTemplates && chrome.templates != null && chrome.onApplyTemplate != null) ChartTemplatesDialog(chrome.templates,

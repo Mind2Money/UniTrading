@@ -1448,6 +1448,13 @@ s/步|s/step
 提交时按最新报价复核风险|Risk is checked at the latest price
 提交时按最新报价重算自动止损止盈|Cash-based SL/TP is recalculated on submission
 搜索|Search
+搜索时区|Search time zones
+没有匹配的时区|No matching time zones
+恢复默认|Reset
+交易与盈亏|Trading and P&L
+搜索绘图或指标|Search drawings or indicators
+没有匹配的对象|No matching objects
+当前没有绘图或指标|No drawings or indicators yet
 搜索公司或系统|Search firm or system
 搜索失败|Search failed
 搜索指标|Search indicators

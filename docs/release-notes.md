@@ -1,5 +1,17 @@
 # Unreleased
 
+## 简体中文
+
+- 设置里的外观、时区、交易时段、下单界面和缓存管理可在原窗口内打开，返回时保留分类和滚动位置。图表时区支持搜索。
+- 在色板上点选、拖动调色或输入 HEX 色值，即可预览 K 线和盈亏配色。可单独恢复某一项颜色，保存后应用。
+- 实时图表和回放的对象树支持折叠分组，按名称、绘图备注或起点价格查找对象。可在同一行切换显示、锁定绘图、调整层级和删除对象。
+
+## English
+
+- Edit appearance, time zone, chart session, order layout and cache settings in the same window. Going back restores the category and scroll position. Chart time zones are searchable.
+- Pick a swatch, drag to fine-tune a color or enter a hex value to preview candles and P&L. Reset individual colors and save to apply.
+- Search the live and replay object trees by name, drawing note or starting price. Collapse groups, toggle visibility, lock drawings, change layer order or delete items from each row.
+
 # v1.9.4
 
 ## 简体中文

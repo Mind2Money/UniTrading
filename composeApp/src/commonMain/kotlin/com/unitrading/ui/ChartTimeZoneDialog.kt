@@ -18,18 +18,23 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun ChartTimeZoneDialog(title: String, selected: ChartTimeZone, atMs: Long?, tag: String,
-    onDismiss: () -> Unit, regionsFirst: Boolean = false, onSelect: suspend (ChartTimeZone) -> Boolean) {
+    onDismiss: () -> Unit, regionsFirst: Boolean = false, navigation: SettingsNavigation? = null,
+    onSelect: suspend (ChartTimeZone) -> Boolean) {
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
     var saveFailed by remember { mutableStateOf(false) }
     val (regions, offsets) = remember { ChartTimeZone.entries.partition { it.fixedOffsetHours == null } }
     val groups = listOf("整数 UTC 时区" to offsets, "地区时区（按当地规则）" to regions)
-    AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        title = { Text(title) },
-        text = { Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup().testTag("$tag-options")) {
+    var query by remember { mutableStateOf("") }
+    val language = LocalLanguage.current
+    val options: @Composable () -> Unit = {
+        Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup().testTag("$tag-options")) {
             if (saveFailed) Text("时区保存失败，请重试。", color = MaterialTheme.colorScheme.error)
-            for ((heading, zones) in if (regionsFirst) groups.asReversed() else groups) {
+            var matches = 0
+            for ((heading, all) in if (regionsFirst) groups.asReversed() else groups) {
+                val zones = all.filter { language.render(it.labelAt(atMs)).contains(query.trim(), ignoreCase = true) }
+                if (zones.isEmpty()) continue
+                matches += zones.size
                 Text(heading, style = MaterialTheme.typography.labelMedium, color = TradingColors.Muted)
                 for (zone in zones) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
@@ -52,7 +57,18 @@ internal fun ChartTimeZoneDialog(title: String, selected: ChartTimeZone, atMs: L
                     }
                 }
             }
-        } },
+            if (matches == 0) Text("没有匹配的时区", color = TradingColors.Muted)
+        }
+    }
+    if (navigation != null) SettingsPane(title, navigation, !saving, scroll = false) {
+        Column(Modifier.weight(1f).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            PanelSearch(query, "搜索时区", "$tag-search") { query = it }
+            key(query) { options() }
+        }
+    } else AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text(title) },
+        text = options,
         confirmButton = { TextButton(onDismiss, enabled = !saving) { Text("关闭") } },
     )
 }

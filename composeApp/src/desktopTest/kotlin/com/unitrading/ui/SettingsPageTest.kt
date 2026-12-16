@@ -63,7 +63,7 @@ class SettingsPageTest {
         val secondTdv = ChartBroker("tradovate-live-other")
         val runtime = TradingRuntime(MemorySnapshotStore(), additionalPlugins = listOf(rim, tdv, secondTdv))
         compose.setContent { TradingTheme {
-            SettingsPage(runtime, rim, "", rim.market.value, false, onBroker = {}, onAccount = {}, onTheme = {},
+            SettingsPage(runtime, rim, "", rim.market.value, false, onBroker = {}, onAccount = {},
                 onActivity = {}, onConnect = {}, onDisconnect = {}, onForgotten = {}, onSync = {}, onReset = {})
         } }
         compose.onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()

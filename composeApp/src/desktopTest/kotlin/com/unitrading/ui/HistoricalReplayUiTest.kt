@@ -307,10 +307,10 @@ class HistoricalReplayUiTest {
         val chartSize = chart.fetchSemanticsNode().size
         chart.performMouseInput { moveTo(Offset(chartSize.width * .7f, chartSize.height * .7f)); press(MouseButton.Secondary); release(MouseButton.Secondary) }
         compose.onNodeWithTag("plot-objects").performScrollTo().performClick()
-        compose.onNodeWithTag("object-indicator-visibility-replay-ma").performScrollTo().assertTextContains("隐藏").performClick()
-        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("object-indicator-visibility-replay-ma") and hasText("显示")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("object-indicator-visibility-replay-ma").performScrollTo().assertContentDescriptionEquals("隐藏").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("object-indicator-visibility-replay-ma") and hasContentDescription("显示")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("object-indicator-visibility-replay-ma").performClick()
-        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("object-indicator-visibility-replay-ma") and hasText("隐藏")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("object-indicator-visibility-replay-ma") and hasContentDescription("隐藏")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("object-layer-menu-indicator:replay-ma").performClick()
         compose.onNodeWithTag("object-layer-front-indicator:replay-ma").performClick()
         compose.onNodeWithTag("object-layer-menu-indicator:replay-ma").performClick()
@@ -334,7 +334,7 @@ class HistoricalReplayUiTest {
         chart.performMouseInput { moveTo(Offset(chartSize.width * .7f, chartSize.height * .75f)); press(MouseButton.Secondary); release(MouseButton.Secondary) }
         compose.onNodeWithTag("plot-objects").performScrollTo().performClick()
         compose.onNodeWithText("绘图 · 1").assertExists()
-        fun item(label: String) = compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("chart-object-tree")))
+        fun item(label: String) = compose.onNode(hasContentDescription(label) and hasAnyAncestor(hasTestTag("chart-object-tree")))
         item("隐藏").performClick()
         item("显示").assertExists().performClick()
         item("删除").performClick()
