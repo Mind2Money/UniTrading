@@ -11,6 +11,8 @@ import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowState
 import org.junit.Test
+import java.awt.Insets
+import java.awt.Rectangle
 import java.awt.Robot
 import java.awt.event.InputEvent
 import java.util.concurrent.CopyOnWriteArrayList
@@ -22,9 +24,21 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class WindowsTitleBarUiTest {
+    @Test fun workAreaKeepsTaskbarsOnAnyEdgeAndSecondaryDisplayOrigins() {
+        val screen = Rectangle(-1920, -120, 1920, 1080)
+        assertEquals(Rectangle(-1920, -120, 1920, 1032), windowWorkArea(screen, Insets(0, 0, 48, 0)))
+        assertEquals(Rectangle(-1920, -80, 1920, 1040), windowWorkArea(screen, Insets(40, 0, 0, 0)))
+        assertEquals(Rectangle(-1848, -120, 1848, 1080), windowWorkArea(screen, Insets(0, 72, 0, 0)))
+        assertEquals(Rectangle(-1920, -120, 1848, 1080), windowWorkArea(screen, Insets(0, 0, 0, 72)))
+        assertEquals(Rectangle(1920, 0, 1536, 824),
+            windowWorkArea(Rectangle(1920, 0, 1536, 864), Insets(0, 0, 40, 0)))
+        assertEquals(screen, windowWorkArea(screen, Insets(0, 0, 0, 0)))
+        assertEquals(null, windowWorkArea(screen, Insets(0, 0, 1080, 0)))
+    }
+
     @Test fun windowButtonsMinimizeMaximizeRestoreAndRequestClose() = runDesktopComposeUiTest(width = 1100, height = 700) {
         lateinit var frame: ComposeWindow
-        runOnIdle { frame = ComposeWindow() }
+        runOnIdle { frame = ComposeWindow().apply { isUndecorated = true } }
         val scope = object : FrameWindowScope { override val window: ComposeWindow = frame }
         val state = WindowState()
         val closed = mutableStateOf(false)
@@ -34,8 +48,14 @@ class WindowsTitleBarUiTest {
             assertTrue(state.isMinimized)
             onNodeWithTag("window-maximize").performClick()
             assertEquals(WindowPlacement.Maximized, state.placement)
+            runOnIdle {
+                val display = frame.graphicsConfiguration
+                val reserved = frame.toolkit.getScreenInsets(display)
+                assertEquals(windowWorkArea(display.bounds, reserved), frame.maximizedBounds)
+            }
             onNodeWithTag("window-maximize").performClick()
             assertEquals(WindowPlacement.Floating, state.placement)
+            runOnIdle { assertEquals(null, frame.maximizedBounds) }
             onNodeWithTag("window-close").performClick()
             assertTrue(closed.value)
         } finally { runOnIdle { frame.dispose() } }

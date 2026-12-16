@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
 import kotlin.random.Random
 import kotlin.time.Clock
 
@@ -23,10 +23,33 @@ internal data class AlertRecord(val id: String, val ruleId: String, val title: S
 
 @Serializable
 internal data class AlertBook(val rules: List<AlertRule> = emptyList(), val history: List<AlertRecord> = emptyList(),
-    val templates: List<AlertPreset> = emptyList())
+    val templates: List<AlertPreset> = emptyList(),
+    val archivedRules: List<JsonObject> = emptyList(), val archivedTemplates: List<JsonObject> = emptyList())
 
 private const val ALERTS_KEY = "local-alerts-v1"
 private val alertJson = Json { ignoreUnknownKeys = true }
+// Keep the original objects out of the live model. Ignoring unknown fields alone would
+// turn an old group into a live alert on its first condition, including when applying a template.
+private fun readAlertBook(text: String): AlertBook {
+    val root = alertJson.parseToJsonElement(text).jsonObject
+    val fields = root.toMutableMap()
+    fun separate(key: String, archive: String) {
+        val rows = root[key]?.jsonArray ?: return
+        val (legacy, single) = rows.partition { row ->
+            val rule = if (key == "templates") row.jsonObject.getValue("rule") else row
+            val extra = rule.jsonObject["additional"]
+            extra != null && (extra !is JsonArray || extra.isNotEmpty())
+        }
+        if (legacy.isNotEmpty()) {
+            fields[key] = JsonArray(single)
+            fields[archive] = JsonArray(root[archive]?.jsonArray.orEmpty() + legacy)
+        }
+    }
+    separate("rules", "archivedRules")
+    separate("templates", "archivedTemplates")
+    return alertJson.decodeFromJsonElement<AlertBook>(JsonObject(fields))
+}
+
 private data class ChartDemand(val feed: BrokerPlugin, val symbols: Set<String>)
 private typealias AlertSeries = Pair<String, Timeframe>
 private data class SeriesDemand(val feed: BrokerPlugin, val series: List<AlertSeries>, val extended: Set<AlertSeries>,
@@ -56,7 +79,7 @@ internal class AlertController(
     private var unreadable = false
     val storageError = MutableStateFlow<String?>(null)
     private val state = MutableStateFlow(try {
-        val saved = store.read(ALERTS_KEY)?.let { alertJson.decodeFromString<AlertBook>(it) } ?: AlertBook()
+        val saved = store.read(ALERTS_KEY)?.let(::readAlertBook) ?: AlertBook()
         require(saved.rules.all { it.validation() == null } && saved.rules.distinctBy { it.id }.size == saved.rules.size)
         saved.copy(history = saved.history.map { event -> event.copy(results = event.results.mapValues {
             if (it.value == "待发送") "发送中断" else it.value
@@ -213,11 +236,8 @@ internal class AlertController(
     private suspend fun fire(rule: AlertRule, sample: AlertSample, contract: String) {
         val message = rule.message(sample)
         val event = AlertEnvelope(alertId(), rule.name, message, rule.symbol, sample.time,
-            formatFixed(sample.price, rule.decimals), when {
-                rule.combined -> rule.logic.name
-                rule.signal?.dynamic == true -> "PINE_ALERT"
-                else -> rule.condition.name
-            }, rule.fastest.seconds)
+            formatFixed(sample.price, rule.decimals),
+            if (rule.signal?.dynamic == true) "PINE_ALERT" else rule.condition.name, rule.frame.seconds)
         val record = AlertRecord(event.id, rule.id, rule.name, message, sample.time, rule.channels.associateWith { "待发送" },
             rule.feed, rule.symbol, sample.price, rule.decimals, contract)
         // Commit one-shot consumption and the journal entry together, before any irreversible delivery.
@@ -228,7 +248,6 @@ internal class AlertController(
             data.copy(rules = data.rules.map {
                 if (it.id == rule.id) it.copy(enabled = rule.frequency != AlertFrequency.ONCE,
                     firedAt = sample.time, firedBar = sample.bar, firedKey = sample.key, firedOrdinal = sample.ordinal,
-                    firedGaps = it.firedGaps + sample.gaps,
                     scriptOnceBar = if (sample.scriptOnce) sample.bar else it.scriptOnceBar) else it
             }, history = (listOf(record) + data.history).take(100))
         }
@@ -241,7 +260,7 @@ internal class AlertController(
 
     private fun availability(id: String, label: String) {
         if (status.value[id] != label) status.value = status.value + (id to label)
-        if (label !in listOf("监控中", "等待指标数据", "部分条件待数据")) cursors.remove(id)
+        if (label !in listOf("监控中", "等待指标数据")) cursors.remove(id)
     }
 
     internal suspend fun inspect(feed: BrokerPlugin, market: MarketSnapshot, event: QuoteEvent? = null, onlyId: String? = null,
@@ -251,7 +270,7 @@ internal class AlertController(
         val batches = mutableMapOf<AlertSeries, List<Candle>>()
         val calculations = AlertCalculations()
         for (rule in state.value.rules) {
-            if (indicators != null && rule.needsMonitor != indicators) continue
+            if (indicators != null && (rule.signal != null) != indicators) continue
             if (onlyId != null && rule.id != onlyId) continue
             if (rule.feed != feed.descriptor.id || !rule.active(now)) continue
             val spec = specs.firstOrNull { it.symbol == rule.symbol }
@@ -292,14 +311,12 @@ internal class AlertController(
                 Cursor(key, drawing, fallback, rule.firedAt, current.quotes).also { cursors[rule.id] = it } else current
             val live = previous === cursor && event?.snapshot != true && cursor.restoredThrough?.let { time > it } != false
             val latest = AlertHealth(time, now, oldHealth?.calculated, ignored = oldHealth?.ignored ?: 0)
-            if (rule.needsMonitor) {
+            if (rule.signal != null) {
                 val result = try {
                     cursor.evaluation.withLock {
-                        val histories = rule.frames.associateWith { frame ->
-                            batches.getOrPut(rule.symbol to frame) { feed.history(rule.symbol, frame) }
-                        }
+                        val bars = batches.getOrPut(rule.symbol to rule.frame) { feed.history(rule.symbol, rule.frame) }
                         withContext(Dispatchers.Default) {
-                            cursor.monitor.observe(rule, spec, histories, time, price, live, ordinal, calculations)
+                            cursor.monitor.observe(rule, spec, bars, time, price, live, ordinal, calculations)
                         }
                     }
                 } catch (cancel: CancellationException) { throw cancel }
@@ -314,12 +331,8 @@ internal class AlertController(
                 lastComputations = calculations.computations
                 lastReused = calculations.reused
                 health.value = health.value + (rule.id to latest.copy(
-                    calculated = if (result.calculated) clock() else latest.calculated, conditions = result.conditions))
-                availability(rule.id, when {
-                    !result.ready -> "等待指标数据"
-                    result.conditions.any { it == null } -> "部分条件待数据"
-                    else -> "监控中"
-                })
+                    calculated = if (result.calculated) clock() else latest.calculated))
+                availability(rule.id, if (result.ready) "监控中" else "等待指标数据")
                 for (hit in result.hits) {
                     if (cursors[rule.id] !== cursor) break
                     val activeRule = state.value.rules.firstOrNull { it.id == rule.id } ?: break
@@ -338,7 +351,7 @@ internal class AlertController(
     }
 
     private suspend fun monitorFeed(feed: BrokerPlugin, indicators: Boolean) {
-        fun seed() = state.value.rules.filter { it.feed == feed.descriptor.id && it.needsMonitor == indicators }
+        fun seed() = state.value.rules.filter { it.feed == feed.descriptor.id && (it.signal != null) == indicators }
             .forEach { availability(it.id, "等待行情") }
         val events = feed.quoteEvents
         if (events == null) {
@@ -362,8 +375,8 @@ internal class AlertController(
         val time = flow { while (true) { emit(clock()); delay(5_000) } }
         val requests = combine(state.map { it.rules }.distinctUntilChanged(), time) { rules, now ->
             rules.filter { it.active(now) }.groupBy { it.feed }.mapValues { (_, rows) ->
-                AlertDemand(rows.map { it.symbol }.toSet(), rows.filter { it.needsMonitor || it.drawing != null }
-                    .flatMap { row -> row.frames.map { frame -> row.symbol to frame } }.toSet())
+                AlertDemand(rows.map { it.symbol }.toSet(), rows.filter { it.signal != null || it.drawing != null }
+                    .map { it.symbol to it.frame }.toSet())
             }
         }.distinctUntilChanged()
         try {

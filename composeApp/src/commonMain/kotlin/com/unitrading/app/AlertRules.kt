@@ -49,15 +49,10 @@ internal data class AlertRule(
     val tone: AlertTone = AlertTone.CHIME, val template: String = "",
     val enabled: Boolean = true, val firedAt: Long? = null, val firedBar: Long? = null,
     val signal: IndicatorSignal? = null, val firedKey: Long? = null,
-    val logic: AlertLogic = AlertLogic.ALL, val additional: List<AlertClause> = emptyList(),
-    val firedOrdinal: Long = 0, val scriptOnceBar: Long? = null, val firedGaps: Map<Int, Long> = emptyMap(),
+    val firedOrdinal: Long = 0, val scriptOnceBar: Long? = null,
 ) {
-    val combined get() = additional.isNotEmpty()
-    val needsMonitor get() = combined || signal != null
-    val frames get() = (listOf(frame) + additional.map { it.frame }).distinct()
-    val fastest get() = frames.minBy { it.seconds }
     fun fresh(id: String = alertId()) = copy(id = id, firedAt = null, firedBar = null, firedKey = null,
-        firedOrdinal = 0, scriptOnceBar = null, firedGaps = emptyMap(), expires = null, enabled = true)
+        firedOrdinal = 0, scriptOnceBar = null, expires = null, enabled = true)
     fun active(now: Long) = enabled && (expires == null || now < expires)
     fun validation(): String? = when {
         name.isBlank() || name.length > 80 || name.any { it < ' ' } -> "请输入有效的警报名称"
@@ -67,9 +62,6 @@ internal data class AlertRule(
         signal == null && drawing == null && (price % tick != 0L || (condition.zone && (upper == null || upper <= price || upper % tick != 0L))) ->
             "请检查最小跳动单位和区间上下限"
         drawing != null && (drawing.tool == DrawingTool.RECTANGLE) != condition.zone -> "绘图条件不匹配"
-        combined && (drawing != null || signal?.dynamic == true || additional.any {
-            it.signal?.dynamic == true || it.asRule(this).validation() != null
-        }) -> "请检查组合条件"
         channels.isEmpty() -> "请至少选择一种通知方式"
         cooldownSeconds !in 0..86400 || frequency == AlertFrequency.INTERVAL && cooldownSeconds == 0 -> "请检查冷却时间"
         template.length > 1000 -> "消息最多 1000 个字符"
@@ -109,8 +101,7 @@ internal fun Drawing.alertBounds(time: Long, frame: Timeframe, bars: List<Candle
 
 internal data class AlertSample(val time: Long, val price: Long, val bounds: AlertBounds, val bar: Long,
     val value: Double = price.toDouble(), val key: Long? = null, val live: Boolean = true,
-    val ordinal: Long = 0, val scriptText: String? = null, val scriptOnce: Boolean = false,
-    val matched: String? = null, val gaps: Map<Int, Long> = emptyMap())
+    val ordinal: Long = 0, val scriptText: String? = null, val scriptOnce: Boolean = false)
 internal fun alertTime(ms: Long) = Instant.fromEpochMilliseconds(ms).toLocalDateTime(TimeZone.currentSystemDefault())
     .toString().replace('T', ' ').take(19)
 
@@ -118,7 +109,6 @@ internal fun AlertRule.message(sample: AlertSample): String {
     fun price(value: Double) = signal?.formatted(value, decimals) ?: formatFixed(value.roundToLong(), decimals)
     val threshold = if (condition.zone || signal?.gap == true) "${price(sample.bounds.low)} – ${price(sample.bounds.high)}" else price(sample.bounds.low)
     val detail = when {
-        combined -> sample.matched.orEmpty()
         signal == null -> "{{condition}} {{alert_price}}"
         signal.mode == SignalMode.PINE -> signal.description
         signal.gap -> "${signal.description} · {{alert_price}}"
@@ -126,9 +116,8 @@ internal fun AlertRule.message(sample: AlertSample): String {
     }
     return template.ifBlank { sample.scriptText ?: "{{ticker}} · {{interval}} · $detail\n{{close}} · {{time}}" }
         .replace("{{message}}", sample.scriptText.orEmpty())
-        .replace("{{matched}}", sample.matched.orEmpty())
         .replace("{{value}}", price(sample.value))
-        .replace("{{ticker}}", symbol).replace("{{interval}}", fastest.label)
+        .replace("{{ticker}}", symbol).replace("{{interval}}", frame.label)
         .replace("{{condition}}", condition.label).replace("{{alert_price}}", threshold)
         .replace("{{close}}", formatFixed(sample.price, decimals)).replace("{{time}}", alertTime(sample.time))
 }

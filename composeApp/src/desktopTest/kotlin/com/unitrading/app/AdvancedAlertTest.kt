@@ -5,6 +5,7 @@ import com.unitrading.chart.*
 import com.unitrading.ui.OfflineOrderBroker
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class AdvancedAlertTest {
@@ -61,42 +62,41 @@ class AdvancedAlertTest {
         assertEquals(2, reads[Timeframe.M1])
     }
 
-    @Test fun slowerMovingAverageOnlyChangesAfterItsObservedClose() = runBlocking {
-        val desk = desk()
-        val slow = AlertClause(Timeframe.M5, AlertCondition.ABOVE, 0, signal = ma)
-        assertTrue(desk.save(rule.copy(additional = listOf(slow))))
-        desk.tick(1, 549900)
-        desk.tick(2, 550150)
-        desk.tick(3, 549900)
-        desk.tick(4, 550150)
-        // The forming 5m bar is currently below its average. Its previous close is still above.
-        assertEquals(2, desk.book.value.history.size)
-        desk.tick(59999, 549900)
-        for (i in 1..4) desk.tick(i * 60000L, 549900)
-        desk.tick(300000, 550200)
-        assertEquals(2, desk.book.value.history.size)
-        assertEquals(listOf(true, false), desk.health.value.getValue(rule.id).conditions)
-        assertEquals(setOf(Timeframe.M1, Timeframe.M5), reads.keys)
-    }
-
-    @Test fun andLevelsFireOnTransitionAndOrCoalescesSimultaneousEvents() = runBlocking {
-        val desk = desk()
-        val second = AlertClause(Timeframe.M1, AlertCondition.ABOVE, 550200)
-        desk.save(rule.copy(condition = AlertCondition.ABOVE, additional = listOf(second)))
-        desk.save(rule.copy(id = "any", logic = AlertLogic.ANY,
-            additional = listOf(second.copy(condition = AlertCondition.UP))))
-        listOf(549900L, 550250, 550275, 550300, 549950, 550325).forEachIndexed { i, price -> desk.tick(i.toLong(), price) }
-        assertEquals(2, desk.book.value.history.count { it.ruleId == "any" })
-        assertEquals(2, desk.book.value.history.count { it.ruleId == rule.id })
-        assertTrue(desk.book.value.history.any { " AND " in it.message })
-        assertTrue(desk.book.value.history.any { " OR " in it.message })
-        assertEquals(AlertLogic.ANY, desk().book.value.rules.first().logic)
+    @Test fun oldGroupsAndTemplatesAreArchivedWithoutActivatingTheirFirstCondition() = runBlocking {
+        val key = "local-alerts-v1"
+        val original = desk()
+        assertTrue(original.save(rule))
+        assertTrue(original.saveTemplate(rule))
+        original.tick(0, 549900)
+        original.tick(1, 550200)
+        val data = Json.parseToJsonElement(checkNotNull(store.read(key))).jsonObject
+        val simple = data.getValue("rules").jsonArray.single().jsonObject
+        val extra = JsonArray(listOf(buildJsonObject { put("price", 560000L) }))
+        val group = JsonObject(simple + mapOf("id" to JsonPrimitive("old"), "additional" to extra))
+        val oldTemplate = buildJsonObject { put("id", "template"); put("rule", group) }
+        val template = data.getValue("templates").jsonArray.single()
+        val legacy = JsonObject(data + mapOf(
+            "rules" to JsonArray(listOf(group, JsonObject(simple + ("additional" to JsonArray(emptyList()))))),
+            "templates" to JsonArray(listOf(oldTemplate, template))))
+        store.write(key, legacy.toString())
+        val restored = desk()
+        assertNull(restored.storageError.value)
+        assertEquals(rule.id, restored.book.value.rules.single().id)
+        assertEquals(rule.symbol, restored.book.value.templates.single().rule.symbol)
+        assertEquals(1, restored.book.value.history.size)
+        restored.tick(2, 549900)
+        restored.tick(3, 550200)
+        val saved = desk().book.value
+        assertEquals(listOf(rule.id, rule.id), saved.history.map { it.ruleId })
+        assertEquals(group, saved.archivedRules.single())
+        assertEquals(oldTemplate, saved.archivedTemplates.single())
+        assertEquals(1, saved.templates.size)
+        assertEquals(1, saved.rules.size)
     }
 
     @Test fun sameBarPolicyAndReconnectNeverBackfill() = runBlocking {
         val desk = desk()
-        val extra = AlertClause(Timeframe.M5, AlertCondition.ABOVE, 549900)
-        desk.save(rule.copy(additional = listOf(extra), frequency = AlertFrequency.BAR))
+        desk.save(rule.copy(frequency = AlertFrequency.BAR))
         desk.tick(1, 549900)
         desk.tick(2, 550200)
         desk.tick(3, 549900)
@@ -113,24 +113,32 @@ class AdvancedAlertTest {
         assertEquals(2, restored.book.value.history.size)
     }
 
-    @Test fun combinedSubscriptionLivesUntilLastRuleIsPaused() = runBlocking {
+    @Test fun independentIntervalsAreReleasedOnlyWhenTheirOwnAlertIsPaused() = runBlocking {
         withTimeout(6000) {
             val desk = desk()
             val other = base.other.symbol to Timeframe.M1
             val player = object : TradeSoundPlayer { override suspend fun play(resourcePath: String) {} }
             base.market.value = market(549900, 1)
             desk.chartSeries(feed, listOf(other), emptySet(), base.other.executionSymbol)
-            desk.save(rule.copy(additional = listOf(AlertClause(Timeframe.M5, AlertCondition.ABOVE, 549900),
-                AlertClause(Timeframe.M15, AlertCondition.ABOVE, 549900))))
+            desk.save(rule)
+            val frames = listOf(Timeframe.M1, Timeframe.M5, Timeframe.M15)
+            frames.forEach { frame ->
+                desk.save(rule.copy(id = frame.label, frame = frame, signal = ma))
+            }
             val task = launch { desk.run(BrokerRegistry(listOf(feed)), player) }
             try {
-                desk.status.first { it[rule.id] == "监控中" }
+                desk.status.first { status -> status[rule.id] == "监控中" && frames.all { status[it.label] == "监控中" } }
                 desk.clearChartSeries(feed)
                 while (base.watched.last().size != 3) delay(5)
                 assertEquals(setOf(Timeframe.M1, Timeframe.M5, Timeframe.M15), base.watched.last().map { it.second }.toSet())
                 base.market.value = market(550200, 2)
                 desk.popup.first { it != null }
                 desk.pause(rule.id)
+                desk.pause(Timeframe.M5.label)
+                while (base.watched.last().size != 2) delay(5)
+                assertEquals(setOf(Timeframe.M1, Timeframe.M15), base.watched.last().map { it.second }.toSet())
+                desk.pause(Timeframe.M1.label)
+                desk.pause(Timeframe.M15.label)
                 while (base.watched.last().isNotEmpty()) delay(5)
                 assertTrue(base.placed.isEmpty())
             } finally { task.cancelAndJoin() }
@@ -197,54 +205,12 @@ class AdvancedAlertTest {
         assertEquals(2, next.book.value.history.size)
     }
 
-    @Test fun crossingCanWaitForConfirmationOnlyInItsOwnBar() = runBlocking {
-        val desk = desk()
-        val confirmation = AlertClause(Timeframe.M1, AlertCondition.ABOVE, 550200)
-        desk.save(rule.copy(additional = listOf(confirmation)))
-        desk.tick(1, 549900)
-        desk.tick(2, 550125)
-        desk.tick(3, 550225)
-        desk.tick(4, 550125)
-        desk.tick(5, 550225)
-        assertEquals(1, desk.book.value.history.size)
-        desk.tick(6, 549900)
-        desk.tick(7, 550125)
-        desk.tick(60000, 550225)
-        assertEquals(1, desk.book.value.history.size)
-    }
-
-    @Test fun orDetectsEachNewLevelEvenWhileAnotherRemainsTrue() = runBlocking {
-        val desk = desk()
-        val second = AlertClause(Timeframe.M1, AlertCondition.ABOVE, 550200)
-        desk.save(rule.copy(condition = AlertCondition.ABOVE, logic = AlertLogic.ANY, additional = listOf(second)))
-        desk.tick(1, 549900)
-        desk.tick(2, 550125)
-        desk.tick(3, 550225)
-        desk.tick(4, 550250)
-        assertEquals(2, desk.book.value.history.size)
-    }
-
-    @Test fun aCombinedGapEntryRemainsConsumedAcrossRestart() = runBlocking {
-        val desk = desk()
-        val gap = AlertClause(Timeframe.M5, AlertCondition.ENTER, 0, signal = ma.copy(mode = SignalMode.GAP_ENTER))
-        assertTrue(desk.save(rule.copy(frame = Timeframe.M5, price = 560000, logic = AlertLogic.ANY, additional = listOf(gap))))
-        desk.tick(1, 550300)
-        desk.tick(2, 550150)
-        assertEquals(1, desk.book.value.history.size)
-        val next = desk()
-        next.tick(3, 550300)
-        next.tick(4, 550150)
-        assertEquals(1, next.book.value.history.size)
-    }
-
     @Test fun templatesRoundAtTheNewTickWithoutIntermediateTruncation() {
-        val preset = AlertPreset("test", rule.copy(price = 550125, additional = listOf(
-            AlertClause(Timeframe.M15, AlertCondition.ENTER, 550050, 550175))))
+        val preset = AlertPreset("test", rule.copy(price = 550125, condition = AlertCondition.ENTER, upper = 550175))
         val other = spec.copy(priceDecimals = 1, tickSize = 5)
         val next = preset.apply("test", other)
         assertEquals(55015L, next.price)
-        assertEquals(55005L, next.additional.single().price)
-        assertEquals(55020L, next.additional.single().upper)
+        assertEquals(55020L, next.upper)
         assertEquals(5501250L, preset.apply("test", spec.copy(priceDecimals = 3, tickSize = 125)).price)
         assertFailsWith<IllegalArgumentException> {
             AlertPreset("huge", rule.copy(price = Long.MAX_VALUE)).apply("test", other.copy(priceDecimals = 8))
@@ -253,7 +219,7 @@ class AdvancedAlertTest {
 
     @Test fun diagnosticsAndTemplateAreIndependentOfTheOriginal() = runBlocking {
         val desk = desk()
-        val source = rule.copy(additional = listOf(AlertClause(Timeframe.M5, AlertCondition.ABOVE, 549900)))
+        val source = rule.copy(frame = Timeframe.M5)
         desk.save(source)
         desk.tick(0, 549900)
         desk.tick(1, 550200)
@@ -270,7 +236,8 @@ class AdvancedAlertTest {
         assertEquals("alternate", next.feed)
         assertEquals(base.other.symbol, next.symbol)
         assertNull(next.firedAt)
-        assertEquals(source.additional, next.additional)
+        assertEquals(source.frame, next.frame)
+        assertEquals(source.condition, next.condition)
         assertTrue(restored.deleteTemplate(template.id))
         assertTrue(restored.book.value.templates.isEmpty())
         assertEquals(1, restored.book.value.rules.size)

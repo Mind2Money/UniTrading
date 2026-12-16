@@ -2,7 +2,8 @@
 
 ## 简体中文
 
-- 本地警报可按 AND 或 OR 组合多个条件，各条件独立选择周期。长周期只使用已确认收盘的结果。增加运行详情、静默行情提示、报价去重和相同指标计算复用。
+- Windows 主窗口和独立图表窗口点右上角最大化时使用当前显示器的工作区，留出任务栏位置。
+- 每条本地警报独立设置触发条件和周期，增加运行详情、行情静默提示、报价去重和相同指标计算复用。旧测试版的多条件警报和模板会停用并保留原配置。
 - 新增 Pine `alert()` 动态消息和脚本触发频率，支持复制警报、保存本地模板和跨品种套用。保存后才开始监控。
 - 新增本地指标、FVG 和单品种同周期 Pine v6 `alertcondition()` 警报。独立保留行情订阅和指标参数，切换品种、移除指标或关闭图表后继续监控。恢复连接后不补发历史信号。
 - 可拖动警报价签或固定价位虚线，确认后按最小跳动单位改价。右键或长按可暂停、复制或删除警报。点实时图表上的历史铃铛查看触发详情。
@@ -15,7 +16,8 @@
 
 ## English
 
-- Combine local alert conditions with AND or OR across independent intervals. Longer intervals use confirmed bars. Inspect per-condition status, detect silent feeds, filter duplicate quotes and reuse matching indicator calculations.
+- Maximizing the main window or a detached chart on Windows now respects the current monitor’s taskbar.
+- Set one condition and interval per local alert. Inspect monitor status, detect silent feeds, filter duplicate quotes and reuse matching indicator calculations. Multi-condition alerts and templates from earlier test builds are preserved but inactive.
 - Use dynamic Pine `alert()` messages and script frequencies. Duplicate alerts or apply local templates to another symbol for review before activation.
 - Added local indicator, FVG and same-symbol, same-interval Pine v6 `alertcondition()` alerts. Saved inputs and independent subscriptions keep alerts running when you change symbols, remove indicators or close charts. Reconnecting never replays historical signals.
 - Drag a fixed alert line or its bell label to preview and confirm a tick-aligned price. Right-click or hold to pause, duplicate or delete. Select a historical bell on a live chart to review a trigger.

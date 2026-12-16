@@ -150,6 +150,9 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
         }
         HorizontalDivider(color = alertBorder)
         controller.storageError.collectAsState().value?.let { AlertNote(it, true, Modifier.padding(12.dp)) }
+        if (!history && (book.archivedRules.isNotEmpty() || book.archivedTemplates.isNotEmpty())) {
+            AlertNote("旧版多条件警报和模板已停用，原配置已保留。", modifier = Modifier.padding(12.dp))
+        }
         if (rowCount == 0) {
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                 AlertEmptyState(history, compact = maxHeight < 280.dp, add)
@@ -190,8 +193,6 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                         !rule.enabled -> "已暂停"
                         else -> info?.state(detail, now) ?: detail
                     }
-                    val level = rule.signal?.description ?: rule.drawing?.let { language.render(it.tool.label) } ?: (formatFixed(rule.price, rule.decimals) +
-                        (rule.upper?.let { " – " + formatFixed(it, rule.decimals) } ?: ""))
                     Column(Modifier.fillMaxWidth().testTag("alert-rule-${rule.id}").background(alertFill, AlertShape)
                         .border(1.dp, alertBorder, AlertShape).padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -205,8 +206,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                                 else -> c.Muted
                             }, Modifier.testTag("alert-state-${rule.id}").widthIn(max = 150.dp))
                         }
-                        Text(listOf(rule.symbol, language.render(rule.frame.label), if (rule.signal?.fixedCondition == true) level else language.render(rule.condition.label) + "  " + level)
-                            .joinToString("  ·  "), color = c.Accent, style = MaterialTheme.typography.bodyMedium)
+                        Text(rule.symbol + "  ·  " + rule.summary(language), color = c.Accent, style = MaterialTheme.typography.bodyMedium)
                         AlertLabel(rule.feed + "  ·  " + language.render(rule.frequency.label))
                         rule.firedAt?.let { AlertLabel(language.render("最近触发") + "  " + alertTime(it)) }
                         rule.expires?.let { AlertLabel(language.render("到期时间") + "  " + alertTime(it)) }

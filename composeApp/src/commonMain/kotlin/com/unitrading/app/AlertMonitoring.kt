@@ -23,11 +23,11 @@ internal class AlertQuoteClock {
 
 internal data class AlertHealth(
     val quoteTime: Long, val received: Long, val calculated: Long? = null,
-    val conditions: List<Boolean?> = emptyList(), val ignored: Long = 0,
+    val ignored: Long = 0,
 ) {
     fun silent(now: Long) = now - received >= 120_000L
     fun state(status: String, now: Long): String = when {
-        status !in listOf("监控中", "等待指标数据", "部分条件待数据") -> status
+        status !in listOf("监控中", "等待指标数据") -> status
         silent(now) -> "行情静默"
         else -> status
     }
@@ -58,27 +58,18 @@ internal data class AlertPreset(val id: String, val rule: AlertRule) {
             "${instrument.symbol} · ${formatFixed(price, instrument.priceDecimals)}"
         else rule.name.replace(rule.symbol, instrument.symbol)
         return rule.fresh().copy(feed = feed, symbol = instrument.symbol, tick = instrument.tickSize,
-            name = name.take(80), decimals = instrument.priceDecimals, price = price, upper = rule.upper?.let(::convert),
-            additional = rule.additional.map { it.copy(price = convert(it.price), upper = it.upper?.let(::convert)) })
+            name = name.take(80), decimals = instrument.priceDecimals, price = price, upper = rule.upper?.let(::convert))
     }
 }
 
-internal data class MonitorResult(val hits: List<AlertSample>, val ready: Boolean, val calculated: Boolean,
-    val conditions: List<Boolean?> = emptyList())
+internal data class MonitorResult(val hits: List<AlertSample>, val ready: Boolean, val calculated: Boolean)
 
 internal class RuleMonitor {
     private val single = IndicatorMonitor()
-    private var combined: AlertCombination? = null
     private var dynamic: DynamicPineMonitor? = null
 
-    fun observe(rule: AlertRule, spec: Instrument, history: Map<Timeframe, List<Candle>>, time: Long, price: Long,
+    fun observe(rule: AlertRule, spec: Instrument, bars: List<Candle>, time: Long, price: Long,
         live: Boolean, ordinal: Long, calculations: AlertCalculations): MonitorResult {
-        if (rule.combined) {
-            val group = combined ?: AlertCombination(rule).also { combined = it }
-            val match = group.observe(spec, history, time, price, live, ordinal, calculations, rule)
-            return MonitorResult(listOfNotNull(match), group.ready, group.calculated, group.matches)
-        }
-        val bars = history[rule.frame].orEmpty()
         if (rule.signal?.dynamic == true) {
             val monitor = dynamic ?: DynamicPineMonitor().also { dynamic = it }
             return monitor.observe(rule, spec, bars, time, price, live, ordinal, calculations)

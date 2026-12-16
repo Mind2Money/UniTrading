@@ -93,7 +93,7 @@ internal fun AlertSignalFields(rule: AlertRule, initial: AlertRule, pine: List<P
     if (kind == IndicatorKind.PINE) {
         val dynamic = remember(config.pineSource) { hasDynamicAlerts(config.pineSource.orEmpty()) }
         val original = initial.signal?.takeIf { it.config.pineSource == config.pineSource && it.pineIndex >= 0 }
-        val options = (pine.indices.toList() + (if (dynamic && !rule.combined) listOf(-1) else emptyList()) +
+        val options = (pine.indices.toList() + (if (dynamic) listOf(-1) else emptyList()) +
             listOfNotNull(original?.pineIndex, s.pineIndex)).distinct()
         AlertSelect("Pine 条件", "alert-pine", s.pineIndex, options,
             { i -> if (i == -1) "alert() · 动态消息" else

@@ -113,8 +113,6 @@ internal class IndicatorMonitor {
     private var previousTick = 0L
     private var previousLive = false
     private var previousOrdinal = 0L
-    var reading: AlertReading? = null
-        private set
     var evaluated = false
         private set
     private var pine: PineRealtimeSession? = null
@@ -125,9 +123,9 @@ internal class IndicatorMonitor {
         private set
 
     fun observe(rule: AlertRule, spec: Instrument, history: List<Candle>, time: Long, price: Long, live: Boolean = true,
-        ordinal: Long = 0, calculations: AlertCalculations = AlertCalculations(), seedClose: Boolean = false): AlertSample? {
+        ordinal: Long = 0, calculations: AlertCalculations = AlertCalculations()): AlertSample? {
         evaluated = false
-        val signal = rule.signal
+        val signal = checkNotNull(rule.signal)
         val width = rule.frame.millis
         if (time < lastTime || time == lastTime && ordinal <= previousOrdinal) return null
         lastTime = time
@@ -138,7 +136,6 @@ internal class IndicatorMonitor {
         if (fresh) {
             closed = null
             pine = null
-            reading = null
             evaluator.reset()
             ready = false
             lastPrice = null
@@ -156,7 +153,6 @@ internal class IndicatorMonitor {
             if (confirm) hit = evaluate(rule, spec, finished, previousTick, true, previousLive, previousOrdinal, calculations)
             closed = (closed.orEmpty() + finished).takeLast(MAX_BARS)
         }
-        if (signal == null && closed == null) closed = emptyList()
         if (closed == null || !ready && history.size > closed.orEmpty().size) {
             val prefix = history.takeLast(MAX_BARS + 1).filter { it.timeMs < bar }.takeLast(MAX_BARS)
             if (prefix.isEmpty() && closed == null) return null
@@ -166,14 +162,7 @@ internal class IndicatorMonitor {
                 evaluator.reset()
             }
         }
-        if (seedClose && confirm && (previous == null || fresh) && closed.orEmpty().isNotEmpty()) {
-            val prefix = closed.orEmpty()
-            val last = prefix.last()
-            if (bar - last.timeMs == width && signal?.gap != true) {
-                evaluate(rule, spec, last, last.timeMs, true, false, 0, calculations, prefix.dropLast(1))
-            }
-        }
-        if (signal?.gap == true && (prior == null || !ready)) gap = latestGap(closed.orEmpty())
+        if (signal.gap && (prior == null || !ready)) gap = latestGap(closed.orEmpty())
         forming = current
         previousTick = time
         previousLive = live && !fresh
@@ -184,26 +173,20 @@ internal class IndicatorMonitor {
     }
 
     private fun evaluate(rule: AlertRule, spec: Instrument, current: Candle, time: Long, confirmed: Boolean,
-        live: Boolean, ordinal: Long, calculations: AlertCalculations, prefix: List<Candle> = closed.orEmpty()): AlertSample? {
+        live: Boolean, ordinal: Long, calculations: AlertCalculations): AlertSample? {
+        val prefix = closed.orEmpty()
         evaluated = true
         val price = current.close
         val previousPrice = lastPrice
         lastPrice = price
         fun test(value: Double, threshold: Double, high: Double = threshold): AlertSample? {
             ready = value.isFinite() && threshold.isFinite()
-            if (!ready) { evaluator.reset(); reading = null; return null }
+            if (!ready) { evaluator.reset(); return null }
             val sample = AlertSample(time, price, AlertBounds(threshold, high), current.timeMs, value,
                 live = live, ordinal = ordinal)
-            val hit = evaluator.observe(rule, sample, confirmed = confirmed)
-            val state = when (rule.condition) {
-                AlertCondition.ABOVE -> value > threshold
-                AlertCondition.BELOW -> value < threshold
-                else -> null
-            }
-            reading = AlertReading(sample, state ?: (hit != null), state == null)
-            return hit
+            return evaluator.observe(rule, sample, confirmed = confirmed)
         }
-        val signal = rule.signal ?: return test(price.toDouble(), rule.price.toDouble(), (rule.upper ?: rule.price).toDouble())
+        val signal = checkNotNull(rule.signal)
         val config = signal.config
         val bars = prefix + current
         when (signal.mode) {
@@ -226,7 +209,6 @@ internal class IndicatorMonitor {
                 ready = prefix.size >= 3
                 val observation = AlertSample(time, price, AlertBounds(price.toDouble()), current.timeMs,
                     live = live, ordinal = ordinal)
-                reading = if (ready) AlertReading(observation, false, true) else null
                 val zone = gap ?: return null
                 val low = minOf(zone.near, zone.far)
                 val high = maxOf(zone.near, zone.far)
@@ -236,7 +218,6 @@ internal class IndicatorMonitor {
                     price in low..high && previousPrice != null && previousPrice !in low..high
                 if (!matches || previousPrice == null) return null
                 val sample = observation.copy(bounds = AlertBounds(low.toDouble(), high.toDouble()), key = zone.time)
-                reading = AlertReading(sample, live, true)
                 return sample.takeIf { rule.canFire(it) }
             }
             SignalMode.VOLUME -> {

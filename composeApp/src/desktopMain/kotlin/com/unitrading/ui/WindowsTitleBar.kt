@@ -17,6 +17,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowScope
 import androidx.compose.ui.window.WindowState
+import java.awt.Frame
+import java.awt.Insets
+import java.awt.Rectangle
 
 /** Windows' own frame is replaced so chart tabs can occupy the same title row. */
 @Composable
@@ -42,10 +45,37 @@ internal fun WindowScope.WindowsTitleBar(slot: DesktopTitleBarSlot, state: Windo
         }
         WindowDraggableArea(Modifier.width(55.dp).fillMaxHeight().testTag("window-title-drag-spacer")) { }
         WindowButton("最小化", "window-minimize", "−") { state.isMinimized = true }
-        WindowButton(if (state.placement == WindowPlacement.Maximized) "还原" else "最大化", "window-maximize", "□") {
-            state.placement = if (state.placement == WindowPlacement.Maximized) WindowPlacement.Floating else WindowPlacement.Maximized
-        }
+        WindowMaximizeButton(state, "window-maximize")
         WindowButton("关闭", "window-close", "×", onClose)
+    }
+}
+
+// AWT supplies both values in the same virtual desktop coordinates, including on scaled displays.
+internal fun windowWorkArea(screen: Rectangle, reserved: Insets): Rectangle? {
+    val width = screen.width - reserved.left - reserved.right
+    val height = screen.height - reserved.top - reserved.bottom
+    if (width <= 0 || height <= 0) return null
+    return Rectangle(screen.x + reserved.left, screen.y + reserved.top, width, height)
+}
+
+@Composable
+internal fun WindowScope.WindowMaximizeButton(state: WindowState, tag: String) {
+    val maximized = state.placement == WindowPlacement.Maximized
+    WindowButton(if (maximized) "还原" else "最大化", tag, "□") {
+        val frame = window as? Frame
+        if (state.placement == WindowPlacement.Maximized) {
+            state.placement = WindowPlacement.Floating
+            frame?.maximizedBounds = null
+        } else {
+            // Undecorated Windows frames otherwise cover the taskbar. Resolve the current
+            // display at click time, before asking the OS to maximize and save restore bounds.
+            if (frame != null) {
+                frame.maximizedBounds = frame.graphicsConfiguration?.let { display ->
+                    windowWorkArea(display.bounds, frame.toolkit.getScreenInsets(display))
+                }
+            }
+            state.placement = WindowPlacement.Maximized
+        }
     }
 }
 
