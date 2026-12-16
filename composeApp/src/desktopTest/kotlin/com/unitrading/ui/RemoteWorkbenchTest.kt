@@ -18,17 +18,19 @@ import com.unitrading.rithmic.RithmicEnvironment
 import com.unitrading.tradovate.*
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 
 class RemoteWorkbenchTest {
     @Test fun pairedHistoryExpandsLegsAndLocatesChartWithoutShowingRawExecutions() {
         val source = remote()
-        val at = 1_798_589_000_000L
+        val at = Clock.System.now().toEpochMilliseconds() / 300_000 * 300_000
         val fill = Execution("10", "MESZ6", Side.BUY, 300, 5_500_000_000, at, "20")
         val pair = ClosedTrade("pair-1", "p", "MESZ6", Side.BUY, 100, 5_499_000_000, 5_500_000_000, at - 300_000, at,
             netPnlMicros = null, reason = "服务器成交配对", grossPnlMicros = 5_000_000)
@@ -47,8 +49,9 @@ class RemoteWorkbenchTest {
         }
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(plugin))
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
-        compose.onNodeWithTag("trade-terminal").performScrollToKey("section-history")
-        compose.onNodeWithText("历史 1").assertExists()
+        val closedTrades = compose.onNodeWithTag("desktop-trade-tab-CLOSED_TRADES")
+        closedTrades.performScrollTo().performClick().assertIsSelected().assertTextContains("平仓记录 1")
+        compose.onNodeWithTag("terminal-section-history").assertExists()
         compose.onNodeWithTag("execution-10").assertDoesNotExist()
         compose.onNodeWithTag("execution-11").assertDoesNotExist()
         compose.onNodeWithTag("paired-trade-details-pair-1").assertDoesNotExist()
@@ -68,9 +71,16 @@ class RemoteWorkbenchTest {
         compose.onNodeWithTag("confirm-action").assertDoesNotExist()
         compose.onNodeWithTag("paired-trade-pair-1").performScrollTo().performClick()
         compose.onNodeWithTag("paired-trade-details-pair-1").assertDoesNotExist()
+        // A shorter broker snapshot keeps the cached trade visible until this login's cache is cleared.
+        compose.waitUntil(5_000) {
+            runtime.analyticsCache.rows.value[plugin.descriptor.id]?.get(snapshot.value.accountId)?.any { it.id == pair.id } == true
+        }
         compose.runOnIdle { snapshot.value = snapshot.value.copy(trades = emptyList()) }
-        compose.onNodeWithTag("trade-terminal").performScrollToKey("section-history")
-        compose.onNodeWithText("历史 0").assertExists()
+        closedTrades.assertTextContains("平仓记录 1")
+        compose.onNodeWithTag("paired-trade-pair-1").assertExists()
+        runBlocking { runtime.analyticsCache.clear(plugin.descriptor.id) }
+        closedTrades.assertTextContains("平仓记录 0")
+        compose.onNodeWithTag("terminal-section-history").assertExists()
         compose.onNodeWithText("暂无已配对交易").assertExists()
         compose.onNodeWithTag("execution-10").assertDoesNotExist()
     }
@@ -173,7 +183,8 @@ class RemoteWorkbenchTest {
 
     @Test fun remoteEnvironmentAndIntegerContractsAreVisibleBeforeConfirmation() {
         render(remote())
-        compose.onAllNodesWithText("Live 实盘").onFirst().assertExists()
+        compose.onNodeWithTag("order-platform").assertIsDisplayed().assertTextContains("Remote test")
+            .assertContentDescriptionEquals("Remote test · Live 实盘")
         compose.onNodeWithTag("order-quantity").assertTextContains("1")
         compose.onNodeWithText("数量（张）").assertExists()
         compose.onNodeWithText("全部为本地生成的模拟行情").assertDoesNotExist()
