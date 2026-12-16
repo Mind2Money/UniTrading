@@ -1297,7 +1297,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     if (localDemo) Spacer(Modifier.width(12.dp)) else ConnectionStatusControl(statusMarket, compact = true, busy, syncAction, tradingWarning)
                 }
                 val selectTab: (Int) -> Unit = { tab ->
-                    if (mobileTab != tab) { showActivity = false; showDom = false }
+                    if (mobileTab != tab) {
+                        focusManager.clearFocus()
+                        showActivity = false
+                        showDom = false
+                    }
                     showOrderFlow = false
                     mobileTab = tab
                 }
@@ -1313,6 +1317,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 var contextOrderRequest by remember { mutableIntStateOf(0) }
                 // The sheet and the dock stay on the chart page for as long as an order is being prepared; the popup does not.
                 val orderOnChart = orderActive && !useOrderPopup
+                // Reserve a single footer outside both order layouts. Only compact desktop windows
+                // give that space to an active order. Landscape phones already have the side rail.
+                val showBottomNavigation = compact && !rail && (phoneScreen || !chartFirst || !orderOnChart)
                 val popupVisible = chartFirst && useOrderPopup && orderOpen && confirmation !is Confirmation.Place
                 val panelOpen = popupVisible || chartFirst && orderOnChart && orderOpen
                 @Composable fun phoneAccountRestore() {
@@ -2420,7 +2427,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     guideAnchors = guideAnchors.takeIf { trackGuideAnchors },
                     navigationRail = { if (rail) MobileNavigationRail(mobileTab, selectTab, dense = denseLandscape) },
                     footer = {
-                        if (compact && !chartFirst && !rail) MobileNavigation(mobileTab, selectTab)
+                        if (showBottomNavigation) MobileNavigation(mobileTab, selectTab)
                         else if (desktop && !tablet && !chartFullscreen) {
                             DividerLine()
                             AccountStrip(mainAccount, note = if (localDemo) "${if (paused) "模拟已暂停" else "模拟行情 ×15"} · 报价 ${clockLabel(market.simulatedTimeMs, true)} UTC · 无真实资金"
@@ -2901,22 +2908,18 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             4 -> accountHub(Modifier.weight(1f).fillMaxWidth())
                             0 -> MarketWatch(plugin, market, account, symbol, ::chooseSymbol, Modifier.weight(1f), runtime.marketWatch, accountName) { barStatus() }
                             1 -> key(orderSession) {
-                                val idleDock = if (rail) tradeDockHeight else tradeDockHeight + MobileNavigationHeight
-                                // Below the chart while no order page takes that place: the order button, and the navigation unless it is a rail.
-                                val idleBar: @Composable () -> Unit = {
-                                    Box(Modifier.height(tradeDockHeight)) {
-                                        MobileTradeBar(account, onOpen = {
-                                            // A draft the popup left on the chart opens again as it is.
-                                            if (!orderActive) draft = OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10")
-                                            openOrderEditor()
-                                        }, onPositions = { accountTab = 1; mobileTab = 4 }, dense = denseLandscape,
-                                            onDailyPnl = { accountTab = 0; mobileTab = 4 }, resume = useOrderPopup && orderActive, realizedOnly = plugin is HyperpropChartBroker)
-                                    }
-                                    if (!rail) MobileNavigation(mobileTab, selectTab)
+                                val tradeBar: @Composable () -> Unit = {
+                                    MobileTradeBar(account, onOpen = {
+                                        // A draft the popup left on the chart opens again as it is.
+                                        if (!orderActive) draft = OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10")
+                                        openOrderEditor()
+                                    }, onPositions = { accountTab = 1; mobileTab = 4 }, modifier = Modifier.height(tradeDockHeight),
+                                        dense = denseLandscape, onDailyPnl = { accountTab = 0; mobileTab = 4 },
+                                        resume = useOrderPopup && orderActive, realizedOnly = plugin is HyperpropChartBroker)
                                 }
                                 if (orderLayout == OrderPanelLayout.SHEET) {
                                     // The sheet keeps a full-height host while the chart dock changes continuously.
-                                    val dockHeight by animateDpAsState(if (orderActive) MobileOrderPeekHeight else idleDock,
+                                    val dockHeight by animateDpAsState(if (orderActive) MobileOrderPeekHeight else tradeDockHeight,
                                         animationSpec = tween(250), label = "chart-order-dock")
                                     MobileOrderSheet(instrument, quote, plugin.capabilities, draft, ::changeDraft,
                                         orderPanelState, { orderPanelState = it }, { closeOrder() }, ::reviewMobileOrder, canSubmitDraft,
@@ -2945,7 +2948,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                                 chart(Modifier.weight(1f))
                                                 Box(Modifier.fillMaxWidth().height(dockHeight).clipToBounds()) {
                                                     androidx.compose.animation.AnimatedVisibility(!orderActive, enter = fadeIn(tween(180)), exit = fadeOut(tween(120))) {
-                                                        Column(Modifier.fillMaxWidth().requiredHeight(idleDock)) { idleBar() }
+                                                        tradeBar()
                                                     }
                                                 }
                                             }
@@ -2954,7 +2957,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     Modifier.weight(1f).fillMaxWidth().then(if (orderOnChart && orderOpen) Modifier.imePadding() else Modifier),
                                     editing = orderOnChart && orderOpen, landscape = landscapeDock,
                                     keyboardOpen = keyboardOpen, advanced = advancedOrder,
-                                    bottomHeight = if (orderOnChart) MobileOrderDockPeekHeight else idleDock,
+                                    bottomHeight = if (orderOnChart) MobileOrderDockPeekHeight else tradeDockHeight,
                                     chart = { chart(Modifier.fillMaxSize()) },
                                     dock = {
                                         if (orderOnChart) {
@@ -2979,7 +2982,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                                     orderNotice = if (orderOpen) orderNotice else ({}),
                                                     marketSession = rememberOrderMarketSession(instrument, market, environment))
                                             }
-                                        } else Column(Modifier.fillMaxSize()) { idleBar() }
+                                        } else tradeBar()
                                     })
                             }
                             else -> if (showActivity) {

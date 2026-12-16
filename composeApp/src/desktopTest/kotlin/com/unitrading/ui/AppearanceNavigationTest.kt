@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.*
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -21,9 +22,10 @@ import kotlin.test.*
 
 class AppearanceNavigationTest {
     @get:Rule val compose = createComposeRule()
-    private fun render(runtime: TradingRuntime, mobile: Boolean = false) {
+    private fun render(runtime: TradingRuntime, mobile: Boolean = false, platform: ChartPlatform = ChartPlatform.DESKTOP) {
         runtime.paused.value = true
-        compose.setContent { CompositionLocalProvider(LocalDensity provides Density(if (mobile) .75f else .6f)) {
+        compose.setContent { CompositionLocalProvider(LocalDensity provides Density(if (mobile) .75f else .6f),
+            LocalChartPlatform provides platform) {
             Box((if (mobile) Modifier.requiredSize(400.dp, 740.dp) else Modifier.fillMaxSize()).testTag("test-host")) { TradingScreen(runtime) }
         } }
     }
@@ -96,6 +98,58 @@ class AppearanceNavigationTest {
         compose.onNodeWithTag("open-theme").performScrollTo().performClick()
         compose.onNodeWithTag("theme-settings").assertExists()
     }
+    @Test fun androidSheetKeepsBottomTabs() = checkPhoneTabs(ChartPlatform.ANDROID, OrderPanelLayout.SHEET)
+    @Test fun androidDockKeepsBottomTabs() = checkPhoneTabs(ChartPlatform.ANDROID, OrderPanelLayout.DOCKED)
+    @Test fun iphoneSheetKeepsBottomTabs() = checkPhoneTabs(ChartPlatform.IOS, OrderPanelLayout.SHEET)
+    @Test fun iphoneDockKeepsBottomTabs() = checkPhoneTabs(ChartPlatform.IOS, OrderPanelLayout.DOCKED)
+
+    private fun checkPhoneTabs(platform: ChartPlatform, layout: OrderPanelLayout) {
+        val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true)
+        runBlocking { assertTrue(runtime.tradingPreferences.setOrderPanelLayout(layout)) }
+        render(runtime, mobile = true, platform = platform)
+        fun bounds(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val footer = bounds("mobile-navigation")
+        assertEquals(bounds("test-host").bottom, footer.bottom, 1f)
+        fun checkTabs(selected: Int) {
+            assertEquals(footer, bounds("mobile-navigation"))
+            for (tab in listOf(4, 0, 1, 3)) {
+                val item = bounds("nav-$tab")
+                assertTrue(item.top >= footer.top && item.bottom <= footer.bottom)
+            }
+            compose.onNodeWithTag("nav-$selected").assertIsSelected()
+        }
+        fun switchTo(tab: Int) {
+            // Use touch coordinates so a transparent sheet covering the footer would fail the test.
+            compose.onNodeWithTag("nav-$tab").performTouchInput { click() }
+            checkTabs(tab)
+        }
+        checkTabs(1)
+        compose.onNodeWithTag("open-order").performClick()
+        compose.onNodeWithTag("order-quantity").performTextReplacement("0.23")
+        checkTabs(1)
+        val panel = if (layout == OrderPanelLayout.SHEET) "order-sheet" else "order-dock"
+        assertTrue(bounds(panel).bottom <= footer.top)
+        switchTo(0)
+        compose.onNodeWithTag("market-quotes").assertIsDisplayed()
+        switchTo(3)
+        compose.onNodeWithTag("open-theme").performScrollTo().performClick()
+        assertTrue(bounds("theme-settings").bottom <= footer.top)
+        checkTabs(3)
+        switchTo(1)
+        compose.onNodeWithTag("order-quantity").assertTextContains("0.23")
+        compose.onNodeWithTag("minimize-order").performClick()
+        assertTrue(bounds("minimized-order").bottom <= footer.top)
+        checkTabs(1)
+        switchTo(4)
+        compose.onNodeWithTag("account-tab-1").assertIsDisplayed()
+        switchTo(1)
+        compose.onNodeWithTag("minimized-order").assertIsDisplayed()
+        compose.onNodeWithTag("restore-order").performClick()
+        compose.onNodeWithTag("order-quantity").assertTextContains("0.23")
+        compose.onNodeWithTag("close-order").performClick()
+        checkTabs(1)
+    }
+
     @Test fun axisGesturesZoomAndPlotPansWithoutTradingThenResetRestoresAuto() {
         val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true)
         render(runtime)
