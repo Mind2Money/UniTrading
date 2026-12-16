@@ -2,7 +2,11 @@ package com.unitrading.ui
 
 import com.unitrading.app.UiLanguage
 import com.unitrading.app.FloatingUnit
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,7 +72,8 @@ internal fun SettingsDialogSurface(tablet: Boolean, windowHeight: Dp, content: @
     val availableHeight = windowHeight * .9f
     val height = if (tablet) availableHeight * scale else minOf(780.dp, availableHeight)
     Surface(Modifier.widthIn(max = width).fillMaxWidth().height(height).testTag("settings-window"),
-        shape = MaterialTheme.shapes.large, color = TradingColors.Surface) {
+        shape = RoundedCornerShape(14.dp), color = TradingColors.Surface,
+        border = BorderStroke(1.dp, TradingColors.Border)) {
         if (tablet) {
             // Scale layout and text together, preserving the user's font scale and 48dp touch targets.
             val host = LocalDensity.current
@@ -187,10 +192,11 @@ internal fun SettingsPage(
     val home = rememberSaveableStateHolder()
     val categories: @Composable () -> Unit = {
         Column(Modifier.background(colors.Surface).testTag("settings-page")) {
-            PageTopBar("设置", actions = {
+            PageTopBar("设置", panel = desktopPanel, actions = {
                 barActions()
                 if (onClose != null) ActionIcon(AppIcons.Close, "关闭设置", "close-settings", onClick = onClose)
             })
+            DividerLine()
             if (onWorkspaceGuide != null && !showSettingsGuide && !settingsGuideDismissed && InterfaceGuide.SETTINGS !in tradingPreferences.viewedGuides) {
                 Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("settings-guide-intro"),
                     color = scheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
@@ -214,7 +220,7 @@ internal fun SettingsPage(
                     val ready = market.connected && market.tradingReady
                     val status = if (localDemo) { if (paused) "模拟已暂停" else "模拟运行中" }
                         else if (!market.connected) "已断开" else if (ready) "已连接" else "交易未就绪"
-                    ListItem(
+                    PreferenceRow(
                         headlineContent = { androidx.compose.material3.Text(accountName ?: accountId) },
                         supportingContent = {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -229,7 +235,6 @@ internal fun SettingsPage(
                         trailingContent = { Icon(if (accountsExpanded) AppIcons.ExpandLess else AppIcons.ExpandMore, contentDescription = null) },
                         modifier = Modifier.clickable(role = Role.Button) { accountsExpanded = !accountsExpanded }
                             .semantics { stateDescription = language.render(if (accountsExpanded) "已展开账户列表" else "已收起账户列表") }.testTag("settings-account"),
-                        colors = settingsRowColors(),
                     )
                     if (accountsExpanded) BrokerAccountChooser(runtime.registry, plugin, accountId, onBroker, { onAccount(it); accountsExpanded = false })
                     if (!localDemo) SettingsRow("同步账户", if (busy) "正在同步…" else market.statusMessage.ifBlank { "刷新服务器账户状态" }, AppIcons.Sync, "settings-sync",
@@ -253,7 +258,7 @@ internal fun SettingsPage(
                     // What a key does depends on the selected sub-account: its cash amounts add protection, and its sizing takes the keys' orders away.
                     val riskRules by runtime.accountRisk.rules.collectAsState()
                     val brackets = riskRules[plugin.descriptor.id]?.get(accountId)?.brackets ?: AccountBrackets()
-                    ListItem(
+                    PreferenceRow(
                         headlineContent = { Text("跳过交易确认") },
                         supportingContent = { Text(skipConfirmationSummary(brackets)) },
                         leadingContent = { Icon(AppIcons.Bolt, contentDescription = null) },
@@ -261,10 +266,9 @@ internal fun SettingsPage(
                         modifier = Modifier.toggleable(tradingPreferences.skipConfirmation, enabled = !savingTradingPreferences, role = Role.Switch,
                             onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setSkipConfirmation(enabled) } })
                             .testTag("settings-skip-confirmation"),
-                        colors = settingsRowColors(),
                     )
                     if (!phone) {
-                        ListItem(
+                        PreferenceRow(
                             headlineContent = { Text("键盘下单") },
                             supportingContent = { Text(keyboardTradingSummary(tradingPreferences, brackets), Modifier.testTag("settings-keyboard-trading-summary")) },
                             leadingContent = { Icon(AppIcons.Keyboard, contentDescription = null) },
@@ -272,15 +276,16 @@ internal fun SettingsPage(
                             modifier = Modifier.toggleable(tradingPreferences.keyboardTrading, enabled = !savingTradingPreferences, role = Role.Switch,
                                 onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setKeyboardTrading(enabled) } })
                                 .testTag("settings-keyboard-trading"),
-                            colors = settingsRowColors(),
                         )
                         // Only one pair of keys trades, so the other pair keeps its usual chart action.
-                        if (tradingPreferences.keyboardTrading) SegmentedChoice(TradingKeys.entries, tradingPreferences.tradingKeys,
+                        if (tradingPreferences.keyboardTrading && tradingPreferences.shortcuts == null) SegmentedChoice(TradingKeys.entries, tradingPreferences.tradingKeys,
                             { "${it.buy} 买入 / ${it.sell} 卖出" }, { "settings-trading-keys-${it.name}" },
                             { keys -> preferenceScope.launch { runtime.tradingPreferences.setTradingKeys(keys) } },
                             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp), enabled = !savingTradingPreferences)
+                        SettingsRow("自定义快捷键", "下单、持仓、数量预设与图表定位", AppIcons.Tune, "settings-shortcuts",
+                            { navigation.detail = SettingsDetail.SHORTCUTS }, enabled = !savingTradingPreferences, navigates = true)
                     }
-                    ListItem(
+                    PreferenceRow(
                         headlineContent = { Text("成交音效") },
                         // The clips are a joke feature, and the row says so.
                         supportingContent = { Text("搞笑功能：入场、止盈、止损成交时各播放一段搞笑音效，不想听可以关闭。") },
@@ -289,7 +294,6 @@ internal fun SettingsPage(
                         modifier = Modifier.toggleable(tradingPreferences.tradeSounds, enabled = !savingTradingPreferences, role = Role.Switch,
                             onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setTradeSounds(enabled) } })
                             .testTag("settings-trade-sounds"),
-                        colors = settingsRowColors(),
                     )
                     DisplaySetting("盈亏显示", AppIcons.TrendingUp,
                         FloatingUnit.entries, tradingPreferences.floatingUnit, "settings-floating", !savingTradingPreferences,
@@ -304,9 +308,9 @@ internal fun SettingsPage(
                     // An unreadable rule file pauses every account of every login, so the way out shows whichever account is selected.
                     AccountRiskRecovery(runtime.accountRisk, busy)
                     if (tradingChild != null) {
-                        AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy)
-                        AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy)
-                        AccountBracketSettings(runtime.accountRisk, plugin, tradingChild, busy)
+                        AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                        AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                        AccountBracketSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
                     }
                 }
 
@@ -336,17 +340,16 @@ internal fun SettingsPage(
                     if (showReplayCache) ReplayCacheSettingsRow(runtime.replayHistory) {
                         navigation.detail = SettingsDetail.REPLAY_CACHE
                     }
-                    ListItem(headlineContent = { Text("商品代码与周期水印") },
+                    PreferenceRow(headlineContent = { Text("商品代码与周期水印") },
                         supportingContent = { Text("在图表背景显示当前品种和周期") },
                         leadingContent = { Icon(AppIcons.Candlestick, contentDescription = null) },
                         trailingContent = { Switch(chartPreferences.showChartWatermark, onCheckedChange = null) },
                         modifier = Modifier.toggleable(chartPreferences.showChartWatermark, role = Role.Switch,
-                            onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.setChartWatermark(value) } }).testTag("settings-chart-watermark"),
-                        colors = settingsRowColors())
+                            onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.setChartWatermark(value) } }).testTag("settings-chart-watermark"),)
                     val divider = chartPreferences.tradingDayDivider
                     SettingsRow("交易日分割线", if (divider.visible) "${divider.line.pattern.label} · ${divider.color}" else "已关闭",
                         AppIcons.Calendar, "settings-trading-day-divider", { navigation.detail = SettingsDetail.DIVIDER }, navigates = true)
-                    if (showDesktopExitSetting) ListItem(
+                    if (showDesktopExitSetting) PreferenceRow(
                         headlineContent = { Text("退出时保存布局") },
                         supportingContent = { Text(if (tradingPreferences.saveWorkspaceOnExit)
                             "退出时自动保存图表和窗口布局，不再询问。"
@@ -356,7 +359,6 @@ internal fun SettingsPage(
                         modifier = Modifier.toggleable(tradingPreferences.saveWorkspaceOnExit, enabled = !savingTradingPreferences, role = Role.Switch,
                             onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setSaveWorkspaceOnExit(enabled) } })
                             .guideAnchor(GuideTarget.SETTINGS_LAYOUT, revealInScroll = true).testTag("settings-save-workspace-on-exit"),
-                        colors = settingsRowColors(),
                     )
                 }
 
@@ -369,7 +371,7 @@ internal fun SettingsPage(
                 }
 
                 if (updates != null) SettingsSection("关于与更新", GuideTarget.SETTINGS_UPDATES) {
-                    ListItem(
+                    PreferenceRow(
                         headlineContent = { Text("启动时自动检查更新") },
                         supportingContent = { Text("发现新版本时弹窗提醒，可在这里关闭。") },
                         leadingContent = { Icon(AppIcons.Sync, contentDescription = null) },
@@ -380,7 +382,6 @@ internal fun SettingsPage(
                                     runtime.startupUpdateRelease.value = null
                             } })
                             .testTag("settings-auto-update-check"),
-                        colors = settingsRowColors(),
                     )
                     AppUpdateRows(updates, runtime.registry, busy)
                 }
@@ -398,6 +399,17 @@ internal fun SettingsPage(
         if (detail == null) home.SaveableStateProvider("settings-home", categories)
         else Box(Modifier.fillMaxSize().testTag("settings-page")) {
             when (detail) {
+                SettingsDetail.SHORTCUTS -> ShortcutEditor(runtime.tradingPreferences, navigation)
+                SettingsDetail.RISK, SettingsDetail.LIMITS, SettingsDetail.BRACKETS -> {
+                    val original = remember { plugin to accountId }
+                    if (tradingChild == null || plugin !== original.first || accountId != original.second) {
+                        LaunchedEffect(Unit) { navigation.finish() }
+                    } else when (detail) {
+                        SettingsDetail.RISK -> AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                        SettingsDetail.LIMITS -> AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                        else -> AccountBracketSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                    }
+                }
                 SettingsDetail.THEME -> ThemeEditor(runtime.theme, navigation)
                 SettingsDetail.DIVIDER -> TradingDayDividerEditor(runtime.chartPreferences, navigation)
                 SettingsDetail.TIME_ZONE -> ChartTimeZoneDialog("图表时区", chartPreferences.chartTimeZone, marketTime,
@@ -416,7 +428,7 @@ internal fun SettingsPage(
                     Text("常规时段对所有品种统一采用芝加哥时间每天 08:30–15:15，并自动适配夏令时。秒线由 1 秒数据合成，分钟至日线由 1 分钟数据合成；历史深度取决于券商提供的数据。此设置不限制下单。", style = MaterialTheme.typography.bodySmall)
                     com.unitrading.app.ChartSession.entries.forEach { value ->
                         val selected = value == if (mainRange) com.unitrading.app.ChartSession.ELECTRONIC else chartPreferences.sessionForChart("main")
-                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings-chart-session-${value.name}").selectable(selected, role = Role.RadioButton, onClick = {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).optionSurface(selected).testTag("settings-chart-session-${value.name}").selectable(selected, role = Role.RadioButton, onClick = {
                             preferenceScope.launch {
                                 val saved = runtime.chartPreferences.setChartSessionFor("main", value, enforceRange = plugin.chartFeed is RangeChartFeed)
                                 if (saved) navigation.finish()
@@ -434,7 +446,9 @@ internal fun SettingsPage(
                         style = MaterialTheme.typography.bodySmall)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(countInput, { countInput = it.filter(Char::isDigit).take(6) }, label = { Text("缓存根数") },
+                        OutlinedTextField(countInput, { countInput = it.filter(Char::isDigit).take(6) },
+                            shape = MaterialTheme.shapes.small, colors = settingsFieldColors(),
+                            label = { Text("缓存根数") },
                             singleLine = true, modifier = Modifier.weight(1f).testTag("candle-cache-count-input"))
                         TextButton(onClick = { preferenceScope.launch {
                             if (candleSettings.setSize(countInput.toIntOrNull() ?: 0)) countInput = candleSettings.size.value.toString()
@@ -476,7 +490,7 @@ internal fun SettingsPage(
                     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         OrderPanelLayout.entries.filter { it.availableOn(phone) }.forEach { layout ->
                             val selected = layout == orderLayout
-                            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(MaterialTheme.shapes.small)
+                            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).optionSurface(selected)
                                 .selectable(selected, enabled = !savingTradingPreferences, role = Role.RadioButton) {
                                     preferenceScope.launch {
                                         if (runtime.tradingPreferences.setOrderPanelLayout(layout)) navigation.finish()
@@ -576,6 +590,11 @@ internal fun skipConfirmationSummary(brackets: AccountBrackets = AccountBrackets
  * panel on its side, where the stop is filled in. Cash amounts add their protection to what a key sends.
  */
 internal fun keyboardTradingSummary(preferences: TradingPreferences, brackets: AccountBrackets = AccountBrackets()): String {
+    if (preferences.shortcuts != null) return when {
+        brackets.sizingRisk != null -> "自定义快捷键已设置。开仓需先填写止损价。"
+        preferences.skipConfirmation -> "仅图表获得焦点时响应。已跳过常规交易确认。"
+        else -> "仅图表获得焦点时响应。下单前需要确认。"
+    }
     val keys = preferences.tradingKeys
     if (brackets.sizingRisk != null) return "点一下图表后，按 ${keys.buy} 或 ${keys.sell} 打开下单栏并选好买入或卖出，不会直接下单：" +
         "当前子账户按风险计算手数，要先填写止损价。在输入框里打字不会触发。"
@@ -585,7 +604,39 @@ internal fun keyboardTradingSummary(preferences: TradingPreferences, brackets: A
 }
 
 @Composable
-private fun settingsRowColors() = ListItemDefaults.colors(containerColor = Color.Transparent)
+private fun Modifier.optionSurface(selected: Boolean): Modifier {
+    val colors = TradingColors
+    val shape = MaterialTheme.shapes.small
+    return clip(shape).background(if (selected) colors.Selection else colors.Surface)
+        .border(1.dp, if (selected) colors.Accent else colors.Border, shape).padding(horizontal = 12.dp)
+}
+
+@Composable
+internal fun PreferenceRow(
+    headlineContent: @Composable () -> Unit, supportingContent: (@Composable () -> Unit)?,
+    leadingContent: @Composable () -> Unit, trailingContent: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = TradingColors
+    val hover = remember { MutableInteractionSource() }
+    val hovered by hover.collectIsHoveredAsState()
+    Row(modifier.fillMaxWidth().heightIn(min = 58.dp).hoverable(hover)
+        .background(if (hovered) colors.Shell else Color.Transparent).padding(horizontal = 14.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(32.dp).background(colors.Shell, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(20.dp)) { CompositionLocalProvider(LocalContentColor provides colors.Muted, content = leadingContent) }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            CompositionLocalProvider(LocalContentColor provides colors.Ink) {
+                ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), headlineContent)
+            }
+            if (supportingContent != null) CompositionLocalProvider(LocalContentColor provides colors.Muted) {
+                ProvideTextStyle(MaterialTheme.typography.bodySmall, supportingContent)
+            }
+        }
+        if (trailingContent != null) CompositionLocalProvider(LocalContentColor provides colors.Muted, content = trailingContent)
+    }
+}
 
 internal fun UiLanguage.optionLabel(current: UiLanguage): String = when {
     this == UiLanguage.ENGLISH -> "English"
@@ -630,11 +681,10 @@ private fun <T : Enum<T>> DisplaySetting(
             DisplayOptions(options, selected, tag, enabled, label, onSelect, modifier)
         }
         Column(Modifier.fillMaxWidth()) {
-            ListItem(headlineContent = { Text(title) },
+            PreferenceRow(headlineContent = { Text(title) },
                 supportingContent = if (hint == null) null else { { Text(hint) } },
                 leadingContent = { Icon(icon, null) },
-                trailingContent = if (inline) { { choice(Modifier.width(218.dp)) } } else null,
-                colors = settingsRowColors())
+                trailingContent = if (inline) { { choice(Modifier.width(218.dp)) } } else null,)
             if (!inline) choice(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
         }
     }
@@ -720,10 +770,12 @@ private fun SettingsLayout(
 private fun SettingsSection(title: String, guideTarget: GuideTarget, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val page = LocalSettingsPage.current
     if (page != null && page != guideTarget.settingsPage) return
+    val colors = TradingColors
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, Modifier.padding(start = 16.dp).guideAnchor(guideTarget, revealInScroll = true).semantics { heading() },
-            color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-        Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+        Text(title, Modifier.padding(start = 2.dp).guideAnchor(guideTarget, revealInScroll = true).semantics { heading() },
+            color = colors.Ink, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = colors.Surface,
+            border = BorderStroke(1.dp, colors.Border)) {
             Column(content = content)
         }
     }
@@ -739,7 +791,7 @@ internal fun SettingsRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     val tint = if (!enabled) scheme.onSurface.copy(alpha = .38f) else if (destructive) scheme.error else scheme.onSurfaceVariant
-    ListItem(
+    PreferenceRow(
         headlineContent = { Text(title, color = if (!enabled) scheme.onSurface.copy(alpha = .38f) else if (destructive) scheme.error else scheme.onSurface) },
         supportingContent = { Text(subtitle) },
         leadingContent = { Icon(icon, contentDescription = null, tint = tint) },
@@ -750,7 +802,6 @@ internal fun SettingsRow(
             }
         } },
         modifier = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick).testTag(tag),
-        colors = settingsRowColors(),
     )
 }
 
@@ -782,6 +833,7 @@ private fun ReplayCacheEditor(cache: ReplayHistoryCache, navigation: SettingsNav
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(countInput, { countInput = it.filter { digit -> digit in '0'..'9' }.take(10) },
+                    shape = MaterialTheme.shapes.small, colors = settingsFieldColors(),
                     label = { Text("缓存根数") }, placeholder = { Text("默认") }, singleLine = true,
                     enabled = !busy, isError = !valid, modifier = Modifier.weight(1f).testTag("replay-cache-count-input"))
                 TextButton(onClick = {

@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun AccountOrderLimitSettings(
     controller: AccountRiskController, broker: BrokerPlugin, account: AccountInfo, busy: Boolean,
+    navigation: SettingsNavigation = remember(broker, account.id) { SettingsNavigation() },
 ) {
     val rules by controller.rules.collectAsState()
     val unreadable by controller.storageUnreadable.collectAsState()
@@ -27,7 +28,7 @@ internal fun AccountOrderLimitSettings(
     val unit = LotCapUnit.of(catalog.instruments)
     val limits = rules[broker.descriptor.id]?.get(account.id)?.orderLimits ?: AccountOrderLimits()
     val accountName = LocalAccountAliases.current.account(broker.descriptor.id, account)
-    var editing by remember(broker, account.id) { mutableStateOf(false) }
+    val editing = navigation.detail == SettingsDetail.LIMITS
     val summary = when {
         unreadable -> "本机风控记录无法读取"
         limits.maxLots == null && limits.blockedSymbols.isEmpty() -> "未设置限制"
@@ -36,7 +37,7 @@ internal fun AccountOrderLimitSettings(
             limits.blockedSymbols.size.takeIf { it > 0 }?.let { "禁用 $it 个品种" },
         ).joinToString(" · ")
     }
-    SettingsRow("手数与品种限制", summary, AppIcons.Rule, "edit-account-order-limits", { editing = true },
+    if (!editing) SettingsRow("手数与品种限制", summary, AppIcons.Rule, "edit-account-order-limits", { navigation.detail = SettingsDetail.LIMITS },
         enabled = !busy && !unreadable, navigates = true)
     if (editing) {
         val scope = rememberCoroutineScope()
@@ -53,28 +54,30 @@ internal fun AccountOrderLimitSettings(
         val valid = (lots.isBlank() || max != null) && blocked != null
         // On a hedging account every order opens a position of its own: both sides add up, and no order reduces one.
         val hedging = broker.capabilities.hedging
-        FormDialog("手数与品种限制", "保存", valid && !saving, {
+        SettingsForm(navigation, "手数与品种限制", valid && !saving, {
             blocked?.let { codes ->
                 saving = true
                 scope.launch {
                     error = controller.configureOrders(broker, account.id, AccountOrderLimits(max, codes))
                     saving = false
-                    if (error == null) editing = false
+                    if (error == null) navigation.finish()
                 }
             }
-        }, { editing = false }, "account-order-limits-editor", "cancel-account-order-limits", "save-account-order-limits", dismissEnabled = !saving) {
+        }, "account-order-limits-editor", "cancel-account-order-limits", "save-account-order-limits", dismissEnabled = !saving) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("$accountName · ${account.id}", style = type.titleSmall)
                 Text(if (hedging) "限制只在本应用生效，仍可手动撤单和平仓。" else "限制只在本应用生效。平仓、撤单和减仓单不受限制。",
                     style = type.bodyMedium, color = TradingColors.Muted)
                 OutlinedTextField(lots, { lots = it }, Modifier.fillMaxWidth().testTag("account-max-lots"),
+                    shape = MaterialTheme.shapes.small, colors = settingsFieldColors(),
                     label = { Text("最大持仓（${editUnit.label}，留空不限）") }, singleLine = true, enabled = !saving,
                     keyboardOptions = KeyboardOptions(keyboardType = if (editUnit.whole) KeyboardType.Number else KeyboardType.Decimal),
                     supportingText = { Text(if (hedging) "持仓、未成交开仓挂单和新单合计，多空不抵扣。"
                         else "按每个品种的持仓加未成交开仓挂单可能形成的最大持仓合计。止损、止盈等减仓单不占额度。") },
                     isError = lots.isNotBlank() && max == null)
                 OutlinedTextField(symbols, { symbols = it }, Modifier.fillMaxWidth().testTag("account-blocked-symbols"),
+                    shape = MaterialTheme.shapes.small, colors = settingsFieldColors(),
                     label = { Text("禁止交易品种（留空不限）") }, enabled = !saving, maxLines = 4,
                     supportingText = { Text("用逗号或换行分隔。MES 禁止 MES 连续合约及各月份合约，MESZ6 只禁该合约。") },
                     isError = blocked == null)

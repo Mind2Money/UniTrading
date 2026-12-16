@@ -200,6 +200,12 @@ internal fun bulkFlattenTargets(plugins: List<BrokerPlugin>): Pair<List<FlattenT
     return targets to skipped
 }
 
+/** Revalidate reviewed shortcuts after taking the same per-account lock as ordinary orders. */
+internal interface GuardedAccountSession : AccountSession {
+    suspend fun placeReviewedOrder(requestId: String, request: OrderRequest, reversing: Position?): TradeResult
+    suspend fun cancelReviewedOrder(requestId: String, reviewed: PendingOrder): TradeResult
+}
+
 internal class AccountRiskController(
     private val store: SnapshotStore,
     private val clock: Clock = Clock.System,
@@ -522,7 +528,7 @@ internal class AccountRiskController(
 
     private suspend fun reserved(key: Pair<String, String>) = storageMutex.withLock { key in bulkTargets }
 
-    fun guard(broker: BrokerPlugin, raw: AccountSession): AccountSession = object : AccountSession by raw {
+    fun guard(broker: BrokerPlugin, raw: AccountSession): GuardedAccountSession = object : GuardedAccountSession, AccountSession by raw {
         /** [check] is null for a close or a cancel, which no rule stops. */
         private suspend fun submit(check: RiskCheck?, action: suspend () -> TradeResult): TradeResult {
             val key = broker.descriptor.id to account.id
@@ -535,10 +541,18 @@ internal class AccountRiskController(
             }
         }
 
-        override suspend fun placeOrder(requestId: String, request: OrderRequest) = submit(RiskCheck.Place(request)) {
+        override suspend fun placeOrder(requestId: String, request: OrderRequest) = placeReviewedOrder(requestId, request, null)
+
+        override suspend fun placeReviewedOrder(requestId: String, request: OrderRequest, reversing: Position?) = submit(RiskCheck.Place(request)) {
             val rule = rule(broker, account.id)
             val snapshot = raw.state.value
             val hedging = broker.capabilities.hedging
+            if (reversing != null) {
+                val instrument = broker.instruments.firstOrNull { it.symbol == (request.sourceSymbol ?: request.symbol) }
+                val expected = instrument?.let { reversalRequest(snapshot, reversing, it, hedging, rule.brackets.sizingRisk != null) }
+                if (expected == null || expected != request.copy(stopLoss = null, takeProfit = null))
+                    return@submit TradeResult(false, "持仓或挂单已变化，请重新确认反手。")
+            }
             if (!rule.bracketsApply(snapshot, hedging, request)) return@submit raw.placeOrder(requestId, request)
             val spec = broker.instruments.firstOrNull { it.symbol == request.symbol }
                 ?: return@submit TradeResult(false, "合约规格尚未加载")
@@ -577,6 +591,12 @@ internal class AccountRiskController(
 
         override suspend fun closePosition(requestId: String, positionId: String) =
             submit(null) { raw.closePosition(requestId, positionId) }
+
+        override suspend fun cancelReviewedOrder(requestId: String, reviewed: PendingOrder) = submit(null) {
+            if (raw.state.value.orders.singleOrNull { it.id == reviewed.id } != reviewed)
+                TradeResult(false, "挂单或账户已更新，已停止撤单，请核对剩余挂单。")
+            else raw.cancelOrder(requestId, reviewed.id)
+        }
 
         override suspend fun cancelOrder(requestId: String, orderId: String) =
             submit(null) { raw.cancelOrder(requestId, orderId) }

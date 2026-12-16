@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun AccountRiskSettings(
     controller: AccountRiskController, plugin: BrokerPlugin, account: AccountInfo, busy: Boolean,
+    navigation: SettingsNavigation = remember(plugin, account.id) { SettingsNavigation() },
 ) {
     val rules by controller.rules.collectAsState()
     val unreadable by controller.storageUnreadable.collectAsState()
@@ -31,7 +32,7 @@ internal fun AccountRiskSettings(
             delay(1_000)
         }
     }
-    var open by remember(plugin.descriptor.id, account.id) { mutableStateOf(false) }
+    val open = navigation.detail == SettingsDetail.RISK
     val detail = when {
         unreadable -> "本机风控记录无法读取"
         !supported -> PNL_LOCK_UNSUPPORTED + if (rule.limits != null) "；已保存的规则不生效，可在此停用" else ""
@@ -43,9 +44,9 @@ internal fun AccountRiskSettings(
         else -> "未启用"
     }
     // Without the broker's day P&L and trading day there is nothing to set up; a rule left by an older file can still be cleared.
-    SettingsRow("交易锁定", detail, AppIcons.Key, "edit-account-risk", { open = true },
+    if (!open) SettingsRow("交易锁定", detail, AppIcons.Key, "edit-account-risk", { navigation.detail = SettingsDetail.RISK },
         enabled = !busy && !unreadable && (supported || rule.limits != null), navigates = true)
-    if (open) AccountRiskDialog(plugin, account, rule, frozen, supported, { open = false }) { limits, freeze ->
+    if (open) AccountRiskDialog(plugin, account, rule, frozen, supported, navigation, navigation::finish) { limits, freeze ->
         controller.configure(plugin, account.id, limits, freeze)
     }
 }
@@ -53,7 +54,7 @@ internal fun AccountRiskSettings(
 @Composable
 private fun AccountRiskDialog(
     plugin: BrokerPlugin, account: AccountInfo, rule: AccountRiskRule, frozen: Boolean, supported: Boolean,
-    onDismiss: () -> Unit, onSave: suspend (RiskLimits?, RiskFreeze?) -> String?,
+    navigation: SettingsNavigation, onDismiss: () -> Unit, onSave: suspend (RiskLimits?, RiskFreeze?) -> String?,
 ) {
     val scope = rememberCoroutineScope()
     val type = MaterialTheme.typography
@@ -96,7 +97,7 @@ private fun AccountRiskDialog(
             confirm = true
         } else save(value, null)
     }
-    FormDialog("交易锁定", "保存", editable && limits != null, { requestSave(false) }, onDismiss,
+    SettingsForm(navigation, "交易锁定", editable && limits != null, { requestSave(false) },
         "risk-editor", "cancel-risk-settings", "save-risk-settings", dismissEnabled = !saving || fetchingDay) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -104,10 +105,12 @@ private fun AccountRiskDialog(
             Text("使用券商当日总盈亏。触发后本应用暂停开仓、加仓和放宽止损；仍可平仓、撤单、收紧止损或挂减仓单。", style = type.bodyMedium, color = muted)
             if (!supported) Text("$PNL_LOCK_UNSUPPORTED。已保存的规则不生效，可以停用。", style = type.bodySmall, color = scheme.error)
             OutlinedTextField(loss, { loss = it }, Modifier.fillMaxWidth().testTag("risk-loss"),
+                shape = MaterialTheme.shapes.small, colors = settingsFieldColors(),
                 label = { Text("亏损上限（${account.currency}）") }, singleLine = true, enabled = editable,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 isError = loss.isNotBlank() && parsedLoss == null)
             OutlinedTextField(profit, { profit = it }, Modifier.fillMaxWidth().testTag("risk-profit"),
+                shape = MaterialTheme.shapes.small, colors = settingsFieldColors(),
                 label = { Text("盈利目标（${account.currency}）") }, singleLine = true, enabled = editable,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 isError = profit.isNotBlank() && parsedProfit == null)
@@ -167,7 +170,8 @@ private fun AccountRiskDialog(
 
 /** Shown while the saved risk rules cannot be read: the way on is to start over with none, which the user has to confirm. */
 @Composable
-internal fun AccountRiskRecovery(controller: AccountRiskController, busy: Boolean) {
+internal fun AccountRiskRecovery(controller: AccountRiskController, busy: Boolean,
+) {
     val unreadable by controller.storageUnreadable.collectAsState()
     val scope = rememberCoroutineScope()
     var confirm by remember { mutableStateOf(false) }

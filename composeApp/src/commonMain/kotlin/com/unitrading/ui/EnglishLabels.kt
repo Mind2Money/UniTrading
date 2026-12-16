@@ -82,6 +82,72 @@ private val english by lazy {
 
 private fun populate(addLabels: (String) -> Unit) {
     addLabels("""
+自定义快捷键|Custom hotkeys
+键盘快捷键|Keyboard shortcuts
+恢复默认快捷键|Restore default shortcuts
+下单、持仓、数量预设与图表定位|Orders, positions, quantity presets and chart navigation
+自定义快捷键已设置。开仓需先填写止损价。|Custom keys are configured. Enter a stop price before opening a position.
+仅图表获得焦点时响应。已跳过常规交易确认。|Only active on a focused chart. Regular trade confirmations are off.
+仅图表获得焦点时响应。下单前需要确认。|Only active on a focused chart. Orders require confirmation.
+点击图表启用自定义快捷键|Focus the chart to use your hotkeys
+按风险计算数量|Risk-based sizing
+搜索动作或快捷键|Search actions or keys
+设置快捷键|Set hotkey
+清除快捷键|Clear hotkey
+请按键…|Press keys…
+会下单|Places an order
+没有匹配的动作|No matching actions
+快捷键已占用|Already assigned
+此按键不支持或已由系统、图表占用。|This key is unsupported or reserved for the system or chart.
+按下组合键，Esc 取消，Backspace 清除。|Press a shortcut. Esc cancels and Backspace clears it.
+预设数量必须大于零，最多两位小数。|Enter a positive quantity with up to two decimal places.
+键盘下单已关闭。保存后可在交易设置中开启。|Keyboard trading is off. Enable it in Trading after saving.
+仅图表获得焦点时响应。点击按键可重新绑定。|Hotkeys work on a focused chart. Click a key to change it.
+按下单面板的数量市价买入当前合约。|Buy the current contract at market using the order panel quantity.
+按下单面板的数量市价卖出当前合约。|Sell the current contract at market using the order panel quantity.
+买一挂买|Join bid
+卖一挂卖|Join ask
+按当前最优买价提交限价买单。|Place a buy limit at the current best bid.
+按当前最优卖价提交限价卖单。|Place a sell limit at the current best ask.
+反手|Reverse position
+用反向市价单将当前净持仓反转为同等数量，需确认。|Reverse the net position at market for the same size. Requires confirmation.
+平掉当前持仓|Close position
+平掉当前合约的持仓。|Close the position in the current contract.
+撤销全部挂单|Cancel all orders
+撤销当前子账户的所有挂单，包含保护单，需确认。|Cancel all working orders in this subaccount, including protection. Requires confirmation.
+全部平仓并撤单|Flatten all
+平掉当前子账户的所有持仓并撤单，需确认。|Close all positions and cancel all orders in this subaccount. Requires confirmation.
+止损移至保本|Break even
+将当前持仓的止损移至开仓均价，保留止盈。|Move the stop to the average entry price and keep the profit target.
+数量 +1|Contract size +1
+数量 −1|Contract size −1
+将下单数量增加一个最小步长。|Increase the order quantity by one step.
+将下单数量减少一个最小步长。|Decrease the order quantity by one step.
+预设数量 1|Quantity preset 1
+预设数量 2|Quantity preset 2
+预设数量 3|Quantity preset 3
+预设数量 4|Quantity preset 4
+填入预设下单数量。|Apply this quantity to the order panel.
+回到最新 K 线|Center on last price
+滚动到最新一根 K 线，保留当前缩放比例。|Return to the latest bar and keep the current zoom.
+挂单或账户已更新，已停止撤单，请核对剩余挂单。|The order list or account changed. Cancellation stopped. Check the remaining orders.
+已提交撤单请求，请核对挂单状态。|Cancellation submitted. Check the order status.
+持仓或挂单已变化，请重新确认反手。|Positions or orders changed. Review the reversal again.
+当前按风险自动计算数量。|Quantity is determined by risk sizing.
+数量超出可用范围或不符合合约步长。|Quantity is out of range or off the contract increment.
+当前账户未就绪或为只读。|Account is unavailable or read-only.
+当前账户不支持此订单类型。|This account does not support this order type.
+暂无有效买卖报价。|No valid bid and ask available.
+当前子账户没有挂单。|No working orders in this subaccount.
+当前子账户没有持仓或挂单。|No positions or working orders in this subaccount.
+当前合约没有唯一持仓，请先选择仓位。|Select an open position in the current contract first.
+当前持仓不支持修改止损。|The stop on this position cannot be edited.
+反手需要净持仓、手动数量且当前合约没有挂单或保护单，请检查下单限额。|Reversal requires a net position, manual sizing and no working or protective orders for this contract. Check the order limit.
+确认反手 · 按双倍持仓量下单|Confirm reversal · Order size is twice the position
+挂单数量|Working orders
+包含所有品种的保护单，撤销后持仓可能失去止损或止盈。|This includes protective orders on all contracts. Open positions may lose their stops and profit targets.
+""")
+    addLabels("""
 0分钟|0 minutes
 10r 表示 10 个最小价格跳动|10r means 10 ticks
 ABCD形态|ABCD pattern

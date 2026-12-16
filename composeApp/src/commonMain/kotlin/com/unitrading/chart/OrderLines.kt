@@ -1,6 +1,8 @@
 package com.unitrading.chart
 
 import androidx.compose.ui.input.key.Key
+import com.unitrading.app.TradingAction
+import com.unitrading.app.TradingShortcuts
 import com.unitrading.app.TradingKeys
 import com.unitrading.app.FloatingUnit
 import kotlin.math.roundToLong
@@ -398,6 +400,8 @@ class ChartOrderActions(
     val positionExitPnlOverride: ((Position, Long, Long) -> Long?)? = null,
     val positionGrossAtExit: ((Position, Long) -> Long?)? = null,
     val onMoveStopToEntry: ((Position) -> Unit)? = null,
+    val shortcuts: TradingShortcuts? = null,
+    val onShortcut: (TradingAction) -> Unit = {},
 )
 
 /** The side [key] trades under these trading keys; null for every other key, and for any key held with a modifier. */

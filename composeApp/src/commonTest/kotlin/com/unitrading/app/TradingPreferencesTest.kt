@@ -4,6 +4,38 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class TradingPreferencesTest {
+    @Test fun customKeysSurviveRestartWithoutArmingTheMasterSwitch() = runTest {
+        val store = MemorySnapshotStore().apply { write(TradingPreferencesController.KEY, """{"tradingKeys":"ARROWS"}""") }
+        val controller = TradingPreferencesController(store)
+        val arrows = TradingShortcuts.from(TradingKeys.ARROWS)
+        assertEquals(arrows, controller.preferences.value.effectiveShortcuts)
+        val custom = TradingShortcuts(mapOf(TradingAction.BID to "Ctrl+B", TradingAction.ASK to "Shift+F4"),
+            listOf("0.15", "2", "5", "12"))
+        assertTrue(controller.setShortcuts(custom))
+        val restored = TradingPreferencesController(store)
+        assertEquals(custom, restored.preferences.value.shortcuts)
+        assertFalse(restored.preferences.value.keyboardTrading)
+        assertTrue(restored.setShortcuts(TradingShortcuts(emptyMap())))
+        assertTrue(TradingPreferencesController(store).preferences.value.effectiveShortcuts.bindings.isEmpty())
+        assertTrue(restored.setShortcuts(arrows))
+        assertNull(restored.preferences.value.shortcuts)
+    }
+
+    @Test fun duplicateReservedAndInvalidBindingsAreNeverActivated() = runTest {
+        val store = MemorySnapshotStore()
+        val controller = TradingPreferencesController(store)
+        for (chord in listOf("W", "Alt+H", "Alt+Shift+S", "Ctrl+Z", "Shift+T", "Enter", "F13", "Ctrl+Ctrl+X")) {
+            assertFalse(controller.setShortcuts(TradingShortcuts(mapOf(TradingAction.BUY to "W", TradingAction.SELL to chord))))
+        }
+        for (value in listOf("", "0.00", "0.0001", "-1", "1/2"))
+            assertFalse(controller.setShortcuts(TradingShortcuts(emptyMap(), List(4) { value })))
+        store.write(TradingPreferencesController.KEY,
+            """{"keyboardTrading":true,"skipConfirmation":true,"shortcuts":{"bindings":{"BUY":"B","SELL":"B"}}}""")
+        val restored = TradingPreferencesController(store)
+        assertEquals(TradingPreferences(), restored.preferences.value)
+        assertNotNull(restored.error.value)
+    }
+
     @Test fun displaySettingsMigrateAndDoNotChangeTradingPermissions() = runTest {
         val store = MemorySnapshotStore().apply { write(TradingPreferencesController.KEY, """{"tradeSounds":false}""") }
         val controller = TradingPreferencesController(store)

@@ -21,7 +21,7 @@ import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.unitrading.ui.LocalizedText as Text
 
-internal enum class SettingsDetail { THEME, DIVIDER, TIME_ZONE, SESSION, ORDER_LAYOUT, CHART_CACHE, REPLAY_CACHE, GUIDES }
+internal enum class SettingsDetail { SHORTCUTS, RISK, LIMITS, BRACKETS, THEME, DIVIDER, TIME_ZONE, SESSION, ORDER_LAYOUT, CHART_CACHE, REPLAY_CACHE, GUIDES }
 
 /** Escape, system back and the back arrow all return to the same scroll position. */
 internal class SettingsNavigation(private val onExit: (() -> Unit)? = null) {
@@ -51,6 +51,29 @@ internal fun SettingsPane(
         if (scroll) Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
         else content()
+    }
+}
+
+@Composable
+internal fun settingsFieldColors(): TextFieldColors {
+    val colors = TradingColors
+    return OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = colors.Accent, unfocusedBorderColor = colors.Border,
+        focusedContainerColor = colors.Shell, unfocusedContainerColor = colors.Shell,
+        focusedLabelColor = colors.Accent, unfocusedLabelColor = colors.Muted,
+        focusedTextColor = colors.Ink, unfocusedTextColor = colors.Ink, cursorColor = colors.Accent,
+    )
+}
+
+@Composable
+internal fun SettingsForm(
+    navigation: SettingsNavigation, title: String, confirmEnabled: Boolean, onConfirm: () -> Unit,
+    dialogTag: String, cancelTag: String, confirmTag: String, dismissEnabled: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Box(Modifier.fillMaxSize().testTag(dialogTag)) {
+        SettingsPane(title, navigation, dismissEnabled, cancelTag, scroll = false,
+            actions = { SettingsSave(confirmTag, confirmEnabled, onConfirm) }, content = content)
     }
 }
 

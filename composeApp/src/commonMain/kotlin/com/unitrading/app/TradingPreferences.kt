@@ -41,8 +41,7 @@ enum class OrderPanelLayout(val label: String, val summary: String) {
 }
 
 /**
- * [keyboardTrading] lets the chart's [tradingKeys] place market orders. It starts off, and only the chosen pair of
- * keys trades. [tradeSounds] is the joke clip played on an entry, take-profit or stop-loss fill; it starts on, as it
+ * [keyboardTrading] enables shortcuts on a focused chart. Old profiles retain their [tradingKeys] pair. [tradeSounds] is the joke clip played on an entry, take-profit or stop-loss fill; it starts on, as it
  * was before it had a switch. [orderPanelLayout] starts as the sheet, the order page from before there was a choice.
  * [orderMoreSettings] is whether the docked order bar shows its "更多设置" part, kept from one order to the next.
  */
@@ -59,7 +58,11 @@ data class TradingPreferences(
     val language: UiLanguage = UiLanguage.CHINESE,
     val floatingUnit: FloatingUnit = FloatingUnit.MONEY,
     val viewedGuides: Set<InterfaceGuide> = emptySet(),
-)
+    val shortcuts: TradingShortcuts? = null,
+) {
+    init { require(shortcuts?.valid != false) }
+    val effectiveShortcuts get() = shortcuts ?: TradingShortcuts.from(tradingKeys)
+}
 
 /** Device-wide trading interaction preferences, independent of account snapshots. */
 class TradingPreferencesController(private val store: SnapshotStore) {
@@ -81,7 +84,11 @@ class TradingPreferencesController(private val store: SnapshotStore) {
     suspend fun setKeyboardTrading(enabled: Boolean): Boolean = update { it.copy(keyboardTrading = enabled) }
     suspend fun setOrderPanelLayout(layout: OrderPanelLayout): Boolean = update { it.copy(orderPanelLayout = layout) }
     suspend fun setOrderMoreSettings(open: Boolean): Boolean = update { it.copy(orderMoreSettings = open) }
-    suspend fun setTradingKeys(keys: TradingKeys): Boolean = update { it.copy(tradingKeys = keys) }
+    suspend fun setTradingKeys(keys: TradingKeys): Boolean = update { it.copy(tradingKeys = keys, shortcuts = null) }
+    suspend fun setShortcuts(value: TradingShortcuts): Boolean {
+        if (!value.valid) return false
+        return update { it.copy(shortcuts = value.takeUnless { profile -> profile == TradingShortcuts.from(it.tradingKeys) }) }
+    }
     suspend fun setTradeSounds(enabled: Boolean): Boolean = update { it.copy(tradeSounds = enabled) }
     suspend fun setSaveWorkspaceOnExit(enabled: Boolean): Boolean = update { it.copy(saveWorkspaceOnExit = enabled) }
     suspend fun setAutoCheckUpdates(enabled: Boolean): Boolean = update { it.copy(autoCheckUpdates = enabled) }

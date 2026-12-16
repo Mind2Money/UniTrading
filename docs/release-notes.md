@@ -2,6 +2,10 @@
 
 ## 简体中文
 
+- 设置沿用工作区配色和列表样式。交易锁定、手数与品种限制、订单风控可在当前设置页内编辑。
+- 桌面和平板在「设置 → 交易 → 自定义快捷键」中可为 16 项操作录入、替换或清除按键，支持组合键、冲突提示和四档自定义数量。保存后需单独开启「键盘下单」并点击图表才会生效。
+- 快捷键沿用当前子账户的风控。反手、全部撤单、全部平仓并撤单始终需要确认。反手仅适用于手动数量的净持仓账户，当前合约须无挂单和保护单。
+- 更新图表左侧绘图工具图标，突出当前工具和鼠标指向的按钮。
 - Android 手机和 iPhone 竖屏时，账户、行情、图表、设置四个入口固定在底部。展开或最小化下单面板后也能切换页面，返回同一账户和品种的图表可继续编辑草稿。
 - 设置里的外观、时区、交易时段、下单界面和缓存管理可在原窗口内打开，返回时保留分类和滚动位置。图表时区支持搜索。
 - 在色板上点选、拖动调色或输入 HEX 色值，即可预览 K 线和盈亏配色。可单独恢复某一项颜色，保存后应用。
@@ -9,6 +13,10 @@
 
 ## English
 
+- Settings now use the workspace palette and row styles. Edit trading locks, size and symbol limits, and order risk in the same settings window.
+- On desktop and tablet, open Settings → Trading → Custom hotkeys to assign, change or clear keys for 16 actions. Includes key combinations, conflict checks and four editable quantity presets. Enable keyboard trading separately and focus the chart to use them.
+- Shortcuts follow the active subaccount’s risk rules. Reversals, cancel all and flatten all always ask for confirmation. Reversal requires a net position with manual sizing and no working or protective orders in that contract.
+- Refreshed drawing icons in the left toolbar with distinct hover and selected states.
 - On Android phones and iPhones in portrait, Account, Watchlist, Chart and Settings stay at the bottom even with an expanded or minimized order ticket. Return to the same account and symbol to resume a draft.
 - Edit appearance, time zone, chart session, order layout and cache settings in the same window. Going back restores the category and scroll position. Chart time zones are searchable.
 - Pick a swatch, drag to fine-tune a color or enter a hex value to preview candles and P&L. Reset individual colors and save to apply.

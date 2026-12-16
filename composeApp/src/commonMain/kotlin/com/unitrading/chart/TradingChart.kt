@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unitrading.broker.*
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.app.TradingAction
 import com.unitrading.app.ChartStyle
 import com.unitrading.app.UiLanguage
 import com.unitrading.app.TradingDayDividerSettings
@@ -215,8 +216,9 @@ fun TradingChart(
     /** Whether key presses reach the chart: the trading keys only trade while they do. */
     var chartFocused by remember { mutableStateOf(false) }
     val chartFocus = remember { FocusRequester() }
-    /** Trading keys that are down, so the repeats of a held key place nothing. */
-    val heldTradingKeys = remember { mutableSetOf<Key>() }
+    // A confirmation can take the release event without taking focus from this Compose root.
+    // Reset when bindings are suspended for a dialog, never while an instant order is in flight.
+    val heldTradingKeys = remember(actions.shortcuts) { mutableSetOf<Key>() }
     var selectedTrade by remember(accountKey, instrument.symbol) { mutableStateOf<ClosedTrade?>(null) }
     var selectedExecution by remember(accountKey, instrument.symbol) { mutableStateOf<Execution?>(null) }
     val textMeasurer = rememberTextMeasurer(cacheSize = 64)
@@ -932,7 +934,7 @@ fun TradingChart(
                                 (actions.tradingKeys?.let {
                                     if (actions.stopRequiredForSizing) "图表获得焦点后按 ${it.buy} 或 ${it.sell} 打开下单栏填写止损价。"
                                     else "已开启键盘下单：图表获得焦点后按 ${it.buy} 市价买入，按 ${it.sell} 市价卖出。"
-                                } ?: "") + (displayQuote?.let {
+                                } ?: actions.shortcuts?.bindings?.entries?.joinToString(" · ") { "${it.value} ${it.key.title}" } ?: "") + (displayQuote?.let {
                                     "${if (quote == null || marketState != MarketSessionState.OPEN) "最后报价" else "实时报价"} Bid ${instrument.formatPrice(it.bid)}，Ask ${instrument.formatPrice(it.ask)}。"
                                 } ?: "暂无 Bid/Ask 报价。") + (watermark?.let { "水印 $it。" } ?: "") +
                                 (if (canMaximizePane) "双击主图或副图放大，再次双击还原。" else ""))
@@ -1219,6 +1221,10 @@ fun TradingChart(
                         .onKeyEvent { event ->
                             if (event.type == KeyEventType.KeyUp) heldTradingKeys.remove(event.key)
                             val side = actions.tradingKeys?.side(event.key, event.isCtrlPressed || event.isAltPressed || event.isMetaPressed || event.isShiftPressed)
+                            val shortcut = actions.shortcuts?.bindings?.let { bindings ->
+                                val chord = event.tradingChord()
+                                bindings.entries.firstOrNull { it.value == chord }?.key
+                            }
                             if (event.type != KeyEventType.KeyDown) false
                             // A key held down repeats its press, and an order that goes out at once must go out once: the repeats
                             // are swallowed until the key comes up. An order that asks first opens a dialog, which takes the keys.
@@ -1232,6 +1238,15 @@ fun TradingChart(
                                 if (heldTradingKeys.add(event.key)) hoverPoint?.takeIf { it.x in left..right && it.y in top..plotBottom }?.let { point ->
                                     val price = scale.price(point.y, instrument.tickSize)
                                     if (quote != null && OrderKind.LIMIT in actions.entryKinds) actions.onKeyboardEntryOrder(Side.SELL, OrderKind.LIMIT, price)
+                                }
+                                true
+                            }
+                            else if (shortcut != null) {
+                                if (heldTradingKeys.add(event.key)) {
+                                    if (shortcut == TradingAction.LATEST) {
+                                        navigateTo(viewport.copy(offset = 0.0).bounded(candles.size))
+                                        manualScale = null
+                                    } else actions.onShortcut(shortcut)
                                 }
                                 true
                             }
@@ -1782,6 +1797,13 @@ fun TradingChart(
                                 { collapsed = !collapsed; chrome.onLegendCollapsed(collapsed) }, onSide, readout, compact = compact, marketState = marketState,
                                 keysHint = actions.tradingKeys?.let {
                                     tradingKeysHint(it, chartFocused, instrument, actions.entryLots, actions.instantOrders, actions.stopRequiredForSizing, actions.attachedProtection)
+                                } ?: actions.shortcuts?.takeIf { it.bindings.isNotEmpty() }?.let {
+                                    if (!chartFocused) "点击图表启用自定义快捷键"
+                                    else "自定义快捷键 · ${it.bindings.size} · " + when {
+                                        actions.stopRequiredForSizing -> "按风险计算数量"
+                                        actions.instantOrders -> "跳过交易确认"
+                                        else -> "按键后确认"
+                                    }
                                 }, keysLive = chartFocused, zoneId = chrome.chartTimeZone.zoneId,
                                 rangeTicks = rangeTicks)
                         }
