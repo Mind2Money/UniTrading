@@ -29,9 +29,9 @@ class ReplayDailyLossUiTest {
     private val instrument = Instrument("MES", "MES future", "期货", 2, tickSize = 25,
         tickValueMicrosPerLot = 1_250_000, minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
     private val bars = listOf(
-        Candle(1_700_000_000_000, 10_000, 10_025, 9_975, 10_000),
-        Candle(1_700_000_060_000, 10_000, 10_025, 9_000, 10_000),
-        Candle(1_700_000_120_000, 10_000, 10_025, 9_975, 10_000))
+        Candle(replayOrderStartMs, 10_000, 10_025, 9_975, 10_000),
+        Candle(replayOrderStartMs + 60_000, 10_000, 10_025, 9_000, 10_000),
+        Candle(replayOrderStartMs + 120_000, 10_000, 10_025, 9_975, 10_000))
     private fun open(mode: ReplayDailyLoss, records: ReplayRecords) {
         val config = ReplayRiskConfig(50_000_000_000, 2_000_000_000, 3_000_000_000, ReplayDrawdown.STATIC,
             maxDailyLossMicros = 5_000_000, dailyLossMode = mode)
@@ -100,7 +100,7 @@ class ReplayDailyLossUiTest {
             Candle(start + 120_000, 10_500, 10_525, 10_475, 10_500),
             Candle(Instant.parse("2026-11-23T23:01:00Z").toEpochMilli(), 10_500, 10_525, 10_475, 10_500))
         val config = ReplayRiskConfig(50_000_000_000, 2_000_000_000, 50_000_000, ReplayDrawdown.STATIC,
-            maxDailyLossMicros = 5_000_000, dailyLossMode = ReplayDailyLoss.SOFT, consistencyPercent = 40)
+            allowOvernight = true, maxDailyLossMicros = 5_000_000, dailyLossMode = ReplayDailyLoss.SOFT, consistencyPercent = 40)
         val records = ReplayRecords(MemorySnapshotStore())
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
             ChartTimeZone.SHANGHAI, timeline, emptyList(), skipConfirmation = true, riskConfig = config), records = records) {} } }
@@ -130,8 +130,8 @@ class ReplayDailyLossUiTest {
     }
 
     @Test fun aGapBeyondTheTotalLossStillFailsTheEvaluation() {
-        val gap = listOf(Candle(1_700_000_000_000, 10_000, 10_025, 9_975, 10_000),
-            Candle(1_700_000_060_000, 9_500, 10_500, 9_475, 10_500))
+        val gap = listOf(Candle(replayOrderStartMs, 10_000, 10_025, 9_975, 10_000),
+            Candle(replayOrderStartMs + 60_000, 9_500, 10_500, 9_475, 10_500))
         val config = ReplayRiskConfig(50_000_000_000, 20_000_000, 50_000_000, ReplayDrawdown.STATIC,
             maxDailyLossMicros = 5_000_000, dailyLossMode = ReplayDailyLoss.SOFT)
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
@@ -154,7 +154,7 @@ class ReplayDailyLossUiTest {
             Candle(start + 120_000, 8_274, 8_275, 8_273, 8_274),
             Candle(Instant.parse("2026-11-23T23:01:00Z").toEpochMilli(), 8_274, 8_275, 8_273, 8_274))
         val config = ReplayRiskConfig(50_000_000_000, 2_000_000_000, 3_000_000_000, ReplayDrawdown.EOD,
-            maxDailyLossMicros = 1_000_000_000, dailyLossMode = ReplayDailyLoss.SOFT, consistencyPercent = 40)
+            allowOvernight = true, maxDailyLossMicros = 1_000_000_000, dailyLossMode = ReplayDailyLoss.SOFT, consistencyPercent = 40)
         val records = ReplayRecords(MemorySnapshotStore())
         compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(mcl, Timeframe.M5, false,
             ChartTimeZone.SHANGHAI, timeline, emptyList(), rawFrame = Timeframe.M1, skipConfirmation = true, riskConfig = config), records = records) {} } }
@@ -234,7 +234,7 @@ class ReplayDailyLossUiTest {
     }
 
     @Test fun pendingEntryAtTheOpenHitsConsistencyBeforeALaterTakeProfit() {
-        val start = Instant.parse("2026-11-23T22:57:00Z").toEpochMilli()
+        val start = Instant.parse("2026-11-23T20:57:00Z").toEpochMilli()
         val timeline = listOf(Candle(start, 10_000, 10_025, 9_975, 10_000),
             Candle(start + 60_000, 9_900, 10_400, 9_875, 9_900))
         val config = ReplayRiskConfig(50_000_000_000, 2_000_000_000, 50_000_000, ReplayDrawdown.STATIC,

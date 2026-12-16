@@ -50,7 +50,8 @@ class ReplayConsistencyUiTest {
         tickValueMicrosPerLot = 1_250_000, minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
     private val start = Instant.parse("2026-11-23T22:57:00Z").toEpochMilli()
     private fun config(target: Long, consistency: Int = 0) = ReplayRiskConfig(
-        50_000_000_000, 2_000_000_000, target, ReplayDrawdown.STATIC, maxDailyLossMicros = 1_000_000_000, consistencyPercent = consistency)
+        50_000_000_000, 2_000_000_000, target, ReplayDrawdown.STATIC, allowOvernight = true,
+        maxDailyLossMicros = 1_000_000_000, consistencyPercent = consistency)
 
     private fun open(bars: List<Candle>, config: ReplayRiskConfig, records: ReplayRecords, exited: AtomicBoolean): MutableState<Boolean> {
         val visible = mutableStateOf(true)

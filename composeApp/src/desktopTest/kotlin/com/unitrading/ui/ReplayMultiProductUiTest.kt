@@ -22,7 +22,7 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class)
 class ReplayMultiProductUiTest {
     @get:Rule val compose = createComposeRule()
-    private val start = 1_700_000_040_000L
+    private val start = replayOrderStartMs + 2 * Timeframe.M1.millis
     private val minute = Timeframe.M1.millis
     private val mes = Instrument("@MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
         minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
