@@ -24,6 +24,52 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class WindowsTitleBarUiTest {
+    @Test fun nativeBoundsRespectTheWorkAreaAndAutoHideRevealEdge() {
+        val screen = Rectangle(-2560, -300, 2560, 1440)
+        for (insets in listOf(Insets(0, 0, 72, 0), Insets(70, 0, 0, 0), Insets(0, 80, 0, 0), Insets(0, 0, 0, 60))) {
+            val work = requireNotNull(windowWorkArea(screen, insets))
+            assertEquals(work, workAreaCorrection(screen, work, screen, false))
+            assertEquals(null, workAreaCorrection(screen, work, work, false))
+        }
+        assertEquals(null, workAreaCorrection(screen, screen, screen, false))
+        val reveal = Rectangle(-2559, -299, 2558, 1438)
+        assertEquals(reveal, workAreaCorrection(screen, screen, screen, true))
+        assertEquals(null, workAreaCorrection(screen, screen, reveal, true))
+        assertEquals(null, workAreaCorrection(screen, Rectangle(), screen, false))
+        assertEquals(null, workAreaCorrection(screen, Rectangle(0, 0, 1920, 1080), screen, false))
+    }
+
+    @Test fun fullscreenRestoresEachWindowOnlyAfterItsLastChartOrReplayExits() {
+        SwingUtilities.invokeAndWait {
+            val main = ComposeWindow().apply { isUndecorated = true }
+            val detached = ComposeWindow().apply { isUndecorated = true }
+            try {
+                val mainState = WindowState()
+                val childState = WindowState(placement = WindowPlacement.Maximized)
+                val host = WindowsFullscreenHost(main, mainState)
+                val leaveChart = host.enter()
+                val leaveReplay = host.enter()
+                val leaveChild = WindowsFullscreenHost(detached, childState).enter()
+                val display = main.graphicsConfiguration
+                assertEquals(windowWorkArea(display.bounds, main.toolkit.getScreenInsets(display)), main.maximizedBounds)
+                leaveReplay()
+                assertEquals(WindowPlacement.Maximized, mainState.placement)
+                leaveChart()
+                assertEquals(WindowPlacement.Floating, mainState.placement)
+                assertEquals(null, main.maximizedBounds)
+                leaveChild()
+                assertEquals(WindowPlacement.Maximized, childState.placement)
+                val leaveAgain = host.enter()
+                setWorkAreaMaximized(main, mainState, false)
+                leaveAgain()
+                assertEquals(WindowPlacement.Floating, mainState.placement)
+            } finally {
+                main.dispose()
+                detached.dispose()
+            }
+        }
+    }
+
     @Test fun workAreaKeepsTaskbarsOnAnyEdgeAndSecondaryDisplayOrigins() {
         val screen = Rectangle(-1920, -120, 1920, 1080)
         assertEquals(Rectangle(-1920, -120, 1920, 1032), windowWorkArea(screen, Insets(0, 0, 48, 0)))

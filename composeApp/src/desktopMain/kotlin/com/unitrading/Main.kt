@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import com.unitrading.ui.DesktopTitleBarSlot
 import com.unitrading.ui.LocalDesktopTitleBarSlot
+import com.unitrading.ui.LocalChartFullscreenHost
+import com.unitrading.ui.rememberWindowsFullscreenHost
 import com.unitrading.ui.TradingTheme
 import com.unitrading.ui.WindowsTitleBar
 import com.unitrading.app.AnalyticsTradeCache
@@ -193,7 +195,8 @@ private fun desktopApplication(args: Array<String>) = application {
             }
             if (customTitle) {
                 val theme by runtime.theme.settings.collectAsState()
-                CompositionLocalProvider(LocalDesktopTitleBarSlot provides titleSlot) {
+                val fullscreenHost = rememberWindowsFullscreenHost(window, windowState)
+                CompositionLocalProvider(LocalDesktopTitleBarSlot provides titleSlot, LocalChartFullscreenHost provides fullscreenHost) {
                     Column(Modifier.fillMaxSize()) {
                         TradingTheme(theme) { WindowsTitleBar(titleSlot, windowState, windowTitle, ::requestClose) }
                         Box(Modifier.weight(1f).fillMaxSize()) { content() }

@@ -58,24 +58,26 @@ internal fun windowWorkArea(screen: Rectangle, reserved: Insets): Rectangle? {
     return Rectangle(screen.x + reserved.left, screen.y + reserved.top, width, height)
 }
 
+internal fun setWorkAreaMaximized(frame: Frame?, state: WindowState, maximize: Boolean) {
+    if (maximize) {
+        // Read the current display before asking Windows to save the normal restore bounds.
+        if (frame != null) {
+            frame.maximizedBounds = frame.graphicsConfiguration?.let { display ->
+                windowWorkArea(display.bounds, frame.toolkit.getScreenInsets(display))
+            }
+        }
+        state.placement = WindowPlacement.Maximized
+    } else {
+        state.placement = WindowPlacement.Floating
+        frame?.maximizedBounds = null
+    }
+}
+
 @Composable
 internal fun WindowScope.WindowMaximizeButton(state: WindowState, tag: String) {
     val maximized = state.placement == WindowPlacement.Maximized
     WindowButton(if (maximized) "还原" else "最大化", tag, "□") {
-        val frame = window as? Frame
-        if (state.placement == WindowPlacement.Maximized) {
-            state.placement = WindowPlacement.Floating
-            frame?.maximizedBounds = null
-        } else {
-            // Undecorated Windows frames otherwise cover the taskbar. Resolve the current
-            // display at click time, before asking the OS to maximize and save restore bounds.
-            if (frame != null) {
-                frame.maximizedBounds = frame.graphicsConfiguration?.let { display ->
-                    windowWorkArea(display.bounds, frame.toolkit.getScreenInsets(display))
-                }
-            }
-            state.placement = WindowPlacement.Maximized
-        }
+        setWorkAreaMaximized(window as? Frame, state, state.placement != WindowPlacement.Maximized)
     }
 }
 

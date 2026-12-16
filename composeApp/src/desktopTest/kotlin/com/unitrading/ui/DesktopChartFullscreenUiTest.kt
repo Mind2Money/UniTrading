@@ -27,21 +27,23 @@ class DesktopChartFullscreenUiTest {
     @get:Rule val compose = createComposeRule()
     private val broker = OfflineOrderBroker()
     private val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
-    private fun render() {
+    private fun render(host: ChartFullscreenHost? = null) {
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f), LocalChartPlatform provides ChartPlatform.DESKTOP,
-            LocalPanelWindowHost provides FakePanelWindows()) {
+            LocalPanelWindowHost provides FakePanelWindows(), LocalChartFullscreenHost provides host) {
             Box(Modifier.requiredSize(1500.dp, 1000.dp)) { TradingScreen(runtime) }
         } }
         compose.waitForIdle()
     }
     private fun enter() = compose.onNodeWithTag("chart-fullscreen").performScrollTo().performClick()
     @Test fun fullscreenHidesPanelsAndEscapeRestoresThePreviousLayout() {
-        render()
+        var active = 0
+        render(ChartFullscreenHost { active++; { active-- } })
         val before = runtime.desktopLayout.preferences.value
         compose.onNodeWithTag("desktop-panel-rail").assertExists()
         compose.onNodeWithTag("drawing-toolbar").assertExists()
         enter()
         compose.onNodeWithTag("fullscreen-chart-workspace").assertExists()
+        assertEquals(1, active)
         compose.onNodeWithTag("desktop-panel-rail").assertDoesNotExist()
         compose.onNodeWithTag("desktop-terminal").assertDoesNotExist()
         compose.onNodeWithTag("desktop-order").assertDoesNotExist()
@@ -51,6 +53,7 @@ class DesktopChartFullscreenUiTest {
         compose.onNodeWithTag("trading-chart").performMouseInput { click(center) }
         compose.onNodeWithTag("trading-chart").performKeyInput { keyDown(Key.Escape); keyUp(Key.Escape) }
         compose.onNodeWithTag("fullscreen-chart-workspace").assertDoesNotExist()
+        assertEquals(0, active)
         compose.onNodeWithTag("desktop-panel-rail").assertExists()
         compose.onNodeWithTag("drawing-toolbar").assertExists()
         assertEquals(before, runtime.desktopLayout.preferences.value)

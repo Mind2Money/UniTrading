@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.window.WindowDraggableArea
@@ -107,7 +108,10 @@ private object DesktopPanelWindows : PanelWindowHost {
                         header(Modifier.weight(1f))
                     }
                 }
-                Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+                val fullscreenHost = if (customTitle) rememberWindowsFullscreenHost(window, state) else null
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    CompositionLocalProvider(LocalChartFullscreenHost provides fullscreenHost) { content() }
+                }
             }
         }
     }

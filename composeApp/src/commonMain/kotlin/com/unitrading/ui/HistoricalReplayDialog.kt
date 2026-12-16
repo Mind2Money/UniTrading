@@ -138,6 +138,7 @@ internal fun HistoricalReplayDialog(input: ReplayInput, revision: Long = 0,
     }
     val raw = window?.candles ?: fineSnapshot ?: if (selected.symbol == input.instrument.symbol) input.raw else emptyList()
     var fullscreen by remember(input) { mutableStateOf(false) }
+    ChartFullscreenEffect(fullscreen)
     var guideDismissed by remember(input) { mutableStateOf(false) }
     val showGuide = onGuideFinished != null && !phone && !guideDismissed
     val rawFrame = input.rawFrame
