@@ -49,12 +49,14 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
         val action = recording ?: return false
         if (event.type != KeyEventType.KeyDown || event.key in modifiers) return true
         val chord = event.tradingChord()
-        val other = draft.bindings.entries.firstOrNull { it.key != action && it.value == chord }
+        val reserved = if (chord == null) "不支持此按键" else reservedTradingKey(chord)
+        val other = chord?.let(draft::ownerOf)?.takeUnless { it == action }
         when {
             event.key == Key.Escape -> record(null)
             event.key == Key.Delete || event.key == Key.Backspace -> unbind(action)
-            chord == null || !availableTradingKey(chord) -> warning = "此按键不支持或已由系统、图表占用。"
-            other != null -> warning = language.render("快捷键已占用") + " · " + language.render(other.key.title)
+            chord == null -> warning = "不支持此按键"
+            reserved != null || other != null -> warning = language.render("快捷键已占用") + " · " + chord +
+                " · " + language.render(reserved ?: requireNotNull(other).title)
             else -> {
                 draft = draft.copy(bindings = draft.bindings + (action to chord))
                 record(null)

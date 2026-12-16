@@ -1419,15 +1419,24 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             val checked = placePreview(order)
                             if (!checked.valid) { showNotice(checked.errors.firstOrNull() ?: "订单参数无效", attention = true); return }
                             perform({ if (compact && !action.fromChart) closeOrder() }) {
-                                session.placeReviewedOrder(requestId(), order, action.reversing)
+                                val exit = action.closing?.let { position ->
+                                    KeyboardExit(position) { verify ->
+                                        scope.launch {
+                                            val result = verify() ?: return@launch
+                                            showNotice("$accountName：${result.message}",
+                                                attention = !result.accepted || result.outcome != CommandOutcome.ACCEPTED)
+                                        }
+                                    }
+                                }
+                                session.placeReviewedOrder(requestId(), order, action.reversing, exit)
                             }
                         }
                         is Confirmation.Close -> {
                             val current = session.state.value.positions.firstOrNull { it.id == action.position.id }
-                            if (current == null || current.version != action.position.version) {
+                            if (current == null || current != action.position) {
                                 showNotice("仓位已关闭或已更新，请重新选择", attention = true); return
                             }
-                            perform { session.closePosition(requestId(), current.id) }
+                            perform { session.closeReviewedPosition(requestId(), current) }
                         }
                         is Confirmation.Cancel -> {
                             val current = session.state.value.orders.firstOrNull { it.id == action.order.id }
@@ -1516,7 +1525,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         showNotice(error.message ?: "无法计算金额止损止盈", attention = true)
                         return
                     }
-                    reviewTrade(Confirmation.Place(protectedOrder, fromChart = true, fromKeys = fromKeys))
+                    val closing = if (fromKeys && !hedging) session.state.value.positions
+                        .singleOrNull { it.symbol == protectedOrder.symbol }
+                        ?.takeIf { it.side != side && it.lotsHundredths == protectedOrder.lotsHundredths } else null
+                    reviewTrade(Confirmation.Place(protectedOrder, fromChart = true, fromKeys = fromKeys, closing = closing))
                 }
                 fun runShortcut(action: TradingAction) {
                     if (!keyboardTrading || accountOperationPending() || showSettings || restoring != null) return
@@ -2252,7 +2264,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     livePreview?.errors?.forEach { Text(it, Modifier.testTag("confirm-error"), color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
                                     livePreview?.warnings?.forEach { Text(it, Modifier.testTag("confirm-warning"), color = colors.Caution, style = MaterialTheme.typography.bodySmall) }
                                 }
-                                is Confirmation.Close -> Text("平掉 ${action.position.symbol} 的 #${shortId(action.position.id)} 全部 ${catalog.instruments.first { it.symbol == action.position.symbol }.formatQuantity(action.position.lotsHundredths)} ${catalog.instruments.first { it.symbol == action.position.symbol }.quantityUnit}，按当前可成交报价执行。")
+                                is Confirmation.Close -> {
+                                    Text("平掉 ${action.position.symbol} 的 #${shortId(action.position.id)} 全部 ${catalog.instruments.first { it.symbol == action.position.symbol }.formatQuantity(action.position.lotsHundredths)} ${catalog.instruments.first { it.symbol == action.position.symbol }.quantityUnit}，按当前可成交报价执行。")
+                                    Text(TradingAction.CLOSE.help, style = MaterialTheme.typography.bodySmall, color = colors.Muted)
+                                }
                                 is Confirmation.Cancel -> Text("撤销${action.order.role.label()} #${shortId(action.order.id)}。" +
                                     if (action.order.isProtection) "撤单后将移除这项保护，服务器也可能调整关联订单。" else "若已被触发，交易商将拒绝撤单。")
                                 Confirmation.Reset -> Text("将覆盖两个交易商的全部本地模拟余额、仓位、挂单和历史，并重新生成演示交易。此操作不能撤销。")

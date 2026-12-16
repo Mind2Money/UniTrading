@@ -58,7 +58,10 @@ class TradingShortcutsUiTest {
         TradingAction.entries.forEach { onNodeWithTag("shortcut-${it.name}").assertExists() }
         onNodeWithTag("shortcut-BUY").performClick()
         press(Key.S)
-        onNodeWithTag("shortcuts-status").assertTextContains("快捷键已占用", substring = true)
+        onNodeWithTag("shortcuts-status").assertTextContains("快捷键已占用 · S · 市价卖出", substring = true)
+        onNodeWithTag("shortcuts-save").assertIsNotEnabled()
+        onAllNodes(isRoot()).onLast().performKeyInput { withKeyDown(Key.AltLeft) { pressKey(Key.H) } }
+        onNodeWithTag("shortcuts-status").assertTextContains("Alt+H · 绘图快捷键", substring = true)
         onNodeWithTag("shortcuts-save").assertIsNotEnabled()
         press(Key.B, ctrl = true)
         onNodeWithTag("shortcut-BUY").assertTextContains("Ctrl+B")
@@ -128,6 +131,31 @@ class TradingShortcutsUiTest {
             waitUntil(timeoutMillis = 5000) { broker.events.size == 2 }
             assertEquals("close:held", broker.events.last())
             assertEquals(listOf(other), broker.snapshots.getValue("100").value.positions)
+        }
+
+    @Test fun closeHotkeyAndOffsettingSellClearLinkedStopsAndTargetsOnlyAfterFlat() =
+        runDesktopComposeUiTest(width = 1400, height = 900) {
+            val position = held.copy(lotsHundredths = 100)
+            val stop = riskOrder("sl", Side.SELL, OrderKind.STOP, 100, 548000, OrderRole.STOP_LOSS).copy(positionId = held.id)
+            val target = riskOrder("tp", Side.SELL, OrderKind.LIMIT, 100, 555000, OrderRole.TAKE_PROFIT).copy(positionId = held.id)
+            val orders = listOf(stop, target, pending)
+            broker.hold("100", listOf(position), orders)
+            render(TradingAction.CLOSE to "Q", TradingAction.SELL to "S")
+            focus()
+            press(Key.Q)
+            waitUntil(timeoutMillis = 5000) { broker.events.size >= 3 }
+            ready()
+            assertEquals(listOf("close:held", "cancel:sl", "cancel:tp"), broker.events)
+            assertEquals(listOf(pending), broker.snapshots.getValue("100").value.orders)
+            broker.hold("100", listOf(position), orders)
+            focus()
+            press(Key.S)
+            waitUntil(timeoutMillis = 5000) { broker.placed.isNotEmpty() }
+            assertEquals("place:100", broker.events.last())
+            broker.hold("100", orders = orders)
+            waitUntil(timeoutMillis = 5000) { broker.events.size >= 6 }
+            assertEquals(listOf("place:100", "cancel:sl", "cancel:tp"), broker.events.takeLast(3))
+            assertEquals(listOf(pending), broker.snapshots.getValue("100").value.orders)
         }
 
     @Test fun returnToLatestKeepsZoomAndDoesNotTrade() =

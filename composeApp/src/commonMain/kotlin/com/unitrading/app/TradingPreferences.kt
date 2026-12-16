@@ -86,8 +86,9 @@ class TradingPreferencesController(private val store: SnapshotStore) {
     suspend fun setOrderMoreSettings(open: Boolean): Boolean = update { it.copy(orderMoreSettings = open) }
     suspend fun setTradingKeys(keys: TradingKeys): Boolean = update { it.copy(tradingKeys = keys, shortcuts = null) }
     suspend fun setShortcuts(value: TradingShortcuts): Boolean {
-        if (!value.valid) return false
-        return update { it.copy(shortcuts = value.takeUnless { profile -> profile == TradingShortcuts.from(it.tradingKeys) }) }
+        val saved = value.copy(bindings = value.bindings.toMap(), quantities = value.quantities.toList())
+        if (!saved.valid) return false
+        return update { it.copy(shortcuts = saved.takeUnless { profile -> profile == TradingShortcuts.from(it.tradingKeys) }) }
     }
     suspend fun setTradeSounds(enabled: Boolean): Boolean = update { it.copy(tradeSounds = enabled) }
     suspend fun setSaveWorkspaceOnExit(enabled: Boolean): Boolean = update { it.copy(saveWorkspaceOnExit = enabled) }

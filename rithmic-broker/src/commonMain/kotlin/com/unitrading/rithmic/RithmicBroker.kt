@@ -2331,7 +2331,8 @@ class RithmicBroker(
             val snapshot = AccountSnapshot(aid, balance ?: 0, equity ?: balance ?: 0, margin ?: 0, mappedPositions, pending, trades = closedTrades,
                 events = localEvents[aid] ?: emptyList(), executions = executions,
                 balanceKnown = balance != null, equityKnown = equity != null, marginKnown = margin != null, equityEstimated = false, dailyPnl = dailyPnl,
-                drawdown = accountDrawdown(rithmicDrawdownRule(risks[aid], money), rithmicAccountValue(money, rawPositions)))
+                drawdown = accountDrawdown(rithmicDrawdownRule(risks[aid], money), rithmicAccountValue(money, rawPositions)),
+                holdingsComplete = mappedPositions.size == rawPositions.size && pending.size == accountOrders.size)
             nextFlows.getOrPut(aid) { MutableStateFlow(snapshot) }.value = snapshot
         }
         accountFlows = nextFlows.toMap()

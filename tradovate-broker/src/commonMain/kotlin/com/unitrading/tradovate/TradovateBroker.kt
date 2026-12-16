@@ -2770,7 +2770,8 @@ class TradovateBroker(
             val snapshot = AccountSnapshot(account.id, balance ?: 0, equity ?: 0, margin ?: 0, positions, pending,
                 trades = pairedTrades(book, aid, contractSpecs, fillFees), events = localEvents[account.id] ?: emptyList(), executions = fills,
                 balanceKnown = balance != null, equityKnown = equity != null, marginKnown = margin != null, equityEstimated = estimatedEquity != null && positions.isNotEmpty(),
-                dailyPnl = financials[aid]?.dailyPnl, drawdown = drawdown)
+                dailyPnl = financials[aid]?.dailyPnl, drawdown = drawdown,
+                holdingsComplete = positions.size == rawPositions.size && pending.size == active.size)
             nextFlows.getOrPut(account.id) { MutableStateFlow(snapshot) }.value = snapshot
         }
         incompleteAccounts = incomplete.toSet()

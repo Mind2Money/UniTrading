@@ -329,6 +329,8 @@ data class AccountSnapshot(
     val drawdown: AccountDrawdown? = null,
     /** Changes when a broker-reported order-capacity rule changes, even if holdings did not. */
     val orderCapacityRevision: String? = null,
+    /** A broker row lacking a price or instrument must not make the account appear flat for post-close cleanup. */
+    val holdingsComplete: Boolean = true,
 ) {
     val freeMarginMicros: Long get() = equityMicros - marginMicros
     val floatingPnlMicros: Long get() = equityMicros - balanceMicros

@@ -11,7 +11,7 @@ enum class TradingAction(val title: String, val help: String, val preset: Int? =
     BID("买一挂买", "按当前最优买价提交限价买单。"),
     ASK("卖一挂卖", "按当前最优卖价提交限价卖单。"),
     REVERSE("反手", "用反向市价单将当前净持仓反转为同等数量，需确认。"),
-    CLOSE("平掉当前持仓", "平掉当前合约的持仓。"),
+    CLOSE("平掉当前持仓", "确认平仓后，核对并撤销仍在挂单中的关联止损和止盈。"),
     CANCEL_ALL("撤销全部挂单", "撤销当前子账户的所有挂单，包含保护单，需确认。"),
     FLATTEN("全部平仓并撤单", "平掉当前子账户的所有持仓并撤单，需确认。"),
     BREAK_EVEN("止损移至保本", "将当前持仓的止损移至开仓均价，保留止盈。"),
@@ -38,6 +38,12 @@ data class TradingShortcuts(
     val valid: Boolean get() = quantities.size == 4 && quantities.all(::validShortcutQuantity) &&
         bindings.values.toSet().size == bindings.size && bindings.values.all(::availableTradingKey)
 
+    fun ownerOf(chord: String): TradingAction? = bindings.entries.singleOrNull { it.value == chord }?.key
+
+    // A malformed or subsequently mutated profile must never dispatch a "first match".
+    internal fun actionFor(chord: String?): TradingAction? =
+        if (chord == null || !valid) null else ownerOf(chord)
+
     companion object {
         fun from(keys: TradingKeys) = TradingShortcuts(mapOf(TradingAction.BUY to keys.buy, TradingAction.SELL to keys.sell))
     }
@@ -46,14 +52,23 @@ data class TradingShortcuts(
 private val baseKeys = Regex("""(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(?:Meta\+)?([A-Z0-9]|F[1-9]|F1[0-2]|Num[0-9]|NumAdd|NumSub|↑|↓|=|-)""")
 private val drawingAltKeys = setOf("T", "H", "J", "V", "C", "F", "R")
 private val commandKeys = setOf("Z", "Y", "C", "V", "X", "A", "W", "Q")
-internal fun availableTradingKey(chord: String): Boolean {
-    val key = baseKeys.matchEntire(chord)?.groupValues?.get(1) ?: return false
-    // Drawing shortcuts run in the preview phase. A chord cannot be shared with them.
+private val systemMetaKeys = setOf("D", "E", "I", "L", "M", "R", "S", "U", "↑", "↓")
+
+/** Same canonical chord for recording, storage and dispatch. Include shifted aliases of the drawing commands. */
+internal fun reservedTradingKey(chord: String): String? {
+    val key = baseKeys.matchEntire(chord)?.groupValues?.get(1) ?: return "不支持此按键"
     val command = "Ctrl+" in chord || "Meta+" in chord
-    if (command && key in commandKeys) return false
-    if (!command && "Alt+" in chord && key in drawingAltKeys) return false
-    return chord != "Shift+T" && chord != "Alt+Shift+S" && chord != "Alt+F4"
+    val alt = "Alt+" in chord
+    return when {
+        chord == "Shift+T" || chord == "Alt+Shift+S" || chord == "Alt+R" -> "图表快捷键"
+        !command && alt && key in drawingAltKeys -> "绘图快捷键"
+        command && key in commandKeys || key == "F4" && (command || alt) ||
+            "Meta+" in chord && key in systemMetaKeys -> "系统或编辑快捷键"
+        else -> null
+    }
 }
+
+internal fun availableTradingKey(chord: String): Boolean = reservedTradingKey(chord) == null
 
 /** Never simulate a reversal with a close followed by a second order, or on a hedging account. */
 internal fun reversalRequest(

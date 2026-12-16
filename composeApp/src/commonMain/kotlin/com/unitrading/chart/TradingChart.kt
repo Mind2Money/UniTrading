@@ -1221,10 +1221,8 @@ fun TradingChart(
                         .onKeyEvent { event ->
                             if (event.type == KeyEventType.KeyUp) heldTradingKeys.remove(event.key)
                             val side = actions.tradingKeys?.side(event.key, event.isCtrlPressed || event.isAltPressed || event.isMetaPressed || event.isShiftPressed)
-                            val shortcut = actions.shortcuts?.bindings?.let { bindings ->
-                                val chord = event.tradingChord()
-                                bindings.entries.firstOrNull { it.value == chord }?.key
-                            }
+                            val shortcut = if (event.type == KeyEventType.KeyDown)
+                                actions.shortcuts?.actionFor(event.tradingChord()) else null
                             if (event.type != KeyEventType.KeyDown) false
                             // A key held down repeats its press, and an order that goes out at once must go out once: the repeats
                             // are swallowed until the key comes up. An order that asks first opens a dialog, which takes the keys.

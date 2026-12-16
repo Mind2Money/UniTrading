@@ -202,7 +202,8 @@ internal fun bulkFlattenTargets(plugins: List<BrokerPlugin>): Pair<List<FlattenT
 
 /** Revalidate reviewed shortcuts after taking the same per-account lock as ordinary orders. */
 internal interface GuardedAccountSession : AccountSession {
-    suspend fun placeReviewedOrder(requestId: String, request: OrderRequest, reversing: Position?): TradeResult
+    suspend fun placeReviewedOrder(requestId: String, request: OrderRequest, reversing: Position?, exit: KeyboardExit? = null): TradeResult
+    suspend fun closeReviewedPosition(requestId: String, reviewed: Position): TradeResult
     suspend fun cancelReviewedOrder(requestId: String, reviewed: PendingOrder): TradeResult
 }
 
@@ -543,7 +544,7 @@ internal class AccountRiskController(
 
         override suspend fun placeOrder(requestId: String, request: OrderRequest) = placeReviewedOrder(requestId, request, null)
 
-        override suspend fun placeReviewedOrder(requestId: String, request: OrderRequest, reversing: Position?) = submit(RiskCheck.Place(request)) {
+        override suspend fun placeReviewedOrder(requestId: String, request: OrderRequest, reversing: Position?, exit: KeyboardExit?) = submit(RiskCheck.Place(request)) {
             val rule = rule(broker, account.id)
             val snapshot = raw.state.value
             val hedging = broker.capabilities.hedging
@@ -552,6 +553,19 @@ internal class AccountRiskController(
                 val expected = instrument?.let { reversalRequest(snapshot, reversing, it, hedging, rule.brackets.sizingRisk != null) }
                 if (expected == null || expected != request.copy(stopLoss = null, takeProfit = null))
                     return@submit TradeResult(false, "持仓或挂单已变化，请重新确认反手。")
+            }
+            if (exit != null) {
+                val position = exit.position
+                if (hedging || reversing != null || snapshot.accountId != account.id ||
+                    snapshot.positions.singleOrNull { it.symbol == request.symbol } != position ||
+                    request.side == position.side || request.lotsHundredths != position.lotsHundredths ||
+                    request.kind !in setOf(OrderKind.MARKET, OrderKind.LIMIT) ||
+                    request.stopLoss != null || request.takeProfit != null || rule.bracketsApply(snapshot, hedging, request))
+                    return@submit TradeResult(false, "仓位已关闭或已更新，请重新选择")
+                val protection = CloseProtection(broker, raw, snapshot, position)
+                val result = raw.placeOrder(requestId, request)
+                return@submit if (request.kind == OrderKind.MARKET) protection.settle(result)
+                else protection.followLimit(result, exit) { submit(null) { protection.settle(result) } }
             }
             if (!rule.bracketsApply(snapshot, hedging, request)) return@submit raw.placeOrder(requestId, request)
             val spec = broker.instruments.firstOrNull { it.symbol == request.symbol }
@@ -590,7 +604,20 @@ internal class AccountRiskController(
             submit(RiskCheck.PositionStop(positionId, stopLoss, takeProfit)) { raw.modifyProtection(requestId, positionId, expectedVersion, stopLoss, takeProfit) }
 
         override suspend fun closePosition(requestId: String, positionId: String) =
-            submit(null) { raw.closePosition(requestId, positionId) }
+            close(requestId, positionId, null)
+
+        override suspend fun closeReviewedPosition(requestId: String, reviewed: Position) =
+            close(requestId, reviewed.id, reviewed)
+
+        private suspend fun close(requestId: String, positionId: String, reviewed: Position?) = submit(null) {
+            val snapshot = raw.state.value
+            val current = snapshot.positions.singleOrNull { it.id == positionId }
+            if (snapshot.accountId != account.id || reviewed != null && current != reviewed)
+                return@submit TradeResult(false, "仓位已关闭或已更新，请重新选择")
+            val protection = current?.let { CloseProtection(broker, raw, snapshot, it) }
+            val result = raw.closePosition(requestId, positionId)
+            protection?.settle(result) ?: result
+        }
 
         override suspend fun cancelReviewedOrder(requestId: String, reviewed: PendingOrder) = submit(null) {
             if (raw.state.value.orders.singleOrNull { it.id == reviewed.id } != reviewed)

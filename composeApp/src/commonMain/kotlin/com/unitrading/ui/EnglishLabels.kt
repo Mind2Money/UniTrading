@@ -98,7 +98,10 @@ private fun populate(addLabels: (String) -> Unit) {
 会下单|Places an order
 没有匹配的动作|No matching actions
 快捷键已占用|Already assigned
-此按键不支持或已由系统、图表占用。|This key is unsupported or reserved for the system or chart.
+不支持此按键|Unsupported key
+图表快捷键|Chart shortcut
+绘图快捷键|Drawing shortcut
+系统或编辑快捷键|System or editing shortcut
 按下组合键，Esc 取消，Backspace 清除。|Press a shortcut. Esc cancels and Backspace clears it.
 预设数量必须大于零，最多两位小数。|Enter a positive quantity with up to two decimal places.
 键盘下单已关闭。保存后可在交易设置中开启。|Keyboard trading is off. Enable it in Trading after saving.
@@ -112,7 +115,16 @@ private fun populate(addLabels: (String) -> Unit) {
 反手|Reverse position
 用反向市价单将当前净持仓反转为同等数量，需确认。|Reverse the net position at market for the same size. Requires confirmation.
 平掉当前持仓|Close position
-平掉当前合约的持仓。|Close the position in the current contract.
+确认平仓后，核对并撤销仍在挂单中的关联止损和止盈。|After the close is confirmed, check and cancel any remaining linked stops and targets.
+尚未确认平仓|The close is unconfirmed
+保护单撤销未确认|Cancellation of protection is unconfirmed
+限价单状态未确认|The limit order status is unconfirmed
+请核对持仓及止损止盈单|Check your position, stops and targets
+勿重复下单|Do not resubmit the order
+存在无法确认归属的挂单|Some working orders could not be matched
+请核对止损止盈单|Check your stops and targets
+已确认平仓|Position closed
+关联止损止盈单已清除|No linked stops or targets remain
 撤销全部挂单|Cancel all orders
 撤销当前子账户的所有挂单，包含保护单，需确认。|Cancel all working orders in this subaccount, including protection. Requires confirmation.
 全部平仓并撤单|Flatten all
