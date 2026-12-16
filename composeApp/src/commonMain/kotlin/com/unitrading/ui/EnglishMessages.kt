@@ -6,6 +6,28 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 无法保存语言设置，请重试。|Could not save the language setting. Please try again.
 验证通过后本机保持授权，重启应用无需再次输入。|This device stays activated after you restart the app.
 """)
+    addLabels("""
+字体大小|Font size
+界面与布局|Interface & layout
+图表显示|Chart display
+数据与缓存|Data & cache
+设置当日亏损上限、盈利目标和触发操作|Set daily loss limits, profit targets and the action to take
+按金额附加止损止盈，或按风险计算手数|Attach cash stops and targets or size orders by risk
+限制最大持仓，或禁止交易指定品种|Cap total position size or block individual symbols
+当日盈亏阈值|Daily P&L thresholds
+下单方式|Order method
+持仓限制|Position limit
+禁止交易品种|Blocked symbols
+留空不限|Leave blank for no limit
+回放价格警报|Replay price alerts
+仅本次回放。触价或跳空越过目标价时暂停一次，不发送实盘通知。|This replay only. Pause once when price touches or gaps past a level. No live notifications.
+回放已暂停|Replay paused
+目标价已存在|This price is already set
+回放警报最多添加 30 个|A replay can have up to 30 alerts
+价格须符合最小变动单位|Enter a valid tick price
+已触发价格警报|Price alert triggered
+待触发|Armed
+""")
     // Local market alerts
     addLabels("""
 警报|Alerts
@@ -472,7 +494,7 @@ Bearer Token（可选）|Bearer token (optional)
 基础规则上限|Base limit
 等值|equivalent
 账户含阶梯规则|Tiered account rules
-品种限制|symbol restrictions
+品种限制|Symbol restrictions
 阶梯和可追加数量以|tier limits and remaining capacity are set by
 为准|rules
 账户读取失败|Failed to load accounts

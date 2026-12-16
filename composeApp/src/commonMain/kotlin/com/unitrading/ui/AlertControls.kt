@@ -1,5 +1,8 @@
 package com.unitrading.ui
 
+import com.unitrading.broker.parseFixed
+import com.unitrading.broker.formatFixed
+
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -217,4 +220,20 @@ internal fun AlertCheck(label: String, tag: String, on: Boolean, enabled: Boolea
         Checkbox(on, null, enabled = enabled, modifier = Modifier.size(20.dp))
         Text(label, style = MaterialTheme.typography.bodyMedium)
     }
+}
+
+@Composable
+internal fun AlertPriceInput(tag: String, price: String, decimals: Int, tick: Long, change: (String) -> Unit) {
+    AlertInput("目标价格", tag, price, numeric = true, trailing = {
+        val value = parseFixed(price, decimals)
+        listOf(false, true).forEach { up ->
+            val valid = value != null && if (up) value <= Long.MAX_VALUE - tick else value >= Long.MIN_VALUE + tick
+            val stepTag = if (up) "$tag-plus" else "$tag-minus"
+            IconButton({
+                if (value != null && valid) change(formatFixed(if (up) value + tick else value - tick, decimals))
+            }, Modifier.size(34.dp).testTag(stepTag), enabled = valid) {
+                Icon(if (up) AppIcons.Add else AppIcons.Remove, if (up) "增加一个最小跳动" else "减少一个最小跳动", Modifier.size(17.dp))
+            }
+        }
+    }, change = change)
 }

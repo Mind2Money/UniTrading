@@ -635,9 +635,10 @@ fun TradingChart(
     val labelPlot = Rect(left + with(density) { 3.dp.toPx() }, top, right - with(density) { 8.dp.toPx() }, plotBottom)
     val reserved = listOfNotNull(legendArea?.takeIf { legendShown || configuredIndicators.isNotEmpty() })
     val orderTags = layoutOrderTags(lines, scale, labelPlot, reserved, tagMetrics) { tagText(it).size.width.toFloat() }
-    val alertMarks = if (!showPricePane || chrome.replayAxisSession != null || chrome.alertLevels.isEmpty()) emptyList()
+    val priceLevels = if (chrome.replayAxisSession != null) chrome.replayPriceLevels else chrome.alertLevels
+    val alertMarks = if (!showPricePane || priceLevels.isEmpty()) emptyList()
     else with(density) {
-        placeAlertMarks(chrome.alertLevels, scale, labelPlot, reserved + orderTags.map { it.bounds },
+        placeAlertMarks(priceLevels, scale, labelPlot, reserved + orderTags.map { it.bounds },
             maxOf((if (compact) 28.dp else 23.dp).toPx(), tagText("0").size.height + 5.dp.toPx()),
             4.dp.toPx(), instrument::formatPrice) { tagText(it).size.width + 34.dp.toPx() }
     }
@@ -1996,6 +1997,7 @@ class ChartChrome(
     val chartViewId: String? = null,
     val onAlerts: (() -> Unit)? = null,
     val alertLevels: List<ChartAlertLevel> = emptyList(),
+    val replayPriceLevels: List<ChartAlertLevel> = emptyList(),
     val alertHits: List<ChartAlertHit> = emptyList(),
     val alertActions: ChartAlertActions? = null,
     val onEditAlert: (String) -> Unit = {},

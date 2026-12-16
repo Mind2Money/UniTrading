@@ -535,6 +535,28 @@ class ContinuousContractsTest {
         assertFalse(session.preview(request()).valid, "A fresh bid must not make an old ask tradable")
     }
 
+    @Test fun matchedContractExplainsClockSkewWithoutRelaxingEitherQuoteBoundary() = runTest {
+        val wire = Wire().apply { quoteAtClock = true }
+        val broker = ready(wire)
+        val session = broker.openSession("100")
+        val timestamp = wire.clock + 5_001
+        wire.delegate.market.quote(time = timestamp)
+        runCurrent()
+        assertTrue(session.preview(request()).errors.single().contains("同步系统时间"))
+        assertFalse(session.placeOrder("future-quote", request()).accepted)
+        wire.clock = timestamp - 5_000
+        assertTrue(session.preview(request()).valid)
+        wire.clock = timestamp + 15_000
+        assertTrue(session.preview(request()).valid)
+        wire.clock++
+        assertTrue(session.preview(request()).errors.single().contains("15 秒"))
+        assertFalse(session.placeOrder("old-quote", request()).accepted)
+        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+        wire.delegate.market.quote(time = wire.clock)
+        runCurrent()
+        assertTrue(session.preview(request()).valid)
+    }
+
     @Test fun nextLoginUsesFreshDailyDataInsteadOfSavedReference() = runTest {
         val cache = MemoryCache()
         val firstWire = Wire().apply { quoteAtClock = true }

@@ -31,6 +31,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import com.unitrading.app.UiFontSize
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -169,7 +171,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     fun failureNotice(failure: FlattenFailure) = TradingNotice(-1, aliases.account(failure.login, failure.account) +
         (if (failure.interrupted) " 自动平仓被中断，结果待核对" else " 自动平仓未完成") + "，请检查券商持仓和挂单。", NoticeTone.ATTENTION, persistent = true)
     val display by runtime.tradingPreferences.preferences.collectAsState()
-    CompositionLocalProvider(LocalAccountAliases provides aliases, LocalLanguage provides display.language,
+    val desktopFont = if (LocalChartPlatform.current == ChartPlatform.DESKTOP) display.fontSize else UiFontSize.STANDARD
+    CompositionLocalProvider(LocalDensity provides scaledDensity(desktopFont),
+        LocalAccountAliases provides aliases, LocalLanguage provides display.language,
         LocalFloatingUnit provides display.floatingUnit) {
     TradingTheme(theme) {
         // The account toolbar can leave composition when the IME opens or the layout changes.
@@ -2528,6 +2532,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     onDispose { titleBarSlot?.clear(titleOwner) }
                 }
                 TradingWorkspaceFrame(
+                    tabletFont = display.fontSize.takeIf { tablet },
                     guideAnchors = guideAnchors.takeIf { trackGuideAnchors },
                     navigationRail = { if (rail) MobileNavigationRail(mobileTab, selectTab, dense = denseLandscape) },
                     footer = {
@@ -3168,16 +3173,30 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
 }
 
 
+// Compact context menus retain the platform text metrics even when a tablet uses larger workspace type.
+internal val LocalCompactMenuDensity = staticCompositionLocalOf<Density?> { null }
+
+@Composable
+internal fun scaledDensity(size: UiFontSize): Density {
+    val host = LocalDensity.current
+    return remember(host, size) {
+        if (size == UiFontSize.STANDARD) host else Density(host.density, host.fontScale * (size.percent / 100f))
+    }
+}
+
 /** Keep the workspace body and its footer in separate Compose methods when desktop and phone layouts are lowered to DEX. */
 @Composable
 private fun TradingWorkspaceFrame(
+    tabletFont: UiFontSize?,
     guideAnchors: GuideAnchors?,
     navigationRail: @Composable () -> Unit,
     footer: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
     overlays: @Composable BoxScope.() -> Unit,
 ) {
-    CompositionLocalProvider(LocalGuideAnchors provides guideAnchors) {
+    CompositionLocalProvider(LocalGuideAnchors provides guideAnchors,
+        LocalCompactMenuDensity provides LocalDensity.current.takeIf { tabletFont != null },
+        LocalDensity provides scaledDensity(tabletFont ?: UiFontSize.STANDARD)) {
         Box(Modifier.fillMaxSize().imePadding()) {
             Row(Modifier.fillMaxSize()) {
                 navigationRail()

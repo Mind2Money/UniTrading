@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import com.unitrading.app.UiLanguage
+import com.unitrading.app.UiFontSize
 import com.unitrading.app.FloatingUnit
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -189,6 +190,50 @@ internal fun SettingsPage(
         if (updates != null) add(settingsGuideStep("关于与更新", "查看当前版本、检查更新和管理启动时自动检查。", GuideTarget.SETTINGS_UPDATES))
         add(settingsGuideStep("其他", "查看活动记录，也可在这里重看主界面、设置和回放导览。", GuideTarget.SETTINGS_OTHER))
     }
+    val chartSession: @Composable () -> Unit = {
+        if (showChartSessionControls) SettingsRow("图表交易时段", (if (mainRange) com.unitrading.app.ChartSession.ELECTRONIC else chartPreferences.sessionForChart("main")).label, AppIcons.History, "settings-chart-session",
+            { navigation.detail = SettingsDetail.SESSION }, navigates = true)
+    }
+    val saveLayout: @Composable () -> Unit = {
+        if (showDesktopExitSetting) PreferenceRow(
+            headlineContent = { Text("退出时保存布局") },
+            supportingContent = { Text(if (tradingPreferences.saveWorkspaceOnExit)
+                "退出时自动保存图表和窗口布局，不再询问。"
+            else "退出时放弃本次图表和窗口布局修改，不再询问。") },
+            leadingContent = { Icon(AppIcons.ViewQuilt, contentDescription = null) },
+            trailingContent = { Switch(tradingPreferences.saveWorkspaceOnExit, onCheckedChange = null, enabled = !savingTradingPreferences) },
+            modifier = Modifier.toggleable(tradingPreferences.saveWorkspaceOnExit, enabled = !savingTradingPreferences, role = Role.Switch,
+                onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setSaveWorkspaceOnExit(enabled) } })
+                .guideAnchor(GuideTarget.SETTINGS_LAYOUT, revealInScroll = true).testTag("settings-save-workspace-on-exit"),
+        )
+    }
+    val caches: @Composable () -> Unit = {
+        SettingsRow("Tradovate 图表 K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", AppIcons.Candlestick,
+            "settings-candle-cache", {
+                countInput = candleCount.toString()
+                selectedSymbols = emptySet()
+                clearAllCandles = false
+                navigation.detail = SettingsDetail.CHART_CACHE
+                preferenceScope.launch { candleSettings.refresh(cacheProvider) }
+            }, navigates = true)
+        if (showReplayCache) ReplayCacheSettingsRow(runtime.replayHistory) {
+            navigation.detail = SettingsDetail.REPLAY_CACHE
+        }
+    }
+    val chartDisplay: @Composable () -> Unit = {
+        SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.History, "settings-chart-timezone",
+            { navigation.detail = SettingsDetail.TIME_ZONE }, navigates = true)
+        if (phone) caches()
+        PreferenceRow(headlineContent = { Text("商品代码与周期水印") },
+            supportingContent = { Text("在图表背景显示当前品种和周期") },
+            leadingContent = { Icon(AppIcons.Candlestick, contentDescription = null) },
+            trailingContent = { Switch(chartPreferences.showChartWatermark, onCheckedChange = null) },
+            modifier = Modifier.toggleable(chartPreferences.showChartWatermark, role = Role.Switch,
+                onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.setChartWatermark(value) } }).testTag("settings-chart-watermark"),)
+        val divider = chartPreferences.tradingDayDivider
+        SettingsRow("交易日分割线", if (divider.visible) "${divider.line.pattern.label} · ${divider.color}" else "已关闭",
+            AppIcons.Calendar, "settings-trading-day-divider", { navigation.detail = SettingsDetail.DIVIDER }, navigates = true)
+    }
     val home = rememberSaveableStateHolder()
     val categories: @Composable () -> Unit = {
         Column(Modifier.background(colors.Surface).testTag("settings-page")) {
@@ -253,8 +298,7 @@ internal fun SettingsPage(
                 SettingsSection("交易", GuideTarget.SETTINGS_TRADING, Modifier.testTag("settings-trading-section")) {
                     if (showOrderLayout) SettingsRow("下单界面", orderLayout.label, AppIcons.ViewQuilt, "settings-order-layout",
                         { navigation.detail = SettingsDetail.ORDER_LAYOUT }, enabled = !busy, navigates = true)
-                    if (showChartSessionControls) SettingsRow("图表交易时段", (if (mainRange) com.unitrading.app.ChartSession.ELECTRONIC else chartPreferences.sessionForChart("main")).label, AppIcons.History, "settings-chart-session",
-                        { navigation.detail = SettingsDetail.SESSION }, navigates = true)
+                    if (phone) chartSession()
                     // What a key does depends on the selected sub-account: its cash amounts add protection, and its sizing takes the keys' orders away.
                     val riskRules by runtime.accountRisk.rules.collectAsState()
                     val brackets = riskRules[plugin.descriptor.id]?.get(accountId)?.brackets ?: AccountBrackets()
@@ -308,13 +352,16 @@ internal fun SettingsPage(
                     // An unreadable rule file pauses every account of every login, so the way out shows whichever account is selected.
                     AccountRiskRecovery(runtime.accountRisk, busy)
                     if (tradingChild != null) {
-                        AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
-                        AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
-                        AccountBracketSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                        if (!phone) RiskAccountHeader(names.account(plugin.descriptor.id, tradingChild), tradingChild, loginName)
+                        CompositionLocalProvider(LocalPhoneRiskForm provides phone) {
+                            AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                            AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                            AccountBracketSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                        }
                     }
                 }
 
-                SettingsSection("外观与图表", GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-appearance-section")) {
+                SettingsSection(if (phone) "外观与图表" else "界面与布局", GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-appearance-section")) {
                     SettingsRow("外观与主题", "${theme.preset.label} · ${if (theme.colors.isEmpty()) "默认配色" else "自定义配色"}",
                         AppIcons.Palette, "open-theme", { navigation.detail = SettingsDetail.THEME }, navigates = true) {
                         val dark = androidx.compose.foundation.isSystemInDarkTheme()
@@ -327,39 +374,22 @@ internal fun SettingsPage(
                         UiLanguage.entries, tradingPreferences.language, "settings-language", !savingTradingPreferences,
                         label = { it.optionLabel(tradingPreferences.language) },
                         onSelect = { language -> preferenceScope.launch { runtime.tradingPreferences.setLanguage(language) } })
-                    SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.History, "settings-chart-timezone",
-                        { navigation.detail = SettingsDetail.TIME_ZONE }, navigates = true)
-                    SettingsRow("Tradovate 图表 K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", AppIcons.Candlestick,
-                        "settings-candle-cache", {
-                            countInput = candleCount.toString()
-                            selectedSymbols = emptySet()
-                            clearAllCandles = false
-                            navigation.detail = SettingsDetail.CHART_CACHE
-                            preferenceScope.launch { candleSettings.refresh(cacheProvider) }
-                        }, navigates = true)
-                    if (showReplayCache) ReplayCacheSettingsRow(runtime.replayHistory) {
-                        navigation.detail = SettingsDetail.REPLAY_CACHE
+                    if (phone) {
+                        chartDisplay()
+                        saveLayout()
+                    } else {
+                        DisplaySetting("字体大小", AppIcons.FormatSize, UiFontSize.entries, tradingPreferences.fontSize,
+                            "settings-font", !savingTradingPreferences, label = { "${it.percent}%" },
+                            onSelect = { size -> preferenceScope.launch { runtime.tradingPreferences.setFontSize(size) } })
+                        saveLayout()
                     }
-                    PreferenceRow(headlineContent = { Text("商品代码与周期水印") },
-                        supportingContent = { Text("在图表背景显示当前品种和周期") },
-                        leadingContent = { Icon(AppIcons.Candlestick, contentDescription = null) },
-                        trailingContent = { Switch(chartPreferences.showChartWatermark, onCheckedChange = null) },
-                        modifier = Modifier.toggleable(chartPreferences.showChartWatermark, role = Role.Switch,
-                            onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.setChartWatermark(value) } }).testTag("settings-chart-watermark"),)
-                    val divider = chartPreferences.tradingDayDivider
-                    SettingsRow("交易日分割线", if (divider.visible) "${divider.line.pattern.label} · ${divider.color}" else "已关闭",
-                        AppIcons.Calendar, "settings-trading-day-divider", { navigation.detail = SettingsDetail.DIVIDER }, navigates = true)
-                    if (showDesktopExitSetting) PreferenceRow(
-                        headlineContent = { Text("退出时保存布局") },
-                        supportingContent = { Text(if (tradingPreferences.saveWorkspaceOnExit)
-                            "退出时自动保存图表和窗口布局，不再询问。"
-                        else "退出时放弃本次图表和窗口布局修改，不再询问。") },
-                        leadingContent = { Icon(AppIcons.ViewQuilt, contentDescription = null) },
-                        trailingContent = { Switch(tradingPreferences.saveWorkspaceOnExit, onCheckedChange = null, enabled = !savingTradingPreferences) },
-                        modifier = Modifier.toggleable(tradingPreferences.saveWorkspaceOnExit, enabled = !savingTradingPreferences, role = Role.Switch,
-                            onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setSaveWorkspaceOnExit(enabled) } })
-                            .guideAnchor(GuideTarget.SETTINGS_LAYOUT, revealInScroll = true).testTag("settings-save-workspace-on-exit"),
-                    )
+                }
+                if (!phone) {
+                    SettingsSection("图表显示", GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-chart-section"), anchor = false) {
+                        chartSession()
+                        chartDisplay()
+                    }
+                    SettingsSection("数据与缓存", GuideTarget.SETTINGS_APPEARANCE, anchor = false) { caches() }
                 }
 
                 if (notificationsAvailable) SettingsSection("通知", GuideTarget.SETTINGS_NOTIFICATIONS) { LivePnlSwitch(runtime.livePnl) }
@@ -404,10 +434,12 @@ internal fun SettingsPage(
                     val original = remember { plugin to accountId }
                     if (tradingChild == null || plugin !== original.first || accountId != original.second) {
                         LaunchedEffect(Unit) { navigation.finish() }
-                    } else when (detail) {
-                        SettingsDetail.RISK -> AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
-                        SettingsDetail.LIMITS -> AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
-                        else -> AccountBracketSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                    } else CompositionLocalProvider(LocalPhoneRiskForm provides phone) {
+                        when (detail) {
+                            SettingsDetail.RISK -> AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                            SettingsDetail.LIMITS -> AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                            else -> AccountBracketSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                        }
                     }
                 }
                 SettingsDetail.THEME -> ThemeEditor(runtime.theme, navigation)
@@ -663,7 +695,7 @@ internal fun <T : Enum<T>> DisplayOptions(
                 .padding(horizontal = 6.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (active) Icon(AppIcons.Check, null, Modifier.size(16.dp), tint = ink)
+                if (active && options.size < 3) Icon(AppIcons.Check, null, Modifier.size(16.dp), tint = ink)
                 Text(label(option), style = MaterialTheme.typography.labelLarge, color = ink)
             }
         }
@@ -693,7 +725,6 @@ private fun <T : Enum<T>> DisplaySetting(
 // The guide can point at individual sections even when they share a navigation entry.
 private val GuideTarget.settingsPage: GuideTarget get() = when (this) {
     GuideTarget.SETTINGS_LOGINS -> GuideTarget.SETTINGS_ACCOUNT
-    GuideTarget.SETTINGS_RISK -> GuideTarget.SETTINGS_TRADING
     GuideTarget.SETTINGS_LAYOUT -> GuideTarget.SETTINGS_APPEARANCE
     else -> this
 }
@@ -728,6 +759,7 @@ private fun SettingsLayout(
                         val icon = when (target) {
                             GuideTarget.SETTINGS_ACCOUNT -> AppIcons.AccountCircle
                             GuideTarget.SETTINGS_TRADING -> AppIcons.OrderEntry
+                            GuideTarget.SETTINGS_RISK -> AppIcons.Lock
                             GuideTarget.SETTINGS_APPEARANCE -> AppIcons.Palette
                             GuideTarget.SETTINGS_UPDATES -> AppIcons.Info
                             GuideTarget.SETTINGS_NOTIFICATIONS -> AppIcons.Notifications
@@ -767,12 +799,13 @@ private fun SettingsLayout(
 }
 
 @Composable
-private fun SettingsSection(title: String, guideTarget: GuideTarget, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+private fun SettingsSection(title: String, guideTarget: GuideTarget, modifier: Modifier = Modifier, anchor: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
     val page = LocalSettingsPage.current
     if (page != null && page != guideTarget.settingsPage) return
     val colors = TradingColors
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, Modifier.padding(start = 2.dp).guideAnchor(guideTarget, revealInScroll = true).semantics { heading() },
+        Text(title, Modifier.padding(start = 2.dp)
+            .then(if (anchor) Modifier.guideAnchor(guideTarget, revealInScroll = true) else Modifier).semantics { heading() },
             color = colors.Ink, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
         Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = colors.Surface,
             border = BorderStroke(1.dp, colors.Border)) {

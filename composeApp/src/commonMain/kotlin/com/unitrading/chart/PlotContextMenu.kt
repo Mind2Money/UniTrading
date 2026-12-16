@@ -1,12 +1,16 @@
 package com.unitrading.chart
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import com.unitrading.ui.LocalCompactMenuDensity
 import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.LocalizedIcon as Icon
 import com.unitrading.ui.LocalLanguage
@@ -14,7 +18,7 @@ import com.unitrading.ui.render
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -99,13 +103,19 @@ internal fun plotOrderLabel(instrument: Instrument, order: PlotOrder, lotsHundre
 
 @Composable
 private fun PlotMenuIcon(icon: ImageVector, name: String, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant, phone: Boolean = false) {
-    Icon(icon, contentDescription = null, modifier = Modifier.size(if (phone) 16.dp else 18.dp).testTag("plot-icon-$name"), tint = tint)
+    val side = name.startsWith("BUY-") || name.startsWith("SELL-")
+    val iconModifier = Modifier.size(if (phone) 16.dp else 18.dp).testTag("plot-icon-$name")
+    if (phone) Icon(icon, null, iconModifier, tint = tint)
+    else Box(Modifier.size(26.dp).background(if (side) tint.copy(alpha = .12f) else Color.Transparent, RoundedCornerShape(7.dp)),
+        contentAlignment = Alignment.Center) {
+        Icon(icon, null, iconModifier, tint = if (name == "alert") TradingColors.Accent else tint)
+    }
 }
 
 @Composable
 internal fun BreakEvenMenuItem(modifier: Modifier, phone: Boolean, compact: Boolean, onClick: () -> Unit) {
     val typography = MaterialTheme.typography
-    DropdownMenuItem(
+    OrderAction(phone || compact,
         text = { Text("一键推保本", style = if (phone) typography.bodySmall else if (compact) typography.bodyMedium else typography.bodyLarge) },
         leadingIcon = { PlotMenuIcon(AppIcons.BreakEven, "break-even", phone = phone || compact) },
         modifier = modifier.testTag("move-stop-to-entry"),
@@ -127,7 +137,6 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
     val shortcut = menu.desktop && !phone
     val compactVisual = phone || compact
     val itemText = if (compactVisual) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge
-    val shortcutText = if (compactVisual) MaterialTheme.typography.labelSmall else itemText
     // Material's default menu item width is capped at 280dp. Measure every actual row, including its shortcut,
     // and explicitly size both the popup and items so long desktop labels do not wrap.
     val language = LocalLanguage.current
@@ -137,6 +146,8 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
         val rows = buildList<Pair<String, String?>> {
             if (menu.longPress || (menu.desktop && desktopActions != null))
                 add((if (menu.longPress) "重置视图" else "重置图表视图") to if (shortcut) "Alt + R" else null)
+            if (onAlert != null) add((language.render("创建价格警报") + " · " + instrument.formatPrice(menu.price)) to null)
+            if (moveStopToEntry != null) add("一键推保本" to null)
             if (!menu.desktop && !menu.longPress && onLine != null)
                 add("在 ${instrument.formatPrice(menu.price)} 画水平线" to null)
             menu.orders.forEach { order ->
@@ -157,83 +168,138 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
         }
         val widest = rows.maxOfOrNull { (label, key) ->
             measurer.measure(language.render(label), itemText, softWrap = false).size.width +
-                (key?.let { measurer.measure(it, shortcutText, softWrap = false).size.width } ?: 0)
+                (key?.let { measurer.measure(it, itemText, softWrap = false).size.width } ?: 0)
         } ?: 0
         // The menu reserves a leading icon slot, shortcut slot and their padding on top of the text.
         // Keep sufficient room for the platform's minimum touch-target sizing as well.
-        maxOf(340.dp, with(density) { widest.toDp() } + 160.dp)
+        maxOf(340.dp, with(density) { widest.toDp() } + 120.dp)
     } else 0.dp
     val itemSize = if (compactVisual) Modifier.heightIn(min = 44.dp) else Modifier.width(desktopWidth)
     Box(Modifier.offset { IntOffset(menu.at.x.roundToInt(), menu.at.y.roundToInt()) }) {
-        DropdownMenu(true, onDismiss, if (phone) Modifier.widthIn(min = 200.dp, max = 280.dp).testTag("phone-plot-menu") else if (compact) Modifier.widthIn(min = 200.dp, max = 300.dp).testTag("compact-plot-menu") else Modifier.width(desktopWidth).testTag("desktop-plot-menu")) {
+        val frame = when {
+            phone -> Modifier.widthIn(min = 200.dp, max = 280.dp).testTag("phone-plot-menu")
+            compact -> Modifier.widthIn(min = 200.dp, max = 300.dp).testTag("compact-plot-menu")
+            else -> Modifier.width(desktopWidth).testTag("desktop-plot-menu")
+        }
+        ChartOrderMenu(onDismiss, frame, compactVisual) {
             if (menu.longPress || (menu.desktop && desktopActions != null)) {
-                DropdownMenuItem(text = { Text(if (menu.longPress) "重置视图" else "重置图表视图", style = itemText) },
+                OrderAction(compactVisual, text = { Text(if (menu.longPress) "重置视图" else "重置图表视图", style = itemText) },
                     leadingIcon = { PlotMenuIcon(AppIcons.RestartAlt, "reset", phone = compactVisual) },
-                    trailingIcon = if (shortcut) ({ Text("Alt + R", style = shortcutText, color = colors.Muted) }) else null,
+                    trailingIcon = if (shortcut) ({ OrderKey("Alt + R", compactVisual) }) else null,
                     onClick = { onDismiss(); onReset() }, modifier = itemSize.testTag("plot-reset"))
-                if (menu.desktop) DividerLine()
+                if (menu.desktop) OrderDivider(compactVisual)
             }
-            if (onAlert != null) DropdownMenuItem(
+            if (onAlert != null) OrderAction(compactVisual,
                 text = { Text(LocalLanguage.current.render("创建价格警报") + " · " + instrument.formatPrice(menu.price), style = itemText) },
                 leadingIcon = { PlotMenuIcon(AppIcons.Notifications, "alert", colors.Muted, compactVisual) },
                 onClick = { onDismiss(); onAlert() }, modifier = itemSize.testTag("plot-menu-alert"))
-            if (!menu.desktop && !menu.longPress && onLine != null) DropdownMenuItem(
+            if (!menu.desktop && !menu.longPress && onLine != null) OrderAction(compactVisual,
                 text = { Text("在 ${instrument.formatPrice(menu.price)} 画水平线", style = itemText) },
                 onClick = { onDismiss(); onLine() },
                 modifier = itemSize.testTag("plot-menu-horizontal-line"),
             )
             if (moveStopToEntry != null) {
-                if (menu.longPress) DividerLine(Modifier.padding(vertical = 4.dp))
+                if (menu.longPress) OrderDivider(compactVisual, 4)
                 BreakEvenMenuItem(itemSize, phone, compact) { onDismiss(); moveStopToEntry() }
             }
             // The reset, position action, market orders and priced orders form separate groups.
             val groups = listOf(menu.orders.filter { it.kind == OrderKind.MARKET }, menu.orders.filter { it.kind != OrderKind.MARKET })
-            var above = moveStopToEntry != null || !menu.desktop && (menu.longPress || onLine != null)
+            var above = moveStopToEntry != null || !menu.desktop && (menu.longPress || onLine != null) || !compactVisual && onAlert != null
             groups.filter { it.isNotEmpty() }.forEach { group ->
-                if (above) DividerLine(Modifier.padding(vertical = 4.dp))
+                if (above) OrderDivider(compactVisual, 4)
                 above = true
                 group.forEach { order ->
-                    DropdownMenuItem(
+                    OrderAction(compactVisual, side = order.side,
                         text = {
                             Text(plotOrderLabel(instrument, order, lotsHundredths, menu.price, stopRequiredForSizing, attached),
                                 color = if (order.side == Side.BUY) colors.UpText else colors.DownText, style = itemText, maxLines = if (compactVisual) 2 else Int.MAX_VALUE)
                         },
                         leadingIcon = if (extended) ({ PlotMenuIcon(if (order.side == Side.BUY) AppIcons.ExpandLess else AppIcons.ExpandMore,
                             "${order.side.name}-${order.kind.name}", if (order.side == Side.BUY) colors.UpText else colors.DownText, compactVisual) }) else null,
-                        trailingIcon = if (shortcut && desktopActions?.keyboardTrading == true && order.side == Side.SELL && order.kind == OrderKind.LIMIT) ({ Text("Alt + Shift + S", style = shortcutText) }) else null,
+                        trailingIcon = if (shortcut && desktopActions?.keyboardTrading == true && order.side == Side.SELL && order.kind == OrderKind.LIMIT) ({ OrderKey("Alt + Shift + S", compactVisual) }) else null,
                         onClick = { onDismiss(); onOrder(order) },
                         modifier = itemSize.testTag("plot-menu-${order.side.name}-${order.kind.name}"),
                     )
                 }
             }
             if (extended && desktopActions != null) {
-                DropdownMenuItem(text = { Text("止损限价单（当前接口不支持）", style = itemText) }, enabled = false, onClick = {},
+                OrderAction(compactVisual, text = { Text("止损限价单（当前接口不支持）", style = itemText) }, enabled = false, onClick = {},
                     leadingIcon = { PlotMenuIcon(AppIcons.Lock, "stop-limit", colors.Muted.copy(alpha = .5f), compactVisual) }, modifier = itemSize.testTag("plot-stop-limit-unavailable"))
-                if (!phone) DropdownMenuItem(text = { Text("以 ${instrument.formatPrice(menu.price)} 打开下单面板", style = itemText) }, enabled = desktopActions.openOrder != null,
+                if (!phone) OrderAction(compactVisual, text = { Text("以 ${instrument.formatPrice(menu.price)} 打开下单面板", style = itemText) }, enabled = desktopActions.openOrder != null,
                     leadingIcon = { PlotMenuIcon(AppIcons.OrderEntry, "open-order", phone = compactVisual) },
-                    trailingIcon = { Text("Shift + T", style = shortcutText, color = colors.Muted) },
+                    trailingIcon = { OrderKey("Shift + T", compactVisual) },
                     onClick = { onDismiss(); desktopActions.openOrder?.invoke() }, modifier = itemSize.testTag("plot-open-order"))
-                DividerLine()
+                OrderDivider(compactVisual)
                 if (!phone) {
-                    DropdownMenuItem(text = { Text("对象树", style = itemText) }, enabled = desktopActions.showObjects != null,
+                    OrderAction(compactVisual, text = { Text("对象树", style = itemText) }, enabled = desktopActions.showObjects != null,
                         leadingIcon = { PlotMenuIcon(AppIcons.Layers, "objects", phone = compactVisual) }, onClick = { onDismiss(); desktopActions.showObjects?.invoke() }, modifier = itemSize.testTag("plot-objects"))
-                    DropdownMenuItem(text = { Text("图表模板", style = itemText) }, enabled = desktopActions.showTemplates != null,
+                    OrderAction(compactVisual, text = { Text("图表模板", style = itemText) }, enabled = desktopActions.showTemplates != null,
                         leadingIcon = { PlotMenuIcon(AppIcons.ViewQuilt, "templates", phone = compactVisual) }, onClick = { onDismiss(); desktopActions.showTemplates?.invoke() }, modifier = itemSize.testTag("plot-templates"))
-                    DividerLine()
+                    OrderDivider(compactVisual)
                 }
-                if (!phone) DropdownMenuItem(text = { Text("移除 ${desktopActions.indicatorCount} 个指标", style = itemText) }, enabled = desktopActions.removeIndicators != null && desktopActions.indicatorCount > 0,
+                if (!phone) OrderAction(compactVisual, text = { Text("移除 ${desktopActions.indicatorCount} 个指标", style = itemText) }, enabled = desktopActions.removeIndicators != null && desktopActions.indicatorCount > 0,
                     leadingIcon = { PlotMenuIcon(AppIcons.Tune, "remove-indicators", phone = compactVisual) },
                     onClick = { onDismiss(); desktopActions.removeIndicators?.invoke() }, modifier = itemSize.testTag("plot-remove-indicators"))
-                DropdownMenuItem(text = { Text("移除 ${desktopActions.drawingCount} 个绘图", style = itemText) }, enabled = desktopActions.removeDrawings != null && desktopActions.drawingCount > 0,
+                OrderAction(compactVisual, text = { Text("移除 ${desktopActions.drawingCount} 个绘图", style = itemText) }, enabled = desktopActions.removeDrawings != null && desktopActions.drawingCount > 0,
                     leadingIcon = { PlotMenuIcon(AppIcons.Delete, "remove-drawings", phone = compactVisual) },
                     onClick = { onDismiss(); desktopActions.removeDrawings?.invoke() }, modifier = itemSize.testTag("plot-remove-drawings"))
                 desktopActions.settings?.takeUnless { phone }?.let { settings ->
-                    DividerLine()
-                    DropdownMenuItem(text = { Text("设置", style = itemText) }, leadingIcon = { PlotMenuIcon(AppIcons.Settings, "settings", phone = compactVisual) },
+                    OrderDivider(compactVisual)
+                    OrderAction(compactVisual, text = { Text("设置", style = itemText) }, leadingIcon = { PlotMenuIcon(AppIcons.Settings, "settings", phone = compactVisual) },
                         onClick = { onDismiss(); settings() }, modifier = itemSize.testTag("plot-settings"))
                 }
 
             }
         }
     }
+}
+
+/** Keep the original phone/tablet sizing and actions, independent of the tablet workspace's font preference. */
+@Composable
+internal fun ChartOrderMenu(onDismiss: () -> Unit, modifier: Modifier, compact: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    val colors = TradingColors
+    val density = if (compact) LocalCompactMenuDensity.current ?: LocalDensity.current else LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides density) {
+        DropdownMenu(true, onDismiss, modifier, shape = RoundedCornerShape(12.dp), containerColor = colors.Surface,
+            border = BorderStroke(1.dp, colors.Border), tonalElevation = 0.dp, shadowElevation = 8.dp, content = content)
+    }
+}
+
+@Composable
+internal fun OrderAction(
+    compact: Boolean, text: @Composable () -> Unit, onClick: () -> Unit, modifier: Modifier,
+    leadingIcon: (@Composable () -> Unit)? = null, trailingIcon: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true, side: Side? = null,
+) {
+    if (compact) {
+        DropdownMenuItem(text, onClick, modifier, leadingIcon, trailingIcon, enabled)
+        return
+    }
+    val colors = TradingColors
+    val hover = remember { MutableInteractionSource() }
+    val hovered by hover.collectIsHoveredAsState()
+    val background = when {
+        !hovered || !enabled -> Color.Transparent
+        side == Side.BUY -> colors.UpText.copy(alpha = .11f)
+        side == Side.SELL -> colors.DownText.copy(alpha = .11f)
+        else -> colors.Selection
+    }
+    DropdownMenuItem(text, onClick, modifier.padding(horizontal = 6.dp).clip(RoundedCornerShape(7.dp))
+        .hoverable(hover, enabled).background(background), leadingIcon, trailingIcon, enabled,
+        contentPadding = PaddingValues(horizontal = 10.dp))
+}
+
+@Composable
+private fun OrderKey(key: String, compact: Boolean) {
+    val colors = TradingColors
+    val shape = RoundedCornerShape(5.dp)
+    val frame = if (compact) Modifier else Modifier.background(colors.Shell, shape)
+        .border(1.dp, colors.Border, shape).padding(horizontal = 6.dp, vertical = 1.dp)
+    Text(key, frame, color = colors.Muted, style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodyLarge,
+        maxLines = 1)
+}
+
+@Composable
+private fun OrderDivider(compact: Boolean, vertical: Int = 0) {
+    DividerLine(Modifier.padding(horizontal = if (compact) 0.dp else 14.dp, vertical = vertical.dp))
 }

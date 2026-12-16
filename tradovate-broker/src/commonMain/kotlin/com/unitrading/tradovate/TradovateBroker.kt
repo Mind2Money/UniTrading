@@ -1129,7 +1129,13 @@ class TradovateBroker(
             val selected = route.spec.tradeSymbol
             require(selected != null && route.checkedAt?.let { it in 0..now() } == true &&
                 now() < route.validUntil) { "连续合约月份未匹配或已到期，请点击行情更新" }
-            require(selected in subscribedQuotes && selected in realTimeQuoteSymbols && fresh(quotes[selected])) { "匹配月份的实时 Bid/Ask 不可用或已过期" }
+            require(selected in subscribedQuotes) { "匹配月份的行情订阅尚未确认，请刷新行情" }
+            require(selected in realTimeQuoteSymbols) { "匹配月份的实时行情权限未确认，请刷新行情" }
+            val quote = requireNotNull(quotes[selected]) { "正在等待匹配月份的双边报价" }
+            require(fresh(quote)) {
+                if (quote.timeMs > now()) "报价时间领先本机超过 5 秒，请同步系统时间"
+                else "买价或卖价超过 15 秒未更新，请检查行情连接和系统时间"
+            }
         }
         require(route.spec.tradeSymbol != null && (usesContinuousPriceMatching(source) || route.checkedAt?.let { now() >= it && now() < route.validUntil } == true)) { "连续合约月份依据已过期或无法确认，请重新选择连续合约" }
         require(route.spec.tradeSymbol == request.symbol) { "主力合约已换月，请检查新合约并重新确认订单" }

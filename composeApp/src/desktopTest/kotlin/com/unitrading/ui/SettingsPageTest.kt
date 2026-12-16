@@ -39,6 +39,26 @@ class SettingsPageTest {
         return runtime
     }
 
+    @Test fun bothPhonePlatformsKeepTheirSettingsAndStackedRiskEditor() {
+        val platform = androidx.compose.runtime.mutableStateOf(ChartPlatform.ANDROID)
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(OfflineOrderBroker())).apply { paused.value = true }
+        compose.setContent { CompositionLocalProvider(LocalChartPlatform provides platform.value, LocalDensity provides Density(1f)) {
+            Box(Modifier.requiredSize(400.dp, 760.dp)) { TradingScreen(runtime) }
+        } }
+        for (os in listOf(ChartPlatform.ANDROID, ChartPlatform.IOS)) {
+            compose.runOnIdle { platform.value = os }
+            compose.onNodeWithTag("nav-3").performClick()
+            compose.onNodeWithTag("settings-font-STANDARD").assertDoesNotExist()
+            compose.onNodeWithTag("settings-nav-SETTINGS_RISK").assertDoesNotExist()
+            compose.onNodeWithTag("edit-account-brackets").performScrollTo().performClick()
+            compose.onNodeWithTag("risk-account-context").assertDoesNotExist()
+            val top = compose.onNodeWithTag("account-bracket-loss").fetchSemanticsNode().boundsInRoot
+            val bottom = compose.onNodeWithTag("account-bracket-profit").fetchSemanticsNode().boundsInRoot
+            assertTrue(top.bottom <= bottom.top)
+            compose.onNodeWithTag("cancel-account-brackets").performClick()
+        }
+    }
+
     private fun capture(name: String) {
         val target = File("../artifacts/$name.png"); target.parentFile.mkdirs()
         ImageIO.write(compose.onNodeWithTag("settings-page").captureToImage().toAwtImage(), "png", target)
@@ -113,7 +133,7 @@ class SettingsPageTest {
         compose.onNodeWithTag("open-settings").performClick()
         compose.onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()
         compose.onNodeWithTag("settings-chart-timezone").performScrollTo()
-            .assert(hasAnyAncestor(hasTestTag("settings-appearance-section"))).performClick()
+            .assert(hasAnyAncestor(hasTestTag("settings-chart-section"))).performClick()
         compose.onNodeWithTag("settings-timezone-UTC_MINUS_12").assertExists()
         compose.onNodeWithTag("settings-timezone-UTC_PLUS_14").performScrollTo().performClick()
         compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.chartTimeZone == ChartTimeZone.UTC_PLUS_14 }
@@ -121,7 +141,7 @@ class SettingsPageTest {
     }
 
     @Test fun tradingDayDividersSaveTheirVisibilityColorWidthAndPattern() {
-        val runtime = render(width = 360, height = 640)
+        val runtime = render(width = 360, height = 640, platform = ChartPlatform.ANDROID)
         compose.onNodeWithTag("nav-3").performClick()
         val row = compose.onNodeWithTag("settings-trading-day-divider")
         row.performScrollTo().assert(hasAnyAncestor(hasTestTag("settings-appearance-section"))).performClick()

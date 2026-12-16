@@ -739,7 +739,11 @@ s/步|s/step
 包括确认后在执行前进入券商快照的订单|Includes orders received before execution
 北京时间|Beijing time
 北京时间冬令时 07:00 至次日 05:59|Beijing winter 07:00–05:59 next day
-匹配月份的实时 Bid/Ask 不可用或已过期|Live bid/ask for this month is unavailable or stale
+匹配月份的行情订阅尚未确认，请刷新行情|Monthly contract quote subscription pending. Refresh market data.
+匹配月份的实时行情权限未确认，请刷新行情|Live data for the matched contract is unconfirmed. Refresh market data.
+正在等待匹配月份的双边报价|Waiting for both bid and ask on the matched contract
+报价时间领先本机超过 5 秒，请同步系统时间|Quote over 5 seconds ahead of this device. Sync the system clock.
+买价或卖价超过 15 秒未更新，请检查行情连接和系统时间|Bid or ask over 15 seconds old. Check the data feed and system clock.
 区间|Range
 十字线|Crosshair
 单击|Click

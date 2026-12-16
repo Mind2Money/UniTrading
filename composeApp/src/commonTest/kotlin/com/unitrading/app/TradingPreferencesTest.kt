@@ -4,6 +4,24 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class TradingPreferencesTest {
+    @Test fun boundedTextScaleMigratesAndRestoresWithoutChangingHotkeys() = runTest {
+        val store = MemorySnapshotStore()
+        for (raw in listOf("{}", """{"fontPercent":-1}""", """{"fontPercent":150}""")) {
+            store.write(TradingPreferencesController.KEY, raw)
+            assertEquals(UiFontSize.STANDARD, TradingPreferencesController(store).preferences.value.fontSize)
+        }
+        val controller = TradingPreferencesController(store)
+        assertEquals(listOf(95, 100, 105), UiFontSize.entries.map { it.percent })
+        controller.setTradingKeys(TradingKeys.ARROWS)
+        for (size in UiFontSize.entries) {
+            assertTrue(controller.setFontSize(size))
+            val restored = TradingPreferencesController(store).preferences.value
+            assertEquals(size, restored.fontSize)
+            assertEquals(TradingKeys.ARROWS, restored.tradingKeys)
+            assertFalse(restored.keyboardTrading)
+        }
+    }
+
     @Test fun customKeysSurviveRestartWithoutArmingTheMasterSwitch() = runTest {
         val store = MemorySnapshotStore().apply { write(TradingPreferencesController.KEY, """{"tradingKeys":"ARROWS"}""") }
         val controller = TradingPreferencesController(store)

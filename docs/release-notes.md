@@ -2,7 +2,11 @@
 
 ## 简体中文
 
-- 设置沿用工作区配色和列表样式。交易锁定、手数与品种限制、订单风控可在当前设置页内编辑。
+- 桌面设置将「子账户风控」独立成页。交易锁定、手数与品种限制和订单风控会显示适用账户、币种及启用状态。手机沿用原设置布局。
+- 桌面和平板可在「设置 → 外观与图表 → 字体大小」选择 95%、100% 或 105%。界面、图表显示和缓存分别分组。
+- 实时图表与回放共用新版右键下单菜单，保留手机和平板原有的菜单选项与尺寸。
+- 回放只支持价格警报。通过回放工具栏的铃铛或桌面右键创建，触价时暂停并提示一次，重新开始或退出回放时清空。回放警报与实时通知分开。
+- Tradovate 连续合约的报价校验提示会区分订阅未确认、缺少双边报价、报价过期和本机时间落后。
 - 桌面和平板在「设置 → 交易 → 自定义快捷键」中可为 16 项操作录入、替换或清除按键，支持组合键及四档自定义数量。重复键和保留键会标明占用来源，无法保存。保存后需单独开启「键盘下单」并点击图表才会生效。
 - 快捷键沿用当前子账户的风控。反手、全部撤单、全部平仓并撤单始终需要确认。反手仅适用于手动数量的净持仓账户，当前合约须无挂单和保护单。
 - 单独平仓、用快捷键等量反向下单平仓时，确认仓位已平后核对并撤销残留的关联止损和止盈。部分成交保留保护，归属不明或撤单未确认时提示核对。
@@ -14,7 +18,11 @@
 
 ## English
 
-- Settings now use the workspace palette and row styles. Edit trading locks, size and symbol limits, and order risk in the same settings window.
+- Desktop settings now have a dedicated Subaccount risk page. Trading locks, size and symbol limits, and order risk show the relevant account, currency and rule status. The phone settings layout stays the same.
+- Choose 95%, 100% or 105% under Settings → Appearance & charts → Font size on desktop and tablet. Interface, chart display and cache settings are grouped separately.
+- Live and replay charts share the new order menu. Phone and tablet menu actions and sizes stay the same.
+- Replay supports price alerts only. Use the bell or the desktop context menu to set a level. Replay pauses once when the price is reached. Restarting or leaving replay clears the levels. Replay never sends a live alert.
+- Tradovate continuous contracts now distinguish unconfirmed subscriptions, missing bid or ask, stale quotes and quotes ahead of the device clock.
 - On desktop and tablet, open Settings → Trading → Custom hotkeys to assign, change or clear keys for 16 actions. Includes key combinations and four editable quantity presets. Duplicate and reserved keys show the conflict and cannot be saved. Enable keyboard trading separately and focus the chart to use them.
 - Shortcuts follow the active subaccount’s risk rules. Reversals, cancel all and flatten all always ask for confirmation. Reversal requires a net position with manual sizing and no working or protective orders in that contract.
 - After a direct close or a matching opposite hotkey order, the app checks for and cancels linked stops and targets once the position is confirmed closed. Partial fills keep protection. Unverified links and unconfirmed cancels prompt a review.

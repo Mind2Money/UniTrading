@@ -4,8 +4,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
 import com.unitrading.ui.LocalizedText as Text
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -106,10 +104,10 @@ internal fun LineContextMenu(menu: LineMenu, onDismiss: () -> Unit, moveStopToEn
     Box(Modifier.offset { IntOffset(menu.at.x.roundToInt(), menu.at.y.roundToInt()) }) {
         val width = if (phone) Modifier.widthIn(160.dp, 230.dp) else if (compact) Modifier.widthIn(180.dp, 280.dp)
             else Modifier.widthIn(min = 200.dp)
-        DropdownMenu(true, onDismiss, width) {
+        ChartOrderMenu(onDismiss, width, phone || compact) {
             if (moveStopToEntry != null) BreakEvenMenuItem(Modifier, phone, compact) { onDismiss(); moveStopToEntry() }
             menu.cells.forEachIndexed { index, cell ->
-                DropdownMenuItem(
+                OrderAction(phone || compact,
                     text = { Text(cell.hint, color = if (cell.kind == CellKind.CLOSE) MaterialTheme.colorScheme.error else Color.Unspecified) },
                     onClick = { onDismiss(); cell.action?.let(onAction) },
                     modifier = Modifier.testTag("line-menu-$index"),

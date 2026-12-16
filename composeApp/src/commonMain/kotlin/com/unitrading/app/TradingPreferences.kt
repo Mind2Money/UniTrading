@@ -17,6 +17,9 @@ enum class TradingKeys(val buy: String, val sell: String) { LETTERS("W", "S"), A
 @Serializable
 enum class UiLanguage { CHINESE, ENGLISH }
 
+/** Text only. Preserve the OS scale and keep controls and chart geometry in dp. */
+enum class UiFontSize(val percent: Int) { SMALL(95), STANDARD(100), LARGE(105) }
+
 @Serializable
 enum class FloatingUnit { MONEY, TICKS }
 
@@ -59,8 +62,10 @@ data class TradingPreferences(
     val floatingUnit: FloatingUnit = FloatingUnit.MONEY,
     val viewedGuides: Set<InterfaceGuide> = emptySet(),
     val shortcuts: TradingShortcuts? = null,
+    val fontPercent: Int = 100,
 ) {
     init { require(shortcuts?.valid != false) }
+    val fontSize get() = UiFontSize.entries.firstOrNull { it.percent == fontPercent } ?: UiFontSize.STANDARD
     val effectiveShortcuts get() = shortcuts ?: TradingShortcuts.from(tradingKeys)
 }
 
@@ -78,6 +83,7 @@ class TradingPreferencesController(private val store: SnapshotStore) {
     })
     val preferences = current.asStateFlow()
 
+    suspend fun setFontSize(size: UiFontSize): Boolean = update { it.copy(fontPercent = size.percent) }
     suspend fun setLanguage(language: UiLanguage): Boolean = update { it.copy(language = language) }
     suspend fun setFloatingUnit(unit: FloatingUnit): Boolean = update { it.copy(floatingUnit = unit) }
     suspend fun setSkipConfirmation(enabled: Boolean): Boolean = update { it.copy(skipConfirmation = enabled) }

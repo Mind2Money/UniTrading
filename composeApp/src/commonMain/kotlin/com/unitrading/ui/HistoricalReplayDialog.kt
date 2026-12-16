@@ -336,6 +336,13 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     val beforeStart = playhead == null
     val replayTime = clockTime()
     val replayEnd = visibleUntil()
+    val priceAlerts = remember(recordId) { ReplayPriceAlerts() }
+    fun openPriceAlert(chart: String, instrument: Instrument, price: Long?, edit: Boolean = false) {
+        activeChart = chart
+        playing = false
+        queuedStep = false
+        priceAlerts.open(instrument, price, edit)
+    }
     val replayZoneLabel = displayZone.labelAt(replayTime)
     var chooseTimeZone by remember { mutableStateOf(false) }
     val zoneChoices = remember { ChartTimeZone.entries.sortedBy { it.fixedOffsetHours != null } }
@@ -646,13 +653,21 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 }
                 for ((product, bar) in upcoming) {
                     if (bar.timeMs != nextTime || executionRegular && !isRegularChartTime(bar.timeMs)) continue
+                    val previousClose = product.mark?.close
                     match(product, bar)
+                    priceAlerts.advance(product.instrument.symbol, previousClose, bar)
                     if (risk.failed || risk.targetReached) break
                 }
                 playhead = nextTime
                 started = true
                 if (action == ReplayCutoffAction.AFTER_NEXT && !risk.failed && !risk.targetReached) flattenBeforeOvernight()
                 from = nextTime + 1
+                // Finish every symbol at this timestamp, including cutoff handling, before pausing a multi-bar step.
+                if (priceAlerts.triggered.isNotEmpty()) {
+                    playing = false
+                    queuedStep = false
+                    break
+                }
             }
         }
         if (result.isFailure) { playing = false; message = result.exceptionOrNull()?.message ?: "回放撮合失败" }
@@ -1105,7 +1120,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             AssistChip(onClick = { setFullscreen(!fullscreen) }, modifier = Modifier.testTag("replay-fullscreen"),
                                 label = { Text(if (fullscreen) "退出全屏" else "图表全屏") },
                                 leadingIcon = { Icon(if (fullscreen) AppIcons.FullscreenExit else AppIcons.Fullscreen, null, Modifier.size(18.dp)) })
-                        }, singleRow = true)
+                        }, singleRow = true, onAlerts = { openPriceAlert(activeChart, spec, seriesFor(activeChart).mark?.close) })
                     Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (!fullscreen && (!tablet || drawings.toolbarOpen)) DrawingToolbar(drawings, indicatorSettings.indicators.size,
                         { scope.launch { indicatorController.apply(IndicatorSettings()) } })
@@ -1330,6 +1345,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     desktopAxisStyle = true, tabletCompactAxis = tablet, phoneContextMenu = phone, compactContextMenu = tablet,
                                     onNeedEarlierHistory = earlier, historyNotice = if (window != null && useSource) product.earlierNotice else olderHistory?.notice,
                                     replayAxisSession = "$recordId:$cellRegular",
+                                    replayPriceLevels = priceAlerts.chartLevels(instrument.symbol),
+                                    onEditAlert = { level -> openPriceAlert(id, instrument, level.toLongOrNull(), edit = true) },
+                                    // Touch menus keep their original actions. All screens have the toolbar bell.
+                                    onPriceAlert = if (phone || tablet) null else { level -> openPriceAlert(id, instrument, level) },
                                     replayControlsBounds = if (floatingReplayControls) replayControlsBounds else null,
                                     pineReplayTime = replayEnd,
                                     pineSecurityFeeds = pineFeeds, pineReplayPartialFrames = pinePartial, pineUnavailableFrames = pineUnavailable,
@@ -1589,6 +1608,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             }
         }
     } }
+    if (!showFailure && !showSuccess) ReplayPriceAlertDialogs(priceAlerts, replayEnd)
     if (showIndicators) {
         val edit = editingIndicator
         if (edit == null) IndicatorPickerDialog(indicatorController, localIndicatorLibrary,
