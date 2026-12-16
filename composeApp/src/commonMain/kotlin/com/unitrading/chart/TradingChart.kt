@@ -866,7 +866,13 @@ fun TradingChart(
             } ?: "none"
             // The price-axis + button appears under the cursor. Entering it exits the canvas but
             // not the pane. Clearing the cursor there would repeatedly remove and recreate the button.
-            Box(Modifier.weight(1f).fillMaxWidth().onPointerEvent(PointerEventType.Exit) { pointAt(null, null) }) {
+            Box(Modifier.weight(1f).fillMaxWidth().pointerInput(accountKey, viewKey, instrument.symbol) {
+                awaitPointerEventScope {
+                    while (true) {
+                        if (awaitPointerEvent().type == PointerEventType.Exit) pointAt(null, null)
+                    }
+                }
+            }) {
                 Canvas(
                     Modifier.fillMaxSize().background(colors.Chart).onSizeChanged { size = it; chartMeasured = true }.testTag("trading-chart")
                         .pointerInput(accountKey, viewKey, size, priceColumn, axis.left, axis.mode, axis.lockRatio, axis.fitAllBars) {

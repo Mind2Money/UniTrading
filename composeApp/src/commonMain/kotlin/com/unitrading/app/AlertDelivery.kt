@@ -65,7 +65,7 @@ internal class AlertHttp : AlertPost {
     }
     override suspend fun post(url: String, token: String, body: String, json: Boolean): Boolean =
         client.preparePost(url) {
-            contentType(if (json) ContentType.Application.Json else ContentType.Text.Plain.withCharset(Charsets.UTF_8))
+            contentType(if (json) ContentType.Application.Json else ContentType.Text.Plain.withParameter("charset", "UTF-8"))
             if (token.isNotBlank()) bearerAuth(token)
             setBody(body)
         }.execute { it.status.isSuccess() }
