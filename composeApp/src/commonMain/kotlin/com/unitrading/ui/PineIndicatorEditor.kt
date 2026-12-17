@@ -20,7 +20,9 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.unitrading.chart.PineOutputStyle
 import com.unitrading.chart.parseHexColor
+import com.unitrading.chart.pine.outputSpecs
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
 import com.unitrading.chart.pine.MAX_PINE_STRING
 import com.unitrading.chart.pine.PineException
@@ -45,10 +47,15 @@ internal data class PineInputPick(val chartId: String, val anchor: PineInputAnch
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String, String>, error: String?, saving: Boolean, styleOnly: Boolean,
+    styles: Map<Int, PineOutputStyle>, onStyles: (Map<Int, PineOutputStyle>) -> Unit,
     onSource: (String) -> Unit, onInputs: (Map<String, String>) -> Unit, onPickColor: (PineInputSpec) -> Unit,
     libraries: Map<String, String>, compile: suspend (String, Map<String, String>) -> PineScript,
     onPickAnchor: ((PineInputAnchor) -> Unit)? = null) {
-    var specs by remember(source, libraries) { mutableStateOf<List<PineInputSpec>?>(null) }
+    var script by remember(source, libraries) { mutableStateOf<PineScript?>(null) }
+    val specs = remember(script) { script?.settingsInputs }
+    val outputs = remember(script, inputs, styleOnly) {
+        if (styleOnly) script?.outputSpecs(inputs).orEmpty() else emptyList()
+    }
     var overLimit by remember { mutableStateOf(false) }
     var showSource by remember { mutableStateOf<Boolean?>(null) }
     var help by remember { mutableStateOf<PineInputSpec?>(null) }
@@ -56,13 +63,14 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
     val openingSource = remember { source }
     LaunchedEffect(source, libraries) {
         if (source != openingSource) delay(100)
-        specs = withContext(Dispatchers.Default) {
-            try { compile(source, libraries).settingsInputs } catch (_: PineException) { emptyList() }
+        script = withContext(Dispatchers.Default) {
+            try { compile(source, libraries) } catch (_: PineException) { null }
         }
     }
     val shown = specs.orEmpty().filter { (it.kind == PineInputKind.COLOR) == styleOnly }
     val anchors = remember(specs) { pineInputAnchors(specs.orEmpty()) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (outputs.isNotEmpty()) PineOutputStyleEditor(outputs, styles, !saving, onStyles)
         for ((group, members) in shown.groupBy { it.group }) {
             if (group.isNotBlank()) Text(group, Modifier.padding(top = 7.dp, bottom = 2.dp),
                 style = MaterialTheme.typography.labelMedium, color = scheme.primary)
@@ -103,7 +111,7 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
                 }
             }
         }
-        if (specs != null && styleOnly && shown.isEmpty()) Text("此脚本的绘图样式由源码定义。", style = MaterialTheme.typography.bodyMedium)
+        if (specs != null && styleOnly && shown.isEmpty() && outputs.isEmpty()) Text("此脚本的绘图样式由源码定义。", style = MaterialTheme.typography.bodyMedium)
         if (!styleOnly) {
             if (inputs.isNotEmpty()) TextButton({ onInputs(emptyMap()) }, enabled = !saving, modifier = Modifier.testTag("pine-input-reset-$index")) { Text("恢复默认参数") }
             if (shown.isNotEmpty()) HorizontalDivider(Modifier.padding(top = 8.dp))

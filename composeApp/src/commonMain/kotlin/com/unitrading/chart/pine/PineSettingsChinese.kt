@@ -42,6 +42,18 @@ private val pineLevelSettingLabels = mapOf(
 )
 
 private val pineSettingLabels = mapOf(
+    "all drawing lines" to "全部绘图线条",
+    "all box borders" to "全部矩形边框",
+    "horizontal line" to "水平线",
+    "plot" to "绘图",
+    "candle" to "K 线",
+    "bar" to "美国线",
+    "zero" to "零轴",
+    "bollinger bars wicks" to "布林 K 线影线",
+    "bollinger bars body" to "布林 K 线实体",
+    "exponential moving average" to "指数移动平均 (EMA)",
+    "simple moving average" to "简单移动平均 (SMA)",
+    "moving average convergence divergence" to "指数平滑异同平均 (MACD)",
     "%d length" to "%D 周期",
     "%d smoothing" to "%D 平滑周期",
     "%k length" to "%K 周期",

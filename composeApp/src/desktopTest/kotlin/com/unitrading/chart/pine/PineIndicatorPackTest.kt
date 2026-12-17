@@ -15,6 +15,21 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class PineIndicatorPackTest {
+    @Test fun packagedEmaExposesOnlyItsActiveLinesAndKeepsEachStyleKey() = runTest {
+        val pack = PineIndicatorPack()
+        val script = compilePine(pack.source(pack.entries().single { it.id == "exponential-moving-average" }))
+        val main = script.outputSpecs(emptyMap()).single()
+        assertEquals("EMA", main.title)
+        assertEquals(PINE_BLUE, main.color)
+        assertEquals(1, main.width)
+        val smoothing = script.inputs.single { it.title == "Type" }.key
+        assertEquals(2, script.outputSpecs(mapOf(smoothing to "SMA")).size)
+        val withBands = script.outputSpecs(mapOf(smoothing to "SMA + Bollinger Bands"))
+        assertEquals(4, withBands.size)
+        assertEquals(main, withBands.first())
+        assertEquals(4, withBands.map { it.id }.distinct().size)
+    }
+
     @Test fun packagedVwapRestartsBySessionAndKeepsWeeklyBandsAcrossTheDailyBoundary() = runTest {
         val pack = PineIndicatorPack()
         val entry = pack.entries().single { it.id == "volume-weighted-average-price" }
@@ -138,6 +153,11 @@ class PineIndicatorPackTest {
             val source = pack.source(entry)
             val libraries = stagePineLibraries(source, emptyMap(), libraryPack::source)
             val script = compilePine(source, libraries)
+            val styles = script.outputSpecs(emptyMap())
+            assertEquals(styles.size, styles.map { it.id }.distinct().size, entry.id)
+            if (entry.isBuiltIn) {
+                assertTrue(styles.isNotEmpty() || script.inputs.any { it.kind == PineInputKind.COLOR }, entry.id)
+            }
             assertEquals(6, script.program.version, entry.id)
             if (entry == fvg) assertEquals(entry.title, script.title)
             val results = timeframes.map { frame ->

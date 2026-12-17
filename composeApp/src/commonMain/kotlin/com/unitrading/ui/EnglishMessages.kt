@@ -8,6 +8,9 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 """)
     addLabels("""
 字体大小|Font size
+跟随脚本|Script colors
+恢复脚本颜色|Use script colors
+柱宽|Bar width
 界面与布局|Interface & layout
 图表显示|Chart display
 数据与缓存|Data & cache

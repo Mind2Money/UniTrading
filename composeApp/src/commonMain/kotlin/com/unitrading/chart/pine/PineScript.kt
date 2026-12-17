@@ -15,7 +15,7 @@ internal const val MAX_PINE_HISTORY = 5_000
 internal const val PINE_BLUE = 0xFF2196F3.toInt()
 internal const val PINE_WHITE = 0xFFFFFFFF.toInt()
 private const val MAX_PINE_VARIABLES = 1_024
-private const val MAX_PINE_VISUAL_CALLS = 64
+internal const val MAX_PINE_VISUAL_CALLS = 64
 internal const val MAX_PINE_TEXT = 512
 internal const val MAX_PINE_STRING = 4_096
 
@@ -242,6 +242,7 @@ internal data class PineScript(
     val priceScale: PinePriceScale = PinePriceScale.DEFAULT,
     val referenceLookbacks: Map<String, Int> = emptyMap(),
     val alertConditions: List<Pair<String, String>> = emptyList(),
+    val styleCalls: List<PineExpr.Call> = emptyList(),
 ) {
     val hasManyDeclarations get() = declarationCount > 512
     fun chartContext(context: PineChartContext): PineChartContext {
@@ -277,6 +278,7 @@ private class PineCompiler(
 ) {
     private val arguments = mutableMapOf<Int, List<String>>()
     private val alertConditions = mutableListOf<Pair<String, String>>()
+    private val styleCalls = mutableListOf<PineExpr.Call>()
     private var usesChartViewport = false
     private var usesChartType = false
     private var variables = 0
@@ -357,7 +359,7 @@ private class PineCompiler(
             numericVariables = typeAnalysis.numericVariables, localHistoryVariables = typeAnalysis.localHistoryVariables,
             dynamicRequests = dynamicRequests, staticRequestCaptures = typeAnalysis.staticRequestCaptures,
             taCalls = typeAnalysis.taCalls, usesChartViewport = usesChartViewport, usesChartType = usesChartType, priceScale = priceScale,
-            referenceLookbacks = referenceLookbacks.toMap(), alertConditions = alertConditions.toList())
+            referenceLookbacks = referenceLookbacks.toMap(), alertConditions = alertConditions.toList(), styleCalls = styleCalls.toList())
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -538,63 +540,8 @@ private class PineCompiler(
         block(statement.elseBranch, Scope(scope))
     }
 
-    private object DynamicInput
-
-    private fun staticInput(expr: PineExpr): Any? = when (expr) {
-        is PineExpr.Literal -> expr.value
-        is PineExpr.ColorLiteral -> parsePineInputColor(expr.hex) ?: DynamicInput
-        is PineExpr.Name -> if (expr.path == "na") null else if (expr.path in enumValues) enumValues[expr.path] else if (expr.path in globalConstants) globalConstants[expr.path]
-            else pineConstants[expr.path] ?: DynamicInput
-        is PineExpr.Unary -> {
-            val value = staticInput(expr.value)
-            when {
-                value is Double && expr.operator == "-" -> -value
-                value is Double && expr.operator == "+" -> value
-                value is Boolean && expr.operator == "not" -> !value
-                else -> DynamicInput
-            }
-        }
-        is PineExpr.Binary -> {
-            val left = staticInput(expr.left)
-            when {
-                left === DynamicInput -> DynamicInput
-                expr.operator == "and" && left == false -> false
-                expr.operator == "or" && left == true -> true
-                else -> {
-                    val right = staticInput(expr.right)
-                    when {
-                        right === DynamicInput -> DynamicInput
-                        expr.operator == "and" || expr.operator == "or" -> if (left is Boolean && right is Boolean) right else DynamicInput
-                        else -> try {
-                            pineBinary(left, expr.operator, right, expr.line) { }
-                        } catch (_: PineException) {
-                            DynamicInput
-                        }
-                    }
-                }
-            }
-        }
-        is PineExpr.Choose -> when (staticInput(expr.condition)) {
-            true -> staticInput(expr.yes)
-            false -> staticInput(expr.no)
-            else -> DynamicInput
-        }
-        is PineExpr.Call -> {
-            if (expr.name == "timestamp" && !expr.isMethod && expr.arguments.size == 1) {
-                val text = staticInput(expr.arguments.single().value) as? String
-                text?.let(::pineTimestampText)?.toDouble() ?: DynamicInput
-            } else if (expr.isMethod || expr.name !in pineConstCalls) DynamicInput else {
-                val names = arguments[expr.id]
-                val values = expr.arguments.map { staticInput(it.value) }
-                if (names == null || values.any { it === DynamicInput }) DynamicInput else runCatching {
-                    PineFunctions().call(expr.name, expr.id, PineArgs(expr.line, names.zip(values).toMap()),
-                        0, Double.NaN, Double.NaN, Double.NaN) { }
-                }.getOrElse { DynamicInput }
-            }
-        }
-        is PineExpr.Tuple -> expr.values.map(::staticInput).let { if (it.any { item -> item === DynamicInput }) DynamicInput else it }
-        else -> DynamicInput
-    }
+    private val constants = PineStaticValues(arguments, enumValues, globalConstants)
+    private fun staticInput(expr: PineExpr): Any? = constants.staticInput(expr)
 
     private fun registerInputs(variable: String, initializer: PineExpr) {
         val calls = mutableListOf<PineExpr.Call>()
@@ -829,6 +776,11 @@ private class PineCompiler(
                     return
                 }
                 if (expr.name == "${declaringType}.new") throw PineException("类型字段默认值不能递归创建自身", expr.line)
+                // Each constructor may produce many short-lived objects, including inside an imported library.
+                // Keep one style per drawing family, never one per historical object.
+                if (expr.name in drawingStyleIds && styleCalls.none { drawingStyleIds[it.name] == drawingStyleIds[expr.name] }) {
+                    styleCalls += expr
+                }
                 val hasNumericOptions = (expr.name == "input.int" || expr.name == "input.float") &&
                     (expr.arguments.any { it.name == "options" } ||
                         expr.arguments.getOrNull(2)?.let { it.name == null && it.value is PineExpr.Tuple } == true)
@@ -838,6 +790,9 @@ private class PineCompiler(
                         pineLogFormatSignature else pineFunctionSignatures.getValue(expr.name)
                     else -> visualSignatures[expr.name]?.also {
                         if (scope.parent != null) throw PineException("${expr.name} 必须在脚本顶层调用", expr.line)
+                        when (expr.name) {
+                            "plot", "hline", "plotcandle", "plotbar" -> styleCalls += expr
+                        }
                         if (++visuals > MAX_PINE_VISUAL_CALLS) throw PineException("绘图调用最多 $MAX_PINE_VISUAL_CALLS 个", expr.line)
                     } ?: pineRequestSignatures[expr.name]
                     ?: pineInputSignatures[expr.name] ?: pineFunctionSignatures[expr.name] ?: pineObjectSignatures[expr.name] ?: pineTableSignatures[expr.name]

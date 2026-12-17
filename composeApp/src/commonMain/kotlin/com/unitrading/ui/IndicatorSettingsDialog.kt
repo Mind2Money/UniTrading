@@ -49,6 +49,7 @@ internal data class IndicatorDraft(
     val lineStyles: Map<String, IndicatorLineStyle> = emptyMap(),
     val pineSource: String? = null,
     val pineInputs: Map<String, String> = emptyMap(),
+    val pineStyles: Map<Int, PineOutputStyle> = emptyMap(),
     val visibility: IndicatorVisibilityDraft = IndicatorVisibilityDraft(),
 ) {
     fun parse(spec: IndicatorParam): Double? {
@@ -69,7 +70,7 @@ internal data class IndicatorDraft(
             formatParam(it.parse() ?: return null) to it.color.uppercase()
         } else emptyMap()
         val config = IndicatorConfig(id, kind, values, colors.mapValues { it.value.uppercase() }, visible, levels, guideColors, lineStyles,
-            pineSource = pineSource, pineInputs = pineInputs, visibility = visibility.value() ?: return null)
+            pineSource = pineSource, pineInputs = pineInputs, pineStyles = pineStyles, visibility = visibility.value() ?: return null)
         return config.takeIf { runCatching { it.validate() }.isSuccess }
     }
     companion object {
@@ -82,6 +83,7 @@ internal data class IndicatorDraft(
             config.lineStyles,
             pineSource = config.pineSource,
             pineInputs = config.pineInputs,
+            pineStyles = config.pineStyles,
             visibility = IndicatorVisibilityDraft.from(config.visibility),
         )
     }
@@ -162,7 +164,9 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
                 shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.fillMaxSize().testTag("indicator-settings")) {
                     Row(Modifier.fillMaxWidth().height(58.dp).padding(start = side, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("$title 设置", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
+                        val displayTitle = if (config.kind == IndicatorKind.PINE && LocalLanguage.current == UiLanguage.CHINESE)
+                            pineChineseSetting(title) else title
+                        Text("$displayTitle 设置", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         ActionIcon(AppIcons.Close, "关闭设置", "indicator-settings-close", enabled = !saving, onClick = dismiss)
                     }
@@ -184,7 +188,8 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
                             PineIndicatorEditor(index, draft.pineSource ?: DEFAULT_PINE_SOURCE, draft.pineInputs, pineFailure ?: error, saving,
                                 libraries = pineLibraries, compile = controller.pineLibrary::compileDraft,
                                 styleOnly = tab == IndicatorSettingsTab.STYLE,
-                                onSource = { update(draft.copy(pineSource = it, pineInputs = emptyMap())) },
+                                styles = draft.pineStyles, onStyles = { update(draft.copy(pineStyles = it)) },
+                                onSource = { update(draft.copy(pineSource = it, pineInputs = emptyMap(), pineStyles = emptyMap())) },
                                 onInputs = { update(draft.copy(pineInputs = it)) },
                                 onPickColor = { if (!saving) editingPineColor = it },
                                 onPickAnchor = onPickAnchor?.let { choose -> { anchor ->

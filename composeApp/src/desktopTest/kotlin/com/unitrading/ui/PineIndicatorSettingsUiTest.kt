@@ -11,6 +11,10 @@ import androidx.compose.ui.test.*
 import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorSettings
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.app.PineIndicatorPack
+import com.unitrading.chart.PineOutputStyle
+import com.unitrading.chart.IndicatorLinePattern
+import com.unitrading.chart.pine.outputSpecs
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.Timeframe
 import com.unitrading.chart.IndicatorConfig
@@ -59,6 +63,44 @@ plot(close, "Close")"""
         val top = geometry.substringAfter("plotTop:").substringBefore(';').toFloat()
         val bottom = geometry.substringAfter("plotBottom:").substringBefore(';').toFloat()
         chart.performMouseInput { click(Offset(width * .65f, top + (bottom - top) * .55f)) }
+    }
+
+    @Test fun packagedEmaStyleSurvivesReopeningAndCancelOnANarrowScreen() = runDesktopComposeUiTest(width = 360, height = 780) {
+        val pack = PineIndicatorPack()
+        val source = runBlocking { pack.source(pack.entries().single { it.id == "exponential-moving-average" }) }
+        val id = compilePine(source).outputSpecs(emptyMap()).single().id
+        val tag = "pine-output-$id"
+        fun styleTab() {
+            onNodeWithTag("indicator-settings-tab-style").performClick()
+            waitUntilExactlyOneExists(hasTestTag(tag), timeoutMillis = 5_000)
+        }
+        fun close(button: String) {
+            onNodeWithTag(button).performClick()
+            waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
+        }
+        render(source)
+        styleTab()
+        onNodeWithTag("$tag-width-3").performClick()
+        onNodeWithTag("$tag-pattern-DASHED").performClick()
+        onNodeWithTag("$tag-swatch-805AD5").performScrollTo().performClick()
+        close("indicators-save")
+        val saved = IndicatorController(store).settings.value.indicators.single()
+        assertEquals(source, saved.pineSource)
+        assertTrue(saved.pineInputs.isEmpty())
+        assertEquals(mapOf(id to PineOutputStyle(0x805AD5, 3, IndicatorLinePattern.DASHED)), saved.pineStyles)
+        openIndicators()
+        styleTab()
+        onNodeWithTag("$tag-width-3").assertIsSelected()
+        onNodeWithTag("$tag-pattern-DASHED").assertIsSelected()
+        onNodeWithTag("$tag-reset").performClick()
+        close("indicator-settings-close")
+        assertEquals(saved, IndicatorController(store).settings.value.indicators.single())
+        openIndicators()
+        styleTab()
+        onNodeWithTag("$tag-reset").performClick()
+        onNodeWithTag("$tag-width-1").assertIsSelected()
+        close("indicators-save")
+        assertTrue(IndicatorController(store).settings.value.indicators.single().pineStyles.isEmpty())
     }
 
     @Test fun selectingFromTheChartPersistsBothAnchorsAndUpdatesTheChart() = runDesktopComposeUiTest(width = 1440, height = 900) {

@@ -22,6 +22,11 @@ import com.unitrading.chart.pine.PineException
 import com.unitrading.chart.pine.PinePlot
 import com.unitrading.chart.pine.PinePriceScale
 import com.unitrading.chart.pine.PineResult
+import com.unitrading.chart.pine.PineStroke
+import com.unitrading.chart.pine.PineDrawing
+import com.unitrading.chart.pine.PINE_BOXES_STYLE
+import com.unitrading.chart.pine.PINE_LINES_STYLE
+import com.unitrading.chart.pine.withPineRgb
 import com.unitrading.chart.pine.PineRealtimeSession
 import com.unitrading.chart.pine.PineSecurityContext
 import com.unitrading.chart.pine.PineSecurityPending
@@ -267,14 +272,14 @@ internal class ChartPinePanel(val result: PineResult, val offset: Int) {
         val lines = result.plots.asSequence().filter { it.statusLine }.map { plot ->
             val dataIndex = index - offset - plot.offset
             val value = plot.values.getOrNull(dataIndex) ?: Double.NaN
-            formatPineResultValue(value, result, instrument, plot) to hex(plot.colors.getOrNull(dataIndex))
+            formatPineResultValue(value, result, instrument, plot) to hex(plot.colorAt(dataIndex))
         }
         val bars = result.candlePlots.asSequence().filter { it.statusLine }.flatMap { bar ->
             val dataIndex = index - offset
             sequenceOf(bar.opens, bar.highs, bar.lows, bar.closes).map { values ->
                 val value = values.getOrNull(dataIndex) ?: Double.NaN
                 formatPineResultValue(value, result, instrument, valueFormat = bar.valueFormat, valuePrecision = bar.precision) to
-                    hex(bar.colors.getOrNull(dataIndex))
+                    hex(bar.colorAt(dataIndex))
             }
         }
         return IndicatorReadout(title, (lines + bars).take(6).toList())
@@ -306,6 +311,48 @@ internal fun pineOverlayScaleValues(
     }
 }
 
+/** Style the chart copy only. Alerts, numerical results and the realtime worker keep the original series. */
+internal fun PineResult.withOutputStyles(styles: Map<Int, PineOutputStyle>): PineResult {
+    if (styles.isEmpty()) return this
+    fun PineOutputStyle.stroke(default: PineStroke) = when (pattern) {
+        IndicatorLinePattern.SOLID -> PineStroke.SOLID
+        IndicatorLinePattern.DASHED -> PineStroke.DASHED
+        IndicatorLinePattern.DOTTED -> PineStroke.DOTTED
+        null -> default
+    }
+    val lines = styles[PINE_LINES_STYLE]
+    val boxes = styles[PINE_BOXES_STYLE]
+    return copy(
+        drawings = if (lines == null && boxes == null) drawings else drawings.map { item ->
+            when {
+                item is PineDrawing.Line && lines != null -> item.copy(color = item.color?.withPineRgb(lines.rgb),
+                    width = lines.width?.toFloat() ?: item.width, pattern = lines.stroke(item.pattern))
+                item is PineDrawing.Polyline && lines != null -> item.copy(color = item.color?.withPineRgb(lines.rgb),
+                    width = lines.width?.toFloat() ?: item.width, pattern = lines.stroke(item.pattern))
+                item is PineDrawing.Box && boxes != null -> item.copy(border = item.border?.withPineRgb(boxes.rgb),
+                    borderWidth = boxes.width?.toFloat() ?: item.borderWidth, borderPattern = boxes.stroke(item.borderPattern))
+                else -> item
+            }
+        },
+        candlePlots = candlePlots.map { bar ->
+            val style = styles[bar.id] ?: return@map bar
+            if (!bar.editable || !bar.displayed) bar else bar.copy(overrideRgb = style.rgb, strokeWidth = style.width?.toFloat())
+        },
+        plots = plots.map { plot ->
+            val style = styles[plot.id] ?: return@map plot
+            if (!plot.editable || !plot.displayed) return@map plot
+            plot.copy(overrideRgb = style.rgb, width = style.width?.toFloat() ?: plot.width,
+                columnFraction = style.width?.let { it / 5f } ?: plot.columnFraction, pattern = style.stroke(plot.pattern))
+        },
+        levels = levels.map { level ->
+            val style = styles[level.id] ?: return@map level
+            if (!level.editable || !level.displayed) return@map level
+            level.copy(color = level.color?.withPineRgb(style.rgb), width = style.width?.toFloat() ?: level.width,
+                pattern = style.stroke(level.pattern))
+        },
+    )
+}
+
 /** Preserve the configured indicator order while routing force_overlay drawings out of their owner's pane. */
 internal fun mergeChartIndicators(
     configs: List<IndicatorConfig>, builtins: List<ComputedIndicator>, runs: Map<String, ChartPineRun>, candles: List<Candle>,
@@ -329,7 +376,7 @@ internal fun mergeChartIndicators(
                 continue
             }
             val run = runs[config.id] ?: continue
-            val result = run.result ?: continue
+            val result = run.result?.withOutputStyles(config.pineStyles) ?: continue
             val runOffset = pineSampleOffset(run.candles, candles) ?: continue
             if (!result.overlay) add(ComputedIndicator(config, emptyList(), ChartPinePanel(result.forPane(false), runOffset)))
             val price = result.forPane(true)
