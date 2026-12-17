@@ -78,6 +78,22 @@ class PositionDrawingOrderTest {
         }
     }
 
+    @Test fun protectionPricesEnteredBeforeTheEntryAreRetainedAndRevalidated() {
+        for (long in listOf(true, false)) {
+            val d = drawing(long, 550_000)
+            val empty = PositionInputs.from(d, spec).moved("", spec)
+            val tp = if (long) "5502.00" else "5498.00"
+            val sl = if (long) "5499.00" else "5501.00"
+            val draft = empty.copy(target = empty.level(spec, true, price = tp), stop = empty.level(spec, false, price = sl))
+            assertNull(draft.resolve(d, spec))
+            assertNull(draft.moved("5500.01", spec).resolve(d, spec))
+            val restored = draft.moved("5500.00", spec)
+            assertEquals(PositionInputs.Level("8", tp), restored.target)
+            assertEquals(PositionInputs.Level("4", sl), restored.stop)
+            assertEquals(d.points, assertNotNull(restored.resolve(d, spec)).points)
+        }
+    }
+
     @Test fun fixedRiskManualFxAndLeverageUseTheSameWholeLotsAsReview() {
         val d = drawing(true, 550_000)
         val fixed = PositionInputs.from(d, spec).switchRisk()

@@ -85,6 +85,29 @@ class TradingShortcutsUiTest {
         assertTrue(broker.events.isEmpty())
     }
 
+    @Test fun clearingAnOldArrowProfileDoesNotReactivateEitherPreset() =
+        runDesktopComposeUiTest(width = 1400, height = 900) {
+            val runtime = render()
+            runBlocking {
+                runtime.tradingPreferences.setTradingKeys(TradingKeys.ARROWS)
+                runtime.tradingPreferences.setKeyboardTrading(true)
+                runtime.tradingPreferences.setSkipConfirmation(true)
+            }
+            onNodeWithTag("open-settings").performClick()
+            onNodeWithTag("settings-nav-SETTINGS_TRADING").performClick()
+            onNodeWithTag("settings-shortcuts").performScrollTo().performClick()
+            onNodeWithTag("shortcut-BUY").assertTextContains("↑")
+            onNodeWithTag("shortcut-SELL").assertTextContains("↓")
+            onNodeWithTag("shortcut-clear-BUY").performClick()
+            onNodeWithTag("shortcut-clear-SELL").performClick()
+            onNodeWithTag("shortcuts-save").performClick()
+            waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.effectiveShortcuts.bindings.isEmpty() }
+            onNodeWithTag("close-settings").performClick()
+            focus()
+            for (key in listOf(Key.W, Key.S, Key.DirectionUp, Key.DirectionDown)) press(key)
+            assertTrue(broker.events.isEmpty())
+        }
+
     @Test fun focusedChartUsesExactChordLiveQuotesAndPanelQuantityOnlyOncePerPress() =
         runDesktopComposeUiTest(width = 1400, height = 900) {
             val runtime = render(TradingAction.BUY to "Ctrl+B", TradingAction.BID to "J", TradingAction.ASK to "K",

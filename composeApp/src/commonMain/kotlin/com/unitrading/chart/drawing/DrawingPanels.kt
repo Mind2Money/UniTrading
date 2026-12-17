@@ -1,6 +1,7 @@
 package com.unitrading.chart.drawing
 
 import com.unitrading.app.canAlert
+import com.unitrading.broker.Instrument
 import com.unitrading.chart.ChartPopup
 import com.unitrading.chart.ChartPopupHeader
 import com.unitrading.chart.ChartPopupDivider
@@ -278,7 +279,7 @@ private fun TableDialog(drawings: ChartDrawings, source: Drawing) {
 
 /** Everything of the drawing layer that sits over the plot: quick bar, menus, dialogs and the value tooltip. */
 @Composable
-internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, compact: Boolean, showFavorites: Boolean = true,
+internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, instrument: Instrument, compact: Boolean, showFavorites: Boolean = true,
     onObjects: (() -> Unit)? = null, onPositionOrder: ((Drawing) -> Unit)? = null,
     showToolbarToggle: Boolean = compact, onAlert: ((Drawing) -> Unit)? = null) {
     val drawings = layer.controller
@@ -288,7 +289,10 @@ internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, compact: Boolean
     DrawingFloatingBar(drawings, if (compact) Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp) else Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 92.dp))
     if (showFavorites) WorkspaceFavoriteDrawingsBar(drawings)
     DrawingTextDialog(drawings)
-    DrawingSettingsDialog(layer)
+    // The layer survives symbol changes. Its mutable drawing context is not observable Compose state.
+    key(drawings, instrument.symbol, instrument.priceDecimals, instrument.tickSize) {
+        DrawingSettingsDialog(drawings, instrument)
+    }
     // The tab on the plot's edge brings the touch toolbar in and out without reserving a side rail.
     if (showToolbarToggle) Surface(Modifier.align(Alignment.CenterStart), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surface.copy(alpha = .9f), shadowElevation = 2.dp) {
         ActionIcon(DrawingIcons.of(DrawingTool.TREND_LINE), "画图工具", "chart-drawing-tools",

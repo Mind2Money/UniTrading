@@ -24,6 +24,39 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class ReplayFullscreenUiTest {
+    @Test fun clockLabelsStayVisibleWithOneRevealedBarInNormalAndFullscreenReplay() =
+        runDesktopComposeUiTest(width = 1440, height = 900) {
+            val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000)
+            val bars = List(31) { i -> Candle(replayOrderStartMs + i * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+            setContent {
+                CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+                    TradingTheme {
+                        HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false, ChartTimeZone.SHANGHAI, bars, emptyList())) {}
+                    }
+                }
+            }
+            waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("replay-order-ticket").fetchSemanticsNodes().isNotEmpty() }
+            val chart = onNodeWithTag("trading-chart")
+            fun verifyTicks(stage: String) {
+                waitForIdle()
+                val bottom = chart.chartAxis(1f).bottom.toInt()
+                val image = chart.captureToImage().toPixelMap()
+                // Stay clear of the weekday badge on the left and the price settings button on the right.
+                val width = image.width - 84
+                val background = image[width / 2, bottom + 3]
+                val ink = (width / 4 until width - 4).filter { x ->
+                    (bottom + 7..bottom + 26).count { y -> image[x, y] != background } >= 2
+                }
+                assertTrue(ink.size >= 16 && ink.last() - ink.first() > width / 6, "Missing time ticks in $stage")
+            }
+            verifyTicks("replay")
+            chart.performMouseInput { moveTo(Offset(width * .06f, height * .55f)) }
+            verifyTicks("replay with crosshair")
+            onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
+            chart.performMouseInput { moveTo(Offset(width * .06f, height * .55f)) }
+            verifyTicks("fullscreen with crosshair")
+        }
+
     @Test fun fullscreenTicketClosesAfterConfirmedMarketAndLimitOrders() = verifyTicketCloses(false)
     @Test fun fullscreenTicketClosesAfterUnconfirmedMarketAndLimitOrders() = verifyTicketCloses(true)
 

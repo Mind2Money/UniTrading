@@ -1,11 +1,19 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.UiLanguage
+import com.unitrading.broker.Candle
+import com.unitrading.broker.Timeframe
+import com.unitrading.chart.ChartChrome
+import com.unitrading.chart.ChartOrderActions
+import com.unitrading.chart.TradingChart
 import com.unitrading.chart.drawing.*
 import kotlinx.coroutines.Dispatchers
 import org.junit.Test
@@ -29,6 +37,94 @@ class DrawingSettingsUiTest {
                 TradingTheme { DrawingSettingsDialog(drawings, testInstrument) }
             }
         }
+    }
+
+    @Test fun positionDialogUsesCurrentTickAfterSwitchingTheSameChartFromIndexToOil() =
+        runDesktopComposeUiTest(width = 1000, height = 930) {
+            val index = testInstrument.copy(symbol = "MES", priceDecimals = 6, tickSize = 250_000, displayPriceDecimals = 2)
+            val oil = index.copy(symbol = "@MCL", tickSize = 10_000, tickValueMicrosPerLot = 1_000_000)
+            val spec = mutableStateOf(index)
+            val actions = ChartOrderActions({ error("unused") }, {}, { _, _ -> }, false, { _, _ -> error("unused") },
+                { _, _ -> }, false, { _, _, _ -> error("unused") }, { _, _, _ -> }, { _, _, _ -> })
+            val bars = List(100) { i -> Candle(START + i * 60_000L, 79_500_000, 79_750_000, 79_250_000, 79_500_000) }
+            setContent {
+                TradingTheme {
+                    TradingChart("test", spec.value, null, bars, Timeframe.M1, {}, emptyList(), emptyList(),
+                        null, null, null, null, emptyList(), actions, modifier = Modifier.fillMaxSize(),
+                        chrome = ChartChrome(drawings = drawings, sharedToolbar = true, desktopAxisStyle = true))
+                }
+            }
+            runOnIdle {
+                assertEquals("MES", drawings.symbol)
+                spec.value = oil
+            }
+            runOnIdle {
+                assertEquals("@MCL", drawings.symbol)
+                val entry = DrawingPoint(START, 79_500_000.0)
+                drawings.addHorizontalLine(entry)
+                val id = drawings.drawings.single().id
+                drawings.update(newDrawing(DrawingTool.LONG_POSITION, id, listOf(entry, entry.copy(timeMs = START + 60_000),
+                    entry.copy(price = 80_000_000.0), entry.copy(price = 79_000_000.0))))
+                drawings.openSettings(id)
+            }
+            fun field(name: String) = onNodeWithTag("settings-param-" + name).performScrollTo()
+            onNodeWithTag("position-tick-size").assertTextContains("@MCL · 0.01/tick")
+            field("entry").performTextReplacement("79.491")
+            onNodeWithTag("position-entry-error").assertTextContains("@MCL · 1 tick = 0.01", substring = true)
+            onNodeWithTag("drawing-settings-save").assertIsNotEnabled()
+            field("entry").performTextReplacement("79.49")
+            onNodeWithTag("position-entry-error").assertDoesNotExist()
+            field("tp-ticks").performTextReplacement("60")
+            field("sl-ticks").performTextReplacement("30")
+            field("tp-price").assertTextContains("80.09")
+            field("sl-price").assertTextContains("79.19")
+            onNodeWithTag("drawing-settings-save").assertIsEnabled().performClick()
+            waitForIdle()
+            assertEquals(listOf(79_490_000.0, 79_490_000.0, 80_090_000.0, 79_190_000.0),
+                drawings.drawings.single().points.map { it.price })
+        }
+
+    @Test fun typedCrudeOilLongPricesSaveAndReopen() = crudeOilPosition(true, "79.49")
+    @Test fun typedCrudeOilShortPricesSaveAndReopenWithFullWidthDecimal() = crudeOilPosition(false, "79．49")
+
+    private fun crudeOilPosition(long: Boolean, entry: String) = runDesktopComposeUiTest(width = 820, height = 920) {
+        // Tradovate keeps six decimals internally, while a chart can also use native cent units.
+        val spec = testInstrument.copy(symbol = if (long) "@MCL" else "CLF7", priceDecimals = if (long) 6 else 2,
+            tickSize = if (long) 10_000 else 1, displayPriceDecimals = 2, quantityDecimals = 0,
+            minLotsHundredths = 100, lotStepHundredths = 100, tickValueMicrosPerLot = if (long) 1_000_000 else 10_000_000)
+        val tool = if (long) DrawingTool.LONG_POSITION else DrawingTool.SHORT_POSITION
+        val id = drawings.drawings.single().id
+        val sign = if (long) 1 else -1
+        fun point(cents: Int) = DrawingPoint(START, (cents * spec.tickSize).toDouble())
+        drawings.update(newDrawing(tool, id, listOf(point(7900), point(7900).copy(timeMs = START + 60_000),
+            point(7900 + sign * 20), point(7900 - sign * 10))))
+        drawings.openSettings(id)
+        setContent { TradingTheme { DrawingSettingsDialog(drawings, spec) } }
+        fun field(name: String) = onNodeWithTag("settings-param-" + name).performScrollTo()
+        field("accountSize").performTextReplacement("25000")
+        onNodeWithTag("position-risk-unit").performClick()
+        onNodeWithTag("position-risk-unit-USD").performClick()
+        field("riskPercent").performTextReplacement("500")
+        field("entry").performTextClearance()
+        field("entry").performTextInput(entry)
+        field("tp-ticks").performTextReplacement("60")
+        field("sl-ticks").performTextReplacement("30")
+        fun assertLevels() {
+            field("entry").assertTextContains("79.49")
+            field("tp-price").assertTextContains(if (long) "80.09" else "78.89")
+            field("sl-price").assertTextContains(if (long) "79.19" else "79.79")
+            onNodeWithTag("drawing-settings-save").assertIsEnabled()
+        }
+        assertLevels()
+        onNodeWithTag("settings-make-default").assertIsEnabled().performClick()
+        onNodeWithTag("drawing-settings-save").performClick()
+        waitForIdle()
+        assertEquals(500.0, drawings.drawings.single().position.riskAmount)
+        assertTrue(drawings.hasDefault(tool))
+        runOnIdle { drawings.openSettings(id) }
+        assertLevels()
+        field("tp-ticks").assertTextContains("60")
+        field("sl-ticks").assertTextContains("30")
     }
 
     @Test fun positionEditorFitsItsContentsAt110PercentAndKeepsEditsAcrossTabs() =

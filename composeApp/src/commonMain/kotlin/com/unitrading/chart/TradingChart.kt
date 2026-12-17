@@ -1334,14 +1334,15 @@ fun TradingChart(
                         }
                     } else if (chrome.replayAxisSession != null) {
                         val widest = textMeasurer.measure(if (timeframe.isSeconds) "00:00:00" else "00:00", labelStyle).size.width.toFloat()
-                        val ticks = replayTimeAxisTicks(candles, range, viewport.count, periodMs, plotWidth, widest + 20.dp.toPx())
+                        val ticks = replayTimeAxisTicks(candles, slots, plotViewport.count, periodMs, plotWidth, widest + 20.dp.toPx())
                         for (index in ticks) {
                             val x = barX(index.toDouble())
                             if (x !in left..right) continue
-                            val label = axisTimeLabel(candles[index].timeMs, timeframe, chrome.chartTimeZone.zoneId)
+                            val stamp = slotTime(candles, index, periodMs) ?: continue
+                            val label = axisTimeLabel(stamp, timeframe, chrome.chartTimeZone.zoneId)
                             val width = textMeasurer.measure(label, labelStyle).size.width.toFloat()
                             drawLine(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
-                            if (x - width / 2 >= left && x + width / 2 <= right) timeTick(label, x - width / 2)
+                            if (width <= plotWidth) timeTick(label, (x - width / 2).coerceIn(left, maxOf(left, right - width)))
                         }
                     } else for (i in 0..4) {
                         if (visible.isEmpty()) break
@@ -1849,7 +1850,7 @@ fun TradingChart(
                         )
                     }
                 }
-                drawingLayer?.let { DrawingChartOverlays(it, compact && !chrome.tabletCompactAxis, chrome.showDrawingFavorites,
+                drawingLayer?.let { DrawingChartOverlays(it, instrument, compact && !chrome.tabletCompactAxis, chrome.showDrawingFavorites,
                     onObjects = { showObjectTree = true }, onPositionOrder = chrome.onDrawingPositionOrder, onAlert = chrome.onDrawingAlert,
                     showToolbarToggle = (compact && !chrome.tabletCompactAxis) || (chrome.tabletCompactAxis && chrome.showDrawingToolbarToggle)) }
                 if (showObjectTree && chrome.drawings != null) ChartObjectsDialog(instrument, chrome.drawings, chrome.allIndicators ?: indicators,

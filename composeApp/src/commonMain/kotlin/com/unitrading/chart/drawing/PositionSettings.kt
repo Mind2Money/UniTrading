@@ -50,7 +50,7 @@ internal fun Drawing.positionHundredths(spec: Instrument): Double {
 
 private fun String.positive(max: Double) = trim().toDoubleOrNull()?.takeIf { it > 0 && it <= max }
 private fun Double.input() = toString().removeSuffix(".0")
-private fun Instrument.validPrice(text: String) = parsePrice(text)?.takeIf { it in 1..9_007_199_254_740_991L && tickSize > 0 && it % tickSize == 0L }
+internal fun Instrument.validPositionPrice(text: String) = parsePrice(text)?.takeIf { it in 1..9_007_199_254_740_991L && tickSize > 0 && it % tickSize == 0L }
 
 /** Retain incomplete edits while switching tabs. A change to the entry keeps offsets in ticks. */
 internal data class PositionInputs(
@@ -62,19 +62,22 @@ internal data class PositionInputs(
 
     fun level(spec: Instrument, profit: Boolean, ticks: String? = null, price: String? = null): Level {
         val sign = if (profit == long) 1 else -1
-        val start = spec.validPrice(entry) ?: return Level(ticks.orEmpty(), price.orEmpty())
+        val start = spec.validPositionPrice(entry) ?: return Level(ticks.orEmpty(), price.orEmpty())
         if (ticks != null) {
             val distance = if (sign > 0) 9_007_199_254_740_991L - start else start - 1
             val n = ticks.toLongOrNull()?.takeIf { it in 1..(distance / spec.tickSize) }
             val value = n?.let { start + sign * it * spec.tickSize }?.takeIf { it > 0 }
             return Level(ticks, value?.let(spec::formatPrice).orEmpty())
         }
-        val offset = spec.validPrice(price.orEmpty())?.let { (it - start) * sign }?.takeIf { it > 0 }
+        val offset = spec.validPositionPrice(price.orEmpty())?.let { (it - start) * sign }?.takeIf { it > 0 }
         return Level(offset?.let { (it / spec.tickSize).toString() }.orEmpty(), price.orEmpty())
     }
 
     fun moved(text: String, spec: Instrument) = copy(entry = text).let { next ->
-        next.copy(target = next.level(spec, true, ticks = target.ticks), stop = next.level(spec, false, ticks = stop.ticks))
+        // A user may enter an absolute price while the entry is still incomplete.
+        fun reprice(level: Level, profit: Boolean) = if (level.ticks.isBlank() && level.price.isNotBlank())
+            next.level(spec, profit, price = level.price) else next.level(spec, profit, ticks = level.ticks)
+        next.copy(target = reprice(target, true), stop = reprice(stop, false))
     }
 
     fun switchRisk(): PositionInputs {
@@ -93,9 +96,9 @@ internal data class PositionInputs(
             it in spec.minLotsHundredths..spec.maxLotsHundredths && spec.lotStepHundredths > 0 && it % spec.lotStepHundredths == 0L
         }?.div(100.0) ?: return null
         val multiplier = if (leverage.isBlank()) null else leverage.positive(1e6) ?: return null
-        val open = spec.validPrice(entry) ?: return null
-        val tp = spec.validPrice(target.price) ?: return null
-        val sl = spec.validPrice(stop.price) ?: return null
+        val open = spec.validPositionPrice(entry) ?: return null
+        val tp = spec.validPositionPrice(target.price) ?: return null
+        val sl = spec.validPositionPrice(stop.price) ?: return null
         if (if (long) tp <= open || sl >= open else tp >= open || sl <= open) return null
         return d.copy(
             params = d.params + mapOf("accountSize" to size, "riskPercent" to if (fixed) limit / size * 100.0 else limit),

@@ -54,7 +54,6 @@ import com.unitrading.app.CandleCacheProvider
 import com.unitrading.app.ChartPreferencesController
 import com.unitrading.app.OrderPanelLayout
 import com.unitrading.app.ReplayHistoryCache
-import com.unitrading.app.TradingKeys
 import com.unitrading.app.TradingPreferences
 import com.unitrading.app.TradingRuntime
 import com.unitrading.app.candleCacheProviderForBroker
@@ -316,7 +315,7 @@ internal fun SettingsPage(
                     )
                     if (!phone) {
                         PreferenceRow(
-                            headlineContent = { Text("键盘下单") },
+                            headlineContent = { Text("启用快捷键") },
                             supportingContent = { Text(keyboardTradingSummary(tradingPreferences, brackets), Modifier.testTag("settings-keyboard-trading-summary")) },
                             leadingContent = { Icon(AppIcons.Keyboard, contentDescription = null) },
                             trailingContent = { Switch(tradingPreferences.keyboardTrading, onCheckedChange = null, enabled = !savingTradingPreferences) },
@@ -324,11 +323,6 @@ internal fun SettingsPage(
                                 onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setKeyboardTrading(enabled) } })
                                 .testTag("settings-keyboard-trading"),
                         )
-                        // Only one pair of keys trades, so the other pair keeps its usual chart action.
-                        if (tradingPreferences.keyboardTrading && tradingPreferences.shortcuts == null) SegmentedChoice(TradingKeys.entries, tradingPreferences.tradingKeys,
-                            { "${it.buy} 买入 / ${it.sell} 卖出" }, { "settings-trading-keys-${it.name}" },
-                            { keys -> preferenceScope.launch { runtime.tradingPreferences.setTradingKeys(keys) } },
-                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp), enabled = !savingTradingPreferences)
                         SettingsRow("自定义快捷键", "下单、持仓、数量预设与图表定位", AppIcons.Tune, "settings-shortcuts",
                             { navigation.detail = SettingsDetail.SHORTCUTS }, enabled = !savingTradingPreferences, navigates = true)
                     }
@@ -621,23 +615,12 @@ internal fun skipConfirmationSummary(brackets: AccountBrackets = AccountBrackets
     "所有账户：下单、平仓、撤单直接提交；图表拖动改单松手生效；" +
         if (brackets.sizingRisk != null) "当前子账户按风险计算手数，开启键盘下单时按键只打开下单栏，不会直接下单。" else "开启键盘下单时按键即成交。"
 
-/**
- * What the keyboard trading switch does on the selected sub-account, with the chosen keys and whether a key press
- * still asks before it trades. Under [brackets] that size orders from a stop a key trades nothing: it opens the order
- * panel on its side, where the stop is filled in. Cash amounts add their protection to what a key sends.
- */
+/** Key bindings are listed in the editor. Keep the account-specific order safeguards here. */
 internal fun keyboardTradingSummary(preferences: TradingPreferences, brackets: AccountBrackets = AccountBrackets()): String {
-    if (preferences.shortcuts != null) return when {
-        brackets.sizingRisk != null -> "自定义快捷键已设置。开仓需先填写止损价。"
-        preferences.skipConfirmation -> "仅图表获得焦点时响应。已跳过常规交易确认。"
-        else -> "仅图表获得焦点时响应。下单前需要确认。"
-    }
-    val keys = preferences.tradingKeys
-    if (brackets.sizingRisk != null) return "点一下图表后，按 ${keys.buy} 或 ${keys.sell} 打开下单栏并选好买入或卖出，不会直接下单：" +
-        "当前子账户按风险计算手数，要先填写止损价。在输入框里打字不会触发。"
-    return "点一下图表后，按 ${keys.buy} 市价买入、按 ${keys.sell} 市价卖出；在输入框里打字不会下单。数量取下单面板，" +
-        (if (brackets.enabled) "开仓单按当前子账户的金额设置自动附加止损止盈。" else "不带止损止盈。") +
-        if (preferences.skipConfirmation) "已开启“跳过交易确认”，按键即成交。" else "按键后先弹确认框，Enter 确认，Esc 取消。"
+    if (brackets.sizingRisk != null) return "仅图表获得焦点时响应。按风险计算手数时，开仓快捷键只打开下单栏，需先填写止损价。"
+    return "仅图表获得焦点时响应。数量取下单面板。" +
+        (if (brackets.enabled) "开仓单按当前子账户的金额设置自动附加止损止盈。" else "开仓单不带止损止盈。") +
+        if (preferences.skipConfirmation) "已跳过常规交易确认。" else "下单前需要确认。"
 }
 
 @Composable

@@ -82,13 +82,16 @@ private val english by lazy {
 
 private fun populate(addLabels: (String) -> Unit) {
     addLabels("""
+启用快捷键|Enable hotkeys
 自定义快捷键|Custom hotkeys
 键盘快捷键|Keyboard shortcuts
 恢复默认快捷键|Restore default shortcuts
 下单、持仓、数量预设与图表定位|Orders, positions, quantity presets and chart navigation
-自定义快捷键已设置。开仓需先填写止损价。|Custom keys are configured. Enter a stop price before opening a position.
-仅图表获得焦点时响应。已跳过常规交易确认。|Only active on a focused chart. Regular trade confirmations are off.
-仅图表获得焦点时响应。下单前需要确认。|Only active on a focused chart. Orders require confirmation.
+仅图表获得焦点时响应|Hotkeys work only when the chart has focus
+开仓单不带止损止盈|Entry orders do not include SL/TP
+已跳过常规交易确认|Regular trade confirmations are off
+下单前需要确认|Orders require confirmation
+仅图表获得焦点时响应。按风险计算手数时，开仓快捷键只打开下单栏，需先填写止损价。|Hotkeys work only when the chart has focus. With risk-based sizing, entry hotkeys open the order panel so you can enter a stop price first.
 点击图表启用自定义快捷键|Focus the chart to use your hotkeys
 按风险计算数量|Risk-based sizing
 搜索动作或快捷键|Search actions or keys
@@ -104,7 +107,7 @@ private fun populate(addLabels: (String) -> Unit) {
 系统或编辑快捷键|System or editing shortcut
 按下组合键，Esc 取消，Backspace 清除。|Press a shortcut. Esc cancels and Backspace clears it.
 预设数量必须大于零，最多两位小数。|Enter a positive quantity with up to two decimal places.
-键盘下单已关闭。保存后可在交易设置中开启。|Keyboard trading is off. Enable it in Trading after saving.
+快捷键已关闭。保存后可在交易设置中开启。|Hotkeys are off. Enable them in Trading after saving.
 仅图表获得焦点时响应。点击按键可重新绑定。|Hotkeys work on a focused chart. Click a key to change it.
 按下单面板的数量市价买入当前合约。|Buy the current contract at market using the order panel quantity.
 按下单面板的数量市价卖出当前合约。|Sell the current contract at market using the order panel quantity.
@@ -977,6 +980,7 @@ s/步|s/step
 止损水平|Stop loss
 预计数量|Est. quantity
 留空按风险计算手数。手动手数和杠杆只限制最大数量。|Leave lots blank for risk-based sizing. Manual lots and leverage only cap the size.
+进场价格须大于零并符合最小跳动|Enter a positive price aligned to the tick size
 检查账户、手数、风险和价格。止盈止损须符合方向和最小跳动。|Check account, size, risk and prices. Use valid ticks and place the target and stop on the correct sides.
 超出合约手数范围|Outside contract size limits
 目标颜色|Target color

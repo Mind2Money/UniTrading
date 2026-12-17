@@ -305,12 +305,6 @@ private fun TextTab(d: Drawing, change: (Drawing) -> Unit) {
 }
 
 @Composable
-internal fun DrawingSettingsDialog(layer: DrawingLayer) {
-    val ctx = layer.ctx ?: return
-    DrawingSettingsDialog(layer.controller, ctx.instrument)
-}
-
-@Composable
 internal fun DrawingSettingsDialog(drawings: ChartDrawings, instrument: Instrument) {
     val id = drawings.settingsId ?: return
     val original = remember(id) { drawings.drawings.firstOrNull { it.id == id } } ?: return

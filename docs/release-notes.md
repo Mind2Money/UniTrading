@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 修复切换品种后多空仓位沿用旧合约最小跳动、导致价格无法保存的问题。输入页显示品种和每跳价格，支持全角数字与小数点。
+- 回放底部常驻时间刻度。刚开始回放、平移图表或行情有间隔时也能查看时间，普通窗口与全屏均适用。
+- 交易设置改为「启用快捷键」总开关。所有按键统一在「自定义快捷键」中管理，原有绑定保留。
 - 所有绘图设置移除「坐标」页，改用与 Pine 指标相同的「可见范围」。秒、分钟、小时和日可分别设置上下限，范围图可单独开关。
 - 多空仓位可联动编辑进场价、止盈止损价格和跳数，设置风险金额或百分比、手数上限、杠杆、手动汇率、数量精度、配色及 13 项统计信息。
 - 普通图表与回放共用新版绘图和价格轴菜单。所有平台移除价格轴的「＋」按钮。在「设置 → 外观与图表」或价格轴的「标签与线条」中调整颜色。
@@ -29,6 +32,9 @@
 
 ## English
 
+- Fixed long and short position drawings that rejected valid prices after a symbol change. Inputs show the current symbol and tick size and accept full-width digits and decimal points.
+- Replay keeps time labels visible at startup, after panning and across gaps in market data, in both normal and full-screen views.
+- Trading settings now use one Enable hotkeys switch. Manage all bindings in Custom hotkeys. Existing bindings are preserved.
 - All drawing tools now use the Pine visibility editor with separate limits for seconds, minutes, hours and days, plus a Range switch. Removed the Coordinates tab.
 - Long and short positions link entry, target and stop prices with tick distances. Choose risk by amount or percent, size and leverage limits, a manual exchange rate, quantity precision, colors and 13 statistics.
 - Live and replay charts share updated drawing and price scale menus. Removed the price scale plus button on all platforms. Edit label and line colors in Appearance & charts or directly from the price scale.

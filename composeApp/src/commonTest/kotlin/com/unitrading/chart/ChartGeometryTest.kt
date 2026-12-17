@@ -19,6 +19,34 @@ class ChartGeometryTest {
         assertNull(rangeSlotTime(old, -1))
         assertNull(rangeSlotTime(old, old.size))
     }
+    @Test fun replayTimeTicksCoverTheEntireViewportFromTheFirstBarAndAfterPanning() {
+        for (period in listOf(1_000L, 60_000L, 300_000L, 86_400_000L)) {
+            val first = Candle(1_700_000_040_000L, 100, 101, 99, 100)
+            val bars = listOf(first)
+            for (offset in listOf(0.0, -40.0, -64.0)) {
+                val view = ChartViewport(80.0, offset)
+                val slots = view.slots(bars.size)
+                val ticks = replayTimeAxisTicks(bars, slots, view.count, period, 1000f, 80f)
+                assertEquals(4, ticks.size, "The time axis should span empty slots too: $slots, period=$period")
+                assertTrue(ticks.all { it in slots })
+                assertTrue(ticks.zipWithNext().all { (a, b) -> b - a == 20 })
+                for (tick in ticks) assertEquals(first.timeMs + tick * period, slotTime(bars, tick, period))
+            }
+        }
+        assertTrue(replayTimeAxisTicks(emptyList(), -79..0, 80.0, 60_000L, 1000f, 80f).isEmpty())
+    }
+
+    @Test fun replayTimeTicksSurviveRepeatedMissingBarsAndUseTheActualBarTime() {
+        val period = 60_000L
+        val bars = List(240) { i -> Candle(1_700_000_040_000L + i * period * 2, 100, 101, 99, 100) }
+        val viewport = ChartViewport(80.0)
+        val slots = viewport.slots(bars.size)
+        val ticks = replayTimeAxisTicks(bars, slots, viewport.count, period, 800f, 80f)
+        assertTrue(ticks.size >= 3, "Missing intervals must not suppress every following label")
+        assertTrue(ticks.zipWithNext().all { (a, b) -> b - a >= 20 })
+        ticks.forEach { assertEquals(bars[it].timeMs, slotTime(bars, it, period)) }
+    }
+
     @Test fun replayTimeTicksFollowTheSameCandlesAcrossMinuteAndSecondUpdates() {
         for (period in listOf(1_000L, 5_000L, 60_000L)) {
             val bars = (0 until 240).map { i -> Candle(1_700_000_000_000L + i * period, 100, 101, 99, 100) }

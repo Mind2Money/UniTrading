@@ -84,7 +84,7 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
                 warning != null -> warning.orEmpty()
                 recording != null -> "按下组合键，Esc 取消，Backspace 清除。"
                 !draft.valid -> "预设数量必须大于零，最多两位小数。"
-                !initial.keyboardTrading -> "键盘下单已关闭。保存后可在交易设置中开启。"
+                !initial.keyboardTrading -> "快捷键已关闭。保存后可在交易设置中开启。"
                 else -> "仅图表获得焦点时响应。点击按键可重新绑定。"
             }
             Text(message, Modifier.testTag("shortcuts-status"), style = MaterialTheme.typography.bodySmall,

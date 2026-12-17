@@ -50,15 +50,26 @@ private fun RowScope.Choices(value: String, values: List<String>, tag: String, s
     }
 }
 
+// Accept full-width digits and decimal points from Chinese input methods without rounding to a different tick.
+private fun String.positionNumber() = buildString {
+    for (c in this@positionNumber.take(22)) append(when (c) {
+        in '０'..'９' -> '0' + (c - '０')
+        '．', '。' -> '.'
+        else -> c
+    })
+}
+
 @Composable
 private fun RowScope.Number(value: String, label: String, tag: String, hint: String? = null, invalid: Boolean = false, edit: (String) -> Unit) {
-    IndicatorValueField(value, { edit(it.take(22)) }, label, Modifier.weight(1f).testTag("settings-param-" + tag),
+    IndicatorValueField(value, { edit(it.positionNumber()) }, label, Modifier.weight(1f).testTag("settings-param-" + tag),
         invalid = invalid, keyboardType = KeyboardType.Decimal, placeholder = hint)
 }
 
 @Composable
 internal fun PositionEditor(input: PositionInputs, d: Drawing, spec: Instrument, change: (PositionInputs) -> Unit) {
     val resolved = input.resolve(d, spec)
+    val entryValid = spec.validPositionPrice(input.entry) != null
+    val tick = spec.formatPrice(spec.tickSize)
     SettingsBlock("仓位与风险") {
         FieldRow("账户规模") {
             Number(input.account, "账户规模", "accountSize") { change(input.copy(account = it)) }
@@ -81,9 +92,13 @@ internal fun PositionEditor(input: PositionInputs, d: Drawing, spec: Instrument,
             }
         }
         FieldRow("进场价格") {
-            Number(input.entry, "进场价格", "entry", invalid = spec.parsePrice(input.entry)?.let { it > 0 && spec.tickSize > 0 && it % spec.tickSize == 0L } != true) {
+            Number(input.entry, "进场价格", "entry", invalid = !entryValid) {
                 change(input.moved(it, spec))
             }
+        }
+        if (!entryValid) {
+            Text("进场价格须大于零并符合最小跳动。" + spec.symbol + " · 1 tick = " + tick,
+                Modifier.testTag("position-entry-error"), color = TradingColors.Loss, style = MaterialTheme.typography.bodySmall)
         }
         FieldRow("杠杆") {
             Number(input.leverage, "杠杆", "leverage", "不限") { change(input.copy(leverage = it)) }
@@ -97,7 +112,8 @@ internal fun PositionEditor(input: PositionInputs, d: Drawing, spec: Instrument,
     }
     SettingsBlock {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Spacer(Modifier.fillMaxWidth(.30f))
+            Text(spec.symbol + " · " + tick + "/tick", Modifier.fillMaxWidth(.30f).testTag("position-tick-size"),
+                style = MaterialTheme.typography.labelMedium, color = TradingColors.Muted)
             Text("Ticks", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = TradingColors.Muted)
             Text("价格", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = TradingColors.Muted)
         }
@@ -107,15 +123,16 @@ internal fun PositionEditor(input: PositionInputs, d: Drawing, spec: Instrument,
             val label = if (profit) "止盈水平" else "止损水平"
             fun update(value: PositionInputs.Level) = change(if (profit) input.copy(target = value) else input.copy(stop = value))
             FieldRow(label) {
-                Number(level.ticks, label + " Ticks", tag + "-ticks", invalid = level.ticks.isBlank()) {
+                Number(level.ticks, label + " Ticks", tag + "-ticks", invalid = entryValid && level.ticks.isBlank()) {
                     update(input.level(spec, profit, ticks = it))
                 }
-                Number(level.price, label, tag + "-price", invalid = level.price.isBlank() || level.ticks.isBlank()) {
+                Number(level.price, label, tag + "-price", invalid = entryValid && (level.price.isBlank() || level.ticks.isBlank())) {
                     update(input.level(spec, profit, price = it))
                 }
             }
         }
     }
+    if (!entryValid) return
     if (resolved == null) {
         Text("检查账户、手数、风险和价格。止盈止损须符合方向和最小跳动。", color = TradingColors.Loss, style = MaterialTheme.typography.bodySmall)
     } else {

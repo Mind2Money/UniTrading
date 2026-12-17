@@ -278,31 +278,33 @@ fun visibleRange(total: Int, count: Int, offset: Int): IntRange {
     return (end - size) until end
 }
 
-/** Replay ticks belong to time buckets, not to fractions of the current visible slice.
- * A tick therefore stays on the same candle as the replay advances or the user pans.
- * Include the preceding bucket boundary when suppressing labels that are too close
- * around session gaps, so entering or leaving the viewport does not reshuffle them.
+/** Anchor replay ticks to time buckets, including empty slots using the same clock as the crosshair.
+ * Only labels we actually accept can suppress the next label across a gap in market data.
  */
-internal fun replayTimeAxisTicks(candles: List<Candle>, range: IntRange, visibleCount: Double,
+internal fun replayTimeAxisTicks(candles: List<Candle>, slots: IntRange, visibleCount: Double,
     periodMs: Long, plotWidth: Float, labelSpacing: Float): List<Int> {
-    if (candles.isEmpty() || range.isEmpty() || periodMs <= 0 || !visibleCount.isFinite() ||
+    if (candles.isEmpty() || slots.isEmpty() || periodMs <= 0 || !visibleCount.isFinite() ||
         visibleCount <= 0 || !plotWidth.isFinite() || plotWidth <= 0 || !labelSpacing.isFinite() || labelSpacing <= 0) return emptyList()
-    if (range.last < 0 || range.first > candles.lastIndex) return emptyList()
-    val first = range.first.coerceIn(0, candles.lastIndex)
-    val last = range.last.coerceIn(0, candles.lastIndex)
-    if (first > last) return emptyList()
     val divisions = (plotWidth / labelSpacing).toInt().coerceIn(1, 4)
-    val stride = ceil(visibleCount / divisions).toInt().coerceIn(1, MAX_VISIBLE_CANDLES.toInt())
+    val stride = ceil(visibleCount / divisions).toInt().coerceAtLeast(1)
+    if (periodMs > Long.MAX_VALUE / stride) return emptyList()
     val bucketSize = periodMs * stride
-    fun bucket(time: Long): Long = time / bucketSize - if (time % bucketSize < 0) 1 else 0
-    fun boundary(i: Int): Boolean = i == 0 || bucket(candles[i].timeMs) != bucket(candles[i - 1].timeMs)
-    val result = ArrayList<Int>()
-    var previousBoundary = Int.MIN_VALUE
-    for (i in (first - stride).coerceAtLeast(0)..last) {
-        if (!boundary(i)) continue
-        val separated = previousBoundary == Int.MIN_VALUE || i - previousBoundary >= stride
-        previousBoundary = i
-        if (i >= first && separated) result.add(i)
+    fun bucket(index: Int): Long = slotTime(candles, index, periodMs)!!.floorDiv(bucketSize)
+    val result = ArrayList<Int>(divisions)
+    // Look back one stride so a boundary just off screen still participates in spacing.
+    // A linked date range can span many empty slots. Jump to each next boundary by bisection.
+    var start = (slots.first.toLong() - stride).coerceAtLeast(Int.MIN_VALUE + 1L).toInt()
+    while (start <= slots.last) {
+        val previous = bucket(start - 1)
+        if (bucket(slots.last) == previous) break
+        var end = slots.last
+        while (start < end) {
+            val mid = start + ((end - start) ushr 1)
+            if (bucket(mid) == previous) start = mid + 1 else end = mid
+        }
+        if (start >= slots.first) result.add(start)
+        if (start.toLong() + stride > slots.last) break
+        start += stride
     }
     return result
 }
