@@ -13,6 +13,27 @@ class ProtectionPricesTest {
     private fun pending(side: Side, sl: Long? = null, tp: Long? = null) =
         entryProtectionError(mes, OrderRequest("MESZ6", side, OrderKind.LIMIT, 100, 540000, sl, tp), quote)
 
+    @Test fun onlyTheGeneratedBreakEvenStopRoundsFractionalNetFills() {
+        val mnq = Instrument("MNQH7", "MNQ", "期货", 6, 250_000, 500_000)
+        val average = 27_000_100_000L
+        val sell = short.copy(symbol = mnq.symbol, lotsHundredths = 500, entryPrice = average,
+            stopLoss = 27_027_250_000, takeProfit = 26_849_750_000)
+        val market = Quote(26_974_000_000, 26_974_250_000, 0)
+        assertEquals(258_500_000L, positionPnl(mnq, sell, market))
+        assertEquals(-271_500_000L, grossPnl(mnq, sell.side, 500, average, sell.stopLoss!!))
+        assertEquals(1_503_500_000L, grossPnl(mnq, sell.side, 500, average, sell.takeProfit!!))
+        assertNotNull(positionProtectionError(mnq, sell, market, average, sell.takeProfit))
+        assertEquals(27_000_000_000L, sell.breakEvenStop(mnq))
+        assertNull(positionProtectionError(mnq, sell, market, sell.breakEvenStop(mnq), sell.takeProfit))
+        assertEquals(27_000_250_000L, sell.copy(side = Side.BUY).breakEvenStop(mnq))
+        assertEquals(27_000_000_000L, sell.copy(entryPrice = 27_000_249_999).breakEvenStop(mnq))
+        assertEquals(long.entryPrice, long.breakEvenStop(mes))
+        assertEquals(short.entryPrice, short.breakEvenStop(mes))
+        assertNull(short.copy(entryPrice = 1).breakEvenStop(mes))
+        assertNull(long.copy(entryPrice = Long.MAX_VALUE).breakEvenStop(mes))
+        assertNull(long.breakEvenStop(mes.copy(tickSize = 0)))
+    }
+
     @Test fun aMarketOrderLineClearsTheWholeSpreadOnItsOwnSide() {
         assertNull(market(Side.BUY, 549975, 550075))
         assertEquals("买入单的止损须低于当前 Bid 5500.00", market(Side.BUY, sl = 550000))

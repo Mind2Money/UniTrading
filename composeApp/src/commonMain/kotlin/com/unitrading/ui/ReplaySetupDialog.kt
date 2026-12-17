@@ -445,7 +445,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
         chooseStartTime = false
     }
     if (chooseTimeZone) ChartTimeZoneDialog("回放时区", replayZone, zoneLabelTime, "replay-timezone",
-        onDismiss = { chooseTimeZone = false }, regionsFirst = true) { next ->
+        onDismiss = { chooseTimeZone = false }) { next ->
         saveReplayTimeZone(next).also { saved ->
             if (saved) {
                 replayZone = next

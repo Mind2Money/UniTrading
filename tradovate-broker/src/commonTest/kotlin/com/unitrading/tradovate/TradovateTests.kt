@@ -601,6 +601,48 @@ class TradovateTests {
         val past = account.modifyProtection("past", moved.id, moved.version, 5_495_000_000, moved.takeProfit)
         assertTrue(past.accepted, past.message)
     }
+    @Test fun aFiveContractShortMovesOnlyItsBoundStopWhenNetPriceIsBetweenTicks() = runTest {
+        val wire = MockTradovateWire().apply {
+            snapshot = JsonObject(snapshot + mapOf(
+                "contracts" to JsonArray(listOf(obj("""{"id":200,"name":"MNQZ6","contractMaturityId":300}"""))),
+                "products" to JsonArray(listOf(obj("""{"id":400,"name":"MNQ","description":"Micro E-mini Nasdaq-100","currencyId":1,"productType":"Futures","tickSize":0.25,"valuePerPoint":2}"""))),
+            ))
+        }
+        val broker = TradovateBroker(session(), wire, backgroundScope, now = { TEST_TIME })
+        broker.connect()
+        broker.watch("MNQZ6", Timeframe.M5)
+        runCurrent()
+        wire.market.quote("26974.00", "26974.25", TEST_TIME + 1)
+        wire.account.entity("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":-5,"netPrice":27000.10,"timestamp":"$TEST_INSTANT"}"""))
+        wire.account.entity("order", obj("""{"id":701,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"Working","parentId":700,"ocoId":702,"timestamp":"$TEST_INSTANT"}"""))
+        wire.account.entity("order", obj("""{"id":702,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"Working","parentId":700,"ocoId":701,"timestamp":"$TEST_INSTANT"}"""))
+        wire.account.entity("orderVersion", obj("""{"id":1701,"orderId":701,"orderQty":5,"orderType":"Stop","stopPrice":27027.25}"""))
+        wire.account.entity("orderVersion", obj("""{"id":1702,"orderId":702,"orderQty":5,"orderType":"Limit","price":26849.75}"""))
+        runCurrent()
+        val account = broker.openSession("100")
+        val p = account.state.value.positions.single()
+        val spec = broker.instruments.first { it.symbol == p.symbol }
+        assertEquals("MNQZ6", p.symbol)
+        assertEquals(27_000_100_000L, p.entryPrice)
+        assertEquals(258_500_000L, positionPnl(spec, p, broker.market.value.quotes.getValue(p.symbol)))
+        assertFalse(account.modifyProtection("raw", p.id, p.version, p.entryPrice, p.takeProfit).accepted)
+        assertTrue(wire.requests.none { it.path == "order/modifyorder" })
+        val stop = assertNotNull(p.breakEvenStop(spec))
+        val result = account.modifyProtection("even", p.id, p.version, stop, p.takeProfit)
+        assertTrue(result.accepted, result.message)
+        val sent = wire.requests.single { it.path == "order/modifyorder" }.body!!
+        assertEquals(701L, sent.long("orderId"))
+        assertEquals(5L, sent.long("orderQty"))
+        assertEquals("27000.000000", sent.str("stopPrice"))
+        wire.account.entity("orderVersion", obj("""{"id":1703,"orderId":701,"orderQty":5,"orderType":"Stop","stopPrice":27000}"""))
+        runCurrent()
+        val updated = account.state.value.positions.single()
+        assertEquals(stop, updated.stopLoss)
+        assertEquals(26_849_750_000L, updated.takeProfit)
+        assertEquals("702", updated.takeProfitOrderId)
+        assertEquals(p.entryPrice, updated.entryPrice)
+    }
+
     @Test fun aMarketOrderTargetMustClearItsFillPrice() = runTest {
         val (broker, _) = ready()
         val account = broker.openSession("100")

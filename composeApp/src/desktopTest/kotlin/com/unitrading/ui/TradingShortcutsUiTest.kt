@@ -139,6 +139,35 @@ class TradingShortcutsUiTest {
             assertEquals(3, broker.placed.size)
         }
 
+    @Test fun breakEvenOnFiveShortContractsRoundsDownAndKeepsTheTarget() =
+        runDesktopComposeUiTest(width = 1400, height = 900) {
+            // Three fills at 5500.00 and two at 5500.25 give a non-tradable average of 5500.10.
+            val short = riskPosition(Side.SELL, 500, stop = 552725, target = 534975).copy(entryPrice = 550010)
+            broker.hold("100", listOf(short))
+            broker.quote(547400, 547425)
+            render(TradingAction.BREAK_EVEN to "E")
+            focus()
+            press(Key.E)
+            ready()
+            assertEquals(listOf("protect:held:550000:534975"), broker.events)
+
+            broker.hold("100", listOf(short.copy(stopLoss = 550000, version = 2)))
+            focus()
+            press(Key.E)
+            assertEquals(1, broker.events.size)
+        }
+
+    @Test fun breakEvenCannotCrossTheCurrentQuoteAfterRounding() =
+        runDesktopComposeUiTest(width = 1400, height = 900) {
+            broker.hold("100", listOf(held.copy(entryPrice = 550010, stopLoss = 549000, takeProfit = 551000)))
+            broker.quote(550025, 550050)
+            render(TradingAction.BREAK_EVEN to "E")
+            focus()
+            press(Key.E)
+            onNodeWithText("买入仓位的止损须低于当前 Bid 5500.25", substring = true).assertIsDisplayed()
+            assertTrue(broker.events.isEmpty())
+        }
+
     @Test fun stopAndCloseAffectOnlyTheCurrentPosition() =
         runDesktopComposeUiTest(width = 1400, height = 900) {
             val other = held.copy(id = "other", symbol = broker.source.other.symbol)

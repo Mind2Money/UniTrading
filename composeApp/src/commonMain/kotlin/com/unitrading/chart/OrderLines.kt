@@ -399,7 +399,9 @@ class ChartOrderActions(
     val positionPnlOverride: ((Position, Quote) -> Long?)? = null,
     val positionExitPnlOverride: ((Position, Long, Long) -> Long?)? = null,
     val positionGrossAtExit: ((Position, Long) -> Long?)? = null,
-    val onMoveStopToEntry: ((Position) -> Unit)? = null,
+    /** Live uses the dated contract. Replay also knows the unrounded cost of merged fills. */
+    val breakEvenPrice: (Position) -> Long? = { null },
+    val onMoveStopToEntry: ((Position, Long) -> Unit)? = null,
     val shortcuts: TradingShortcuts? = null,
     val onShortcut: (TradingAction) -> Unit = {},
 )

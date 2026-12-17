@@ -573,9 +573,10 @@ fun TradingChart(
     val currentStopPosition by rememberUpdatedState(positions.firstOrNull { it.id == selectedPositionId } ?: positions.singleOrNull())
     fun moveStopToEntry(position: Position?): (() -> Unit)? {
         val move = actions.onMoveStopToEntry ?: return null
-        if (position == null || !position.protectionEditable || position.stopLoss == null || position.stopLoss == position.entryPrice)
-            return null
-        return { move(position) }
+        if (position == null || !position.protectionEditable || position.stopLoss == null) return null
+        val stop = actions.breakEvenPrice(position) ?: return null
+        if (stop == position.stopLoss) return null
+        return { move(position, stop) }
     }
     val currentQuote by rememberUpdatedState(quote)
     val currentDrawingLayer by rememberUpdatedState(drawingLayer)

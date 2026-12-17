@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 修复多笔成交后「一键推保本」可能提示价格不符合最小跳动的问题。图表菜单、快捷键和回放在均价介于两档时，多仓向上、空仓向下对齐，保留原止盈。保本价不计手续费和滑点。
 - 修复切换品种后多空仓位沿用旧合约最小跳动、导致价格无法保存的问题。输入页显示品种和每跳价格，支持全角数字与小数点。
 - 回放底部常驻时间刻度。刚开始回放、平移图表或行情有间隔时也能查看时间，普通窗口与全屏均适用。
 - 交易设置改为「启用快捷键」总开关。所有按键统一在「自定义快捷键」中管理，原有绑定保留。
@@ -26,12 +27,13 @@
 - 单独平仓、用快捷键等量反向下单平仓时，确认仓位已平后核对并撤销残留的关联止损和止盈。部分成交保留保护，归属不明或撤单未确认时提示核对。
 - 更新图表左侧绘图工具图标，突出当前工具和鼠标指向的按钮。
 - Android 手机和 iPhone 竖屏时，账户、行情、图表、设置四个入口固定在底部。展开或最小化下单面板后也能切换页面，返回同一账户和品种的图表可继续编辑草稿。
-- 设置里的外观、时区、交易时段、下单界面和缓存管理可在原窗口内打开，返回时保留分类和滚动位置。图表时区支持搜索。
+- 设置里的外观、时区、交易时段、下单界面和缓存管理可在原窗口内打开，返回时保留分类和滚动位置。图表、回放和警报的时区选择器分开列出地区时区和固定 UTC 偏移，支持按中英文城市名或偏移量搜索，并可对照五个城市的当地时间。
 - 在色板上点选、拖动调色或输入 HEX 色值，即可预览 K 线和盈亏配色。可单独恢复某一项颜色，保存后应用。
 - 实时图表和回放的对象树支持折叠分组，按名称、绘图备注或起点价格查找对象。可在同一行切换显示、锁定绘图、调整层级和删除对象。
 
 ## English
 
+- Fixed break-even stops rejected after fills at different prices. The chart menu, hotkey and replay round an average between ticks up for long positions and down for shorts. The profit target stays in place. Break-even excludes fees and slippage.
 - Fixed long and short position drawings that rejected valid prices after a symbol change. Inputs show the current symbol and tick size and accept full-width digits and decimal points.
 - Replay keeps time labels visible at startup, after panning and across gaps in market data, in both normal and full-screen views.
 - Trading settings now use one Enable hotkeys switch. Manage all bindings in Custom hotkeys. Existing bindings are preserved.
@@ -56,7 +58,7 @@
 - After a direct close or a matching opposite hotkey order, the app checks for and cancels linked stops and targets once the position is confirmed closed. Partial fills keep protection. Unverified links and unconfirmed cancels prompt a review.
 - Refreshed drawing icons in the left toolbar with distinct hover and selected states.
 - On Android phones and iPhones in portrait, Account, Watchlist, Chart and Settings stay at the bottom even with an expanded or minimized order ticket. Return to the same account and symbol to resume a draft.
-- Edit appearance, time zone, chart session, order layout and cache settings in the same window. Going back restores the category and scroll position. Chart time zones are searchable.
+- Edit appearance, time zone, chart session, order layout and cache settings in the same window. Going back restores the category and scroll position. Chart, replay and alert time zone pickers separate regional time zones from fixed UTC offsets. Compare local times in five cities or search by Chinese or English city name or UTC offset.
 - Pick a swatch, drag to fine-tune a color or enter a hex value to preview candles and P&L. Reset individual colors and save to apply.
 - Search the live and replay object trees by name, drawing note or starting price. Collapse groups, toggle visibility, lock drawings, change layer order or delete items from each row.
 

@@ -5,6 +5,7 @@ import com.unitrading.broker.Instrument
 import com.unitrading.broker.Position
 import com.unitrading.broker.Side
 import com.unitrading.broker.OrderKind
+import com.unitrading.broker.breakEvenStop
 import com.unitrading.broker.checkedAdd
 import com.unitrading.broker.commission
 import com.unitrading.broker.grossPnl
@@ -125,6 +126,16 @@ internal data class ReplayState(
             stopLoss = stop, takeProfit = target, marginMicros = 0, entryFeeMicros = fee)
         return state.copy(positions = state.positions + position, nextId = checkedAdd(state.nextId, 1),
             entryCosts = state.entryCosts + (position.id to ReplayEntryCost(entry, 0)))
+    }
+
+    fun breakEvenPrice(spec: Instrument, position: Position): Long? {
+        val stop = position.breakEvenStop(spec) ?: return null
+        // A displayed average can round onto a tick while the exact cost still shows a loss there.
+        if (stop != position.entryPrice) return stop
+        return runCatching {
+            if (positionGrossPnl(spec, position, stop) >= 0L) stop
+            else checkedAdd(stop, if (position.side == Side.BUY) spec.tickSize else -spec.tickSize).takeIf { it > 0L }
+        }.getOrNull()
     }
 
     fun protect(spec: Instrument, position: Position, current: Long, stop: Long?, target: Long?): ReplayState {

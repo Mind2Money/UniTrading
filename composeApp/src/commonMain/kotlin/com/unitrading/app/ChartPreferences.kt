@@ -84,12 +84,17 @@ enum class ChartTimeZone(val region: String, val zoneId: String, val fixedOffset
     val label: String get() = labelAt(null)
 
     /** The offset is derived from the broker's quote timestamp; never infer it from the local clock. */
-    fun labelAt(networkTimeMs: Long?): String {
-        val offset = fixedOffsetHours ?: if (networkTimeMs != null && networkTimeMs > 0)
+    internal fun offsetHoursAt(networkTimeMs: Long?): Int? =
+        fixedOffsetHours ?: if (networkTimeMs != null && networkTimeMs > 0)
             TimeZone.of(zoneId).offsetAt(Instant.fromEpochMilliseconds(networkTimeMs)).totalSeconds / 3600 else fallbackOffsetHours
-        return if (offset == null) "$region（等待行情时间）" else "(UTC${if (offset >= 0) "+" else ""}$offset) $region"
+
+    fun labelAt(networkTimeMs: Long?): String {
+        val offset = offsetHoursAt(networkTimeMs) ?: return "$region（等待行情时间）"
+        return "(${utcOffsetLabel(offset)}) $region"
     }
 }
+
+internal fun utcOffsetLabel(hours: Int): String = "UTC${if (hours >= 0) "+" else ""}$hours"
 
 @Serializable
 data class ChartPreferences(

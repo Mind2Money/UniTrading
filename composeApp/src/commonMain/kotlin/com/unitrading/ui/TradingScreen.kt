@@ -1088,6 +1088,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 } finally { busy = false }
             }
         }
+        fun breakEvenPrice(position: Position): Long? =
+            plugin.instruments.firstOrNull { it.symbol == position.symbol }?.let(position::breakEvenStop)
+
         fun editProtection(position: Position, sl: Long? = position.stopLoss, tp: Long? = position.takeProfit,
             fromChart: Boolean = false, immediately: Boolean = false) {
             if (!plugin.capabilities.modifyProtection || !position.protectionEditable || busy) return
@@ -1576,7 +1579,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 TradingAction.BREAK_EVEN -> {
                                     if (!plugin.capabilities.modifyProtection || !position.protectionEditable)
                                         return warn("当前持仓不支持修改止损。")
-                                    editProtection(position, sl = position.entryPrice, fromChart = true)
+                                    val stop = breakEvenPrice(position) ?: return warn("无法计算保本价，请检查合约价格和最小跳动。")
+                                    if (stop == position.stopLoss) return warn("止损已在保本价。")
+                                    editProtection(position, sl = stop, fromChart = true)
                                 }
                                 else -> {
                                     if (OrderKind.MARKET !in plugin.capabilities.orderKinds) return warn("当前账户不支持此订单类型。")
@@ -1776,9 +1781,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         estimatePendingProtection = displayedSession?.let { target -> target::previewOrderProtection } ?: { _, _, _ -> OrderPreview(null) },
                         onPendingProtection = { order, sl, tp -> onActive { editPendingProtection(order, sl, tp, fromChart = true) } },
                         onProtection = { p, sl, tp -> onActive { editProtection(p, sl, tp, fromChart = true) } },
+                        breakEvenPrice = ::breakEvenPrice,
                         onMoveStopToEntry = if (active && displayedSession?.account?.readOnly == false && plugin.capabilities.modifyProtection) {
-                            { position -> onActive {
-                                if (!accountOperationPending()) editProtection(position, sl = position.entryPrice, immediately = true)
+                            { position, stop -> onActive {
+                                if (!accountOperationPending()) editProtection(position, sl = stop, immediately = true)
                             } }
                         } else null,
                         onLineAction = { action -> onActive { runLineAction(action) } },

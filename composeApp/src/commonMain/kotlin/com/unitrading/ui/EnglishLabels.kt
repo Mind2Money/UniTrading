@@ -133,7 +133,9 @@ private fun populate(addLabels: (String) -> Unit) {
 全部平仓并撤单|Flatten all
 平掉当前子账户的所有持仓并撤单，需确认。|Close all positions and cancel all orders in this subaccount. Requires confirmation.
 止损移至保本|Break even
-将当前持仓的止损移至开仓均价，保留止盈。|Move the stop to the average entry price and keep the profit target.
+按开仓均价推保本。均价不在整跳时，多仓向上、空仓向下取整。保留止盈，不含费用和滑点。|Move the stop to the average entry, rounding up for longs and down for shorts to a valid tick. Keeps the target. Excludes fees and slippage.
+无法计算保本价，请检查合约价格和最小跳动。|Cannot calculate break-even. Check the contract price and tick size.
+止损已在保本价。|The stop is already at break-even.
 数量 +1|Contract size +1
 数量 −1|Contract size −1
 将下单数量增加一个最小步长。|Increase the order quantity by one step.
@@ -1047,7 +1049,9 @@ SL 盈亏|SL P/L
 在输入框里打字不会下单|Typing in fields does not submit orders
 在输入框里打字不会触发|Typing in fields does not trigger hotkeys
 在这些周期上显示|Show on these intervals
-地区时区（按当地规则）|Regional time zones
+地区时区|Regional time zones
+按当地规则自动调整夏令时|Follows local daylight saving rules
+全年保持相同偏移|Same offset year-round
 均价|Average
 坐标|Coordinates
 垂直线|Vertical line
@@ -1578,7 +1582,7 @@ SL 盈亏|SL P/L
 提交时按最新报价复核风险|Risk is checked at the latest price
 提交时按最新报价重算自动止损止盈|Cash-based SL/TP is recalculated on submission
 搜索|Search
-搜索时区|Search time zones
+搜索城市或 UTC 偏移|Search cities or UTC offsets
 没有匹配的时区|No matching time zones
 恢复默认|Reset
 交易与盈亏|Trading and P&L
@@ -1650,7 +1654,7 @@ SL 盈亏|SL P/L
 数量无效|Invalid quantity
 数量等于持仓|Size equals position
 数量（|Quantity (
-整数 UTC 时区|UTC offsets
+固定 UTC 偏移|Fixed UTC offsets
 文件中没有 Pine 源码|No Pine source found
 文件中的 UTF-16 文本不完整|Incomplete UTF-16 text
 文件头或月度索引无效|Invalid header or month index
@@ -1766,7 +1770,7 @@ SL 盈亏|SL P/L
 日终|End of day
 日终追踪|EOD
 旧版本没有及时退出|Previous version did not exit
-时区保存失败|Time zone not saved
+时区保存失败，请重试。|Could not save the time zone. Try again.
 时钟显示回放推进到的历史时间|The clock shows historical replay time
 时间|Time
 时间 UTC|Time UTC

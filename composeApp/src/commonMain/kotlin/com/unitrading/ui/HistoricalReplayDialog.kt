@@ -346,7 +346,6 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     }
     val replayZoneLabel = displayZone.labelAt(replayTime)
     var chooseTimeZone by remember { mutableStateOf(false) }
-    val zoneChoices = remember { ChartTimeZone.entries.sortedBy { it.fixedOffsetHours != null } }
     val canStep = products.any { it.moreAhead || it.bars.last().timeMs >= (playhead?.plus(1) ?: startTime) } &&
         !risk.failed && !risk.targetReached
     // The shared minute clock always matches every selected product. A chart's RTH filter is display-only in split replay.
@@ -852,8 +851,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             },
             onPendingProtection = { order, sl, tp -> order.request.entryPrice?.let { modifyPending(order, it, sl, tp) } },
             onProtection = ::modifyProtection,
-            onMoveStopToEntry = { position ->
-                if (position in state.positions) modifyProtection(position, position.entryPrice, position.takeProfit)
+            breakEvenPrice = { position -> state.breakEvenPrice(instrument, position) },
+            onMoveStopToEntry = { position, stop ->
+                if (position in state.positions) modifyProtection(position, stop, position.takeProfit)
                 else message = "模拟仓位或止损/止盈已更新，请重新选择"
             },
             onLineAction = { requestLine(instrument, regularOnly, it) }, addPositionProtection = true, removeProtection = true,
@@ -1081,23 +1081,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         Text(replayZoneLabel, style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
-                    Box {
-                        IconButton(onClick = { chooseTimeZone = true }, modifier = Modifier.size(36.dp).testTag("replay-clock-zone")) {
-                            Icon(AppIcons.Language, "回放时区", Modifier.size(18.dp))
-                        }
-                        DropdownMenu(chooseTimeZone, { chooseTimeZone = false }, Modifier.widthIn(min = 208.dp).heightIn(max = 352.dp)) {
-                            for (zone in zoneChoices) {
-                                if (zone == ChartTimeZone.UTC_MINUS_12) HorizontalDivider()
-                                DropdownMenuItem(text = { Text(zone.labelAt(replayTime)) },
-                                    leadingIcon = { RadioButton(zone == displayZone, onClick = null) },
-                                    modifier = Modifier.testTag("replay-timezone-${zone.name}"),
-                                    onClick = {
-                                        chooseTimeZone = false
-                                        scope.launch { if (!selectDisplayZone(zone)) message = "回放时区保存失败，请重试" }
-                                    })
-                            }
-                        }
+                    IconButton(onClick = { chooseTimeZone = true }, modifier = Modifier.size(36.dp).testTag("replay-clock-zone")) {
+                        Icon(AppIcons.Language, "回放时区", Modifier.size(18.dp))
                     }
+                    if (chooseTimeZone) ChartTimeZoneDialog("回放时区", displayZone, replayTime, "replay-timezone",
+                        onDismiss = { chooseTimeZone = false }, onSelect = selectDisplayZone)
                     ActionIcon(AppIcons.Close, "关闭回放", "replay-close", modifier = Modifier.size(36.dp), iconSize = 18.dp) {
                         playing = false; if (started) confirmExit = true else onDismiss()
                     }

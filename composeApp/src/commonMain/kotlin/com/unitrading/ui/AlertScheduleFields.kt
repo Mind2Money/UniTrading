@@ -89,7 +89,7 @@ internal fun AlertScheduleFields(draft: AlertScheduleDraft, change: (AlertSchedu
         }
         var pickZone by remember { mutableStateOf(false) }
         if (pickZone) ChartTimeZoneDialog("监控时区", selected.zone, now, "alert-schedule-zone",
-            { pickZone = false }, regionsFirst = true) { zone ->
+            { pickZone = false }) { zone ->
             change(draft.copy(selection = selected.copy(zone = zone)))
             true
         }
