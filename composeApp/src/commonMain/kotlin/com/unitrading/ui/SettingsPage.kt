@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import com.unitrading.app.UiLanguage
+import com.unitrading.app.AxisColors
 import com.unitrading.app.UiFontSize
 import com.unitrading.app.FloatingUnit
 import androidx.compose.foundation.BorderStroke
@@ -223,6 +224,8 @@ internal fun SettingsPage(
     val chartDisplay: @Composable () -> Unit = {
         SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.History, "settings-chart-timezone",
             { navigation.detail = SettingsDetail.TIME_ZONE }, navigates = true)
+        SettingsRow("标签与线条颜色", if (chartPreferences.axisColors == AxisColors()) "默认配色" else "自定义配色",
+            AppIcons.Palette, "settings-axis-colors", { navigation.detail = SettingsDetail.AXIS_COLORS }, navigates = true)
         if (phone) caches()
         PreferenceRow(headlineContent = { Text("商品代码与周期水印") },
             supportingContent = { Text("在图表背景显示当前品种和周期") },
@@ -443,6 +446,8 @@ internal fun SettingsPage(
                     }
                 }
                 SettingsDetail.THEME -> ThemeEditor(runtime.theme, navigation)
+                SettingsDetail.AXIS_COLORS -> AxisColorEditor(chartPreferences.axisColors, navigation,
+                    runtime.chartPreferences::setAxisColors, navigation::finish)
                 SettingsDetail.DIVIDER -> TradingDayDividerEditor(runtime.chartPreferences, navigation)
                 SettingsDetail.TIME_ZONE -> ChartTimeZoneDialog("图表时区", chartPreferences.chartTimeZone, marketTime,
                     "settings-timezone", onDismiss = navigation::finish, navigation = navigation,

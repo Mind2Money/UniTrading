@@ -1,6 +1,11 @@
 package com.unitrading.chart.drawing
 
 import com.unitrading.app.canAlert
+import com.unitrading.chart.ChartPopup
+import com.unitrading.chart.ChartPopupHeader
+import com.unitrading.chart.ChartPopupDivider
+import com.unitrading.chart.ChartPopupItem
+import com.unitrading.chart.IndicatorVisibility
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,7 +30,6 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -154,76 +158,76 @@ internal fun DrawingContextMenu(layer: DrawingLayer, onAlert: ((Drawing) -> Unit
     val d = drawings.selected ?: return
     val timeframe = layer.ctx?.timeframe ?: return
     val scope = rememberCoroutineScope()
-    var orderMenu by remember(d.id) { mutableStateOf(false) }
-    var visibilityMenu by remember(d.id) { mutableStateOf(false) }
+    var page by remember(d.id) { mutableIntStateOf(0) }
     Box(Modifier.offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }) {
-        DropdownMenu(true, { drawings.closeMenu() }, Modifier.widthIn(min = 280.dp).testTag("drawing-context-menu")) {
-            @Composable fun item(label: String, tag: String, icon: ImageVector, onClick: () -> Unit) = DropdownMenuItem(
-                text = { Text(label) }, leadingIcon = { Icon(icon, null, Modifier.size(20.dp).testTag("drawing-menu-icon-$tag")) },
-                onClick = onClick, modifier = Modifier.testTag("drawing-menu-$tag"))
-            Box {
-                DropdownMenuItem(text = { Text("视觉顺序") }, leadingIcon = { Icon(AppIcons.Layers, null, Modifier.size(20.dp).testTag("drawing-menu-icon-order")) },
-                    trailingIcon = { Icon(AppIcons.ChevronRight, null) }, onClick = { orderMenu = true }, modifier = Modifier.testTag("drawing-menu-order"))
-                DropdownMenu(orderMenu, { orderMenu = false }, offset = androidx.compose.ui.unit.DpOffset(280.dp, (-48).dp)) {
-                    listOf(Triple("置于顶层", "front", Int.MAX_VALUE), Triple("置于底层", "back", Int.MIN_VALUE),
-                        Triple("上移一层", "forward", 1), Triple("下移一层", "backward", -1)).forEach { (label, tag, amount) ->
-                        item(label, tag, when (tag) { "front" -> DrawingIcons.LayerFront; "back" -> DrawingIcons.LayerBack; "forward" -> DrawingIcons.LayerForward; else -> DrawingIcons.LayerBackward }) { orderMenu = false; drawings.moveOrder(d.id, amount) }
+        ChartPopup(true, "drawing-context-menu", page, drawings::closeMenu) {
+            @Composable fun item(label: String, key: String, icon: ImageVector, checked: Boolean? = null,
+                submenu: Boolean = false, enabled: Boolean = true, destructive: Boolean = false, click: () -> Unit) =
+                ChartPopupItem(label, "drawing-menu-" + key, icon, checked, submenu, enabled, destructive, onClick = click)
+            if (page == 1) {
+                ChartPopupHeader("视觉顺序", AppIcons.Layers) { page = 0 }
+                item("置于顶层", "front", DrawingIcons.LayerFront) { drawings.moveOrder(d.id, Int.MAX_VALUE) }
+                item("上移一层", "forward", DrawingIcons.LayerForward) { drawings.moveOrder(d.id, 1) }
+                item("下移一层", "backward", DrawingIcons.LayerBackward) { drawings.moveOrder(d.id, -1) }
+                item("置于底层", "back", DrawingIcons.LayerBack) { drawings.moveOrder(d.id, Int.MIN_VALUE) }
+                return@ChartPopup
+            }
+            if (page == 2) {
+                ChartPopupHeader("时间周期可见性", AppIcons.Calendar) { page = 0 }
+                val custom = d.hiddenIntervals.isNotEmpty() || d.visibility != IndicatorVisibility()
+                val range = layer.ctx?.coords?.isRange == true
+                item("可见范围", "custom-visibility", AppIcons.Tune, submenu = true) { drawings.openSettings(d.id, visibility = true) }
+                ChartPopupDivider()
+                listOf(DrawingTimeVisibility.CURRENT_AND_ABOVE to "当前及以上时间周期", DrawingTimeVisibility.CURRENT_AND_BELOW to "当前及以下时间周期",
+                    DrawingTimeVisibility.CURRENT to "仅当前时间周期", DrawingTimeVisibility.ALL to "所有时间周期").forEach { (mode, label) ->
+                    val icon = when (mode) {
+                        DrawingTimeVisibility.CURRENT_AND_ABOVE -> DrawingIcons.TimeAbove
+                        DrawingTimeVisibility.CURRENT_AND_BELOW -> DrawingIcons.TimeBelow
+                        DrawingTimeVisibility.CURRENT -> DrawingIcons.TimeCurrent
+                        DrawingTimeVisibility.ALL -> DrawingIcons.TimeAll
+                    }
+                    item(label, "visibility-" + mode.name, icon, !custom && d.timeVisibility == mode, enabled = !range || mode == DrawingTimeVisibility.ALL) {
+                        drawings.update(d.withVisibility(IndicatorVisibility()).copy(timeVisibility = mode,
+                            visibilityReferenceSeconds = timeframe.seconds.takeUnless { mode == DrawingTimeVisibility.ALL }))
+                        drawings.closeMenu()
                     }
                 }
+                return@ChartPopup
             }
-            Box {
-                DropdownMenuItem(text = { Text("时间周期可见性") }, leadingIcon = { Icon(AppIcons.Calendar, null, Modifier.size(20.dp).testTag("drawing-menu-icon-visibility")) }, trailingIcon = { Icon(AppIcons.ChevronRight, null) },
-                    onClick = { visibilityMenu = true }, modifier = Modifier.testTag("drawing-menu-visibility"))
-                DropdownMenu(visibilityMenu, { visibilityMenu = false }, offset = androidx.compose.ui.unit.DpOffset(280.dp, (-48).dp)) {
-                    listOf(DrawingTimeVisibility.CURRENT_AND_ABOVE to "当前及以上时间周期", DrawingTimeVisibility.CURRENT_AND_BELOW to "当前及以下时间周期",
-                        DrawingTimeVisibility.CURRENT to "仅当前时间周期", DrawingTimeVisibility.ALL to "所有时间周期").forEach { (mode, label) ->
-                        val isSelected = d.timeVisibility == mode && d.hiddenIntervals.isEmpty()
-                        DropdownMenuItem(text = { Text(label) },
-                            leadingIcon = { Icon(when (mode) {
-                                DrawingTimeVisibility.CURRENT_AND_ABOVE -> DrawingIcons.TimeAbove
-                                DrawingTimeVisibility.CURRENT_AND_BELOW -> DrawingIcons.TimeBelow
-                                DrawingTimeVisibility.CURRENT -> DrawingIcons.TimeCurrent
-                                DrawingTimeVisibility.ALL -> DrawingIcons.TimeAll
-                            }, null, Modifier.size(20.dp).testTag("drawing-menu-icon-visibility-${mode.name}")) },
-                            trailingIcon = { if (isSelected) Icon(AppIcons.Check, "当前可见性", Modifier.size(20.dp).testTag("drawing-menu-visibility-check-${mode.name}")) },
-                            onClick = {
-                                drawings.update(d.copy(timeVisibility = mode, visibilityReferenceSeconds = timeframe.seconds, hiddenIntervals = emptySet()))
-                                visibilityMenu = false; drawings.closeMenu()
-                            }, modifier = Modifier.testTag("drawing-menu-visibility-${mode.name}").semantics { selected = isSelected })
-                    }
-                }
+            ChartPopupHeader(d.tool.label, DrawingIcons.of(d.tool))
+            item("设置…", "settings", AppIcons.Settings) { drawings.openSettings(d.id) }
+            if (d.tool.hasText) item("编辑文字…", "text", AppIcons.Edit) { drawings.openText(d.id) }
+            item("视觉顺序", "order", AppIcons.Layers, submenu = true) { page = 1 }
+            ChartPopupItem("时间周期可见性", "drawing-menu-visibility", AppIcons.Calendar, shortcuts = { page = 2 }) {
+                drawings.openSettings(d.id, visibility = true)
             }
-            DropdownMenuItem(text = { Text("对象树") }, leadingIcon = { Icon(AppIcons.Layers, null, Modifier.size(20.dp).testTag("drawing-menu-icon-objects")) }, enabled = onObjects != null, onClick = { drawings.closeMenu(); onObjects?.invoke() }, modifier = Modifier.testTag("drawing-menu-objects"))
-            DividerLine(Modifier.padding(vertical = 4.dp))
+            item("对象树", "objects", AppIcons.ViewQuilt, enabled = onObjects != null) { drawings.closeMenu(); onObjects?.invoke() }
+            ChartPopupDivider()
             if (onAlert != null && d.canAlert()) item("创建绘图警报", "alert", AppIcons.Notifications) {
                 drawings.closeMenu()
                 onAlert(d)
             }
-            item("复制", "copy", DrawingIcons.Clone) { drawings.copySelected(); drawings.closeMenu() }
-            if (onPositionOrder != null && d.tool in listOf(DrawingTool.LONG_POSITION, DrawingTool.SHORT_POSITION)) {
+            if (onPositionOrder != null && d.tool.isPosition) {
                 item("创建挂单…", "create-order", AppIcons.OrderEntry) { drawings.closeMenu(); onPositionOrder(d) }
             }
+            item("复制", "copy", DrawingIcons.Clone) { drawings.copySelected(); drawings.closeMenu() }
             if (drawings.supportsDrawingSync) {
-                DividerLine(Modifier.padding(vertical = 4.dp))
+                ChartPopupDivider()
                 DrawingSyncScope.entries.forEach { choice ->
-                    val label = when (choice) {
-                        DrawingSyncScope.LOCAL -> "没有同步"
-                        DrawingSyncScope.LAYOUT -> "同步到当前布局图表"
-                        DrawingSyncScope.GLOBAL -> "本机全局同步"
+                    val (label, icon) = when (choice) {
+                        DrawingSyncScope.LOCAL -> "没有同步" to AppIcons.Close
+                        DrawingSyncScope.LAYOUT -> "同步到当前布局图表" to AppIcons.Link
+                        DrawingSyncScope.GLOBAL -> "本机全局同步" to AppIcons.Language
                     }
-                    DropdownMenuItem(text = { Text(label) },
-                        leadingIcon = { Icon(when (choice) { DrawingSyncScope.LOCAL -> AppIcons.Close; DrawingSyncScope.LAYOUT -> AppIcons.Link; DrawingSyncScope.GLOBAL -> AppIcons.Language }, null, Modifier.size(20.dp).testTag("drawing-menu-icon-sync-${choice.name}")) },
-                        trailingIcon = { if (d.syncScope == choice) Icon(AppIcons.Check, "当前同步范围", Modifier.size(20.dp)) },
-                        onClick = { scope.launch { drawings.changeSyncScope(d.id, choice); drawings.closeMenu() } }, modifier = Modifier.testTag("drawing-menu-sync-${choice.name}"))
+                    item(label, "sync-" + choice.name, icon, d.syncScope == choice) {
+                        scope.launch { drawings.changeSyncScope(d.id, choice); drawings.closeMenu() }
+                    }
                 }
             }
-            DividerLine(Modifier.padding(vertical = 4.dp))
+            ChartPopupDivider()
             item(if (d.locked) "解锁" else "锁定", "lock", if (d.locked) DrawingIcons.Locked else DrawingIcons.Unlocked) { drawings.toggleLock(d.id) }
             item("隐藏", "hide", AppIcons.VisibilityOff) { drawings.hide(d.id) }
-            item("移除", "remove", AppIcons.Delete) { drawings.remove(d.id) }
-            DividerLine(Modifier.padding(vertical = 4.dp))
-            item("设置…", "settings", AppIcons.Settings) { drawings.openSettings(d.id) }
-            if (d.tool.hasText) item("编辑文字…", "text", AppIcons.Edit) { drawings.openText(d.id) }
+            item("移除", "remove", AppIcons.Delete, destructive = true) { drawings.remove(d.id) }
         }
     }
 }

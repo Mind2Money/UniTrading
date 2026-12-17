@@ -78,6 +78,7 @@ internal class DrawingContext(
     val measure: (text: String, sizeSp: Float, bold: Boolean, italic: Boolean, maxWidth: Float?) -> Size,
     val images: Map<String, Size> = emptyMap(),
     val zoneId: String = "Asia/Shanghai",
+    val english: Boolean = false,
 ) {
     fun price(value: Double): String {
         val tick = instrument.tickSize.toDouble()

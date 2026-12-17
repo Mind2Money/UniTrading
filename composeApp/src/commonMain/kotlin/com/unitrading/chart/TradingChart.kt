@@ -230,12 +230,10 @@ fun TradingChart(
     val closeIcon = rememberVectorPainter(AppIcons.Close)
     val density = LocalDensity.current
     val axis = chrome.priceAxis
+    val axisPopup = rememberAxisPopup()
     val narrowPane = chrome.sharedToolbar && size.width < with(density) { 184.dp.toPx() }
     val shortPane = chrome.sharedToolbar && size.height < with(density) { 132.dp.toPx() }
     val smallPane = narrowPane || shortPane
-    var axisMenu by remember { mutableStateOf(false) }
-    var axisAlertPrice by remember { mutableStateOf<Long?>(null) }
-    var axisPage by remember { mutableStateOf(0) }
     // The phone axis is measured from its displayed labels after the price scale is known.
     var phonePriceColumn by remember(instrument.symbol, axis.mode, density, chrome.replayAxisSession) { mutableStateOf(with(density) { 48.dp.toPx() }) }
     // Tablets reclaim chart width, while long symbols and prices still receive enough space.
@@ -949,8 +947,8 @@ fun TradingChart(
                             fun openChartMenu(point: Offset, touch: Boolean): Boolean {
                                 if (!currentShowPricePane || inputAnchorPick != null) return false
                                 if ((if (axis.left) point.x < left else point.x > right) && point.y in top..currentPlotBottom) {
-                                    axisAlertPrice = currentScale.price(point.y, instrument.tickSize)
-                                    axisPage = 0; axisMenu = true; return true
+                                    axisPopup.open(currentScale.price(point.y, instrument.tickSize))
+                                    return true
                                 }
                                 if (point.x !in left..right || point.y !in top..currentPlotBottom) return false
                                 val line = lineAt(point, currentTags, currentLines, currentScale, (if (touch) 14 else 8) * density.density)
@@ -1506,18 +1504,20 @@ fun TradingChart(
                         val isReference = it.rthClose || quote == null || marketState != MarketSessionState.OPEN
                         val lineColor = if (isReference) colors.Muted else colors.Accent
                         val y = scale.y(it.bid)
-                        if (axis.showPriceLine) drawLine(lineColor.copy(alpha = .65f), Offset(left, y), Offset(right, y), 1f)
+                        if (axis.showPriceLine) drawLine(parseHexColor(axisPopup.colors.priceLine) ?: lineColor.copy(alpha = .65f), Offset(left, y), Offset(right, y), 1f)
                         if (axis.showBidAsk) it.ask?.let { ask ->
-                            drawLine(colors.Muted.copy(alpha = .35f), Offset(left, scale.y(ask)), Offset(right, scale.y(ask)), 1f,
+                            drawLine(parseHexColor(axisPopup.colors.askLine) ?: colors.Muted.copy(alpha = .35f), Offset(left, scale.y(ask)), Offset(right, scale.y(ask)), 1f,
                                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(2f, 4f)))
                         }
                         if (axis.showLastPrice) {
-                            priceTags.add(PriceTag(it.bid, if (isReference) colors.Surface else colors.OnBrand,
-                                if (isReference) colors.Muted else colors.Brand, priority = 2, reference = isReference,
+                            val override = parseHexColor(if (isReference) axisPopup.colors.reference else axisPopup.colors.label)
+                            val background = override ?: if (isReference) colors.Muted else colors.Brand
+                            val foreground = override?.let(::contentOn) ?: if (isReference) colors.Surface else colors.OnBrand
+                            priceTags.add(PriceTag(it.bid, foreground, background, priority = 2, reference = isReference,
                                 side = if (it.rthClose) "收盘" else if (isReference) "Bid" else null))
                             val ask = it.ask
                             if (isReference && axis.showBidAsk && ask != null && ask != it.bid)
-                                priceTags.add(PriceTag(ask, colors.Surface, colors.Muted, reference = true, side = "Ask"))
+                                priceTags.add(PriceTag(ask, foreground, background, reference = true, side = "Ask"))
                         }
                     }
                     if (showHistory) executions.forEach { execution ->
@@ -1607,8 +1607,9 @@ fun TradingChart(
                                 text(instrument.symbol, tagLeft + labelPadding, center - lineHeight * 1.5f + labelPadding, tag.ink)
                             }
                             if (!tag.reference && axis.showCountdown && countdown != null && roomBelow >= lineHeight * 2) {
-                                drawRect(tag.background, Offset(tagLeft, center + lineHeight / 2), Size(tagWidth, lineHeight))
-                                text(countdown, tagLeft + labelPadding, center + lineHeight / 2 + labelPadding, tag.ink)
+                                val timer = parseHexColor(axisPopup.colors.countdown)
+                                drawRect(timer ?: tag.background, Offset(tagLeft, center + lineHeight / 2), Size(tagWidth, lineHeight))
+                                text(countdown, tagLeft + labelPadding, center + lineHeight / 2 + labelPadding, timer?.let(::contentOn) ?: tag.ink)
                             }
                         }
                     }
@@ -1711,8 +1712,8 @@ fun TradingChart(
                 }).padding(start = if (axis.left) 18.dp else 0.dp, end = if (axis.left) 0.dp else 18.dp,
                     bottom = if (mobilePlatform) 0.dp else 2.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (showPricePane && !smallPane) PriceAxisSettingsButton(axisMenu, mobilePlatform) {
-                            axisAlertPrice = null; axisPage = 0; axisMenu = true
+                        if (showPricePane && !smallPane) PriceAxisSettingsButton(axisPopup.expanded, mobilePlatform) {
+                            axisPopup.open()
                         }
                         if (focusedPane != null && !nativeDesktop) ActionIcon(AppIcons.FullscreenExit, "还原图表面板", "restore-chart-panes",
                             Modifier.size(if (smallPane) 34.dp else 44.dp).background(colors.Surface.copy(alpha = .94f), RoundedCornerShape(10.dp)),
@@ -1720,26 +1721,17 @@ fun TradingChart(
                     }
                     if (showPricePane) {
                         val fitting = axis.fitAllBars && manualScale == null
-                        PriceAxisMenu(axisMenu, axisPage, axis, fitting, logarithmic || visible.all { it.low > 0 },
-                            onPage = { axisPage = it }, onDismiss = { axisMenu = false },
-                            onAlert = chrome.onPriceAlert?.let { open -> axisAlertPrice?.let { price -> { open(price) } } },
+                        PriceAxisMenu(axisPopup.expanded, axisPopup.page, axis, fitting, logarithmic || visible.all { it.low > 0 },
+                            onPage = { axisPopup.page = it }, onDismiss = { axisPopup.expanded = false }, onColors = { axisPopup.editingColors = true },
+                            onAlert = chrome.onPriceAlert?.let { open -> axisPopup.price?.let { price -> { open(price) } } },
                             onChange = chrome.onPriceAxis, onAuto = {
                                 // Keep the displayed bounds when switching to manual scaling.
                                 manualScale = if (fitting && visible.isNotEmpty()) scale else null
                                 chrome.onPriceAxis(axis.copy(fitAllBars = !fitting))
                                 ratio[0] = Double.NaN
-                                axisMenu = false
+                                axisPopup.expanded = false
                             })
                     }
-                }
-                crosshairY?.takeIf { showPricePane && axis.showPlus && it in top..plotBottom && plotMenu == null }?.let { y ->
-                    val axisX = if (axis.left) left - with(density) { 24.dp.toPx() } else right
-                    TextButton(onClick = {
-                        val price = currentScale.price(y, instrument.tickSize)
-                        val available = plotOrders(price, currentQuote, currentActions.entryKinds)
-                        if (available.isNotEmpty() || currentDrawingLayer != null) plotMenu = PlotMenu(Offset(axisX, y), price, available)
-                    }, modifier = Modifier.offset(x = with(density) { axisX.toDp() }, y = with(density) { y.toDp() } - 12.dp)
-                        .size(24.dp).testTag("price-axis-plus"), contentPadding = PaddingValues(0.dp)) { Text("+") }
                 }
                 lineMenu?.let { menu ->
                     LineContextMenu(menu, { lineMenu = null }, moveStopToEntry(menu.position), chrome.phoneContextMenu,

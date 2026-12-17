@@ -500,7 +500,6 @@ s/步|s/step
 价值区|Value area
 价值区域 70|Value area 70
 价格|Price
-价格操作按钮|Price action buttons
 价格标签|Price label
 价格笔记|Price note
 价格线|Price line
@@ -963,6 +962,51 @@ s/步|s/step
 图表时区|Chart time zone
 图表时段设置无效|Invalid session settings
 图表标签页|Chart tabs
+仓位与风险|Position and risk
+风险 %|Risk %
+快速选择时间周期|Timeframe presets
+标签与线条|Labels and lines
+标签与线条颜色|Label and line colors
+参考价标签|Reference price label
+保存失败，请重试|Could not save. Try again.
+手动汇率|Manual FX rate
+进场价格|Entry price
+杠杆|Leverage
+数量精度|Quantity precision
+止盈水平|Take profit
+止损水平|Stop loss
+预计数量|Est. quantity
+留空按风险计算手数。手动手数和杠杆只限制最大数量。|Leave lots blank for risk-based sizing. Manual lots and leverage only cap the size.
+检查账户、手数、风险和价格。止盈止损须符合方向和最小跳动。|Check account, size, risk and prices. Use valid ticks and place the target and stop on the correct sides.
+超出合约手数范围|Outside contract size limits
+目标颜色|Target color
+止损颜色|Stop color
+文本|Text
+信息|Info
+统计数据|Statistics
+精简统计模式|Compact statistics
+始终显示统计信息|Always show statistics
+TP 价格偏移|TP price offset
+TP 百分比偏移|TP percent offset
+TP tick 偏移|TP tick offset
+TP 金额|Balance at TP
+TP 盈亏|TP P/L
+开仓 / 平仓损益|Open / closed P/L
+风险 / 回报比|Risk/reward ratio
+SL 价格偏移|SL price offset
+SL 百分比偏移|SL percent offset
+SL tick 偏移|SL tick offset
+SL 金额|Balance at SL
+SL 盈亏|SL P/L
+我的模板|My templates
+无指标|No indicators
+覆盖|Replace
+确认覆盖|Confirm
+同名模板将被替换，再次确认后保存。|Confirm to replace the existing template.
+输入名称，保存当前图表配置|Enter a name to save this chart setup
+确认删除此模板？|Delete this template?
+无|None
+保存指标和价格轴设置，不包含订单、账户或绘图。|Saves indicators and price scale settings. Excludes orders, accounts and drawings.
 图表模板|Chart templates
 图表模板保存失败|Cannot save template
 图表模板无法读取|Cannot read chart templates
@@ -1925,7 +1969,6 @@ s/步|s/step
 柱值为差离线与信号线之差的两倍|Twice the difference between MACD and signal
 柱状图|Columns
 标注|Callout
-标签与线条  ›|Labels and lines  ›
 标签数|Tags
 校验中|Validating
 样式|Style

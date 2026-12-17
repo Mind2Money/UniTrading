@@ -1,6 +1,9 @@
 package com.unitrading.chart.drawing
 
 import com.unitrading.broker.Timeframe
+import com.unitrading.chart.IndicatorInterval
+import com.unitrading.chart.IndicatorIntervalRange
+import com.unitrading.chart.IndicatorVisibility
 import kotlinx.serialization.Serializable
 
 /** Open-ended tools finish on a double click, Enter, or a click back on their first point. */
@@ -241,10 +244,14 @@ data class Drawing(
     val timeVisibility: DrawingTimeVisibility = DrawingTimeVisibility.ALL,
     val visibilityReferenceSeconds: Int? = null,
     val syncScope: DrawingSyncScope = DrawingSyncScope.LOCAL,
+    val visibility: IndicatorVisibility = IndicatorVisibility(),
+    val position: PositionOptions = PositionOptions(),
 ) {
     fun param(key: String, fallback: Double = 0.0): Double = params[key] ?: fallback
-    fun visibleOn(timeframe: Timeframe): Boolean {
-        if (hidden || IntervalBucket.of(timeframe) in hiddenIntervals) return false
+    fun visibleOn(timeframe: Timeframe, rangeChart: Boolean = false): Boolean {
+        if (hidden || !visibility.includes(timeframe, rangeChart)) return false
+        if (rangeChart) return true
+        if (IntervalBucket.of(timeframe) in hiddenIntervals) return false
         val reference = visibilityReferenceSeconds ?: return true
         return when (timeVisibility) {
             DrawingTimeVisibility.ALL -> true
@@ -254,6 +261,24 @@ data class Drawing(
         }
     }
 }
+
+/** Project the old category switches and quick presets into the same editable ranges as Pine. */
+internal fun Drawing.editableVisibility(): IndicatorVisibility {
+    val reference = visibilityReferenceSeconds?.takeIf { it > 0 }
+    val intervals = IndicatorInterval.entries.associateWith { unit ->
+        val existing = visibility.range(unit)
+        val lower = if (reference != null && timeVisibility in listOf(DrawingTimeVisibility.CURRENT, DrawingTimeVisibility.CURRENT_AND_ABOVE))
+            maxOf(existing.from, (reference - 1) / unit.unitSeconds + 1) else existing.from
+        val upper = if (reference != null && timeVisibility in listOf(DrawingTimeVisibility.CURRENT, DrawingTimeVisibility.CURRENT_AND_BELOW))
+            minOf(existing.through ?: unit.maximum, reference / unit.unitSeconds) else existing.through
+        if (IntervalBucket.valueOf(unit.name) in hiddenIntervals || lower > (upper ?: unit.maximum)) existing.copy(enabled = false)
+        else existing.copy(from = lower, through = upper)
+    }
+    return visibility.copy(intervals = intervals.filterValues { it != IndicatorIntervalRange() })
+}
+
+internal fun Drawing.withVisibility(value: IndicatorVisibility) = copy(visibility = value, hiddenIntervals = emptySet(),
+    timeVisibility = DrawingTimeVisibility.ALL, visibilityReferenceSeconds = null)
 
 private fun level(value: Double, color: String, visible: Boolean = true, value2: Double? = null) = DrawingLevel(value, color, visible, value2)
 

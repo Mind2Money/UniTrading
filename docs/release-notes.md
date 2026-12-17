@@ -2,8 +2,13 @@
 
 ## 简体中文
 
+- 所有绘图设置移除「坐标」页，改用与 Pine 指标相同的「可见范围」。秒、分钟、小时和日可分别设置上下限，范围图可单独开关。
+- 多空仓位可联动编辑进场价、止盈止损价格和跳数，设置风险金额或百分比、手数上限、杠杆、手动汇率、数量精度、配色及 13 项统计信息。
+- 普通图表与回放共用新版绘图和价格轴菜单。所有平台移除价格轴的「＋」按钮。在「设置 → 外观与图表」或价格轴的「标签与线条」中调整颜色。
+- 图表模板列出指标与价格轴模式，覆盖同名模板和删除前会提示确认。
+
 - 修复部分 Android 测试版在授权成功或重启后进入交易界面时闪退的问题，保留手机底部导航。
-- 绘图工具设置按内容调整高度，支持预览线宽和线型、直接调色和输入 HEX 色值。仓位参数、坐标和多层级工具会随窗口宽度调整排列。
+- 绘图工具设置按内容调整高度，支持预览线宽和线型、直接调色和输入 HEX 色值。仓位参数和多层级工具会随窗口宽度调整排列。
 - 在指标设置中可直接调整 EMA 等绘图的颜色、粗细和线型。只调粗细会保留动态配色。Pine 脚本中同组的层级开关、数值和颜色可同排编辑，宽屏并排显示两档。
 - 指标设置底部的「恢复默认」统一恢复当前指标的输入、样式和可见范围，保留 Pine 源码。保存后生效，取消可撤回。单个 Pine 脚本的字符和词法记号上限均提高一倍。
 - 桌面和平板的品种限制可批量输入、粘贴或逐项移除。输入 MES 限制连续合约及所有月份，输入 MESZ6 只限制这个月份。
@@ -24,8 +29,13 @@
 
 ## English
 
+- All drawing tools now use the Pine visibility editor with separate limits for seconds, minutes, hours and days, plus a Range switch. Removed the Coordinates tab.
+- Long and short positions link entry, target and stop prices with tick distances. Choose risk by amount or percent, size and leverage limits, a manual exchange rate, quantity precision, colors and 13 statistics.
+- Live and replay charts share updated drawing and price scale menus. Removed the price scale plus button on all platforms. Edit label and line colors in Appearance & charts or directly from the price scale.
+- Chart templates show indicators and scale mode. Replacing or deleting a template now requires confirmation.
+
 - Fixed a crash in Android preview builds when opening the trading screen after activation or a restart. The bottom navigation remains available on phones.
-- Drawing settings fit their contents. Preview line widths and patterns, pick colors or enter hex values. Position inputs, coordinates and levels adapt to the available width.
+- Drawing settings fit their contents. Preview line widths and patterns, pick colors or enter hex values. Position inputs and levels adapt to the available width.
 - Edit line colors, widths and patterns for EMA and other plots. Changing only the width preserves dynamic colors. Related Pine level toggles, values and colors appear together, with two levels per row on wider screens.
 - One Reset button restores the current indicator’s inputs, styles and visibility while preserving its Pine source. Save to apply or cancel to undo. Single-script source and token limits have doubled.
 - On desktop and tablet, enter or paste several symbol restrictions and remove them one at a time. MES covers the continuous contract and all months. MESZ6 covers only that contract month.

@@ -173,6 +173,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     val display by runtime.tradingPreferences.preferences.collectAsState()
     val desktopFont = if (LocalChartPlatform.current == ChartPlatform.DESKTOP) display.fontSize else UiFontSize.STANDARD
     CompositionLocalProvider(LocalDensity provides scaledDensity(desktopFont),
+        LocalAxisPreferences provides runtime.chartPreferences,
         LocalAccountAliases provides aliases, LocalLanguage provides display.language,
         LocalFloatingUnit provides display.floatingUnit) {
     TradingTheme(theme) {

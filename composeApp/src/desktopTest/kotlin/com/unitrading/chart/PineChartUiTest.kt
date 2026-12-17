@@ -48,7 +48,7 @@ class PineChartUiTest {
     private val quote = mutableStateOf<Quote?>(null)
     private val orderAccount = mutableStateOf("account-1")
 
-    private fun display(axis: PriceAxisSettings = PriceAxisSettings(fitAllBars = true, showPlus = false), ordering: Boolean = false,
+    private fun display(axis: PriceAxisSettings = PriceAxisSettings(fitAllBars = true), ordering: Boolean = false,
         editIndicator: ((String, String) -> Unit)? = null, platform: ChartPlatform = ChartPlatform.DESKTOP,
         paneFractions: Map<String, Float> = emptyMap()) {
         compose.setContent {
@@ -113,7 +113,7 @@ class PineChartUiTest {
     @Test fun columnsWithDefaultZeroBaselinePaintOnAnInvertedLogPriceAxis() {
         configs.value = listOf(IndicatorConfig("log", IndicatorKind.PINE,
             pineSource = "indicator(\"Pine columns\", overlay=true)\nplot(100.5, color=#FD46A1, style=plot.style_columns, show_last=12)"))
-        display(PriceAxisSettings(mode = PriceScaleMode.LOGARITHMIC, inverted = true, fitAllBars = true, showPlus = false))
+        display(PriceAxisSettings(mode = PriceScaleMode.LOGARITHMIC, inverted = true, fitAllBars = true))
         compose.waitUntil(15_000) { chartValue("overlays") == "1" }
         val image = compose.onNodeWithTag("trading-chart").captureToImage().toPixelMap()
         assertTrue(image.countColor(Color(0xFFFD46A1), 0 until chartValue("plotBottom").toFloat().toInt()) > 120,

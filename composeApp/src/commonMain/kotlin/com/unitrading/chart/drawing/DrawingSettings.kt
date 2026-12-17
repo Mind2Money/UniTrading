@@ -15,10 +15,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.UiLanguage
 import com.unitrading.broker.Instrument
-import com.unitrading.broker.parseFixed
 import com.unitrading.chart.IndicatorLinePattern
-import com.unitrading.chart.chartDateTime
-import com.unitrading.chart.parseChartTime
+import com.unitrading.ui.IndicatorVisibilityDraft
+import com.unitrading.ui.IndicatorVisibilityEditor
 import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
 import com.unitrading.ui.ChartColorButton
@@ -39,6 +38,7 @@ private class ParamSpec(val key: String, val label: String, val fallback: Double
 
 /** The params the settings dialog sets for [tool], which its saved default keeps; any other param belongs to one drawing. */
 internal fun settingParams(tool: DrawingTool): Set<String> = paramSpecs(tool).map { it.key }.toSet() + when (tool) {
+    DrawingTool.LONG_POSITION, DrawingTool.SHORT_POSITION -> setOf("accountSize", "riskPercent")
     DrawingTool.BARS_PATTERN -> setOf("mode")
     DrawingTool.ELLIOTT_IMPULSE, DrawingTool.ELLIOTT_CORRECTION, DrawingTool.ELLIOTT_TRIANGLE, DrawingTool.ELLIOTT_DOUBLE, DrawingTool.ELLIOTT_TRIPLE -> setOf("degree")
     else -> emptySet()
@@ -46,7 +46,6 @@ internal fun settingParams(tool: DrawingTool): Set<String> = paramSpecs(tool).ma
 
 private fun paramSpecs(tool: DrawingTool): List<ParamSpec> = when (tool) {
     DrawingTool.REGRESSION_TREND -> listOf(ParamSpec("upper", "上偏差", 2.0, .0..10.0), ParamSpec("lower", "下偏差", 2.0, .0..10.0))
-    DrawingTool.LONG_POSITION, DrawingTool.SHORT_POSITION -> listOf(ParamSpec("accountSize", "账户规模", 1000.0, 1.0..1e9), ParamSpec("riskPercent", "风险 %", 25.0, .01..100.0))
     DrawingTool.GHOST_FEED -> listOf(ParamSpec("averageHl", "平均振幅（跳）", 20.0, 1.0..10000.0), ParamSpec("variance", "波动", 50.0, .0..100.0))
     DrawingTool.FIXED_RANGE_VOLUME_PROFILE, DrawingTool.ANCHORED_VOLUME_PROFILE -> listOf(ParamSpec("rows", "行数", 24.0, 4.0..200.0), ParamSpec("valueArea", "价值区 %", 70.0, 10.0..100.0), ParamSpec("widthPercent", "宽度 %", 30.0, 5.0..100.0))
     DrawingTool.ANCHORED_VWAP -> listOf(ParamSpec("band1", "波段倍数 1", 1.0, .0..10.0), ParamSpec("band2", "波段倍数 2", .0, .0..10.0), ParamSpec("band3", "波段倍数 3", .0, .0..10.0))
@@ -149,8 +148,7 @@ private fun LevelsEditor(title: String, levels: List<DrawingLevel>, tag: String,
 private fun ParameterFields(d: Drawing, specs: List<ParamSpec>, onChange: (Drawing) -> Unit) {
     val numeric = specs.filterNot { it.toggle }
     if (numeric.isEmpty()) return
-    val position = d.tool == DrawingTool.LONG_POSITION || d.tool == DrawingTool.SHORT_POSITION
-    SettingsBlock(if (position) "仓位与风险" else "绘图参数") {
+    SettingsBlock("绘图参数") {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val count = if (maxWidth >= 144.dp * numeric.size * LocalDensity.current.fontScale) numeric.size else 1
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -201,6 +199,10 @@ private fun StyleTab(d: Drawing, change: (Drawing) -> Unit) {
     val tool = d.tool
     val specs = remember(tool) { paramSpecs(tool) }
     LineEditor(d.style) { change(d.copy(style = it)) }
+    if (tool.isPosition) {
+        PositionStyle(d, change)
+        return
+    }
     ParameterFields(d, specs, change)
     val options = buildList {
         if (tool.hasExtend) {
@@ -303,83 +305,35 @@ private fun TextTab(d: Drawing, change: (Drawing) -> Unit) {
 }
 
 @Composable
-private fun CoordinatesTab(d: Drawing, instrument: Instrument, zoneId: String, change: (Drawing) -> Unit, onInvalid: (Boolean) -> Unit) {
-    SettingsBlock("坐标 · $zoneId") {
-        var invalid = false
-        d.points.take(24).forEachIndexed { index, point ->
-            var timeText by remember(index, zoneId) { mutableStateOf(chartDateTime(point.timeMs, zoneId = zoneId)) }
-            var priceText by remember(index) { mutableStateOf(instrument.formatPrice(point.price.roundToInt().toLong().coerceAtLeast(0))) }
-            val timeInvalid = parseChartTime(timeText, zoneId) == null
-            val priceInvalid = parseFixed(priceText.trim(), instrument.priceDecimals) == null
-            if (timeInvalid || priceInvalid) invalid = true
-            val title = "点 " + (index + 1)
-            fun edit(next: DrawingPoint) = change(d.copy(points = d.points.mapIndexed { i, old -> if (i == index) next else old }))
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val narrow = maxWidth < 344.dp * LocalDensity.current.fontScale
-                val timeField: @Composable (Modifier) -> Unit = { modifier ->
-                    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("$title · 时间", color = TradingColors.Muted, style = MaterialTheme.typography.bodySmall)
-                        IndicatorValueField(timeText, { text ->
-                            timeText = text
-                            parseChartTime(text, zoneId)?.let { edit(point.copy(timeMs = it)) }
-                        }, "$title 时间 $zoneId", Modifier.fillMaxWidth().testTag("settings-point-time-$index"), invalid = timeInvalid)
-                    }
-                }
-                val priceField: @Composable (Modifier) -> Unit = { modifier ->
-                    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("价格", color = TradingColors.Muted, style = MaterialTheme.typography.bodySmall)
-                        IndicatorValueField(priceText, { text ->
-                            priceText = text
-                            parseFixed(text.trim(), instrument.priceDecimals)?.let { edit(point.copy(price = it.toDouble())) }
-                        }, "$title 价格", Modifier.fillMaxWidth().testTag("settings-point-price-$index"), invalid = priceInvalid,
-                            keyboardType = KeyboardType.Decimal)
-                    }
-                }
-                if (narrow) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    timeField(Modifier.fillMaxWidth())
-                    priceField(Modifier.fillMaxWidth())
-                } else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    timeField(Modifier.weight(1.6f))
-                    priceField(Modifier.weight(1f))
-                }
-            }
-        }
-        SideEffect { onInvalid(invalid) }
-        if (invalid) Text("请检查时间和价格；夏令时切换产生的不存在或重复时间不可输入。",
-            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        if (d.points.size > 24) Text("共 " + d.points.size + " 个点，这里显示前 24 个。",
-            style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
-    }
-}
-
-@Composable
 internal fun DrawingSettingsDialog(layer: DrawingLayer) {
     val ctx = layer.ctx ?: return
-    DrawingSettingsDialog(layer.controller, ctx.instrument, ctx.zoneId)
+    DrawingSettingsDialog(layer.controller, ctx.instrument)
 }
 
 @Composable
-internal fun DrawingSettingsDialog(drawings: ChartDrawings, instrument: Instrument, zoneId: String) {
+internal fun DrawingSettingsDialog(drawings: ChartDrawings, instrument: Instrument) {
     val id = drawings.settingsId ?: return
     val original = remember(id) { drawings.drawings.firstOrNull { it.id == id } } ?: return
     var d by remember(id) { mutableStateOf(original) }
-    var tab by remember(id) { mutableIntStateOf(0) }
-    var invalidCoordinates by remember(id) { mutableStateOf(false) }
+    val tabs = buildList {
+        if (d.tool.isPosition) add("输入")
+        add("样式")
+        if (d.tool.hasText && !d.tool.isPosition) add("文字")
+        add("可见范围")
+    }
+    var tab by remember(id) { mutableIntStateOf(if (drawings.openVisibility) tabs.lastIndex else 0) }
     var defaultStatus by remember(id) { mutableStateOf<String?>(null) }
     var generation by remember(id) { mutableIntStateOf(0) }
+    var visibility by remember(id, generation) { mutableStateOf(IndicatorVisibilityDraft.from(d.editableVisibility())) }
+    var inputs by remember(id, generation) { mutableStateOf(if (d.tool.isPosition) PositionInputs.from(d, instrument) else null) }
+    val valid = visibility.value() != null && (inputs == null || inputs?.resolve(d, instrument) != null)
     fun change(value: Drawing) { d = value; drawings.preview(value) }
     fun dismiss() { drawings.preview(original); drawings.closeSettings() }
-    val tabs = buildList {
-        add("样式")
-        if (d.tool.hasText) add("文字")
-        if (d.tool.anchors != FREEHAND && !d.tool.screenAnchored) add("坐标")
-        add("可见性")
-    }
     val language = LocalLanguage.current
     val label = language.render(d.tool.label)
     val english = language == UiLanguage.ENGLISH
     Dialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        ChartSettingsPanel("$label 设置", DrawingIcons.of(d.tool), "drawing-settings", 568.dp, "drawing-settings-cancel",
+        ChartSettingsPanel("$label 设置", DrawingIcons.of(d.tool), "drawing-settings", 640.dp, "drawing-settings-cancel",
             ::dismiss, tabs, tab, { "drawing-settings-tab-$it" }, { tab = it }, footer = {
                 val hint = when {
                     drawings.hasDefault(d.tool) -> if (english) "New drawings use saved defaults" else "新画的$label 使用保存的默认设置"
@@ -393,7 +347,6 @@ internal fun DrawingSettingsDialog(drawings: ChartDrawings, instrument: Instrume
                         drawings.clearDefault(d.tool)
                         change(drawings.builtInSettings(d))
                         generation++
-                        invalidCoordinates = false
                         defaultStatus = if (english) "Defaults restored. Confirm to apply to this drawing." else "已恢复初始默认，点确定后应用到当前图形"
                     }, Modifier.testTag("settings-reset-default"), contentPadding = padding) {
                         Icon(AppIcons.RestartAlt, null, Modifier.size(16.dp))
@@ -403,13 +356,13 @@ internal fun DrawingSettingsDialog(drawings: ChartDrawings, instrument: Instrume
                     TextButton({
                         drawings.setAsDefault(d)
                         defaultStatus = if (english) "Saved as default for new drawings of this type" else "已保存为默认，之后新画的$label 将使用这些设置"
-                    }, Modifier.testTag("settings-make-default"), contentPadding = padding) { Text("保存为默认") }
+                    }, Modifier.testTag("settings-make-default"), enabled = valid, contentPadding = padding) { Text("保存为默认") }
                     Spacer(Modifier.weight(1f))
                     Button({
                         drawings.preview(original)
                         drawings.update(d)
                         drawings.closeSettings()
-                    }, Modifier.testTag("drawing-settings-save"), shape = MaterialTheme.shapes.small, enabled = !invalidCoordinates,
+                    }, Modifier.testTag("drawing-settings-save"), shape = MaterialTheme.shapes.small, enabled = valid,
                         contentPadding = PaddingValues(horizontal = 18.dp)) { Text("确定") }
                 }
             }) { side ->
@@ -419,13 +372,17 @@ internal fun DrawingSettingsDialog(drawings: ChartDrawings, instrument: Instrume
                     when (tabs[tab]) {
                         "样式" -> StyleTab(d, ::change)
                         "文字" -> TextTab(d, ::change)
-                        "坐标" -> CoordinatesTab(d, instrument, zoneId, ::change) { invalidCoordinates = it }
-                        "可见性" -> SettingsBlock("在这些周期上显示") {
-                            ToggleGrid(IntervalBucket.entries.map { bucket ->
-                                Toggle(bucket.label, "settings-visible-" + bucket.name, bucket !in d.hiddenIntervals) { on ->
-                                    change(d.copy(hiddenIntervals = if (on) d.hiddenIntervals - bucket else d.hiddenIntervals + bucket))
-                                }
-                            })
+                        "输入" -> inputs?.let { current ->
+                            PositionEditor(current, d, instrument) { next ->
+                                inputs = next
+                                next.resolve(d, instrument)?.let(::change)
+                            }
+                        }
+                        "可见范围" -> SettingsBlock {
+                            IndicatorVisibilityEditor(visibility, true) { next ->
+                                visibility = next
+                                next.value()?.let { change(d.withVisibility(it)) }
+                            }
                         }
                     }
                 }

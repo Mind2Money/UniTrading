@@ -31,6 +31,9 @@ internal fun maxVisibleCandleCount(width: Float): Double =
 @Serializable
 enum class PriceScaleMode { REGULAR, PERCENT, INDEXED, LOGARITHMIC }
 
+// Older local templates use strict JSON and can still contain the retired "+" control.
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+@kotlinx.serialization.json.JsonIgnoreUnknownKeys
 @Serializable
 data class PriceAxisSettings(
     val mode: PriceScaleMode = PriceScaleMode.REGULAR,
@@ -42,7 +45,6 @@ data class PriceAxisSettings(
     val showBidAsk: Boolean = true,
     val showCountdown: Boolean = true,
     val lockRatio: Boolean = false,
-    val showPlus: Boolean = true,
     val fitAllBars: Boolean = false,
 )
 

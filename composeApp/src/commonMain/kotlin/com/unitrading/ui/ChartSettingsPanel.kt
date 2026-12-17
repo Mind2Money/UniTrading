@@ -16,7 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -27,7 +26,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unitrading.chart.parseHexColor
-import com.unitrading.app.UiLanguage
 import com.unitrading.ui.LocalizedText as Text
 
 /** Shared frame for drawings and indicators. Only the middle section scrolls. */
@@ -41,7 +39,6 @@ internal fun ChartSettingsPanel(
         BoxWithConstraints(Modifier.fillMaxSize().imePadding().padding(8.dp), contentAlignment = Alignment.Center) {
             val colors = TradingColors
             val side = if (maxWidth < 500.dp) 12.dp else 20.dp
-            val shortTabs = minOf(maxWidth, width) / tabs.size < 124.dp * LocalDensity.current.fontScale
             val height = minOf(820.dp, maxHeight * .97f)
             Surface(Modifier.widthIn(max = width).fillMaxWidth().heightIn(max = height).testTag(tag),
                 shape = MaterialTheme.shapes.large, color = colors.Surface, border = BorderStroke(1.dp, colors.Border)) {
@@ -57,7 +54,7 @@ internal fun ChartSettingsPanel(
                         ActionIcon(AppIcons.Close, "关闭设置", closeTag, enabled = enabled,
                             iconSize = 20.dp, tint = colors.Muted, onClick = onClose)
                     }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = side).padding(bottom = 12.dp)
+                    if (tabs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = side).padding(bottom = 12.dp)
                         .selectableGroup().background(colors.Shell, MaterialTheme.shapes.medium).padding(3.dp)) {
                         tabs.forEachIndexed { index, label ->
                             val active = selected == index
@@ -66,8 +63,7 @@ internal fun ChartSettingsPanel(
                                 .selectable(active, enabled, role = Role.Tab) { onSelect(index) }
                                 .testTag(tabTag(index)).heightIn(min = if (desktopPanel) 34.dp else 42.dp),
                                 contentAlignment = Alignment.Center) {
-                                val text = if (shortTabs && label == "坐标" && LocalLanguage.current == UiLanguage.ENGLISH) "Points" else label
-                                Text(text, style = MaterialTheme.typography.labelLarge,
+                                Text(label, style = MaterialTheme.typography.labelLarge,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (active) colors.Accent else colors.Muted,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)

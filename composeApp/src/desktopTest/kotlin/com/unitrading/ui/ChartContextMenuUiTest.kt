@@ -106,17 +106,23 @@ class ChartContextMenuUiTest {
         for (tag in listOf("order", "visibility", "objects", "copy", "sync-LOCAL", "sync-LAYOUT", "sync-GLOBAL", "lock", "hide", "remove", "settings"))
             compose.onNodeWithTag("drawing-menu-icon-$tag", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("drawing-menu-clone").assertDoesNotExist()
-        compose.onNodeWithTag("drawing-menu-visibility").performClick()
+        compose.onNodeWithTag("drawing-menu-visibility-presets").performClick()
         for (mode in listOf("CURRENT_AND_ABOVE", "CURRENT_AND_BELOW", "CURRENT", "ALL"))
             compose.onNodeWithTag("drawing-menu-icon-visibility-$mode", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("drawing-menu-visibility-ALL").assertIsSelected()
         compose.onNodeWithTag("drawing-menu-visibility-check-ALL", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("drawing-menu-visibility-CURRENT").performClick()
         rightClick(548_500)
-        compose.onNodeWithTag("drawing-menu-visibility").performClick()
+        compose.onNodeWithTag("drawing-menu-visibility-presets").performClick()
         compose.onNodeWithTag("drawing-menu-visibility-CURRENT").assertIsSelected()
         compose.onNodeWithTag("drawing-menu-visibility-check-CURRENT", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("drawing-menu-visibility-ALL").assertIsNotSelected()
+        compose.onNodeWithTag("chart-menu-back").performClick()
+        compose.onNodeWithTag("drawing-menu-visibility").performClick()
+        compose.onNodeWithTag("indicator-visibility-range").performScrollTo().assertIsOn().performClick()
+        compose.onNodeWithTag("drawing-settings-save").performClick()
+        compose.waitForIdle()
+        assertFalse(runtime.drawings.drawings.single().visibility.rangeBars)
     }
 
     private fun choosePositionDrawingOrder() {
@@ -187,6 +193,30 @@ class ChartContextMenuUiTest {
         compose.onNodeWithTag("plot-table").assertDoesNotExist()
         compose.onNodeWithTag("plot-objects").performScrollTo().performClick()
         compose.onNodeWithTag("chart-object-tree").assertExists()
+    }
+
+    @Test fun templateReplaceAndDeleteRequireExplicitConfirmationOnPhone() {
+        val controller = com.unitrading.app.ChartTemplateController(MemorySnapshotStore())
+        val old = com.unitrading.app.ChartTemplate("daily", emptyList(), com.unitrading.chart.PriceAxisSettings(left = true))
+        runBlocking { assertTrue(controller.save(old)) }
+        compose.setContent {
+            TradingTheme {
+                com.unitrading.chart.ChartTemplatesDialog(controller, emptyList(), old.axis.copy(left = false), {}, {}, phone = true)
+            }
+        }
+        compose.onNodeWithTag("chart-template-name").performTextInput(" daily ")
+        compose.onNodeWithTag("chart-template-save").performClick()
+        compose.onNodeWithText("确认覆盖").assertExists()
+        assertEquals(old, controller.templates.value.single())
+        compose.onNodeWithTag("chart-template-save").performClick()
+        compose.waitUntil(5_000) { !controller.templates.value.single().axis.left }
+        compose.onNodeWithTag("chart-template-delete-daily").performScrollTo().performClick()
+        compose.onNodeWithTag("chart-template-cancel-delete").performClick()
+        assertEquals(1, controller.templates.value.size)
+        compose.onNodeWithTag("chart-template-delete-daily").performClick()
+        compose.onNodeWithTag("chart-template-confirm-delete").performClick()
+        compose.waitUntil(5_000) { controller.templates.value.isEmpty() }
+        compose.onNodeWithText("输入名称，保存当前图表配置").assertExists()
     }
 
     @Test fun templateIsSavedAndReopened() {

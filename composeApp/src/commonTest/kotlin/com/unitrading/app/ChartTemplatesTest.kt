@@ -8,6 +8,20 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class ChartTemplatesTest {
+    @Test fun oldPriceButtonIsIgnoredAndTemplatesCannotReplaceApplicationColors() = runTest {
+        val store = MemorySnapshotStore()
+        store.write("chart-templates-v1", """[{"name":"old","indicators":[],"axis":{"showPlus":false,"left":true}}]""")
+        val axis = ChartTemplateController(store).templates.value.single().axis
+        assertTrue(axis.left)
+        val colors = AxisColors("#445566", "#777777", "#010203", "#202020", "#808080")
+        val preferences = ChartPreferencesController(store)
+        assertTrue(preferences.setAxisColors(colors))
+        preferences.selectPriceAxis(axis)
+        assertTrue(preferences.savePriceAxis())
+        assertEquals(colors, ChartPreferencesController(store).preferences.value.axisColors)
+        assertFalse("showPlus" in store.read("chart-v1").orEmpty())
+    }
+
     @Test fun pineSourceSurvivesTemplateAndChartStorageWithoutLeakingToAnotherChart() = runTest {
         val store = MemorySnapshotStore()
         val pine = IndicatorConfig("pine", IndicatorKind.PINE, visible = false,

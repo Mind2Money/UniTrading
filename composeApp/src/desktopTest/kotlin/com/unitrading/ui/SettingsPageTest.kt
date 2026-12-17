@@ -143,6 +143,23 @@ class SettingsPageTest {
         compose.onNodeWithTag("settings-chart-timezone").assertTextContains("UTC+14", substring = true)
     }
 
+    @Test fun phoneAppearanceEditsTheSameAxisColorsAndCanCancel() {
+        val runtime = render(width = 360, height = 640, platform = ChartPlatform.ANDROID)
+        compose.onNodeWithTag("nav-3").performClick()
+        val row = compose.onNodeWithTag("settings-axis-colors")
+        row.performScrollTo().assert(hasAnyAncestor(hasTestTag("settings-appearance-section"))).performClick()
+        compose.onNodeWithTag("axis-color-label").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-color-label-swatch-805AD5").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-color-label-close").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-colors-save").performClick()
+        compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.axisColors.label == "#805AD5" }
+        row.performScrollTo().performClick()
+        compose.onNodeWithTag("axis-colors-reset").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-colors-back").performClick()
+        compose.waitForIdle()
+        assertEquals("#805AD5", runtime.chartPreferences.preferences.value.axisColors.label)
+    }
+
     @Test fun tradingDayDividersSaveTheirVisibilityColorWidthAndPattern() {
         val runtime = render(width = 360, height = 640, platform = ChartPlatform.ANDROID)
         compose.onNodeWithTag("nav-3").performClick()

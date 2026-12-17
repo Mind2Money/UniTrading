@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.Color
 import com.unitrading.broker.Candle
 import com.unitrading.chart.formatVolume
 import kotlin.math.PI
+import kotlin.math.pow
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -45,8 +46,13 @@ internal fun SceneBuilder.position() {
     val yEntry = pts[0].y
     val yTarget = pts[2].y
     val yStop = pts[3].y
-    fillArea(rectPoints(Offset(x1, yEntry), Offset(x2, yTarget)), PROFIT.copy(alpha = .2f), hit = true)
-    fillArea(rectPoints(Offset(x1, yEntry), Offset(x2, yStop)), LOSS.copy(alpha = .2f), hit = true)
+    val options = d.position
+    val profit = colorOf(options.targetColor, PROFIT)
+    val loss = colorOf(options.stopColor, LOSS)
+    val up = profit.copy(alpha = options.targetOpacity.coerceIn(0f, 1f))
+    val down = loss.copy(alpha = options.stopOpacity.coerceIn(0f, 1f))
+    fillArea(rectPoints(Offset(x1, yEntry), Offset(x2, yTarget)), up, hit = true)
+    fillArea(rectPoints(Offset(x1, yEntry), Offset(x2, yStop)), down, hit = true)
     val firstBar = c.index(d.points[0]).roundToInt()
     val lastBar = c.index(d.points[1]).roundToInt()
     val outcome = evaluatePosition(c.candles, min(firstBar, lastBar), max(firstBar, lastBar), long, entry, target, stop)
@@ -54,33 +60,65 @@ internal fun SceneBuilder.position() {
         val exitX = c.xOfIndex(outcome.exitIndex.toDouble()).coerceIn(min(x1, x2), max(x1, x2))
         val exitY = c.y(outcome.exitPrice)
         val winning = if (long) outcome.exitPrice >= entry else outcome.exitPrice <= entry
-        fillArea(rectPoints(Offset(x1, yEntry), Offset(exitX, exitY)), (if (winning) PROFIT else LOSS).copy(alpha = .25f))
-        line(Offset(x1, yEntry), Offset(exitX, exitY), StrokeSpec(Color(0xFF808080), px, DrawingDash.DASHED), hit = false)
+        fillArea(rectPoints(Offset(x1, yEntry), Offset(exitX, exitY)), if (winning) up else down)
+        line(Offset(x1, yEntry), Offset(exitX, exitY), StrokeSpec(base, px, DrawingDash.DASHED), hit = false)
     }
     line(Offset(x1, yEntry), Offset(x2, yEntry), stroke)
-
-    val tick = ctx.instrument.tickSize.toDouble()
-    val profitTicks = abs(target - entry) / tick
-    val stopTicks = abs(entry - stop) / tick
-    val tickValue = ctx.instrument.tickValueMicrosPerLot / 1_000_000.0
-    val riskAmount = d.param("accountSize", 1000.0) * d.param("riskPercent", 25.0) / 100
-    val quantity = if (stopTicks > 0 && tickValue > 0) riskAmount / (stopTicks * tickValue) else 0.0
-    val reward = if (stopTicks > 0) profitTicks / stopTicks else 0.0
-    val pnl = (if (long) outcome.exitPrice - entry else entry - outcome.exitPrice) / tick * tickValue * quantity
-    fun money(value: Double) = formatRatio(value, 2)
-    fun offsetText(price: Double) = "${ctx.priceDiff(abs(price - entry))} (${formatRatio(abs(price - entry) / entry * 100, 2)}%) ${ctx.ticks(abs(price - entry))}"
-    val center = (x1 + x2) / 2
-    val font = textSize
-    val above = yTarget < yStop
-    label("目标: ${offsetText(target)}, 金额: ${money(quantity * profitTicks * tickValue)}", Offset(center, yTarget + (if (above) -3f else 3f) * px), color = ink,
-        h = HAlign.CENTER, v = if (above) VAlign.BOTTOM else VAlign.TOP, sizeSp = font, background = PROFIT, padding = 3f * px, hit = false)
-    val state = when { !outcome.filled -> "未成交"; outcome.closed -> "已平仓"; else -> "持仓中" }
-    label("$state 盈亏: ${money(pnl)}, 数量: ${formatRatio(quantity, 3)}\n风险回报比: ${formatRatio(reward, 2)}", Offset(center, yEntry), color = ink,
-        h = HAlign.CENTER, v = VAlign.MIDDLE, sizeSp = font, background = if (pnl >= 0) PROFIT else LOSS, padding = 3f * px, hit = false)
-    label("止损: ${offsetText(stop)}, 金额: ${money(riskAmount)}", Offset(center, yStop + (if (above) 3f else -3f) * px), color = ink,
-        h = HAlign.CENTER, v = if (above) VAlign.TOP else VAlign.BOTTOM, sizeSp = font, background = LOSS, padding = 3f * px, hit = false)
+    if ((options.alwaysShow || expanded) && options.statistics.isNotEmpty() && entry > 0) {
+        val quantity = d.positionHundredths(ctx.instrument) / 100.0
+        val tick = ctx.instrument.tickSize.toDouble()
+        val value = d.accountTickValue(ctx.instrument) * quantity
+        val pnl = (if (long) outcome.exitPrice - entry else entry - outcome.exitPrice) / tick * value
+        val currency = options.currency ?: ctx.instrument.currency
+        fun word(zh: String, en: String) = if (ctx.english) en else zh
+        val state = when {
+            !outcome.filled -> word("未成交", "Pending")
+            outcome.closed -> word("已平仓", "Closed")
+            else -> word("持仓中", "Open")
+        }
+        val center = (x1 + x2) / 2
+        val stats = options.statistics
+        val compact = options.compact
+        fun money(amount: Double) = formatRatio(amount, 2) + if (compact) "" else " $currency"
+        fun badge(items: List<String>, y: Float, bg: Color, side: VAlign, title: String = "") {
+            if (items.isEmpty()) return
+            val shift = when (side) { VAlign.TOP -> 3f; VAlign.BOTTOM -> -3f; else -> 0f }
+            val text = title + items.joinToString(if (compact) "  " else "  ·  ")
+            label(text, Offset(center, y + shift * px), color = ink, v = side, sizeSp = textSize,
+                background = bg, padding = 3f * px, maxWidth = minOf(440f * px, plot.width.coerceAtLeast(1f)), hit = false)
+        }
+        fun level(tp: Boolean, price: Double, y: Float, bg: Color) {
+            val offset = abs(price - entry)
+            val delta = offset / tick * value * if (tp) 1 else -1
+            val parts = buildList {
+                if ((if (tp) PositionStat.TP_PRICE else PositionStat.SL_PRICE) in stats) add(ctx.priceDiff(offset))
+                if ((if (tp) PositionStat.TP_PERCENT else PositionStat.SL_PERCENT) in stats) add(formatRatio(offset / entry * 100, 2) + "%")
+                if ((if (tp) PositionStat.TP_TICKS else PositionStat.SL_TICKS) in stats) add(ctx.ticks(offset).toString() + if (compact) "t" else " ticks")
+                if ((if (tp) PositionStat.TP_AMOUNT else PositionStat.SL_AMOUNT) in stats)
+                    add((if (compact) "" else word("余额 ", "Balance ")) + money(d.param("accountSize", 1000.0) + delta))
+                if ((if (tp) PositionStat.TP_PL else PositionStat.SL_PL) in stats) add("P/L " + money(delta))
+            }
+            badge(parts, y, bg, if (y < yEntry) VAlign.BOTTOM else VAlign.TOP,
+                if (compact) "" else if (tp) word("目标  ", "TP  ") else word("止损  ", "SL  "))
+        }
+        level(true, target, yTarget, profit)
+        level(false, stop, yStop, loss)
+        val info = buildList {
+            if (PositionStat.PL in stats) add((if (compact) "" else "$state ") + "P/L " + money(pnl))
+            if (PositionStat.QUANTITY in stats) {
+                val precision = (options.precision ?: ctx.instrument.quantityDecimals).coerceIn(0, 6)
+                val qty = com.unitrading.broker.formatFixed((quantity * 10.0.pow(precision)).roundToLong(), precision)
+                add((if (compact) "×" else word("数量 ", "Qty ")) + qty)
+            }
+            if (PositionStat.RATIO in stats) {
+                val ratio = if (entry == stop) "—" else formatRatio(abs((target - entry) / (entry - stop)), 2)
+                add((if (compact) "R " else word("风险回报比 ", "R/R ")) + ratio)
+            }
+        }
+        badge(info, yEntry, if (pnl >= 0) profit else loss, VAlign.MIDDLE)
+    }
     handle(0, Offset(x1, yEntry)); handle(1, Offset(x2, yEntry)); handle(2, Offset(x1, yTarget)); handle(3, Offset(x1, yStop))
-    if (s.showPrices) { markPrice(entry, Color(0xFF808080)); markPrice(target, PROFIT); markPrice(stop, LOSS) }
+    if (s.showPrices) { markPrice(entry, base, true); markPrice(target, profit, true); markPrice(stop, loss, true) }
     markTime(d.points[0]); markTime(d.points[1])
 }
 

@@ -132,6 +132,7 @@ data class ChartPreferences(
     /** Price increment count for each chart currently displaying a Range series. */
     val chartRangeTicks: Map<String, Int> = emptyMap(),
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
+    val axisColors: AxisColors = AxisColors(),
     val workspaceSync: Map<String, ChartSyncSettings> = emptyMap(),
     val replayTimeZone: ChartTimeZone? = null,
 ) {
@@ -335,6 +336,10 @@ class ChartPreferencesController(private val store: SnapshotStore) {
 
     suspend fun setChartWatermark(visible: Boolean): Boolean = saveMutex.withLock {
         preferences.value.showChartWatermark == visible || persist(preferences.value.copy(showChartWatermark = visible))
+    }
+
+    suspend fun setAxisColors(value: AxisColors): Boolean = saveMutex.withLock {
+        preferences.value.axisColors == value || persist(preferences.value.copy(axisColors = value))
     }
 
     suspend fun setTradingDayDivider(value: TradingDayDividerSettings): Boolean = saveMutex.withLock {
