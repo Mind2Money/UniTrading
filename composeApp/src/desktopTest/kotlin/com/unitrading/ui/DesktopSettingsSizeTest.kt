@@ -116,6 +116,9 @@ class DesktopSettingsSizeTest {
             assertEquals(page, bounds("settings-page"))
             choose("settings-language-ENGLISH")
             waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.language == UiLanguage.ENGLISH }
+            choose("settings-font-EXTRA_LARGE")
+            waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.fontSize.percent == 110 }
+            onNodeWithTag("settings-font-EXTRA_LARGE").assertIsSelected()
             assertEquals(page, bounds("settings-page"))
             onNodeWithTag("open-activity").performScrollTo().performClick()
             assertEquals(page, bounds("activity-page"))

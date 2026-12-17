@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -103,7 +104,7 @@ internal fun RiskPair(first: @Composable () -> Unit, second: @Composable () -> U
         first()
         second()
     } else BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth >= 440.dp) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (maxWidth >= 440.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Box(Modifier.weight(1f)) { first() }
             Box(Modifier.weight(1f)) { second() }
         } else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

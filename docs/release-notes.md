@@ -3,9 +3,13 @@
 ## 简体中文
 
 - 修复部分 Android 测试版在授权成功或重启后进入交易界面时闪退的问题，保留手机底部导航。
-- 在 Pine 指标的「样式」中单独修改 EMA 等绘图和水平线的颜色、粗细及线型，或恢复脚本默认样式。只调粗细会保留动态配色。脚本绘制的线条、矩形边框和 K 线也可调整。
+- 绘图工具设置按内容调整高度，支持预览线宽和线型、直接调色和输入 HEX 色值。仓位参数、坐标和多层级工具会随窗口宽度调整排列。
+- 在指标设置中可直接调整 EMA 等绘图的颜色、粗细和线型。只调粗细会保留动态配色。Pine 脚本中同组的层级开关、数值和颜色可同排编辑，宽屏并排显示两档。
+- 指标设置底部的「恢复默认」统一恢复当前指标的输入、样式和可见范围，保留 Pine 源码。保存后生效，取消可撤回。单个 Pine 脚本的字符和词法记号上限均提高一倍。
+- 桌面和平板的品种限制可批量输入、粘贴或逐项移除。输入 MES 限制连续合约及所有月份，输入 MESZ6 只限制这个月份。
+- 回放图表获得焦点时，按空格按当前步长前进一步。编辑文本时可正常输入空格。
 - 桌面设置将「子账户风控」独立成页。交易锁定、手数与品种限制和订单风控会显示适用账户、币种及启用状态。手机沿用原设置布局。
-- 桌面和平板可在「设置 → 外观与图表 → 字体大小」选择 95%、100% 或 105%。界面、图表显示和缓存分别分组。
+- 桌面和平板可在「设置 → 外观与图表 → 字体大小」选择 95%、100%、105% 或 110%。界面、图表显示和缓存分别分组。
 - 实时图表与回放共用新版右键下单菜单，保留手机和平板原有的菜单选项与尺寸。
 - 回放只支持价格警报。通过回放工具栏的铃铛或桌面右键创建，触价时暂停并提示一次，重新开始或退出回放时清空。回放警报与实时通知分开。
 - Tradovate 连续合约的报价校验提示会区分订阅未确认、缺少双边报价、报价过期和本机时间落后。
@@ -21,9 +25,13 @@
 ## English
 
 - Fixed a crash in Android preview builds when opening the trading screen after activation or a restart. The bottom navigation remains available on phones.
-- In Pine indicator settings, use Style to change or reset the color, width and line pattern of individual plots and horizontal levels, including EMA. Changing only the width preserves dynamic colors. You can also style drawing lines, box borders and candles created by the script.
+- Drawing settings fit their contents. Preview line widths and patterns, pick colors or enter hex values. Position inputs, coordinates and levels adapt to the available width.
+- Edit line colors, widths and patterns for EMA and other plots. Changing only the width preserves dynamic colors. Related Pine level toggles, values and colors appear together, with two levels per row on wider screens.
+- One Reset button restores the current indicator’s inputs, styles and visibility while preserving its Pine source. Save to apply or cancel to undo. Single-script source and token limits have doubled.
+- On desktop and tablet, enter or paste several symbol restrictions and remove them one at a time. MES covers the continuous contract and all months. MESZ6 covers only that contract month.
+- With the replay chart focused, press Space to advance by the current step. Text fields still accept spaces.
 - Desktop settings now have a dedicated Subaccount risk page. Trading locks, size and symbol limits, and order risk show the relevant account, currency and rule status. The phone settings layout stays the same.
-- Choose 95%, 100% or 105% under Settings → Appearance & charts → Font size on desktop and tablet. Interface, chart display and cache settings are grouped separately.
+- Choose 95%, 100%, 105% or 110% under Settings → Appearance & charts → Font size on desktop and tablet. Interface, chart display and cache settings are grouped separately.
 - Live and replay charts share the new order menu. Phone and tablet menu actions and sizes stay the same.
 - Replay supports price alerts only. Use the bell or the desktop context menu to set a level. Replay pauses once when the price is reached. Restarting or leaving replay clears the levels. Replay never sends a live alert.
 - Tradovate continuous contracts now distinguish unconfirmed subscriptions, missing bid or ask, stale quotes and quotes ahead of the device clock.

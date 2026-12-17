@@ -13,6 +13,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -123,7 +124,7 @@ private fun ShortcutRow(
     val button = MaterialTheme.shapes.small
     BoxWithConstraints(Modifier.fillMaxWidth().background(if (active) colors.Selection else colors.Surface)
         .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)) {
-        val narrow = maxWidth < 490.dp
+        val narrow = maxWidth < 490.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
         val controls: @Composable () -> Unit = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (quantity != null) {
@@ -153,7 +154,8 @@ private fun ShortcutRow(
         Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(itemVerticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(action.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = colors.Ink)
                     if (action.placesOrder) Text("会下单", Modifier.border(1.dp, colors.Loss.copy(alpha = .45f), RoundedCornerShape(20.dp))
                         .padding(horizontal = 7.dp, vertical = 1.dp), color = colors.Loss, style = MaterialTheme.typography.labelSmall)

@@ -2,8 +2,9 @@ package com.unitrading.chart.pine
 
 private const val MAX_LINKED_LIBRARIES = 64
 internal val pineLibrarySignature = pineSignature(1, "title", "overlay", "dynamic_requests")
-private const val MAX_LINKED_LIBRARY_SOURCE = 8 * MAX_PINE_SOURCE_LENGTH
-internal const val MAX_LOCAL_LIBRARY_SOURCE = 24 * MAX_PINE_SOURCE_LENGTH
+// Keep the aggregate budgets independent of the per-script limit.
+private const val MAX_LINKED_LIBRARY_SOURCE = 1_048_576
+internal const val MAX_LOCAL_LIBRARY_SOURCE = 3 * MAX_LINKED_LIBRARY_SOURCE
 
 private val libraryAuthor = Regex("[A-Za-z0-9_][A-Za-z0-9_-]{0,127}")
 private val libraryTitle = Regex("[A-Za-z_][A-Za-z0-9_]{0,127}")

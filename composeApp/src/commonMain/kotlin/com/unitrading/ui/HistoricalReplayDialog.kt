@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -673,6 +674,20 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         if (result.isFailure) { playing = false; message = result.exceptionOrNull()?.message ?: "回放撮合失败" }
         if (products.none { it.moreAhead || it.next(from) != null }) playing = false
     }
+    val manualStepEnabled = stepChoices.isNotEmpty() && canStep
+    fun manualStep() {
+        if (!manualStepEnabled || queuedStep) return
+        playing = false
+        step()
+    }
+    val guide = LocalGuideAnchors.current
+    fun keyboardStep() {
+        if (guide?.activeTarget != null || restartPrompt != null || confirmExit || switchTo != null ||
+            orderToConfirm != null || lineToConfirm != null || recordsExpanded || report != null ||
+            priceAlerts.editor != null || priceAlerts.triggered.isNotEmpty() || showIndicators ||
+            editingIndicator != null || pineInputPick != null || chooseTimeZone) return
+        manualStep()
+    }
     val tailTimes = products.map { it.bars.last().timeMs to it.moreAhead }
     LaunchedEffect(playing, speed, selectedStep, executionRegular, playhead, tailTimes) {
         if (playing && canStep) {
@@ -982,10 +997,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 modifier = Modifier.size(buttonSize).guideAnchor(GuideTarget.REPLAY_PLAY).testTag("replay-play")) {
                                 Icon(if (playing) AppIcons.Pause else AppIcons.PlayArrow, if (playing) "暂停" else "播放", Modifier.size(if (tablet) 24.dp else 21.dp))
                             }
-                            IconButton(onClick = { playing = false; step() }, enabled = stepChoices.isNotEmpty() && canStep,
-                                modifier = Modifier.size(buttonSize).testTag("replay-next")) {
-                                Icon(AppIcons.ChevronRight, "前进一步", Modifier.size(if (tablet) 24.dp else 21.dp))
-                            }
+                            ActionIcon(AppIcons.ChevronRight, if (phone) "前进一步" else "前进一步（空格）",
+                                "replay-next", Modifier.size(buttonSize), enabled = manualStepEnabled,
+                                iconSize = if (tablet) 24.dp else 21.dp, onClick = ::manualStep)
                             Box {
                                 TextButton(onClick = { speedMenu = true }, modifier = Modifier.height(buttonSize)
                                     .guideAnchor(GuideTarget.REPLAY_PACE).testTag("replay-speed-menu"),
@@ -1036,15 +1050,21 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             }
         }
     }
-    val fullscreenFocus = remember { FocusRequester() }
-    LaunchedEffect(fullscreen) { if (fullscreen) fullscreenFocus.requestFocus() }
+    // Only the workspace itself or a focused chart handles Space. Leave text fields and dialogs alone.
+    val workspaceFocus = remember { FocusRequester() }
+    var workspaceFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(fullscreen) { workspaceFocus.requestFocus() }
     NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = fullscreen,
         onBackCompleted = { setFullscreen(false) })
-    Column(Modifier.fillMaxSize().focusRequester(fullscreenFocus).onPreviewKeyEvent { event ->
-        if (fullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown) {
-            setFullscreen(false); true
-        } else false
-    }.focusable().padding(horizontal = if (tablet || fullscreen) 0.dp else 4.dp, vertical = if (tablet || fullscreen) 0.dp else 2.dp)) {
+    Column(Modifier.fillMaxSize().focusRequester(workspaceFocus).onFocusChanged { workspaceFocused = it.isFocused }
+        .onPreviewKeyEvent { event ->
+            if (fullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown) {
+                setFullscreen(false); true
+            } else if (workspaceFocused && event.isReplayStep()) {
+                keyboardStep()
+                true
+            } else false
+        }.focusable().padding(horizontal = if (tablet || fullscreen) 0.dp else 4.dp, vertical = if (tablet || fullscreen) 0.dp else 2.dp)) {
         if (!fullscreen) {
             Surface(Modifier.fillMaxWidth().testTag("replay-header"), shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.surfaceContainerLow, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
@@ -1344,7 +1364,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     },
                                     desktopAxisStyle = true, tabletCompactAxis = tablet, phoneContextMenu = phone, compactContextMenu = tablet,
                                     onNeedEarlierHistory = earlier, historyNotice = if (window != null && useSource) product.earlierNotice else olderHistory?.notice,
-                                    replayAxisSession = "$recordId:$cellRegular",
+                                    replayAxisSession = "$recordId:$cellRegular", onReplayStep = ::keyboardStep,
                                     replayPriceLevels = priceAlerts.chartLevels(instrument.symbol),
                                     onEditAlert = { level -> openPriceAlert(id, instrument, level.toLongOrNull(), edit = true) },
                                     // Touch menus keep their original actions. All screens have the toolbar bell.

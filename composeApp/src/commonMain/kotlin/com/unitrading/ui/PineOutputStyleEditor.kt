@@ -7,7 +7,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,8 +85,6 @@ private fun PineStyleRow(
                     Icon(if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore, null, Modifier.size(16.dp), tint = colors.Muted)
                 }
                 if (pattern != null) LineSample(Modifier.width(68.dp), pattern, swatch, width ?: 1)
-                ActionIcon(AppIcons.RestartAlt, "恢复默认", "$tag-reset", Modifier.size(38.dp),
-                    enabled = enabled && style != PineOutputStyle(), iconSize = 18.dp) { onChange(PineOutputStyle()) }
             }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val narrow = maxWidth < 460.dp
@@ -117,15 +114,13 @@ private fun PineStyleRow(
             }
             if (expanded) {
                 ColorControls(swatch, tag) { onChange(style.copy(rgb = it.toArgb() and 0xFFFFFF)) }
-                if (style.rgb != null) TextButton({ onChange(style.copy(rgb = null)) }, Modifier.testTag("$tag-default-color"),
-                    enabled = enabled) { Text("恢复脚本颜色") }
             }
         }
     }
 }
 
 @Composable
-private fun <T> StyleChoices(
+internal fun <T> StyleChoices(
     label: String, items: List<T>, value: T?, enabled: Boolean, tag: String,
     description: @Composable (T) -> String, onSelect: (T) -> Unit, sample: @Composable (T, Color) -> Unit,
 ) {
@@ -149,7 +144,7 @@ private fun <T> StyleChoices(
 }
 
 @Composable
-private fun LineSample(modifier: Modifier, pattern: IndicatorLinePattern, color: Color, width: Int) {
+internal fun LineSample(modifier: Modifier, pattern: IndicatorLinePattern, color: Color, width: Int) {
     Canvas(modifier.height(14.dp)) {
         val dash = when (pattern) {
             IndicatorLinePattern.SOLID -> null

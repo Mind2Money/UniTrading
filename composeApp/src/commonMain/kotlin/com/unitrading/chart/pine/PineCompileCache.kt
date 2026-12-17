@@ -8,7 +8,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Parsed programs are immutable. Each chart still owns its runtime, inputs, and market data. */
-internal class PineCompileCache(private val maxEntries: Int = 32, private val maxCharacters: Int = 4 * MAX_PINE_SOURCE_LENGTH) {
+internal class PineCompileCache(private val maxEntries: Int = 32, private val maxCharacters: Int = 524_288) {
     private data class Source(val text: String, val libraries: Map<String, String>)
     private data class Compiled(val code: PineScript, val cost: Int)
 

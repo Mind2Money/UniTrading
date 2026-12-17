@@ -2,6 +2,9 @@ package com.unitrading.ui
 
 import androidx.compose.ui.input.key.*
 
+internal fun KeyEvent.isReplayStep() = key == Key.Spacebar && type == KeyEventType.KeyDown &&
+    !isCtrlPressed && !isAltPressed && !isShiftPressed && !isMetaPressed
+
 private val keyNames = buildMap {
     listOf(Key.A, Key.B, Key.C, Key.D, Key.E, Key.F, Key.G, Key.H, Key.I, Key.J, Key.K, Key.L, Key.M,
         Key.N, Key.O, Key.P, Key.Q, Key.R, Key.S, Key.T, Key.U, Key.V, Key.W, Key.X, Key.Y, Key.Z)

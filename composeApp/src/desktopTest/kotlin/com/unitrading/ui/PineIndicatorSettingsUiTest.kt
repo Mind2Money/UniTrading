@@ -92,12 +92,12 @@ plot(close, "Close")"""
         styleTab()
         onNodeWithTag("$tag-width-3").assertIsSelected()
         onNodeWithTag("$tag-pattern-DASHED").assertIsSelected()
-        onNodeWithTag("$tag-reset").performClick()
+        onNodeWithTag("indicator-settings-reset").performClick()
         close("indicator-settings-close")
         assertEquals(saved, IndicatorController(store).settings.value.indicators.single())
         openIndicators()
         styleTab()
-        onNodeWithTag("$tag-reset").performClick()
+        onNodeWithTag("indicator-settings-reset").performClick()
         onNodeWithTag("$tag-width-1").assertIsSelected()
         close("indicators-save")
         assertTrue(IndicatorController(store).settings.value.indicators.single().pineStyles.isEmpty())
@@ -298,9 +298,92 @@ plot(close, "Close")"""
         onNodeWithTag("indicator-settings-tab-style").performClick()
         onNodeWithTag(tintTag).performScrollTo().assertTextContains("#112233")
         onNodeWithTag("indicator-settings-tab-inputs").performClick()
-        onNodeWithTag("pine-input-reset-0").performScrollTo().performClick()
+        onNodeWithTag("indicator-settings-reset").performClick()
         onNodeWithTag(countTag).performScrollTo().assertTextContains("6")
     }
+
+    @Test fun fibInputsKeepEachSwitchValueAndColorTogetherAndResetOnlyThisScript() =
+        runDesktopComposeUiTest(width = 780, height = 900) {
+            val pack = PineIndicatorPack()
+            val source = runBlocking { pack.source(pack.entries().single { it.id == "auto-fib-extension" }) }
+            val keys = compilePine(source).inputs.associate { it.title to it.key }
+            fun tag(variable: String) = "pine-input-0-" + keys.getValue(variable)
+            fun field(variable: String) = onNodeWithTag(tag(variable))
+            render(source, hidden = true, other = true)
+            waitUntilExactlyOneExists(hasTestTag(tag("show_0_65")), timeoutMillis = 5_000)
+            onNodeWithText("show_0_65").assertDoesNotExist()
+            val toggle = field("show_0_65").performScrollTo().assertIsOff()
+            val number = field("value_0_65").assertIsNotEnabled()
+            val color = onNodeWithTag("pick-" + tag("color_0_65")).assertIsNotEnabled()
+            val cell = number.fetchSemanticsNode().boundsInRoot
+            assertEquals(cell.center.y, toggle.fetchSemanticsNode().boundsInRoot.center.y, 1f)
+            assertEquals(cell.center.y, color.fetchSemanticsNode().boundsInRoot.center.y, 1f)
+            val left = field("value_0_618").fetchSemanticsNode().boundsInRoot
+            assertTrue(left.right < cell.left)
+            assertEquals(left.center.y, cell.center.y, 1f)
+            toggle.performClick().assertIsOn()
+            color.assertIsEnabled()
+            number.assertIsEnabled().performTextReplacement("0.667")
+            toggle.assertIsOn()
+            color.assertIsEnabled().performClick()
+            val palette = "pick-" + tag("color_0_65")
+            onNodeWithTag("$palette-swatch-805AD5").performScrollTo().performClick()
+            onNodeWithTag("$palette-close").performScrollTo().performClick()
+            onNodeWithTag("indicator-settings-tab-visibility").performClick()
+            onNodeWithTag("indicator-visibility-days").performScrollTo().performClick()
+            onNodeWithTag("indicators-save").performClick()
+            waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
+            val saved = controller.settings.value.indicators
+            assertEquals("0.667", saved.first().pineInputs[keys.getValue("value_0_65")])
+            assertTrue(saved.first().pineInputs.getValue(keys.getValue("color_0_65")).startsWith("#805AD5"))
+            assertFalse(saved.first().visibility.intervals.getValue(IndicatorInterval.DAYS).enabled)
+            openIndicators()
+            waitUntilExactlyOneExists(hasTestTag(tag("value_0_65")), timeoutMillis = 5_000)
+            field("value_0_65").assertTextContains("0.667")
+            onNodeWithTag("indicator-settings-reset").performClick()
+            field("value_0_65").assertTextContains("0.65").assertIsNotEnabled()
+            onNodeWithTag("indicators-save").performClick()
+            waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
+            val reset = IndicatorController(store).settings.value.indicators
+            assertEquals(IndicatorConfig("pine", IndicatorKind.PINE, visible = false, pineSource = source), reset.first())
+            assertEquals(saved.last(), reset.last())
+        }
+
+    @Test fun customInlineInputsStackOnPhoneAndKeepAlphaAndGroupBoundaries() =
+        runDesktopComposeUiTest(width = 360, height = 700) {
+            val script = """
+                //@version=6
+                indicator("Custom ranges")
+                east = input.bool(true, "", inline="one", group="Session")
+                ink = input.color(#00FF0080, "", group="Session", inline="one", active=east)
+                top = input.float(0.75, "", group="Session", inline="one", active=east)
+                west = input.bool(false, "", inline="one", group="Session")
+                bottom = input.int(2, "", inline="one", group="Session", active=west)
+                unrelated = input.int(12, "Length", inline="one", group="Other")
+                plot(east ? close + top : na, color=ink)
+            """.trimIndent()
+            val keys = compilePine(script).inputs.associate { it.title to it.key }
+            fun tag(name: String) = "pine-input-0-" + keys.getValue(name)
+            render(script)
+            waitUntilExactlyOneExists(hasTestTag(tag("top")), timeoutMillis = 5_000)
+            val first = onNodeWithTag(tag("top")).fetchSemanticsNode().boundsInRoot
+            val next = onNodeWithTag(tag("bottom")).assertIsNotEnabled().fetchSemanticsNode().boundsInRoot
+            assertTrue(first.bottom < next.top)
+            onNodeWithTag(tag("Length")).assertTextContains("12")
+            val palette = "pick-" + tag("ink")
+            onNodeWithTag(palette).performScrollTo().performClick()
+            onNodeWithTag("$palette-hex").performScrollTo().performTextReplacement("#112233")
+            onNodeWithTag("$palette-close").performScrollTo().performClick()
+            onNodeWithTag(tag("west")).performScrollTo().performClick()
+            onNodeWithTag(tag("bottom")).assertIsEnabled().performTextReplacement("3")
+            onNodeWithTag("indicators-save").performClick()
+            waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
+            val saved = controller.settings.value.indicators.single()
+            assertEquals("#11223380", saved.pineInputs[keys.getValue("ink")])
+            assertEquals("3", saved.pineInputs[keys.getValue("bottom")])
+            assertEquals("true", saved.pineInputs[keys.getValue("west")])
+            assertEquals(script, saved.pineSource)
+        }
 
     @Test fun mixedInlineBooleanInputsUseCheckboxesAndRestoreSavedValues() = runDesktopComposeUiTest(width = 360, height = 600) {
         val inputSource = """

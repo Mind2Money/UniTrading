@@ -1240,6 +1240,10 @@ fun TradingChart(
                                 }
                                 true
                             }
+                            else if (chrome.onReplayStep != null && event.isReplayStep()) {
+                                chrome.onReplayStep.invoke()
+                                true
+                            }
                             else if (shortcut != null) {
                                 if (heldTradingKeys.add(event.key)) {
                                     if (shortcut == TradingAction.LATEST) {
@@ -1966,6 +1970,7 @@ class ChartChrome(
     val objectLayers: ChartObjectLayers? = null,
     /** Identifies the replay start and session whose automatically following price axis should stay stable. */
     val replayAxisSession: String? = null,
+    val onReplayStep: (() -> Unit)? = null,
     /** Root coordinates, sampled during drawing so dragging the controls does not recompose every pane. */
     val replayControlsBounds: State<Rect?>? = null,
     /** Replay has its own clock even when there is no quote for this chart. */

@@ -18,7 +18,7 @@ enum class TradingKeys(val buy: String, val sell: String) { LETTERS("W", "S"), A
 enum class UiLanguage { CHINESE, ENGLISH }
 
 /** Text only. Preserve the OS scale and keep controls and chart geometry in dp. */
-enum class UiFontSize(val percent: Int) { SMALL(95), STANDARD(100), LARGE(105) }
+enum class UiFontSize(val percent: Int) { SMALL(95), STANDARD(100), LARGE(105), EXTRA_LARGE(110) }
 
 @Serializable
 enum class FloatingUnit { MONEY, TICKS }

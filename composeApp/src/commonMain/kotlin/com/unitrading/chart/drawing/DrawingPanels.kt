@@ -9,7 +9,6 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import com.unitrading.ui.LocalLanguage
 import com.unitrading.ui.render
@@ -30,18 +29,13 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import com.unitrading.broker.parseFixed
-import com.unitrading.chart.chartDateTime
-import com.unitrading.chart.parseChartTime
 import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
 import com.unitrading.ui.ColorPicker
 import com.unitrading.ui.DividerLine
 import com.unitrading.ui.FormDialog
-import com.unitrading.ui.SegmentedChoice
 import com.unitrading.ui.TradingColors
 import com.unitrading.ui.colorHex
 import com.unitrading.ui.GuideTarget
@@ -273,215 +267,6 @@ private fun TableDialog(drawings: ChartDrawings, source: Drawing) {
                 TextButton({ rows = rows.map { it + "" } }, Modifier.testTag("table-add-column"), enabled = columns < 10) { Text("添加列") }
                 TextButton({ rows = rows.dropLast(1) }, Modifier.testTag("table-remove-row"), enabled = rows.size > 1) { Text("删除行") }
                 TextButton({ rows = rows.map { it.dropLast(1) } }, Modifier.testTag("table-remove-column"), enabled = columns > 1) { Text("删除列") }
-            }
-        }
-    }
-}
-
-/** Numeric or on/off settings of a tool beyond its style and levels. */
-private class ParamSpec(val key: String, val label: String, val fallback: Double, val range: ClosedFloatingPointRange<Double>? = null, val toggle: Boolean = false)
-
-/** The params the settings dialog sets for [tool], which its saved default keeps; any other param belongs to one drawing. */
-internal fun settingParams(tool: DrawingTool): Set<String> = paramSpecs(tool).map { it.key }.toSet() + when (tool) {
-    DrawingTool.BARS_PATTERN -> setOf("mode")
-    DrawingTool.ELLIOTT_IMPULSE, DrawingTool.ELLIOTT_CORRECTION, DrawingTool.ELLIOTT_TRIANGLE, DrawingTool.ELLIOTT_DOUBLE, DrawingTool.ELLIOTT_TRIPLE -> setOf("degree")
-    else -> emptySet()
-}
-
-private fun paramSpecs(tool: DrawingTool): List<ParamSpec> = when (tool) {
-    DrawingTool.REGRESSION_TREND -> listOf(ParamSpec("upper", "上偏差", 2.0, .0..10.0), ParamSpec("lower", "下偏差", 2.0, .0..10.0))
-    DrawingTool.LONG_POSITION, DrawingTool.SHORT_POSITION -> listOf(ParamSpec("accountSize", "账户规模", 1000.0, 1.0..1e9), ParamSpec("riskPercent", "风险 %", 25.0, .01..100.0))
-    DrawingTool.GHOST_FEED -> listOf(ParamSpec("averageHl", "平均振幅（跳）", 20.0, 1.0..10000.0), ParamSpec("variance", "波动", 50.0, .0..100.0))
-    DrawingTool.FIXED_RANGE_VOLUME_PROFILE, DrawingTool.ANCHORED_VOLUME_PROFILE -> listOf(ParamSpec("rows", "行数", 24.0, 4.0..200.0), ParamSpec("valueArea", "价值区 %", 70.0, 10.0..100.0), ParamSpec("widthPercent", "宽度 %", 30.0, 5.0..100.0))
-    DrawingTool.ANCHORED_VWAP -> listOf(ParamSpec("band1", "波段倍数 1", 1.0, .0..10.0), ParamSpec("band2", "波段倍数 2", .0, .0..10.0), ParamSpec("band3", "波段倍数 3", .0, .0..10.0))
-    DrawingTool.BARS_PATTERN -> listOf(ParamSpec("mirrored", "水平镜像", .0, toggle = true), ParamSpec("flipped", "上下翻转", .0, toggle = true))
-    DrawingTool.FIB_SPEED_ARCS -> listOf(ParamSpec("fullCircles", "完整圆", .0, toggle = true))
-    DrawingTool.FIB_SPIRAL -> listOf(ParamSpec("counterclockwise", "逆时针", .0, toggle = true))
-    DrawingTool.GANN_BOX -> listOf(ParamSpec("showFans", "显示角度线", .0, toggle = true))
-    DrawingTool.POLYLINE -> listOf(ParamSpec("closed", "闭合", .0, toggle = true))
-    else -> emptyList()
-}
-
-private val BARS_MODES = listOf("K线", "开盘价", "最高价", "最低价", "收盘价", "中间价")
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SwitchRow(label: String, checked: Boolean, tag: String, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Switch(checked, onChange, Modifier.testTag(tag))
-    }
-}
-
-@Composable
-private fun LevelsEditor(title: String, levels: List<DrawingLevel>, tag: String, onChange: (List<DrawingLevel>) -> Unit) {
-    if (levels.isEmpty()) return
-    Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-    levels.forEachIndexed { index, level ->
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Checkbox(level.visible, { value -> onChange(levels.mapIndexed { i, old -> if (i == index) old.copy(visible = value) else old }) }, Modifier.testTag("$tag-visible-$index"))
-            var value by remember(tag, index) { mutableStateOf(formatRatio(level.value).replace('−', '-')) }
-            OutlinedTextField(value, { text ->
-                value = text
-                text.toDoubleOrNull()?.let { parsed -> onChange(levels.mapIndexed { i, old -> if (i == index) old.copy(value = parsed) else old }) }
-            }, Modifier.width(112.dp).testTag("$tag-value-$index"), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), isError = value.toDoubleOrNull() == null)
-            level.value2?.let { Text("/ ${formatRatio(it)}", style = MaterialTheme.typography.bodySmall) }
-            ColorButton("层级颜色", level.color, "$tag-color-$index") { hex -> onChange(levels.mapIndexed { i, old -> if (i == index) old.copy(color = hex) else old }) }
-            ActionIcon(AppIcons.Delete, "移除层级", "$tag-remove-$index", Modifier.size(32.dp), iconSize = 18.dp) { onChange(levels.filterIndexed { i, _ -> i != index }) }
-        }
-    }
-    TextButton({ onChange(levels + DrawingLevel(levels.maxOf { it.value } + .5, "#2962FF")) }, Modifier.testTag("$tag-add")) { Text("添加层级") }
-}
-
-private fun parseTime(text: String, zoneId: String): Long? = parseChartTime(text, zoneId)
-
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
-@Composable
-internal fun DrawingSettingsDialog(layer: DrawingLayer) {
-    val drawings = layer.controller
-    val id = drawings.settingsId ?: return
-    val original = remember(id) { drawings.drawings.firstOrNull { it.id == id } } ?: return
-    val instrument = layer.ctx?.instrument ?: return
-    val zoneId = layer.ctx?.zoneId ?: "Asia/Shanghai"
-    var d by remember(id) { mutableStateOf(original) }
-    var tab by remember(id) { mutableStateOf(0) }
-    var invalidCoordinates by remember(id) { mutableStateOf(false) }
-    /** What the last press on the default buttons did. */
-    var defaultStatus by remember(id) { mutableStateOf<String?>(null) }
-    /** Counts the times the built-in settings replaced the fields, whose typed texts then start again from the values. */
-    var generation by remember(id) { mutableStateOf(0) }
-    fun change(value: Drawing) { d = value; drawings.preview(value) }
-    fun style(transform: DrawingStyle.() -> DrawingStyle) = change(d.copy(style = d.style.transform()))
-    fun close() = drawings.closeSettings()
-    val tabs = buildList { add("样式"); if (d.tool.hasText) add("文字"); if (d.tool.anchors != FREEHAND && !d.tool.screenAnchored) add("坐标"); add("可见性") }
-    FormDialog("${d.tool.label} 设置", "确定", !invalidCoordinates, {
-        drawings.preview(original)
-        drawings.update(d)
-        close()
-    }, { drawings.preview(original); close() }, "drawing-settings", "drawing-settings-cancel", "drawing-settings-save") {
-        PrimaryTabRow(tab) { tabs.forEachIndexed { index, title -> Tab(tab == index, { tab = index }, text = { Text(title) }, modifier = Modifier.testTag("drawing-settings-tab-$index")) } }
-        key(generation) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            when (tabs[tab]) {
-                "样式" -> {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("线条", Modifier.weight(1f))
-                        ColorButton("线条颜色", d.style.color, "settings-color") { hex -> style { copy(color = hex) } }
-                    }
-                    SegmentedChoice(listOf(1f, 2f, 3f, 4f), d.style.width, { "${it.roundToInt()}px" }, { "settings-width-${it.roundToInt()}" }, { w -> style { copy(width = w) } }, Modifier.fillMaxWidth())
-                    SegmentedChoice(DrawingDash.entries, d.style.dash, { it.label }, { "settings-dash-${it.name}" }, { v -> style { copy(dash = v) } }, Modifier.fillMaxWidth())
-                    if (d.tool.hasFill) {
-                        SwitchRow("填充", d.style.fill != null, "settings-fill-on") { on -> style { copy(fill = if (on) (fill ?: color) else null) } }
-                        if (d.style.fill != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ColorButton("填充颜色", d.style.fill, "settings-fill") { hex -> style { copy(fill = hex) } }
-                            Text("不透明度", style = MaterialTheme.typography.labelMedium)
-                            Slider(d.style.fillAlpha, { v -> style { copy(fillAlpha = v) } }, Modifier.weight(1f).testTag("settings-fill-alpha"), valueRange = 0f..1f)
-                        }
-                    }
-                    if (d.tool.hasExtend) {
-                        SwitchRow("向左延伸", d.style.extendLeft, "settings-extend-left") { v -> style { copy(extendLeft = v) } }
-                        SwitchRow("向右延伸", d.style.extendRight, "settings-extend-right") { v -> style { copy(extendRight = v) } }
-                    }
-                    if (d.tool in setOf(DrawingTool.TREND_LINE, DrawingTool.RAY, DrawingTool.EXTENDED_LINE, DrawingTool.INFO_LINE, DrawingTool.ARROW)) {
-                        SwitchRow("显示统计信息", d.style.showStats, "settings-stats") { v -> style { copy(showStats = v) } }
-                        SwitchRow("显示中点", d.style.showMiddle, "settings-middle") { v -> style { copy(showMiddle = v) } }
-                        SwitchRow("显示价格标签", d.style.showPrices, "settings-prices") { v -> style { copy(showPrices = v) } }
-                    }
-                    if (d.tool in setOf(DrawingTool.TREND_LINE, DrawingTool.ARROW, DrawingTool.PATH, DrawingTool.RAY, DrawingTool.BRUSH)) {
-                        SwitchRow("起点箭头", d.style.leftArrow, "settings-arrow-left") { v -> style { copy(leftArrow = v) } }
-                        SwitchRow("终点箭头", d.style.rightArrow, "settings-arrow-right") { v -> style { copy(rightArrow = v) } }
-                    }
-                    if (d.tool == DrawingTool.RECTANGLE) SwitchRow("中线", d.style.showMiddle, "settings-middle") { v -> style { copy(showMiddle = v) } }
-                    if (d.levels.isNotEmpty()) {
-                        SwitchRow("显示层级比例", d.style.showLabels, "settings-labels") { v -> style { copy(showLabels = v) } }
-                        SwitchRow("显示价格", d.style.showPrices, "settings-prices") { v -> style { copy(showPrices = v) } }
-                        if (d.tool == DrawingTool.FIB_RETRACEMENT) SwitchRow("反转", d.style.reverse, "settings-reverse") { v -> style { copy(reverse = v) } }
-                    }
-                    LevelsEditor(if (d.tool == DrawingTool.GANN_SQUARE || d.tool == DrawingTool.GANN_SQUARE_FIXED) "网格" else "层级", d.levels, "settings-levels") { change(d.copy(levels = it)) }
-                    LevelsEditor(if (d.tool == DrawingTool.GANN_SQUARE || d.tool == DrawingTool.GANN_SQUARE_FIXED) "角度线" else "时间层级", d.levels2, "settings-levels2") { change(d.copy(levels2 = it)) }
-                    LevelsEditor("弧线", d.levels3, "settings-levels3") { change(d.copy(levels3 = it)) }
-                    if (d.tool == DrawingTool.BARS_PATTERN) SegmentedChoice(BARS_MODES.indices.toList(), d.param("mode").toInt(), { BARS_MODES[it] }, { "settings-bars-mode-$it" }, { mode -> change(d.copy(params = d.params + ("mode" to mode.toDouble()))) }, Modifier.fillMaxWidth())
-                    if (d.tool in setOf(DrawingTool.ELLIOTT_IMPULSE, DrawingTool.ELLIOTT_CORRECTION, DrawingTool.ELLIOTT_TRIANGLE, DrawingTool.ELLIOTT_DOUBLE, DrawingTool.ELLIOTT_TRIPLE)) {
-                        Text("浪级", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ElliottDegree.entries.forEachIndexed { index, degree ->
-                                FilterChip(d.param("degree", 4.0).toInt() == index, { change(d.copy(params = d.params + ("degree" to index.toDouble()))) }, label = { Text(degree.label) }, modifier = Modifier.testTag("settings-degree-$index"))
-                            }
-                        }
-                    }
-                    paramSpecs(d.tool).forEach { spec ->
-                        if (spec.toggle) SwitchRow(spec.label, d.param(spec.key, spec.fallback) != 0.0, "settings-param-${spec.key}") { on -> change(d.copy(params = d.params + (spec.key to if (on) 1.0 else 0.0))) }
-                        else {
-                            var text by remember(id, spec.key) { mutableStateOf(formatRatio(d.param(spec.key, spec.fallback), 4).replace('−', '-')) }
-                            val parsed = text.toDoubleOrNull()?.takeIf { value -> spec.range == null || value in spec.range }
-                            OutlinedTextField(text, { value ->
-                                text = value
-                                value.toDoubleOrNull()?.takeIf { v -> spec.range == null || v in spec.range }?.let { change(d.copy(params = d.params + (spec.key to it))) }
-                            }, Modifier.fillMaxWidth().testTag("settings-param-${spec.key}"), label = { Text(spec.label) }, singleLine = true, isError = parsed == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-                        }
-                    }
-                }
-                "文字" -> {
-                    OutlinedTextField(d.text, { change(d.copy(text = it)) }, Modifier.fillMaxWidth().testTag("settings-text"), label = { Text("文字") }, minLines = 3)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("文字颜色", Modifier.weight(1f))
-                        ColorButton("文字颜色", d.style.textColor ?: d.style.color, "settings-text-color") { hex -> style { copy(textColor = hex) } }
-                    }
-                    SegmentedChoice(listOf(10, 12, 14, 16, 20, 24, 28), d.style.fontSize, { it.toString() }, { "settings-font-$it" }, { size -> style { copy(fontSize = size) } }, Modifier.fillMaxWidth())
-                    SwitchRow("粗体", d.style.bold, "settings-bold") { v -> style { copy(bold = v) } }
-                    SwitchRow("斜体", d.style.italic, "settings-italic") { v -> style { copy(italic = v) } }
-                    if (d.tool == DrawingTool.SIGNPOST) OutlinedTextField(d.glyph.orEmpty(), { change(d.copy(glyph = it.ifBlank { null })) }, Modifier.fillMaxWidth().testTag("settings-glyph"), label = { Text("表情") }, singleLine = true)
-                    if (d.tool == DrawingTool.POST || d.tool == DrawingTool.IDEA) OutlinedTextField(d.link, { change(d.copy(link = it)) }, Modifier.fillMaxWidth().testTag("settings-link"), label = { Text("链接") }, singleLine = true)
-                }
-                "坐标" -> {
-                    var invalid = false
-                    d.points.take(24).forEachIndexed { index, point ->
-                        var timeText by remember(id, index, zoneId) { mutableStateOf(chartDateTime(point.timeMs, zoneId = zoneId)) }
-                        var priceText by remember(id, index) { mutableStateOf(instrument.formatPrice(point.price.roundToInt().toLong().coerceAtLeast(0))) }
-                        val time = parseTime(timeText, zoneId)
-                        val price = parseFixed(priceText.trim(), instrument.priceDecimals)
-                        if (time == null || price == null) invalid = true
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(timeText, { text ->
-                                timeText = text
-                                parseTime(text, zoneId)?.let { value -> change(d.copy(points = d.points.mapIndexed { i, old -> if (i == index) old.copy(timeMs = value) else old })) }
-                            }, Modifier.weight(1.6f).testTag("settings-point-time-$index"), label = { Text("点 ${index + 1} 时间 $zoneId") }, singleLine = true, isError = time == null)
-                            OutlinedTextField(priceText, { text ->
-                                priceText = text
-                                parseFixed(text.trim(), instrument.priceDecimals)?.let { value -> change(d.copy(points = d.points.mapIndexed { i, old -> if (i == index) old.copy(price = value.toDouble()) else old })) }
-                            }, Modifier.weight(1f).testTag("settings-point-price-$index"), label = { Text("价格") }, singleLine = true, isError = price == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-                        }
-                    }
-                    SideEffect { invalidCoordinates = invalid }
-                    if (invalid) Text("请检查时间和价格；夏令时切换产生的不存在或重复时间不可输入。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    if (d.points.size > 24) Text("共 ${d.points.size} 个点，这里显示前 24 个。", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
-                }
-                "可见性" -> {
-                    Text("在这些周期上显示", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    IntervalBucket.entries.forEach { bucket ->
-                        SwitchRow(bucket.label, bucket !in d.hiddenIntervals, "settings-visible-${bucket.name}") { on -> change(d.copy(hiddenIntervals = if (on) d.hiddenIntervals - bucket else d.hiddenIntervals + bucket)) }
-                    }
-                }
-            }
-        }
-        }
-        // On every tab: the settings above become the tool's default, or the tool goes back to its built-in settings.
-        DividerLine()
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val label = d.tool.label
-            Text(defaultStatus ?: if (drawings.hasDefault(d.tool)) "新画的$label 使用保存的默认设置" else "新画的$label 使用初始设置",
-                Modifier.testTag("settings-default-status"), style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                TextButton({
-                    drawings.clearDefault(d.tool)
-                    change(drawings.builtInSettings(d))
-                    generation++
-                    defaultStatus = "已恢复初始默认：新画的$label 使用初始设置，点“确定”后这个图形也改用"
-                }, Modifier.testTag("settings-reset-default")) { Text("恢复初始默认") }
-                FilledTonalButton({
-                    drawings.setAsDefault(d)
-                    defaultStatus = "已保存为默认：之后新画的$label 都使用这些设置"
-                }, Modifier.testTag("settings-make-default")) { Text("保存为默认") }
             }
         }
     }

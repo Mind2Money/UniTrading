@@ -708,7 +708,9 @@ private fun <T : Enum<T>> DisplaySetting(
     hint: String? = null, label: (T) -> String, onSelect: (T) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val inline = maxWidth >= 500.dp
+        // Four percentages need more room than a two-way switch, particularly at 110%.
+        val choiceWidth = if (options.size >= 4) 256.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.25f) else 218.dp
+        val inline = maxWidth >= maxOf(500.dp, choiceWidth + 240.dp)
         val choice: @Composable (Modifier) -> Unit = { modifier ->
             DisplayOptions(options, selected, tag, enabled, label, onSelect, modifier)
         }
@@ -716,7 +718,7 @@ private fun <T : Enum<T>> DisplaySetting(
             PreferenceRow(headlineContent = { Text(title) },
                 supportingContent = if (hint == null) null else { { Text(hint) } },
                 leadingContent = { Icon(icon, null) },
-                trailingContent = if (inline) { { choice(Modifier.width(218.dp)) } } else null,)
+                trailingContent = if (inline) { { choice(Modifier.width(choiceWidth)) } } else null,)
             if (!inline) choice(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
         }
     }

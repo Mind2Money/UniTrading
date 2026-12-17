@@ -3,13 +3,18 @@ package com.unitrading.app
 import com.unitrading.broker.*
 import kotlinx.serialization.Serializable
 
+internal const val MAX_RESTRICTED_SYMBOLS = 200
 private val symbolCode = Regex("[@A-Z0-9_./-]{1,48}")
 private val futuresContract = Regex("([A-Z0-9]+?)[FGHJKMNQUVXZ][0-9]{1,4}")
 private val symbolSeparators = Regex("[,，、;；\\s]+")
 
+internal fun hasSymbolSeparator(text: String) = symbolSeparators.containsMatchIn(text)
+
+internal fun restrictedContractRoot(code: String): String? = futuresContract.matchEntire(code)?.groupValues?.get(1)
+
 internal fun parseRestrictedSymbols(text: String): Set<String>? {
     val codes = text.uppercase().split(symbolSeparators).filter(String::isNotEmpty).toSet()
-    return codes.takeIf { it.size <= 200 && it.all(symbolCode::matches) }
+    return codes.takeIf { it.size <= MAX_RESTRICTED_SYMBOLS && it.all(symbolCode::matches) }
 }
 
 /**
@@ -44,7 +49,7 @@ internal data class AccountOrderLimits(
     val blockedSymbols: Set<String> = emptySet(),
 ) {
     fun valid() = (maxLots == null || maxLots in 1..999_999_999L) &&
-        blockedSymbols.size <= 200 && blockedSymbols.all(symbolCode::matches)
+        blockedSymbols.size <= MAX_RESTRICTED_SYMBOLS && blockedSymbols.all(symbolCode::matches)
 
     /**
      * Why [request], a new order or a working one as an edit leaves it, is not allowed; null when it is. [effect] is
@@ -60,7 +65,7 @@ internal data class AccountOrderLimits(
             val root = code.removePrefix("@")
             codes.any { candidate ->
                 candidate == code || candidate.removePrefix("@") == root ||
-                    futuresContract.matchEntire(candidate)?.groupValues?.get(1) == root
+                    restrictedContractRoot(candidate) == root
             }
         }
         if (blocked != null && !effect.harmless) return if (effect.reduces) EXITS_COVER_POSITION else "该子账户禁止交易品种 $blocked。"

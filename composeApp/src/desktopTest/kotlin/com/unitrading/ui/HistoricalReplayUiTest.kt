@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.graphics.toPixelMap
@@ -187,6 +188,38 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("replay-clock").assertTextEquals(start)
         compose.onNodeWithText("点击播放或前进一步显示首根 K 线").assertDoesNotExist()
         compose.onNodeWithTag("replay-next").assertIsNotEnabled()
+    }
+
+    @Test fun spaceAdvancesOnlyTheFocusedReplayAndNeverWhileEditing() {
+        val market = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000)
+        val start = requireNotNull(com.unitrading.chart.parseChartTime("2026-07-06 14:30", "UTC"))
+        val bars = List(4) { Candle(start + it * Timeframe.M1.millis, 10_000, 10_025, 9_975, 10_000) }
+        compose.setContent { TradingTheme {
+            HistoricalReplayDialog(ReplayInput(market, Timeframe.M1, false, ChartTimeZone.SHANGHAI, bars, emptyList())) {}
+        } }
+        awaitReplay()
+        fun space() = compose.onAllNodes(isRoot()).onLast().performKeyInput { pressKey(Key.Spacebar) }
+        fun check(minute: Int) = compose.onNodeWithTag("replay-clock").assertTextEquals("2026-07-06 周一 22:$minute")
+        check(30)
+        space()
+        check(31)
+        compose.onNodeWithTag("order-quantity").performScrollTo().requestFocus()
+        space()
+        check(31)
+        val chart = compose.onNodeWithTag("trading-chart")
+        chart.requestFocus()
+        chart.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Spacebar) } }
+        check(31)
+        space()
+        check(32)
+        compose.onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
+        space()
+        compose.onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
+        check(33)
+        space()
+        check(33)
+        compose.onNodeWithTag("replay-next").assertIsNotEnabled()
+        compose.onNodeWithTag("replay-confirm-order").assertDoesNotExist()
     }
 
     @Test fun changingTheReplayClockZoneKeepsTheCurrentBarAndNextStep() {

@@ -46,11 +46,13 @@ internal fun AccountOrderLimitSettings(
         // the unit it was filled in, not one that arrives later.
         val editUnit = remember { unit }
         var lots by remember { mutableStateOf(limits.maxLots?.let(editUnit::format).orEmpty()) }
+        val phone = LocalPhoneRiskForm.current
         var symbols by remember { mutableStateOf(limits.blockedSymbols.sorted().joinToString(", ")) }
+        val restrictions = remember { SymbolRestrictions(limits.blockedSymbols) }
         var saving by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
         val max = editUnit.parse(lots)
-        val blocked = parseRestrictedSymbols(symbols)
+        val blocked = if (phone) parseRestrictedSymbols(symbols) else restrictions.forSave
         val valid = (lots.isBlank() || max != null) && blocked != null
         // On a hedging account every order opens a position of its own: both sides add up, and no order reduces one.
         val hedging = broker.capabilities.hedging
@@ -75,9 +77,10 @@ internal fun AccountOrderLimitSettings(
                             else "按每个品种的持仓加未成交开仓挂单可能形成的最大持仓合计。止损、止盈等减仓单不占额度。", unlimited = true)
                 }
                 RiskGroup("品种限制", AppIcons.Candlestick) {
-                    RiskField(symbols, { symbols = it }, "account-blocked-symbols", "禁止交易品种", null, !saving,
+                    if (phone) RiskField(symbols, { symbols = it }, "account-blocked-symbols", "禁止交易品种", null, !saving,
                         blocked == null, keyboard = KeyboardType.Text,
                         hint = "用逗号或换行分隔。MES 禁止 MES 连续合约及各月份合约，MESZ6 只禁该合约。", unlimited = true)
+                    else SymbolRestrictionEditor(restrictions, catalog.instruments, enabled = !saving)
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = type.bodySmall) }
             }

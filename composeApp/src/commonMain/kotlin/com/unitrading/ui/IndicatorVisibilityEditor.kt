@@ -1,5 +1,6 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
@@ -80,9 +81,6 @@ internal fun IndicatorVisibilityEditor(draft: IndicatorVisibilityDraft, enabled:
             }
         }
         IndicatorCheckbox("范围图", draft.rangeBars, enabled, "indicator-visibility-range") { onChange(draft.copy(rangeBars = it)) }
-        if (draft.value() != IndicatorVisibility() && enabled) {
-            TextButton({ onChange(IndicatorVisibilityDraft()) }, Modifier.testTag("indicator-visibility-reset")) { Text("恢复全部周期") }
-        }
         if (draft.value() == null) Text("请输入有效的起止范围。", color = MaterialTheme.colorScheme.error, style = type.bodySmall)
     }
 }
@@ -114,7 +112,9 @@ internal fun IndicatorValueField(value: String, onChange: (String) -> Unit, labe
         visualTransformation = transformation, cursorBrush = SolidColor(scheme.primary),
         textStyle = MaterialTheme.typography.bodyMedium.copy(color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant),
         decorationBox = { inner ->
-            Box(Modifier.fillMaxWidth().heightIn(min = 40.dp).border(1.dp, border, shape).padding(horizontal = 8.dp),
+            Box(Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                .background(if (enabled) TradingColors.Surface else TradingColors.Shell, shape)
+                .border(1.dp, border, shape).padding(horizontal = 10.dp),
                 contentAlignment = Alignment.CenterStart) {
                 if (value.isEmpty() && placeholder != null) Text(placeholder, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 inner()

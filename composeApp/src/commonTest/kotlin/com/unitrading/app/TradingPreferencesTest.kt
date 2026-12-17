@@ -6,12 +6,12 @@ import kotlin.test.*
 class TradingPreferencesTest {
     @Test fun boundedTextScaleMigratesAndRestoresWithoutChangingHotkeys() = runTest {
         val store = MemorySnapshotStore()
-        for (raw in listOf("{}", """{"fontPercent":-1}""", """{"fontPercent":150}""")) {
+        for (raw in listOf("{}", """{"fontPercent":-1}""", """{"fontPercent":111}""", """{"fontPercent":150}""")) {
             store.write(TradingPreferencesController.KEY, raw)
             assertEquals(UiFontSize.STANDARD, TradingPreferencesController(store).preferences.value.fontSize)
         }
         val controller = TradingPreferencesController(store)
-        assertEquals(listOf(95, 100, 105), UiFontSize.entries.map { it.percent })
+        assertEquals(listOf(95, 100, 105, 110), UiFontSize.entries.map { it.percent })
         controller.setTradingKeys(TradingKeys.ARROWS)
         for (size in UiFontSize.entries) {
             assertTrue(controller.setFontSize(size))
