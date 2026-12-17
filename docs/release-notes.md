@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 修复部分 Android 测试版在授权成功或重启后进入交易界面时闪退的问题，保留手机底部导航。
 - 在 Pine 指标的「样式」中单独修改 EMA 等绘图和水平线的颜色、粗细及线型，或恢复脚本默认样式。只调粗细会保留动态配色。脚本绘制的线条、矩形边框和 K 线也可调整。
 - 桌面设置将「子账户风控」独立成页。交易锁定、手数与品种限制和订单风控会显示适用账户、币种及启用状态。手机沿用原设置布局。
 - 桌面和平板可在「设置 → 外观与图表 → 字体大小」选择 95%、100% 或 105%。界面、图表显示和缓存分别分组。
@@ -19,6 +20,7 @@
 
 ## English
 
+- Fixed a crash in Android preview builds when opening the trading screen after activation or a restart. The bottom navigation remains available on phones.
 - In Pine indicator settings, use Style to change or reset the color, width and line pattern of individual plots and horizontal levels, including EMA. Changing only the width preserves dynamic colors. You can also style drawing lines, box borders and candles created by the script.
 - Desktop settings now have a dedicated Subaccount risk page. Trading locks, size and symbol limits, and order risk show the relevant account, currency and rule status. The phone settings layout stays the same.
 - Choose 95%, 100% or 105% under Settings → Appearance & charts → Font size on desktop and tablet. Interface, chart display and cache settings are grouped separately.

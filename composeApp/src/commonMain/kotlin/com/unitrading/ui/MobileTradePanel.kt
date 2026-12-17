@@ -229,6 +229,25 @@ internal val MobileOrderPeekHeight = 112.dp
 internal val MobileOrderDockPeekHeight = 97.dp
 internal val MobileTradeBarHeight = 68.dp
 
+internal class MobileChartDock(rail: Boolean, phone: Boolean, denseLandscape: Boolean) {
+    // Portrait phones already have a persistent footer. Compact windows without a rail need it here.
+    val navigationInDock = !rail && !phone
+    val tradeBarHeight = if (denseLandscape) 48.dp else MobileTradeBarHeight
+    val idleHeight = if (navigationInDock) tradeBarHeight + MobileNavigationHeight else tradeBarHeight
+}
+
+/** Keep the chart tab in its own Compose method. D8 lost a captured Dp register in the large workspace lambda. */
+@Composable
+internal fun ColumnScope.MobileChartTab(
+    session: MobileOrderSession, rail: Boolean, phone: Boolean, denseLandscape: Boolean,
+    content: @Composable ColumnScope.(MobileChartDock) -> Unit,
+) {
+    key(session) {
+        val dock = remember(rail, phone, denseLandscape) { MobileChartDock(rail, phone, denseLandscape) }
+        content(dock)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 private val MobileOrderPanelState.sheetValue: SheetValue get() = when (this) {
     MobileOrderPanelState.CLOSED -> SheetValue.Hidden

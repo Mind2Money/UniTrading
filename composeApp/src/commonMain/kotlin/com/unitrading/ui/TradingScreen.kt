@@ -1295,7 +1295,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val rail = compact && (maxWidth >= 600.dp || (maxWidth >= 480.dp && maxWidth > layoutHeight))
                 val denseLandscape = compactShort && rail
                 val landscapeDock = rail && maxWidth > layoutHeight
-                val tradeDockHeight = if (denseLandscape) 48.dp else MobileTradeBarHeight
                 val environment = plugin.descriptor.environment
                 val syncAction: (() -> Unit)? = if (plugin.capabilities.resynchronize) ({ syncAccount() }) else null
                 val barStatus: @Composable () -> Unit = {
@@ -3016,24 +3015,22 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         when (mobileTab) {
                             4 -> accountHub(Modifier.weight(1f).fillMaxWidth())
                             0 -> MarketWatch(plugin, market, account, symbol, ::chooseSymbol, Modifier.weight(1f), runtime.marketWatch, accountName) { barStatus() }
-                            1 -> key(orderSession) {
-                                val navigationInDock = !rail && !phoneScreen
-                                val idleHeight = if (navigationInDock) tradeDockHeight + MobileNavigationHeight else tradeDockHeight
+                            1 -> MobileChartTab(orderSession, rail, phoneScreen, denseLandscape) { dock ->
                                 val tradeBar: @Composable () -> Unit = {
                                     Column(Modifier.fillMaxWidth()) {
                                         MobileTradeBar(account, onOpen = {
                                             // A draft the popup left on the chart opens again as it is.
                                             if (!orderActive) draft = OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10")
                                             openOrderEditor()
-                                        }, onPositions = { accountTab = 1; mobileTab = 4 }, modifier = Modifier.height(tradeDockHeight),
+                                        }, onPositions = { accountTab = 1; mobileTab = 4 }, modifier = Modifier.height(dock.tradeBarHeight),
                                             dense = denseLandscape, onDailyPnl = { accountTab = 0; mobileTab = 4 },
                                             resume = useOrderPopup && orderActive, realizedOnly = plugin is HyperpropChartBroker)
-                                        if (navigationInDock) MobileNavigation(mobileTab, selectTab)
+                                        if (dock.navigationInDock) MobileNavigation(mobileTab, selectTab)
                                     }
                                 }
                                 if (orderLayout == OrderPanelLayout.SHEET) {
                                     // The sheet keeps a full-height host while the chart dock changes continuously.
-                                    val dockHeight by animateDpAsState(if (orderActive) MobileOrderPeekHeight else idleHeight,
+                                    val dockHeight by animateDpAsState(if (orderActive) MobileOrderPeekHeight else dock.idleHeight,
                                         animationSpec = tween(250), label = "chart-order-dock")
                                     MobileOrderSheet(instrument, quote, plugin.capabilities, draft, ::changeDraft,
                                         orderPanelState, { orderPanelState = it }, { closeOrder() }, ::reviewMobileOrder, canSubmitDraft,
@@ -3071,7 +3068,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     Modifier.weight(1f).fillMaxWidth().then(if (orderOnChart && orderOpen) Modifier.imePadding() else Modifier),
                                     editing = orderOnChart && orderOpen, landscape = landscapeDock,
                                     keyboardOpen = keyboardOpen, advanced = advancedOrder,
-                                    bottomHeight = if (orderOnChart) MobileOrderDockPeekHeight else idleHeight,
+                                    bottomHeight = if (orderOnChart) MobileOrderDockPeekHeight else dock.idleHeight,
                                     chart = { chart(Modifier.fillMaxSize()) },
                                     dock = {
                                         if (orderOnChart) {
