@@ -60,7 +60,7 @@ internal fun reservedTradingKey(chord: String): String? {
     val command = "Ctrl+" in chord || "Meta+" in chord
     val alt = "Alt+" in chord
     return when {
-        chord == "Shift+T" || chord == "Alt+Shift+S" || chord == "Alt+R" -> "图表快捷键"
+        chord == "Shift+T" || chord == "Alt+R" -> "图表快捷键"
         !command && alt && key in drawingAltKeys -> "绘图快捷键"
         command && key in commandKeys || key == "F4" && (command || alt) ||
             "Meta+" in chord && key in systemMetaKeys -> "系统或编辑快捷键"

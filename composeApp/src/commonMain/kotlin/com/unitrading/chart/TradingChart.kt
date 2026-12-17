@@ -1232,13 +1232,6 @@ fun TradingChart(
                             else if (showPricePane && event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed && event.key == Key.T && chrome.onOpenOrderAt != null) {
                                 hoverPoint?.takeIf { it.x in left..right && it.y in top..plotBottom }?.let { chrome.onOpenOrderAt.invoke(scale.price(it.y, instrument.tickSize)) }; true
                             }
-                            else if (showPricePane && chrome.keyboardTrading && event.isAltPressed && event.isShiftPressed && !event.isCtrlPressed && !event.isMetaPressed && event.key == Key.S) {
-                                if (heldTradingKeys.add(event.key)) hoverPoint?.takeIf { it.x in left..right && it.y in top..plotBottom }?.let { point ->
-                                    val price = scale.price(point.y, instrument.tickSize)
-                                    if (quote != null && OrderKind.LIMIT in actions.entryKinds) actions.onKeyboardEntryOrder(Side.SELL, OrderKind.LIMIT, price)
-                                }
-                                true
-                            }
                             else if (chrome.onReplayStep != null && event.isReplayStep()) {
                                 chrome.onReplayStep.invoke()
                                 true
@@ -1765,7 +1758,6 @@ fun TradingChart(
                             removeIndicators = chrome.onIndicatorChanges?.let { change -> { change(emptyList()) } }, indicatorCount = (chrome.allIndicators ?: indicators).size,
                             removeDrawings = chrome.drawings?.let { drawings -> { drawings.removeAllDrawings() } },
                             drawingCount = chrome.drawings?.drawingCount() ?: 0,
-                            keyboardTrading = chrome.keyboardTrading,
                             settings = chrome.onOpenSettings,
                         ))
                 }
@@ -1933,7 +1925,6 @@ class ChartChrome(
     val onDeleteIndicator: ((String) -> Unit)? = null,
     val onOpenOrderAt: ((Long) -> Unit)? = null,
     val onDrawingPositionOrder: ((com.unitrading.chart.drawing.Drawing) -> Unit)? = null,
-    val keyboardTrading: Boolean = false,
     /** A phone uses a smaller plot menu for touch and mouse input alike. */
     val phoneContextMenu: Boolean = false,
     /** Compact menu sizing without changing the set of tablet or desktop actions. */

@@ -67,7 +67,7 @@ class ChartContextMenuUiTest {
         render()
         rightClick(549_000)
         val rows = mapOf("plot-reset" to "重置图表视图", "plot-menu-BUY-MARKET" to "买入市价",
-            "plot-stop-limit-unavailable" to "止损限价单", "plot-open-order" to "打开下单面板",
+            "plot-open-order" to "打开下单面板",
             "plot-objects" to "对象树", "plot-templates" to "图表模板", "plot-remove-indicators" to "个指标",
             "plot-remove-drawings" to "个绘图", "plot-settings" to "设置")
         for ((tag, label) in rows) {
@@ -351,7 +351,7 @@ class ChartContextMenuUiTest {
         assertTrue(broker.placed.isEmpty())
     }
 
-    @Test fun marketableSellLimitShortcutStillRequiresPermissionAndConfirmation() {
+    @Test fun formerSellLimitKeyNeverPlacesAnOrderOrOpensConfirmation() {
         render()
         fun shortcut() {
             val at = pointAt(549_000)
@@ -365,10 +365,18 @@ class ChartContextMenuUiTest {
         runBlocking { assertTrue(runtime.tradingPreferences.setKeyboardTrading(true)) }
         compose.waitForIdle()
         shortcut()
-        compose.onNodeWithText("TESTZ6 · 卖出限价 · 1 张").assertExists()
-        compose.onNodeWithTag("confirm-action").assertIsEnabled()
-        compose.onNodeWithTag("confirm-warning").assertTextEquals(MARKETABLE_LIMIT_WARNING)
-        assertTrue(broker.placed.isEmpty(), "the shortcut still follows confirmation")
+        compose.onNodeWithTag("confirm-action").assertDoesNotExist()
+        runBlocking { assertTrue(runtime.tradingPreferences.setSkipConfirmation(true)) }
+        compose.waitForIdle()
+        shortcut()
+        compose.onNodeWithTag("confirm-action").assertDoesNotExist()
+        assertTrue(broker.placed.isEmpty())
+        rightClick(549_000)
+        item("SELL-LIMIT").assertExists()
+        item("SELL-STOP").assertExists()
+        compose.onNodeWithText("Alt + Shift + S", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("plot-stop-limit-unavailable").assertDoesNotExist()
+        compose.onNodeWithText("止损限价单", substring = true, useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test fun theMenuOffersAMarketBuyAndSellWhereverItOpensAndTheyTakeNoPrice() {

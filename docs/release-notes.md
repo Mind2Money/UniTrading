@@ -1,66 +1,44 @@
 # Unreleased
 
+# v1.9.5
+
 ## 简体中文
 
-- 修复多笔成交后「一键推保本」可能提示价格不符合最小跳动的问题。图表菜单、快捷键和回放在均价介于两档时，多仓向上、空仓向下对齐，保留原止盈。保本价不计手续费和滑点。
-- 修复切换品种后多空仓位沿用旧合约最小跳动、导致价格无法保存的问题。输入页显示品种和每跳价格，支持全角数字与小数点。
-- 回放底部常驻时间刻度。刚开始回放、平移图表或行情有间隔时也能查看时间，普通窗口与全屏均适用。
-- 交易设置改为「启用快捷键」总开关。所有按键统一在「自定义快捷键」中管理，原有绑定保留。
-- 所有绘图设置移除「坐标」页，改用与 Pine 指标相同的「可见范围」。秒、分钟、小时和日可分别设置上下限，范围图可单独开关。
-- 多空仓位可联动编辑进场价、止盈止损价格和跳数，设置风险金额或百分比、手数上限、杠杆、手动汇率、数量精度、配色及 13 项统计信息。
-- 普通图表与回放共用新版绘图和价格轴菜单。所有平台移除价格轴的「＋」按钮。在「设置 → 外观与图表」或价格轴的「标签与线条」中调整颜色。
-- 图表模板列出指标与价格轴模式，覆盖同名模板和删除前会提示确认。
+### 下单与风控
 
-- 修复部分 Android 测试版在授权成功或重启后进入交易界面时闪退的问题，保留手机底部导航。
-- 绘图工具设置按内容调整高度，支持预览线宽和线型、直接调色和输入 HEX 色值。仓位参数和多层级工具会随窗口宽度调整排列。
-- 在指标设置中可直接调整 EMA 等绘图的颜色、粗细和线型。只调粗细会保留动态配色。Pine 脚本中同组的层级开关、数值和颜色可同排编辑，宽屏并排显示两档。
-- 指标设置底部的「恢复默认」统一恢复当前指标的输入、样式和可见范围，保留 Pine 源码。保存后生效，取消可撤回。单个 Pine 脚本的字符和词法记号上限均提高一倍。
-- 桌面和平板的品种限制可批量输入、粘贴或逐项移除。输入 MES 限制连续合约及所有月份，输入 MESZ6 只限制这个月份。
-- 回放图表获得焦点时，按空格按当前步长前进一步。编辑文本时可正常输入空格。
-- 桌面设置将「子账户风控」独立成页。交易锁定、手数与品种限制和订单风控会显示适用账户、币种及启用状态。手机沿用原设置布局。
-- 桌面和平板可在「设置 → 外观与图表 → 字体大小」选择 95%、100%、105% 或 110%。界面、图表显示和缓存分别分组。
-- 实时图表与回放共用新版右键下单菜单，保留手机和平板原有的菜单选项与尺寸。
-- 回放只支持价格警报。通过回放工具栏的铃铛或桌面右键创建，触价时暂停并提示一次，重新开始或退出回放时清空。回放警报与实时通知分开。
-- Tradovate 连续合约的报价校验提示会区分订阅未确认、缺少双边报价、报价过期和本机时间落后。
-- 桌面和平板在「设置 → 交易 → 自定义快捷键」中可为 16 项操作录入、替换或清除按键，支持组合键及四档自定义数量。重复键和保留键会标明占用来源，无法保存。保存后需单独开启「键盘下单」并点击图表才会生效。
-- 快捷键沿用当前子账户的风控。反手、全部撤单、全部平仓并撤单始终需要确认。反手仅适用于手动数量的净持仓账户，当前合约须无挂单和保护单。
-- 单独平仓、用快捷键等量反向下单平仓时，确认仓位已平后核对并撤销残留的关联止损和止盈。部分成交保留保护，归属不明或撤单未确认时提示核对。
-- 更新图表左侧绘图工具图标，突出当前工具和鼠标指向的按钮。
-- Android 手机和 iPhone 竖屏时，账户、行情、图表、设置四个入口固定在底部。展开或最小化下单面板后也能切换页面，返回同一账户和品种的图表可继续编辑草稿。
-- 设置里的外观、时区、交易时段、下单界面和缓存管理可在原窗口内打开，返回时保留分类和滚动位置。图表、回放和警报的时区选择器分开列出地区时区和固定 UTC 偏移，支持按中英文城市名或偏移量搜索，并可对照五个城市的当地时间。
-- 在色板上点选、拖动调色或输入 HEX 色值，即可预览 K 线和盈亏配色。可单独恢复某一项颜色，保存后应用。
-- 实时图表和回放的对象树支持折叠分组，按名称、绘图备注或起点价格查找对象。可在同一行切换显示、锁定绘图、调整层级和删除对象。
+- 桌面和平板可在「设置 → 交易 → 自定义快捷键」为 16 个操作分配按键，包括下单、平仓、推保本和数量预设。重复或冲突的组合无法保存。原有绑定保留，统一用「启用快捷键」控制。
+- 实时和回放图表的右键菜单移除「止损限价单」。卖出限价仍可点选，取消默认的 Alt + Shift + S 下单动作，该组合可自行分配。
+- 修复多笔成交后均价落在两档之间时推保本失败的问题。多仓止损向上、空仓止损向下对齐到有效价格，保留原止盈。保本价不含费用和滑点。
+- 平仓确认后检查并清理残留的关联止损、止盈单。部分平仓保留保护，关联不明确时提示核对。
+- 桌面「子账户风控」独立成页。桌面和平板可批量设置品种限制，例如 MES 覆盖连续合约和所有月份，MESZ6 仅限制该合约。Tradovate 连续合约的下单提示区分报价未就绪、过期和本机时间落后。
+
+### 图表、指标与回放
+
+- 设置、对象树、图表模板和绘图工具采用统一布局。桌面和平板可选 95%、100%、105% 或 110% 字号。图表、回放和警报的时区选择支持中英文城市及 UTC 偏移搜索，可同时对照五个城市的时间。
+- 价格轴移除「＋」操作按钮。价格标签与线条配色可从「外观与图表」或价格轴右键菜单调整。
+- 绘图工具移除「坐标」页，统一使用与指标相同的可见范围设置。多空仓位支持价格与跳数联动、风险参数和统计项选择。修复切换合约后按旧品种最小跳动校验、导致价格无法保存的问题。
+- EMA 等 Pine 指标可调整颜色和粗细。相关的开关、数值与颜色可在同一行修改，整个指标共用一个恢复默认按钮。单个脚本的字符和词法记号上限翻倍。
+- 回放底部保留时间刻度，图表获得焦点后可按空格前进一步。回放支持单独的价格警报，触价时暂停并提示，不发送实时通知。
+- Android 调整发布包构建方式，修复部分设备授权后进入交易界面或重开时闪退的问题。
 
 ## English
 
-- Fixed break-even stops rejected after fills at different prices. The chart menu, hotkey and replay round an average between ticks up for long positions and down for shorts. The profit target stays in place. Break-even excludes fees and slippage.
-- Fixed long and short position drawings that rejected valid prices after a symbol change. Inputs show the current symbol and tick size and accept full-width digits and decimal points.
-- Replay keeps time labels visible at startup, after panning and across gaps in market data, in both normal and full-screen views.
-- Trading settings now use one Enable hotkeys switch. Manage all bindings in Custom hotkeys. Existing bindings are preserved.
-- All drawing tools now use the Pine visibility editor with separate limits for seconds, minutes, hours and days, plus a Range switch. Removed the Coordinates tab.
-- Long and short positions link entry, target and stop prices with tick distances. Choose risk by amount or percent, size and leverage limits, a manual exchange rate, quantity precision, colors and 13 statistics.
-- Live and replay charts share updated drawing and price scale menus. Removed the price scale plus button on all platforms. Edit label and line colors in Appearance & charts or directly from the price scale.
-- Chart templates show indicators and scale mode. Replacing or deleting a template now requires confirmation.
+### Orders and risk controls
 
-- Fixed a crash in Android preview builds when opening the trading screen after activation or a restart. The bottom navigation remains available on phones.
-- Drawing settings fit their contents. Preview line widths and patterns, pick colors or enter hex values. Position inputs and levels adapt to the available width.
-- Edit line colors, widths and patterns for EMA and other plots. Changing only the width preserves dynamic colors. Related Pine level toggles, values and colors appear together, with two levels per row on wider screens.
-- One Reset button restores the current indicator’s inputs, styles and visibility while preserving its Pine source. Save to apply or cancel to undo. Single-script source and token limits have doubled.
-- On desktop and tablet, enter or paste several symbol restrictions and remove them one at a time. MES covers the continuous contract and all months. MESZ6 covers only that contract month.
-- With the replay chart focused, press Space to advance by the current step. Text fields still accept spaces.
-- Desktop settings now have a dedicated Subaccount risk page. Trading locks, size and symbol limits, and order risk show the relevant account, currency and rule status. The phone settings layout stays the same.
-- Choose 95%, 100%, 105% or 110% under Settings → Appearance & charts → Font size on desktop and tablet. Interface, chart display and cache settings are grouped separately.
-- Live and replay charts share the new order menu. Phone and tablet menu actions and sizes stay the same.
-- Replay supports price alerts only. Use the bell or the desktop context menu to set a level. Replay pauses once when the price is reached. Restarting or leaving replay clears the levels. Replay never sends a live alert.
-- Tradovate continuous contracts now distinguish unconfirmed subscriptions, missing bid or ask, stale quotes and quotes ahead of the device clock.
-- On desktop and tablet, open Settings → Trading → Custom hotkeys to assign, change or clear keys for 16 actions. Includes key combinations and four editable quantity presets. Duplicate and reserved keys show the conflict and cannot be saved. Enable keyboard trading separately and focus the chart to use them.
-- Shortcuts follow the active subaccount’s risk rules. Reversals, cancel all and flatten all always ask for confirmation. Reversal requires a net position with manual sizing and no working or protective orders in that contract.
-- After a direct close or a matching opposite hotkey order, the app checks for and cancels linked stops and targets once the position is confirmed closed. Partial fills keep protection. Unverified links and unconfirmed cancels prompt a review.
-- Refreshed drawing icons in the left toolbar with distinct hover and selected states.
-- On Android phones and iPhones in portrait, Account, Watchlist, Chart and Settings stay at the bottom even with an expanded or minimized order ticket. Return to the same account and symbol to resume a draft.
-- Edit appearance, time zone, chart session, order layout and cache settings in the same window. Going back restores the category and scroll position. Chart, replay and alert time zone pickers separate regional time zones from fixed UTC offsets. Compare local times in five cities or search by Chinese or English city name or UTC offset.
-- Pick a swatch, drag to fine-tune a color or enter a hex value to preview candles and P&L. Reset individual colors and save to apply.
-- Search the live and replay object trees by name, drawing note or starting price. Collapse groups, toggle visibility, lock drawings, change layer order or delete items from each row.
+- On desktop and tablet, assign shortcuts for 16 actions under Settings → Trading → Custom hotkeys. Conflicts and duplicates cannot be saved. Existing bindings are retained under Enable hotkeys.
+- The live and replay context menus no longer show Stop limit. Sell limit remains available by mouse. Alt + Shift + S no longer places an order by default and can be reassigned.
+- Break-even stops now work when multiple fills produce an average between ticks. Stops round up for longs and down for shorts, keeping the profit target. Break-even excludes fees and slippage.
+- After a confirmed full close, linked stop and target orders are checked and cancelled if still working. Partial closes retain protection. Uncertain links are flagged for review.
+- Desktop settings now have a separate page for sub-account risk controls. Enter multiple restricted symbols on desktop and tablet. MES covers the continuous series and all contract months, while MESZ6 covers only that contract. Tradovate order checks distinguish unavailable quotes, stale quotes and a slow computer clock.
+
+### Charts, indicators and replay
+
+- Settings, the object tree, chart templates and drawing tools share a new layout. Desktop and tablet font sizes range from 95% to 110%. Search time zones by English or Chinese city names or UTC offsets and compare five city clocks in charts, replay and alerts.
+- Removed the price-axis plus button. Customize label and line colors in Appearance & charts or from the price-axis context menu.
+- Drawing settings replace Coordinates with the same visibility controls as indicators. Long and short position tools link prices to ticks and offer risk and statistics controls. Switching symbols now updates the tick size used when saving positions.
+- Adjust colors and widths for Pine indicators such as EMA. Related toggles, values and colors can share a row, with one reset button per indicator. Script character and token limits have doubled.
+- Replay keeps the time scale visible. Press Space on a focused chart to advance one step. Replay price alerts pause playback and show a local message without sending live notifications.
+- Updated Android release packaging to fix a crash on some devices when entering the trading screen after activation or relaunching the app.
 
 # v1.9.4
 

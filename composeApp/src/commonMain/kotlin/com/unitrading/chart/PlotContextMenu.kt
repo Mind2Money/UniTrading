@@ -63,7 +63,6 @@ internal class PlotMenuActions(
     val indicatorCount: Int,
     val removeDrawings: (() -> Unit)?,
     val drawingCount: Int,
-    val keyboardTrading: Boolean,
     val settings: (() -> Unit)?,
 )
 
@@ -151,11 +150,9 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
             if (!menu.desktop && !menu.longPress && onLine != null)
                 add("在 ${instrument.formatPrice(menu.price)} 画水平线" to null)
             menu.orders.forEach { order ->
-                val key = if (shortcut && desktopActions?.keyboardTrading == true && order.side == Side.SELL && order.kind == OrderKind.LIMIT) "Alt + Shift + S" else null
-                add(plotOrderLabel(instrument, order, lotsHundredths, menu.price, stopRequiredForSizing, attached) to key)
+                add(plotOrderLabel(instrument, order, lotsHundredths, menu.price, stopRequiredForSizing, attached) to null)
             }
             if (extended && desktopActions != null) {
-                add("止损限价单（当前接口不支持）" to null)
                 if (!phone) {
                     add("以 ${instrument.formatPrice(menu.price)} 打开下单面板" to "Shift + T")
                     add("对象树" to null)
@@ -216,15 +213,12 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
                         },
                         leadingIcon = if (extended) ({ PlotMenuIcon(if (order.side == Side.BUY) AppIcons.ExpandLess else AppIcons.ExpandMore,
                             "${order.side.name}-${order.kind.name}", if (order.side == Side.BUY) colors.UpText else colors.DownText, compactVisual) }) else null,
-                        trailingIcon = if (shortcut && desktopActions?.keyboardTrading == true && order.side == Side.SELL && order.kind == OrderKind.LIMIT) ({ OrderKey("Alt + Shift + S", compactVisual) }) else null,
                         onClick = { onDismiss(); onOrder(order) },
                         modifier = itemSize.testTag("plot-menu-${order.side.name}-${order.kind.name}"),
                     )
                 }
             }
             if (extended && desktopActions != null) {
-                OrderAction(compactVisual, text = { Text("止损限价单（当前接口不支持）", style = itemText) }, enabled = false, onClick = {},
-                    leadingIcon = { PlotMenuIcon(AppIcons.Lock, "stop-limit", colors.Muted.copy(alpha = .5f), compactVisual) }, modifier = itemSize.testTag("plot-stop-limit-unavailable"))
                 if (!phone) OrderAction(compactVisual, text = { Text("以 ${instrument.formatPrice(menu.price)} 打开下单面板", style = itemText) }, enabled = desktopActions.openOrder != null,
                     leadingIcon = { PlotMenuIcon(AppIcons.OrderEntry, "open-order", phone = compactVisual) },
                     trailingIcon = { OrderKey("Shift + T", compactVisual) },

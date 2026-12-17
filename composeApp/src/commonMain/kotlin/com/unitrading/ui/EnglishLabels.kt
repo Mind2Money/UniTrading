@@ -2036,7 +2036,6 @@ SL 盈亏|SL P/L
 止损等减仓单由应用保留到平仓确认后再撤|Keep protective exits until flat is confirmed
 止损线|Stop loss line
 止损距离小于合约允许的最小距离|Stop distance below minimum
-止损限价单（当前接口不支持）|Stop limit (unsupported by this connection)
 止损预览|Stop loss preview
 止损（Stop）和止盈（Limit）作为一组 OCO 提交|Submit stop loss and limit target as OCO
 止损／突破|Stop

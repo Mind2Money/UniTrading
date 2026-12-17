@@ -39,10 +39,20 @@ class TradingPreferencesTest {
         assertNull(restored.preferences.value.shortcuts)
     }
 
+    @Test fun formerSellLimitKeyIsUnboundUnlessAssignedAndStillChecksConflicts() = runTest {
+        val controller = TradingPreferencesController(MemorySnapshotStore())
+        val key = "Alt+Shift+S"
+        assertNull(controller.preferences.value.effectiveShortcuts.actionFor(key))
+        val custom = TradingShortcuts(mapOf(TradingAction.LATEST to key))
+        assertTrue(controller.setShortcuts(custom))
+        assertEquals(TradingAction.LATEST, controller.preferences.value.effectiveShortcuts.actionFor(key))
+        assertFalse(controller.setShortcuts(custom.copy(bindings = custom.bindings + (TradingAction.SELL to key))))
+    }
+
     @Test fun duplicateReservedAndInvalidBindingsAreNeverActivated() = runTest {
         val store = MemorySnapshotStore()
         val controller = TradingPreferencesController(store)
-        for (chord in listOf("W", "Alt+H", "Alt+Shift+S", "Ctrl+Z", "Shift+T", "Enter", "F13", "Ctrl+Ctrl+X")) {
+        for (chord in listOf("W", "Alt+H", "Ctrl+Z", "Shift+T", "Enter", "F13", "Ctrl+Ctrl+X")) {
             assertFalse(controller.setShortcuts(TradingShortcuts(mapOf(TradingAction.BUY to "W", TradingAction.SELL to chord))))
         }
         for (value in listOf("", "0.00", "0.0001", "-1", "1/2"))
@@ -64,7 +74,7 @@ class TradingPreferencesTest {
             assertNull(duplicate.actionFor("Ctrl+Shift+F8"))
             assertFalse(controller.setShortcuts(duplicate))
             for (key in listOf("Alt+T", "Alt+Shift+H", "Alt+J", "Alt+V", "Alt+C", "Alt+F", "Alt+R", "Alt+Shift+R",
-                "Ctrl+Shift+Z", "Meta+V", "Ctrl+F4", "Alt+Shift+F4", "Meta+L", "Alt+Shift+S", "Shift+T")) {
+                "Ctrl+Shift+Z", "Meta+V", "Ctrl+F4", "Alt+Shift+F4", "Meta+L", "Shift+T")) {
                 val profile = TradingShortcuts(mapOf(action to key))
                 assertNull(profile.actionFor(key))
                 assertFalse(controller.setShortcuts(profile))
