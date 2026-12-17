@@ -1,5 +1,45 @@
 # Unreleased
 
+# v1.9.5
+
+## 简体中文
+
+### 下单与风控
+
+- 桌面和平板可在「设置 → 交易 → 自定义快捷键」为 16 个操作分配按键，包括下单、平仓、推保本和数量预设。重复或冲突的组合无法保存。原有绑定保留，统一用「启用快捷键」控制。
+- 实时和回放图表的右键菜单移除「止损限价单」。卖出限价仍可点选，取消默认的 Alt + Shift + S 下单动作，该组合可自行分配。
+- 修复多笔成交后均价落在两档之间时推保本失败的问题。多仓止损向上、空仓止损向下对齐到有效价格，保留原止盈。保本价不含费用和滑点。
+- 平仓确认后检查并清理残留的关联止损、止盈单。部分平仓保留保护，关联不明确时提示核对。
+- 桌面「子账户风控」独立成页。桌面和平板可批量设置品种限制，例如 MES 覆盖连续合约和所有月份，MESZ6 仅限制该合约。Tradovate 连续合约的下单提示区分报价未就绪、过期和本机时间落后。
+
+### 图表、指标与回放
+
+- 设置、对象树、图表模板和绘图工具采用统一布局。桌面和平板可选 95%、100%、105% 或 110% 字号。图表、回放和警报的时区选择支持中英文城市及 UTC 偏移搜索，可同时对照五个城市的时间。
+- 价格轴移除「＋」操作按钮。价格标签与线条配色可从「外观与图表」或价格轴右键菜单调整。
+- 绘图工具移除「坐标」页，统一使用与指标相同的可见范围设置。多空仓位支持价格与跳数联动、风险参数和统计项选择。修复切换合约后按旧品种最小跳动校验、导致价格无法保存的问题。
+- EMA 等 Pine 指标可调整颜色和粗细。相关的开关、数值与颜色可在同一行修改，整个指标共用一个恢复默认按钮。单个脚本的字符和词法记号上限翻倍。
+- 回放底部保留时间刻度，图表获得焦点后可按空格前进一步。回放支持单独的价格警报，触价时暂停并提示，不发送实时通知。
+- Android 调整发布包构建方式，修复部分设备授权后进入交易界面或重开时闪退的问题。
+
+## English
+
+### Orders and risk controls
+
+- On desktop and tablet, assign shortcuts for 16 actions under Settings → Trading → Custom hotkeys. Conflicts and duplicates cannot be saved. Existing bindings are retained under Enable hotkeys.
+- The live and replay context menus no longer show Stop limit. Sell limit remains available by mouse. Alt + Shift + S no longer places an order by default and can be reassigned.
+- Break-even stops now work when multiple fills produce an average between ticks. Stops round up for longs and down for shorts, keeping the profit target. Break-even excludes fees and slippage.
+- After a confirmed full close, linked stop and target orders are checked and cancelled if still working. Partial closes retain protection. Uncertain links are flagged for review.
+- Desktop settings now have a separate page for sub-account risk controls. Enter multiple restricted symbols on desktop and tablet. MES covers the continuous series and all contract months, while MESZ6 covers only that contract. Tradovate order checks distinguish unavailable quotes, stale quotes and a slow computer clock.
+
+### Charts, indicators and replay
+
+- Settings, the object tree, chart templates and drawing tools share a new layout. Desktop and tablet font sizes range from 95% to 110%. Search time zones by English or Chinese city names or UTC offsets and compare five city clocks in charts, replay and alerts.
+- Removed the price-axis plus button. Customize label and line colors in Appearance & charts or from the price-axis context menu.
+- Drawing settings replace Coordinates with the same visibility controls as indicators. Long and short position tools link prices to ticks and offer risk and statistics controls. Switching symbols now updates the tick size used when saving positions.
+- Adjust colors and widths for Pine indicators such as EMA. Related toggles, values and colors can share a row, with one reset button per indicator. Script character and token limits have doubled.
+- Replay keeps the time scale visible. Press Space on a focused chart to advance one step. Replay price alerts pause playback and show a local message without sending live notifications.
+- Updated Android release packaging to fix a crash on some devices when entering the trading screen after activation or relaunching the app.
+
 # v1.9.4
 
 ## 简体中文

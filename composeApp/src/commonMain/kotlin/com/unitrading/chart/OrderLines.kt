@@ -1,6 +1,8 @@
 package com.unitrading.chart
 
 import androidx.compose.ui.input.key.Key
+import com.unitrading.app.TradingAction
+import com.unitrading.app.TradingShortcuts
 import com.unitrading.app.TradingKeys
 import com.unitrading.app.FloatingUnit
 import kotlin.math.roundToLong
@@ -379,8 +381,6 @@ class ChartOrderActions(
     val entryLots: Long? = null,
     /** The menu's pick; [price] is null for a market order. */
     val onEntryOrder: (side: Side, kind: OrderKind, price: Long?) -> Unit = { _, _, _ -> },
-    /** Keyboard entry shortcuts remain separate from choosing an order in the context menu. */
-    val onKeyboardEntryOrder: (side: Side, kind: OrderKind, price: Long?) -> Unit = onEntryOrder,
     val tradingKeys: TradingKeys? = null,
     val instantOrders: Boolean = false,
     val onMarketOrder: (Side) -> Unit = {},
@@ -397,7 +397,11 @@ class ChartOrderActions(
     val positionPnlOverride: ((Position, Quote) -> Long?)? = null,
     val positionExitPnlOverride: ((Position, Long, Long) -> Long?)? = null,
     val positionGrossAtExit: ((Position, Long) -> Long?)? = null,
-    val onMoveStopToEntry: ((Position) -> Unit)? = null,
+    /** Live uses the dated contract. Replay also knows the unrounded cost of merged fills. */
+    val breakEvenPrice: (Position) -> Long? = { null },
+    val onMoveStopToEntry: ((Position, Long) -> Unit)? = null,
+    val shortcuts: TradingShortcuts? = null,
+    val onShortcut: (TradingAction) -> Unit = {},
 )
 
 /** The side [key] trades under these trading keys; null for every other key, and for any key held with a modifier. */

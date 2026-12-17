@@ -67,7 +67,7 @@ class ChartContextMenuUiTest {
         render()
         rightClick(549_000)
         val rows = mapOf("plot-reset" to "重置图表视图", "plot-menu-BUY-MARKET" to "买入市价",
-            "plot-stop-limit-unavailable" to "止损限价单", "plot-open-order" to "打开下单面板",
+            "plot-open-order" to "打开下单面板",
             "plot-objects" to "对象树", "plot-templates" to "图表模板", "plot-remove-indicators" to "个指标",
             "plot-remove-drawings" to "个绘图", "plot-settings" to "设置")
         for ((tag, label) in rows) {
@@ -106,17 +106,23 @@ class ChartContextMenuUiTest {
         for (tag in listOf("order", "visibility", "objects", "copy", "sync-LOCAL", "sync-LAYOUT", "sync-GLOBAL", "lock", "hide", "remove", "settings"))
             compose.onNodeWithTag("drawing-menu-icon-$tag", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("drawing-menu-clone").assertDoesNotExist()
-        compose.onNodeWithTag("drawing-menu-visibility").performClick()
+        compose.onNodeWithTag("drawing-menu-visibility-presets").performClick()
         for (mode in listOf("CURRENT_AND_ABOVE", "CURRENT_AND_BELOW", "CURRENT", "ALL"))
             compose.onNodeWithTag("drawing-menu-icon-visibility-$mode", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("drawing-menu-visibility-ALL").assertIsSelected()
         compose.onNodeWithTag("drawing-menu-visibility-check-ALL", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("drawing-menu-visibility-CURRENT").performClick()
         rightClick(548_500)
-        compose.onNodeWithTag("drawing-menu-visibility").performClick()
+        compose.onNodeWithTag("drawing-menu-visibility-presets").performClick()
         compose.onNodeWithTag("drawing-menu-visibility-CURRENT").assertIsSelected()
         compose.onNodeWithTag("drawing-menu-visibility-check-CURRENT", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("drawing-menu-visibility-ALL").assertIsNotSelected()
+        compose.onNodeWithTag("chart-menu-back").performClick()
+        compose.onNodeWithTag("drawing-menu-visibility").performClick()
+        compose.onNodeWithTag("indicator-visibility-range").performScrollTo().assertIsOn().performClick()
+        compose.onNodeWithTag("drawing-settings-save").performClick()
+        compose.waitForIdle()
+        assertFalse(runtime.drawings.drawings.single().visibility.rangeBars)
     }
 
     private fun choosePositionDrawingOrder() {
@@ -189,6 +195,30 @@ class ChartContextMenuUiTest {
         compose.onNodeWithTag("chart-object-tree").assertExists()
     }
 
+    @Test fun templateReplaceAndDeleteRequireExplicitConfirmationOnPhone() {
+        val controller = com.unitrading.app.ChartTemplateController(MemorySnapshotStore())
+        val old = com.unitrading.app.ChartTemplate("daily", emptyList(), com.unitrading.chart.PriceAxisSettings(left = true))
+        runBlocking { assertTrue(controller.save(old)) }
+        compose.setContent {
+            TradingTheme {
+                com.unitrading.chart.ChartTemplatesDialog(controller, emptyList(), old.axis.copy(left = false), {}, {}, phone = true)
+            }
+        }
+        compose.onNodeWithTag("chart-template-name").performTextInput(" daily ")
+        compose.onNodeWithTag("chart-template-save").performClick()
+        compose.onNodeWithText("确认覆盖").assertExists()
+        assertEquals(old, controller.templates.value.single())
+        compose.onNodeWithTag("chart-template-save").performClick()
+        compose.waitUntil(5_000) { !controller.templates.value.single().axis.left }
+        compose.onNodeWithTag("chart-template-delete-daily").performScrollTo().performClick()
+        compose.onNodeWithTag("chart-template-cancel-delete").performClick()
+        assertEquals(1, controller.templates.value.size)
+        compose.onNodeWithTag("chart-template-delete-daily").performClick()
+        compose.onNodeWithTag("chart-template-confirm-delete").performClick()
+        compose.waitUntil(5_000) { controller.templates.value.isEmpty() }
+        compose.onNodeWithText("输入名称，保存当前图表配置").assertExists()
+    }
+
     @Test fun templateIsSavedAndReopened() {
         render()
         rightClick(549_000)
@@ -231,7 +261,7 @@ class ChartContextMenuUiTest {
         compose.runOnIdle { runtime.drawings.addHorizontalLine(com.unitrading.chart.drawing.DrawingPoint(broker.time - 60_000, 548_500.0)) }
         rightClick(549_000)
         compose.onNodeWithTag("plot-objects").performScrollTo().performClick()
-        fun treeItem(label: String) = compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("chart-object-tree")))
+        fun treeItem(label: String) = compose.onNode(hasContentDescription(label) and hasAnyAncestor(hasTestTag("chart-object-tree")))
         treeItem("隐藏").performClick()
         compose.waitForIdle()
         assertTrue(runtime.drawings.drawings.single().hidden)
@@ -289,7 +319,7 @@ class ChartContextMenuUiTest {
         compose.onNodeWithTag("object-layer-menu-$drawing").performScrollTo().performClick()
         compose.onNodeWithTag("object-layer-back-$drawing").performClick()
         compose.waitUntil(5_000) { (runtime.objectLayersForChart("main").forSymbol(runtime.drawings.symbol)[drawing] ?: 0) < 0 }
-        compose.onNode(hasText("关闭") and hasAnyAncestor(hasTestTag("chart-object-tree"))).performClick()
+        compose.onNode(hasContentDescription("关闭") and hasAnyAncestor(hasTestTag("chart-object-tree"))).performClick()
         rightClick(548_500)
         compose.onNodeWithTag("drawing-menu-order").performClick()
         compose.onNodeWithTag("drawing-menu-front").performClick()
@@ -321,7 +351,7 @@ class ChartContextMenuUiTest {
         assertTrue(broker.placed.isEmpty())
     }
 
-    @Test fun marketableSellLimitShortcutStillRequiresPermissionAndConfirmation() {
+    @Test fun formerSellLimitKeyNeverPlacesAnOrderOrOpensConfirmation() {
         render()
         fun shortcut() {
             val at = pointAt(549_000)
@@ -335,10 +365,18 @@ class ChartContextMenuUiTest {
         runBlocking { assertTrue(runtime.tradingPreferences.setKeyboardTrading(true)) }
         compose.waitForIdle()
         shortcut()
-        compose.onNodeWithText("TESTZ6 · 卖出限价 · 1 张").assertExists()
-        compose.onNodeWithTag("confirm-action").assertIsEnabled()
-        compose.onNodeWithTag("confirm-warning").assertTextEquals(MARKETABLE_LIMIT_WARNING)
-        assertTrue(broker.placed.isEmpty(), "the shortcut still follows confirmation")
+        compose.onNodeWithTag("confirm-action").assertDoesNotExist()
+        runBlocking { assertTrue(runtime.tradingPreferences.setSkipConfirmation(true)) }
+        compose.waitForIdle()
+        shortcut()
+        compose.onNodeWithTag("confirm-action").assertDoesNotExist()
+        assertTrue(broker.placed.isEmpty())
+        rightClick(549_000)
+        item("SELL-LIMIT").assertExists()
+        item("SELL-STOP").assertExists()
+        compose.onNodeWithText("Alt + Shift + S", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("plot-stop-limit-unavailable").assertDoesNotExist()
+        compose.onNodeWithText("止损限价单", substring = true, useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test fun theMenuOffersAMarketBuyAndSellWhereverItOpensAndTheyTakeNoPrice() {

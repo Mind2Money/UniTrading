@@ -35,7 +35,7 @@ class PriceAxisUiTest {
         val state = chart.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
         assertTrue(state.contains("auto:true"), state)
         compose.onNodeWithTag("price-axis-menu-button").performClick()
-        compose.onNodeWithText("✓  自动适应屏幕").performClick()
+        compose.onNodeWithText("自动适应屏幕").assertIsSelected().performClick()
         compose.waitForIdle()
         assertFalse(runtime.chartPreferences.priceAxis.value.fitAllBars)
         val manual = chart.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
@@ -44,7 +44,7 @@ class PriceAxisUiTest {
             assertEquals(state.substringAfter(field).substringBefore(';'), manual.substringAfter(field).substringBefore(';'))
         }
         compose.onNodeWithTag("price-axis-menu-button").performClick()
-        compose.onNodeWithText("✓  自动适应屏幕").assertDoesNotExist()
+        compose.onNodeWithText("自动适应屏幕").assertIsNotSelected()
         compose.onNodeWithText("自动适应屏幕", substring = true).performClick()
         compose.waitForIdle()
         assertTrue(runtime.chartPreferences.priceAxis.value.fitAllBars)
@@ -61,6 +61,14 @@ class PriceAxisUiTest {
         compose.onNodeWithText("最新价格线", substring = true).assertExists().performClick()
         compose.onNodeWithText("卖价线", substring = true).assertExists()
         assertFalse(runtime.chartPreferences.priceAxis.value.showPriceLine)
+        compose.onNodeWithText("价格操作按钮", substring = true).assertDoesNotExist()
+        compose.onNodeWithTag("axis-menu-colors").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-color-line").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-color-line-swatch-805AD5").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-color-line-close").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-colors-save").performClick()
+        compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.axisColors.priceLine == "#805AD5" }
+        assertTrue(broker.placed.isEmpty())
     }
 
     @Test fun menuChangesAxisWhileOrderMenuStillUsesAbsolutePrice() {

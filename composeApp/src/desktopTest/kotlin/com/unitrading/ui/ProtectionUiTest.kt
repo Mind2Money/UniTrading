@@ -40,6 +40,7 @@ private class OfflineProtectionBroker(
     standaloneStop: Boolean = standalone,
     standaloneTarget: Boolean = standalone,
     private val publishStandaloneChanges: Boolean = false,
+    averageEntry: Long = 550000,
 ) : BrokerPlugin {
     val spec = Instrument("TESTZ6", "Offline futures", "离线测试", 2, 25, 1_250_000, minLotsHundredths = 100,
         lotStepHundredths = 100, quantityUnit = "张", quantityDecimals = 0, estimatesIncludeFees = false)
@@ -51,7 +52,7 @@ private class OfflineProtectionBroker(
     override val accounts = listOf(AccountInfo("100", "离线测试账户"))
     override val catalog = MutableStateFlow(BrokerCatalog(instruments, accounts))
     override val market = MutableStateFlow(MarketSnapshot(mapOf(spec.symbol to Quote(550500, 550525, time)), time, connected = true))
-    val position = Position("100:200", spec.symbol, Side.BUY, 100, 550000, time - 300000,
+    val position = Position("100:200", spec.symbol, Side.BUY, 100, averageEntry, time - 300000,
         stopLoss = if (unresolved || unprotected) null else 549000, takeProfit = if (unresolved || unprotected) null else 552000, marginMicros = 0,
         protectionEditable = positionProtectionEditable, feesKnown = false, stopLossOrderId = if (unresolved || unprotected) null else "702", takeProfitOrderId = if (unresolved || unprotected) null else "701")
     val orders = if (unprotected) emptyList() else listOf(
@@ -506,9 +507,13 @@ class ProtectionUiTest {
 
     @Test fun aTabletLongPressMovesOnlyTheStopToEntry() = moveStopFromMenu(ChartPlatform.ANDROID, 1050, 800)
 
-    private fun moveStopFromMenu(platform: ChartPlatform, width: Int, height: Int) =
+    @Test fun aDesktopRightClickRoundsALongAverageUpToTheFirstValidTick() =
+        moveStopFromMenu(ChartPlatform.DESKTOP, 960, 720, averageEntry = 550010, expectedStop = 550025)
+
+    private fun moveStopFromMenu(platform: ChartPlatform, width: Int, height: Int,
+        averageEntry: Long = 550000, expectedStop: Long = averageEntry) =
         runDesktopComposeUiTest(width = width, height = height) {
-            val broker = OfflineProtectionBroker()
+            val broker = OfflineProtectionBroker(averageEntry = averageEntry)
             val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
             setContent {
                 CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform, LocalPanelWindowHost provides null) {
@@ -531,8 +536,8 @@ class ProtectionUiTest {
             assertEquals(0, broker.protectionCalls)
             menu.performClick()
             waitUntil(timeoutMillis = 5_000) { broker.protectionCalls == 1 }
-            assertEquals(broker.position.entryPrice to broker.position.takeProfit, broker.lastProtection)
-            assertEquals(broker.position.entryPrice, broker.accountState.value.positions.single().stopLoss)
+            assertEquals(expectedStop to broker.position.takeProfit, broker.lastProtection)
+            assertEquals(expectedStop, broker.accountState.value.positions.single().stopLoss)
             onNodeWithTag("confirm-protection").assertDoesNotExist()
         }
     @Test fun theWheelZoomsTimeOverThePlotAndPriceOverTheAxis() {

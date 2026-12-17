@@ -6,7 +6,6 @@ import com.unitrading.broker.OrderRequest
 import com.unitrading.broker.Quote
 import com.unitrading.broker.Side
 import kotlin.math.abs
-import kotlin.math.floor
 import kotlin.math.roundToLong
 
 /** Builds only a reviewable order, never submits it. Quantity follows the drawing's displayed risk formula. */
@@ -24,10 +23,7 @@ internal fun positionDrawingOrder(drawing: Drawing, spec: Instrument, quote: Quo
     val side = if (drawing.tool == DrawingTool.LONG_POSITION) Side.BUY else Side.SELL
     require(if (side == Side.BUY) stop < entry && target > entry else stop > entry && target < entry) { "止盈止损须位于入场价的正确两侧" }
     require(quote.ask > 0 && quote.bid > 0 && quote.ask >= quote.bid) { "当前报价不可用，请等待有效行情" }
-    val risk = drawing.param("accountSize", 1000.0) * drawing.param("riskPercent", 25.0) / 100.0
-    val perLot = abs(entry - stop).toDouble() / spec.tickSize * (spec.tickValueMicrosPerLot / 1_000_000.0)
-    require(risk.isFinite() && risk > 0 && perLot.isFinite() && perLot > 0) { "绘图风险金额或每跳价值无效" }
-    val stepped = floor(risk / perLot * 100.0 / spec.lotStepHundredths) * spec.lotStepHundredths
+    val stepped = drawing.positionHundredths(spec)
     require(stepped.isFinite() && stepped >= spec.minLotsHundredths && stepped <= spec.maxLotsHundredths) { "绘图计算手数超出合约允许范围，请调整风险或止损距离" }
     val kind = if (side == Side.BUY && entry > quote.ask || side == Side.SELL && entry < quote.bid) OrderKind.STOP else OrderKind.LIMIT
     val symbol = requireNotNull(spec.executionSymbol) { "合约尚未解析，暂不能创建挂单" }

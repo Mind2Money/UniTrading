@@ -62,6 +62,18 @@ class LotCapUnitTest {
         assertNull(limits.refusal(buy, ExposureEffect(500, 400, true, grows = true)))
     }
 
+    @Test fun rootAndMonthRestrictionsKeepDifferentScopes() {
+        val limits = AccountOrderLimits(blockedSymbols = requireNotNull(parseRestrictedSymbols("mes MNQ，clz6")))
+        val open = ExposureEffect(0, 100, false)
+        for (code in listOf("@MES", "MESH7", "MESZ26", "MESM2027", "@MNQ", "MNQH7", "CLZ6"))
+            assertNotNull(limits.refusal(buy.copy(symbol = code), open), code)
+        for (code in listOf("ESZ6", "@CL", "CLH7", "MCLZ6", "MNQX"))
+            assertNull(limits.refusal(buy.copy(symbol = code), open), code)
+        assertNotNull(limits.refusal(buy.copy(symbol = "CLZ6", sourceSymbol = "@CL"), open))
+        assertNull(limits.refusal(buy.copy(symbol = "CLH7", sourceSymbol = "@CL"), open))
+        assertNull(limits.refusal(buy, ExposureEffect(100, 0, true)))
+    }
+
     @Test fun aBlockedSymbolTakesExitsAndSaysWhyAReductionBesideOthersIsNone() {
         val blocked = AccountOrderLimits(blockedSymbols = setOf("MES"))
         assertNull(blocked.refusal(buy, ExposureEffect(300, 300, true)))

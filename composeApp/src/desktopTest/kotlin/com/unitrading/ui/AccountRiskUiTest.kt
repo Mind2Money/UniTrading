@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -493,7 +494,10 @@ class AccountRiskUiTest {
         val risk = AccountRiskController(MemorySnapshotStore())
         setContent { TradingTheme { AccountOrderLimitSettings(risk, broker, broker.accounts.first(), busy = false) } }
         onNodeWithTag("edit-account-order-limits").performClick()
-        onNodeWithText("最大持仓（张，留空不限）", useUnmergedTree = true).assertExists()
+        onNodeWithTag("account-max-lots").assertContentDescriptionEquals("最大持仓")
+        val inLimit = hasAnyAncestor(hasTestTag("account-max-lots"))
+        onNode(hasText("张") and inLimit, useUnmergedTree = true).assertExists()
+        onNode(hasText("留空不限") and inLimit, useUnmergedTree = true).assertExists()
         onNodeWithTag("account-max-lots").performTextInput("2.5")
         onNodeWithTag("save-account-order-limits").assertIsNotEnabled()
         onNodeWithTag("account-max-lots").performTextReplacement("3")
@@ -502,6 +506,41 @@ class AccountRiskUiTest {
         onNodeWithTag("edit-account-order-limits").assertTextContains("最大 3 张", substring = true)
         onNodeWithTag("edit-account-order-limits").performClick()
         assertEquals("3", onNodeWithTag("account-max-lots").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+    }
+
+    @Test fun symbolChipsAcceptListsKeepExplicitMonthsAndValidateBeforeSaving() = runDesktopComposeUiTest(width = 600, height = 810) {
+        val broker = RiskFixture()
+        val risk = AccountRiskController(MemorySnapshotStore())
+        val account = broker.accounts.first()
+        val initial = AccountOrderLimits(300, setOf("@MES"))
+        runBlocking { assertNull(risk.configureOrders(broker, account.id, initial)) }
+        setContent { CompositionLocalProvider(LocalDensity provides Density(1f, 1.1f)) {
+            TradingTheme { AccountOrderLimitSettings(risk, broker, account, busy = false) }
+        } }
+        val open = onNodeWithTag("edit-account-order-limits")
+        val field = onNodeWithTag("account-blocked-symbols")
+        val save = onNodeWithTag("save-account-order-limits")
+        open.performClick()
+        field.performScrollTo().performTextInput("mes MNQ，mnq\nMESZ6")
+        onNodeWithTag("account-blocked-roots").assert(hasAnyDescendant(hasText("MNQ")))
+        onNodeWithTag("account-blocked-contracts").assert(hasAnyDescendant(hasText("MESZ6")))
+        onNodeWithTag("account-blocked-remove-MES").assertDoesNotExist()
+        onNodeWithTag("account-blocked-remove-@MES").performScrollTo().performClick()
+        field.performTextReplacement("MCL")
+        field.performKeyInput { pressKey(Key.Enter) }
+        onNodeWithTag("account-blocked-remove-MCL").assertExists()
+        field.performTextReplacement("bad!")
+        save.assertIsNotEnabled()
+        field.performTextReplacement("CLH7")
+        assertEquals(initial, risk.rule(broker, account.id).orderLimits)
+        save.assertIsEnabled().performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("account-order-limits-editor").fetchSemanticsNodes().isEmpty() }
+        val expected = AccountOrderLimits(300, setOf("MNQ", "MESZ6", "MCL", "CLH7"))
+        assertEquals(expected, risk.rule(broker, account.id).orderLimits)
+        open.performClick()
+        onNodeWithTag("account-blocked-remove-CLH7").performScrollTo().performClick()
+        onNodeWithTag("cancel-account-order-limits").performClick()
+        assertEquals(expected, risk.rule(broker, account.id).orderLimits)
     }
 
     @Test fun theCapReadsInWholeContractsBeforeAndAfterTheContractsArrive() = runDesktopComposeUiTest(width = 450, height = 850) {
@@ -515,9 +554,11 @@ class AccountRiskUiTest {
         onNodeWithTag("edit-account-order-limits").assertTextContains("最大 3 张", substring = true).performClick()
         val field = onNodeWithTag("account-max-lots")
         assertEquals("3", field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
-        onNodeWithText("最大持仓（张，留空不限）", useUnmergedTree = true).assertExists()
+        field.assertContentDescriptionEquals("最大持仓")
+        onNode(hasText("张") and hasAnyAncestor(hasTestTag("account-max-lots")), useUnmergedTree = true).assertExists()
         runOnIdle { broker.catalog.value = BrokerCatalog(broker.source.instruments, broker.accounts) }
-        onNodeWithText("最大持仓（张，留空不限）", useUnmergedTree = true).assertExists()
+        field.assertContentDescriptionEquals("最大持仓")
+        onNode(hasText("张") and hasAnyAncestor(hasTestTag("account-max-lots")), useUnmergedTree = true).assertExists()
         field.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Error))
         onNodeWithTag("save-account-order-limits").assertIsEnabled().performClick()
         waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("account-order-limits-editor").fetchSemanticsNodes().isEmpty() }

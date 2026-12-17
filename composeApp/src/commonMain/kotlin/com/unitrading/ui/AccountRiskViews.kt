@@ -2,14 +2,12 @@ package com.unitrading.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.*
 import com.unitrading.broker.*
@@ -19,6 +17,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun AccountRiskSettings(
     controller: AccountRiskController, plugin: BrokerPlugin, account: AccountInfo, busy: Boolean,
+    navigation: SettingsNavigation = remember(plugin, account.id) { SettingsNavigation() },
 ) {
     val rules by controller.rules.collectAsState()
     val unreadable by controller.storageUnreadable.collectAsState()
@@ -31,7 +30,7 @@ internal fun AccountRiskSettings(
             delay(1_000)
         }
     }
-    var open by remember(plugin.descriptor.id, account.id) { mutableStateOf(false) }
+    val open = navigation.detail == SettingsDetail.RISK
     val detail = when {
         unreadable -> "本机风控记录无法读取"
         !supported -> PNL_LOCK_UNSUPPORTED + if (rule.limits != null) "；已保存的规则不生效，可在此停用" else ""
@@ -43,9 +42,10 @@ internal fun AccountRiskSettings(
         else -> "未启用"
     }
     // Without the broker's day P&L and trading day there is nothing to set up; a rule left by an older file can still be cleared.
-    SettingsRow("交易锁定", detail, AppIcons.Key, "edit-account-risk", { open = true },
-        enabled = !busy && !unreadable && (supported || rule.limits != null), navigates = true)
-    if (open) AccountRiskDialog(plugin, account, rule, frozen, supported, { open = false }) { limits, freeze ->
+    if (!open) RiskSettingRow("交易锁定", detail, AppIcons.Key, "edit-account-risk", { navigation.detail = SettingsDetail.RISK },
+        enabled = !busy && !unreadable && (supported || rule.limits != null),
+        summary = "设置当日亏损上限、盈利目标和触发操作", active = rule.limits != null, unavailable = unreadable || !supported, frozen = frozen)
+    if (open) AccountRiskDialog(plugin, account, rule, frozen, supported, navigation, navigation::finish) { limits, freeze ->
         controller.configure(plugin, account.id, limits, freeze)
     }
 }
@@ -53,7 +53,7 @@ internal fun AccountRiskSettings(
 @Composable
 private fun AccountRiskDialog(
     plugin: BrokerPlugin, account: AccountInfo, rule: AccountRiskRule, frozen: Boolean, supported: Boolean,
-    onDismiss: () -> Unit, onSave: suspend (RiskLimits?, RiskFreeze?) -> String?,
+    navigation: SettingsNavigation, onDismiss: () -> Unit, onSave: suspend (RiskLimits?, RiskFreeze?) -> String?,
 ) {
     val scope = rememberCoroutineScope()
     val type = MaterialTheme.typography
@@ -96,40 +96,43 @@ private fun AccountRiskDialog(
             confirm = true
         } else save(value, null)
     }
-    FormDialog("交易锁定", "保存", editable && limits != null, { requestSave(false) }, onDismiss,
+    SettingsForm(navigation, "交易锁定", editable && limits != null, { requestSave(false) },
         "risk-editor", "cancel-risk-settings", "save-risk-settings", dismissEnabled = !saving || fetchingDay) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("$accountName · ${account.id}", style = type.titleSmall)
-            Text("使用券商当日总盈亏。触发后本应用暂停开仓、加仓和放宽止损；仍可平仓、撤单、收紧止损或挂减仓单。", style = type.bodyMedium, color = muted)
+            RiskIntro(accountName, account, LocalAccountAliases.current.login(plugin.descriptor),
+                "使用券商当日总盈亏。触发后本应用暂停开仓、加仓和放宽止损；仍可平仓、撤单、收紧止损或挂减仓单。")
             if (!supported) Text("$PNL_LOCK_UNSUPPORTED。已保存的规则不生效，可以停用。", style = type.bodySmall, color = scheme.error)
-            OutlinedTextField(loss, { loss = it }, Modifier.fillMaxWidth().testTag("risk-loss"),
-                label = { Text("亏损上限（${account.currency}）") }, singleLine = true, enabled = editable,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                isError = loss.isNotBlank() && parsedLoss == null)
-            OutlinedTextField(profit, { profit = it }, Modifier.fillMaxWidth().testTag("risk-profit"),
-                label = { Text("盈利目标（${account.currency}）") }, singleLine = true, enabled = editable,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                isError = profit.isNotBlank() && parsedProfit == null)
-            Text("触发后", style = type.labelLarge, color = scheme.primary)
-            SegmentedChoice(listOf(RiskAction.LOCK, RiskAction.FLATTEN), action, { if (it == RiskAction.LOCK) "只锁定" else "平仓并锁定" },
-                { if (it == RiskAction.LOCK) "risk-action-lock" else "risk-action-flatten" }, { action = it }, Modifier.fillMaxWidth(), enabled = editable)
-            Text(if (action == RiskAction.LOCK) "保留券商已有挂单和持仓。"
-                else "先撤会开仓、加仓或反手的挂单，再请求平仓并核对结果；止损等减仓单由应用保留到平仓确认后再撤。" +
-                    "Tradovate 的平仓请求本身也会撤掉该合约的挂单，平仓失败后请到券商核对止损。",
-                style = type.bodySmall, color = muted)
-            Text("冻结", style = type.labelLarge, color = scheme.primary)
-            SegmentedChoice(listOf(RiskFreeze.DAY, RiskFreeze.WEEK), freeze, { if (it == RiskFreeze.DAY) "当日" else "当周" },
-                { if (it == RiskFreeze.DAY) "risk-freeze-day" else "risk-freeze-week" }, { freeze = it }, Modifier.fillMaxWidth(), enabled = editable)
-            if (frozen) Text("已冻结：券商交易日到 ${rule.frozenUntil} 之前无法修改或停用。", style = type.bodySmall, color = muted)
-            else OutlinedButton({ requestSave(true) }, Modifier.fillMaxWidth().testTag("freeze-risk-settings"), enabled = editable && limits?.loss != null) {
-                Text(if (freeze == RiskFreeze.DAY) "冻结到下一交易日" else "冻结到下周一")
+            RiskGroup("当日盈亏阈值", AppIcons.TrendingUp) {
+                RiskPair({
+                    RiskField(loss, { loss = it }, "risk-loss", "亏损上限", account.currency, editable,
+                        loss.isNotBlank() && parsedLoss == null, accent = TradingColors.Loss)
+                }, {
+                    RiskField(profit, { profit = it }, "risk-profit", "盈利目标", account.currency, editable,
+                        profit.isNotBlank() && parsedProfit == null, accent = TradingColors.Profit)
+                })
             }
-            if (fetchingDay) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text("正在向券商获取交易日…", Modifier.testTag("risk-fetching-day"), style = type.bodySmall)
+            RiskGroup("触发后", AppIcons.Bolt, phoneTitle = true) {
+                SegmentedChoice(listOf(RiskAction.LOCK, RiskAction.FLATTEN), action, { if (it == RiskAction.LOCK) "只锁定" else "平仓并锁定" },
+                    { if (it == RiskAction.LOCK) "risk-action-lock" else "risk-action-flatten" }, { action = it }, Modifier.fillMaxWidth(), enabled = editable)
+                Text(if (action == RiskAction.LOCK) "保留券商已有挂单和持仓。"
+                    else "先撤会开仓、加仓或反手的挂单，再请求平仓并核对结果；止损等减仓单由应用保留到平仓确认后再撤。" +
+                        "Tradovate 的平仓请求本身也会撤掉该合约的挂单，平仓失败后请到券商核对止损。",
+                    style = type.bodySmall, color = muted)
             }
-            Text("按券商交易日计算。冻结前必须设置亏损上限，并且已收到券商的交易日数据。", style = type.bodySmall, color = muted)
+            RiskGroup("冻结", AppIcons.Lock, phoneTitle = true) {
+                SegmentedChoice(listOf(RiskFreeze.DAY, RiskFreeze.WEEK), freeze, { if (it == RiskFreeze.DAY) "当日" else "当周" },
+                    { if (it == RiskFreeze.DAY) "risk-freeze-day" else "risk-freeze-week" }, { freeze = it }, Modifier.fillMaxWidth(), enabled = editable)
+                if (frozen) Text("已冻结：券商交易日到 ${rule.frozenUntil} 之前无法修改或停用。", style = type.bodySmall, color = muted)
+                else OutlinedButton({ requestSave(true) }, Modifier.fillMaxWidth().testTag("freeze-risk-settings"), enabled = editable && limits?.loss != null) {
+                    Text(if (freeze == RiskFreeze.DAY) "冻结到下一交易日" else "冻结到下周一")
+                }
+                if (fetchingDay) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("正在向券商获取交易日…", Modifier.testTag("risk-fetching-day"), style = type.bodySmall)
+                }
+                Text("按券商交易日计算。冻结前必须设置亏损上限，并且已收到券商的交易日数据。", style = type.bodySmall, color = muted)
+            }
             Text("仅在应用运行且连接有效时监控。其他客户端仍可下单。", style = type.bodySmall, color = muted)
             if (rule.limits != null && !frozen && !saving) TextButton({ save(null, null) }, Modifier.testTag("disable-risk-settings"),
                 colors = ButtonDefaults.textButtonColors(contentColor = scheme.error)) { Text("停用规则") }
@@ -167,7 +170,8 @@ private fun AccountRiskDialog(
 
 /** Shown while the saved risk rules cannot be read: the way on is to start over with none, which the user has to confirm. */
 @Composable
-internal fun AccountRiskRecovery(controller: AccountRiskController, busy: Boolean) {
+internal fun AccountRiskRecovery(controller: AccountRiskController, busy: Boolean,
+) {
     val unreadable by controller.storageUnreadable.collectAsState()
     val scope = rememberCoroutineScope()
     var confirm by remember { mutableStateOf(false) }

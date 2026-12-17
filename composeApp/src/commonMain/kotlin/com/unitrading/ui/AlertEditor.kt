@@ -107,18 +107,7 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
                             AlertInput("区间上限", "alert-upper", upper, Modifier.weight(1f), numeric = true) { upper = it }
                         }
                     } else {
-                        AlertInput("目标价格", "alert-price", price, numeric = true, trailing = {
-                            val value = parseFixed(price, rule.decimals)
-                            listOf(false, true).forEach { up ->
-                                val valid = value != null && if (up) value <= Long.MAX_VALUE - rule.tick else value >= Long.MIN_VALUE + rule.tick
-                                val tag = if (up) "alert-price-plus" else "alert-price-minus"
-                                IconButton({
-                                    if (value != null && valid) price = formatFixed(if (up) value + rule.tick else value - rule.tick, rule.decimals)
-                                }, Modifier.size(34.dp).testTag(tag), enabled = valid) {
-                                    Icon(if (up) AppIcons.Add else AppIcons.Remove, if (up) "增加一个最小跳动" else "减少一个最小跳动", Modifier.size(17.dp))
-                                }
-                            }
-                        }) { price = it }
+                        AlertPriceInput("alert-price", price, rule.decimals, rule.tick) { price = it }
                     }
                 } else {
                     Column(Modifier.fillMaxWidth().background(alertFill, AlertShape).padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {

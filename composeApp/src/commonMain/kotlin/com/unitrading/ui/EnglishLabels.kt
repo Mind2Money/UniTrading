@@ -82,6 +82,89 @@ private val english by lazy {
 
 private fun populate(addLabels: (String) -> Unit) {
     addLabels("""
+启用快捷键|Enable hotkeys
+自定义快捷键|Custom hotkeys
+键盘快捷键|Keyboard shortcuts
+恢复默认快捷键|Restore default shortcuts
+下单、持仓、数量预设与图表定位|Orders, positions, quantity presets and chart navigation
+仅图表获得焦点时响应|Hotkeys work only when the chart has focus
+开仓单不带止损止盈|Entry orders do not include SL/TP
+已跳过常规交易确认|Regular trade confirmations are off
+下单前需要确认|Orders require confirmation
+仅图表获得焦点时响应。按风险计算手数时，开仓快捷键只打开下单栏，需先填写止损价。|Hotkeys work only when the chart has focus. With risk-based sizing, entry hotkeys open the order panel so you can enter a stop price first.
+点击图表启用自定义快捷键|Focus the chart to use your hotkeys
+按风险计算数量|Risk-based sizing
+搜索动作或快捷键|Search actions or keys
+设置快捷键|Set hotkey
+清除快捷键|Clear hotkey
+请按键…|Press keys…
+会下单|Places an order
+没有匹配的动作|No matching actions
+快捷键已占用|Already assigned
+不支持此按键|Unsupported key
+图表快捷键|Chart shortcut
+绘图快捷键|Drawing shortcut
+系统或编辑快捷键|System or editing shortcut
+按下组合键，Esc 取消，Backspace 清除。|Press a shortcut. Esc cancels and Backspace clears it.
+预设数量必须大于零，最多两位小数。|Enter a positive quantity with up to two decimal places.
+快捷键已关闭。保存后可在交易设置中开启。|Hotkeys are off. Enable them in Trading after saving.
+仅图表获得焦点时响应。点击按键可重新绑定。|Hotkeys work on a focused chart. Click a key to change it.
+按下单面板的数量市价买入当前合约。|Buy the current contract at market using the order panel quantity.
+按下单面板的数量市价卖出当前合约。|Sell the current contract at market using the order panel quantity.
+买一挂买|Join bid
+卖一挂卖|Join ask
+按当前最优买价提交限价买单。|Place a buy limit at the current best bid.
+按当前最优卖价提交限价卖单。|Place a sell limit at the current best ask.
+反手|Reverse position
+用反向市价单将当前净持仓反转为同等数量，需确认。|Reverse the net position at market for the same size. Requires confirmation.
+平掉当前持仓|Close position
+确认平仓后，核对并撤销仍在挂单中的关联止损和止盈。|After the close is confirmed, check and cancel any remaining linked stops and targets.
+尚未确认平仓|The close is unconfirmed
+保护单撤销未确认|Cancellation of protection is unconfirmed
+限价单状态未确认|The limit order status is unconfirmed
+请核对持仓及止损止盈单|Check your position, stops and targets
+勿重复下单|Do not resubmit the order
+存在无法确认归属的挂单|Some working orders could not be matched
+请核对止损止盈单|Check your stops and targets
+已确认平仓|Position closed
+关联止损止盈单已清除|No linked stops or targets remain
+撤销全部挂单|Cancel all orders
+撤销当前子账户的所有挂单，包含保护单，需确认。|Cancel all working orders in this subaccount, including protection. Requires confirmation.
+全部平仓并撤单|Flatten all
+平掉当前子账户的所有持仓并撤单，需确认。|Close all positions and cancel all orders in this subaccount. Requires confirmation.
+止损移至保本|Break even
+按开仓均价推保本。均价不在整跳时，多仓向上、空仓向下取整。保留止盈，不含费用和滑点。|Move the stop to the average entry, rounding up for longs and down for shorts to a valid tick. Keeps the target. Excludes fees and slippage.
+无法计算保本价，请检查合约价格和最小跳动。|Cannot calculate break-even. Check the contract price and tick size.
+止损已在保本价。|The stop is already at break-even.
+数量 +1|Contract size +1
+数量 −1|Contract size −1
+将下单数量增加一个最小步长。|Increase the order quantity by one step.
+将下单数量减少一个最小步长。|Decrease the order quantity by one step.
+预设数量 1|Quantity preset 1
+预设数量 2|Quantity preset 2
+预设数量 3|Quantity preset 3
+预设数量 4|Quantity preset 4
+填入预设下单数量。|Apply this quantity to the order panel.
+回到最新 K 线|Center on last price
+滚动到最新一根 K 线，保留当前缩放比例。|Return to the latest bar and keep the current zoom.
+挂单或账户已更新，已停止撤单，请核对剩余挂单。|The order list or account changed. Cancellation stopped. Check the remaining orders.
+已提交撤单请求，请核对挂单状态。|Cancellation submitted. Check the order status.
+持仓或挂单已变化，请重新确认反手。|Positions or orders changed. Review the reversal again.
+当前按风险自动计算数量。|Quantity is determined by risk sizing.
+数量超出可用范围或不符合合约步长。|Quantity is out of range or off the contract increment.
+当前账户未就绪或为只读。|Account is unavailable or read-only.
+当前账户不支持此订单类型。|This account does not support this order type.
+暂无有效买卖报价。|No valid bid and ask available.
+当前子账户没有挂单。|No working orders in this subaccount.
+当前子账户没有持仓或挂单。|No positions or working orders in this subaccount.
+当前合约没有唯一持仓，请先选择仓位。|Select an open position in the current contract first.
+当前持仓不支持修改止损。|The stop on this position cannot be edited.
+反手需要净持仓、手动数量且当前合约没有挂单或保护单，请检查下单限额。|Reversal requires a net position, manual sizing and no working or protective orders for this contract. Check the order limit.
+确认反手 · 按双倍持仓量下单|Confirm reversal · Order size is twice the position
+挂单数量|Working orders
+包含所有品种的保护单，撤销后持仓可能失去止损或止盈。|This includes protective orders on all contracts. Open positions may lose their stops and profit targets.
+""")
+    addLabels("""
 0分钟|0 minutes
 10r 表示 10 个最小价格跳动|10r means 10 ticks
 ABCD形态|ABCD pattern
@@ -422,7 +505,6 @@ s/步|s/step
 价值区|Value area
 价值区域 70|Value area 70
 价格|Price
-价格操作按钮|Price action buttons
 价格标签|Price label
 价格笔记|Price note
 价格线|Price line
@@ -661,7 +743,11 @@ s/步|s/step
 包括确认后在执行前进入券商快照的订单|Includes orders received before execution
 北京时间|Beijing time
 北京时间冬令时 07:00 至次日 05:59|Beijing winter 07:00–05:59 next day
-匹配月份的实时 Bid/Ask 不可用或已过期|Live bid/ask for this month is unavailable or stale
+匹配月份的行情订阅尚未确认，请刷新行情|Monthly contract quote subscription pending. Refresh market data.
+匹配月份的实时行情权限未确认，请刷新行情|Live data for the matched contract is unconfirmed. Refresh market data.
+正在等待匹配月份的双边报价|Waiting for both bid and ask on the matched contract
+报价时间领先本机超过 5 秒，请同步系统时间|Quote over 5 seconds ahead of this device. Sync the system clock.
+买价或卖价超过 15 秒未更新，请检查行情连接和系统时间|Bid or ask over 15 seconds old. Check the data feed and system clock.
 区间|Range
 十字线|Crosshair
 单击|Click
@@ -881,6 +967,52 @@ s/步|s/step
 图表时区|Chart time zone
 图表时段设置无效|Invalid session settings
 图表标签页|Chart tabs
+仓位与风险|Position and risk
+风险 %|Risk %
+快速选择时间周期|Timeframe presets
+标签与线条|Labels and lines
+标签与线条颜色|Label and line colors
+参考价标签|Reference price label
+保存失败，请重试|Could not save. Try again.
+手动汇率|Manual FX rate
+进场价格|Entry price
+杠杆|Leverage
+数量精度|Quantity precision
+止盈水平|Take profit
+止损水平|Stop loss
+预计数量|Est. quantity
+留空按风险计算手数。手动手数和杠杆只限制最大数量。|Leave lots blank for risk-based sizing. Manual lots and leverage only cap the size.
+进场价格须大于零并符合最小跳动|Enter a positive price aligned to the tick size
+检查账户、手数、风险和价格。止盈止损须符合方向和最小跳动。|Check account, size, risk and prices. Use valid ticks and place the target and stop on the correct sides.
+超出合约手数范围|Outside contract size limits
+目标颜色|Target color
+止损颜色|Stop color
+文本|Text
+信息|Info
+统计数据|Statistics
+精简统计模式|Compact statistics
+始终显示统计信息|Always show statistics
+TP 价格偏移|TP price offset
+TP 百分比偏移|TP percent offset
+TP tick 偏移|TP tick offset
+TP 金额|Balance at TP
+TP 盈亏|TP P/L
+开仓 / 平仓损益|Open / closed P/L
+风险 / 回报比|Risk/reward ratio
+SL 价格偏移|SL price offset
+SL 百分比偏移|SL percent offset
+SL tick 偏移|SL tick offset
+SL 金额|Balance at SL
+SL 盈亏|SL P/L
+我的模板|My templates
+无指标|No indicators
+覆盖|Replace
+确认覆盖|Confirm
+同名模板将被替换，再次确认后保存。|Confirm to replace the existing template.
+输入名称，保存当前图表配置|Enter a name to save this chart setup
+确认删除此模板？|Delete this template?
+无|None
+保存指标和价格轴设置，不包含订单、账户或绘图。|Saves indicators and price scale settings. Excludes orders, accounts and drawings.
 图表模板|Chart templates
 图表模板保存失败|Cannot save template
 图表模板无法读取|Cannot read chart templates
@@ -917,7 +1049,9 @@ s/步|s/step
 在输入框里打字不会下单|Typing in fields does not submit orders
 在输入框里打字不会触发|Typing in fields does not trigger hotkeys
 在这些周期上显示|Show on these intervals
-地区时区（按当地规则）|Regional time zones
+地区时区|Regional time zones
+按当地规则自动调整夏令时|Follows local daylight saving rules
+全年保持相同偏移|Same offset year-round
 均价|Average
 坐标|Coordinates
 垂直线|Vertical line
@@ -1448,6 +1582,13 @@ s/步|s/step
 提交时按最新报价复核风险|Risk is checked at the latest price
 提交时按最新报价重算自动止损止盈|Cash-based SL/TP is recalculated on submission
 搜索|Search
+搜索城市或 UTC 偏移|Search cities or UTC offsets
+没有匹配的时区|No matching time zones
+恢复默认|Reset
+交易与盈亏|Trading and P&L
+搜索绘图或指标|Search drawings or indicators
+没有匹配的对象|No matching objects
+当前没有绘图或指标|No drawings or indicators yet
 搜索公司或系统|Search firm or system
 搜索失败|Search failed
 搜索指标|Search indicators
@@ -1513,7 +1654,7 @@ s/步|s/step
 数量无效|Invalid quantity
 数量等于持仓|Size equals position
 数量（|Quantity (
-整数 UTC 时区|UTC offsets
+固定 UTC 偏移|Fixed UTC offsets
 文件中没有 Pine 源码|No Pine source found
 文件中的 UTF-16 文本不完整|Incomplete UTF-16 text
 文件头或月度索引无效|Invalid header or month index
@@ -1629,7 +1770,7 @@ s/步|s/step
 日终|End of day
 日终追踪|EOD
 旧版本没有及时退出|Previous version did not exit
-时区保存失败|Time zone not saved
+时区保存失败，请重试。|Could not save the time zone. Try again.
 时钟显示回放推进到的历史时间|The clock shows historical replay time
 时间|Time
 时间 UTC|Time UTC
@@ -1836,7 +1977,6 @@ s/步|s/step
 柱值为差离线与信号线之差的两倍|Twice the difference between MACD and signal
 柱状图|Columns
 标注|Callout
-标签与线条  ›|Labels and lines  ›
 标签数|Tags
 校验中|Validating
 样式|Style
@@ -1896,7 +2036,6 @@ s/步|s/step
 止损等减仓单由应用保留到平仓确认后再撤|Keep protective exits until flat is confirmed
 止损线|Stop loss line
 止损距离小于合约允许的最小距离|Stop distance below minimum
-止损限价单（当前接口不支持）|Stop limit (unsupported by this connection)
 止损预览|Stop loss preview
 止损（Stop）和止盈（Limit）作为一组 OCO 提交|Submit stop loss and limit target as OCO
 止损／突破|Stop

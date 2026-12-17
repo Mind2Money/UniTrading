@@ -1,6 +1,6 @@
 package com.unitrading.chart.pine
 
-internal const val MAX_PINE_SOURCE_LENGTH = 131_072
+internal const val MAX_PINE_SOURCE_LENGTH = 262_144
 
 internal fun pineSignature(required: Int, vararg parameters: String) = PineSignature(required, parameters.toList())
 
@@ -143,7 +143,7 @@ internal sealed interface PineExpr {
     ) : PineExpr
 }
 
-private const val MAX_TOKENS = 32_768
+private const val MAX_TOKENS = 65_536
 private const val MAX_IDENTIFIER_LENGTH = 128
 private const val MAX_NUMBER_LENGTH = 128
 private const val MAX_PATH_LENGTH = 256

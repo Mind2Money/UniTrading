@@ -12,7 +12,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -26,7 +25,6 @@ import com.unitrading.app.IndicatorController
 import com.unitrading.broker.parseFixed
 import com.unitrading.chart.*
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
-import com.unitrading.chart.pine.PineInputSpec
 import com.unitrading.chart.pine.PineInputAnchor
 import com.unitrading.chart.pine.pineChineseSetting
 import com.unitrading.app.UiLanguage
@@ -49,8 +47,11 @@ internal data class IndicatorDraft(
     val lineStyles: Map<String, IndicatorLineStyle> = emptyMap(),
     val pineSource: String? = null,
     val pineInputs: Map<String, String> = emptyMap(),
+    val pineStyles: Map<Int, PineOutputStyle> = emptyMap(),
     val visibility: IndicatorVisibilityDraft = IndicatorVisibilityDraft(),
 ) {
+    fun reset() = from(IndicatorConfig(id, kind, visible = visible, pineSource = pineSource))
+
     fun parse(spec: IndicatorParam): Double? {
         val text = params[spec.key]?.trim() ?: return null
         val value = if (spec.integer) text.toIntOrNull()?.toDouble() else parseFixed(text, 2)?.let { it / 100.0 }
@@ -69,7 +70,7 @@ internal data class IndicatorDraft(
             formatParam(it.parse() ?: return null) to it.color.uppercase()
         } else emptyMap()
         val config = IndicatorConfig(id, kind, values, colors.mapValues { it.value.uppercase() }, visible, levels, guideColors, lineStyles,
-            pineSource = pineSource, pineInputs = pineInputs, visibility = visibility.value() ?: return null)
+            pineSource = pineSource, pineInputs = pineInputs, pineStyles = pineStyles, visibility = visibility.value() ?: return null)
         return config.takeIf { runCatching { it.validate() }.isSuccess }
     }
     companion object {
@@ -82,6 +83,7 @@ internal data class IndicatorDraft(
             config.lineStyles,
             pineSource = config.pineSource,
             pineInputs = config.pineInputs,
+            pineStyles = config.pineStyles,
             visibility = IndicatorVisibilityDraft.from(config.visibility),
         )
     }
@@ -110,7 +112,6 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
     var tab by remember(id) { mutableStateOf(IndicatorSettingsTab.INPUTS) }
     var editingColor by remember(id) { mutableStateOf<String?>(null) }
     var editingReferenceColor by remember(id) { mutableStateOf<Int?>(null) }
-    var editingPineColor by remember(id) { mutableStateOf<PineInputSpec?>(null) }
     val candidate = remember(draft) { draft.toConfig() }
     val saving = savePhase != null
     var nextAnchor by remember(id, initialAnchors) { mutableIntStateOf(0) }
@@ -156,53 +157,52 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
     // Keep the modal closed across the whole initial picking sequence.
     if (pickingAnchor || onPickAnchor != null && nextAnchor < initialAnchors.size) return
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        BoxWithConstraints(Modifier.fillMaxSize().imePadding().padding(8.dp), contentAlignment = Alignment.Center) {
-            val side = if (maxWidth < 520.dp) 14.dp else 24.dp
-            Surface(Modifier.widthIn(max = 680.dp).fillMaxWidth().heightIn(max = 820.dp).fillMaxHeight(.96f),
-                shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface) {
-                Column(Modifier.fillMaxSize().testTag("indicator-settings")) {
-                    Row(Modifier.fillMaxWidth().height(58.dp).padding(start = side, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("$title 设置", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        ActionIcon(AppIcons.Close, "关闭设置", "indicator-settings-close", enabled = !saving, onClick = dismiss)
+        val displayTitle = if (config.kind == IndicatorKind.PINE && LocalLanguage.current == UiLanguage.CHINESE)
+            pineChineseSetting(title) else title
+        val tabs = IndicatorSettingsTab.entries
+        ChartSettingsPanel("$displayTitle 设置", AppIcons.Tune, "indicator-settings", 680.dp, "indicator-settings-close", dismiss,
+            tabs.map { it.label }, tab.ordinal, { "indicator-settings-tab-" + tabs[it].name.lowercase() },
+            { tab = tabs[it] }, enabled = !saving, footer = {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    val defaults = remember(draft.id, draft.pineSource) { draft.reset() }
+                    TextButton({ update(defaults) }, Modifier.testTag("indicator-settings-reset"),
+                        contentPadding = PaddingValues(horizontal = 8.dp), enabled = !saving && draft != defaults) {
+                        Icon(AppIcons.RestartAlt, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("恢复默认", maxLines = 1)
                     }
-                    SecondaryTabRow(tab.ordinal, containerColor = MaterialTheme.colorScheme.surface) {
-                        for (item in IndicatorSettingsTab.entries) Tab(selected = item == tab, onClick = { tab = item },
-                            enabled = !saving, modifier = Modifier.testTag("indicator-settings-tab-${item.name.lowercase()}"),
-                            text = { Text(item.label) })
+                    Spacer(Modifier.weight(1f))
+                    TextButton(dismiss, Modifier.testTag("indicators-cancel"), enabled = !saving) { Text("取消") }
+                    Button(::save, Modifier.testTag("indicators-save"), shape = MaterialTheme.shapes.small,
+                        enabled = candidate != null && !saving && pineFailure == null) {
+                        Text(if (savePhase == IndicatorSavePhase.CHECKING_PINE) "校验中" else "保存")
                     }
-                    (pineFailure ?: error)?.let {
-                        Text(it, Modifier.fillMaxWidth().padding(horizontal = side, vertical = 6.dp)
-                            .testTag("indicator-pine-error").semantics { liveRegion = LiveRegionMode.Polite },
-                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    }
-                    val scroll = remember(tab) { ScrollState(0) }
-                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = side, vertical = 16.dp)) {
-                        if (tab == IndicatorSettingsTab.VISIBILITY) {
-                            IndicatorVisibilityEditor(draft.visibility, !saving) { update(draft.copy(visibility = it)) }
-                        } else if (draft.kind == IndicatorKind.PINE) {
-                            PineIndicatorEditor(index, draft.pineSource ?: DEFAULT_PINE_SOURCE, draft.pineInputs, pineFailure ?: error, saving,
-                                libraries = pineLibraries, compile = controller.pineLibrary::compileDraft,
-                                styleOnly = tab == IndicatorSettingsTab.STYLE,
-                                onSource = { update(draft.copy(pineSource = it, pineInputs = emptyMap())) },
-                                onInputs = { update(draft.copy(pineInputs = it)) },
-                                onPickColor = { if (!saving) editingPineColor = it },
-                                onPickAnchor = onPickAnchor?.let { choose -> { anchor ->
-                                    choose(anchor) { values -> if (values != null) update(draft.copy(pineInputs = draft.pineInputs + values)) }
-                                } })
-                        } else {
-                            IndicatorEditor(index, draft, tab, ::update, onPickColor = { if (!saving) editingColor = it },
-                                onPickReferenceColor = { if (!saving) editingReferenceColor = it })
-                        }
-                    }
-                    HorizontalDivider()
-                    Row(Modifier.fillMaxWidth().padding(horizontal = side, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                        OutlinedButton(dismiss, Modifier.testTag("indicators-cancel"), enabled = !saving) { Text("取消") }
-                        Button(::save, Modifier.testTag("indicators-save"),
-                            enabled = candidate != null && !saving && pineFailure == null) {
-                            Text(if (savePhase == IndicatorSavePhase.CHECKING_PINE) "校验中" else "保存")
-                        }
-                    }
+                }
+            }) { side ->
+            (pineFailure ?: error)?.let {
+                Text(it, Modifier.fillMaxWidth().padding(horizontal = side, vertical = 6.dp)
+                    .testTag("indicator-pine-error").semantics { liveRegion = LiveRegionMode.Polite },
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            val scroll = remember(tab) { ScrollState(0) }
+            Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll)
+                .padding(horizontal = side, vertical = 6.dp)) {
+                if (tab == IndicatorSettingsTab.VISIBILITY) {
+                    SettingsBlock { IndicatorVisibilityEditor(draft.visibility, !saving) { update(draft.copy(visibility = it)) } }
+                } else if (draft.kind == IndicatorKind.PINE) {
+                    PineIndicatorEditor(index, draft.pineSource ?: DEFAULT_PINE_SOURCE, draft.pineInputs, pineFailure ?: error, saving,
+                        libraries = pineLibraries, compile = controller.pineLibrary::compileDraft,
+                        styleOnly = tab == IndicatorSettingsTab.STYLE,
+                        styles = draft.pineStyles, onStyles = { update(draft.copy(pineStyles = it)) },
+                        onSource = { update(draft.copy(pineSource = it, pineInputs = emptyMap(), pineStyles = emptyMap())) },
+                        onInputs = { update(draft.copy(pineInputs = it)) },
+                        onPickAnchor = onPickAnchor?.let { choose -> { anchor ->
+                            choose(anchor) { values -> if (values != null) update(draft.copy(pineInputs = draft.pineInputs + values)) }
+                        } })
+                } else {
+                    IndicatorEditor(index, draft, tab, ::update, onPickColor = { if (!saving) editingColor = it },
+                        onPickReferenceColor = { if (!saving) editingReferenceColor = it })
                 }
             }
         }
@@ -220,14 +220,6 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
                     if (i == rowIndex) level.copy(color = colorHex(value)) else level
                 }))
                 editingReferenceColor = null
-            }
-        }
-        editingPineColor?.let { spec ->
-            val old = draft.pineInputs[spec.key] ?: spec.defaultValue
-            ColorPicker(spec.title, parseHexColor(old.take(7)) ?: TradingColors.Accent, { editingPineColor = null }) { value ->
-                val alpha = if (old.matches(Regex("#[0-9a-fA-F]{8}"))) old.takeLast(2) else ""
-                update(draft.copy(pineInputs = draft.pineInputs + (spec.key to (colorHex(value) + alpha))))
-                editingPineColor = null
             }
         }
     }
@@ -248,12 +240,14 @@ private fun IndicatorEditor(
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().testTag("indicator-$index"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (tab == IndicatorSettingsTab.INPUTS) {
-            FlowRow(Modifier.padding(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                draft.kind.params.forEach { spec ->
-                    OutlinedTextField(draft.params[spec.key] ?: "", { onChange(draft.copy(params = draft.params + (spec.key to it))) },
-                        Modifier.width(140.dp).testTag("indicator-param-$index-${spec.key}"), label = { Text(spec.label) }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = if (spec.integer) KeyboardType.Number else KeyboardType.Decimal),
-                        isError = draft.parse(spec) == null, supportingText = { Text("${formatParam(spec.min)}–${formatParam(spec.max)}") })
+            if (draft.kind.params.isNotEmpty()) SettingsBlock {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    draft.kind.params.forEach { spec ->
+                        OutlinedTextField(draft.params[spec.key] ?: "", { onChange(draft.copy(params = draft.params + (spec.key to it))) },
+                            Modifier.width(140.dp).testTag("indicator-param-$index-${spec.key}"), label = { Text(spec.label) }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = if (spec.integer) KeyboardType.Number else KeyboardType.Decimal),
+                            isError = draft.parse(spec) == null, supportingText = { Text("${formatParam(spec.min)}–${formatParam(spec.max)}") })
+                    }
                 }
             }
             if (draft.kind.params.isEmpty() && draft.kind !in setOf(IndicatorKind.VWAP, IndicatorKind.VOLUME))
@@ -261,7 +255,7 @@ private fun IndicatorEditor(
         } else {
             draft.kind.lines.filterNot { it.histogram }.forEach { line ->
                 val lineStyle = draft.lineStyles[line.name] ?: IndicatorLineStyle()
-                Column(Modifier.fillMaxWidth().padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsBlock {
                     val lineTitle = if (LocalLanguage.current == UiLanguage.ENGLISH) line.name else pineChineseSetting(line.name)
                     ColorField("${lineTitle}颜色", draft.colors[line.name] ?: "", draft.colorValid(line.name), "选择${lineTitle}颜色",
                         "indicator-color-$index-${line.name}", Modifier.fillMaxWidth(), { onPickColor(line.name) },

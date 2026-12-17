@@ -163,7 +163,7 @@ internal val replayGuideSteps = listOf(
         "时钟显示回放推进到的历史时间。分屏图表共用这个时间。",
         listOf(GuideTarget.REPLAY_CLOCK)),
     GuideStep("播放和单步",
-        "点播放或暂停控制自动推进，点右侧箭头按当前步长推进一次。",
+        "点播放或暂停控制自动推进。点击右侧箭头或按空格键，按当前步长推进一次。",
         listOf(GuideTarget.REPLAY_PLAY, GuideTarget.REPLAY_CONTROLS)),
     GuideStep("速度和步长",
         "倍速控制自动推进的快慢，步长控制每次推进多少历史时间。回放控制栏也可收起或浮动。",

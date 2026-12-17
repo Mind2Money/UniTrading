@@ -3,28 +3,34 @@ package com.unitrading.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.*
+import com.unitrading.ui.LocalizedText as Text
 import kotlinx.coroutines.launch
 
 fun TradingPalette.color(role: ThemeColor): Color = when (role) {
@@ -34,93 +40,214 @@ fun TradingPalette.color(role: ThemeColor): Color = when (role) {
 }
 fun colorHex(color: Color) = "#" + (color.toArgb().toLong() and 0xFFFFFF).toString(16).padStart(6, '0').uppercase()
 
-/** Colours by what they paint, so a role is found by where it shows up. */
 private val themeColorGroups = listOf(
+    "图表" to listOf(ThemeColor.CHART, ThemeColor.GRID, ThemeColor.RISE, ThemeColor.FALL),
+    "K 线" to listOf(ThemeColor.UP, ThemeColor.DOWN, ThemeColor.UP_BORDER, ThemeColor.DOWN_BORDER, ThemeColor.UP_WICK, ThemeColor.DOWN_WICK),
     "界面" to listOf(ThemeColor.PAGE, ThemeColor.SURFACE, ThemeColor.TEXT, ThemeColor.MUTED, ThemeColor.ACCENT),
-    "图表" to listOf(ThemeColor.CHART, ThemeColor.GRID, ThemeColor.RISE, ThemeColor.FALL, ThemeColor.UP, ThemeColor.DOWN, ThemeColor.UP_BORDER, ThemeColor.DOWN_BORDER, ThemeColor.UP_WICK, ThemeColor.DOWN_WICK, ThemeColor.STOP, ThemeColor.TARGET),
-    "盈亏数字" to listOf(ThemeColor.PROFIT, ThemeColor.LOSS),
+    "交易与盈亏" to listOf(ThemeColor.STOP, ThemeColor.TARGET, ThemeColor.PROFIT, ThemeColor.LOSS),
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+/** The welcome screen has no settings host. It uses the same editor in a single window. */
 @Composable
 internal fun ThemeSettingsDialog(controller: ThemeController, onDismiss: () -> Unit) {
-    val saved by controller.settings.collectAsState()
-    var draft by remember { mutableStateOf(saved) }
-    val error by controller.error.collectAsState()
-    val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    var editingColor by remember { mutableStateOf<ThemeColor?>(null) }
-    val valid = runCatching { draft.validate() }.isSuccess
-    TradingTheme(draft.copy(colors = draft.colors.filterValues { it.matches(Regex("#[0-9a-fA-F]{6}")) })) {
-        val colors = TradingColors
-        val type = MaterialTheme.typography
-        FormDialog("外观与主题", "保存", valid && !busy, {
-            scope.launch { busy = true; try { if (controller.apply(draft)) onDismiss() } finally { busy = false } }
-        }, onDismiss, "theme-settings", "theme-cancel", "theme-save", dismissEnabled = !busy) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("预览配色，保存后应用到所有页面。", style = type.bodyMedium, color = colors.Muted)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ThemePreset.entries.forEach { preset ->
-                        FilterChip(draft.preset == preset, { draft = ThemeSettings(preset).withIndependentCandleParts() }, label = { Text(preset.label) },
-                            modifier = Modifier.testTag("theme-${preset.name}"))
-                    }
-                }
-                Column(Modifier.fillMaxWidth().background(colors.Shell, MaterialTheme.shapes.medium).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Canvas(Modifier.fillMaxWidth().height(88.dp).background(colors.Chart, MaterialTheme.shapes.small)) {
-                        for (i in 1..3) drawLine(colors.Grid, Offset(0f, size.height * i / 4), Offset(size.width, size.height * i / 4))
-                        val body = 8.dp.toPx()
-                        for (i in 1..7) {
-                            val x = size.width * i / 8
-                            val y = size.height * (if (i % 2 == 0) .45f else .3f)
-                            val ink = if (i % 2 == 0) colors.DownBody else colors.UpBody
-                            val up = i % 2 != 0
-                            drawLine(if (up) colors.UpWick else colors.DownWick, Offset(x, y - 8.dp.toPx()), Offset(x, y + 28.dp.toPx()), 1.5.dp.toPx())
-                            drawRect(ink, Offset(x - body / 2, y), Size(body, 18.dp.toPx()))
-                            drawRect(if (up) colors.UpBorder else colors.DownBorder, Offset(x - body / 2, y), Size(body, 18.dp.toPx()), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()))
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("+128.50", color = colors.Profit, style = type.titleSmall); Text("−64.25", color = colors.Loss, style = type.titleSmall)
-                    }
-                }
-                themeColorGroups.forEach { (title, roles) ->
-                    Text(title, color = MaterialTheme.colorScheme.primary, style = type.labelLarge)
-                    roles.forEach { role ->
-                        ColorRow(role.label, draft.colors[role.name] ?: colorHex(colors.color(role)), colors.color(role), "theme-color-${role.name}", { editingColor = role },
-                            { draft = draft.copy(colors = draft.colors + (role.name to it.uppercase())) })
-                    }
-                }
-                TextButton({ draft = ThemeSettings(draft.preset).withIndependentCandleParts() }, Modifier.testTag("theme-reset")) { Text("恢复此主题默认颜色") }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = type.bodySmall) }
-            }
-        }
-        editingColor?.let { role ->
-            ColorPicker(role.label, colors.color(role), { editingColor = null }) { value ->
-                draft = draft.copy(colors = draft.colors + (role.name to colorHex(value)))
-                editingColor = null
+    val navigation = remember { SettingsNavigation(onDismiss) }
+    Dialog(navigation::back, DialogProperties(usePlatformDefaultWidth = false)) {
+        BoxWithConstraints(contentAlignment = Alignment.Center) {
+            val full = maxWidth < 600.dp
+            Surface(Modifier.widthIn(max = 836.dp).fillMaxWidth().height(if (full) maxHeight else minOf(780.dp, maxHeight * .9f)),
+                shape = if (full) androidx.compose.ui.graphics.RectangleShape else MaterialTheme.shapes.large) {
+                DesktopPanelTheme { ThemeEditor(controller, navigation) }
             }
         }
     }
 }
 
-/** One colour role: swatch (opens the picker), name, and the hex value inline; an invalid value is flagged on its own row. */
 @Composable
-internal fun ColorRow(label: String, value: String, swatch: Color, tag: String, onPick: () -> Unit, onValue: (String) -> Unit) {
-    val language = LocalLanguage.current
-    val scheme = MaterialTheme.colorScheme
-    val valid = value.matches(Regex("#[0-9A-Fa-f]{6}"))
-    val style = MaterialTheme.typography.bodyMedium
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        IconButton(onPick, Modifier.semantics { contentDescription = language.render(if (label.endsWith("颜色")) "选择$label" else "选择${label}颜色") }) {
-            Box(Modifier.size(28.dp).background(swatch, CircleShape).border(1.dp, scheme.outline, CircleShape))
+internal fun ThemeEditor(controller: ThemeController, navigation: SettingsNavigation) {
+    val saved by controller.settings.collectAsState()
+    val error by controller.error.collectAsState()
+    val scope = rememberCoroutineScope()
+    var draft by remember(controller) { mutableStateOf(saved) }
+    var busy by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(ThemeColor.CHART) }
+    var expanded by remember { mutableStateOf(false) }
+    val dark = isSystemInDarkTheme()
+    val invalid = draft.colors.filterValues { !it.matches(hexPattern) }.keys
+    // Preview only the example. Even a white-on-white draft must leave the editor readable.
+    val preview = remember(draft, dark) { themePalette(draft.copy(colors = draft.colors - invalid), dark) }
+    val colors = TradingColors
+    val focus = LocalFocusManager.current
+    fun change(role: ThemeColor, hex: String?) {
+        if (!busy) draft = draft.copy(colors = if (hex == null) draft.colors - role.name else draft.colors + (role.name to hex))
+    }
+    fun reset(preset: ThemePreset) { draft = ThemeSettings(preset).withIndependentCandleParts() }
+    Box(Modifier.fillMaxSize().testTag("theme-settings")) {
+        SettingsPane("外观与主题", navigation, !busy, "theme-cancel", scroll = false, actions = {
+            ActionIcon(AppIcons.RestartAlt, "恢复此主题默认颜色", "theme-reset", enabled = !busy,
+                tint = colors.Muted, iconSize = 20.dp) { reset(draft.preset) }
+            SettingsSave("theme-save", invalid.isEmpty() && !busy) {
+                busy = true
+                scope.launch {
+                    try { if (controller.apply(draft)) navigation.finish() }
+                    finally { busy = false }
+                }
+            }
+        }) {
+            if (invalid.isNotEmpty() || error != null) Text(if (invalid.isNotEmpty()) "颜色须为 #RRGGBB" else error.orEmpty(),
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.Loss, style = MaterialTheme.typography.bodySmall)
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val wide = maxWidth >= 650.dp
+                val short = maxHeight < 420.dp
+                val compactPreview = maxHeight < 594.dp
+                val collapsePreview = maxHeight < 645.dp
+                val side = if (wide) 22.dp else 12.dp
+                val picker: @Composable () -> Unit = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (wide) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(18.dp).background(preview.color(selected), CircleShape)
+                                .border(1.dp, colors.Border, CircleShape))
+                            Text(selected.label, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.titleSmall)
+                            TextButton({ change(selected, null) }, Modifier.testTag("theme-reset-one"),
+                                enabled = !busy && selected.name in draft.colors) { Text("恢复默认") }
+                        }
+                        key(selected, draft.preset) {
+                            ColorControls(preview.color(selected), "theme") { change(selected, colorHex(it)) }
+                        }
+                    }
+                }
+                Column(Modifier.fillMaxSize()) {
+                    ThemePresets(draft.preset, !busy, Modifier.padding(horizontal = side, vertical = if (short) 4.dp else 12.dp)) {
+                        if (it != draft.preset) reset(it)
+                    }
+                    if (!wide && !short) ThemePreview(preview, compact = true, Modifier.padding(horizontal = side),
+                        focus = selected.takeIf { expanded && collapsePreview })
+                    Row(Modifier.weight(1f).fillMaxWidth()) {
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = side)
+                            .padding(bottom = 18.dp)) {
+                            themeColorGroups.forEach { (group, roles) ->
+                                Text(group, Modifier.padding(start = 10.dp, top = 14.dp, bottom = 5.dp),
+                                    style = MaterialTheme.typography.labelLarge, color = colors.Muted)
+                                roles.forEach { role ->
+                                    val active = role == selected && (wide || expanded)
+                                    val reveal = remember { BringIntoViewRequester() }
+                                    Column(Modifier.fillMaxWidth().bringIntoViewRequester(reveal)) {
+                                        ColorValueRow(role.label, draft.colors[role.name] ?: colorHex(preview.color(role)),
+                                            preview.color(role), "theme-color-${role.name}", active,
+                                            onPick = {
+                                                focus.clearFocus()
+                                                expanded = !active
+                                                selected = role
+                                            },
+                                            onFocus = {
+                                                if (selected != role) expanded = false
+                                                selected = role
+                                            },
+                                            onReset = if (!wide && active && role.name in draft.colors) ({ change(role, null) }) else null,
+                                            onValue = { change(role, it) })
+                                        if (!wide && active) {
+                                            Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 10.dp)) { picker() }
+                                            // Wait for the expanded row to be measured before scrolling it into view.
+                                            LaunchedEffect(role) {
+                                                withFrameNanos { }
+                                                reveal.bringIntoView()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (wide) {
+                            VerticalDivider(color = colors.Border)
+                            Column(Modifier.weight(1.1f).fillMaxHeight().verticalScroll(rememberScrollState())
+                                .padding(horizontal = side, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                ThemePreview(preview, compact = compactPreview)
+                                picker()
+                            }
+                        }
+                    }
+                }
+            }
         }
-        Text(label, Modifier.weight(1f), style = style, maxLines = 1)
-        BasicTextField(value, onValue, Modifier.width(96.dp).testTag(tag), singleLine = true, cursorBrush = SolidColor(scheme.primary),
-            textStyle = TextStyle(color = if (valid) scheme.onSurface else scheme.error, textAlign = TextAlign.End).merge(MaterialTheme.typography.labelLarge),
-            decorationBox = { inner ->
-                Box(Modifier.background(scheme.surfaceContainerHighest, MaterialTheme.shapes.small)
-                    .border(1.dp, if (valid) scheme.outlineVariant else scheme.error, MaterialTheme.shapes.small).padding(horizontal = 12.dp, vertical = 8.dp)) { inner() }
-            })
+    }
+}
+
+@Composable
+private fun ThemePresets(preset: ThemePreset, enabled: Boolean, modifier: Modifier, onSelect: (ThemePreset) -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val colors = TradingColors
+    Row(modifier.fillMaxWidth().selectableGroup().background(colors.Shell, MaterialTheme.shapes.medium).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        ThemePreset.entries.forEach { option ->
+            val chosen = option == preset
+            val tokens = remember(option, dark) { themePalette(ThemeSettings(option), dark) }
+            val shape = MaterialTheme.shapes.small
+            BoxWithConstraints(Modifier.weight(1f).heightIn(min = if (desktopPanel) 36.dp else 44.dp).clip(shape)
+                .background(if (chosen) colors.Surface else Color.Transparent)
+                .then(if (chosen) Modifier.border(1.dp, colors.Accent.copy(alpha = .55f), shape) else Modifier)
+                .testTag("theme-${option.name}").selectable(chosen, enabled, Role.RadioButton) { onSelect(option) },
+                contentAlignment = Alignment.Center) {
+                val wide = maxWidth >= 104.dp
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (wide) Canvas(Modifier.size(16.dp).clip(CircleShape).background(tokens.Chart)
+                        .border(1.dp, colors.Border, CircleShape)) {
+                        drawArc(tokens.Key, 45f, 180f, true)
+                    }
+                    Text(option.label, color = if (chosen) colors.Accent else colors.Muted,
+                        style = if (wide) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+private val samplePrices = listOf(29, 39, 31, 45, 57, 50, 68, 61, 46, 53, 40, 32, 50, 64, 57, 70, 79, 62, 69, 82)
+
+@Composable
+private fun ThemePreview(palette: TradingPalette, compact: Boolean, modifier: Modifier = Modifier, focus: ThemeColor? = null) {
+    val type = MaterialTheme.typography
+    Column(modifier.fillMaxWidth().background(palette.Shell, MaterialTheme.shapes.medium)
+        .border(1.dp, TradingColors.Border, MaterialTheme.shapes.medium).padding(8.dp).testTag("theme-preview"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (focus == null || focus in listOf(ThemeColor.ACCENT, ThemeColor.SURFACE, ThemeColor.TEXT,
+                ThemeColor.MUTED, ThemeColor.PROFIT, ThemeColor.LOSS)) Row(Modifier.fillMaxWidth().background(palette.Surface, MaterialTheme.shapes.small)
+            .padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(AppIcons.Candlestick, null, Modifier.size(16.dp), tint = palette.Key)
+            Text("MNQ", color = palette.Ink, style = type.titleSmall)
+            Text("15分钟", Modifier.weight(1f), color = palette.Muted, style = type.bodySmall)
+            Text("+128.50", color = palette.Profit, style = type.labelMedium)
+            Text("−64.25", color = palette.Loss, style = type.labelMedium)
+        }
+        Canvas(Modifier.fillMaxWidth().height(if (compact) 74.dp else 154.dp).clip(MaterialTheme.shapes.small)
+            .background(palette.Chart)) {
+            fun y(price: Int) = size.height * (1f - price / 100f)
+            for (i in 1..4) {
+                val x = size.width * i / 5
+                drawLine(palette.Grid, Offset(x, 0f), Offset(x, size.height))
+                drawLine(palette.Grid, Offset(0f, y(i * 20)), Offset(size.width, y(i * 20)))
+            }
+            val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))
+            drawLine(palette.Target, Offset(0f, y(91)), Offset(size.width, y(91)), pathEffect = dash)
+            drawLine(palette.Stop, Offset(0f, y(15)), Offset(size.width, y(15)), pathEffect = dash)
+            val step = size.width / samplePrices.size
+            for (i in 1 until samplePrices.size) {
+                val a = y(samplePrices[i - 1])
+                val b = y(samplePrices[i])
+                val up = b < a
+                val x = step * i
+                val top = minOf(a, b)
+                drawLine(if (up) palette.UpWick else palette.DownWick, Offset(x, top - size.height * .06f),
+                    Offset(x, maxOf(a, b) + size.height * .05f), 1.5.dp.toPx())
+                val origin = Offset(x - step * .28f, top)
+                val body = Size(step * .56f, kotlin.math.abs(b - a))
+                drawRect(if (up) palette.UpBody else palette.DownBody, origin, body)
+                drawRect(if (up) palette.UpBorder else palette.DownBorder, origin, body, style = Stroke(1.dp.toPx()))
+            }
+        }
+        if (focus == null || focus == ThemeColor.RISE || focus == ThemeColor.FALL) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("▲ 26,612.50", style = type.labelMedium, color = palette.Up)
+            Text("▼ 26,589.25", style = type.labelMedium, color = palette.Down)
+        }
     }
 }
 

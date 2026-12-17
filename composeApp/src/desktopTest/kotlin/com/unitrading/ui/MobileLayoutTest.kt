@@ -123,6 +123,21 @@ class MobileLayoutTest {
         assertFalse(ChartPreferencesController(store).historyVisible.value)
     }
 
+    @Test fun idleDockOnlyReservesNavigationSpaceWhenItOwnsTheTabs() {
+        val phone = MobileChartDock(rail = false, phone = true, denseLandscape = false)
+        assertFalse(phone.navigationInDock)
+        assertEquals(MobileTradeBarHeight, phone.idleHeight)
+        val window = MobileChartDock(rail = false, phone = false, denseLandscape = false)
+        assertTrue(window.navigationInDock)
+        assertEquals(MobileTradeBarHeight + MobileNavigationHeight, window.idleHeight)
+        val wide = MobileChartDock(rail = true, phone = false, denseLandscape = false)
+        assertFalse(wide.navigationInDock)
+        assertEquals(MobileTradeBarHeight, wide.idleHeight)
+        val landscape = MobileChartDock(rail = true, phone = true, denseLandscape = true)
+        assertFalse(landscape.navigationInDock)
+        assertEquals(48.dp, landscape.idleHeight)
+    }
+
     @Test fun portraitChartFillsTheScreenAndTradingWaitsInTheCollapsedPanel() = phoneTest {
         render()
         val host = height("test-host")

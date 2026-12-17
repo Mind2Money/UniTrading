@@ -20,7 +20,9 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.unitrading.chart.parseHexColor
+import kotlin.math.roundToInt
+import com.unitrading.chart.PineOutputStyle
+import com.unitrading.chart.pine.outputSpecs
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
 import com.unitrading.chart.pine.MAX_PINE_STRING
 import com.unitrading.chart.pine.PineException
@@ -45,33 +47,41 @@ internal data class PineInputPick(val chartId: String, val anchor: PineInputAnch
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String, String>, error: String?, saving: Boolean, styleOnly: Boolean,
-    onSource: (String) -> Unit, onInputs: (Map<String, String>) -> Unit, onPickColor: (PineInputSpec) -> Unit,
+    styles: Map<Int, PineOutputStyle>, onStyles: (Map<Int, PineOutputStyle>) -> Unit,
+    onSource: (String) -> Unit, onInputs: (Map<String, String>) -> Unit,
     libraries: Map<String, String>, compile: suspend (String, Map<String, String>) -> PineScript,
     onPickAnchor: ((PineInputAnchor) -> Unit)? = null) {
-    var specs by remember(source, libraries) { mutableStateOf<List<PineInputSpec>?>(null) }
+    var script by remember(source, libraries) { mutableStateOf<PineScript?>(null) }
+    val specs = remember(script) { script?.settingsInputs }
+    val outputs = remember(script, inputs, styleOnly) {
+        if (styleOnly) script?.outputSpecs(inputs).orEmpty() else emptyList()
+    }
     var overLimit by remember { mutableStateOf(false) }
     var showSource by remember { mutableStateOf<Boolean?>(null) }
     var help by remember { mutableStateOf<PineInputSpec?>(null) }
-    val scheme = MaterialTheme.colorScheme
     val openingSource = remember { source }
     LaunchedEffect(source, libraries) {
         if (source != openingSource) delay(100)
-        specs = withContext(Dispatchers.Default) {
-            try { compile(source, libraries).settingsInputs } catch (_: PineException) { emptyList() }
+        script = withContext(Dispatchers.Default) {
+            try { compile(source, libraries) } catch (_: PineException) { null }
         }
     }
-    val shown = specs.orEmpty().filter { (it.kind == PineInputKind.COLOR) == styleOnly }
+    val groups = remember(specs, styleOnly) { pineInputRows(specs.orEmpty(), styleOnly) }
     val anchors = remember(specs) { pineInputAnchors(specs.orEmpty()) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for ((group, members) in shown.groupBy { it.group }) {
-            if (group.isNotBlank()) Text(group, Modifier.padding(top = 7.dp, bottom = 2.dp),
-                style = MaterialTheme.typography.labelMedium, color = scheme.primary)
-            for ((_, row) in members.groupBy { it.inline.ifEmpty { it.key } }) {
-                val tip = row.firstOrNull { it.tooltip.isNotBlank() }
-                fun changeInput(spec: PineInputSpec, next: String) {
-                    val limit = if (spec.kind == PineInputKind.TEXT_AREA) MAX_PINE_STRING else 64
-                    onInputs(inputs + (spec.key to next.take(limit)))
+    val currentInputs by rememberUpdatedState(inputs)
+    fun changeInput(spec: PineInputSpec, next: String) {
+        val limit = if (spec.kind == PineInputKind.TEXT_AREA) MAX_PINE_STRING else 64
+        onInputs(currentInputs + (spec.key to next.take(limit)))
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (outputs.isNotEmpty()) PineOutputStyleEditor(outputs, styles, !saving, onStyles)
+        for ((group, rows) in groups) SettingsBlock(group) {
+            for ((row, levels) in rows) {
+                if (levels.isNotEmpty()) {
+                    PineLevelGrid(index, levels, inputs, !saving, styleOnly, ::changeInput) { help = it }
+                    continue
                 }
+                val tip = row.firstOrNull { it.tooltip.isNotBlank() }
                 val boolSession = row.size == 2 && row[0].kind == PineInputKind.BOOL &&
                     row[1].kind == PineInputKind.SESSION && row[1].stringOptions.isEmpty() && !row[1].showTitle
                 if (boolSession) {
@@ -85,6 +95,18 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
                             Modifier.widthIn(max = 222.dp).weight(1.8f)) { changeInput(session, it) }
                         InputHelp(tip) { help = it }
                     }
+                } else if (row.size == 2 && row[0].kind == PineInputKind.BOOL && !row[1].showTitle &&
+                    row[1].kind in setOf(PineInputKind.STRING, PineInputKind.ENUM, PineInputKind.SOURCE, PineInputKind.TIMEFRAME)) {
+                    val (toggle, option) = row
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PineInputCheckbox(index, toggle, inputs[toggle.key] ?: toggle.defaultValue, !saving && toggle.enabled(inputs),
+                            Modifier.weight(1f)) { changeInput(toggle, it) }
+                        Box(Modifier.weight(1f)) {
+                            PineInputRow(index, option, inputs[option.key] ?: option.defaultValue, !saving && option.enabled(inputs),
+                                { changeInput(option, it) }, { help = it })
+                        }
+                        InputHelp(toggle) { help = it }
+                    }
                 } else if (row.all { it.kind == PineInputKind.BOOL }) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                         for (spec in row) {
@@ -95,7 +117,7 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
                 } else {
                     // Keep controls readable on small displays when a script groups several long fields.
                     for (spec in row) PineInputRow(index, spec, inputs[spec.key] ?: spec.defaultValue, !saving && spec.enabled(inputs),
-                        onChange = { changeInput(spec, it) }, onPickColor = { onPickColor(spec) }, onHelp = { help = it })
+                        onChange = { changeInput(spec, it) }, onHelp = { help = it })
                     if (onPickAnchor != null) for (anchor in anchors.filter { anchor -> row.any { it.key == anchor.key } }) {
                         TextButton({ onPickAnchor(anchor) }, Modifier.testTag("pine-anchor-pick-$index-${anchor.key}"),
                             enabled = anchor.enabled(inputs) && !saving) { Text("在图表选取 ${anchor.title}") }
@@ -103,10 +125,9 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
                 }
             }
         }
-        if (specs != null && styleOnly && shown.isEmpty()) Text("此脚本的绘图样式由源码定义。", style = MaterialTheme.typography.bodyMedium)
+        if (specs != null && styleOnly && groups.isEmpty() && outputs.isEmpty()) Text("此脚本的绘图样式由源码定义。", style = MaterialTheme.typography.bodyMedium)
         if (!styleOnly) {
-            if (inputs.isNotEmpty()) TextButton({ onInputs(emptyMap()) }, enabled = !saving, modifier = Modifier.testTag("pine-input-reset-$index")) { Text("恢复默认参数") }
-            if (shown.isNotEmpty()) HorizontalDivider(Modifier.padding(top = 8.dp))
+            if (groups.isNotEmpty()) HorizontalDivider(Modifier.padding(top = 8.dp))
             val sourceOpen = showSource ?: specs.orEmpty().none { it.key != PINE_CALCULATED_BARS_INPUT }
             if (specs.orEmpty().isNotEmpty()) TextButton({ showSource = !sourceOpen }, Modifier.testTag("pine-source-disclosure-$index")) {
                 Icon(if (sourceOpen) AppIcons.ExpandLess else AppIcons.ExpandMore, null, Modifier.size(18.dp))
@@ -141,7 +162,6 @@ internal fun PineInputConfirmationDialog(title: String, inputs: List<PineInputSp
     onCancel: () -> Unit, onApply: (Map<String, String>) -> Unit) {
     var values by remember { mutableStateOf(emptyMap<String, String>()) }
     var help by remember { mutableStateOf<PineInputSpec?>(null) }
-    var color by remember { mutableStateOf<PineInputSpec?>(null) }
     val valid = inputs.all { it.parse(values[it.key] ?: it.defaultValue) != null }
     AlertDialog(onDismissRequest = onCancel, modifier = Modifier.testTag("pine-input-confirmation"),
         title = { Text(title) },
@@ -152,7 +172,7 @@ internal fun PineInputConfirmationDialog(title: String, inputs: List<PineInputSp
                     if (group.isNotBlank()) Text(group, style = MaterialTheme.typography.labelMedium)
                     for (spec in fields) PineInputRow(0, spec, values[spec.key] ?: spec.defaultValue, spec.enabled(values),
                         onChange = { values = values + (spec.key to it.take(if (spec.kind == PineInputKind.TEXT_AREA) MAX_PINE_STRING else 64)) },
-                        onPickColor = { color = spec }, onHelp = { help = it })
+                        onHelp = { help = it })
                 }
             }
         },
@@ -163,18 +183,10 @@ internal fun PineInputConfirmationDialog(title: String, inputs: List<PineInputSp
             text = { Text(spec.tooltip, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
             confirmButton = { TextButton({ help = null }) { Text("关闭") } })
     }
-    color?.let { spec ->
-        val old = values[spec.key] ?: spec.defaultValue
-        ColorPicker(spec.title, parseHexColor(old.take(7)) ?: TradingColors.Accent, { color = null }) { value ->
-            val alpha = if (old.matches(Regex("#[0-9a-fA-F]{8}"))) old.takeLast(2) else ""
-            values = values + (spec.key to (colorHex(value) + alpha))
-            color = null
-        }
-    }
 }
 
 @Composable
-private fun InputHelp(spec: PineInputSpec?, onClick: (PineInputSpec) -> Unit) {
+internal fun InputHelp(spec: PineInputSpec?, onClick: (PineInputSpec) -> Unit) {
     if (spec != null && spec.tooltip.isNotBlank()) ActionIcon(AppIcons.Info, "${spec.title} info", "pine-help-${spec.key}",
         Modifier.size(30.dp), iconSize = 16.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant) { onClick(spec) }
 }
@@ -189,7 +201,7 @@ private fun PineInputCheckbox(index: Int, spec: PineInputSpec, value: String, en
 
 @Composable
 private fun PineInputRow(index: Int, spec: PineInputSpec, value: String, enabled: Boolean, onChange: (String) -> Unit,
-    onPickColor: () -> Unit, onHelp: (PineInputSpec) -> Unit) {
+    onHelp: (PineInputSpec) -> Unit) {
     if (spec.kind == PineInputKind.BOOL) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             PineInputCheckbox(index, spec, value, enabled, Modifier.weight(1f, fill = false), onChange)
@@ -198,22 +210,29 @@ private fun PineInputRow(index: Int, spec: PineInputSpec, value: String, enabled
         return
     }
     val tag = "pine-input-$index-${spec.key}"
-    if (spec.kind == PineInputKind.TEXT_AREA || spec.kind == PineInputKind.COLOR) {
+    if (spec.kind == PineInputKind.COLOR) {
+        PineColorInput(spec, spec.title, value, tag, enabled, Modifier.fillMaxWidth(), onChange, onHelp)
+        return
+    }
+    if (spec.kind == PineInputKind.TEXT_AREA) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (spec.kind == PineInputKind.COLOR) {
-                ColorField(spec.title, value, spec.parse(value) != null, "Choose ${spec.title} color", tag,
-                    Modifier.weight(1f), onPickColor, onChange, pickerTag = "pick-pine-input-$index-${spec.key}", enabled = enabled)
-            } else {
-                OutlinedTextField(value, onChange, Modifier.weight(1f).testTag(tag), label = { androidx.compose.material3.Text(spec.title) },
-                    enabled = enabled, minLines = 3, maxLines = 8, isError = spec.parse(value) == null)
-            }
+            OutlinedTextField(value, onChange, Modifier.weight(1f).testTag(tag), label = { androidx.compose.material3.Text(spec.title) },
+                enabled = enabled, minLines = 3, maxLines = 8, isError = spec.parse(value) == null)
             InputHelp(spec, onHelp)
         }
         return
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (spec.showTitle) androidx.compose.material3.Text(spec.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        val field = Modifier.widthIn(max = if (spec.kind == PineInputKind.SESSION) 222.dp else 156.dp).weight(if (spec.showTitle) 1.15f else 1f)
+        val percentage = spec.kind == PineInputKind.INT && spec.min == 0.0 && spec.max == 100.0 &&
+            spec.numericOptions.isEmpty() && (spec.step == null || spec.step == 1.0)
+        if (percentage) {
+            ChartSettingsSlider((value.toFloatOrNull()?.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 100f) / 100f,
+                { onChange((it * 100).roundToInt().toString()) }, Modifier.weight(1f).testTag("$tag-slider"), enabled)
+        }
+        val field = if (percentage) Modifier.width(64.dp) else
+            Modifier.weight(if (spec.showTitle) 1.15f else 1f).wrapContentWidth(Alignment.End)
+                .widthIn(max = if (spec.kind == PineInputKind.SESSION) 222.dp else 180.dp)
         if (spec.kind == PineInputKind.SESSION && spec.stringOptions.isEmpty()) {
             PineSessionEditor(spec, value, tag, enabled, field, onChange)
         } else {

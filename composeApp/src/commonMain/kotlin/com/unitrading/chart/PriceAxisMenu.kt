@@ -10,12 +10,10 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
+import com.unitrading.app.AxisColors
+import com.unitrading.ui.AxisColorEditor
+import com.unitrading.ui.LocalAxisPreferences
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.lerp
@@ -24,8 +22,37 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.unitrading.ui.AppIcons
 import com.unitrading.ui.LocalizedIcon
-import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.TradingColors
+
+@Stable
+internal class AxisPopupState {
+    var expanded by mutableStateOf(false)
+    var page by mutableIntStateOf(0)
+    var price by mutableStateOf<Long?>(null)
+    var editingColors by mutableStateOf(false)
+    var colors by mutableStateOf(AxisColors())
+
+    fun open(at: Long? = null) {
+        price = at
+        page = 0
+        expanded = true
+    }
+}
+
+@Composable
+internal fun rememberAxisPopup(): AxisPopupState {
+    val controller = LocalAxisPreferences.current
+    val popup = remember(controller) { AxisPopupState() }
+    if (controller != null) {
+        val saved by controller.preferences.collectAsState()
+        SideEffect { popup.colors = saved.axisColors }
+    }
+    if (popup.editingColors) AxisColorEditor(popup.colors, null, save = { next ->
+        if (controller != null) controller.setAxisColors(next)
+        else { popup.colors = next; true }
+    }, close = { popup.editingColors = false })
+    return popup
+}
 
 /** Preserve the axis anchor and the full touch target while keeping the visible control compact. */
 @Composable
@@ -70,32 +97,59 @@ internal fun PriceAxisMenu(
     onDismiss: () -> Unit,
     onChange: (PriceAxisSettings) -> Unit,
     onAuto: () -> Unit,
+    onColors: () -> Unit,
     onAlert: (() -> Unit)? = null,
 ) {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, shape = RoundedCornerShape(8.dp)) {
-        fun mark(selected: Boolean, label: String) = (if (selected) "✓  " else "     ") + label
+    ChartPopup(expanded, "price-axis-menu", page, onDismiss) {
         if (page == 0) {
-            if (onAlert != null) DropdownMenuItem(text = { Text("创建价格警报") }, onClick = { onDismiss(); onAlert() })
-            DropdownMenuItem(text = { Text(mark(automatic, "自动适应屏幕")) }, onClick = onAuto)
-            DropdownMenuItem(text = { Text(mark(settings.lockRatio, "锁定价格与 K 线比例")) }, onClick = { onChange(settings.copy(lockRatio = !settings.lockRatio)) })
-            DropdownMenuItem(text = { Text(mark(settings.chartOnly, "仅缩放价格图表")) }, onClick = { onChange(settings.copy(chartOnly = !settings.chartOnly)) })
-            DropdownMenuItem(text = { Text(mark(settings.inverted, "反转价格轴")) }, onClick = { onChange(settings.copy(inverted = !settings.inverted)) })
-            HorizontalDivider()
-            listOf(PriceScaleMode.REGULAR to "常规", PriceScaleMode.PERCENT to "百分比", PriceScaleMode.INDEXED to "指数化为 100", PriceScaleMode.LOGARITHMIC to "对数").forEach { (mode, label) ->
-                DropdownMenuItem(text = { Text(mark(settings.mode == mode, label)) }, enabled = mode != PriceScaleMode.LOGARITHMIC || logarithmAvailable,
-                    onClick = { onChange(settings.copy(mode = mode)); onDismiss() })
+            ChartPopupHeader("价格轴设置", AppIcons.Tune)
+            if (onAlert != null) ChartPopupItem("创建价格警报", "axis-menu-alert", AppIcons.Notifications) { onDismiss(); onAlert() }
+            ChartPopupItem("自动适应屏幕", "axis-menu-fit", AppIcons.Fullscreen, automatic, onClick = onAuto)
+            ChartPopupItem("锁定价格与 K 线比例", "axis-menu-ratio", AppIcons.Lock, settings.lockRatio) {
+                onChange(settings.copy(lockRatio = !settings.lockRatio))
             }
-            HorizontalDivider()
-            DropdownMenuItem(text = { Text(if (settings.left) "价格轴移到右侧" else "价格轴移到左侧") }, onClick = { onChange(settings.copy(left = !settings.left)); onDismiss() })
-            DropdownMenuItem(text = { Text("标签与线条  ›") }, onClick = { onPage(1) })
-            DropdownMenuItem(text = { Text(mark(settings.showPlus, "+ 价格操作按钮")) }, onClick = { onChange(settings.copy(showPlus = !settings.showPlus)) })
+            ChartPopupItem("仅缩放价格图表", "axis-menu-chart", AppIcons.ZoomIn, settings.chartOnly) {
+                onChange(settings.copy(chartOnly = !settings.chartOnly))
+            }
+            ChartPopupItem("反转价格轴", "axis-menu-invert", AppIcons.Sync, settings.inverted) {
+                onChange(settings.copy(inverted = !settings.inverted))
+            }
+            ChartPopupDivider()
+            listOf(PriceScaleMode.REGULAR to "常规", PriceScaleMode.PERCENT to "百分比", PriceScaleMode.INDEXED to "指数化为 100",
+                PriceScaleMode.LOGARITHMIC to "对数").forEach { (mode, label) ->
+                ChartPopupItem(label, "axis-menu-" + mode.name, checked = settings.mode == mode,
+                    enabled = mode != PriceScaleMode.LOGARITHMIC || logarithmAvailable) {
+                    onChange(settings.copy(mode = mode))
+                    onDismiss()
+                }
+            }
+            ChartPopupDivider()
+            ChartPopupItem(if (settings.left) "价格轴移到右侧" else "价格轴移到左侧", "axis-menu-side",
+                if (settings.left) AppIcons.ChevronRight else AppIcons.ChevronLeft) {
+                onChange(settings.copy(left = !settings.left))
+                onDismiss()
+            }
+            ChartPopupItem("标签与线条", "axis-menu-labels", AppIcons.Visibility, submenu = true) { onPage(1) }
         } else {
-            DropdownMenuItem(text = { Text("‹  返回") }, onClick = { onPage(0) })
-            DropdownMenuItem(text = { Text(mark(settings.showLastPrice, "最新价格标签")) }, onClick = { onChange(settings.copy(showLastPrice = !settings.showLastPrice)) })
-            DropdownMenuItem(text = { Text(mark(settings.showCountdown, "K 线倒计时")) }, onClick = { onChange(settings.copy(showCountdown = !settings.showCountdown)) })
-            HorizontalDivider()
-            DropdownMenuItem(text = { Text(mark(settings.showPriceLine, "最新价格线")) }, onClick = { onChange(settings.copy(showPriceLine = !settings.showPriceLine)) })
-            DropdownMenuItem(text = { Text(mark(settings.showBidAsk, "卖价线")) }, onClick = { onChange(settings.copy(showBidAsk = !settings.showBidAsk)) })
+            ChartPopupHeader("标签与线条", AppIcons.Visibility) { onPage(0) }
+            ChartPopupItem("最新价格标签", "axis-menu-latest", checked = settings.showLastPrice) {
+                onChange(settings.copy(showLastPrice = !settings.showLastPrice))
+            }
+            ChartPopupItem("K 线倒计时", "axis-menu-countdown", checked = settings.showCountdown) {
+                onChange(settings.copy(showCountdown = !settings.showCountdown))
+            }
+            ChartPopupDivider()
+            ChartPopupItem("最新价格线", "axis-menu-line", checked = settings.showPriceLine) {
+                onChange(settings.copy(showPriceLine = !settings.showPriceLine))
+            }
+            ChartPopupItem("卖价线", "axis-menu-ask", checked = settings.showBidAsk) {
+                onChange(settings.copy(showBidAsk = !settings.showBidAsk))
+            }
+            ChartPopupDivider()
+            ChartPopupItem("标签与线条颜色", "axis-menu-colors", AppIcons.Palette, submenu = true) {
+                onDismiss()
+                onColors()
+            }
         }
     }
 }

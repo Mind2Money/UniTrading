@@ -49,6 +49,16 @@ class IndicatorLibraryTest {
         assertEquals(source, otherChart.settings.value.indicators.single().pineSource)
     }
 
+    @Test fun longSourceImportsCompilesAndReloadsWithoutTruncation() = runTest {
+        val code = "$source\n//" + "大".repeat(200_000)
+        val store = MemorySnapshotStore()
+        val decoded = decodePineFile("Large.pine", code.encodeToByteArray())
+        assertNull(IndicatorLibrary(store).addPine(IndicatorController(store), decoded))
+        assertEquals(code, IndicatorLibrary(store).settings.value.scripts.single().source)
+        assertEquals(code, IndicatorController(store).settings.value.indicators.single().pineSource)
+        assertFailsWith<IllegalArgumentException> { decodePineFile("Large.pine", ByteArray(262_145) { 65 }) }
+    }
+
     @Test fun normalWindowsTextEncodingsKeepThePineCodeIntact() {
         val utf8 = "\uFEFF$source".encodeToByteArray()
         assertEquals(source, decodePineFile("Study.PINE", utf8))

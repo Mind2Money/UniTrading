@@ -37,7 +37,7 @@ class DesktopSettingsSizeTest {
                 onNodeWithTag("settings-account").performClick()
                 assertEquals(page, bounds("settings-page"))
             }
-            for (category in listOf("TRADING", "APPEARANCE", "OTHER")) {
+            for (category in listOf("TRADING", "RISK", "APPEARANCE", "OTHER")) {
                 onNodeWithTag("settings-nav-SETTINGS_$category").performClick()
                 assertEquals(page, bounds("settings-page"))
                 assertEquals(close, bounds("close-settings"))
@@ -46,21 +46,42 @@ class DesktopSettingsSizeTest {
             assertEquals(page, bounds("activity-page"))
             onNodeWithTag("activity-back").performClick()
             assertEquals(page, bounds("settings-page"))
-            onNodeWithTag("settings-nav-SETTINGS_TRADING").performClick()
+            onNodeWithTag("settings-nav-SETTINGS_RISK").performClick()
             runBlocking { runtime.tradingPreferences.setLanguage(UiLanguage.ENGLISH) }
-            onNodeWithText("Order risk").performScrollTo().assertIsDisplayed()
+            onNodeWithTag("settings-nav-SETTINGS_RISK").assertTextContains("Subaccount risk").assertIsSelected()
+            onNodeWithText("Size and symbol limits").performScrollTo().assertIsDisplayed()
             assertEquals(page, bounds("settings-page"))
             assertEquals(close, bounds("close-settings"))
             onNodeWithTag("close-settings").performClick()
             onNodeWithTag("settings-page").assertDoesNotExist()
         }
 
+    @Test fun changingTextSizeKeepsTheWindowAndNavigationInPlace() = runDesktopComposeUiTest(width = 1460, height = 960) {
+        val runtime = openSettings()
+        val frame = bounds("settings-window")
+        onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()
+        onNodeWithTag("settings-font-STANDARD").assertIsSelected()
+        for (size in com.unitrading.app.UiFontSize.entries) {
+            onNodeWithTag("settings-font-$size").performClick()
+            waitUntil(timeoutMillis = 5_000) { runtime.tradingPreferences.preferences.value.fontSize == size }
+            onNodeWithTag("settings-font-$size").assertIsSelected()
+            assertEquals(frame, bounds("settings-window"))
+        }
+        onNodeWithTag("settings-nav-SETTINGS_RISK").performClick()
+        onNodeWithTag("risk-account-context").assertIsDisplayed()
+        onNodeWithTag("edit-account-risk").assertExists()
+        onNodeWithTag("edit-account-order-limits").performClick()
+        onNodeWithTag("account-max-lots").assertIsDisplayed()
+        onNodeWithTag("cancel-account-order-limits").performClick()
+        onNodeWithTag("settings-nav-SETTINGS_RISK").assertIsSelected()
+    }
+
     @Test fun smallDesktopScrollsWhileTheNavigationAndCloseButtonStayVisible() =
         runDesktopComposeUiTest(width = 1100, height = 640) {
             openSettings()
             val page = bounds("settings-page")
             assertEquals(576f, page.height)
-            onNodeWithTag("settings-nav-SETTINGS_TRADING").performClick()
+            onNodeWithTag("settings-nav-SETTINGS_RISK").performClick()
             onNodeWithTag("edit-account-brackets").performScrollTo().assertIsDisplayed()
             onNodeWithTag("close-settings").assertIsDisplayed()
             onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").assertIsDisplayed().performClick()
@@ -95,6 +116,9 @@ class DesktopSettingsSizeTest {
             assertEquals(page, bounds("settings-page"))
             choose("settings-language-ENGLISH")
             waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.language == UiLanguage.ENGLISH }
+            choose("settings-font-EXTRA_LARGE")
+            waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.fontSize.percent == 110 }
+            onNodeWithTag("settings-font-EXTRA_LARGE").assertIsSelected()
             assertEquals(page, bounds("settings-page"))
             onNodeWithTag("open-activity").performScrollTo().performClick()
             assertEquals(page, bounds("activity-page"))

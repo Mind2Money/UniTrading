@@ -84,12 +84,17 @@ enum class ChartTimeZone(val region: String, val zoneId: String, val fixedOffset
     val label: String get() = labelAt(null)
 
     /** The offset is derived from the broker's quote timestamp; never infer it from the local clock. */
-    fun labelAt(networkTimeMs: Long?): String {
-        val offset = fixedOffsetHours ?: if (networkTimeMs != null && networkTimeMs > 0)
+    internal fun offsetHoursAt(networkTimeMs: Long?): Int? =
+        fixedOffsetHours ?: if (networkTimeMs != null && networkTimeMs > 0)
             TimeZone.of(zoneId).offsetAt(Instant.fromEpochMilliseconds(networkTimeMs)).totalSeconds / 3600 else fallbackOffsetHours
-        return if (offset == null) "$region（等待行情时间）" else "(UTC${if (offset >= 0) "+" else ""}$offset) $region"
+
+    fun labelAt(networkTimeMs: Long?): String {
+        val offset = offsetHoursAt(networkTimeMs) ?: return "$region（等待行情时间）"
+        return "(${utcOffsetLabel(offset)}) $region"
     }
 }
+
+internal fun utcOffsetLabel(hours: Int): String = "UTC${if (hours >= 0) "+" else ""}$hours"
 
 @Serializable
 data class ChartPreferences(
@@ -132,6 +137,7 @@ data class ChartPreferences(
     /** Price increment count for each chart currently displaying a Range series. */
     val chartRangeTicks: Map<String, Int> = emptyMap(),
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
+    val axisColors: AxisColors = AxisColors(),
     val workspaceSync: Map<String, ChartSyncSettings> = emptyMap(),
     val replayTimeZone: ChartTimeZone? = null,
 ) {
@@ -335,6 +341,10 @@ class ChartPreferencesController(private val store: SnapshotStore) {
 
     suspend fun setChartWatermark(visible: Boolean): Boolean = saveMutex.withLock {
         preferences.value.showChartWatermark == visible || persist(preferences.value.copy(showChartWatermark = visible))
+    }
+
+    suspend fun setAxisColors(value: AxisColors): Boolean = saveMutex.withLock {
+        preferences.value.axisColors == value || persist(preferences.value.copy(axisColors = value))
     }
 
     suspend fun setTradingDayDivider(value: TradingDayDividerSettings): Boolean = saveMutex.withLock {

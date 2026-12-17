@@ -31,6 +31,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import com.unitrading.app.UiFontSize
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -169,7 +171,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     fun failureNotice(failure: FlattenFailure) = TradingNotice(-1, aliases.account(failure.login, failure.account) +
         (if (failure.interrupted) " 自动平仓被中断，结果待核对" else " 自动平仓未完成") + "，请检查券商持仓和挂单。", NoticeTone.ATTENTION, persistent = true)
     val display by runtime.tradingPreferences.preferences.collectAsState()
-    CompositionLocalProvider(LocalAccountAliases provides aliases, LocalLanguage provides display.language,
+    val desktopFont = if (LocalChartPlatform.current == ChartPlatform.DESKTOP) display.fontSize else UiFontSize.STANDARD
+    CompositionLocalProvider(LocalDensity provides scaledDensity(desktopFont),
+        LocalAxisPreferences provides runtime.chartPreferences,
+        LocalAccountAliases provides aliases, LocalLanguage provides display.language,
         LocalFloatingUnit provides display.floatingUnit) {
     TradingTheme(theme) {
         // The account toolbar can leave composition when the IME opens or the layout changes.
@@ -496,11 +501,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var advancedChanges by remember(runtime) { mutableIntStateOf(0) }
         val orderOpen = orderPanelState == MobileOrderPanelState.EDITING
         val orderActive = orderPanelState != MobileOrderPanelState.CLOSED
+        var cancelReview by remember(accountKey) { mutableStateOf<List<PendingOrder>?>(null) }
         var flattenReview by remember { mutableStateOf<FlattenReview?>(null) }
         var flattenResults by remember { mutableStateOf<List<FlattenOutcome>?>(null) }
         var flattening by remember { mutableStateOf(false) }
         // A detached window must not change the account behind another window's pending order or edit.
-        fun accountOperationPending() = busy || confirmation != null || flattenReview != null || flattening || flattenResults != null ||
+        fun accountOperationPending() = busy || confirmation != null || cancelReview != null || flattenReview != null || flattening || flattenResults != null ||
             protection != null || pendingEdit != null || pendingProtection != null || standaloneEdit != null
         /** The window the user last worked in: null for the main window, else the key of a window that holds part of the workspace. */
         var activeWindow by remember { mutableStateOf<String?>(null) }
@@ -1014,6 +1020,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         fun clearAccountEditors() {
             confirmation = null; protection = null; pendingEdit = null; pendingProtection = null; standaloneEdit = null
             // A review opened in another window must not survive a global account change.
+            cancelReview = null
             flattenReview = null
             focusedTrade = null; focusedExecution = null; selectedPositionId = null
             showOrder = false; showDraft = false; orderPanelState = MobileOrderPanelState.CLOSED
@@ -1081,6 +1088,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 } finally { busy = false }
             }
         }
+        fun breakEvenPrice(position: Position): Long? =
+            plugin.instruments.firstOrNull { it.symbol == position.symbol }?.let(position::breakEvenStop)
+
         fun editProtection(position: Position, sl: Long? = position.stopLoss, tp: Long? = position.takeProfit,
             fromChart: Boolean = false, immediately: Boolean = false) {
             if (!plugin.capabilities.modifyProtection || !position.protectionEditable || busy) return
@@ -1289,7 +1299,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val rail = compact && (maxWidth >= 600.dp || (maxWidth >= 480.dp && maxWidth > layoutHeight))
                 val denseLandscape = compactShort && rail
                 val landscapeDock = rail && maxWidth > layoutHeight
-                val tradeDockHeight = if (denseLandscape) 48.dp else MobileTradeBarHeight
                 val environment = plugin.descriptor.environment
                 val syncAction: (() -> Unit)? = if (plugin.capabilities.resynchronize) ({ syncAccount() }) else null
                 val barStatus: @Composable () -> Unit = {
@@ -1297,7 +1306,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     if (localDemo) Spacer(Modifier.width(12.dp)) else ConnectionStatusControl(statusMarket, compact = true, busy, syncAction, tradingWarning)
                 }
                 val selectTab: (Int) -> Unit = { tab ->
-                    if (mobileTab != tab) { showActivity = false; showDom = false }
+                    if (mobileTab != tab) {
+                        focusManager.clearFocus()
+                        showActivity = false
+                        showDom = false
+                    }
                     showOrderFlow = false
                     mobileTab = tab
                 }
@@ -1313,6 +1326,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 var contextOrderRequest by remember { mutableIntStateOf(0) }
                 // The sheet and the dock stay on the chart page for as long as an order is being prepared; the popup does not.
                 val orderOnChart = orderActive && !useOrderPopup
+                // Portrait phones keep their footer outside the sheet and dock. Compact desktop
+                // windows keep navigation inside the animated idle bar to avoid a chart height jump.
+                val showBottomNavigation = compact && !rail && (phoneScreen || !chartFirst)
                 val popupVisible = chartFirst && useOrderPopup && orderOpen && confirmation !is Confirmation.Place
                 val panelOpen = popupVisible || chartFirst && orderOnChart && orderOpen
                 @Composable fun phoneAccountRestore() {
@@ -1400,16 +1416,34 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 showNotice(error.message ?: "无法计算金额止损止盈", attention = true)
                                 return
                             }
+                            if (action.reversing != null) {
+                                val current = reversalRequest(session.state.value, action.reversing, instrument, hedging, sizeByRisk)
+                                if (current == null || current.side != order.side || current.lotsHundredths != order.lotsHundredths) {
+                                    showNotice("持仓或挂单已变化，请重新确认反手。", attention = true)
+                                    return
+                                }
+                            }
                             val checked = placePreview(order)
                             if (!checked.valid) { showNotice(checked.errors.firstOrNull() ?: "订单参数无效", attention = true); return }
-                            perform({ if (compact && !action.fromChart) closeOrder() }) { session.placeOrder(requestId(), order) }
+                            perform({ if (compact && !action.fromChart) closeOrder() }) {
+                                val exit = action.closing?.let { position ->
+                                    KeyboardExit(position) { verify ->
+                                        scope.launch {
+                                            val result = verify() ?: return@launch
+                                            showNotice("$accountName：${result.message}",
+                                                attention = !result.accepted || result.outcome != CommandOutcome.ACCEPTED)
+                                        }
+                                    }
+                                }
+                                session.placeReviewedOrder(requestId(), order, action.reversing, exit)
+                            }
                         }
                         is Confirmation.Close -> {
                             val current = session.state.value.positions.firstOrNull { it.id == action.position.id }
-                            if (current == null || current.version != action.position.version) {
+                            if (current == null || current != action.position) {
                                 showNotice("仓位已关闭或已更新，请重新选择", attention = true); return
                             }
-                            perform { session.closePosition(requestId(), current.id) }
+                            perform { session.closeReviewedPosition(requestId(), current) }
                         }
                         is Confirmation.Cancel -> {
                             val current = session.state.value.orders.firstOrNull { it.id == action.order.id }
@@ -1438,7 +1472,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             return
                         }
                     }
-                    if (skipConfirmation && action !is Confirmation.Reset && (action !is Confirmation.Place || !action.request.fromPositionDrawing)) executeTrade(action)
+                    if (skipConfirmation && action !is Confirmation.Reset && (action !is Confirmation.Place || !action.request.fromPositionDrawing && action.reversing == null)) executeTrade(action)
                     else confirmation = action
                 }
                 // The order pages get this function as a reference and today compare it by instance. References to one local
@@ -1498,7 +1532,70 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         showNotice(error.message ?: "无法计算金额止损止盈", attention = true)
                         return
                     }
-                    reviewTrade(Confirmation.Place(protectedOrder, fromChart = true, fromKeys = fromKeys))
+                    val closing = if (fromKeys && !hedging) session.state.value.positions
+                        .singleOrNull { it.symbol == protectedOrder.symbol }
+                        ?.takeIf { it.side != side && it.lotsHundredths == protectedOrder.lotsHundredths } else null
+                    reviewTrade(Confirmation.Place(protectedOrder, fromChart = true, fromKeys = fromKeys, closing = closing))
+                }
+                fun runShortcut(action: TradingAction) {
+                    if (!keyboardTrading || accountOperationPending() || showSettings || restoring != null) return
+                    fun warn(message: String) = showNotice(message, attention = true)
+                    val profile = tradingPreferences.shortcuts ?: return
+                    if (action.preset != null || action == TradingAction.INCREASE || action == TradingAction.DECREASE) {
+                        if (sizeByRisk && capacity.reducible == null) return warn("当前按风险自动计算数量。")
+                        val max = listOfNotNull(capacity.maximum?.takeIf { it > 0 }, capacity.reducible).minOrNull() ?: instrument.maxLotsHundredths
+                        val quantity = shortcutQuantity(action, profile.quantities, draft, instrument, max)
+                            ?: return warn("数量超出可用范围或不符合合约步长。")
+                        changeDraft(draft.copy(quantity = quantity))
+                        return
+                    }
+                    val live = plugin.market.value
+                    if (session.account.readOnly || !live.connected || !live.tradingReady) return warn("当前账户未就绪或为只读。")
+                    val state = session.state.value
+                    when (action) {
+                        TradingAction.BUY, TradingAction.SELL, TradingAction.BID, TradingAction.ASK -> {
+                            val buy = action == TradingAction.BUY || action == TradingAction.BID
+                            val join = action == TradingAction.BID || action == TradingAction.ASK
+                            val kind = if (join) OrderKind.LIMIT else OrderKind.MARKET
+                            if (kind !in plugin.capabilities.orderKinds) return warn("当前账户不支持此订单类型。")
+                            val book = live.quotes[executionSymbol]
+                            if (join && (book == null || book.bid <= 0 || book.ask < book.bid)) return warn("暂无有效买卖报价。")
+                            orderFromChart(if (buy) Side.BUY else Side.SELL, kind,
+                                if (!join) null else if (buy) book?.bid else book?.ask, fromKeys = true)
+                        }
+                        TradingAction.CANCEL_ALL -> {
+                            if (state.orders.isEmpty()) return warn("当前子账户没有挂单。")
+                            cancelReview = state.orders.toList()
+                        }
+                        TradingAction.FLATTEN -> {
+                            if (state.positions.isEmpty() && state.orders.isEmpty()) return warn("当前子账户没有持仓或挂单。")
+                            flattenReview = FlattenReview(false, listOf(FlattenTarget(plugin, session.account)))
+                        }
+                        TradingAction.REVERSE, TradingAction.CLOSE, TradingAction.BREAK_EVEN -> {
+                            val position = state.shortcutPosition(executionSymbol, selectedPositionId)
+                                ?: return warn("当前合约没有唯一持仓，请先选择仓位。")
+                            when (action) {
+                                TradingAction.CLOSE -> reviewTrade(Confirmation.Close(position))
+                                TradingAction.BREAK_EVEN -> {
+                                    if (!plugin.capabilities.modifyProtection || !position.protectionEditable)
+                                        return warn("当前持仓不支持修改止损。")
+                                    val stop = breakEvenPrice(position) ?: return warn("无法计算保本价，请检查合约价格和最小跳动。")
+                                    if (stop == position.stopLoss) return warn("止损已在保本价。")
+                                    editProtection(position, sl = stop, fromChart = true)
+                                }
+                                else -> {
+                                    if (OrderKind.MARKET !in plugin.capabilities.orderKinds) return warn("当前账户不支持此订单类型。")
+                                    val order = reversalRequest(state, position, instrument, hedging, sizeByRisk)
+                                        ?: return warn("反手需要净持仓、手动数量且当前合约没有挂单或保护单，请检查下单限额。")
+                                    val protected = try { currentPlaceOrder(order) } catch (e: IllegalArgumentException) {
+                                        return warn(e.message ?: "无法计算金额止损止盈")
+                                    }
+                                    reviewTrade(Confirmation.Place(protected, fromChart = true, fromKeys = true, reversing = position))
+                                }
+                            }
+                        }
+                        else -> Unit // The chart handles navigation. Quantity changes never send an order.
+                    }
                 }
                 /** Drawings prepare a reviewed order, and never override a subaccount's order-risk configuration. */
                 fun orderFromPositionDrawing(drawing: com.unitrading.chart.drawing.Drawing) {
@@ -1684,9 +1781,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         estimatePendingProtection = displayedSession?.let { target -> target::previewOrderProtection } ?: { _, _, _ -> OrderPreview(null) },
                         onPendingProtection = { order, sl, tp -> onActive { editPendingProtection(order, sl, tp, fromChart = true) } },
                         onProtection = { p, sl, tp -> onActive { editProtection(p, sl, tp, fromChart = true) } },
+                        breakEvenPrice = ::breakEvenPrice,
                         onMoveStopToEntry = if (active && displayedSession?.account?.readOnly == false && plugin.capabilities.modifyProtection) {
-                            { position -> onActive {
-                                if (!accountOperationPending()) editProtection(position, sl = position.entryPrice, immediately = true)
+                            { position, stop -> onActive {
+                                if (!accountOperationPending()) editProtection(position, sl = stop, immediately = true)
                             } }
                         } else null,
                         onLineAction = { action -> onActive { runLineAction(action) } },
@@ -1703,10 +1801,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         else shownInstrument.parseQuantity(if (active) draft.quantity else
                             orderSessions["$chartId/${shownInstrument.symbol}/$shownExecution"]?.draft?.value?.quantity ?: if (shownInstrument.quantityDecimals == 0) "1" else "0.10"),
                         onEntryOrder = { side, kind, price -> onActive { prepareChartOrder(chartId, side, kind, price) } },
-                        onKeyboardEntryOrder = { side, kind, price -> onActive { orderFromChart(side, kind, price, fromKeys = true) } },
                         estimateStandalone = { order, price -> displayedSession?.previewOrderChange(order.id, price, order.request.lotsHundredths) ?: OrderPreview(null) },
                         onStandalone = { order, price -> onActive { changeAlone(order, price, order.request.lotsHundredths, fromChart = true) } },
-                        tradingKeys = tradingPreferences.tradingKeys.takeIf { keyboardTrading && OrderKind.MARKET in plugin.capabilities.orderKinds },
+                        tradingKeys = tradingPreferences.tradingKeys.takeIf { keyboardTrading && tradingPreferences.shortcuts == null && OrderKind.MARKET in plugin.capabilities.orderKinds },
+                        shortcuts = tradingPreferences.shortcuts.takeIf {
+                            keyboardTrading && !showSettings && confirmation == null && protection == null &&
+                                cancelReview == null && flattenReview == null && flattenResults == null
+                        },
+                        onShortcut = { action -> onActive { runShortcut(action) } },
                         instantOrders = skipConfirmation,
                         stopRequiredForSizing = sizeByRisk,
                         attachedProtection = listOfNotNull("SL".takeIf { brackets.controls(true) }, "TP".takeIf { brackets.controls(false) })
@@ -1859,7 +1961,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onPriceAlert = { price -> alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote, price) },
                             onDrawingAlert = { item -> alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote, drawing = item) },
                             onDrawingPositionOrder = { drawing -> onActive { orderFromPositionDrawing(drawing) } },
-                            keyboardTrading = keyboardTrading,
                             phoneContextMenu = phoneScreen,
                             compactContextMenu = tablet,
                             onOpenOrderAt = if (OrderKind.LIMIT !in plugin.capabilities.orderKinds) null else { price: Long -> onActive {
@@ -2125,7 +2226,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     }
                     target == null || catalog.instruments.any { it.symbol == target }
                 }?.let { action ->
-                    val title = when (action) { is Confirmation.Place -> if (localDemo) "确认模拟下单" else "确认 ${plugin.descriptor.environment.label} 下单"; is Confirmation.Close -> "确认平仓"; is Confirmation.Cancel -> "确认撤单"; Confirmation.Reset -> "重置全部模拟数据？" }
+                    val title = when (action) { is Confirmation.Place -> if (action.reversing != null) "确认反手 · 按双倍持仓量下单" else if (localDemo) "确认模拟下单" else "确认 ${plugin.descriptor.environment.label} 下单"; is Confirmation.Close -> "确认平仓"; is Confirmation.Cancel -> "确认撤单"; Confirmation.Reset -> "重置全部模拟数据？" }
                     val placeOrder = (action as? Confirmation.Place)?.let { runCatching { currentPlaceOrder(it.request) } }
                     val liveOrder = placeOrder?.getOrNull()
                     val livePreview = liveOrder?.let(::placePreview) ?: placeOrder?.exceptionOrNull()?.let {
@@ -2170,7 +2271,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     livePreview?.errors?.forEach { Text(it, Modifier.testTag("confirm-error"), color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
                                     livePreview?.warnings?.forEach { Text(it, Modifier.testTag("confirm-warning"), color = colors.Caution, style = MaterialTheme.typography.bodySmall) }
                                 }
-                                is Confirmation.Close -> Text("平掉 ${action.position.symbol} 的 #${shortId(action.position.id)} 全部 ${catalog.instruments.first { it.symbol == action.position.symbol }.formatQuantity(action.position.lotsHundredths)} ${catalog.instruments.first { it.symbol == action.position.symbol }.quantityUnit}，按当前可成交报价执行。")
+                                is Confirmation.Close -> {
+                                    Text("平掉 ${action.position.symbol} 的 #${shortId(action.position.id)} 全部 ${catalog.instruments.first { it.symbol == action.position.symbol }.formatQuantity(action.position.lotsHundredths)} ${catalog.instruments.first { it.symbol == action.position.symbol }.quantityUnit}，按当前可成交报价执行。")
+                                    Text(TradingAction.CLOSE.help, style = MaterialTheme.typography.bodySmall, color = colors.Muted)
+                                }
                                 is Confirmation.Cancel -> Text("撤销${action.order.role.label()} #${shortId(action.order.id)}。" +
                                     if (action.order.isProtection) "撤单后将移除这项保护，服务器也可能调整关联订单。" else "若已被触发，交易商将拒绝撤单。")
                                 Confirmation.Reset -> Text("将覆盖两个交易商的全部本地模拟余额、仓位、挂单和历史，并重新生成演示交易。此操作不能撤销。")
@@ -2187,6 +2291,20 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         },
                         dismissButton = { TextButton({ confirmation = null }, enabled = !busy) { Text("取消") } },
                     )
+                }
+                cancelReview?.let { reviewed ->
+                    AlertDialog(onDismissRequest = { cancelReview = null },
+                        title = { Text("撤销全部挂单") },
+                        text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("$loginName / $accountName / ${environment.label}")
+                            Text("挂单数量 · ${reviewed.size}")
+                            Text("包含所有品种的保护单，撤销后持仓可能失去止损或止盈。", color = colors.Loss)
+                        } },
+                        confirmButton = { TextButton({
+                            cancelReview = null
+                            perform { cancelReviewedOrders(session, reviewed) { accountContextCurrent() } }
+                        }, Modifier.testTag("confirm-cancel-all"), enabled = !busy) { Text("确认撤单", color = colors.Loss) } },
+                        dismissButton = { TextButton({ cancelReview = null }) { Text("取消") } })
                 }
                 flattenReview?.let { review ->
                     FlattenConfirmation(review, onCancel = { flattenReview = null }) {
@@ -2313,7 +2431,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 }
                 val dialogsOpen = alertEntry != null || showIndicators || showOrder || popupVisible || confirmation != null || pendingEdit != null || pendingProtection != null || protection != null ||
-                    standaloneEdit != null || flattenReview != null || flattening || flattenResults != null
+                    standaloneEdit != null || cancelReview != null || flattenReview != null || flattening || flattenResults != null
                 // A dialog stays in the window it opened in; notices follow the user from window to window. A window that
                 // has gone hands both back to the main one.
                 // Read as state where a window draws its overlay: that content belongs to another composition than this one.
@@ -2417,10 +2535,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     onDispose { titleBarSlot?.clear(titleOwner) }
                 }
                 TradingWorkspaceFrame(
+                    tabletFont = display.fontSize.takeIf { tablet },
                     guideAnchors = guideAnchors.takeIf { trackGuideAnchors },
                     navigationRail = { if (rail) MobileNavigationRail(mobileTab, selectTab, dense = denseLandscape) },
                     footer = {
-                        if (compact && !chartFirst && !rail) MobileNavigation(mobileTab, selectTab)
+                        if (showBottomNavigation) MobileNavigation(mobileTab, selectTab)
                         else if (desktop && !tablet && !chartFullscreen) {
                             DividerLine()
                             AccountStrip(mainAccount, note = if (localDemo) "${if (paused) "模拟已暂停" else "模拟行情 ×15"} · 报价 ${clockLabel(market.simulatedTimeMs, true)} UTC · 无真实资金"
@@ -2900,23 +3019,22 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         when (mobileTab) {
                             4 -> accountHub(Modifier.weight(1f).fillMaxWidth())
                             0 -> MarketWatch(plugin, market, account, symbol, ::chooseSymbol, Modifier.weight(1f), runtime.marketWatch, accountName) { barStatus() }
-                            1 -> key(orderSession) {
-                                val idleDock = if (rail) tradeDockHeight else tradeDockHeight + MobileNavigationHeight
-                                // Below the chart while no order page takes that place: the order button, and the navigation unless it is a rail.
-                                val idleBar: @Composable () -> Unit = {
-                                    Box(Modifier.height(tradeDockHeight)) {
+                            1 -> MobileChartTab(orderSession, rail, phoneScreen, denseLandscape) { dock ->
+                                val tradeBar: @Composable () -> Unit = {
+                                    Column(Modifier.fillMaxWidth()) {
                                         MobileTradeBar(account, onOpen = {
                                             // A draft the popup left on the chart opens again as it is.
                                             if (!orderActive) draft = OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10")
                                             openOrderEditor()
-                                        }, onPositions = { accountTab = 1; mobileTab = 4 }, dense = denseLandscape,
-                                            onDailyPnl = { accountTab = 0; mobileTab = 4 }, resume = useOrderPopup && orderActive, realizedOnly = plugin is HyperpropChartBroker)
+                                        }, onPositions = { accountTab = 1; mobileTab = 4 }, modifier = Modifier.height(dock.tradeBarHeight),
+                                            dense = denseLandscape, onDailyPnl = { accountTab = 0; mobileTab = 4 },
+                                            resume = useOrderPopup && orderActive, realizedOnly = plugin is HyperpropChartBroker)
+                                        if (dock.navigationInDock) MobileNavigation(mobileTab, selectTab)
                                     }
-                                    if (!rail) MobileNavigation(mobileTab, selectTab)
                                 }
                                 if (orderLayout == OrderPanelLayout.SHEET) {
                                     // The sheet keeps a full-height host while the chart dock changes continuously.
-                                    val dockHeight by animateDpAsState(if (orderActive) MobileOrderPeekHeight else idleDock,
+                                    val dockHeight by animateDpAsState(if (orderActive) MobileOrderPeekHeight else dock.idleHeight,
                                         animationSpec = tween(250), label = "chart-order-dock")
                                     MobileOrderSheet(instrument, quote, plugin.capabilities, draft, ::changeDraft,
                                         orderPanelState, { orderPanelState = it }, { closeOrder() }, ::reviewMobileOrder, canSubmitDraft,
@@ -2945,7 +3063,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                                 chart(Modifier.weight(1f))
                                                 Box(Modifier.fillMaxWidth().height(dockHeight).clipToBounds()) {
                                                     androidx.compose.animation.AnimatedVisibility(!orderActive, enter = fadeIn(tween(180)), exit = fadeOut(tween(120))) {
-                                                        Column(Modifier.fillMaxWidth().requiredHeight(idleDock)) { idleBar() }
+                                                        tradeBar()
                                                     }
                                                 }
                                             }
@@ -2954,7 +3072,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     Modifier.weight(1f).fillMaxWidth().then(if (orderOnChart && orderOpen) Modifier.imePadding() else Modifier),
                                     editing = orderOnChart && orderOpen, landscape = landscapeDock,
                                     keyboardOpen = keyboardOpen, advanced = advancedOrder,
-                                    bottomHeight = if (orderOnChart) MobileOrderDockPeekHeight else idleDock,
+                                    bottomHeight = if (orderOnChart) MobileOrderDockPeekHeight else dock.idleHeight,
                                     chart = { chart(Modifier.fillMaxSize()) },
                                     dock = {
                                         if (orderOnChart) {
@@ -2979,14 +3097,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                                     orderNotice = if (orderOpen) orderNotice else ({}),
                                                     marketSession = rememberOrderMarketSession(instrument, market, environment))
                                             }
-                                        } else Column(Modifier.fillMaxSize()) { idleBar() }
+                                        } else tradeBar()
                                     })
                             }
                             else -> if (showActivity) {
                                 ActivityLogPage("$loginName · $accountName", account.events,
                                     onBack = { showActivity = false }, modifier = Modifier.weight(1f).fillMaxWidth())
                             } else SettingsPage(runtime, plugin, accountId, market, busy,
-                                ::chooseBroker, ::chooseAccount, onTheme = { showTheme = true },
+                                ::chooseBroker, ::chooseAccount,
                                 onActivity = { showActivity = true }, onConnect = { showConnection = true }, onDisconnect = ::disconnectCurrent,
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
                                 modifier = Modifier.weight(1f).fillMaxWidth(), onConnectRithmic = connectRithmic,
@@ -3009,17 +3127,24 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     }
                 }
                 if (desktop && showSettings) {
-                    Dialog(onDismissRequest = { if (showActivity) showActivity = false else showSettings = false },
+                    val navigation = remember { SettingsNavigation() }
+                    Dialog(onDismissRequest = {
+                        when {
+                            showActivity -> showActivity = false
+                            navigation.detail != null -> navigation.back()
+                            else -> showSettings = false
+                        }
+                    },
                         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
                         SettingsDialogSurface(tablet, observedHeight) {
                             if (showActivity) {
                                 ActivityLogPage("$loginName · $accountName", account.events,
                                     onBack = { showActivity = false }, modifier = Modifier.fillMaxSize())
                             } else SettingsPage(runtime, plugin, accountId, market, busy,
-                                ::chooseBroker, ::chooseAccount, onTheme = { showTheme = true },
+                                ::chooseBroker, ::chooseAccount,
                                 onActivity = { showActivity = true }, onConnect = { showConnection = true }, onDisconnect = ::disconnectCurrent,
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
-                                modifier = Modifier.fillMaxWidth(), onClose = { showSettings = false }, onConnectRithmic = connectRithmic,
+                                modifier = Modifier.fillMaxWidth(), navigation = navigation, onClose = { showSettings = false }, onConnectRithmic = connectRithmic,
                                 onConnectHyperprop = { showHyperpropConnection = true },
                                 onChooseHyperpropSource = if (plugin is HyperpropChartBroker) ({ if (!accountOperationPending()) { pendingHyperpropAccount = null; showHyperpropSource = true } }) else null, updates = updates,
                                 showOrderLayout = !nativeDesktop && !tablet, phone = phoneScreen, showChartSessionControls = !desktopStyle || !splitAvailable,
@@ -3037,7 +3162,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 )
                 if (desktopStyle) InterfaceGuideOverlay(guideAnchors, workspaceSteps,
                     "workspace-guide", offer = showWorkspaceGuide, request = workspaceGuideRequest,
-                    visible = (desktop || chartFirst) && !showSettings && !showOverview && !dialogsOpen && !chartFullscreen && activeWindow == null,
+                    // The introductory card must not cover the chart legend while editing a compact order.
+                    visible = (desktop || chartFirst && !orderOnChart) && !showSettings && !showOverview &&
+                        !dialogsOpen && !chartFullscreen && activeWindow == null,
                     onFinish = { finishGuide(InterfaceGuide.WORKSPACE) })
                 }
             }
@@ -3047,16 +3174,30 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
 }
 
 
+// Compact context menus retain the platform text metrics even when a tablet uses larger workspace type.
+internal val LocalCompactMenuDensity = staticCompositionLocalOf<Density?> { null }
+
+@Composable
+internal fun scaledDensity(size: UiFontSize): Density {
+    val host = LocalDensity.current
+    return remember(host, size) {
+        if (size == UiFontSize.STANDARD) host else Density(host.density, host.fontScale * (size.percent / 100f))
+    }
+}
+
 /** Keep the workspace body and its footer in separate Compose methods when desktop and phone layouts are lowered to DEX. */
 @Composable
 private fun TradingWorkspaceFrame(
+    tabletFont: UiFontSize?,
     guideAnchors: GuideAnchors?,
     navigationRail: @Composable () -> Unit,
     footer: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
     overlays: @Composable BoxScope.() -> Unit,
 ) {
-    CompositionLocalProvider(LocalGuideAnchors provides guideAnchors) {
+    CompositionLocalProvider(LocalGuideAnchors provides guideAnchors,
+        LocalCompactMenuDensity provides LocalDensity.current.takeIf { tabletFont != null },
+        LocalDensity provides scaledDensity(tabletFont ?: UiFontSize.STANDARD)) {
         Box(Modifier.fillMaxSize().imePadding()) {
             Row(Modifier.fillMaxSize()) {
                 navigationRail()

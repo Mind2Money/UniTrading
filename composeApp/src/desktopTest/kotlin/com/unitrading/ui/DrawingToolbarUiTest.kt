@@ -105,7 +105,7 @@ class DrawingToolbarUiTest {
         assertTrue(drawings.drawings.isEmpty())
     }
 
-    @Test fun drawingCoordinatesUseBeijingTimeAndKeepUtcInstants() {
+    @Test fun visibilityEditorReplacesCoordinatesAndKeepsAnchors() {
         show()
         compose.onNodeWithTag("drawing-group-TREND").performClick()
         compose.waitForIdle()
@@ -114,11 +114,12 @@ class DrawingToolbarUiTest {
         val original = drawings.drawings.single().points.first().timeMs
         compose.onNodeWithTag("drawing-bar-settings").performClick()
         compose.onNodeWithTag("drawing-settings-tab-2").performClick()
-        compose.onNodeWithTag("settings-point-time-0").assertTextContains(com.unitrading.chart.beijingDateTime(original))
-        compose.onNodeWithTag("settings-point-time-0").performTextReplacement("2027-01-01 00:30")
+        compose.onNodeWithTag("settings-point-time-0").assertDoesNotExist()
+        compose.onNodeWithTag("indicator-visibility-minutes-through").performTextReplacement("15")
         compose.onNodeWithTag("drawing-settings-save").performClick()
         compose.waitForIdle()
-        assertEquals(kotlin.time.Instant.parse("2026-12-31T16:30:00Z").toEpochMilliseconds(), drawings.drawings.single().points.first().timeMs)
+        assertEquals(original, drawings.drawings.single().points.first().timeMs)
+        assertEquals(15, drawings.drawings.single().visibility.range(com.unitrading.chart.IndicatorInterval.MINUTES).through)
     }
 
     @Test fun settingsDialogEditsStyleAndCancelRestores() {

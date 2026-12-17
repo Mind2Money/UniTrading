@@ -17,6 +17,9 @@ enum class TradingKeys(val buy: String, val sell: String) { LETTERS("W", "S"), A
 @Serializable
 enum class UiLanguage { CHINESE, ENGLISH }
 
+/** Text only. Preserve the OS scale and keep controls and chart geometry in dp. */
+enum class UiFontSize(val percent: Int) { SMALL(95), STANDARD(100), LARGE(105), EXTRA_LARGE(110) }
+
 @Serializable
 enum class FloatingUnit { MONEY, TICKS }
 
@@ -41,8 +44,7 @@ enum class OrderPanelLayout(val label: String, val summary: String) {
 }
 
 /**
- * [keyboardTrading] lets the chart's [tradingKeys] place market orders. It starts off, and only the chosen pair of
- * keys trades. [tradeSounds] is the joke clip played on an entry, take-profit or stop-loss fill; it starts on, as it
+ * [keyboardTrading] enables shortcuts on a focused chart. Old profiles retain their [tradingKeys] pair. [tradeSounds] is the joke clip played on an entry, take-profit or stop-loss fill; it starts on, as it
  * was before it had a switch. [orderPanelLayout] starts as the sheet, the order page from before there was a choice.
  * [orderMoreSettings] is whether the docked order bar shows its "更多设置" part, kept from one order to the next.
  */
@@ -59,7 +61,13 @@ data class TradingPreferences(
     val language: UiLanguage = UiLanguage.CHINESE,
     val floatingUnit: FloatingUnit = FloatingUnit.MONEY,
     val viewedGuides: Set<InterfaceGuide> = emptySet(),
-)
+    val shortcuts: TradingShortcuts? = null,
+    val fontPercent: Int = 100,
+) {
+    init { require(shortcuts?.valid != false) }
+    val fontSize get() = UiFontSize.entries.firstOrNull { it.percent == fontPercent } ?: UiFontSize.STANDARD
+    val effectiveShortcuts get() = shortcuts ?: TradingShortcuts.from(tradingKeys)
+}
 
 /** Device-wide trading interaction preferences, independent of account snapshots. */
 class TradingPreferencesController(private val store: SnapshotStore) {
@@ -75,13 +83,19 @@ class TradingPreferencesController(private val store: SnapshotStore) {
     })
     val preferences = current.asStateFlow()
 
+    suspend fun setFontSize(size: UiFontSize): Boolean = update { it.copy(fontPercent = size.percent) }
     suspend fun setLanguage(language: UiLanguage): Boolean = update { it.copy(language = language) }
     suspend fun setFloatingUnit(unit: FloatingUnit): Boolean = update { it.copy(floatingUnit = unit) }
     suspend fun setSkipConfirmation(enabled: Boolean): Boolean = update { it.copy(skipConfirmation = enabled) }
     suspend fun setKeyboardTrading(enabled: Boolean): Boolean = update { it.copy(keyboardTrading = enabled) }
     suspend fun setOrderPanelLayout(layout: OrderPanelLayout): Boolean = update { it.copy(orderPanelLayout = layout) }
     suspend fun setOrderMoreSettings(open: Boolean): Boolean = update { it.copy(orderMoreSettings = open) }
-    suspend fun setTradingKeys(keys: TradingKeys): Boolean = update { it.copy(tradingKeys = keys) }
+    suspend fun setTradingKeys(keys: TradingKeys): Boolean = update { it.copy(tradingKeys = keys, shortcuts = null) }
+    suspend fun setShortcuts(value: TradingShortcuts): Boolean {
+        val saved = value.copy(bindings = value.bindings.toMap(), quantities = value.quantities.toList())
+        if (!saved.valid) return false
+        return update { it.copy(shortcuts = saved.takeUnless { profile -> profile == TradingShortcuts.from(it.tradingKeys) }) }
+    }
     suspend fun setTradeSounds(enabled: Boolean): Boolean = update { it.copy(tradeSounds = enabled) }
     suspend fun setSaveWorkspaceOnExit(enabled: Boolean): Boolean = update { it.copy(saveWorkspaceOnExit = enabled) }
     suspend fun setAutoCheckUpdates(enabled: Boolean): Boolean = update { it.copy(autoCheckUpdates = enabled) }

@@ -132,6 +132,7 @@ internal fun rememberDrawingLayer(
         DrawingCoordinates(candles, periodMs, viewport, plot, chartBottom, scale, rangeBars, rangeSeriesKey), instrument, timeframe, density, palette.Surface, palette.Ink, palette.Up, palette.Down,
         { text, size, bold, italic, maxWidth -> measurer.layout(text, size, bold, italic, maxWidth).size.let { Size(it.width.toFloat(), it.height.toFloat()) } },
         images.mapValues { (_, bitmap) -> Size(bitmap.width.toFloat(), bitmap.height.toFloat()) }, zoneId,
+        com.unitrading.ui.LocalLanguage.current == com.unitrading.app.UiLanguage.ENGLISH,
     )
     LaunchedEffect(controller.demoStrokes.any { it.endedAtMs != null }) {
         while (controller.demoStrokes.any { it.endedAtMs != null }) withFrameMillis { controller.tickDemo(currentTimeMs()) }

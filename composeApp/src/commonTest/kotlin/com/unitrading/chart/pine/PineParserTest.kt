@@ -195,7 +195,9 @@ class PineParserTest {
         val withinLimit = "//" + "x".repeat(MAX_PINE_SOURCE_LENGTH - 2)
         assertTrue(parsePine(withinLimit).statements.isEmpty())
         assertRejected("${withinLimit}x", "脚本长度", line = 1)
-        assertRejected("x = 1\n".repeat(8_193), "脚本记号数")
+        // Four tokens per assignment and a final EOF. Previously 8,193 lines exceeded the token budget.
+        assertEquals(16_383, parsePine("x = 1\n".repeat(16_383)).statements.size)
+        assertRejected("x = 1\n".repeat(16_384), "脚本记号数")
         assertRejected("plot(close)\n" + "x".repeat(129) + " = 1", "标识符长度", line = 2)
         assertRejected("x = " + "a.".repeat(128) + "z", "名称路径长度", line = 1)
         assertRejected("x = " + "9".repeat(129), "数字字面量长度", line = 1)

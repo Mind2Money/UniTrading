@@ -129,7 +129,7 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
                 args.number("histbase", 0.0), args.onPrice(), args.displayed(), PineDisplayFlag.DATA_WINDOW in args.display(),
                 args.stroke("linestyle"), format.takeUnless { it == "inherit" },
                 if (args.has("precision")) args.integer("precision", 0, 0, 16) else null,
-                trackPrice = args.bool("trackprice"), join = args.bool("join"),
+                trackPrice = args.bool("trackprice"), join = args.bool("join"), editable = args.bool("editable", true),
                 statusLine = PineDisplayFlag.STATUS_LINE in args.display())
         }
         if (args.showsBar(bar)) {
@@ -142,7 +142,7 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
     private fun hline(id: Int, args: PineArgs): VisualRef {
         val item = levels.getOrPut(id) {
             PineLevel(id, args.text("title", "水平线"), args.number("price"), args.color("color", 0xFF787B86.toInt()),
-                args.stroke("linestyle"), args.integer("linewidth", 1, 1, 20).toFloat(), overlay, args.displayed())
+                args.stroke("linestyle"), args.integer("linewidth", 1, 1, 20).toFloat(), overlay, args.displayed(), args.bool("editable", true))
         }
         return VisualRef(id, true, item.onPrice)
     }
@@ -175,7 +175,7 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
                 statusLine = (ohlcBar || args.has("format") || args.has("precision") || args.has("display")) &&
                     PineDisplayFlag.STATUS_LINE in args.display(), valueFormat = args.valueFormat(),
                 precision = if (args.has("precision")) args.integer("precision", 0, 0, 16) else null,
-                dataWindow = PineDisplayFlag.DATA_WINDOW in args.display())
+                dataWindow = PineDisplayFlag.DATA_WINDOW in args.display(), editable = args.bool("editable", true))
         }
         if ((!item.displayed && !item.statusLine && !item.dataWindow) || !args.showsBar(bar)) return
         val open = args.number("open"); val high = args.number("high"); val low = args.number("low"); val close = args.number("close")

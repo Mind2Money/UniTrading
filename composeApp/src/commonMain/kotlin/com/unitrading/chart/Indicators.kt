@@ -4,6 +4,8 @@ import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.formatFixed
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
+import com.unitrading.chart.pine.MAX_PINE_VISUAL_CALLS
+import com.unitrading.chart.pine.drawingStyleIds
 import kotlinx.serialization.Serializable
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -80,6 +82,10 @@ data class IndicatorLineStyle(val width: Float = 1.4f, val pattern: IndicatorLin
     fun validate() { require(width.isFinite() && width in 1f..5f) { "线宽须在 1–5 之间" } }
 }
 
+/** Null components always use Pine's output, including dynamic colors and original widths. */
+@Serializable
+data class PineOutputStyle(val rgb: Int? = null, val width: Int? = null, val pattern: IndicatorLinePattern? = null)
+
 @Serializable(with = IndicatorConfigSerializer::class)
 data class IndicatorConfig(
     val id: String,
@@ -97,6 +103,8 @@ data class IndicatorConfig(
     /** User input overrides keyed by the parsed call site; old settings keep their source defaults. */
     val pineInputs: Map<String, String> = emptyMap(),
     val visibility: IndicatorVisibility = IndicatorVisibility(),
+    /** Call IDs distinguish unnamed or identically titled outputs of the same script. */
+    val pineStyles: Map<Int, PineOutputStyle> = emptyMap(),
 ) {
     fun param(key: String): Double = params[key] ?: kind.param(key).default
     fun color(line: Int): String = colors[kind.lines[line].name] ?: indicatorPalette[line % indicatorPalette.size]
@@ -113,6 +121,9 @@ data class IndicatorConfig(
             require(kind == IndicatorKind.PINE && it.length <= MAX_PINE_SOURCE_LENGTH && it.isNotBlank()) { "Pine 源码须为 1–$MAX_PINE_SOURCE_LENGTH 个字符" }
         }
         require(pineInputs.isEmpty() || (kind == IndicatorKind.PINE && !pineSource.isNullOrBlank())) { "仅带源码的 Pine 指标支持脚本参数" }
+        require(pineStyles.isEmpty() || (kind == IndicatorKind.PINE && pineStyles.keys.count { it >= 0 } <= MAX_PINE_VISUAL_CALLS &&
+            pineStyles.all { (id, style) -> (id >= 0 || id in drawingStyleIds.values) && (style.rgb == null || style.rgb in 0..0xFFFFFF) &&
+                (style.width == null || style.width in 1..5) })) { "Pine 绘图样式无效" }
         require(validPineInputs(pineInputs)) {
             "Pine 参数数量或长度超出限制"
         }

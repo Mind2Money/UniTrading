@@ -12,6 +12,21 @@ fun entryProtectionError(instrument: Instrument, request: OrderRequest, quote: Q
 }
 
 /**
+ * First tradable stop at or beyond the average fill in the profitable direction, before fees and slippage.
+ * A net position can average several ticks. Only the explicit break-even action rounds its price.
+ * An unavailable price is never an instruction to remove a stop.
+ */
+fun Position.breakEvenStop(instrument: Instrument): Long? {
+    val tick = instrument.tickSize
+    if (tick <= 0L || entryPrice <= 0L) return null
+    val remainder = entryPrice % tick
+    if (remainder == 0L) return entryPrice
+    if (side == Side.SELL) return (entryPrice - remainder).takeIf { it > 0L }
+    val increment = tick - remainder
+    return if (entryPrice <= Long.MAX_VALUE - increment) entryPrice + increment else null
+}
+
+/**
  * Why new prices cannot replace an open position's stop loss and take profit, or null when they can. Only a line that
  * changes is checked, against the price the position would close at now. Its entry plays no part, so a stop can move to
  * break-even or past it, and a line the market has already reached does not hold up moving the other one. Without a

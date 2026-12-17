@@ -1,5 +1,6 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
@@ -12,7 +13,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import com.unitrading.app.UiLanguage
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -49,41 +52,55 @@ internal data class IndicatorVisibilityDraft(val intervals: Map<IndicatorInterva
 @Composable
 internal fun IndicatorVisibilityEditor(draft: IndicatorVisibilityDraft, enabled: Boolean, onChange: (IndicatorVisibilityDraft) -> Unit) {
     val type = MaterialTheme.typography
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        for (unit in IndicatorInterval.entries) {
-            val range = draft.intervals[unit] ?: IndicatorRangeDraft()
-            val key = unit.name.lowercase()
-            val valid = range.value(unit)
-            val defaultMaximum = if (unit == IndicatorInterval.DAYS) unit.maximum else minOf(59, unit.maximum)
-            val sliderTop = maxOf(defaultMaximum, range.from.toIntOrNull() ?: 1, range.through.toIntOrNull() ?: 1)
-                .coerceAtMost(unit.maximum)
-            fun change(next: IndicatorRangeDraft) = onChange(draft.copy(intervals = draft.intervals + (unit to next)))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                IndicatorCheckbox(unit.label, range.enabled, enabled, "indicator-visibility-$key", Modifier.width(78.dp)) {
-                    change(range.copy(enabled = it))
+    val english = LocalLanguage.current == UiLanguage.ENGLISH
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compact = maxWidth < 460.dp * LocalDensity.current.fontScale
+        val unlimited = when {
+            maxWidth < 278.dp * LocalDensity.current.fontScale -> "∞"
+            !english -> "不限"
+            compact -> "∞"
+            else -> "Unlimited"
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            for (unit in IndicatorInterval.entries) {
+                val label = if (!english) unit.label else when (unit) {
+                    IndicatorInterval.SECONDS -> if (compact) "sec" else "Seconds"
+                    IndicatorInterval.MINUTES -> if (compact) "min" else "Minutes"
+                    IndicatorInterval.HOURS -> if (compact) "hr" else "Hours"
+                    IndicatorInterval.DAYS -> if (compact) "day" else "Days"
                 }
-                val numbersEnabled = enabled && range.enabled
-                IndicatorValueField(range.from, { change(range.copy(from = it.filter(Char::isDigit).take(8))) },
-                    "${unit.label} 最小值", Modifier.widthIn(max = 65.dp).weight(1f).testTag("indicator-visibility-$key-from"),
-                    numbersEnabled, invalid = valid == null, keyboardType = KeyboardType.Number)
-                val minimum = range.from.toIntOrNull()?.coerceIn(1, sliderTop) ?: 1
-                val maximum = range.through.toIntOrNull()?.coerceIn(minimum, sliderTop) ?: sliderTop
-                RangeSlider(minimum.toFloat()..maximum.toFloat(), onValueChange = {
-                    val start = it.start.roundToInt()
-                    val end = it.endInclusive.roundToInt()
-                    change(range.copy(from = start.toString(), through = if (end == sliderTop && range.through.isBlank()) "" else end.toString()))
-                }, modifier = Modifier.weight(2f).testTag("indicator-visibility-$key-slider"),
-                    enabled = numbersEnabled, valueRange = 1f..sliderTop.toFloat())
-                IndicatorValueField(range.through, { change(range.copy(through = it.filter(Char::isDigit).take(8))) },
-                    "${unit.label} 最大值", Modifier.widthIn(max = 65.dp).weight(1f).testTag("indicator-visibility-$key-through"),
-                    numbersEnabled, invalid = valid == null, keyboardType = KeyboardType.Number, placeholder = "不限")
+                val range = draft.intervals[unit] ?: IndicatorRangeDraft()
+                val key = unit.name.lowercase()
+                val valid = range.value(unit)
+                val defaultMaximum = if (unit == IndicatorInterval.DAYS) unit.maximum else minOf(59, unit.maximum)
+                val sliderTop = maxOf(defaultMaximum, range.from.toIntOrNull() ?: 1, range.through.toIntOrNull() ?: 1)
+                    .coerceAtMost(unit.maximum)
+                fun change(next: IndicatorRangeDraft) = onChange(draft.copy(intervals = draft.intervals + (unit to next)))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IndicatorCheckbox(label, range.enabled, enabled, "indicator-visibility-$key", Modifier.width(
+                        if (english && !compact) 104.dp else if (compact) 68.dp else 78.dp)) {
+                        change(if (!it && valid == null) IndicatorRangeDraft(enabled = false) else range.copy(enabled = it))
+                    }
+                    val numbersEnabled = enabled && range.enabled
+                    IndicatorValueField(range.from, { change(range.copy(from = it.filter(Char::isDigit).take(8))) },
+                        if (english) "$label minimum" else "$label 最小值", Modifier.weight(1f).testTag("indicator-visibility-$key-from"),
+                        numbersEnabled, invalid = valid == null, keyboardType = KeyboardType.Number)
+                    val minimum = range.from.toIntOrNull()?.coerceIn(1, sliderTop) ?: 1
+                    val maximum = range.through.toIntOrNull()?.coerceIn(minimum, sliderTop) ?: sliderTop
+                    RangeSlider(minimum.toFloat()..maximum.toFloat(), onValueChange = {
+                        val start = it.start.roundToInt()
+                        val end = it.endInclusive.roundToInt()
+                        change(range.copy(from = start.toString(), through = if (end == sliderTop && range.through.isBlank()) "" else end.toString()))
+                    }, modifier = Modifier.weight(2f).testTag("indicator-visibility-$key-slider"),
+                        enabled = numbersEnabled, valueRange = 1f..sliderTop.toFloat())
+                    IndicatorValueField(range.through, { change(range.copy(through = it.filter(Char::isDigit).take(8))) },
+                        if (english) "$label maximum" else "$label 最大值", Modifier.weight(1f).testTag("indicator-visibility-$key-through"),
+                        numbersEnabled, invalid = valid == null, keyboardType = KeyboardType.Number, placeholder = unlimited)
+                }
             }
+            IndicatorCheckbox("范围图", draft.rangeBars, enabled, "indicator-visibility-range") { onChange(draft.copy(rangeBars = it)) }
+            if (draft.value() == null) Text("请输入有效的起止范围。", color = MaterialTheme.colorScheme.error, style = type.bodySmall)
         }
-        IndicatorCheckbox("范围图", draft.rangeBars, enabled, "indicator-visibility-range") { onChange(draft.copy(rangeBars = it)) }
-        if (draft.value() != IndicatorVisibility() && enabled) {
-            TextButton({ onChange(IndicatorVisibilityDraft()) }, Modifier.testTag("indicator-visibility-reset")) { Text("恢复全部周期") }
-        }
-        if (draft.value() == null) Text("请输入有效的起止范围。", color = MaterialTheme.colorScheme.error, style = type.bodySmall)
     }
 }
 
@@ -114,7 +131,9 @@ internal fun IndicatorValueField(value: String, onChange: (String) -> Unit, labe
         visualTransformation = transformation, cursorBrush = SolidColor(scheme.primary),
         textStyle = MaterialTheme.typography.bodyMedium.copy(color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant),
         decorationBox = { inner ->
-            Box(Modifier.fillMaxWidth().heightIn(min = 40.dp).border(1.dp, border, shape).padding(horizontal = 8.dp),
+            Box(Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                .background(if (enabled) TradingColors.Surface else TradingColors.Shell, shape)
+                .border(1.dp, border, shape).padding(horizontal = 10.dp),
                 contentAlignment = Alignment.CenterStart) {
                 if (value.isEmpty() && placeholder != null) Text(placeholder, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 inner()

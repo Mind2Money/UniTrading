@@ -6,6 +6,36 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 无法保存语言设置，请重试。|Could not save the language setting. Please try again.
 验证通过后本机保持授权，重启应用无需再次输入。|This device stays activated after you restart the app.
 """)
+    addLabels("""
+绘图参数|Drawing parameters
+仓位与风险|Position and risk
+比例层级|Levels
+层级设置|Levels
+字号|Font size
+字体大小|Font size
+跟随脚本|Script colors
+恢复脚本颜色|Use script colors
+柱宽|Bar width
+界面与布局|Interface & layout
+图表显示|Chart display
+数据与缓存|Data & cache
+设置当日亏损上限、盈利目标和触发操作|Set daily loss limits, profit targets and the action to take
+按金额附加止损止盈，或按风险计算手数|Attach cash stops and targets or size orders by risk
+限制最大持仓，或禁止交易指定品种|Cap total position size or block individual symbols
+当日盈亏阈值|Daily P&L thresholds
+下单方式|Order method
+持仓限制|Position limit
+禁止交易品种|Blocked symbols
+留空不限|Leave blank for no limit
+回放价格警报|Replay price alerts
+仅本次回放。触价或跳空越过目标价时暂停一次，不发送实盘通知。|This replay only. Pause once when price touches or gaps past a level. No live notifications.
+回放已暂停|Replay paused
+目标价已存在|This price is already set
+回放警报最多添加 30 个|A replay can have up to 30 alerts
+价格须符合最小变动单位|Enter a valid tick price
+已触发价格警报|Price alert triggered
+待触发|Armed
+""")
     // Local market alerts
     addLabels("""
 警报|Alerts
@@ -249,7 +279,8 @@ Bearer Token（可选）|Bearer token (optional)
 展开列表，选择一个或多个支持回放的连续合约。多选时，最早日期以所选品种都可用的历史为准。|Expand the list and select one or more continuous contracts. Replay can start on the first date with history for all selected symbols.
 填写起止日期，或点「随机开始」生成日期。准备好后点「开始回放」。|Enter the start and end dates or select Random start to pick a range. Select Start replay when ready.
 时钟显示回放推进到的历史时间。分屏图表共用这个时间。|The clock shows the current replay time. All charts in the layout share this clock.
-点播放或暂停控制自动推进，点右侧箭头按当前步长推进一次。|Select Play or Pause to control playback. Use the right arrow to advance one step.
+前进一步（空格）|Step forward (Space)
+点播放或暂停控制自动推进。点击右侧箭头或按空格键，按当前步长推进一次。|Select Play or Pause to control playback. Click the right arrow or press Space to advance one step.
 倍速控制自动推进的快慢，步长控制每次推进多少历史时间。回放控制栏也可收起或浮动。|Speed controls playback. Step size sets how far to advance with each click. You can collapse or float the replay toolbar.
 在「布局」选择分屏，设置是否同步商品代码、周期、十字线、时间和日期范围。各图始终共用回放时钟。向左查看更早的历史。|Open Layout to split charts and sync the symbol, interval, crosshair, time or date range. All panes share the replay clock. Pan left to load earlier history.
 点「重新开始」可选择是否保存本次记录，再回到原选定的开始日期。|Select Restart to return to your original start date. You can choose whether to save this session first.
@@ -472,7 +503,13 @@ Bearer Token（可选）|Bearer token (optional)
 基础规则上限|Base limit
 等值|equivalent
 账户含阶梯规则|Tiered account rules
-品种限制|symbol restrictions
+品种限制|Symbol restrictions
+连续及所有月份|Continuous and all months
+仅指定合约|Specific contract only
+输入代码，如 MES、MNQ 或 MESZ6|Enter symbols, e.g. MES, MNQ or MESZ6
+空格、逗号或回车添加，可一次粘贴多个代码。|Add with Space, comma or Enter. You can paste several codes at once.
+请检查代码格式，每个最多 48 个字符，合计最多 200 个。|Check the format. Use up to 200 symbols of 48 characters each.
+已在列表中|Already listed
 阶梯和可追加数量以|tier limits and remaining capacity are set by
 为准|rules
 账户读取失败|Failed to load accounts

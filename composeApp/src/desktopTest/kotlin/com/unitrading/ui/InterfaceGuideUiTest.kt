@@ -283,7 +283,7 @@ class InterfaceGuideUiTest {
                 CompositionLocalProvider(LocalDensity provides Density(1f)) {
                     TradingTheme {
                         SettingsPage(runtime, plugin, plugin.accounts.first().id, plugin.market.value, false,
-                            onBroker = {}, onAccount = {}, onTheme = {}, onActivity = {}, onConnect = {}, onDisconnect = {},
+                            onBroker = {}, onAccount = {}, onActivity = {}, onConnect = {}, onDisconnect = {},
                             onForgotten = {}, onSync = {}, onReset = {}, modifier = Modifier.fillMaxSize(),
                             updates = updates, showDesktopExitSetting = true, showReplayCache = true,
                             onWorkspaceGuide = {}, onReplayGuide = {})

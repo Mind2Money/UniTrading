@@ -44,7 +44,6 @@ class EnglishLabelsTest {
             "移除 12 个绘图" to "Remove 12 drawings",
             "✓  锁定价格与 K 线比例" to "✓  Lock price to bar ratio",
             "时间周期可见性" to "Interval visibility",
-            "Alt + Shift + S" to "Alt + Shift + S",
             "ESZ6 · +3 ticks" to "ESZ6 · +3 ticks",
             "每个品种、周期和时段最多 10000 根 · 查看占用与清理" to
                 "Up to 10000 bars per symbol, interval and session · View usage and clear",

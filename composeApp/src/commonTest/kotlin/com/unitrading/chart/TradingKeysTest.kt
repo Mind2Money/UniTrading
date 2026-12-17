@@ -42,26 +42,27 @@ class TradingKeysTest {
         assertEquals("键盘下单：点一下图表后 ↑ / ↓ 生效", tradingKeysHint(TradingKeys.ARROWS, live = false, futures, null, instant = true, sizing = true))
     }
 
-    @Test fun theSettingsSummaryFollowsTheChosenKeysAndTheConfirmationSetting() {
+    @Test fun theSettingsSummaryDescribesConfirmationWithoutHardcodedBindings() {
         val asking = keyboardTradingSummary(TradingPreferences(keyboardTrading = true))
-        assertContains(asking, "按 W 市价买入、按 S 市价卖出")
-        assertContains(asking, "按键后先弹确认框")
+        assertContains(asking, "仅图表获得焦点时响应")
+        assertFalse("W" in asking || "S" in asking)
+        assertContains(asking, "下单前需要确认")
         assertContains(asking, "不带止损止盈")
         val instant = keyboardTradingSummary(TradingPreferences(skipConfirmation = true, keyboardTrading = true, tradingKeys = TradingKeys.ARROWS))
-        assertContains(instant, "按 ↑ 市价买入、按 ↓ 市价卖出")
-        assertContains(instant, "按键即成交")
-        assertFalse("确认框" in instant)
+        assertFalse("↑" in instant || "↓" in instant)
+        assertContains(instant, "已跳过常规交易确认")
+        assertFalse("下单前需要确认" in instant)
     }
 
     @Test fun theSettingsSummaryFollowsTheBracketsOfTheSelectedAccount() {
         val instant = TradingPreferences(skipConfirmation = true, keyboardTrading = true)
         val cash = keyboardTradingSummary(instant, AccountBrackets(loss = 100_000_000))
-        assertContains(cash, "按 W 市价买入、按 S 市价卖出")
+        assertContains(cash, "数量取下单面板")
         assertContains(cash, "开仓单按当前子账户的金额设置自动附加止损止盈")
         assertFalse("不带止损止盈" in cash)
         // Under sizing a key trades nothing, whatever the confirmation setting: the summary may not promise a fill.
         val sizing = keyboardTradingSummary(instant, AccountBrackets(sizingRisk = 100_000_000, sizingMaxLots = 500))
-        assertContains(sizing, "按 W 或 S 打开下单栏并选好买入或卖出，不会直接下单")
+        assertContains(sizing, "开仓快捷键只打开下单栏，需先填写止损价")
         assertFalse("按键即成交" in sizing || "市价" in sizing)
     }
 

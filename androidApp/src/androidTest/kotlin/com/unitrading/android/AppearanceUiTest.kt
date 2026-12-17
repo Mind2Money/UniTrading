@@ -174,6 +174,9 @@ class AppearanceUiTest {
         error("UI did not render: $text; on screen: ${visibleTexts()}")
     }
     private fun awaitText(text: String) { awaitNode(text) }
+    private fun awaitPhoneTabs() {
+        for (label in listOf("账户", "行情", "图表", "设置")) awaitText(label)
+    }
     private fun firstEditableNode(): AccessibilityNodeInfo {
         if (android.os.Build.VERSION.SDK_INT >= 35) automation.clearCache()
         val queue = java.util.ArrayDeque<AccessibilityNodeInfo>()
@@ -419,7 +422,7 @@ class AppearanceUiTest {
             }
             awaitText("图表")
             idle()
-            assertNotNull(node("图表")); assertNotNull(node("行情")); assertNotNull(node("交易")); assertNotNull(node("设置"))
+            awaitPhoneTabs()
             screenshot("android-navigation-v114")
             val chart = awaitNode("拖动图表平移", description = true)
             val bounds = Rect().also(chart::getBoundsInScreen)
@@ -454,7 +457,7 @@ class AppearanceUiTest {
             }
             tap("下单")
             awaitNode("最小化下单面板", description = true)
-            assertNull("The active ticket replaces bottom navigation", node("图表"))
+            awaitPhoneTabs()
             awaitText("检查并模拟买入")
             tapNode(firstEditableNode())
             awaitKeyboard(true)
@@ -491,7 +494,12 @@ class AppearanceUiTest {
             assertNotNull(node("SL")); assertNotNull(node("TP"))
             assertNotNull(node("市价"))
             assertNotNull(node("拖动图表平移", description = true))
+            awaitPhoneTabs()
             screenshot("android-order-minimized")
+            tap("行情", last = true)
+            awaitNode("添加交易品种", description = true)
+            tap("图表", last = true)
+            awaitNode("展开下单面板", description = true)
             tap("检查并下单", description = true)
             awaitText("确认模拟下单")
             tap("取消")
@@ -511,7 +519,7 @@ class AppearanceUiTest {
             tap("关闭操作提示", description = true)
             assertNull(node("操作提示"))
             // Phone account card: the local demo has no broker rule, so both figures stay a dash and say why.
-            tap("交易", last = true)
+            tap("账户", last = true)
             awaitText("可回撤额度")
             awaitText("未取得券商的回撤规则")
             screenshot("android-account-drawdown")

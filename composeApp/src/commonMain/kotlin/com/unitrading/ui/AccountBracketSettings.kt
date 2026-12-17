@@ -2,7 +2,6 @@ package com.unitrading.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.*
@@ -19,12 +18,15 @@ import com.unitrading.broker.*
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun AccountBracketSettings(controller: AccountRiskController, broker: BrokerPlugin, account: AccountInfo, busy: Boolean) {
+internal fun AccountBracketSettings(
+    controller: AccountRiskController, broker: BrokerPlugin, account: AccountInfo, busy: Boolean,
+    navigation: SettingsNavigation = remember(broker, account.id) { SettingsNavigation() },
+) {
     val rules by controller.rules.collectAsState()
     val unreadable by controller.storageUnreadable.collectAsState()
     val brackets = rules[broker.descriptor.id]?.get(account.id)?.brackets ?: AccountBrackets()
     val accountName = LocalAccountAliases.current.account(broker.descriptor.id, account)
-    var editing by remember(broker, account.id) { mutableStateOf(false) }
+    val editing = navigation.detail == SettingsDetail.BRACKETS
     val title = "订单风控"
     val amounts = listOfNotNull(
         brackets.loss?.let { "止损 ${money(it)} ${account.currency}" },
@@ -39,8 +41,9 @@ internal fun AccountBracketSettings(controller: AccountRiskController, broker: B
         brackets.enabled -> amounts.joinToString(" · ")
         else -> "未启用"
     }
-    SettingsRow(title, summary, AppIcons.Candlestick, "edit-account-brackets", { editing = true },
-        enabled = !busy && !unreadable, navigates = true)
+    if (!editing) RiskSettingRow(title, summary, AppIcons.Candlestick, "edit-account-brackets", { navigation.detail = SettingsDetail.BRACKETS },
+        enabled = !busy && !unreadable, summary = "按金额附加止损止盈，或按风险计算手数",
+        active = brackets.enabled || brackets.sizingRisk != null, unavailable = unreadable)
     if (!editing) return
 
     val scope = rememberCoroutineScope()
@@ -62,46 +65,47 @@ internal fun AccountBracketSettings(controller: AccountRiskController, broker: B
         else (loss.isBlank() || lossValue != null) && (profit.isBlank() || profitValue != null)
     // On a hedging account every order opens a position of its own, so there is no reducing order to speak of.
     fun reductions(text: String) = if (broker.capabilities.hedging) "" else text
-    FormDialog(title, "保存", valid && !saving, {
+    SettingsForm(navigation, title, valid && !saving, {
         saving = true
         scope.launch {
             error = controller.configureBrackets(broker, account.id,
                 if (sizing) AccountBrackets(sizingRisk = sizingValue, sizingMaxLots = sizingLotsValue.takeIf { sizingValue != null })
                 else AccountBrackets(lossValue, profitValue))
             saving = false
-            if (error == null) editing = false
+            if (error == null) navigation.finish()
         }
-    }, { editing = false }, "account-brackets-editor", "cancel-account-brackets", "save-account-brackets", dismissEnabled = !saving) {
+    }, "account-brackets-editor", "cancel-account-brackets", "save-account-brackets", dismissEnabled = !saving) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("$accountName · ${account.id}", style = type.titleSmall)
-            Text("下单时按金额设置止损止盈，或按风险金额计算手数。", style = type.bodyMedium, color = muted)
-            SegmentedChoice(listOf(false, true), sizing, { if (it) "风险计算手数" else "金额止损止盈" },
-                { if (it) "account-mode-sizing" else "account-mode-brackets" }, { sizing = it }, Modifier.fillMaxWidth(), enabled = !saving)
-            if (sizing) {
-                OutlinedTextField(sizingAmount, { sizingAmount = it }, Modifier.fillMaxWidth().testTag("account-sizing-risk"),
-                    label = { Text("单笔风险金额（${account.currency}）") }, singleLine = true, enabled = !saving,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    isError = sizingAmount.isNotBlank() && sizingValue == null)
-                OutlinedTextField(sizingLots, { sizingLots = it }, Modifier.fillMaxWidth().testTag("account-sizing-max-lots"),
-                    label = { Text("单笔最大数量（${unit.label}）") }, singleLine = true, enabled = !saving,
-                    keyboardOptions = KeyboardOptions(keyboardType = if (unit.whole) KeyboardType.Number else KeyboardType.Decimal),
-                    supportingText = { Text("必填。止损离入场价越近，算出的手数越大；自动手数不会超过这个数量，也不会超过子账户最大持仓和服务器的可下单上限。") },
-                    isError = sizingAmount.isNotBlank() && sizingLotsValue == null)
-                Text("下单时填写止损价 SL，手数按合约步长向下取整。风险金额留空可关闭此设置。", style = type.bodySmall, color = muted)
-                Text(reductions("减仓单按输入的数量下单，不按风险计算。") + "风险按毛亏损估算，未计手续费与成交滑点。", style = type.bodySmall, color = muted)
-            } else {
-                Text("按整笔订单的金额和手数计算止损止盈。止损向较小亏损取整，止盈向较大利润取整。", style = type.bodySmall, color = muted)
-                OutlinedTextField(loss, { loss = it }, Modifier.fillMaxWidth().testTag("account-bracket-loss"),
-                    label = { Text("风险金额（${account.currency}）") }, singleLine = true, enabled = !saving,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    isError = loss.isNotBlank() && lossValue == null)
-                OutlinedTextField(profit, { profit = it }, Modifier.fillMaxWidth().testTag("account-bracket-profit"),
-                    label = { Text("利润金额（${account.currency}）") }, singleLine = true, enabled = !saving,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    isError = profit.isNotBlank() && profitValue == null)
-                Text("挂单提交后或市价单成交后可调整止损止盈，金额可超出初始设置。留空可关闭对应设置。" + reductions("减仓单不附加止损止盈。") + "金额按毛盈亏估算，未计手续费与成交滑点。",
-                    style = type.bodySmall, color = muted)
+            RiskIntro(accountName, account, LocalAccountAliases.current.login(broker.descriptor),
+                "下单时按金额设置止损止盈，或按风险金额计算手数。")
+            RiskGroup("下单方式", AppIcons.OrderEntry) {
+                SegmentedChoice(listOf(false, true), sizing, { if (it) "风险计算手数" else "金额止损止盈" },
+                    { if (it) "account-mode-sizing" else "account-mode-brackets" }, { sizing = it }, Modifier.fillMaxWidth(), enabled = !saving)
+                if (sizing) {
+                    RiskPair({
+                        RiskField(sizingAmount, { sizingAmount = it }, "account-sizing-risk", "单笔风险金额", account.currency,
+                            !saving, sizingAmount.isNotBlank() && sizingValue == null, accent = TradingColors.Loss)
+                    }, {
+                        RiskField(sizingLots, { sizingLots = it }, "account-sizing-max-lots", "单笔最大数量", unit.label,
+                            !saving, sizingAmount.isNotBlank() && sizingLotsValue == null,
+                            keyboard = if (unit.whole) KeyboardType.Number else KeyboardType.Decimal,
+                            hint = "必填。止损离入场价越近，算出的手数越大；自动手数不会超过这个数量，也不会超过子账户最大持仓和服务器的可下单上限。")
+                    })
+                    Text("下单时填写止损价 SL，手数按合约步长向下取整。风险金额留空可关闭此设置。", style = type.bodySmall, color = muted)
+                    Text(reductions("减仓单按输入的数量下单，不按风险计算。") + "风险按毛亏损估算，未计手续费与成交滑点。", style = type.bodySmall, color = muted)
+                } else {
+                    Text("按整笔订单的金额和手数计算止损止盈。止损向较小亏损取整，止盈向较大利润取整。", style = type.bodySmall, color = muted)
+                    RiskPair({
+                        RiskField(loss, { loss = it }, "account-bracket-loss", "风险金额", account.currency,
+                            !saving, loss.isNotBlank() && lossValue == null, accent = TradingColors.Loss)
+                    }, {
+                        RiskField(profit, { profit = it }, "account-bracket-profit", "利润金额", account.currency,
+                            !saving, profit.isNotBlank() && profitValue == null, accent = TradingColors.Profit)
+                    })
+                    Text("挂单提交后或市价单成交后可调整止损止盈，金额可超出初始设置。留空可关闭对应设置。" + reductions("减仓单不附加止损止盈。") + "金额按毛盈亏估算，未计手续费与成交滑点。",
+                        style = type.bodySmall, color = muted)
+                }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = type.bodySmall) }
         }

@@ -62,13 +62,17 @@ internal data class DrawingDefaults(
     val levels3: List<DrawingLevel> = emptyList(),
     val params: Map<String, Double> = emptyMap(),
     val hiddenIntervals: Set<IntervalBucket> = emptySet(),
+    val visibility: com.unitrading.chart.IndicatorVisibility = com.unitrading.chart.IndicatorVisibility(),
+    val position: PositionOptions = PositionOptions(),
 ) {
     fun applyTo(drawing: Drawing): Drawing = drawing.copy(style = style, levels = levels, levels2 = levels2, levels3 = levels3,
-        params = drawing.params + params.filterKeys { it in settingParams(drawing.tool) }, hiddenIntervals = hiddenIntervals)
+        params = drawing.params + params.filterKeys { it in settingParams(drawing.tool) }, hiddenIntervals = hiddenIntervals,
+        visibility = visibility, position = position, timeVisibility = DrawingTimeVisibility.ALL, visibilityReferenceSeconds = null)
 
     companion object {
         fun of(drawing: Drawing) = DrawingDefaults(drawing.style, drawing.levels, drawing.levels2, drawing.levels3,
-            drawing.params.filterKeys { it in settingParams(drawing.tool) }, drawing.hiddenIntervals)
+            drawing.params.filterKeys { it in settingParams(drawing.tool) }, drawing.hiddenIntervals,
+            if (drawing.timeVisibility == DrawingTimeVisibility.ALL) drawing.visibility else drawing.editableVisibility(), drawing.position)
     }
 }
 
@@ -519,7 +523,8 @@ class ChartDrawings internal constructor(
         list.add((index.toLong() + delta.toLong()).coerceIn(0L, list.size.toLong()).toInt(), item)
         commit(list); menuAt = null
     }
-    fun openSettings(id: String) { menuAt = null; settingsId = id }
+    var openVisibility by mutableStateOf(false); private set
+    fun openSettings(id: String, visibility: Boolean = false) { menuAt = null; openVisibility = visibility; settingsId = id }
     fun closeSettings() { settingsId = null }
     fun openText(id: String) { menuAt = null; textEditId = id }
     fun closeText(cancelled: Boolean) {
@@ -587,7 +592,7 @@ class ChartDrawings internal constructor(
 
     /** What the chart paints this frame; hit tests use the same scenes. */
     internal fun frame(ctx: DrawingContext, layer: (String) -> Long = { 0L }): DrawingFrame {
-        val list = if (hideDrawings) emptyList() else drawings.filter { it.visibleOn(ctx.timeframe) }
+        val list = if (hideDrawings) emptyList() else drawings.filter { it.visibleOn(ctx.timeframe, ctx.coords.isRange) }
         val built = list.sortedBy { layer(it.id) }.map { buildScene(it, ctx, expanded = it.id == hoveredId || it.id == selectedId) }
         scenes = built
         val transient = draft ?: measured

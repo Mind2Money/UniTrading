@@ -8,6 +8,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.LocalizedIcon as Icon
@@ -16,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -24,6 +26,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.unitrading.app.AccountBrackets
 import com.unitrading.broker.*
 
@@ -225,12 +228,20 @@ internal fun OrderSideButton(side: Side, price: String, selected: Boolean, modif
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(side.label(), color = if (side == Side.SELL) colors.DownText else colors.UpText, style = MaterialTheme.typography.labelLarge)
             Text(price, color = colors.Ink, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        } else Column(Modifier.heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.Center) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(side.label(), color = if (side == Side.SELL) colors.DownText else colors.UpText, style = MaterialTheme.typography.labelLarge)
-                Text(if (side == Side.SELL) "BID" else "ASK", color = colors.Muted, style = MaterialTheme.typography.labelSmall)
+        } else {
+            val largeText = LocalDensity.current.fontScale >= 1.1f && (LocalChartPlatform.current == ChartPlatform.DESKTOP || LocalCompactMenuDensity.current != null)
+            Column(Modifier.heightIn(min = 60.dp).padding(horizontal = if (largeText) 8.dp else 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.Center) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(side.label(), color = if (side == Side.SELL) colors.DownText else colors.UpText, style = MaterialTheme.typography.labelLarge)
+                    Text(if (side == Side.SELL) "BID" else "ASK", color = colors.Muted, style = MaterialTheme.typography.labelSmall)
+                }
+                val style = MaterialTheme.typography.titleLarge
+                // A price must keep its fractional digits when the ticket is narrow.
+                androidx.compose.material3.Text(price, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = if (!desktopPanel) colors.Ink else if (side == Side.SELL) colors.DownText else colors.UpText,
+                    autoSize = if (largeText) TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = style.fontSize) else null)
             }
-            Text(price, color = if (!desktopPanel) colors.Ink else if (side == Side.SELL) colors.DownText else colors.UpText, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

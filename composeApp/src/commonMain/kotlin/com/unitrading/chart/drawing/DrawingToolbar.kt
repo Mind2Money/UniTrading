@@ -2,6 +2,9 @@ package com.unitrading.chart.drawing
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -64,21 +67,34 @@ internal fun TabletDrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, 
 @Composable
 private fun ToolbarButton(icon: ImageVector, label: String, tag: String, active: Boolean, onClick: () -> Unit, menu: (@Composable ColumnScope.(close: () -> Unit) -> Unit)? = null) {
     val language = LocalLanguage.current
-    val scheme = MaterialTheme.colorScheme
+    val colors = TradingColors
+    val hover = remember { MutableInteractionSource() }
+    val hovered by hover.collectIsHoveredAsState()
     var open by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth().height(ButtonHeight)) {
+    val highlight = when {
+        active || open -> colors.Selection
+        hovered -> colors.Raised
+        else -> Color.Transparent
+    }
+    val ink = when {
+        active || open -> colors.Accent
+        hovered -> colors.Ink
+        else -> colors.Ink.copy(alpha = .83f)
+    }
+    Box(Modifier.fillMaxWidth().height(ButtonHeight).hoverable(hover)) {
+        if (active) Box(Modifier.align(Alignment.CenterStart).width(2.dp).height(16.dp).background(colors.Accent, MaterialTheme.shapes.small))
         TooltipBox(TooltipDefaults.rememberPlainTooltipPositionProvider(), { PlainTooltip { Text(label) } }, rememberTooltipState(), focusable = false,
             modifier = Modifier.align(Alignment.CenterStart).padding(start = 4.dp)) {
-            Box(Modifier.size(32.dp).clip(MaterialTheme.shapes.small).background(if (active) scheme.secondaryContainer else Color.Transparent)
+            Box(Modifier.size(32.dp).clip(MaterialTheme.shapes.small).background(highlight)
                 .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = menu?.let { { open = true } }).testTag(tag)
                 .semantics { contentDescription = language.render(label); selected = active }, contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = null, Modifier.size(26.dp), tint = if (active) scheme.primary else scheme.onSurfaceVariant)
+                Icon(icon, contentDescription = null, Modifier.size(25.dp), tint = ink)
             }
         }
         if (menu != null) {
             Box(Modifier.align(Alignment.CenterEnd).padding(end = 1.dp).size(width = 9.dp, height = 28.dp).clip(MaterialTheme.shapes.extraSmall)
                 .clickable(role = Role.Button) { open = true }.testTag("$tag-menu").semantics { contentDescription = language.render("$label 选项") }, contentAlignment = Alignment.Center) {
-                Icon(AppIcons.ChevronRight, contentDescription = null, Modifier.size(11.dp), tint = scheme.onSurfaceVariant.copy(alpha = .75f))
+                Icon(AppIcons.ChevronRight, contentDescription = null, Modifier.size(11.dp), tint = if (hovered || open) colors.Accent else colors.Muted.copy(alpha = .64f))
             }
             DropdownMenu(open, { open = false }, offset = DpOffset(DrawingToolbarWidth, -ButtonHeight)) { menu { open = false } }
         }
@@ -112,11 +128,11 @@ private fun DrawingSyncButton(drawings: ChartDrawings) {
     val mode = drawings.newDrawingSyncScope
     Box(Modifier.fillMaxWidth().height(ButtonHeight)) {
         Box(Modifier.align(Alignment.CenterStart).padding(start = 4.dp).size(32.dp).clip(MaterialTheme.shapes.small)
-            .background(if (mode == DrawingSyncScope.LOCAL) Color.Transparent else MaterialTheme.colorScheme.secondaryContainer)
+            .background(if (mode == DrawingSyncScope.LOCAL) Color.Transparent else TradingColors.Selection)
             .clickable(role = Role.Button) { open = true }.testTag("drawing-sync-menu")
             .semantics { contentDescription = language.render("新绘图同步范围：${mode.label}") }, contentAlignment = Alignment.Center) {
             Icon(if (mode == DrawingSyncScope.GLOBAL) AppIcons.Language else AppIcons.Link, null, Modifier.size(24.dp),
-                tint = if (mode == DrawingSyncScope.LOCAL) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
+                tint = if (mode == DrawingSyncScope.LOCAL) TradingColors.Ink.copy(alpha = .83f) else TradingColors.Accent)
         }
         DropdownMenu(open, { open = false }, offset = DpOffset(DrawingToolbarWidth, -ButtonHeight)) {
             DrawingSyncScope.entries.forEach { choice ->
@@ -222,7 +238,7 @@ internal fun DrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, onRemo
         ToolbarButton(DrawingIcons.Smile, "图标", "drawing-group-ICON", drawings.tool == DrawingTool.ICON, { drawings.chooseTool(DrawingTool.ICON) }) { close -> IconPicker(drawings, close) }
         DividerLine(Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
         ToolbarButton(DrawingIcons.Measure, "测量", "drawing-measure", drawings.tool == DrawingTool.MEASURE, { drawings.chooseMeasure() })
-        ToolbarButton(AppIcons.ZoomIn, "放大", "drawing-zoom", drawings.zooming, { drawings.toggleZoom() })
+        ToolbarButton(DrawingIcons.Zoom, "放大", "drawing-zoom", drawings.zooming, { drawings.toggleZoom() })
         DividerLine(Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
         val magnetOn = drawings.magnet != MagnetMode.OFF
         ToolbarButton(DrawingIcons.Magnet, "磁铁模式会将放置在价格K线附近的绘图吸附到最近的OHLC值。", "drawing-magnet", magnetOn, { drawings.magnet = if (magnetOn) MagnetMode.OFF else MagnetMode.WEAK }) { close ->
@@ -241,7 +257,7 @@ internal fun DrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, onRemo
         }
         val hideAll = drawings.hideDrawings && drawings.hideIndicators && drawings.hideTrading
         val anyHidden = drawings.hideDrawings || drawings.hideIndicators || drawings.hideTrading
-        ToolbarButton(if (anyHidden) AppIcons.VisibilityOff else AppIcons.Visibility, "隐藏所有图形", "drawing-hide", anyHidden, { drawings.hideDrawings = !drawings.hideDrawings }) { close ->
+        ToolbarButton(if (anyHidden) DrawingIcons.EyeOff else DrawingIcons.Eye, "隐藏所有图形", "drawing-hide", anyHidden, { drawings.hideDrawings = !drawings.hideDrawings }) { close ->
             CheckRow("隐藏绘图", "drawing-hide-drawings", drawings.hideDrawings) { drawings.hideDrawings = !drawings.hideDrawings; close() }
             CheckRow("隐藏指标", "drawing-hide-indicators", drawings.hideIndicators) { drawings.hideIndicators = !drawings.hideIndicators; close() }
             CheckRow("隐藏仓位和订单", "drawing-hide-trading", drawings.hideTrading) { drawings.hideTrading = !drawings.hideTrading; close() }
@@ -251,7 +267,7 @@ internal fun DrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, onRemo
         if (drawings.supportsDrawingSync) DrawingSyncButton(drawings)
         DividerLine(Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
         val count = drawings.drawingCount()
-        ToolbarButton(AppIcons.Delete, "移除对象", "drawing-remove", false, { drawings.removeAllDrawings() }) { close ->
+        ToolbarButton(DrawingIcons.Remove, "移除对象", "drawing-remove", false, { drawings.removeAllDrawings() }) { close ->
             MenuRow(null, "移除 $count 个绘图", "drawing-remove-drawings") { drawings.removeAllDrawings(); close() }
             MenuRow(null, "移除 $indicatorCount 个指标", "drawing-remove-indicators") { onRemoveIndicators(); close() }
             MenuRow(null, "移除 $count 个绘图和 $indicatorCount 个指标", "drawing-remove-all") { drawings.removeAllDrawings(); onRemoveIndicators(); close() }
@@ -259,8 +275,8 @@ internal fun DrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, onRemo
             CheckRow("始终删除锁定的绘图", "drawing-remove-locked", drawings.removeLockedToo) { drawings.removeLockedToo = !drawings.removeLockedToo }
         }
         DividerLine(Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-        ToolbarButton(AppIcons.Undo, "撤销", "drawing-undo", false, { drawings.requestUndo() })
-        ToolbarButton(AppIcons.Redo, "重做", "drawing-redo", false, { drawings.requestRedo() })
+        ToolbarButton(DrawingIcons.Undo, "撤销", "drawing-undo", false, { drawings.requestUndo() })
+        ToolbarButton(DrawingIcons.Redo, "重做", "drawing-redo", false, { drawings.requestRedo() })
     }
 }
 

@@ -1,0 +1,126 @@
+package com.unitrading.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.unitrading.app.AxisColors
+import com.unitrading.app.ChartPreferencesController
+import com.unitrading.chart.parseHexColor
+import com.unitrading.ui.LocalizedText as Text
+import kotlinx.coroutines.launch
+
+internal val LocalAxisPreferences = staticCompositionLocalOf<ChartPreferencesController?> { null }
+
+@Composable
+private fun AxisPreview(value: AxisColors) {
+    val theme = TradingColors
+    val price = parseHexColor(value.label) ?: theme.Brand
+    val timer = parseHexColor(value.countdown) ?: price
+    val reference = parseHexColor(value.reference) ?: theme.Muted
+    val line = parseHexColor(value.priceLine) ?: theme.Accent.copy(alpha = .65f)
+    val ask = parseHexColor(value.askLine) ?: theme.Muted.copy(alpha = .35f)
+    Box(Modifier.fillMaxWidth().height(112.dp).background(theme.Chart, MaterialTheme.shapes.small).padding(8.dp)) {
+        Canvas(Modifier.fillMaxSize()) {
+            val gap = size.width / 12f
+            val prices = floatArrayOf(.62f, .48f, .54f, .37f, .46f, .50f, .67f, .53f, .22f, .38f)
+            for (i in 1..prices.lastIndex) {
+                val a = size.height * prices[i - 1]
+                val b = size.height * prices[i]
+                val color = if (b < a) theme.UpBody else theme.DownBody
+                drawLine(color, Offset(i * gap, minOf(a, b) - 8.dp.toPx()), Offset(i * gap, maxOf(a, b) + 8.dp.toPx()), 1.dp.toPx())
+                drawLine(color, Offset(i * gap, a), Offset(i * gap, b), minOf(9.dp.toPx(), gap * .45f))
+            }
+            fun guide(y: Float, color: Color, effect: PathEffect? = null) =
+                drawLine(color, Offset(0f, size.height * y), Offset(size.width, size.height * y), 1.dp.toPx(), pathEffect = effect)
+            guide(.38f, line)
+            guide(.18f, ask, PathEffect.dashPathEffect(floatArrayOf(5f, 4f)))
+        }
+        Column(Modifier.align(Alignment.CenterEnd).width(78.dp)) {
+            @Composable fun tag(label: String, bg: Color) {
+                Text(label, Modifier.fillMaxWidth().background(bg).padding(horizontal = 6.dp, vertical = 2.dp),
+                    color = contentOn(bg), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
+            tag("26,281.50", price)
+            tag("00:35", timer)
+        }
+        Text("26,276.00", Modifier.align(Alignment.BottomStart).background(reference, MaterialTheme.shapes.extraSmall)
+            .padding(horizontal = 6.dp, vertical = 2.dp), color = contentOn(reference), style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+internal fun AxisColorEditor(initial: AxisColors, navigation: SettingsNavigation?, save: suspend (AxisColors) -> Boolean, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var draft by remember { mutableStateOf(initial) }
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    @Composable fun saveButton() {
+        Button({
+            busy = true
+            scope.launch {
+                try {
+                    failed = !save(draft)
+                    if (!failed) close()
+                } finally { busy = false }
+            }
+        }, Modifier.testTag("axis-colors-save"), enabled = !busy, shape = MaterialTheme.shapes.small) { Text("保存") }
+    }
+    @Composable fun fields() {
+        val colors = TradingColors
+        AxisPreview(draft)
+        SettingsBlock {
+            @Composable fun pick(label: String, tag: String, hex: String?, fallback: Color, change: (String) -> Unit) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    ChartColorButton(label, hex ?: colorHex(fallback), "axis-color-" + tag, !busy, showHex = true, onChange = change)
+                }
+            }
+            pick("最新价格标签", "label", draft.label, colors.Brand) { draft = draft.copy(label = it) }
+            pick("K 线倒计时", "countdown", draft.countdown, parseHexColor(draft.label) ?: colors.Brand) { draft = draft.copy(countdown = it) }
+            pick("参考价标签", "reference", draft.reference, colors.Muted) { draft = draft.copy(reference = it) }
+            DividerLine()
+            pick("最新价格线", "line", draft.priceLine, colors.Accent) { draft = draft.copy(priceLine = it) }
+            pick("卖价线", "ask", draft.askLine, colors.Muted) { draft = draft.copy(askLine = it) }
+        }
+        if (failed) Text("保存失败，请重试", color = colors.Loss)
+    }
+    @Composable fun reset() {
+        TextButton({ draft = AxisColors() }, Modifier.testTag("axis-colors-reset"), enabled = !busy) {
+            Icon(AppIcons.RestartAlt, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(5.dp))
+            Text("恢复默认")
+        }
+    }
+    if (navigation != null) {
+        SettingsPane("标签与线条颜色", navigation, !busy, "axis-colors-back", actions = { saveButton() }) { fields(); reset() }
+    } else {
+        fun dismiss() { if (!busy) close() }
+        Dialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
+            ChartSettingsPanel("标签与线条颜色", AppIcons.Palette, "axis-colors-dialog", 490.dp, "axis-colors-close", ::dismiss,
+                emptyList(), 0, { "" }, {}, enabled = !busy, footer = {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        reset()
+                        Spacer(Modifier.weight(1f))
+                        TextButton(::dismiss, enabled = !busy) { Text("取消") }
+                        saveButton()
+                    }
+                }) { side ->
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = side).padding(bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) { fields() }
+            }
+        }
+    }
+}

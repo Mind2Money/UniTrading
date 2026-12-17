@@ -39,6 +39,29 @@ class SettingsPageTest {
         return runtime
     }
 
+    @Test fun bothPhonePlatformsKeepTheirSettingsAndStackedRiskEditor() {
+        val platform = androidx.compose.runtime.mutableStateOf(ChartPlatform.ANDROID)
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(OfflineOrderBroker())).apply { paused.value = true }
+        compose.setContent { CompositionLocalProvider(LocalChartPlatform provides platform.value, LocalDensity provides Density(1f)) {
+            Box(Modifier.requiredSize(400.dp, 760.dp)) { TradingScreen(runtime) }
+        } }
+        for (os in listOf(ChartPlatform.ANDROID, ChartPlatform.IOS)) {
+            compose.runOnIdle { platform.value = os }
+            compose.onNodeWithTag("nav-3").performClick()
+            compose.onNodeWithTag("settings-font-STANDARD").assertDoesNotExist()
+            compose.onNodeWithTag("settings-nav-SETTINGS_RISK").assertDoesNotExist()
+            compose.onNodeWithTag("edit-account-order-limits").performScrollTo().performClick()
+            compose.onNodeWithText("最大持仓（张，留空不限）", useUnmergedTree = true).assertExists()
+            compose.onNodeWithTag("cancel-account-order-limits").performClick()
+            compose.onNodeWithTag("edit-account-brackets").performScrollTo().performClick()
+            compose.onNodeWithTag("risk-account-context").assertDoesNotExist()
+            val top = compose.onNodeWithTag("account-bracket-loss").fetchSemanticsNode().boundsInRoot
+            val bottom = compose.onNodeWithTag("account-bracket-profit").fetchSemanticsNode().boundsInRoot
+            assertTrue(top.bottom <= bottom.top)
+            compose.onNodeWithTag("cancel-account-brackets").performClick()
+        }
+    }
+
     private fun capture(name: String) {
         val target = File("../artifacts/$name.png"); target.parentFile.mkdirs()
         ImageIO.write(compose.onNodeWithTag("settings-page").captureToImage().toAwtImage(), "png", target)
@@ -63,7 +86,7 @@ class SettingsPageTest {
         val secondTdv = ChartBroker("tradovate-live-other")
         val runtime = TradingRuntime(MemorySnapshotStore(), additionalPlugins = listOf(rim, tdv, secondTdv))
         compose.setContent { TradingTheme {
-            SettingsPage(runtime, rim, "", rim.market.value, false, onBroker = {}, onAccount = {}, onTheme = {},
+            SettingsPage(runtime, rim, "", rim.market.value, false, onBroker = {}, onAccount = {},
                 onActivity = {}, onConnect = {}, onDisconnect = {}, onForgotten = {}, onSync = {}, onReset = {})
         } }
         compose.onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()
@@ -113,15 +136,32 @@ class SettingsPageTest {
         compose.onNodeWithTag("open-settings").performClick()
         compose.onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()
         compose.onNodeWithTag("settings-chart-timezone").performScrollTo()
-            .assert(hasAnyAncestor(hasTestTag("settings-appearance-section"))).performClick()
+            .assert(hasAnyAncestor(hasTestTag("settings-chart-section"))).performClick()
         compose.onNodeWithTag("settings-timezone-UTC_MINUS_12").assertExists()
         compose.onNodeWithTag("settings-timezone-UTC_PLUS_14").performScrollTo().performClick()
         compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.chartTimeZone == ChartTimeZone.UTC_PLUS_14 }
         compose.onNodeWithTag("settings-chart-timezone").assertTextContains("UTC+14", substring = true)
     }
 
+    @Test fun phoneAppearanceEditsTheSameAxisColorsAndCanCancel() {
+        val runtime = render(width = 360, height = 640, platform = ChartPlatform.ANDROID)
+        compose.onNodeWithTag("nav-3").performClick()
+        val row = compose.onNodeWithTag("settings-axis-colors")
+        row.performScrollTo().assert(hasAnyAncestor(hasTestTag("settings-appearance-section"))).performClick()
+        compose.onNodeWithTag("axis-color-label").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-color-label-swatch-805AD5").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-color-label-close").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-colors-save").performClick()
+        compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.axisColors.label == "#805AD5" }
+        row.performScrollTo().performClick()
+        compose.onNodeWithTag("axis-colors-reset").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-colors-back").performClick()
+        compose.waitForIdle()
+        assertEquals("#805AD5", runtime.chartPreferences.preferences.value.axisColors.label)
+    }
+
     @Test fun tradingDayDividersSaveTheirVisibilityColorWidthAndPattern() {
-        val runtime = render(width = 360, height = 640)
+        val runtime = render(width = 360, height = 640, platform = ChartPlatform.ANDROID)
         compose.onNodeWithTag("nav-3").performClick()
         val row = compose.onNodeWithTag("settings-trading-day-divider")
         row.performScrollTo().assert(hasAnyAncestor(hasTestTag("settings-appearance-section"))).performClick()
@@ -253,31 +293,33 @@ class SettingsPageTest {
         compose.onNodeWithText("确认模拟下单").assertExists()
     }
 
-    @Test fun keyboardTradingIsOffUntilSwitchedOnAndThenOffersTheTwoPairsOfKeys() {
-        val runtime = render()
+    @Test fun enableHotkeysSwitchHasOneCustomEditorAndNoPresetSelector() {
+        val runtime = render(light = true)
         compose.onNodeWithTag("nav-3").performClick()
-        compose.onNodeWithTag("settings-keyboard-trading").performScrollTo().assertIsOff()
-        compose.onNodeWithTag("settings-trading-keys-ARROWS").assertDoesNotExist()
-        compose.onNodeWithTag("settings-keyboard-trading").performClick()
+        val toggle = compose.onNodeWithTag("settings-keyboard-trading")
+        fun noPresets() {
+            compose.onNodeWithTag("settings-trading-keys-LETTERS").assertDoesNotExist()
+            compose.onNodeWithTag("settings-trading-keys-ARROWS").assertDoesNotExist()
+        }
+        toggle.performScrollTo().assertIsOff().assertTextContains("启用快捷键")
+        noPresets()
+        toggle.performClick()
         compose.waitUntil(5_000) { runtime.tradingPreferences.preferences.value.keyboardTrading }
-        compose.onNodeWithTag("settings-keyboard-trading").assertIsOn()
+        toggle.assertIsOn()
+        noPresets()
         val summary = compose.onNodeWithTag("settings-keyboard-trading-summary", useUnmergedTree = true)
-        summary.assertTextContains("按 W 市价买入、按 S 市价卖出", substring = true)
-        summary.assertTextContains("按键后先弹确认框", substring = true)
-        compose.onNodeWithTag("settings-trading-keys-LETTERS").performScrollTo().assertIsSelected()
-        compose.onNodeWithTag("settings-trading-keys-ARROWS").performClick()
-        compose.waitUntil(5_000) { runtime.tradingPreferences.preferences.value.tradingKeys == TradingKeys.ARROWS }
-        compose.onNodeWithTag("settings-trading-keys-ARROWS").assertIsSelected()
-        summary.assertTextContains("按 ↑ 市价买入、按 ↓ 市价卖出", substring = true)
+        summary.assertTextContains("下单前需要确认", substring = true)
         compose.onNodeWithTag("settings-skip-confirmation").performScrollTo().performClick()
         compose.waitUntil(5_000) { runtime.tradingPreferences.preferences.value.skipConfirmation }
-        summary.assertTextContains("按键即成交", substring = true)
-        assertEquals(TradingPreferences(skipConfirmation = true, keyboardTrading = true, tradingKeys = TradingKeys.ARROWS), runtime.tradingPreferences.preferences.value)
-        compose.onNodeWithTag("settings-keyboard-trading").performScrollTo()
+        summary.assertTextContains("已跳过常规交易确认", substring = true)
+        assertEquals(TradingPreferences(skipConfirmation = true, keyboardTrading = true), runtime.tradingPreferences.preferences.value)
+        runBlocking { runtime.tradingPreferences.setLanguage(UiLanguage.ENGLISH) }
+        toggle.performScrollTo().assertTextContains("Enable hotkeys")
+        compose.onNodeWithTag("settings-shortcuts").performScrollTo().assertTextContains("Custom hotkeys")
         capture("settings-keyboard-trading")
-        compose.onNodeWithTag("settings-keyboard-trading").performClick()
+        toggle.performClick()
         compose.waitUntil(5_000) { !runtime.tradingPreferences.preferences.value.keyboardTrading }
-        compose.onNodeWithTag("settings-trading-keys-ARROWS").assertDoesNotExist()
+        noPresets()
     }
 
     @Test fun tradeSoundsSwitchStartsOnSaysItIsAJokeAndSilencesFillsWhileOff() {

@@ -17,6 +17,35 @@ class ReplayNetPositionTest {
 
     private fun bar(price: Long, time: Long = 1L) = Candle(time, price, price, price, price)
 
+    @Test fun breakEvenUsesTheFirstValidTickOnTheProfitSideOfTheAverage() {
+        for (side in Side.entries) {
+            val opened = ReplayState(0).open(spec, bar(10_000), side, 300, null, null)
+                .open(spec, bar(10_025, 2), side, 200, null, null)
+            val position = opened.positions.single()
+            assertEquals(10_010L, position.entryPrice)
+            val stop = assertNotNull(opened.breakEvenPrice(spec, position))
+            assertEquals(if (side == Side.BUY) 10_025L else 10_000L, stop)
+            val current = if (side == Side.BUY) 10_050L else 9_975L
+            val updated = opened.protect(spec, position, current, stop, null)
+            assertEquals(stop, updated.positions.single().stopLoss)
+            assertEquals(opened.entryCosts, updated.entryCosts)
+        }
+    }
+
+    @Test fun aRoundedDisplayPriceCannotHideALossOnASingleUnitTick() {
+        val oil = spec.copy(symbol = "MCL", tickSize = 1, tickValueMicrosPerLot = 1_000_000)
+        for (side in Side.entries) {
+            val opened = ReplayState(0).open(oil, bar(7_949), side, 200, null, null)
+                .open(oil, bar(if (side == Side.BUY) 7_950 else 7_948, 2), side, 100, null, null)
+            val position = opened.positions.single()
+            assertEquals(7_949L, position.entryPrice)
+            assertTrue(opened.positionGrossPnl(oil, position, position.entryPrice) < 0)
+            val stop = assertNotNull(opened.breakEvenPrice(oil, position))
+            assertEquals(if (side == Side.BUY) 7_950L else 7_948L, stop)
+            assertTrue(opened.positionGrossPnl(oil, position, stop) >= 0)
+        }
+    }
+
     @Test fun sameSideOrdersMergeAndPartialAndFullOppositeOrdersRealizePnl() {
         val first = ReplayState(0).open(spec, bar(10_000), Side.BUY, 100, null, null)
         val added = first.open(spec, bar(10_075, 2), Side.BUY, 200, null, null)

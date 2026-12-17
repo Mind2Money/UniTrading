@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -336,9 +337,15 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     val beforeStart = playhead == null
     val replayTime = clockTime()
     val replayEnd = visibleUntil()
+    val priceAlerts = remember(recordId) { ReplayPriceAlerts() }
+    fun openPriceAlert(chart: String, instrument: Instrument, price: Long?, edit: Boolean = false) {
+        activeChart = chart
+        playing = false
+        queuedStep = false
+        priceAlerts.open(instrument, price, edit)
+    }
     val replayZoneLabel = displayZone.labelAt(replayTime)
     var chooseTimeZone by remember { mutableStateOf(false) }
-    val zoneChoices = remember { ChartTimeZone.entries.sortedBy { it.fixedOffsetHours != null } }
     val canStep = products.any { it.moreAhead || it.bars.last().timeMs >= (playhead?.plus(1) ?: startTime) } &&
         !risk.failed && !risk.targetReached
     // The shared minute clock always matches every selected product. A chart's RTH filter is display-only in split replay.
@@ -646,17 +653,39 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 }
                 for ((product, bar) in upcoming) {
                     if (bar.timeMs != nextTime || executionRegular && !isRegularChartTime(bar.timeMs)) continue
+                    val previousClose = product.mark?.close
                     match(product, bar)
+                    priceAlerts.advance(product.instrument.symbol, previousClose, bar)
                     if (risk.failed || risk.targetReached) break
                 }
                 playhead = nextTime
                 started = true
                 if (action == ReplayCutoffAction.AFTER_NEXT && !risk.failed && !risk.targetReached) flattenBeforeOvernight()
                 from = nextTime + 1
+                // Finish every symbol at this timestamp, including cutoff handling, before pausing a multi-bar step.
+                if (priceAlerts.triggered.isNotEmpty()) {
+                    playing = false
+                    queuedStep = false
+                    break
+                }
             }
         }
         if (result.isFailure) { playing = false; message = result.exceptionOrNull()?.message ?: "回放撮合失败" }
         if (products.none { it.moreAhead || it.next(from) != null }) playing = false
+    }
+    val manualStepEnabled = stepChoices.isNotEmpty() && canStep
+    fun manualStep() {
+        if (!manualStepEnabled || queuedStep) return
+        playing = false
+        step()
+    }
+    val guide = LocalGuideAnchors.current
+    fun keyboardStep() {
+        if (guide?.activeTarget != null || restartPrompt != null || confirmExit || switchTo != null ||
+            orderToConfirm != null || lineToConfirm != null || recordsExpanded || report != null ||
+            priceAlerts.editor != null || priceAlerts.triggered.isNotEmpty() || showIndicators ||
+            editingIndicator != null || pineInputPick != null || chooseTimeZone) return
+        manualStep()
     }
     val tailTimes = products.map { it.bars.last().timeMs to it.moreAhead }
     LaunchedEffect(playing, speed, selectedStep, executionRegular, playhead, tailTimes) {
@@ -822,8 +851,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             },
             onPendingProtection = { order, sl, tp -> order.request.entryPrice?.let { modifyPending(order, it, sl, tp) } },
             onProtection = ::modifyProtection,
-            onMoveStopToEntry = { position ->
-                if (position in state.positions) modifyProtection(position, position.entryPrice, position.takeProfit)
+            breakEvenPrice = { position -> state.breakEvenPrice(instrument, position) },
+            onMoveStopToEntry = { position, stop ->
+                if (position in state.positions) modifyProtection(position, stop, position.takeProfit)
                 else message = "模拟仓位或止损/止盈已更新，请重新选择"
             },
             onLineAction = { requestLine(instrument, regularOnly, it) }, addPositionProtection = true, removeProtection = true,
@@ -967,10 +997,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 modifier = Modifier.size(buttonSize).guideAnchor(GuideTarget.REPLAY_PLAY).testTag("replay-play")) {
                                 Icon(if (playing) AppIcons.Pause else AppIcons.PlayArrow, if (playing) "暂停" else "播放", Modifier.size(if (tablet) 24.dp else 21.dp))
                             }
-                            IconButton(onClick = { playing = false; step() }, enabled = stepChoices.isNotEmpty() && canStep,
-                                modifier = Modifier.size(buttonSize).testTag("replay-next")) {
-                                Icon(AppIcons.ChevronRight, "前进一步", Modifier.size(if (tablet) 24.dp else 21.dp))
-                            }
+                            ActionIcon(AppIcons.ChevronRight, if (phone) "前进一步" else "前进一步（空格）",
+                                "replay-next", Modifier.size(buttonSize), enabled = manualStepEnabled,
+                                iconSize = if (tablet) 24.dp else 21.dp, onClick = ::manualStep)
                             Box {
                                 TextButton(onClick = { speedMenu = true }, modifier = Modifier.height(buttonSize)
                                     .guideAnchor(GuideTarget.REPLAY_PACE).testTag("replay-speed-menu"),
@@ -1021,15 +1050,21 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             }
         }
     }
-    val fullscreenFocus = remember { FocusRequester() }
-    LaunchedEffect(fullscreen) { if (fullscreen) fullscreenFocus.requestFocus() }
+    // Only the workspace itself or a focused chart handles Space. Leave text fields and dialogs alone.
+    val workspaceFocus = remember { FocusRequester() }
+    var workspaceFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(fullscreen) { workspaceFocus.requestFocus() }
     NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), isBackEnabled = fullscreen,
         onBackCompleted = { setFullscreen(false) })
-    Column(Modifier.fillMaxSize().focusRequester(fullscreenFocus).onPreviewKeyEvent { event ->
-        if (fullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown) {
-            setFullscreen(false); true
-        } else false
-    }.focusable().padding(horizontal = if (tablet || fullscreen) 0.dp else 4.dp, vertical = if (tablet || fullscreen) 0.dp else 2.dp)) {
+    Column(Modifier.fillMaxSize().focusRequester(workspaceFocus).onFocusChanged { workspaceFocused = it.isFocused }
+        .onPreviewKeyEvent { event ->
+            if (fullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown) {
+                setFullscreen(false); true
+            } else if (workspaceFocused && event.isReplayStep()) {
+                keyboardStep()
+                true
+            } else false
+        }.focusable().padding(horizontal = if (tablet || fullscreen) 0.dp else 4.dp, vertical = if (tablet || fullscreen) 0.dp else 2.dp)) {
         if (!fullscreen) {
             Surface(Modifier.fillMaxWidth().testTag("replay-header"), shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.surfaceContainerLow, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
@@ -1046,23 +1081,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         Text(replayZoneLabel, style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
-                    Box {
-                        IconButton(onClick = { chooseTimeZone = true }, modifier = Modifier.size(36.dp).testTag("replay-clock-zone")) {
-                            Icon(AppIcons.Language, "回放时区", Modifier.size(18.dp))
-                        }
-                        DropdownMenu(chooseTimeZone, { chooseTimeZone = false }, Modifier.widthIn(min = 208.dp).heightIn(max = 352.dp)) {
-                            for (zone in zoneChoices) {
-                                if (zone == ChartTimeZone.UTC_MINUS_12) HorizontalDivider()
-                                DropdownMenuItem(text = { Text(zone.labelAt(replayTime)) },
-                                    leadingIcon = { RadioButton(zone == displayZone, onClick = null) },
-                                    modifier = Modifier.testTag("replay-timezone-${zone.name}"),
-                                    onClick = {
-                                        chooseTimeZone = false
-                                        scope.launch { if (!selectDisplayZone(zone)) message = "回放时区保存失败，请重试" }
-                                    })
-                            }
-                        }
+                    IconButton(onClick = { chooseTimeZone = true }, modifier = Modifier.size(36.dp).testTag("replay-clock-zone")) {
+                        Icon(AppIcons.Language, "回放时区", Modifier.size(18.dp))
                     }
+                    if (chooseTimeZone) ChartTimeZoneDialog("回放时区", displayZone, replayTime, "replay-timezone",
+                        onDismiss = { chooseTimeZone = false }, onSelect = selectDisplayZone)
                     ActionIcon(AppIcons.Close, "关闭回放", "replay-close", modifier = Modifier.size(36.dp), iconSize = 18.dp) {
                         playing = false; if (started) confirmExit = true else onDismiss()
                     }
@@ -1105,7 +1128,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             AssistChip(onClick = { setFullscreen(!fullscreen) }, modifier = Modifier.testTag("replay-fullscreen"),
                                 label = { Text(if (fullscreen) "退出全屏" else "图表全屏") },
                                 leadingIcon = { Icon(if (fullscreen) AppIcons.FullscreenExit else AppIcons.Fullscreen, null, Modifier.size(18.dp)) })
-                        }, singleRow = true)
+                        }, singleRow = true, onAlerts = { openPriceAlert(activeChart, spec, seriesFor(activeChart).mark?.close) })
                     Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (!fullscreen && (!tablet || drawings.toolbarOpen)) DrawingToolbar(drawings, indicatorSettings.indicators.size,
                         { scope.launch { indicatorController.apply(IndicatorSettings()) } })
@@ -1329,7 +1352,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     },
                                     desktopAxisStyle = true, tabletCompactAxis = tablet, phoneContextMenu = phone, compactContextMenu = tablet,
                                     onNeedEarlierHistory = earlier, historyNotice = if (window != null && useSource) product.earlierNotice else olderHistory?.notice,
-                                    replayAxisSession = "$recordId:$cellRegular",
+                                    replayAxisSession = "$recordId:$cellRegular", onReplayStep = ::keyboardStep,
+                                    replayPriceLevels = priceAlerts.chartLevels(instrument.symbol),
+                                    onEditAlert = { level -> openPriceAlert(id, instrument, level.toLongOrNull(), edit = true) },
+                                    // Touch menus keep their original actions. All screens have the toolbar bell.
+                                    onPriceAlert = if (phone || tablet) null else { level -> openPriceAlert(id, instrument, level) },
                                     replayControlsBounds = if (floatingReplayControls) replayControlsBounds else null,
                                     pineReplayTime = replayEnd,
                                     pineSecurityFeeds = pineFeeds, pineReplayPartialFrames = pinePartial, pineUnavailableFrames = pineUnavailable,
@@ -1589,6 +1616,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             }
         }
     } }
+    if (!showFailure && !showSuccess) ReplayPriceAlertDialogs(priceAlerts, replayEnd)
     if (showIndicators) {
         val edit = editingIndicator
         if (edit == null) IndicatorPickerDialog(indicatorController, localIndicatorLibrary,

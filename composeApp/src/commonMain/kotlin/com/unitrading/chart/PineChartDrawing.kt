@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import com.unitrading.broker.Candle
 import com.unitrading.chart.pine.PineDrawing
 import com.unitrading.chart.pine.PineCandlePlot
+import com.unitrading.chart.pine.withPineRgb
 import com.unitrading.chart.pine.PineFill
 import com.unitrading.chart.pine.PineExtend
 import com.unitrading.chart.pine.PineLevel
@@ -106,7 +107,7 @@ private inline fun PinePlot.forEachSegment(slots: IntRange, work: PineGeometryBu
     for (index in maxOf(0, before)..minOf(values.lastIndex, after)) {
         if (work?.take() == false) return
         val value = values[index]
-        val color = colors.getOrNull(index).visibleColor()
+        val color = colorAt(index).visibleColor()
         if (!value.isFinite()) {
             if (!bridge || stepped && color == null) previous = -1
             continue
@@ -122,7 +123,7 @@ private inline fun PinePlot.forEachSegment(slots: IntRange, work: PineGeometryBu
             if (stepped && prior != value) {
                 if (work?.take(2) == false) return
                 val middle = (left + right) / 2
-                emit(left, prior, middle, prior, colors.getOrNull(previous).visibleColor() ?: color)
+                emit(left, prior, middle, prior, colorAt(previous).visibleColor() ?: color)
                 emit(middle, prior, middle, value, color)
                 emit(middle, value, right, value, color)
             } else emit(left, prior, right, value, color)
@@ -319,12 +320,12 @@ internal fun pineValueBounds(
         val targets = if (plot.offset == 0) slots.intersect(range) else slots
         for (index in plot.sourceSlots(targets)) {
             val value = plot.values[index]
-            if (!value.isFinite() || plot.colors.getOrNull(index).visibleColor() == null) continue
+            if (!value.isFinite() || plot.colorAt(index).visibleColor() == null) continue
             include(value)
             if (plot.hasBaseline() && plot.style != PinePlotStyle.AREA_BREAK) include(plot.baseline)
         }
         val trackIndex = plot.trackIndex
-        if (trackIndex >= 0 && plot.colors.getOrNull(trackIndex).visibleColor() != null) include(plot.values[trackIndex])
+        if (trackIndex >= 0 && plot.colorAt(trackIndex).visibleColor() != null) include(plot.values[trackIndex])
         if (plot.isLine() || plot.isArea() || plot.joinsMarkers()) plot.forEachSegment(slots) { x1, y1, x2, y2, _ ->
             includeLine(x1, y1, x2, y2)
             if (plot.style == PinePlotStyle.AREA && x1 <= window.right && x2 >= window.left) include(plot.baseline)
@@ -602,7 +603,7 @@ internal fun DrawScope.drawPineVisuals(
             val width = pineStrokeWidth(plot.width)
             if (!width.validSize()) return
             val trackIndex = plot.trackIndex
-            if (trackIndex >= 0 && geometryBudget.take()) plot.colors.getOrNull(trackIndex).visibleColor()?.let {
+            if (trackIndex >= 0 && geometryBudget.take()) plot.colorAt(trackIndex).visibleColor()?.let {
                 val row = y(plot.values[trackIndex])
                 segment(left, row, right, row, Color(it), width, pineEffect(PineStroke.DOTTED, width))
             }
@@ -641,7 +642,7 @@ internal fun DrawScope.drawPineVisuals(
             val cost = if (plot.style == PinePlotStyle.CROSS) 2 else 1
             for (index in plot.sourceSlots(targets)) {
                 if (!geometryBudget.take(cost)) break
-                val color = Color(plot.colors.getOrNull(index).visibleColor() ?: continue)
+                val color = Color(plot.colorAt(index).visibleColor() ?: continue)
                 val value = plot.values[index]
                 if (!value.isFinite()) continue
                 val px = x(index.toDouble() + plot.offset)
@@ -649,7 +650,7 @@ internal fun DrawScope.drawPineVisuals(
                 if (!px.isFinite() || !py.isFinite()) continue
                 when (plot.style) {
                     PinePlotStyle.HISTOGRAM, PinePlotStyle.COLUMNS -> {
-                        val half = (if (plot.style == PinePlotStyle.COLUMNS) step * .4f else minOf(step, width) / 2f)
+                        val half = (if (plot.style == PinePlotStyle.COLUMNS) step * plot.columnFraction / 2f else minOf(step, width) / 2f)
                         rect(color, px - half, py, px + half, if (py == baseline) py + 1f else baseline)
                     }
                     PinePlotStyle.CIRCLES -> if (inMarkerWindow(px, py, width)) {
@@ -675,16 +676,16 @@ internal fun DrawScope.drawPineVisuals(
         fun paintCandles(plot: PineCandlePlot) {
             if (!plot.displayed) return
             val half = maxOf(0.5f, step * .35f)
-            val width = maxOf(1f, minOf(step * .12f, 2f))
+            val width = plot.strokeWidth ?: maxOf(1f, minOf(step * .12f, 2f))
             for (index in slots.intersect(range)) {
                 val open = plot.opens.getOrNull(index) ?: continue
                 val high = plot.highs.getOrNull(index) ?: continue
                 val low = plot.lows.getOrNull(index) ?: continue
                 val close = plot.closes.getOrNull(index) ?: continue
                 if (!open.isFinite() || !high.isFinite() || !low.isFinite() || !close.isFinite()) continue
-                val fill = plot.colors.getOrNull(index).visibleColor()
-                val wick = plot.wickColors.getOrNull(index).visibleColor()
-                val border = plot.borderColors.getOrNull(index).visibleColor()
+                val fill = plot.colorAt(index).visibleColor()
+                val wick = plot.wickColors.getOrNull(index)?.withPineRgb(plot.overrideRgb).visibleColor()
+                val border = plot.borderColors.getOrNull(index)?.withPineRgb(plot.overrideRgb).visibleColor()
                 if (fill == null && wick == null && border == null) continue
                 if (!geometryBudget.take(if (plot.ohlcBar) 3 else 6)) break
                 val px = x(index.toDouble()); val openY = y(open); val closeY = y(close)
