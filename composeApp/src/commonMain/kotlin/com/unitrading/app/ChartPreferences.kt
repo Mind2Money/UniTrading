@@ -49,7 +49,7 @@ data class TradingDayDividerSettings(
     val line: IndicatorLineStyle = IndicatorLineStyle(pattern = IndicatorLinePattern.DASHED),
 ) {
     fun validate() {
-        require(color.matches(Regex("#[0-9A-Fa-f]{6}"))) { "交易日分割线颜色无效" }
+        require(color.matches(Regex("#[0-9A-Fa-f]{6}(?:[0-9a-fA-F]{2})?"))) { "交易日分割线颜色无效" }
         line.validate()
     }
 }
@@ -223,6 +223,9 @@ class ChartPreferencesController(private val store: SnapshotStore) {
     })
 
     suspend fun apply(value: ChartPreferences): Boolean = saveMutex.withLock { persist(value) }
+    internal suspend fun applyTemplate(file: ChartTemplateFile, chart: String): Boolean = saveMutex.withLock {
+        persist(file.merge(preferences.value, chart))
+    }
 
     /** Reserve a new drawing generation before reusing a closed workspace id. */
     suspend fun advanceDrawingLayoutEpoch(workspace: String): Boolean = saveMutex.withLock {

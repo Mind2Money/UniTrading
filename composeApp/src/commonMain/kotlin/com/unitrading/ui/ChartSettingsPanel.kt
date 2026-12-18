@@ -95,27 +95,27 @@ internal fun SettingsBlock(title: String? = null, content: @Composable ColumnSco
 
 /** Anchored palette edits the current draft, including the hex value, without opening another modal. */
 @Composable
-internal fun ChartColorButton(label: String, hex: String, tag: String, enabled: Boolean = true, showHex: Boolean = false,
+internal fun ChartColorButton(label: String, hex: String, tag: String, enabled: Boolean = true, showHex: Boolean = false, showAlpha: Boolean = true,
     onChange: (String) -> Unit) {
     val colors = TradingColors
     val name = LocalLanguage.current.render(label)
     val shape = MaterialTheme.shapes.small
-    val color = parseHexColor(hex.take(7)) ?: colors.Muted
+    val color = parseHexColor(hex) ?: colors.Muted
     var open by remember { mutableStateOf(false) }
     Box {
         Row(Modifier.height(40.dp).clip(shape).background(if (enabled) colors.Surface else colors.Shell)
             .border(1.dp, colors.Border, shape).testTag(tag).semantics { contentDescription = name }
             .clickable(enabled, role = Role.Button) { open = true }.padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(28.dp).background(color.copy(alpha = if (enabled) 1f else .4f), MaterialTheme.shapes.extraSmall)
+            Box(Modifier.size(28.dp).background(color.copy(alpha = if (enabled) color.alpha else color.alpha * .4f), MaterialTheme.shapes.extraSmall)
                 .border(1.dp, colors.Muted.copy(.16f), MaterialTheme.shapes.extraSmall))
             if (showHex) {
-                Text(hex.take(7), style = MaterialTheme.typography.labelMedium, color = colors.Ink)
+                Text(hex, style = MaterialTheme.typography.labelMedium, color = colors.Ink)
                 Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp), tint = colors.Muted)
             }
         }
         DropdownMenu(open, { open = false }, containerColor = colors.Surface, shape = MaterialTheme.shapes.medium) {
-            var text by remember { mutableStateOf(hex.take(7)) }
+            var text by remember { mutableStateOf(hex) }
             Column(Modifier.width(284.dp).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(label, Modifier.weight(1f), color = colors.Ink, style = MaterialTheme.typography.titleSmall,
@@ -124,11 +124,14 @@ internal fun ChartColorButton(label: String, hex: String, tag: String, enabled: 
                     IndicatorValueField(text, { raw ->
                         text = raw.trim().uppercase()
                         val value = normalized(text)
-                        if (parseHexColor(value) != null) onChange(value)
+                        if (parseHexColor(value) != null && (showAlpha || value.length == 7)) {
+                            // Typing RGB changes hue without discarding the current Pine/plot opacity.
+                            onChange(if (showAlpha && value.length == 7 && hex.length == 9) value + hex.takeLast(2) else value)
+                        }
                     }, "HEX", Modifier.width(104.dp).testTag("$tag-hex"), invalid = parseHexColor(normalized(text)) == null)
                     ActionIcon(AppIcons.Close, "关闭", "$tag-close", Modifier.size(32.dp), iconSize = 18.dp) { open = false }
                 }
-                ColorControls(color, tag) { next ->
+                ColorControls(color, tag, showAlpha) { next ->
                     text = colorHex(next)
                     onChange(text)
                 }

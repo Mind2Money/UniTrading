@@ -2,9 +2,21 @@
 
 ## 简体中文
 
+- 回放标签可弹出和收回。回放记录列表显示状态、盈亏和备注，支持确认后全部删除。回放不再提供警报，实时行情警报保持独立运行。
+- 内置指标新增成交量，按可见范围在主图底部显示。普通桌面操作提示移到左下角，错误提示保留原位置。
+- 图表模板支持跨设备文件导入和导出，包含主题、图表外观、周期、指标、Pine 源码和参数。文件不包含账户、订单或绘图。请仅与可信的人分享源码。
+- 颜色选择器支持透明度，并保留旧版配色。
+- 桌面端在「创建回放」弹窗加载完成后打开带「回放」标识和品种名称的标签页。切回行情会暂停回放并保留模拟仓位、挂单和进度。关闭已开始的回放或退出软件前会先询问。
+
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- Detach and dock a replay tab. Review status, P&L and notes in the saved replay list, or delete all records after confirmation. Alerts are removed from replay. Live alerts continue independently.
+- Add built-in volume bars along the bottom of the price chart. Desktop receipts move to the lower left while errors keep their previous position.
+- Transfer chart templates between devices with themes, chart appearance, intervals, indicators, Pine source and inputs. Files exclude accounts, orders and drawings. Share scripts only with trusted recipients.
+- Color pickers support transparency and preserve existing colors.
+- Desktop replay now opens in a dedicated tab with a Replay badge and the active symbol after setup. Switching to a live chart pauses playback and keeps the simulated positions, orders and clock. Closing a started replay or quitting the app prompts for confirmation.
 
 - Fixed multi-product replay getting stuck at the end of the first day after switching to regular trading hours (RTH). The shared clock skips overnight gaps and scheduled closures. RTH candles and simulated fills stop at each product’s scheduled early close.
 

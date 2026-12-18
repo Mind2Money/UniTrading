@@ -157,7 +157,7 @@ internal fun PositionStyle(d: Drawing, change: (Drawing) -> Unit) {
             val label = if (profit) "目标颜色" else "止损颜色"
             val alpha = if (profit) p.targetOpacity else p.stopOpacity
             FieldRow(label) {
-                ChartColorButton(label, if (profit) p.targetColor else p.stopColor, tag) {
+                ChartColorButton(label, if (profit) p.targetColor else p.stopColor, tag, showAlpha = false) {
                     edit(if (profit) p.copy(targetColor = it) else p.copy(stopColor = it))
                 }
                 ChartSettingsSlider(alpha, { edit(if (profit) p.copy(targetOpacity = it) else p.copy(stopOpacity = it)) },

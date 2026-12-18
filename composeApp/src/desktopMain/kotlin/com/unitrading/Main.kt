@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import com.unitrading.ui.DesktopTitleBarSlot
+import com.unitrading.ui.LocalReplayExitGuard
+import com.unitrading.ui.ReplayExitGuard
 import com.unitrading.ui.LocalDesktopTitleBarSlot
 import com.unitrading.ui.LocalChartFullscreenHost
 import com.unitrading.ui.rememberWindowsFullscreenHost
@@ -147,7 +149,8 @@ private fun desktopApplication(args: Array<String>) = application {
     var inTray by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
     var exitError by remember { mutableStateOf<String?>(null) }
-    fun requestClose() {
+    val replayExit = remember { ReplayExitGuard() }
+    fun finishClose() {
         if (closing) return
         exitError = null
         closing = true
@@ -167,8 +170,16 @@ private fun desktopApplication(args: Array<String>) = application {
             } else { inTray = false; exitError = failure; closing = false }
         }
     }
-    LaunchedEffect(updateTarget) { updateTarget?.exit = { withContext(Dispatchers.Main) { requestClose() } } }
     val windowState = rememberWindowState(width = 1440.dp, height = 940.dp)
+    fun requestClose() {
+        val replay = replayExit.tab
+        if (replay == null) finishClose() else {
+            inTray = false
+            windowState.isMinimized = false
+            replay.requestClose(::finishClose)
+        }
+    }
+    LaunchedEffect(updateTarget) { updateTarget?.exit = { withContext(Dispatchers.Main) { requestClose() } } }
     val customTitle = remember { System.getProperty("os.name").startsWith("Windows", ignoreCase = true) || System.getProperty("unitrading.customTitleBar") == "true" }
     val titleSlot = remember { DesktopTitleBarSlot() }
     val preferences by runtime.tradingPreferences.preferences.collectAsState()
@@ -184,7 +195,7 @@ private fun desktopApplication(args: Array<String>) = application {
     }
     Window(onCloseRequest = ::requestClose, visible = !inTray, title = windowTitle, state = windowState, undecorated = customTitle,
         icon = rememberVectorPainter(AppIcons.LogoTile)) {
-        CompositionLocalProvider(LocalLanguage provides preferences.language) {
+        CompositionLocalProvider(LocalLanguage provides preferences.language, LocalReplayExitGuard provides replayExit) {
             val content: @Composable () -> Unit = {
                 val login = remember(runtime) {
                     if (localDemo) null else DesktopTradovateLogin(launch = { command ->

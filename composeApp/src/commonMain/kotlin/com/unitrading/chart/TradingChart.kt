@@ -634,7 +634,7 @@ fun TradingChart(
     val labelPlot = Rect(left + with(density) { 3.dp.toPx() }, top, right - with(density) { 8.dp.toPx() }, plotBottom)
     val reserved = listOfNotNull(legendArea?.takeIf { legendShown || configuredIndicators.isNotEmpty() })
     val orderTags = layoutOrderTags(lines, scale, labelPlot, reserved, tagMetrics) { tagText(it).size.width.toFloat() }
-    val priceLevels = if (chrome.replayAxisSession != null) chrome.replayPriceLevels else chrome.alertLevels
+    val priceLevels = if (chrome.replayAxisSession != null) emptyList() else chrome.alertLevels
     val alertMarks = if (!showPricePane || priceLevels.isEmpty()) emptyList()
     else with(density) {
         placeAlertMarks(priceLevels, scale, labelPlot, reserved + orderTags.map { it.bounds },
@@ -1362,7 +1362,7 @@ fun TradingChart(
                     val plotRect = Rect(left, top, right, plotBottom)
                     val priceObjects = if (showPricePane) buildList<PriceObject> {
                         overlays.forEach { indicator ->
-                            val defaultRank = if (indicator.pine?.result?.behindChart == true) -1L else 0L
+                            val defaultRank = if (indicator.config.volumeOnPrice || indicator.pine?.result?.behindChart == true) -1L else 0L
                             add(PriceObject.Indicator(indicator, objectRanks[indicatorLayerKey(indicator.config.id)] ?: defaultRank))
                         }
                         drawingFrame?.scenes?.forEach { add(PriceObject.Drawing(it, objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L)) }
@@ -1371,7 +1371,9 @@ fun TradingChart(
                         priceObjects.forEach { item ->
                             if ((item.rank < 0L) == behindCandles) when (item) {
                                 is PriceObject.Indicator -> {
-                                    drawIndicatorOverlays(listOf(item.item), range, scale, colors) { index -> barX(index.toDouble()) }
+                                    if (item.item.config.volumeOnPrice)
+                                        drawVolumeOverlay(item.item, range, candles, plotRect, candleWidth.body, colors) { barX(it.toDouble()) }
+                                    else drawIndicatorOverlays(listOf(item.item), range, scale, colors) { index -> barX(index.toDouble()) }
                                     item.item.pine?.let { pane ->
                                         val hit = pineClick?.probe(plotRect)
                                         val pineY = if (pane.independentScale) {
@@ -1853,7 +1855,7 @@ fun TradingChart(
                     chrome.allIndicators ?: indicators, axis, { template ->
                         chrome.onApplyTemplate.invoke(template)
                         if (template.axis.fitAllBars) { manualScale = null; ratio[0] = Double.NaN }
-                    }, { showTemplates = false }, phone = chrome.phoneContextMenu)
+                    }, { showTemplates = false }, phone = chrome.phoneContextMenu, transfer = chrome.templateTransfer)
                 if (showChartSettings) ChartSettingsDialog(axis, showHistory, chrome.onPriceAxis,
                     { visible -> setHistory(visible) },
                     { chrome.onPriceAxis(axis.copy(fitAllBars = true)); manualScale = null; ratio[0] = Double.NaN }, onIndicators,
@@ -1911,6 +1913,7 @@ class ChartChrome(
     val lockedCrosshairTime: Long? = null,
     val onLockedCrosshairTime: ((Long?) -> Unit)? = null,
     val templates: com.unitrading.app.ChartTemplateController? = null,
+    val templateTransfer: com.unitrading.app.ChartTransfer? = null,
     val onApplyTemplate: ((com.unitrading.app.ChartTemplate) -> Unit)? = null,
     val onIndicatorChanges: ((List<IndicatorConfig>) -> Unit)? = null,
     val allIndicators: List<IndicatorConfig>? = null,
@@ -1987,7 +1990,6 @@ class ChartChrome(
     val chartViewId: String? = null,
     val onAlerts: (() -> Unit)? = null,
     val alertLevels: List<ChartAlertLevel> = emptyList(),
-    val replayPriceLevels: List<ChartAlertLevel> = emptyList(),
     val alertHits: List<ChartAlertHit> = emptyList(),
     val alertActions: ChartAlertActions? = null,
     val onEditAlert: (String) -> Unit = {},

@@ -684,8 +684,8 @@ internal fun DrawScope.drawPineVisuals(
                 val close = plot.closes.getOrNull(index) ?: continue
                 if (!open.isFinite() || !high.isFinite() || !low.isFinite() || !close.isFinite()) continue
                 val fill = plot.colorAt(index).visibleColor()
-                val wick = plot.wickColors.getOrNull(index)?.withPineRgb(plot.overrideRgb).visibleColor()
-                val border = plot.borderColors.getOrNull(index)?.withPineRgb(plot.overrideRgb).visibleColor()
+                val wick = plot.wickColors.getOrNull(index)?.withPineRgb(plot.overrideRgb, plot.overrideOpacity).visibleColor()
+                val border = plot.borderColors.getOrNull(index)?.withPineRgb(plot.overrideRgb, plot.overrideOpacity).visibleColor()
                 if (fill == null && wick == null && border == null) continue
                 if (!geometryBudget.take(if (plot.ohlcBar) 3 else 6)) break
                 val px = x(index.toDouble()); val openY = y(open); val closeY = y(close)

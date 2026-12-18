@@ -28,7 +28,7 @@ data class ThemeSettings(val preset: ThemePreset = ThemePreset.DARK, val colors:
     val independentCandleParts: Boolean = false) {
     fun validate() {
         require(colors.keys.all { name -> ThemeColor.entries.any { it.name == name } })
-        require(colors.values.all { it.matches(Regex("#[0-9a-fA-F]{6}")) })
+        require(colors.values.all { it.matches(Regex("#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?")) })
     }
 
     /** Older themes used the candle body as the implicit border and wick; freeze those before separating the controls. */

@@ -63,8 +63,8 @@ internal val Color.chroma: Float get() = lch().chroma
 
 /** This colour's hue at [tone]; [chroma] replaces its own colourfulness, and sRGB's limit at that tone caps either. */
 internal fun Color.atTone(tone: Float, chroma: Float? = null): Color {
-    if (tone <= 0f) return Color.Black
-    if (tone >= 100f) return Color.White
+    if (tone <= 0f) return Color.Black.copy(alpha = alpha)
+    if (tone >= 100f) return Color.White.copy(alpha = alpha)
     val key = lch()
     val wanted = chroma ?: key.chroma
     val rgb = FloatArray(3)
@@ -76,7 +76,7 @@ internal fun Color.atTone(tone: Float, chroma: Float? = null): Color {
         if (toneOf(.2126f * rgb[0] + .7152f * rgb[1] + .0722f * rgb[2]) < tone) low = middle else high = middle
     }
     gamutRgb(high, wanted, key.hue, rgb)
-    return Color(toGamma(rgb[0].coerceIn(0f, 1f)), toGamma(rgb[1].coerceIn(0f, 1f)), toGamma(rgb[2].coerceIn(0f, 1f)))
+    return Color(toGamma(rgb[0].coerceIn(0f, 1f)), toGamma(rgb[1].coerceIn(0f, 1f)), toGamma(rgb[2].coerceIn(0f, 1f)), alpha)
 }
 
 /** WCAG contrast ratio, from 1 to 21. */

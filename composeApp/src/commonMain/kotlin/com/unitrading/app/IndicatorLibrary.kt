@@ -54,6 +54,11 @@ internal class IndicatorLibrary(
     })
     val settings = current.asStateFlow()
 
+    suspend fun toggleVolumeFavorite(): Boolean = change {
+        val kind = IndicatorKind.VOLUME
+        it.copy(favorites = if (kind in it.favorites) it.favorites - kind else it.favorites + kind)
+    }
+
     suspend fun toggleFavorite(scriptId: String): Boolean = change { settings ->
         settings.copy(scripts = settings.scripts.map { if (it.id == scriptId) it.copy(favorite = !it.favorite) else it })
     }

@@ -43,7 +43,7 @@ internal data class WorkspaceTabData(val id: String, val symbol: String, val pri
 
 internal data class DesktopTitleTabs(
     val tabs: List<WorkspaceTabData>, val selected: String, val canDetach: Boolean, val touchSized: Boolean, val canAdd: Boolean = true,
-    val guideAnchors: GuideAnchors? = null,
+    val guideAnchors: GuideAnchors? = null, val replaySymbol: String? = null,
 )
 
 /** Publishes data to the native title row; its actions always point to the current workspace. */
@@ -124,7 +124,7 @@ internal fun WorkspaceTabStrip(
     onReorder: (List<String>) -> Unit,
     modifier: Modifier = Modifier, canDetach: Boolean = true, touchSized: Boolean = false,
     onAdd: (() -> Unit)? = null, canAdd: Boolean = true, titleBarStyle: Boolean = false,
-    guideAnchors: GuideAnchors? = null,
+    guideAnchors: GuideAnchors? = null, replaySymbol: String? = null,
 ) {
     val language = LocalLanguage.current
     val detach by rememberUpdatedState(onDetach)
@@ -138,9 +138,15 @@ internal fun WorkspaceTabStrip(
     val edgeZone = with(density) { 40.dp.toPx() }
     val speed = with(density) { 300.dp.toPx() }
     val scroll = rememberScrollState()
-    LaunchedEffect(tabs.size) {
+    LaunchedEffect(tabs.size, replaySymbol != null) {
         withFrameNanos { }
         scroll.animateScrollTo(scroll.maxValue)
+    }
+    LaunchedEffect(selected) {
+        if (selected == REPLAY_TAB) {
+            withFrameNanos { }
+            scroll.animateScrollTo(scroll.maxValue)
+        }
     }
     val placements = remember { mutableMapOf<String, LayoutCoordinates>() }
     var viewport by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -233,9 +239,48 @@ internal fun WorkspaceTabStrip(
                 }
             }
         } }
+        if (replaySymbol != null) {
+            val active = selected == REPLAY_TAB
+            val shape = if (titleBarStyle) RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp) else RoundedCornerShape(7.dp)
+            Row(Modifier.height(if (titleBarStyle) 40.dp else 32.dp).clip(shape)
+                .background(if (active) colors.surface else colors.surfaceContainerHigh)
+                .border(1.dp, if (active) colors.primary else colors.outlineVariant, shape)
+                .pointerInput(canDetach) {
+                    if (canDetach) {
+                        var dy = 0f
+                        detectDragGestures(onDragStart = { dy = 0f }, onDragEnd = {
+                            if (abs(dy) > threshold) detach(REPLAY_TAB)
+                        }) { change, delta -> dy += delta.y; change.consume() }
+                    }
+                }.clickable { onSelect(REPLAY_TAB) }.testTag("workspace-tab-replay")
+                .padding(start = 7.dp, end = 3.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ReplayBadge()
+                androidx.compose.material3.Text(replaySymbol, Modifier.widthIn(max = 100.dp).testTag("workspace-symbol-replay"),
+                    style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+                    color = if (active) colors.primary else colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (canDetach) IconButton({ onDetach(REPLAY_TAB) }, Modifier.size(25.dp).testTag("detach-workspace-replay")) {
+                    Icon(AppIcons.OpenInNew, "拖出图表布局", Modifier.size(15.dp), tint = colors.onSurfaceVariant)
+                }
+                IconButton({ onClose(REPLAY_TAB) }, Modifier.size(25.dp).testTag("close-workspace-replay")) {
+                    Icon(AppIcons.Close, "关闭回放", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                }
+            }
+        }
         if (onAdd != null) IconButton(onClick = onAdd, enabled = canAdd,
             modifier = Modifier.size(if (touchSized) 40.dp else 32.dp).testTag("chart-new-workspace")) {
             Icon(AppIcons.Add, "新建窗口", Modifier.size(20.dp))
         }
+    }
+}
+
+@Composable
+internal fun ReplayBadge() {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.clip(RoundedCornerShape(5.dp)).background(colors.primary)
+        .padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Icon(AppIcons.ReplayEntry, null, Modifier.size(15.dp), tint = colors.onPrimary)
+        Text("回放", color = colors.onPrimary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
     }
 }

@@ -616,6 +616,8 @@ s/步|s/step
 关闭分析|Close analytics
 关闭占用的程序后重试|Close other programs and retry
 关闭回放|Close replay
+关闭回放并退出 UniTrading？|Close replay and quit UniTrading?
+退出 UniTrading|Quit UniTrading
 关闭回放后清除|Cleared on close
 关闭图表布局|Close chart layout
 关闭并放弃本次下单|Close and discard draft
@@ -2817,6 +2819,24 @@ SL 盈亏|SL P/L
 选择品种|Select an instrument
 选择回放日期|Select replay dates
 选择回放记录|Select replay
+回放记录|Replay history
+全部删除|Delete all
+删除全部回放记录？|Delete all replays?
+将永久删除列表中的所有回放记录，包括临时记录。不会清除行情缓存或当前模拟持仓。|All listed replays, including temporary records, will be permanently deleted. Cached market data and current simulated positions will be kept.
+临时|Temporary
+已添加成交量。|Volume added.
+透明度|Transparency
+导入或导出图表设置|Import or export chart settings
+导出当前图表|Export current chart
+导出模板|Export template
+导入模板|Import template
+文件包含当前主题、外观、周期及指标的 Pine 源码和参数，请仅与可信的人分享。|Files include your current theme, appearance, interval, Pine code and inputs. Only share with people you trust.
+应用导入的模板？|Apply imported template?
+将替换当前图表的指标、周期和外观，并应用全局主题。只导入可信来源的 Pine 脚本。|This replaces the current chart’s indicators, interval and appearance, and applies the global theme. Only import scripts you trust.
+无法读取模板，请检查文件格式和版本。|Cannot read this file. Check the template format and version.
+导出失败，请检查文件权限和剩余空间。|Export failed. Check permissions and free space.
+无法导出模板，请检查指标和 Pine 依赖。|Cannot export. Check your indicators and Pine dependencies.
+应用失败，请检查周期支持、Pine 依赖和本机存储。|Cannot apply. Check the interval, Pine dependencies and local storage.
 选择图片|Select image
 选择图表周期|Select interval
 选择子账户|Select subaccount

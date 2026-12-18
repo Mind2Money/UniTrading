@@ -33,7 +33,7 @@ import kotlinx.coroutines.launch
 
 internal data class ReferenceLevelDraft(val value: String = "", val color: String = DEFAULT_INDICATOR_GUIDE_COLOR) {
     fun parse(): Double? = parseFixed(value.trim(), 2)?.let { it / 100.0 }?.takeIf { it in 0.0..100.0 }
-    fun colorValid(): Boolean = color.matches(Regex("#[0-9a-fA-F]{6}"))
+    fun colorValid(): Boolean = color.matches(Regex("#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?"))
 }
 
 /** Editable text form of one [IndicatorConfig]; it only becomes a config once every field parses and validates. */
@@ -48,16 +48,17 @@ internal data class IndicatorDraft(
     val pineSource: String? = null,
     val pineInputs: Map<String, String> = emptyMap(),
     val pineStyles: Map<Int, PineOutputStyle> = emptyMap(),
+    val volumeOnPrice: Boolean = false,
     val visibility: IndicatorVisibilityDraft = IndicatorVisibilityDraft(),
 ) {
-    fun reset() = from(IndicatorConfig(id, kind, visible = visible, pineSource = pineSource))
+    fun reset() = from(IndicatorConfig(id, kind, visible = visible, pineSource = pineSource, volumeOnPrice = volumeOnPrice))
 
     fun parse(spec: IndicatorParam): Double? {
         val text = params[spec.key]?.trim() ?: return null
         val value = if (spec.integer) text.toIntOrNull()?.toDouble() else parseFixed(text, 2)?.let { it / 100.0 }
         return value?.takeIf { it >= spec.min && it <= spec.max }
     }
-    fun colorValid(line: String): Boolean = colors[line]?.matches(Regex("#[0-9a-fA-F]{6}")) == true
+    fun colorValid(line: String): Boolean = colors[line]?.matches(Regex("#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?")) == true
     fun parseReferenceLevels(): List<Double>? {
         val values = referenceLevels.map { it.parse() ?: return null }
         return values.takeIf { it.distinct().size == it.size }?.sorted()
@@ -70,20 +71,20 @@ internal data class IndicatorDraft(
             formatParam(it.parse() ?: return null) to it.color.uppercase()
         } else emptyMap()
         val config = IndicatorConfig(id, kind, values, colors.mapValues { it.value.uppercase() }, visible, levels, guideColors, lineStyles,
-            pineSource = pineSource, pineInputs = pineInputs, pineStyles = pineStyles, visibility = visibility.value() ?: return null)
+            pineSource = pineSource, pineInputs = pineInputs, pineStyles = pineStyles, volumeOnPrice = volumeOnPrice, visibility = visibility.value() ?: return null)
         return config.takeIf { runCatching { it.validate() }.isSuccess }
     }
     companion object {
         fun from(config: IndicatorConfig) = IndicatorDraft(
             config.id, config.kind,
             config.kind.params.associate { it.key to formatParam(config.param(it.key)) },
-            config.kind.lines.withIndex().filterNot { it.value.histogram }.associate { (index, line) -> line.name to config.color(index) },
+            if (config.volumeOnPrice) config.colors else config.kind.lines.withIndex().filterNot { it.value.histogram }.associate { (index, line) -> line.name to config.color(index) },
             config.visible,
             if (config.kind == IndicatorKind.RSI) config.guides.map { ReferenceLevelDraft(formatParam(it), config.guideColor(it)) } else emptyList(),
             config.lineStyles,
             pineSource = config.pineSource,
             pineInputs = config.pineInputs,
-            pineStyles = config.pineStyles,
+            pineStyles = config.pineStyles, volumeOnPrice = config.volumeOnPrice,
             visibility = IndicatorVisibilityDraft.from(config.visibility),
         )
     }
@@ -290,7 +291,20 @@ private fun IndicatorEditor(
         }
         if (tab == IndicatorSettingsTab.INPUTS) {
             if (draft.kind == IndicatorKind.VWAP) Text("仅显示最新交易时段：北京时间冬令时 07:00 至次日 05:59，夏令时 06:00 至次日 04:59，自动切换；休市一小时不计入。按已加载的日内 K 线及成交量近似计算，日线及以上不显示。", style = type.bodySmall, color = colors.Muted)
-            if (draft.kind == IndicatorKind.VOLUME) Text("柱体颜色跟随 K 线涨跌；无成交量数据时留空。", style = type.bodySmall, color = colors.Muted)
+            if (draft.volumeOnPrice) {
+                SettingsBlock {
+                    for ((key, label) in listOf("up" to "上涨颜色", "down" to "下跌颜色")) {
+                        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, Modifier.weight(1f))
+                            val default = if (key == "up") colors.Up else colors.Down
+                            ChartColorButton(label, draft.colors[key] ?: colorHex(default.copy(alpha = default.alpha * .5f)),
+                                "volume-$key", showHex = true) {
+                                onChange(draft.copy(colors = draft.colors + (key to it)))
+                            }
+                        }
+                    }
+                }
+            } else if (draft.kind == IndicatorKind.VOLUME) Text("柱体颜色跟随 K 线涨跌；无成交量数据时留空。", style = type.bodySmall, color = colors.Muted)
             if (draft.kind == IndicatorKind.MACD) Text("柱值为差离线与信号线之差的两倍，按涨跌颜色绘制。", style = type.bodySmall, color = colors.Muted)
         }
     }
@@ -343,7 +357,7 @@ internal fun ColorField(label: String, value: String, valid: Boolean, pickerLabe
     OutlinedTextField(value, onValue, modifier.testTag(tag), label = { Text(label) }, singleLine = true, isError = !valid, enabled = enabled,
         leadingIcon = {
             IconButton(onPick, (if (pickerTag != null) Modifier.testTag(pickerTag) else Modifier).semantics { contentDescription = language.render(pickerLabel) }, enabled = enabled) {
-                Box(Modifier.size(22.dp).background(parseHexColor(value.take(7)) ?: TradingColors.Muted, CircleShape))
+                Box(Modifier.size(22.dp).background(parseHexColor(value) ?: TradingColors.Muted, CircleShape))
             }
         })
 }

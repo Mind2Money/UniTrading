@@ -128,6 +128,7 @@ internal fun SettingsPage(
     showReplayCache: Boolean = false,
     onWorkspaceGuide: (() -> Unit)? = null,
     onReplayGuide: (() -> Unit)? = null,
+    onTemplates: (() -> Unit)? = null,
 ) = DesktopPanelTheme {
     val language = LocalLanguage.current
     val colors = TradingColors
@@ -223,6 +224,8 @@ internal fun SettingsPage(
     val chartDisplay: @Composable () -> Unit = {
         SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.History, "settings-chart-timezone",
             { navigation.detail = SettingsDetail.TIME_ZONE }, navigates = true)
+        if (onTemplates != null) SettingsRow("图表模板", "导入或导出图表设置", AppIcons.Layers,
+            "settings-templates", onTemplates, navigates = true)
         SettingsRow("标签与线条颜色", if (chartPreferences.axisColors == AxisColors()) "默认配色" else "自定义配色",
             AppIcons.Palette, "settings-axis-colors", { navigation.detail = SettingsDetail.AXIS_COLORS }, navigates = true)
         if (phone) caches()

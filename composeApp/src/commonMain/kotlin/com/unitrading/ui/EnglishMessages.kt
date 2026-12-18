@@ -27,11 +27,8 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 持仓限制|Position limit
 禁止交易品种|Blocked symbols
 留空不限|Leave blank for no limit
-回放价格警报|Replay price alerts
-仅本次回放。触价或跳空越过目标价时暂停一次，不发送实盘通知。|This replay only. Pause once when price touches or gaps past a level. No live notifications.
 回放已暂停|Replay paused
 目标价已存在|This price is already set
-回放警报最多添加 30 个|A replay can have up to 30 alerts
 价格须符合最小变动单位|Enter a valid tick price
 已触发价格警报|Price alert triggered
 待触发|Armed

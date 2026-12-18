@@ -26,7 +26,7 @@ import kotlin.math.abs
 import kotlin.math.roundToLong
 
 internal class ComputedIndicator(val config: IndicatorConfig, val series: List<IndicatorSeries>, val pine: ChartPinePanel? = null) {
-    val overlay: Boolean get() = pine?.result?.overlay ?: (config.kind.pane == IndicatorPane.OVERLAY)
+    val overlay: Boolean get() = pine?.result?.overlay ?: (config.volumeOnPrice || config.kind.pane == IndicatorPane.OVERLAY)
     val title: String get() = pine?.title ?: config.indicatorTitle()
 
     fun readout(index: Int, instrument: Instrument): IndicatorReadout = pine?.readout(index, instrument) ?: IndicatorReadout(title,
@@ -69,14 +69,18 @@ internal fun paneValueLabel(panes: List<ComputedIndicator>, y: Float, layout: Li
 
 /** Overlay values inside [range], rounded to price units for the automatic scale. */
 internal fun overlayScaleValues(overlays: List<ComputedIndicator>, range: IntRange): List<Long> = buildList {
-    for (item in overlays) for (s in item.series) for (i in range) {
+    for (item in overlays) if (!item.config.volumeOnPrice) for (s in item.series) for (i in range) {
         val v = s.values.getOrNull(i) ?: continue
         if (v.isFinite()) add(v.roundToLong())
     }
 }
 
 fun parseHexColor(value: String?): Color? =
-    value?.removePrefix("#")?.takeIf { it.length == 6 }?.toLongOrNull(16)?.let { Color(0xFF000000L or it) }
+    value?.removePrefix("#")?.takeIf { (it.length == 6 || it.length == 8) && it.all { c -> c.digitToIntOrNull(16) != null } }?.let {
+        val rgb = it.take(6).toInt(16)
+        val alpha = if (it.length == 8) it.takeLast(2).toInt(16) else 255
+        Color((alpha shl 24) or rgb)
+    }
 
 /** Polyline through the non-NaN values of [range]; a gap restarts the line. */
 internal fun DrawScope.drawSeriesLine(values: DoubleArray, range: IntRange, color: Color, lineStyle: IndicatorLineStyle, x: (Int) -> Float, y: (Double) -> Float) {
@@ -99,6 +103,25 @@ internal fun DrawScope.indicatorLineEffect(lineStyle: IndicatorLineStyle): PathE
         IndicatorLinePattern.SOLID -> null
         IndicatorLinePattern.DASHED -> PathEffect.dashPathEffect(floatArrayOf(maxOf(width * 4, 6.dp.toPx()), maxOf(width * 3, 4.dp.toPx())))
         IndicatorLinePattern.DOTTED -> PathEffect.dashPathEffect(floatArrayOf(width, width * 3))
+    }
+}
+
+/** The busiest visible candle occupies the bottom quarter, independent of the price scale. */
+internal fun DrawScope.drawVolumeOverlay(item: ComputedIndicator, range: IntRange, candles: List<Candle>,
+    bounds: Rect, width: Float, palette: TradingPalette, x: (Int) -> Float) {
+    val values = item.series.firstOrNull()?.values ?: return
+    var peak = 0.0
+    val visible = maxOf(0, range.first)..minOf(range.last, values.lastIndex, candles.lastIndex)
+    for (i in visible) if (values[i].isFinite() && values[i] > peak) peak = values[i]
+    if (peak <= 0 || bounds.height <= 0) return
+    val up = parseHexColor(item.config.colors["up"]) ?: palette.Up.copy(alpha = palette.Up.alpha * .5f)
+    val down = parseHexColor(item.config.colors["down"]) ?: palette.Down.copy(alpha = palette.Down.alpha * .5f)
+    for (i in visible) {
+        val v = values[i]
+        if (!v.isFinite() || v <= 0) continue
+        val height = (bounds.height * .25f * (v / peak)).toFloat().coerceAtLeast(1f)
+        drawRect(if (candles[i].close < candles[i].open) down else up,
+            Offset(x(i) - width / 2, bounds.bottom - height), Size(width, height))
     }
 }
 
