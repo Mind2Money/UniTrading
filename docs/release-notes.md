@@ -2,6 +2,11 @@
 
 ## 简体中文
 
+- 在「标签与线条样式」里，可分别为最新价格线和卖价线选择实线、虚线或点线，线宽保持不变。
+
+- 回放周期按钮获得焦点后，按空格仍然单步前进，不再弹出周期菜单。回放标签去掉外框。
+- 创建回放时选择自定义时段，RTH 默认使用所选时间和时区，支持跨午夜。切换到 ETH 可查看完整行情。
+
 - 所有图表标签都显示关闭按钮。主窗口只剩一个图表时按钮禁用，仍可弹出。拖动排序后也可关闭最初的标签。
 - 回放弹窗统一使用主题配色和紧凑布局，工具栏突出播放和跳转日期操作。
 
@@ -20,6 +25,11 @@
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- Choose solid, dashed or dotted lines independently for the last price and ask in Label and line styles. Line widths stay unchanged.
+
+- Space steps the replay without reopening the interval menu when its button has focus. Removed the replay tab border.
+- Custom replay hours now define RTH in the selected time zone, including overnight sessions. Switch to ETH to see all bars.
 
 - Every chart tab has a close button, including the original tab after reordering. The last docked chart can still be detached, but its close button is disabled.
 - Replay dialogs share a compact themed layout. The toolbar highlights playback and adds a calendar icon for date jumps.

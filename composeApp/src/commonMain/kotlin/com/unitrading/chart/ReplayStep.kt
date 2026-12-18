@@ -33,11 +33,13 @@ internal fun replayStepLabel(frame: Timeframe): String = when {
  * change finishes the developing bucket, and a gap never reveals two buckets in one click.
  */
 internal fun replayStepThrough(next: Long, step: Timeframe, source: Timeframe, symbol: String,
-    regular: Boolean, electronic: Boolean): Long {
+    regular: Boolean, electronic: Boolean, custom: ReplaySession? = null): Long {
     if (source == step) return next
     val session = if (electronic) cmeElectronicSessionAt(next) else null
     val end = when {
-        regular -> regularChartSession(symbol, next)?.let { it.bucketEnd(it.bucketStart(next, step), step) } ?: return next
+        regular -> regularChartSession(symbol, next, custom)?.let {
+            if (custom != null && step == Timeframe.D1) it.closeMs else it.bucketEnd(it.bucketStart(next, step), step)
+        } ?: return next
         session != null -> session.bucketEnd(session.bucketStart(next, step), step)
         else -> next - next.mod(step.millis) + step.millis
     }

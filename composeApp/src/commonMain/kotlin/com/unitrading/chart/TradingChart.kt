@@ -321,9 +321,9 @@ fun TradingChart(
     val slots = plotViewport.slots(candles.size)
     val visible = if (range.isEmpty()) emptyList() else candles.slice(range)
     val divider = chrome.tradingDayDivider
-    val dividerSlots = remember(candles, range, instrument.symbol, timeframe, chrome.regularSession, rangeBars != null, divider.visible) {
+    val dividerSlots = remember(candles, range, instrument.symbol, timeframe, chrome.regularSession, chrome.replaySession, rangeBars != null, divider.visible) {
         if (divider.visible && (rangeBars != null || timeframe.seconds < Timeframe.DAY))
-            tradingDayDividerSlots(candles, range, instrument.symbol, chrome.regularSession)
+            tradingDayDividerSlots(candles, range, instrument.symbol, chrome.regularSession, chrome.replaySession)
         else emptyList()
     }
     val heikinCache = remember(marketDataSource, viewKey) { HeikinAshiCache() }
@@ -458,11 +458,16 @@ fun TradingChart(
         rangeBars != null || nowMs == null -> null
         environment.isRithmicChartSource && chrome.replayAxisSession == null && !timeframe.isDaily ->
             if (marketState == MarketSessionState.OPEN) rithmicIntradayCountdown(instrument.symbol, timeframe, chrome.regularSession, nowMs) else null
+        chrome.replaySession != null -> candles.lastOrNull()?.let { bar ->
+            val window = regularChartSession(instrument.symbol, bar.timeMs, chrome.replaySession) ?: return@let null
+            val end = if (timeframe == Timeframe.D1) window.closeMs else window.bucketEnd(bar.timeMs, timeframe)
+            barCountdown(bar.timeMs, end - bar.timeMs, nowMs)
+        }
         else -> candles.lastOrNull()?.let { barCountdown(it.timeMs, periodMs, nowMs) }
     }
     // This quote is only painted; order previews, gestures and trading still use `quote`.
     val displayQuote = quote ?: chrome.statusQuote
-    val chartPrice = chartPriceDisplay(instrument.symbol, chrome.regularSession, nowMs, candles.lastOrNull()?.close, displayQuote)
+    val chartPrice = chartPriceDisplay(instrument.symbol, chrome.regularSession, nowMs, candles.lastOrNull()?.close, displayQuote, chrome.replaySession)
     /** Prices the automatic axis keeps in view: the quote, the position and its protection, orders and the draft. */
     val tradingPrices = buildList {
         chartPrice?.let { add(it.bid); it.ask?.let(::add) }
@@ -1519,10 +1524,11 @@ fun TradingChart(
                         val isReference = it.rthClose || quote == null || marketState != MarketSessionState.OPEN
                         val lineColor = if (isReference) colors.Muted else colors.Accent
                         val y = scale.y(it.bid)
-                        if (axis.showPriceLine) drawLine(parseHexColor(axisPopup.colors.priceLine) ?: lineColor.copy(alpha = .65f), Offset(left, y), Offset(right, y), 1f)
+                        if (axis.showPriceLine) drawLine(parseHexColor(axisPopup.colors.priceLine) ?: lineColor.copy(alpha = .65f),
+                            Offset(left, y), Offset(right, y), 1f, pathEffect = linePatternEffect(axisPopup.colors.priceLinePattern, 1f))
                         if (axis.showBidAsk) it.ask?.let { ask ->
                             drawLine(parseHexColor(axisPopup.colors.askLine) ?: colors.Muted.copy(alpha = .35f), Offset(left, scale.y(ask)), Offset(right, scale.y(ask)), 1f,
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(2f, 4f)))
+                                pathEffect = linePatternEffect(axisPopup.colors.askLinePattern, 1f))
                         }
                         if (axis.showLastPrice) {
                             val override = parseHexColor(if (isReference) axisPopup.colors.reference else axisPopup.colors.label)
@@ -2014,6 +2020,8 @@ class ChartChrome(
     val onEditAlert: (String) -> Unit = {},
     val onPriceAlert: ((Long) -> Unit)? = null,
     val onDrawingAlert: ((com.unitrading.chart.drawing.Drawing) -> Unit)? = null,
+    /** Only custom RTH panes use the replay's clock zone instead of the exchange calendar. */
+    val replaySession: ReplaySession? = null,
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */

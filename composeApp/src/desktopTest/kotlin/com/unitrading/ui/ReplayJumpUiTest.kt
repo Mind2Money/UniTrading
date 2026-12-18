@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.ReplayHistoryPage
 import com.unitrading.broker.*
+import com.unitrading.chart.ReplaySession
 import com.unitrading.chart.defaultReplayRiskConfig
 import kotlinx.datetime.TimeZone
 import androidx.compose.ui.geometry.Offset
@@ -30,10 +31,13 @@ class ReplayJumpUiTest {
         }
     }
     private fun open(tablet: Boolean, allowOvernight: Boolean = false, useSession: Boolean = true, frame: Timeframe = Timeframe.H1) {
-        val bars = (-400..(31 * 1440 + 30)).map { Candle(start + it * 60000L, 10000, 10025, 9975, 10000) }
+        // Include previous custom sessions so the filtered chart has history to pan.
+        val history = if (frame == Timeframe.H1) (-60 * 1440 until 0 step 30) else (-3 * 1440 until 0)
+        val warmup = history.count()
+        val bars = (history + (0..(31 * 1440 + 30))).map { Candle(start + it * 60000L, 10000, 10025, 9975, 10000) }
         val session = ReplaySession(540, 660, TimeZone.of("Asia/Shanghai"))
         val window = ReplayMinuteWindow(CandleHistorySpan(bars.first().timeMs, bars.last().timeMs + 60000),
-            ReplayHistoryPage(bars.take(400)), ReplayHistoryPage(bars.drop(400).take(5000), true), session = session.takeIf { useSession })
+            ReplayHistoryPage(bars.take(warmup)), ReplayHistoryPage(bars.drop(warmup).take(5000), true), session = session.takeIf { useSession })
         val input = ReplayInput(mes, frame, false, ChartTimeZone.SHANGHAI, window.candles, emptyList(),
             rawFrame = Timeframe.M1, skipConfirmation = true, riskConfig = defaultReplayRiskConfig().copy(allowOvernight = allowOvernight), minuteReplay = true, startTimeMs = start, minuteWindows = mapOf(mes.symbol to window))
         compose.setContent { TradingTheme {
@@ -89,6 +93,38 @@ class ReplayJumpUiTest {
             compose.mainClock.autoAdvance = true
         }
     }
+    @Test fun spaceWithFocusedPeriodButtonStepsWithoutOpeningTheMenu() {
+        open(false, useSession = false, frame = Timeframe.M1)
+        tap("replay-next") // Reveal the first minute at the requested start time.
+        val button = compose.onNodeWithTag("replay-period-menu")
+        button.performScrollTo().requestFocus()
+        button.assertIsFocused().performKeyInput { pressKey(Key.Spacebar) }
+        compose.onNodeWithTag("replay-auto-step").assertDoesNotExist()
+        clock("09:00")
+        button.performClick()
+        compose.onNodeWithTag("replay-auto-step").assertExists()
+        tap("replay-step-${Timeframe.M1.id}")
+        button.requestFocus()
+        button.assertIsFocused().performKeyInput { pressKey(Key.Spacebar) }
+        compose.onNodeWithTag("replay-auto-step").assertDoesNotExist()
+        clock("09:01")
+    }
+
+    @Test fun customRthSurvivesElectronicToggleAndCanStepOutsideChicagoHours() {
+        open(false, frame = Timeframe.M1)
+        val menu = compose.onNodeWithTag("chart-session-menu")
+        menu.performScrollTo().assertTextContains("09:00–11:00", substring = true).performClick()
+        compose.onNodeWithTag("chart-session-REGULAR").assertTextContains("Asia/Shanghai", substring = true)
+        tap("chart-session-ELECTRONIC")
+        menu.assertTextContains("ETH").performClick()
+        tap("chart-session-REGULAR")
+        menu.assertTextContains("09:00–11:00", substring = true)
+        tap("replay-next")
+        tap("replay-next")
+        clock("09:01")
+        compose.onNodeWithTag("review-order").assertIsEnabled()
+    }
+
     @Test fun spaceIsSingleStepByDefault() = hold(Key.Spacebar, null, false)
     @Test fun enabledSpaceStopsOnRelease() = hold(Key.Spacebar, "Space", true)
     @Test fun remappedSpaceDoesNotRepeat() = hold(Key.Spacebar, "F8", false)

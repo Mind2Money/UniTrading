@@ -362,7 +362,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     SideEffect { tab?.symbol = spec.symbol }
     val chartFrame = slots.getValue(activeChart).timeframe
     val chartSessions = remember { mutableStateMapOf<String, Boolean>() }
-    val regular = chartSessions[activeChart] ?: (session == null && input.regular)
+    fun isRegular(id: String) = chartSessions[id] ?: (session != null || input.regular)
+    val regular = isRegular(activeChart)
     var pendingSource by remember { mutableStateOf<Timeframe?>(null) }
     var requestedRegularChart by remember { mutableStateOf<String?>(null) }
     var priceAxis by remember { mutableStateOf(input.priceAxis) }
@@ -408,12 +409,15 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     val replayZoneLabel = displayZone.labelAt(replayTime)
     var chooseTimeZone by remember { mutableStateOf(false) }
     // The active pane selects the clock mode. Each product supplies its own eligible bars.
-    val executionRegular = regular && sourceFrame.seconds < Timeframe.DAY
+    // Custom windows fast-forward through raw bars to settle pending orders and risk.
+    // Only exchange RTH discards out-of-session bars before matching.
+    val stepRegular = regular && sourceFrame.seconds < Timeframe.DAY
+    val executionRegular = stepRegular && session == null
     fun hasNext(from: Long) = products.any { it.moreAhead || it.next(from, executionRegular) != null }
     val canStep = !risk.failed && !risk.targetReached && hasNext(playhead?.plus(1) ?: startTime)
 
     fun orderBar(instrument: Instrument, regularOnly: Boolean): Candle? = series.getValue(instrument.symbol).mark
-        ?.takeIf { it.timeMs == playhead && (!regularOnly || sourceFrame.seconds >= Timeframe.DAY || isRegularChartTime(instrument.symbol, it.timeMs)) }
+        ?.takeIf { it.timeMs == playhead && (!regularOnly || sourceFrame.seconds >= Timeframe.DAY || isRegularChartTime(instrument.symbol, it.timeMs, session)) }
 
     fun tradingBar(instrument: Instrument, regularOnly: Boolean): Candle =
         checkNotNull(orderBar(instrument, regularOnly)) {
@@ -480,7 +484,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 message = "该品种的回放使用 1 分钟历史，请选择可用的图表周期"
                 return false
             }
-            if (chartSessions[id] ?: (session == null && input.regular)) {
+            if (isRegular(id)) {
                 val error = chartSessionCandles(emptyList(), slot.symbol, slot.timeframe, true).second
                 if (error != null) { message = error; return false }
             }
@@ -500,7 +504,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         val source = slots.getValue(id).copy(timeframe = frame)
         if (!updateLayout(source = source)) return
         pendingSource = null; requestedRegularChart = null
-        val regularChart = (if (sync.interval) chartIds else listOf(id)).firstOrNull { chartSessions[it] ?: (session == null && input.regular) }
+        val regularChart = (if (sync.interval) chartIds else listOf(id)).firstOrNull(::isRegular)
         val required = regularChart?.let { chartSessionSource(slots.getValue(it).symbol, frame, true) }
         if (required != null && sourceFrame != required) requestFinerHistory(required, regularChart)
         else if (frame.seconds < sourceFrame.seconds && sourceFrame.seconds % frame.seconds == 0) requestFinerHistory(frame)
@@ -747,14 +751,14 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             return
         }
         val first = playhead?.plus(1) ?: startTime
-        val electronic = !executionRegular && selectedStep.seconds in Timeframe.HOUR until Timeframe.DAY &&
+        val electronic = !stepRegular && selectedStep.seconds in Timeframe.HOUR until Timeframe.DAY &&
             historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(spec.symbol)
         // Respect the earliest bucket boundary even if the active instrument has no bar or
         // another product closes earlier. Matching below uses the same per-product cursor.
         val targetTime = products.mapNotNull { product ->
             product.next(first, executionRegular)?.let { next ->
                 replayStepThrough(next.timeMs, selectedStep, sourceFrame,
-                    if (executionRegular) product.instrument.symbol else spec.symbol, executionRegular, electronic)
+                    if (stepRegular) product.instrument.symbol else spec.symbol, stepRegular, electronic, session)
             }
         }.minOrNull()
         val waiting = products.filter { it.moreAhead && (targetTime == null || it.bars.last().timeMs < targetTime) }
@@ -836,7 +840,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             requestExit()
         }
     }
-    LaunchedEffect(pageActive, playing, seek, speed, selectedStep, executionRegular, playhead, tailTimes) {
+    LaunchedEffect(pageActive, playing, seek, speed, selectedStep, stepRegular, playhead, tailTimes) {
         if (!pageActive) return@LaunchedEffect
         if (playing && !canStep) playing = false
         if (playing && canStep && seek == null) {
@@ -1233,7 +1237,12 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 }
                             }
                             Box {
-                                TextButton(onClick = { periodMenu = true }, modifier = Modifier.height(buttonSize).testTag("replay-period-menu"),
+                                // A dismissed menu can leave its trigger focused. Space still belongs to replay.
+                                TextButton(onClick = { periodMenu = true }, modifier = Modifier.height(buttonSize)
+                                    .onFocusChanged { if (!it.isFocused && heldKey == Key.Spacebar) heldKey = null }
+                                    .onPreviewKeyEvent { event ->
+                                        !periodMenu && event.key == Key.Spacebar && replayKey(event)
+                                    }.testTag("replay-period-menu"),
                                     contentPadding = PaddingValues(horizontal = if (tablet) 12.dp else 8.dp)) { Text(stepLabel(selectedStep), fontWeight = FontWeight.SemiBold) }
                                 DropdownMenu(periodMenu, { periodMenu = false }, modifier = Modifier.widthIn(min = 220.dp).heightIn(max = if (tablet) 560.dp else 500.dp)) {
                                     val options = replayStepCandidates(shortestFrame)
@@ -1267,7 +1276,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         }
     }
     ReplayWindow(tab, fullscreen) {
-    // Only the workspace itself or a focused chart handles Space. Leave text fields and dialogs alone.
+    // Child controls opt in separately so text fields and dialogs retain normal keyboard input.
     val workspaceFocus = remember { FocusRequester() }
     var workspaceFocused by remember { mutableStateOf(false) }
     LaunchedEffect(pageActive, fullscreen, confirmExit, tab?.detached) { if (pageActive && !confirmExit) workspaceFocus.requestFocus() }
@@ -1303,7 +1312,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 Box(Modifier.guideAnchor(GuideTarget.REPLAY_LAYOUT)) {
                                     ChartLayoutMenu(layout, sync, { updateLayout(settings = it) }) { updateLayout(next = it) }
                                 }
-                                ChartSessionControls(if (regular) ChartSession.REGULAR else ChartSession.ELECTRONIC) { selected ->
+                                ChartSessionControls(if (regular) ChartSession.REGULAR else ChartSession.ELECTRONIC, session) { selected ->
                                     pendingSource = null; requestedRegularChart = null
                                     val nextRegular = selected == ChartSession.REGULAR
                                     val unavailable = if (nextRegular) chartSessionCandles(emptyList(), spec.symbol, Timeframe.M1, true).second else null
@@ -1336,7 +1345,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             ChartPaneSynchronization(link, id, sync)
                         } else null
                         val cellDrawings = drawingsFor(id)
-                        val cellRegular = chartSessions[id] ?: (session == null && input.regular)
+                        val cellRegular = isRegular(id)
                         val electronic = !cellRegular && frame.seconds in Timeframe.HOUR until Timeframe.DAY &&
                             historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(instrument.symbol)
                         val useSource = frame.seconds >= sourceFrame.seconds && frame.seconds % sourceFrame.seconds == 0 &&
@@ -1392,7 +1401,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             val electronicTarget = !targetRegular && target.seconds >= Timeframe.HOUR &&
                                 historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(symbol)
                             val bars = runCatching {
-                                replayChartBars(raw, raw.lastIndex, sourceFrame, target, symbol, targetRegular, electronicTarget)
+                                replayChartBars(raw, raw.lastIndex, sourceFrame, target, symbol, targetRegular, electronicTarget, session)
                             }.getOrNull()
                             if (bars.isNullOrEmpty()) pineCrossUnavailable[pair] = "所请求品种在当前回放时间没有可用 K 线"
                             else {
@@ -1438,7 +1447,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 if (replayHistoryRange == null) pineUnavailable[target] = "当前回放无法向券商读取更低周期历史"
                                 else if (history != null && history.candles.isEmpty())
                                     pineUnavailable[target] = history.warning ?: "券商未返回该低周期历史数据"
-                                else if (history != null) pineFeeds[target] = history.candles
+                                else if (history != null) pineFeeds[target] = if (cellRegular && session != null)
+                                    history.candles.filter { session.contains(it.timeMs) } else history.candles
                             } else if (target == Timeframe.D1 && !cellRegular) {
                                 if (replayHistoryRange == null) pineUnavailable[target] = "回放无法读取跨周期日线历史"
                                 else if (pineDaily != null) {
@@ -1454,25 +1464,25 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             } else if (target.seconds >= sourceFrame.seconds && target.seconds % sourceFrame.seconds == 0 &&
                                 (target.seconds < Timeframe.DAY || cellRegular && target == Timeframe.D1)) {
                                 val bars = runCatching { replayChartBars(pineRevealed, pineRevealed.lastIndex, sourceFrame, target,
-                                    instrument.symbol, cellRegular, targetElectronic) }
+                                    instrument.symbol, cellRegular, targetElectronic, session) }
                                 bars.onSuccess { pineFeeds[target] = it; pinePartial.add(target) }
                                     .onFailure { pineUnavailable[target] = it.message ?: "无法计算回放跨周期数据" }
                             } else pineUnavailable[target] = "回放数据周期不能生成所请求的跨周期 K 线"
                         }
-                        val visible = remember(revealed, instrument.symbol, sourceFrame, frame, cellRegular, electronic, brokerBars, replayEnd, useSource) {
+                        val visible = remember(revealed, instrument.symbol, sourceFrame, frame, cellRegular, session, electronic, brokerBars, replayEnd, useSource) {
                             if (useSource) runCatching {
-                                replayChartBars(revealed, revealed.lastIndex, sourceFrame, frame, instrument.symbol, cellRegular, electronic)
+                                replayChartBars(revealed, revealed.lastIndex, sourceFrame, frame, instrument.symbol, cellRegular, electronic, session)
                             }.getOrElse { emptyList() }
                             else {
                                 val completed = replayCompletedBrokerBars(brokerBars, brokerFrame, replayEnd, electronic, instrument.symbol)
                                 if (cellRegular && frame.seconds <= Timeframe.DAY)
-                                    runCatching { chartSessionCandles(completed, instrument.symbol, frame, true).first }.getOrElse { emptyList() }
+                                    runCatching { chartSessionCandles(completed, instrument.symbol, frame, true, session).first }.getOrElse { emptyList() }
                                 else completed
                             }
                         }
                         val currentHistoryRange by rememberUpdatedState(replayHistoryRange)
                         val pineWarmup = rememberPineWarmup(recordId.takeIf { replayHistoryRange != null || historyBroker != null },
-                            instrument.symbol, frame, cellRegular, pineWarmupLimit, visible) { target, from, until ->
+                            instrument.symbol, frame, cellRegular, pineWarmupLimit, visible, custom = session) { target, from, until ->
                             currentHistoryRange?.invoke(instrument.symbol, target, from, until)
                                 ?: historyBroker?.historicalRange(instrument.symbol, target, from, until) ?: HistoricalRangeResult(emptyList())
                         }
@@ -1495,7 +1505,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             remember(product) { { _: Long -> requestEarlier() } }
                         else remember(olderHistory) { olderHistory?.let { loader -> { before: Long -> loader.request(before) } } }
                         val mark = product.mark
-                        val price = if (cellRegular && sourceFrame.seconds < Timeframe.DAY && (mark == null || !isRegularChartTime(instrument.symbol, mark.timeMs)))
+                        val price = if (cellRegular && sourceFrame.seconds < Timeframe.DAY && (mark == null || !isRegularChartTime(instrument.symbol, mark.timeMs, session)))
                             visible.lastOrNull()?.close else mark?.close ?: revealed.lastOrNull()?.close
                         val cellDraft = draftFor(instrument).request(ticketInstrument(instrument)).takeIf { draftSymbol == instrument.symbol }
                         val orderSymbol = instrument.replayOrderSymbol
@@ -1561,7 +1571,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     pineReplayCrossPartialFrames = pineCrossPartial,
                                     onPineCrossRequests = { pineCrossRequests = it },
                                     showNavigation = false, showWatermark = true, chartTimeZone = displayZone, chartTimeZoneLabel = replayZoneLabel,
-                                    tradingDayDivider = tradingDayDivider, regularSession = cellRegular))
+                                    tradingDayDivider = tradingDayDivider, regularSession = cellRegular, replaySession = session.takeIf { cellRegular }))
                             if (!useSource && visible.isEmpty()) Surface(Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.small,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                                 Text(visibleReplayHistoryError(dailyHistory?.warning)

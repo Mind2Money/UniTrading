@@ -1,8 +1,9 @@
 package com.unitrading.app
 
+import com.unitrading.chart.IndicatorLinePattern
 import kotlinx.serialization.Serializable
 
-/** Application colours stay independent of the scale and visibility stored in chart templates. */
+/** Application colours and line patterns stay independent of the scale and visibility stored in chart templates. */
 @Serializable
 data class AxisColors(
     val label: String? = null,
@@ -10,4 +11,6 @@ data class AxisColors(
     val priceLine: String? = null,
     val askLine: String? = null,
     val reference: String? = null,
+    val priceLinePattern: IndicatorLinePattern = IndicatorLinePattern.SOLID,
+    val askLinePattern: IndicatorLinePattern = IndicatorLinePattern.DASHED,
 )

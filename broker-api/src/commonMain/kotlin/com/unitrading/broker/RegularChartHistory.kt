@@ -6,6 +6,7 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.minus
 import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
@@ -30,13 +31,20 @@ fun supportsRegularHistory(symbol: String, timeframe: Timeframe): Boolean =
     supportsRegularSymbol(symbol) && timeframe.seconds in 1..Timeframe.DAY
 
 /** A single chart template shared by the history loader, replay and chart status. */
-class RegularChartDay(timeMs: Long, zone: TimeZone = chicago,
-    // null uses the shared template. An empty list explicitly closes the entire local date.
-    overrides: (LocalDate) -> List<CmeElectronicSession>? = { null },
+class RegularChartDay(timeMs: Long, zone: TimeZone, boundary: LocalTime,
+    overrides: (LocalDate) -> List<CmeElectronicSession>?,
 ) {
-    private val date = Instant.fromEpochMilliseconds(timeMs).toLocalDateTime(zone).date
-    private val dayStart = LocalDateTime(date, LocalTime(0, 0)).toInstant(zone).toEpochMilliseconds()
-    val dayEnd = LocalDateTime(date.plus(1, DateTimeUnit.DAY), LocalTime(0, 0)).toInstant(zone).toEpochMilliseconds()
+    // Existing exchange calendars group their windows by local calendar date.
+    constructor(timeMs: Long, zone: TimeZone = chicago, overrides: (LocalDate) -> List<CmeElectronicSession>? = { null }) :
+        this(timeMs, zone, LocalTime(0, 0), overrides)
+
+    // A replay day may run from an evening open through the following morning.
+    private fun at(date: LocalDate, zone: TimeZone, time: LocalTime) = LocalDateTime(date, time).toInstant(zone).toEpochMilliseconds()
+    private val date = Instant.fromEpochMilliseconds(timeMs).toLocalDateTime(zone).date.let {
+        if (timeMs < at(it, zone, boundary)) it.minus(1, DateTimeUnit.DAY) else it
+    }
+    private val dayStart = at(date, zone, boundary)
+    val dayEnd = at(date.plus(1, DateTimeUnit.DAY), zone, boundary)
     private val sessions = overrides(date) ?: listOf(CmeElectronicSession(
         LocalDateTime(date, sessionOpen).toInstant(zone).toEpochMilliseconds(),
         LocalDateTime(date, sessionClose).toInstant(zone).toEpochMilliseconds()))

@@ -97,9 +97,11 @@ internal fun DrawScope.drawSeriesLine(values: DoubleArray, range: IntRange, colo
     drawPath(path, color, style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = effect))
 }
 
-internal fun DrawScope.indicatorLineEffect(lineStyle: IndicatorLineStyle): PathEffect? {
-    val width = lineStyle.width.dp.toPx()
-    return when (lineStyle.pattern) {
+internal fun DrawScope.indicatorLineEffect(lineStyle: IndicatorLineStyle): PathEffect? =
+    linePatternEffect(lineStyle.pattern, lineStyle.width.dp.toPx())
+
+internal fun DrawScope.linePatternEffect(pattern: IndicatorLinePattern, width: Float): PathEffect? {
+    return when (pattern) {
         IndicatorLinePattern.SOLID -> null
         IndicatorLinePattern.DASHED -> PathEffect.dashPathEffect(floatArrayOf(maxOf(width * 4, 6.dp.toPx()), maxOf(width * 3, 4.dp.toPx())))
         IndicatorLinePattern.DOTTED -> PathEffect.dashPathEffect(floatArrayOf(width, width * 3))

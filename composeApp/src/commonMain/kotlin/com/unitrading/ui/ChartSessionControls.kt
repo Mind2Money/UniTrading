@@ -11,25 +11,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.ChartSession
+import com.unitrading.chart.ReplaySession
+import com.unitrading.chart.replayCutoffText
 
 /** Each chart keeps its own session. */
 @Composable
 internal fun ChartSessionControls(
     session: ChartSession,
+    custom: ReplaySession? = null,
     onSession: (ChartSession) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val chipColors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceContainerHigh.copy(alpha = .94f),
         labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant)
+    val customHours = custom?.let { "${replayCutoffText(it.start)}–${replayCutoffText(it.end)}" }
+    val regularLabel = if (customHours == null) "RTH" else "RTH · $customHours"
     var sessionOpen by remember { mutableStateOf(false) }
     Box {
         AssistChip(onClick = { sessionOpen = true }, modifier = Modifier.testTag("chart-session-menu"),
-            label = { Text(if (session == ChartSession.REGULAR) "RTH" else "ETH") },
+            label = { Text(if (session == ChartSession.REGULAR) regularLabel else "ETH") },
             leadingIcon = { Icon(AppIcons.History, "图表交易时段", Modifier.size(18.dp)) },
             colors = chipColors, border = BorderStroke(1.dp, colors.outlineVariant))
         DropdownMenu(expanded = sessionOpen, onDismissRequest = { sessionOpen = false }) {
             ChartSession.entries.forEach { option ->
-                DropdownMenuItem(text = { Text("${if (option == ChartSession.REGULAR) "RTH" else "ETH"} · ${option.label}") },
+                val label = when {
+                    option == ChartSession.ELECTRONIC -> "ETH · ${option.label}"
+                    custom != null -> "RTH · 自定义时段 · $customHours · ${custom.zone.id}"
+                    else -> "RTH · ${option.label}"
+                }
+                DropdownMenuItem(text = { Text(label) },
                     onClick = { sessionOpen = false; onSession(option) },
                     trailingIcon = { if (option == session) Icon(AppIcons.Check, "当前时段", tint = colors.primary) },
                     modifier = Modifier.testTag("chart-session-${option.name}"))

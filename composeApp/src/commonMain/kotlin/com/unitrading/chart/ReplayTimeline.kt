@@ -19,7 +19,7 @@ import kotlin.time.Instant
  * partial: taking a broker's finished higher-timeframe candle would reveal its future high, low and close.
  */
 internal fun replayChartBars(source: List<Candle>, through: Int, sourceFrame: Timeframe, chartFrame: Timeframe,
-    symbol: String, regular: Boolean, electronic: Boolean = false): List<Candle> {
+    symbol: String, regular: Boolean, electronic: Boolean = false, custom: ReplaySession? = null): List<Candle> {
     require(through in -1..source.lastIndex)
     if (through == -1) return emptyList()
     require(chartFrame.seconds >= sourceFrame.seconds && chartFrame.seconds % sourceFrame.seconds == 0) { "图表周期必须是回放数据周期的整数倍" }
@@ -27,7 +27,7 @@ internal fun replayChartBars(source: List<Candle>, through: Int, sourceFrame: Ti
     if (regular && chartFrame.seconds <= Timeframe.DAY) {
         val required = if (chartFrame.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1
         require(sourceFrame == required) { "常规时段需要对应的 1 秒或 1 分钟历史数据" }
-        return aggregateChartMinutes(symbol, chartFrame, visible)
+        return aggregateChartMinutes(symbol, chartFrame, visible, custom = custom)
     }
     require(!regular || chartFrame.seconds <= Timeframe.DAY) { "多日周期暂不支持常规时段" }
     if (sourceFrame == chartFrame) return visible

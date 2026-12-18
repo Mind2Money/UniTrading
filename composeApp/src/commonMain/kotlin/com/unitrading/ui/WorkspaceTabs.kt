@@ -245,7 +245,6 @@ internal fun WorkspaceTabStrip(
             val shape = if (titleBarStyle) RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp) else RoundedCornerShape(7.dp)
             Row(Modifier.height(if (titleBarStyle) 40.dp else 32.dp).clip(shape)
                 .background(if (active) colors.surface else colors.surfaceContainerHigh)
-                .border(1.dp, if (active) colors.primary else colors.outlineVariant, shape)
                 .pointerInput(canDetach) {
                     if (canDetach) {
                         var dy = 0f

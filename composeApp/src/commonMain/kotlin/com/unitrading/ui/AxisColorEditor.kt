@@ -11,13 +11,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.AxisColors
 import com.unitrading.app.ChartPreferencesController
+import com.unitrading.chart.IndicatorLinePattern
+import com.unitrading.chart.linePatternEffect
 import com.unitrading.chart.parseHexColor
 import com.unitrading.ui.LocalizedText as Text
 import kotlinx.coroutines.launch
@@ -43,10 +44,11 @@ private fun AxisPreview(value: AxisColors) {
                 drawLine(color, Offset(i * gap, minOf(a, b) - 8.dp.toPx()), Offset(i * gap, maxOf(a, b) + 8.dp.toPx()), 1.dp.toPx())
                 drawLine(color, Offset(i * gap, a), Offset(i * gap, b), minOf(9.dp.toPx(), gap * .45f))
             }
-            fun guide(y: Float, color: Color, effect: PathEffect? = null) =
-                drawLine(color, Offset(0f, size.height * y), Offset(size.width, size.height * y), 1.dp.toPx(), pathEffect = effect)
-            guide(.38f, line)
-            guide(.18f, ask, PathEffect.dashPathEffect(floatArrayOf(5f, 4f)))
+            fun guide(y: Float, color: Color, pattern: IndicatorLinePattern) =
+                drawLine(color, Offset(0f, size.height * y), Offset(size.width, size.height * y), 1.dp.toPx(),
+                    pathEffect = linePatternEffect(pattern, 1.dp.toPx()))
+            guide(.38f, line, value.priceLinePattern)
+            guide(.18f, ask, value.askLinePattern)
         }
         Column(Modifier.align(Alignment.CenterEnd).width(78.dp)) {
             @Composable fun tag(label: String, bg: Color) {
@@ -88,12 +90,28 @@ internal fun AxisColorEditor(initial: AxisColors, navigation: SettingsNavigation
                     ChartColorButton(label, hex ?: colorHex(fallback), "axis-color-" + tag, !busy, showHex = true, onChange = change)
                 }
             }
+            @Composable fun pattern(label: String, tag: String, current: IndicatorLinePattern, change: (IndicatorLinePattern) -> Unit) {
+                val language = LocalLanguage.current
+                StyleChoices("线型", IndicatorLinePattern.entries, current, !busy, "axis-pattern-$tag",
+                    { language.render(label) + " · " + language.render(it.label) }, change) { item, tint ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+                        Canvas(Modifier.weight(1f, fill = false).width(48.dp).height(14.dp)) {
+                            drawLine(tint, Offset(0f, center.y), Offset(size.width, center.y), 1.dp.toPx(),
+                                pathEffect = linePatternEffect(item, 1.dp.toPx()))
+                        }
+                        Text(item.label, color = tint, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                }
+            }
             pick("最新价格标签", "label", draft.label, colors.Brand) { draft = draft.copy(label = it) }
             pick("K 线倒计时", "countdown", draft.countdown, parseHexColor(draft.label) ?: colors.Brand) { draft = draft.copy(countdown = it) }
             pick("参考价标签", "reference", draft.reference, colors.Muted) { draft = draft.copy(reference = it) }
             DividerLine()
             pick("最新价格线", "line", draft.priceLine, colors.Accent) { draft = draft.copy(priceLine = it) }
+            pattern("最新价格线", "line", draft.priceLinePattern) { draft = draft.copy(priceLinePattern = it) }
             pick("卖价线", "ask", draft.askLine, colors.Muted) { draft = draft.copy(askLine = it) }
+            pattern("卖价线", "ask", draft.askLinePattern) { draft = draft.copy(askLinePattern = it) }
         }
         if (failed) Text("保存失败，请重试", color = colors.Loss)
     }
@@ -105,11 +123,11 @@ internal fun AxisColorEditor(initial: AxisColors, navigation: SettingsNavigation
         }
     }
     if (navigation != null) {
-        SettingsPane("标签与线条颜色", navigation, !busy, "axis-colors-back", actions = { saveButton() }) { fields(); reset() }
+        SettingsPane("标签与线条样式", navigation, !busy, "axis-colors-back", actions = { saveButton() }) { fields(); reset() }
     } else {
         fun dismiss() { if (!busy) close() }
         Dialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-            ChartSettingsPanel("标签与线条颜色", AppIcons.Palette, "axis-colors-dialog", 490.dp, "axis-colors-close", ::dismiss,
+            ChartSettingsPanel("标签与线条样式", AppIcons.Palette, "axis-colors-dialog", 490.dp, "axis-colors-close", ::dismiss,
                 emptyList(), 0, { "" }, {}, enabled = !busy, footer = {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         reset()

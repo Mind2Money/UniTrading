@@ -583,7 +583,7 @@ s/步|s/step
 自定义时段|Custom session
 时段开始 HH:mm|Start HH:mm
 时段结束 HH:mm|End HH:mm
-按回放时区自动快进，时段外仍撮合并执行风控|Fast-forward outside the replay session. Orders and risk rules stay active.
+RTH 使用自定义时段，时段外自动快进并继续撮合和风控|RTH uses your custom hours. Outside them, replay fast-forwards with fills and risk checks active.
 结束时间早于开始时间时跨午夜。回放中修改显示时区不会改变时段。|An earlier end time crosses midnight. Changing the display time zone does not move the session.
 请用 HH:mm 输入两个不同的时段时间|Enter two different times in HH:mm format
 跳转日期|Jump to date
@@ -990,7 +990,7 @@ s/步|s/step
 风险 %|Risk %
 快速选择时间周期|Timeframe presets
 标签与线条|Labels and lines
-标签与线条颜色|Label and line colors
+标签与线条样式|Label and line styles
 参考价标签|Reference price label
 保存失败，请重试|Could not save. Try again.
 手动汇率|Manual FX rate

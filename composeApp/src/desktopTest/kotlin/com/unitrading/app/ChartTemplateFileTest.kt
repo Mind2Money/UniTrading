@@ -26,7 +26,8 @@ plot(ta.ema(close, n))"""
         val template = ChartTemplate("我的图表", scripts, PriceAxisSettings(inverted = true))
         assertTrue(from.theme.apply(ThemeSettings(colors = mapOf("UP" to "#123456", "GRID" to "#1010101A"))))
         assertTrue(from.chartPreferences.apply(ChartPreferences(chartStyles = mapOf("main" to ChartStyle.HOLLOW),
-            lastSymbols = mapOf("private-account" to "SECRET"), axisColors = AxisColors(label = "#11223380"))))
+            lastSymbols = mapOf("private-account" to "SECRET"), axisColors = AxisColors(label = "#11223380",
+                priceLinePattern = IndicatorLinePattern.DASHED, askLinePattern = IndicatorLinePattern.DOTTED))))
         val bytes = transfer(from).export(template)
         assertFalse("SECRET" in bytes.decodeToString())
         val file = ChartTemplateFile.decode(bytes)
@@ -38,6 +39,8 @@ plot(ta.ema(close, n))"""
         assertEquals(ChartStyle.HOLLOW, to.chartPreferences.preferences.value.styleForChart("main"))
         assertTrue(to.chartPreferences.priceAxis.value.inverted)
         assertEquals("#11223380", to.chartPreferences.preferences.value.axisColors.label)
+        assertEquals(IndicatorLinePattern.DASHED, to.chartPreferences.preferences.value.axisColors.priceLinePattern)
+        assertEquals(IndicatorLinePattern.DOTTED, to.chartPreferences.preferences.value.axisColors.askLinePattern)
         assertEquals("#1010101A", ThemeController(store).settings.value.colors["GRID"])
         assertEquals("#123456", ThemeController(store).settings.value.colors["UP"])
     }

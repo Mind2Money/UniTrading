@@ -32,6 +32,7 @@ import com.unitrading.app.replayChartPeriodAvailable
 import com.unitrading.broker.*
 import com.unitrading.chart.parseChartTime
 import com.unitrading.chart.ReplayRiskConfig
+import com.unitrading.chart.ReplaySession
 import com.unitrading.chart.ReplayDrawdown
 import com.unitrading.chart.ReplayDailyLoss
 import com.unitrading.chart.defaultReplayRiskConfig
@@ -80,16 +81,6 @@ internal fun randomReplayDates(limit: ClosedRange<LocalDate>, random: Random = R
     val other = random.nextLong(first, last)
     val two = if (other >= one) other + 1 else other
     return LocalDate.fromEpochDays(minOf(one, two))..LocalDate.fromEpochDays(maxOf(one, two))
-}
-
-internal data class ReplaySession(val start: Int, val end: Int, val zone: TimeZone) {
-    init { require(start in 0..1439 && end in 0..1439 && start != end) }
-
-    fun contains(time: Long): Boolean {
-        val local = Instant.fromEpochMilliseconds(time).toLocalDateTime(zone)
-        val minute = local.hour * 60 + local.minute
-        return if (start < end) minute in start until end else minute >= start || minute < end
-    }
 }
 
 internal data class ReplayMinuteWindow(val bounds: CandleHistorySpan, val before: ReplayHistoryPage, val after: ReplayHistoryPage,
@@ -307,7 +298,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                             ReplayScheduleField(replayZone.labelAt(zoneLabelTime), "回放时区", "replay-setup-timezone", !loading,
                                 Modifier.weight(1f), AppIcons.ExpandMore) { chooseTimeZone = true }
                         }
-                        ReplayOptionCard("自定义时段", "按回放时区自动快进，时段外仍撮合并执行风控", customSession,
+                        ReplayOptionCard("自定义时段", "RTH 使用自定义时段，时段外自动快进并继续撮合和风控", customSession,
                             !loading, "replay-session", { customSession = it }, Modifier.fillMaxWidth())
                         if (customSession) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
