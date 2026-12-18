@@ -114,6 +114,50 @@ private data class ReplayOrderIntent(val instrument: Instrument, val regular: Bo
     val price: Long?, val quantity: Long, val stop: Long?, val target: Long?)
 private data class ReplayLineIntent(val instrument: Instrument, val regular: Boolean, val action: LineAction)
 private val replayChartIds = List(ChartPreferences.MAX_WORKSPACE_PANES, ::splitChartId)
+@Composable
+internal fun ReplayPrompt(
+    onDismissRequest: () -> Unit, title: @Composable () -> Unit, text: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit, dismissButton: (@Composable () -> Unit)? = null,
+) {
+    val palette = TradingColors
+    Dialog(onDismissRequest, DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.padding(12.dp).widthIn(max = 432.dp).fillMaxWidth().testTag("replay-prompt"),
+            shape = RoundedCornerShape(12.dp), color = palette.Surface, contentColor = palette.Ink,
+            border = androidx.compose.foundation.BorderStroke(1.dp, palette.Border), shadowElevation = 6.dp) {
+            Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())) {
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.size(30.dp).background(palette.Brand.copy(alpha = .1f), RoundedCornerShape(7.dp)),
+                        contentAlignment = Alignment.Center) {
+                        Icon(AppIcons.ReplayEntry, null, Modifier.size(19.dp), tint = palette.Brand)
+                    }
+                    ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), title)
+                }
+                Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
+                    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
+                        ProvideTextStyle(MaterialTheme.typography.bodyMedium, text)
+                    }
+                }
+                DividerLine()
+                FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    dismissButton?.invoke()
+                    confirmButton()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReplayAction(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    destructive: Boolean = false, content: @Composable RowScope.() -> Unit) {
+    Button(onClick, modifier, enabled = enabled, shape = RoundedCornerShape(7.dp),
+        colors = if (destructive) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error,
+            contentColor = MaterialTheme.colorScheme.onError) else brandButtonColors(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), content = content)
+}
+
 private enum class ReplayRestartPrompt { WARNING, SAVE }
 
 /** A separate modal and ledger: no AccountSession is passed into the replay at any point. */
@@ -1091,15 +1135,15 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         val target = replayDateRange(date, date, displayZone)?.start
         if (target != null && target > clockTime()) beginSeek(target) else message = "请选择当前回放时间之后的有效日期"
     }
-    if (pageActive && seek != null) AlertDialog(onDismissRequest = {}, title = { Text("正在快进") },
+    if (pageActive && seek != null) ReplayPrompt(onDismissRequest = {}, title = { Text("正在快进") },
         text = { Text("已处理至 ${crosshairTimeLabel(replayTime, sourceFrame, displayZone.zoneId, language)} · 持续执行撮合和风控") },
-        confirmButton = { TextButton(onClick = { playing = false; seek = null }) { Text("停止快进") } })
+        confirmButton = { ReplayAction(onClick = { playing = false; seek = null }) { Text("停止快进") } })
     @Composable
     fun RowScope.replayClockActions() {
         Column(if (fullscreen || !panelOpen) Modifier.widthIn(max = 192.dp) else Modifier.weight(1f)) {
             Text(crosshairTimeLabel(replayTime, sourceFrame, displayZone.zoneId, language),
                 Modifier.guideAnchor(GuideTarget.REPLAY_CLOCK).testTag("replay-clock"),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = TradingColors.Ink, maxLines = 1)
             Text("$replayZoneLabel · ${spec.symbol}", style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
@@ -1147,6 +1191,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(if (tablet) 4.dp else 2.dp)) {
                             TextButton(onClick = { playing = false; queuedStep = false; restartPrompt = ReplayRestartPrompt.WARNING },
+                                colors = ButtonDefaults.textButtonColors(contentColor = colors.onSurfaceVariant), shape = RoundedCornerShape(7.dp),
                                 modifier = Modifier.height(buttonSize).guideAnchor(GuideTarget.REPLAY_RESTART).testTag("replay-reset"),
                                 contentPadding = PaddingValues(horizontal = if (tablet) 12.dp else 8.dp)) {
                                 Icon(AppIcons.RestartAlt, null, Modifier.size(if (tablet) 22.dp else 19.dp))
@@ -1154,10 +1199,16 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             }
                             TextButton(onClick = { playing = false; queuedStep = false; choosingDate = true },
                                 enabled = canStep && earliest <= latest && seek == null,
+                                colors = ButtonDefaults.textButtonColors(contentColor = colors.onSurfaceVariant), shape = RoundedCornerShape(7.dp),
                                 modifier = Modifier.height(buttonSize).testTag("replay-jump-date"),
-                                contentPadding = PaddingValues(horizontal = 8.dp)) { Text("跳转日期", maxLines = 1) }
+                                contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Icon(AppIcons.Calendar, null, Modifier.size(if (tablet) 22.dp else 19.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("跳转日期", maxLines = 1)
+                            }
                             VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp), color = colors.outlineVariant)
-                            IconButton(onClick = { queuedStep = false; playing = !playing },
+                            FilledIconButton(onClick = { queuedStep = false; playing = !playing },
+                                colors = IconButtonDefaults.filledIconButtonColors(containerColor = TradingColors.Brand, contentColor = TradingColors.OnBrand),
                                 enabled = stepChoices.isNotEmpty() && canStep,
                                 modifier = Modifier.size(buttonSize).guideAnchor(GuideTarget.REPLAY_PLAY).testTag("replay-play")) {
                                 Icon(if (playing) AppIcons.Pause else AppIcons.PlayArrow, if (playing) "暂停" else "播放", Modifier.size(if (tablet) 24.dp else 21.dp))
@@ -1691,7 +1742,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         onDelete = { recordDeleteError = null; recordToDelete = it },
         onClear = { recordDeleteError = null; clearRecords = true },
         onDismiss = { recordsExpanded = false })
-    if (clearRecords) AlertDialog(
+    if (clearRecords) ReplayPrompt(
         onDismissRequest = { clearRecords = false },
         title = { Text("删除全部回放记录？") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1700,7 +1751,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 Text("这是当前回放的记录；删除后本次回放将不再自动保存，可在考核结束时选择保存。")
             recordDeleteError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         } },
-        confirmButton = { TextButton({
+        confirmButton = { ReplayAction({
             val ids = savedRecords.map { it.id }.toSet()
             runCatching {
                 records?.deleteAll(ids)
@@ -1710,9 +1761,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 savedRecords = emptyList()
                 clearRecords = false
             }.onFailure { recordDeleteError = "删除失败：${it.message ?: "请检查存储"}" }
-        }, Modifier.testTag("replay-records-clear-confirm")) { Text("全部删除", color = TradingColors.Loss) } },
+        }, Modifier.testTag("replay-records-clear-confirm"), destructive = true) { Text("全部删除") } },
         dismissButton = { TextButton({ clearRecords = false }, Modifier.testTag("replay-records-clear-cancel")) { Text("取消") } })
-    recordToDelete?.let { saved -> AlertDialog(
+    recordToDelete?.let { saved -> ReplayPrompt(
         onDismissRequest = { recordToDelete = null; recordDeleteError = null },
         title = { Text("删除回放记录？") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1720,7 +1771,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             if (saved.id == recordId && !completionFinalized) Text("这是当前回放的记录；删除后本次回放将不再自动保存，可在考核结束时选择保存。")
             recordDeleteError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("replay-record-delete-error")) }
         } },
-        confirmButton = { TextButton(onClick = {
+        confirmButton = { ReplayAction(onClick = {
             runCatching {
                 if (temporaryRecords.any { it.id == saved.id }) temporaryRecords.removeAll { it.id == saved.id }
                 else requireNotNull(records).delete(saved.id)
@@ -1729,7 +1780,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 savedRecords = savedRecords.filterNot { it.id == saved.id }
                 recordToDelete = null; recordDeleteError = null
             }.onFailure { recordDeleteError = "删除失败：${it.message ?: "请检查存储"}" }
-        }, modifier = Modifier.testTag("replay-record-delete-confirm")) { Text("删除") } },
+        }, modifier = Modifier.testTag("replay-record-delete-confirm"), destructive = true) { Text("删除") } },
         dismissButton = { TextButton(onClick = { recordToDelete = null; recordDeleteError = null },
             modifier = Modifier.testTag("replay-record-delete-cancel")) { Text("取消") } },
     ) }
@@ -1772,14 +1823,14 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     }
     lineToConfirm?.let { intent ->
         val action = intent.action
-        AlertDialog(onDismissRequest = { lineToConfirm = null },
+        ReplayPrompt(onDismissRequest = { lineToConfirm = null },
         title = { Text(if (action is LineAction.ClosePosition) "确认平仓" else "确认撤单") },
         text = { Text(if (action is LineAction.ClosePosition) "按当前回放价格平仓？" else "撤销此模拟挂单？") },
-        confirmButton = { TextButton(onClick = { lineToConfirm = null; executeLine(intent) }, Modifier.testTag("replay-confirm-line")) { Text("确认") } },
+        confirmButton = { ReplayAction(onClick = { lineToConfirm = null; executeLine(intent) }, Modifier.testTag("replay-confirm-line")) { Text("确认") } },
         dismissButton = { TextButton(onClick = { lineToConfirm = null }) { Text("取消") } }) }
     orderToConfirm?.let { order ->
         val spec = order.instrument
-        AlertDialog(onDismissRequest = { orderToConfirm = null },
+        ReplayPrompt(onDismissRequest = { orderToConfirm = null },
         title = { Text("确认模拟订单") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("${spec.symbol} · ${if (order.side == Side.BUY) "买入" else "卖出"} · ${when (order.kind) { OrderKind.MARKET -> "市价"; OrderKind.LIMIT -> "限价"; OrderKind.STOP -> "止损" }}")
@@ -1787,25 +1838,25 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             order.price?.let { Text("价格 ${spec.formatPrice(it)}") }
             val levels = protectionDisplay(spec, order.side, order.price ?: quoteFor(spec, order.regular)?.bid)
             Text("止损 ${levels.price(order.stop)} · 止盈 ${levels.price(order.target)}")
-        } }, confirmButton = { TextButton(onClick = { orderToConfirm = null; executeOrder(order) }, modifier = Modifier.testTag("replay-confirm-order")) { Text("确认模拟下单") } },
+        } }, confirmButton = { ReplayAction(onClick = { orderToConfirm = null; executeOrder(order) }, modifier = Modifier.testTag("replay-confirm-order")) { Text("确认模拟下单") } },
         dismissButton = { TextButton(onClick = { orderToConfirm = null }, modifier = Modifier.testTag("replay-cancel-order")) { Text("取消") } }) }
-    switchTo?.let { symbol -> AlertDialog(onDismissRequest = { switchTo = null }, title = { Text("切换回放品种？") },
+    switchTo?.let { symbol -> ReplayPrompt(onDismissRequest = { switchTo = null }, title = { Text("切换回放品种？") },
         text = { Text("切换品种会结束当前回放，模拟仓位和挂单将清除；已保存的平仓记录可用于分析。") },
-        confirmButton = { TextButton(onClick = { finishReplay { switchTo = null; changeSymbol(symbol) } }) { Text("切换品种") } },
+        confirmButton = { ReplayAction(onClick = { finishReplay { switchTo = null; changeSymbol(symbol) } }) { Text("切换品种") } },
         dismissButton = { TextButton(onClick = { switchTo = null }) { Text("取消") } }) }
     when (restartPrompt) {
-        ReplayRestartPrompt.WARNING -> AlertDialog(onDismissRequest = { restartPrompt = null },
+        ReplayRestartPrompt.WARNING -> ReplayPrompt(onDismissRequest = { restartPrompt = null },
             title = { Text("重新开始回放？") },
             text = { Text("重新开始会回到原先选择的开始日期。本次模拟持仓将按回放价平仓，所有模拟挂单将撤销。") },
-            confirmButton = { TextButton(onClick = { restartPrompt = ReplayRestartPrompt.SAVE },
+            confirmButton = { ReplayAction(onClick = { restartPrompt = ReplayRestartPrompt.SAVE },
                 modifier = Modifier.testTag("replay-confirm-reset")) { Text("继续") } },
             dismissButton = { TextButton(onClick = { restartPrompt = null }) { Text("取消") } })
-        ReplayRestartPrompt.SAVE -> AlertDialog(onDismissRequest = { restartPrompt = null; restartError = null },
+        ReplayRestartPrompt.SAVE -> ReplayPrompt(onDismissRequest = { restartPrompt = null; restartError = null },
             title = { Text(if (completionFinalized) "返回回放起点？" else "是否保存本次回放？") },
             text = { restartError?.let { Text(it, color = MaterialTheme.colorScheme.error) } },
             confirmButton = {
-                if (completionFinalized) TextButton(onClick = { restartReplay() }, Modifier.testTag("replay-restart-finished")) { Text("重新开始") }
-                else TextButton(onClick = { restartWithRecord(true) }, Modifier.testTag("replay-restart-save"),
+                if (completionFinalized) ReplayAction(onClick = { restartReplay() }, Modifier.testTag("replay-restart-finished")) { Text("重新开始") }
+                else ReplayAction(onClick = { restartWithRecord(true) }, Modifier.testTag("replay-restart-save"),
                     enabled = records != null) { Text("保存并重新开始") }
             },
             dismissButton = {
@@ -1818,13 +1869,13 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         null -> Unit
     }
     val exitingApp = tab?.exitApplication != null
-    if (confirmExit) AlertDialog(onDismissRequest = ::cancelExit, title = { Text(if (exitingApp) "关闭回放并退出 UniTrading？" else "关闭回放？") },
+    if (confirmExit) ReplayPrompt(onDismissRequest = ::cancelExit, title = { Text(if (exitingApp) "关闭回放并退出 UniTrading？" else "关闭回放？") },
         text = { Text(if (temporaryRecords.isNotEmpty()) "本次模拟仓位和挂单将清除；临时回放记录将随回放界面关闭而删除，已保存的记录仍可用于分析。"
             else "本次模拟仓位和挂单将清除；已保存的平仓记录可用于分析。") }, confirmButton = {
-            TextButton(onClick = { finishReplay(onDismiss) }, modifier = Modifier.testTag("confirm-close-replay")) {
+            ReplayAction(onClick = { finishReplay(onDismiss) }, modifier = Modifier.testTag("confirm-close-replay")) {
                 Text(if (exitingApp) "退出 UniTrading" else "关闭回放")
             }
-        }, dismissButton = { TextButton(onClick = ::cancelExit, modifier = Modifier.testTag("cancel-close-replay")) { Text("取消") } })
+        }, dismissButton = { OutlinedButton(onClick = ::cancelExit, shape = RoundedCornerShape(7.dp), modifier = Modifier.testTag("cancel-close-replay")) { Text("取消") } })
     if (showSuccess) Dialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
         Surface(Modifier.widthIn(max = 460.dp).fillMaxWidth(.94f).testTag("replay-success"),
             shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surface,
@@ -1868,13 +1919,13 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             }
         }
     }
-    if (showFailure) AlertDialog(onDismissRequest = {}, title = { Text("回放考核失败") },
+    if (showFailure) ReplayPrompt(onDismissRequest = {}, title = { Text("回放考核失败") },
         text = { Column {
             Text(if (risk.dailyFailure) "账户触及最大日亏损。" else "账户触及最大总亏损。")
             Text("重新开始前将平仓并撤销剩余挂单。")
             restartError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         } },
-        confirmButton = { TextButton(onClick = { restartWithRecord(true) }, modifier = Modifier.testTag("replay-failure-save"),
+        confirmButton = { ReplayAction(onClick = { restartWithRecord(true) }, modifier = Modifier.testTag("replay-failure-save"),
             enabled = records != null) { Text("保存记录并重新开始") } },
         dismissButton = { TextButton(onClick = { restartWithRecord(false) },
             modifier = Modifier.testTag("replay-failure-discard")) { Text("不保存并重新开始") } })

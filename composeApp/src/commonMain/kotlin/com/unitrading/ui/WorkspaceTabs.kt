@@ -234,7 +234,8 @@ internal fun WorkspaceTabStrip(
                     .testTag("detach-workspace-${tab.id}")) {
                     Icon(AppIcons.OpenInNew, "拖出图表布局", Modifier.size(15.dp))
                 }
-                if (tabs.size > 1 && tab.id != "main") IconButton({ onClose(tab.id) }, Modifier.size(if (touchSized) 36.dp else 25.dp).testTag("close-workspace-${tab.id}")) {
+                IconButton({ onClose(tab.id) }, enabled = tabs.size > 1,
+                    modifier = Modifier.size(if (touchSized) 36.dp else 25.dp).testTag("close-workspace-${tab.id}")) {
                     Icon(AppIcons.Close, "关闭图表布局", Modifier.size(15.dp))
                 }
             }

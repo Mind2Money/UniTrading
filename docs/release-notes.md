@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 所有图表标签都显示关闭按钮。主窗口只剩一个图表时按钮禁用，仍可弹出。拖动排序后也可关闭最初的标签。
+- 回放弹窗统一使用主题配色和紧凑布局，工具栏突出播放和跳转日期操作。
+
 - 回放手动跳转和自动跨时段后只定位一次，可立即拖动查看历史、滚轮缩放。图表全屏按钮配色跟随工具栏主题。
 - 可在「设置 → 交易 → 自定义快捷键」单独开启「回放 · 按住快进」并改键。默认关闭，开启后短按空格走一步，长按连续推进，松开停止。
 
@@ -17,6 +20,9 @@
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- Every chart tab has a close button, including the original tab after reordering. The last docked chart can still be detached, but its close button is disabled.
+- Replay dialogs share a compact themed layout. The toolbar highlights playback and adds a calendar icon for date jumps.
 
 - Manual and automatic replay jumps position the chart once. Pan and zoom immediately after landing. The fullscreen button follows the toolbar theme.
 - Enable or rebind Hold to fast-forward in trading shortcut settings independently of order hotkeys. It defaults to off. Tap Space to step once, hold to advance continuously and release to stop.

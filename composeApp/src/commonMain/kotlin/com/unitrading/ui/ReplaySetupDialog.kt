@@ -524,7 +524,7 @@ private fun ReplayStartTimeDialog(startMinute: Int, onDismiss: () -> Unit, onSel
     var minute by remember { mutableStateOf(value.substringAfter(':')) }
     val h = hour.toIntOrNull()?.takeIf { it in 0..23 }
     val m = minute.toIntOrNull()?.takeIf { it in 0..59 }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("开始时间") }, text = {
+    ReplayPrompt(onDismissRequest = onDismiss, title = { Text("开始时间") }, text = {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(hour, { hour = it.filter(Char::isDigit).take(2) }, label = { Text("小时") },
                 modifier = Modifier.weight(1f).testTag("replay-start-hour"), singleLine = true,
@@ -550,7 +550,7 @@ internal fun ReplayCalendarDialog(value: String, dateLimit: ClosedRange<LocalDat
     var month by remember(selected) { mutableStateOf(firstOfMonth(selected)) }
     val firstMonth = dateLimit?.start?.let(::firstOfMonth)
     val lastMonth = dateLimit?.endInclusive?.let(::firstOfMonth)
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = {
+    ReplayPrompt(onDismissRequest = onDismiss, title = { Text(title) }, text = {
         Column(Modifier.widthIn(min = 280.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { month = month.minus(1, DateTimeUnit.YEAR) }, modifier = Modifier.testTag("replay-calendar-prev-year"),
