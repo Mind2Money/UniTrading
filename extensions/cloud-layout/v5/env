@@ -1,0 +1,2 @@
+J=$(echo UniTrading/app/composeApp*.jar)
+inspect(){ java -m jdk.jdeps/com.sun.tools.javap.Main -p -classpath "$J" "$@"; }

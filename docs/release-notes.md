@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 新增独立的 Windows 社区账户与云布局 v5 测试扩展及配套服务端源码。扩展需单独构建，默认安装包暂不包含。
+
 - 在「标签与线条样式」里，可分别为最新价格线和卖价线选择实线、虚线或点线，线宽保持不变。
 
 - 回放周期按钮获得焦点后，按空格仍然单步前进，不再弹出周期菜单。回放标签去掉外框。
@@ -25,6 +27,8 @@
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- Added source for the experimental Windows community accounts and cloud layouts v5 extension and its server. The extension requires a separate build and is excluded from default packages.
 
 - Choose solid, dashed or dotted lines independently for the last price and ask in Label and line styles. Line widths stay unchanged.
 
