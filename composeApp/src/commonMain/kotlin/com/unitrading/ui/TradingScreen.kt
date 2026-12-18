@@ -905,31 +905,50 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 },
                 onDiagnostics = { showRangeDiagnostics = true }),
         )
-        /** Opens one more chart window, on the symbol and interval of the chart being worked on. */
-        fun openChart(detached: Boolean = false) {
+        // When the last docked workspace leaves, prepare its replacement before moving the original.
+        fun openChart(replacing: String? = null) {
             if (chartOpening || accountOperationPending()) return
             if (chartOrder.size >= ChartPreferences.MAX_EXTRA_CHARTS) { showNotice("最多同时打开 ${ChartPreferences.MAX_EXTRA_CHARTS} 个图表窗口", attention = true); return }
             val id = generateSequence(1) { it + 1 }.map { "c$it" }.first { it !in chartOrder }
-            val sourceId = activeChart
-            val sourceSymbol = restoring ?: chosenSymbol
-            val sourceFrame = timeframe
-            val sourceRange = rangeTicksFor(sourceId)
-            val sourceIndicators = runtime.indicatorsForChart(sourceId).settings.value
+            val sources = if (replacing == null) listOf(ChartSlot(activeChart, restoring ?: chosenSymbol, timeframe))
+                else splitIds(replacing).map { chartSlot(it) ?: return }
+            val layout = replacing?.let { layoutOf(it) } ?: ChartSplitLayout.SINGLE
+            val ratios = replacing?.let { workspaceRatios[it]?.toMap() }.orEmpty()
+            val sync = replacing?.let { syncSettings(it) }
+            val selected = sources.indexOfFirst { it.id == workspaceSelected[replacing] }.coerceAtLeast(0)
+            val prefs = chartPreferences
+            val copies = sources.mapIndexed { index, source -> source.copy(id = cellId(id, index)) }
+            val settings = sources.map { runtime.indicatorsForChart(it.id).settings.value }
+            val ranges = sources.map { rangeTicksFor(it.id) }
             chartOpening = true
             scope.launch {
                 try {
                     if (!runtime.prepareNewDrawingLayout(id)) error("新布局的绘图设置无法保存")
-                    runtime.drawingsForChart(id).copySymbolFrom(runtime.drawingsForChart(sourceId), sourceSymbol)
-                    if (!runtime.indicatorsForChart(id).apply(sourceIndicators)) error("指标设置无法保存")
-                    if (!runtime.chartPreferences.setRangeTicksFor(id, sourceRange)) error("图表周期无法保存")
-                    parkedCharts = parkedCharts + (id to ChartSlot(id, sourceSymbol, sourceFrame))
+                    for ((index, source) in sources.withIndex()) {
+                        val dest = copies[index].id
+                        runtime.drawingsForChart(dest).copySymbolFrom(runtime.drawingsForChart(source.id), source.symbol)
+                        if (!runtime.indicatorsForChart(dest).apply(settings[index])) error("指标设置无法保存")
+                        if (!runtime.chartPreferences.setRangeTicksFor(dest, ranges[index])) error("图表周期无法保存")
+                        if (replacing != null) {
+                            check(runtime.chartPreferences.setChartSessionFor(dest, prefs.sessionForChart(source.id))) { "交易时段无法保存" }
+                            check(runtime.chartPreferences.setChartStyleFor(dest, prefs.styleForChart(source.id))) { "图表样式无法保存" }
+                        }
+                    }
+                    if (replacing != null && (replacing !in workspaceOrder || replacing in detachedWorkspaces || accountOperationPending())) return@launch
+                    parkedCharts = parkedCharts + copies.associateBy { it.id }
                     chartOrder = chartOrder + id
                     workspaceOrder = workspaceOrder + id
-                    workspaceLayouts[id] = ChartSplitLayout.SINGLE
-                    workspaceRatios[id] = mutableStateMapOf()
-                    if (detached) { detachedAccounts[id] = accountId; unresolvedDetachedAccounts.remove(id); detachedWorkspaces = detachedWorkspaces + id }
-                    else selectedWorkspace = id
-                    activateChart(id)
+                    workspaceLayouts[id] = layout
+                    workspaceRatios[id] = mutableStateMapOf<String, Float>().apply { putAll(ratios) }
+                    if (sync != null) workspaceSync[id] = sync
+                    if (replacing != null) {
+                        detachedAccounts[replacing] = mainAccountId
+                        unresolvedDetachedAccounts.remove(replacing)
+                        detachedWorkspaces = detachedWorkspaces + replacing
+                        activeWindow = null
+                    }
+                    selectedWorkspace = id
+                    activateChart(copies[selected].id)
                 } catch (cancel: CancellationException) { throw cancel }
                   catch (error: Exception) { showNotice("新建窗口失败：${error.message ?: "请重试"}", attention = true) }
                 finally { chartOpening = false }
@@ -987,7 +1006,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             if (accountOperationPending()) return
             if (id in detachedWorkspaces) return
             val remaining = (listOf(MAIN_CHART) + chartOrder).filter { it != id && it !in detachedWorkspaces }
-            if (remaining.isEmpty()) { showNotice("请先新建一个布局，再拖出当前布局", attention = true); return }
+            if (id !in workspaceOrder) return
+            if (remaining.isEmpty()) { openChart(replacing = id); return }
             detachedAccounts[id] = if (workspaceOf(activeChart) == id) accountId else mainAccountId
             unresolvedDetachedAccounts.remove(id)
             detachedWorkspaces = detachedWorkspaces + id
@@ -1004,8 +1024,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
         fun closeChart(id: String) {
             if (accountOperationPending()) return
-            if (id == MAIN_CHART) return
-            val fallback = (listOf(MAIN_CHART) + chartOrder).firstOrNull { it != id && it !in detachedWorkspaces } ?: MAIN_CHART
+            if (id == MAIN_CHART || id !in chartOrder || id in detachedWorkspaces) return
+            val fallback = workspaceOrder.firstOrNull { it != id && it !in detachedWorkspaces } ?: return
             if (workspaceOf(activeChart) == id) activateChart(fallback)
             if (selectedWorkspace == id) selectedWorkspace = fallback
             detachedWorkspaces = detachedWorkspaces - id
@@ -2017,7 +2037,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 @Composable fun replayView(ready: ReplayPrepared, input: ReplayInput, feed: BrokerPlugin,
                     forceGuide: Boolean, tab: DesktopReplayTab?, dismiss: () -> Unit) {
-                    HistoricalReplayDialog(input, records = runtime.replayRecords, intervals = intervals, tablet = tablet, phone = phoneScreen, tab = tab,
+                    HistoricalReplayDialog(input, replayHoldKey = tradingPreferences.effectiveShortcuts.run { replayHoldKey.takeIf { replayHoldEnabled } },
+                        records = runtime.replayRecords, intervals = intervals, tablet = tablet, phone = phoneScreen, tab = tab,
                         indicatorLibrary = runtime.indicatorLibrary,
                         saveReplayTimeZone = runtime.chartPreferences::setReplayTimeZone,
                         tradingDayDivider = chartPreferences.tradingDayDivider, drawingDefaults = runtime.drawingLibrary,

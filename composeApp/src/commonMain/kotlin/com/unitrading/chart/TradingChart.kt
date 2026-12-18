@@ -153,7 +153,11 @@ fun TradingChart(
     val replayPlacement = if (chrome.replayControlsBounds == null) Modifier else Modifier.onGloballyPositioned {
         replayChartOrigin.value = it.positionInRoot()
     }
+    // Pointer handlers keep the same viewport state throughout a run. A seek only moves it once.
     val replayRunKey = accountKey.takeIf { chrome.replayAxisSession != null }
+    val replayFocus = chrome.replayAxisSession
+    var appliedFocus by remember(replayRunKey, marketDataSource, viewKey) { mutableStateOf(replayFocus) }
+    val refocus = replayFocus != null && replayFocus != appliedFocus
     /** This chart's bar count before a change of series: a series it has not shown before opens with it, on the newest bar. */
     val shownCount = remember(replayRunKey) {
         doubleArrayOf(views?.count ?: ChartViewport().count)
@@ -279,8 +283,13 @@ fun TradingChart(
     fun follow(view: ChartViewport) = if (rangeBars == null) view.following(previousCandles, candles)
         else view.followingRange(previousRangeBars, rangeBars)
     val sharedViewport = sharedWindow?.takeIf { candles.isNotEmpty() }?.let { viewport.alignedWith(it, candles, periodMs, syncedDateRange) }
-    val reconciledViewport = sharedViewport ?: if (restoring != null && candles.isNotEmpty()) restoring!!.viewport(candles, rangeBars)
-        else if (seriesChanged) follow(viewport) else viewport
+    val reconciledViewport = when {
+        refocus -> viewport.copy(offset = 0.0)
+        sharedViewport != null -> sharedViewport
+        restoring != null && candles.isNotEmpty() -> restoring!!.viewport(candles, rangeBars)
+        seriesChanged -> follow(viewport)
+        else -> viewport
+    }
     val publishViewport by rememberUpdatedState<(ChartViewport) -> Unit>({ next ->
         if (synchronization?.syncView == true && rangeBars == null) {
             next.timeWindow(candles, periodMs)?.let { synchronization.workspace.move(synchronization.chart, it) }
@@ -301,8 +310,11 @@ fun TradingChart(
     val appended = previousCandles.isNotEmpty() && candles.size >= previousCandles.size &&
         candles.firstOrNull()?.timeMs == previousCandles.firstOrNull()?.timeMs &&
         (candles.lastOrNull()?.timeMs ?: Long.MIN_VALUE) >= (previousCandles.lastOrNull()?.timeMs ?: Long.MIN_VALUE)
-    val animatedTotal by animateFloatAsState(candles.size.toFloat(),
-        animationSpec = if (chrome.replayAxisSession != null && appended) tween(120) else snap(), label = "replay-horizontal-follow")
+    // A seek resets all panes to the latest revealed bar without animating through skipped history.
+    val animatedTotal by key(replayRunKey, replayFocus) {
+        animateFloatAsState(candles.size.toFloat(),
+            animationSpec = if (chrome.replayAxisSession != null && appended) tween(120) else snap(), label = "replay-horizontal-follow")
+    }
     val plotViewport = if (chrome.replayAxisSession != null && reconciledViewport.offset == 0.0 && appended)
         reconciledViewport.copy(offset = (candles.size - animatedTotal).toDouble().coerceAtLeast(0.0)) else reconciledViewport
     val range = plotViewport.range(candles.size)
@@ -742,7 +754,13 @@ fun TradingChart(
         }
     }
     LaunchedEffect(selectedPosition?.id, selectedPosition?.version, positions.map { it.id }, orderVersions) { drag = null }
-    LaunchedEffect(viewKey, candles.size, candles.firstOrNull()?.timeMs, candles.lastOrNull()?.timeMs, rangeBars?.lastOrNull()?.key, sharedWindow, syncedDateRange) {
+    LaunchedEffect(viewKey, replayRunKey, replayFocus, candles.size, candles.firstOrNull()?.timeMs, candles.lastOrNull()?.timeMs, rangeBars?.lastOrNull()?.key, sharedWindow, syncedDateRange) {
+        if (refocus) {
+            appliedFocus = replayFocus
+            restoring = null
+            manualScale = null
+            ratio[0] = Double.NaN
+        }
         viewport = reconciledViewport
         if (candles.isNotEmpty()) restoring = null
         previousCandles = candles
@@ -1217,8 +1235,12 @@ fun TradingChart(
                             )
                         }
                         .focusRequester(chartFocus)
-                        .onFocusChanged { chartFocused = it.isFocused; if (!it.isFocused) heldTradingKeys.clear() }
+                        .onFocusChanged { chartFocused = it.isFocused; if (!it.isFocused) {
+                            heldTradingKeys.clear()
+                            chrome.onReplayBlur?.invoke()
+                        } }
                         .onKeyEvent { event ->
+                            if (chrome.onReplayKey?.invoke(event) == true) return@onKeyEvent true
                             if (event.type == KeyEventType.KeyUp) heldTradingKeys.remove(event.key)
                             val side = actions.tradingKeys?.side(event.key, event.isCtrlPressed || event.isAltPressed || event.isMetaPressed || event.isShiftPressed)
                             val shortcut = if (event.type == KeyEventType.KeyDown)
@@ -1231,10 +1253,6 @@ fun TradingChart(
                             }
                             else if (showPricePane && event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed && event.key == Key.T && chrome.onOpenOrderAt != null) {
                                 hoverPoint?.takeIf { it.x in left..right && it.y in top..plotBottom }?.let { chrome.onOpenOrderAt.invoke(scale.price(it.y, instrument.tickSize)) }; true
-                            }
-                            else if (chrome.onReplayStep != null && event.isReplayStep()) {
-                                chrome.onReplayStep.invoke()
-                                true
                             }
                             else if (shortcut != null) {
                                 if (heldTradingKeys.add(event.key)) {
@@ -1958,7 +1976,8 @@ class ChartChrome(
     val objectLayers: ChartObjectLayers? = null,
     /** Identifies the replay start and session whose automatically following price axis should stay stable. */
     val replayAxisSession: String? = null,
-    val onReplayStep: (() -> Unit)? = null,
+    val onReplayKey: ((KeyEvent) -> Boolean)? = null,
+    val onReplayBlur: (() -> Unit)? = null,
     /** Root coordinates, sampled during drawing so dragging the controls does not recompose every pane. */
     val replayControlsBounds: State<Rect?>? = null,
     /** Replay has its own clock even when there is no quote for this chart. */

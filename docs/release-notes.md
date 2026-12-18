@@ -2,6 +2,12 @@
 
 ## 简体中文
 
+- 回放手动跳转和自动跨时段后只定位一次，可立即拖动查看历史、滚轮缩放。图表全屏按钮配色跟随工具栏主题。
+- 可在「设置 → 交易 → 自定义快捷键」单独开启「回放 · 按住快进」并改键。默认关闭，开启后短按空格走一步，长按连续推进，松开停止。
+
+- 回放可跳到后续日期，也可按回放时区选择每日时段。快进逐根处理撮合和风控，跳转后图表自动定位到时段起点。时钟和关闭操作移入侧栏，收起侧栏后显示在图表工具栏。
+- 弹出最后一个图表标签时，主窗口自动保留一份相同布局的副本。
+
 - 回放标签可弹出和收回。回放记录列表显示状态、盈亏和备注，支持确认后全部删除。回放不再提供警报，实时行情警报保持独立运行。
 - 内置指标新增成交量，按可见范围在主图底部显示。普通桌面操作提示移到左下角，错误提示保留原位置。
 - 图表模板支持跨设备文件导入和导出，包含主题、图表外观、周期、指标、Pine 源码和参数。文件不包含账户、订单或绘图。请仅与可信的人分享源码。
@@ -11,6 +17,12 @@
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- Manual and automatic replay jumps position the chart once. Pan and zoom immediately after landing. The fullscreen button follows the toolbar theme.
+- Enable or rebind Hold to fast-forward in trading shortcut settings independently of order hotkeys. It defaults to off. Tap Space to step once, hold to advance continuously and release to stop.
+
+- Jump forward by date or select a daily replay session. Fast-forward processes fills and risk rules bar by bar, then refocuses each chart at the session start. The clock and close action move to the chart toolbar when the sidebar is hidden.
+- Detaching the last chart tab leaves a copy of its layout in the main window.
 
 - Detach and dock a replay tab. Review status, P&L and notes in the saved replay list, or delete all records after confirmation. Alerts are removed from replay. Live alerts continue independently.
 - Add built-in volume bars along the bottom of the price chart. Desktop receipts move to the lower left while errors keep their previous position.

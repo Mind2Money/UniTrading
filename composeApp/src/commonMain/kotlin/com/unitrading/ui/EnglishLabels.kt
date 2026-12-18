@@ -107,7 +107,9 @@ private fun populate(addLabels: (String) -> Unit) {
 系统或编辑快捷键|System or editing shortcut
 按下组合键，Esc 取消，Backspace 清除。|Press a shortcut. Esc cancels and Backspace clears it.
 预设数量必须大于零，最多两位小数。|Enter a positive quantity with up to two decimal places.
-快捷键已关闭。保存后可在交易设置中开启。|Hotkeys are off. Enable them in Trading after saving.
+键盘下单已关闭。回放快进可单独开启。|Trading hotkeys are off. Replay fast-forward can be enabled separately.
+回放 · 按住快进|Replay · Hold to fast-forward
+短按前进一步，长按连续快进，松开停止。|Tap to step once. Hold to fast-forward and release to stop.
 仅图表获得焦点时响应。点击按键可重新绑定。|Hotkeys work on a focused chart. Click a key to change it.
 按下单面板的数量市价买入当前合约。|Buy the current contract at market using the order panel quantity.
 按下单面板的数量市价卖出当前合约。|Sell the current contract at market using the order panel quantity.
@@ -578,6 +580,21 @@ s/步|s/step
 停靠下单栏|Docked panel
 停靠回放控制栏|Dock controls
 允许|Allowed
+自定义时段|Custom session
+时段开始 HH:mm|Start HH:mm
+时段结束 HH:mm|End HH:mm
+按回放时区自动快进，时段外仍撮合并执行风控|Fast-forward outside the replay session. Orders and risk rules stay active.
+结束时间早于开始时间时跨午夜。回放中修改显示时区不会改变时段。|An earlier end time crosses midnight. Changing the display time zone does not move the session.
+请用 HH:mm 输入两个不同的时段时间|Enter two different times in HH:mm format
+跳转日期|Jump to date
+跳转日期（只能向后）|Jump to date (forward only)
+正在快进|Fast-forwarding
+停止快进|Stop fast-forward
+已处理至|Processed through
+持续执行撮合和风控|Orders and risk rules remain active
+当前不在自定义时段内|Outside the custom session
+请先推进一根 K 线再下单|Advance one bar before placing an order
+已到回放末尾，没有后续可用的时段数据|End of replay. No further session data is available.
 允许持仓过夜|Allow overnight positions
 先撤会开仓、加仓或反手的挂单|Cancel entry, add and reversal orders first
 克隆|Clone
