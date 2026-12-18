@@ -8,10 +8,10 @@ import com.unitrading.broker.CandleHistorySpan
 import com.unitrading.broker.HistoricalRangeResult
 import com.unitrading.broker.lowerBound
 import com.unitrading.broker.mergeCandleHistory
-import com.unitrading.broker.regularBucketEnd
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Timeframe
-import com.unitrading.broker.aggregateRegularMinutes
+import com.unitrading.chart.aggregateChartMinutes
+import com.unitrading.chart.regularChartSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -76,11 +76,13 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                     val start = (end - window).coerceAtLeast(0L).let { if (regularIntraday) it / day * day else it }.coerceAtLeast(earliest)
                     val response = fetchRange(source, start, end)
                     check(response.cacheable) { response.warning ?: "数据源无法确认更早历史" }
-                    found = if (regularIntraday) aggregateRegularMinutes(symbol, frame, response.candles, start)
+                    found = if (regularIntraday) aggregateChartMinutes(symbol, frame, response.candles, start)
                         else response.candles
                     found = found.filter { it.timeMs in start until end }.distinctBy(Candle::timeMs).sortedBy(Candle::timeMs)
                     if (found.isNotEmpty()) {
-                        val closed = if (regularIntraday) found.filter { regularBucketEnd(it.timeMs, frame) <= end } else found
+                        val closed = if (regularIntraday) found.filter { bar ->
+                            regularChartSession(symbol, bar.timeMs)?.bucketEnd(bar.timeMs, frame)?.let { it <= end } == true
+                        } else found
                         if (regularIntraday) found = closed
                         if (useCache) try {
                             val span = CandleHistorySpan(start, end)

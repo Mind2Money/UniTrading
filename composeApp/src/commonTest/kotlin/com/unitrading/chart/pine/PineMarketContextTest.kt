@@ -264,6 +264,19 @@ class PineMarketContextTest {
         assertEquals(close.toDouble(), values(result, 5).last())
     }
 
+    @Test fun replayRegularClockSkipsTheHolidayAndMarksTheShortFinalHour() {
+        val bars = listOf("2026-11-25T20:30:00Z", "2026-11-27T14:30:00Z", "2026-11-27T17:30:00Z")
+            .map { candle(time(it)) }
+        val result = runPine(script("""
+            plot(session.islastbar ? 1 : 0)
+            plot(time_close)
+            plot(time("1D", 0, -1))
+        """), bars, es, Timeframe.H1, security = PineSecurityContext(emptyMap(), regular = true, replay = true))
+        assertEquals(listOf(1.0, 0.0, 1.0), values(result))
+        assertEquals(time("2026-11-27T18:15:00Z").toDouble(), values(result, 1).last())
+        assertEquals(bars[1].timeMs.toDouble(), values(result, 2).first())
+    }
+
     @Test fun replayRightEdgeIsNotSessionClose() {
         val open = time("2026-03-08T22:00:00Z")
         val code = script("""

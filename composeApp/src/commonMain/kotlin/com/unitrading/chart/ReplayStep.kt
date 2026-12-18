@@ -1,8 +1,6 @@
 package com.unitrading.chart
 
 import com.unitrading.broker.cmeElectronicSessionAt
-import com.unitrading.broker.regularChartBucket
-import com.unitrading.broker.regularBucketEnd
 import com.unitrading.broker.Timeframe
 
 /** Visible choices depend on the active chart, even when finer data is not available. */
@@ -39,7 +37,7 @@ internal fun replayStepThrough(next: Long, step: Timeframe, source: Timeframe, s
     if (source == step) return next
     val session = if (electronic) cmeElectronicSessionAt(next) else null
     val end = when {
-        regular -> regularChartBucket(symbol, step, next)?.let { regularBucketEnd(it, step) } ?: return next
+        regular -> regularChartSession(symbol, next)?.let { it.bucketEnd(it.bucketStart(next, step), step) } ?: return next
         session != null -> session.bucketEnd(session.bucketStart(next, step), step)
         else -> next - next.mod(step.millis) + step.millis
     }

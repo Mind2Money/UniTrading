@@ -8,7 +8,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import com.unitrading.broker.Candle
 import com.unitrading.broker.HistoricalRangeResult
 import com.unitrading.broker.Timeframe
-import com.unitrading.broker.aggregateRegularMinutes
+import com.unitrading.chart.aggregateChartMinutes
 import com.unitrading.chart.chartSessionSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +49,7 @@ internal fun rememberPineWarmup(
                 value = withContext(Dispatchers.Default) {
                     val ordered = raw.sortedBy(Candle::timeMs).distinctBy(Candle::timeMs)
                     if (regular && timeframe.seconds <= Timeframe.DAY)
-                        aggregateRegularMinutes(symbol, timeframe, ordered, start) else ordered
+                        aggregateChartMinutes(symbol, timeframe, ordered, start) else ordered
                 }
                 if (value.isNotEmpty()) cache?.set(range, value)
             } catch (cancel: CancellationException) {

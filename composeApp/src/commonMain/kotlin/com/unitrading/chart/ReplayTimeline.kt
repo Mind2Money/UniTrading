@@ -3,7 +3,6 @@ package com.unitrading.chart
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Timeframe
 import com.unitrading.broker.aggregateCmeElectronicBars
-import com.unitrading.broker.aggregateRegularMinutes
 import com.unitrading.broker.cmeElectronicSessionAt
 import com.unitrading.chart.pine.pineCmeSchedule
 import com.unitrading.chart.pine.pineCmeSessionAt
@@ -28,7 +27,7 @@ internal fun replayChartBars(source: List<Candle>, through: Int, sourceFrame: Ti
     if (regular && chartFrame.seconds <= Timeframe.DAY) {
         val required = if (chartFrame.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1
         require(sourceFrame == required) { "常规时段需要对应的 1 秒或 1 分钟历史数据" }
-        return aggregateRegularMinutes(symbol, chartFrame, visible)
+        return aggregateChartMinutes(symbol, chartFrame, visible)
     }
     require(!regular || chartFrame.seconds <= Timeframe.DAY) { "多日周期暂不支持常规时段" }
     if (sourceFrame == chartFrame) return visible

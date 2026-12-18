@@ -1,5 +1,13 @@
 # Unreleased
 
+## 简体中文
+
+- 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
+
+## English
+
+- Fixed multi-product replay getting stuck at the end of the first day after switching to regular trading hours (RTH). The shared clock skips overnight gaps and scheduled closures. RTH candles and simulated fills stop at each product’s scheduled early close.
+
 # v1.9.5
 
 ## 简体中文

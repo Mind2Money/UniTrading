@@ -450,7 +450,7 @@ fun TradingChart(
     }
     // This quote is only painted; order previews, gestures and trading still use `quote`.
     val displayQuote = quote ?: chrome.statusQuote
-    val chartPrice = chartPriceDisplay(chrome.regularSession, nowMs, candles.lastOrNull()?.close, displayQuote)
+    val chartPrice = chartPriceDisplay(instrument.symbol, chrome.regularSession, nowMs, candles.lastOrNull()?.close, displayQuote)
     /** Prices the automatic axis keeps in view: the quote, the position and its protection, orders and the draft. */
     val tradingPrices = buildList {
         chartPrice?.let { add(it.bid); it.ask?.let(::add) }

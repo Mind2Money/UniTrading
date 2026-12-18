@@ -5,6 +5,7 @@ import com.unitrading.broker.Timeframe
 import com.unitrading.broker.cmeElectronicSessionAt
 import com.unitrading.broker.regularBucketEnd
 import com.unitrading.broker.regularChartBucket
+import com.unitrading.chart.regularChartSession
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
@@ -61,7 +62,7 @@ internal class PineTimeClock(
     private fun tradingDate(time: Long): LocalDate? {
         schedule?.affectedAt(time)?.let { return it.tradeDate.takeIf { _ -> it.sessionAt(time) != null } }
         return when {
-            regular -> localDate(time).takeIf { it.dayOfWeek.ordinal < 5 && regularChartBucket(symbol, Timeframe.D1, time) != null }
+            regular -> localDate(time).takeIf { it.dayOfWeek.ordinal < 5 && regularChartSession(symbol, time) != null }
             electronic -> electronicSessionAt(time)?.let { localDate(it.closeMs) }
             else -> localDate(time)
         }
@@ -73,7 +74,7 @@ internal class PineTimeClock(
         }
         return if (regular) {
             if (localDate(time).dayOfWeek.ordinal >= 5) null
-            else regularChartBucket(symbol, Timeframe.D1, time)?.let { PineSecurityWindow(it, regularBucketEnd(it, Timeframe.D1)) }
+            else regularChartSession(symbol, time)?.let { PineSecurityWindow(it.openMs, it.closeMs) }
         } else electronicSessionAt(time)?.let { PineSecurityWindow(it.openMs, it.closeMs) }
     }
 

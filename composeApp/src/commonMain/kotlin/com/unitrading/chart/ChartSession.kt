@@ -3,29 +3,45 @@ package com.unitrading.chart
 import com.unitrading.broker.BrokerEnvironment
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Quote
+import com.unitrading.broker.RegularChartDay
 import com.unitrading.broker.Timeframe
 import com.unitrading.broker.aggregateRegularMinutes
 import com.unitrading.broker.cmeElectronicSessionAt
 import com.unitrading.broker.isRegularSessionTime
-import com.unitrading.broker.regularBucketEnd
-import com.unitrading.broker.regularChartBucket
 import com.unitrading.broker.supportsRegularHistory
 import com.unitrading.broker.supportsRegularSymbol
 import com.unitrading.broker.usesCmeElectronicSession
+import com.unitrading.chart.pine.pineCmeSchedule
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Instant
 
-internal fun isRegularChartTime(timeMs: Long): Boolean = isRegularSessionTime(timeMs)
+/** A skipped RTH date is closed even when the affected interval starts on a later date. */
+internal fun regularChartDay(symbol: String, timeMs: Long): RegularChartDay {
+    val schedule = pineCmeSchedule(symbol, regular = true) ?: return RegularChartDay(timeMs)
+    return RegularChartDay(timeMs, schedule.zone) { date ->
+        if (date in schedule.skippedDates) emptyList() else schedule.date(date)?.sessions
+    }
+}
+
+internal fun regularChartSession(symbol: String, timeMs: Long) = regularChartDay(symbol, timeMs).sessionAt(timeMs)
+
+internal fun isRegularChartTime(symbol: String, timeMs: Long) = regularChartSession(symbol, timeMs) != null
+
+internal fun aggregateChartMinutes(symbol: String, timeframe: Timeframe, candles: List<Candle>,
+    coverageStartMs: Long? = null, checkActive: () -> Unit = {}): List<Candle> =
+    aggregateRegularMinutes(symbol, timeframe, candles, { regularChartDay(symbol, it) }, coverageStartMs, checkActive)
 
 internal val BrokerEnvironment.isRithmicChartSource: Boolean get() = when (this) {
     BrokerEnvironment.RITHMIC_TEST, BrokerEnvironment.RITHMIC_PAPER, BrokerEnvironment.RITHMIC_LIVE -> true
     else -> false
 }
 
-/** Restrict background warming to weekday session hours; holidays follow the broker's data availability. */
-internal fun isRegularWarmTime(timeMs: Long): Boolean = isRegularSessionTime(timeMs) &&
+private fun isChicagoWeekday(timeMs: Long) =
     Instant.fromEpochMilliseconds(timeMs).toLocalDateTime(TimeZone.of("America/Chicago")).date.dayOfWeek.ordinal < 5
+
+/** Background warming has no symbol. Display and replay use the product calendar. */
+internal fun isRegularWarmTime(timeMs: Long): Boolean = isRegularSessionTime(timeMs) && isChicagoWeekday(timeMs)
 
 /** The live clock can enter a new bucket before its first candle is available. */
 internal fun rithmicIntradayCountdown(symbol: String, timeframe: Timeframe, regular: Boolean, nowMs: Long): String? {
@@ -38,9 +54,11 @@ internal fun rithmicIntradayCountdown(symbol: String, timeframe: Timeframe, regu
         }
         return barCountdown(nowMs - nowMs % timeframe.millis, timeframe.millis, nowMs)
     }
-    if (!isRegularWarmTime(nowMs)) return null
-    val start = regularChartBucket(symbol, timeframe, nowMs) ?: return null
-    return barCountdown(start, regularBucketEnd(start, timeframe) - start, nowMs)
+    if (!isChicagoWeekday(nowMs)) return null
+    val session = regularChartSession(symbol, nowMs) ?: return null
+    val start = session.bucketStart(nowMs, timeframe)
+    val end = session.bucketEnd(start, timeframe)
+    return barCountdown(start, end - start, nowMs)
 }
 
 /** The divider goes before the first candle of the next trading session, including after a gap. */
@@ -49,7 +67,7 @@ internal fun tradingDayDividerSlots(candles: List<Candle>, range: IntRange, symb
     val first = range.first.coerceAtLeast(1)
     if (first > range.last) return emptyList()
     fun window(timeMs: Long): LongRange? = if (regular) {
-        regularChartBucket(symbol, Timeframe.D1, timeMs)?.let { it until regularBucketEnd(it, Timeframe.D1) }
+        regularChartSession(symbol, timeMs)?.let { it.openMs until it.closeMs }
     } else cmeElectronicSessionAt(timeMs)?.let { it.openMs until it.closeMs }
     return buildList {
         var previous = window(candles[first - 1].timeMs)
@@ -66,8 +84,8 @@ internal fun tradingDayDividerSlots(candles: List<Candle>, range: IntRange, symb
 /** The chart's reference line is separate from the bid and ask used by trading. */
 internal data class ChartPriceDisplay(val bid: Long, val ask: Long?, val rthClose: Boolean)
 
-internal fun chartPriceDisplay(regularSession: Boolean, nowMs: Long?, close: Long?, quote: Quote?): ChartPriceDisplay? {
-    if (regularSession && (nowMs == null || !isRegularWarmTime(nowMs))) {
+internal fun chartPriceDisplay(symbol: String, regularSession: Boolean, nowMs: Long?, close: Long?, quote: Quote?): ChartPriceDisplay? {
+    if (regularSession && (nowMs == null || !isChicagoWeekday(nowMs) || !isRegularChartTime(symbol, nowMs))) {
         return close?.let { ChartPriceDisplay(it, null, true) }
     }
     return quote?.let { ChartPriceDisplay(it.bid, it.ask, false) }
@@ -83,6 +101,6 @@ internal fun chartSessionCandles(candles: List<Candle>, symbol: String, timefram
     if (timeframe.seconds > Timeframe.DAY) return emptyList<Candle>() to "多日周期暂不支持常规时段，请切换电子交易时间或日线。"
     if (!supportsRegularSymbol(symbol)) return emptyList<Candle>() to "该品种暂无常规时段模板，请切换电子交易时间。"
     if (!supportsRegularHistory(symbol, timeframe)) return emptyList<Candle>() to "该周期暂不支持常规时段，请切换电子交易时间。"
-    val result = aggregateRegularMinutes(symbol, timeframe, candles, checkActive = checkActive)
+    val result = aggregateChartMinutes(symbol, timeframe, candles, checkActive = checkActive)
     return result to if (result.isEmpty() && candles.isNotEmpty()) "常规时段历史尚未完整加载，请稍候或切换电子交易时间。" else null
 }

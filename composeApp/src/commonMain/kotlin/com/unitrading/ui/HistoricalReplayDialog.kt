@@ -346,13 +346,13 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     }
     val replayZoneLabel = displayZone.labelAt(replayTime)
     var chooseTimeZone by remember { mutableStateOf(false) }
-    val canStep = products.any { it.moreAhead || it.bars.last().timeMs >= (playhead?.plus(1) ?: startTime) } &&
-        !risk.failed && !risk.targetReached
-    // The shared minute clock always matches every selected product. A chart's RTH filter is display-only in split replay.
-    val executionRegular = !multiProduct && regular && sourceFrame.seconds < Timeframe.DAY
+    // The active pane selects the clock mode. Each product supplies its own eligible bars.
+    val executionRegular = regular && sourceFrame.seconds < Timeframe.DAY
+    fun hasNext(from: Long) = products.any { it.moreAhead || it.next(from, executionRegular) != null }
+    val canStep = !risk.failed && !risk.targetReached && hasNext(playhead?.plus(1) ?: startTime)
 
     fun orderBar(instrument: Instrument, regularOnly: Boolean): Candle? = series.getValue(instrument.symbol).mark
-        ?.takeIf { it.timeMs == playhead && (!regularOnly || sourceFrame.seconds >= Timeframe.DAY || isRegularChartTime(it.timeMs)) }
+        ?.takeIf { it.timeMs == playhead && (!regularOnly || sourceFrame.seconds >= Timeframe.DAY || isRegularChartTime(instrument.symbol, it.timeMs)) }
 
     fun tradingBar(instrument: Instrument, regularOnly: Boolean): Candle =
         checkNotNull(orderBar(instrument, regularOnly)) {
@@ -445,9 +445,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         else if (frame.seconds < sourceFrame.seconds && sourceFrame.seconds % frame.seconds == 0) requestFinerHistory(frame)
         else message = null
     }
-    fun loadAhead(requested: List<ReplaySeries>) {
+    fun loadAhead(requested: List<ReplaySeries>, requiredForStep: Boolean = false) {
         if (forwardJob?.isActive == true || minutePage == null) return
-        val limits = requested.associateWith { it.aheadLimit(visibleUntil()) }
+        // A full page of closed minutes must not exhaust the lookahead budget of a pending step.
+        val limits = requested.associateWith { if (requiredForStep) REPLAY_MINUTE_BATCH else it.aheadLimit(visibleUntil()) }
             .filter { (product, limit) -> product.window != null && product.moreAhead && limit > 0 }
         if (limits.isEmpty()) return
         val activeRecord = recordId
@@ -621,26 +622,28 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             return
         }
         val first = playhead?.plus(1) ?: startTime
-        val next = if (executionRegular) {
-            val bars = products.single().bars
-            bars.subList(lowerBound(bars, first), bars.size).firstOrNull { isRegularChartTime(it.timeMs) }?.timeMs
-        } else products.mapNotNull { it.next(first)?.timeMs }.minOrNull()
         val electronic = !executionRegular && selectedStep.seconds in Timeframe.HOUR until Timeframe.DAY &&
             historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(spec.symbol)
-        val targetTime = next?.let { replayStepThrough(it, selectedStep, sourceFrame, spec.symbol, executionRegular, electronic) }
+        // Respect the earliest bucket boundary even if the active instrument has no bar or
+        // another product closes earlier. Matching below uses the same per-product cursor.
+        val targetTime = products.mapNotNull { product ->
+            product.next(first, executionRegular)?.let { next ->
+                replayStepThrough(next.timeMs, selectedStep, sourceFrame,
+                    if (executionRegular) product.instrument.symbol else spec.symbol, executionRegular, electronic)
+            }
+        }.minOrNull()
         val waiting = products.filter { it.moreAhead && (targetTime == null || it.bars.last().timeMs < targetTime) }
         if (waiting.isNotEmpty()) {
             queuedStep = !playing
-            loadAhead(waiting)
+            loadAhead(waiting, requiredForStep = true)
             return
         }
-        val until = targetTime ?: products.maxOf { it.bars.last().timeMs }
-        if (first > until) { playing = false; queuedStep = false; return }
+        val until = targetTime ?: run { playing = false; queuedStep = false; return }
 
         var from = first
         val result = runCatching {
             while (from <= until && !risk.failed && !risk.targetReached) {
-                val upcoming = products.mapNotNull { product -> product.next(from)?.let { product to it } }
+                val upcoming = products.mapNotNull { product -> product.next(from, executionRegular)?.let { product to it } }
                 val nextTime = upcoming.minOfOrNull { it.second.timeMs }?.takeIf { it <= until } ?: break
                 val previous = playhead
                 val action = if (previous != null && !riskConfig.allowOvernight &&
@@ -652,7 +655,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     if (risk.failed || risk.targetReached) break
                 }
                 for ((product, bar) in upcoming) {
-                    if (bar.timeMs != nextTime || executionRegular && !isRegularChartTime(bar.timeMs)) continue
+                    if (bar.timeMs != nextTime) continue
                     val previousClose = product.mark?.close
                     match(product, bar)
                     priceAlerts.advance(product.instrument.symbol, previousClose, bar)
@@ -671,7 +674,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             }
         }
         if (result.isFailure) { playing = false; message = result.exceptionOrNull()?.message ?: "回放撮合失败" }
-        if (products.none { it.moreAhead || it.next(from) != null }) playing = false
+        if (!hasNext(from)) playing = false
     }
     val manualStepEnabled = stepChoices.isNotEmpty() && canStep
     fun manualStep() {
@@ -689,6 +692,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     }
     val tailTimes = products.map { it.bars.last().timeMs to it.moreAhead }
     LaunchedEffect(playing, speed, selectedStep, executionRegular, playhead, tailTimes) {
+        if (playing && !canStep) playing = false
         if (playing && canStep) {
             delay((1000.0 / speed).roundToLong().coerceAtLeast(50))
             step()
@@ -1300,7 +1304,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             remember(product) { { _: Long -> requestEarlier() } }
                         else remember(olderHistory) { olderHistory?.let { loader -> { before: Long -> loader.request(before) } } }
                         val mark = product.mark
-                        val price = if (cellRegular && sourceFrame.seconds < Timeframe.DAY && (mark == null || !isRegularChartTime(mark.timeMs)))
+                        val price = if (cellRegular && sourceFrame.seconds < Timeframe.DAY && (mark == null || !isRegularChartTime(instrument.symbol, mark.timeMs)))
                             visible.lastOrNull()?.close else mark?.close ?: revealed.lastOrNull()?.close
                         val cellDraft = draftFor(instrument).request(ticketInstrument(instrument)).takeIf { draftSymbol == instrument.symbol }
                         val orderSymbol = instrument.replayOrderSymbol
