@@ -1742,16 +1742,18 @@ fun TradingChart(
                     }
                     if (showPricePane) {
                         val fitting = axis.fitAllBars && manualScale == null
-                        PriceAxisMenu(axisPopup.expanded, axisPopup.page, axis, fitting, logarithmic || visible.all { it.low > 0 },
-                            onPage = { axisPopup.page = it }, onDismiss = { axisPopup.expanded = false }, onColors = { axisPopup.editingColors = true },
-                            onAlert = chrome.onPriceAlert?.let { open -> axisPopup.price?.let { price -> { open(price) } } },
-                            onChange = chrome.onPriceAxis, onAuto = {
-                                // Keep the displayed bounds when switching to manual scaling.
-                                manualScale = if (fitting && visible.isNotEmpty()) scale else null
-                                chrome.onPriceAxis(axis.copy(fitAllBars = !fitting))
-                                ratio[0] = Double.NaN
-                                axisPopup.expanded = false
-                            })
+                        com.unitrading.ui.PhonePanelScale(chrome.phoneContextMenu, .84f) {
+                            PriceAxisMenu(axisPopup.expanded, axisPopup.page, axis, fitting, logarithmic || visible.all { it.low > 0 },
+                                onPage = { axisPopup.page = it }, onDismiss = { axisPopup.expanded = false }, onColors = { axisPopup.editingColors = true },
+                                onAlert = chrome.onPriceAlert?.let { open -> axisPopup.price?.let { price -> { open(price) } } },
+                                onChange = chrome.onPriceAxis, onAuto = {
+                                    // Keep the displayed bounds when switching to manual scaling.
+                                    manualScale = if (fitting && visible.isNotEmpty()) scale else null
+                                    chrome.onPriceAxis(axis.copy(fitAllBars = !fitting))
+                                    ratio[0] = Double.NaN
+                                    axisPopup.expanded = false
+                                })
+                        }
                     }
                 }
                 lineMenu?.let { menu ->

@@ -1330,7 +1330,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                         labelColor = MaterialTheme.colorScheme.onSurface,
                                         leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
-                            }, singleRow = true)
+                            }, singleRow = true, phoneWheel = phone)
                         if (fullscreen || !panelOpen) replayClockActions()
                     }
                     Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -1816,19 +1816,21 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     } }
     if (showIndicators) {
         val edit = editingIndicator
-        if (edit == null) IndicatorPickerDialog(indicatorController, localIndicatorLibrary,
-            onConfirmPine = { config, anchors ->
-                initialPineAnchors = anchors
-                editingIndicator = config.id to config.indicatorTitle()
-            }) { showIndicators = false }
-        else IndicatorSettingsDialog(indicatorController, edit.first, edit.second, pineLibraries,
-            pickingAnchor = pineInputPick != null,
-            initialAnchors = initialPineAnchors,
-            onPickAnchor = { anchor, apply -> pineInputPick = PineInputPick(activeChart, anchor, apply) }) {
-            showIndicators = false
-            editingIndicator = null
-            pineInputPick = null
-            initialPineAnchors = emptyList()
+        PhonePanelScale(phone, .86f) {
+            if (edit == null) IndicatorPickerDialog(indicatorController, localIndicatorLibrary,
+                onConfirmPine = { config, anchors ->
+                    initialPineAnchors = anchors
+                    editingIndicator = config.id to config.indicatorTitle()
+                }) { showIndicators = false }
+            else IndicatorSettingsDialog(indicatorController, edit.first, edit.second, pineLibraries,
+                pickingAnchor = pineInputPick != null,
+                initialAnchors = initialPineAnchors,
+                onPickAnchor = { anchor, apply -> pineInputPick = PineInputPick(activeChart, anchor, apply) }) {
+                showIndicators = false
+                editingIndicator = null
+                pineInputPick = null
+                initialPineAnchors = emptyList()
+            }
         }
     }
     lineToConfirm?.let { intent ->

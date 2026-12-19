@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 手机图表周期和图表类型支持滚轮选择，价格轴菜单与指标面板更紧凑。工具栏警报移到指标之后。Windows 独立扩展统一布局按钮样式，布局操作弹窗在交易窗口居中。
+
 - 新增独立的 Windows 社区账户与云布局 v5 测试扩展及配套服务端源码。扩展需单独构建，默认安装包暂不包含。
 
 - 在「标签与线条样式」里，可分别为最新价格线和卖价线选择实线、虚线或点线，线宽保持不变。
@@ -27,6 +29,8 @@
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- Phones use wheels for intervals and chart styles, with more compact price scale and indicator panels. Toolbar alerts follow indicators. The Windows extension matches toolbar colors and centers layout prompts on the trading window.
 
 - Added source for the experimental Windows community accounts and cloud layouts v5 extension and its server. The extension requires a separate build and is excluded from default packages.
 

@@ -112,7 +112,7 @@ public final class Layouts extends JDialog {
             protected void done(){
                 busy=false;
                 try{get();if(current!=null&&current.isDisplayable())current.reload("自动保存完成");}
-                catch(Exception e){if(key.equals(Community.token))JOptionPane.showMessageDialog(current,"自动保存未完成，请检查云端版本。\n"+e.getCause().getMessage());}
+                catch(Exception e){if(key.equals(Community.token))JOptionPane.showMessageDialog(current == null ? KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow() : current.promptOwner(),"自动保存未完成，请检查云端版本。\n"+e.getCause().getMessage());}
             }
         }.execute();
     }
@@ -167,7 +167,12 @@ public final class Layouts extends JDialog {
             status.setText(changed?"云端布局已更新或删除，本地图表未改变。请重新加载或另存。":message+"    ·    "+model.size()+" / 20");
         });
     }
-    boolean confirm(String text){return JOptionPane.showConfirmDialog(this,text,"UniTrading",JOptionPane.OK_CANCEL_OPTION)==0;}
+    // Anchor prompts to the chart window even when the menu is under the cursor.
+    Window promptOwner() {
+        Window w=getOwner();
+        return w!=null && w.isShowing() ? w : null;
+    }
+    boolean confirm(String text){return JOptionPane.showConfirmDialog(promptOwner(),text,"UniTrading",JOptionPane.OK_CANCEL_OPTION)==0;}
     void save(){
         String title=name.getText().strip();
         if(!title.matches("[\\p{L}\\p{N} _+.()（）-]{1,48}")){status.setText("请输入 1–48 字的布局名称");return;}
@@ -176,7 +181,7 @@ public final class Layouts extends JDialog {
         Binding b=bound.get(tab);
         if(b!=null&&b.item.title.equals(title)&&!b.item.revision.equals(rev)){status.setText("云端版本已变化，请另存或重新加载");return;}
 
-        if(JOptionPane.showConfirmDialog(this,new Object[]{(rev.isEmpty()?"新建":"覆盖")+"云端布局「"+title+"」？\n已有分享码将在重新保存后失效。\n当前标签页的图表、分屏、绘图和指标会一起保存。\n还包括共享视图、全局绘图及工具收藏。"+"\n请确认附加同步范围。",library,theme},"保存布局",JOptionPane.OK_CANCEL_OPTION)!=JOptionPane.OK_OPTION)return;
+        if(JOptionPane.showConfirmDialog(promptOwner(),new Object[]{(rev.isEmpty()?"新建":"覆盖")+"云端布局「"+title+"」？\n已有分享码将在重新保存后失效。\n当前标签页的图表、分屏、绘图和指标会一起保存。\n还包括共享视图、全局绘图及工具收藏。"+"\n请确认附加同步范围。",library,theme},"保存布局",JOptionPane.OK_CANCEL_OPTION)!=JOptionPane.OK_OPTION)return;
         int flags=(library.isSelected()?1:0)+(theme.isSelected()?2:0);
         var item=new Item(title,rev,"",0);
         work(()->{Live.flush();if(!Live.id().equals(tab))throw new IOException("标签页已改变，请重新打开布局");return upload(item,flags,token,tab);},
@@ -300,19 +305,19 @@ public final class Layouts extends JDialog {
     void saveMenu(boolean fresh){
         var b=bound.get(tab);
         if(fresh||b==null){
-            String t=JOptionPane.showInputDialog(this,"为当前标签页命名","创建新布局",JOptionPane.PLAIN_MESSAGE);
+            String t=JOptionPane.showInputDialog(promptOwner(),"为当前标签页命名","创建新布局",JOptionPane.PLAIN_MESSAGE);
             if(t==null)return;
-            for(int i=0;i<model.size();i++)if(model.get(i).title.equals(t.strip())){JOptionPane.showMessageDialog(this,"名称已存在，请使用其他名称");return;}
+            for(int i=0;i<model.size();i++)if(model.get(i).title.equals(t.strip())){JOptionPane.showMessageDialog(promptOwner(),"名称已存在，请使用其他名称");return;}
             name.setText(t);
         }else name.setText(b.item.title);
         save();
     }
     void change(Item now,boolean rename){
-        if(now==null){JOptionPane.showMessageDialog(this,"请先打开或保存一个布局");return;}
-        String dest=JOptionPane.showInputDialog(this,rename?"将当前云端布局重命名为":"复制已保存版本为",rename?now.title:now.title+" 副本");
+        if(now==null){JOptionPane.showMessageDialog(promptOwner(),"请先打开或保存一个布局");return;}
+        String dest=JOptionPane.showInputDialog(promptOwner(),rename?"将当前云端布局重命名为":"复制已保存版本为",rename?now.title:now.title+" 副本");
         if(dest==null||dest.strip().equals(now.title))return;
         String t=dest.strip();
-        if(!t.matches("[\\p{L}\\p{N} _+.()（）-]{1,48}")){JOptionPane.showMessageDialog(this,"请输入有效的布局名称");return;}
+        if(!t.matches("[\\p{L}\\p{N} _+.()（）-]{1,48}")){JOptionPane.showMessageDialog(promptOwner(),"请输入有效的布局名称");return;}
         work(()->new String(call((rename?"rename":"copy")+now.query()+"&dest="+URLEncoder.encode(t,UTF_8),token,new byte[0]),UTF_8),rev->{
             if(rename){
                 Binding old=bound.get(tab);
@@ -325,11 +330,11 @@ public final class Layouts extends JDialog {
     void showCode(String code){
         dialog(()->{
             var txt=new JTextField(code,32);txt.setEditable(false);txt.selectAll();
-            JOptionPane.showMessageDialog(this,new Object[]{"复制分享码给社区用户。重新保存或关闭分享后失效。",txt},"布局分享码",JOptionPane.PLAIN_MESSAGE);
+            JOptionPane.showMessageDialog(promptOwner(),new Object[]{"复制分享码给社区用户。重新保存或关闭分享后失效。",txt},"布局分享码",JOptionPane.PLAIN_MESSAGE);
         });
     }
     void share(Item now){
-        if(now==null){JOptionPane.showMessageDialog(this,"请先打开或保存一个布局");return;}
+        if(now==null){JOptionPane.showMessageDialog(promptOwner(),"请先打开或保存一个布局");return;}
         boolean on=codes.containsKey(now.title);
         if(!confirm(on?"立即停用分享码？已下载的副本仍会保留。":"允许持码的社区用户下载「"+now.title+"」的完整云端副本？\n可能包含绘图、图片、自选和私人 Pine 源码。仅向可信用户提供分享码。"))return;
         work(()->new String(call((on?"unshare":"share")+now.query(),token,new byte[0]),UTF_8),code->{
@@ -338,7 +343,7 @@ public final class Layouts extends JDialog {
         });
     }
     void receive(){
-        String code=JOptionPane.showInputDialog(this,"输入分享码，仅打开可信用户的布局。");
+        String code=JOptionPane.showInputDialog(promptOwner(),"输入分享码，仅打开可信用户的布局。");
         if(code==null||code.isBlank())return;
         work(()->Snapshot.decode(call("import",token,code.strip().getBytes(UTF_8))),d->{
             if(!confirm("仅加载分享的图表、指标参数与绘图到当前标签页？\n不安装对方的脚本库、主题和自选。请先保存自己的布局。"))return;
@@ -364,7 +369,7 @@ public final class Layouts extends JDialog {
         try{order=new java.util.ArrayList<>(Files.readAllLines(recentPath()));}catch(Exception ignored){}
         status.addPropertyChangeListener("text",e->{
             String t=status.getText();
-            if(full&&(t.startsWith("操作未完成")||t.startsWith("加载失败")))dialog(()->JOptionPane.showMessageDialog(this,t));
+            if(full&&(t.startsWith("操作未完成")||t.startsWith("加载失败")))dialog(()->JOptionPane.showMessageDialog(promptOwner(),t));
             if(!full&&(t.startsWith("操作未完成")||t.startsWith("加载失败")||t.startsWith("请输入")||t.contains("版本已变化")||t.contains("升级社区"))){
                 message=t;renderMenu();
             }

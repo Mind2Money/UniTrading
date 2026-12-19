@@ -127,12 +127,13 @@ internal fun ChartToolbar(
     additionalControls: @Composable () -> Unit = {},
     singleRow: Boolean = false,
     onAlerts: (() -> Unit)? = null,
+    phoneWheel: Boolean = false,
 ) {
     val controls: @Composable (Boolean) -> Unit = { narrow ->
         SymbolChip(instrument, instruments, onSymbol, showSearch = !narrow)
-        onAlerts?.let { com.unitrading.ui.AlertButton(it) }
-        IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow)
+        IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow, phoneWheel = phoneWheel)
         indicators?.let { IndicatorChip(it, compact) }
+        onAlerts?.let { com.unitrading.ui.AlertButton(it) }
         if (layers.isNotEmpty()) LayerMenu(layers, compact)
         chartStyleControl()
         additionalControls()
@@ -234,46 +235,64 @@ private val Timeframe.shortLabel: String get() = when {
 
 /** Starred intervals inline plus a dropdown with second / minute / hour / day presets, favourites and custom intervals. */
 @Composable
-internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> Unit, intervals: IntervalOptions, toolbarScrolls: Boolean = false) {
+internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> Unit, intervals: IntervalOptions, toolbarScrolls: Boolean = false, phoneWheel: Boolean = false) {
     val language = LocalLanguage.current
     val colors = TradingColors
     val type = MaterialTheme.typography
     var expanded by remember { mutableStateOf(false) }
     var showRanges by remember { mutableStateOf(false) }
     val range = intervals.range
+    var wheel by remember { mutableStateOf(false) }
     Box(Modifier.guideAnchor(GuideTarget.INTERVAL)) {
-        ToolbarPill(Modifier.height(32.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val segments: @Composable () -> Unit = {
-                    range?.ticks?.let { ticks ->
-                        PillSegment("${ticks}r", true, Modifier.testTag("range-interval-active")) {
-                            showRanges = true
-                            expanded = true
-                        }
-                    }
-                    // The starred time intervals keep their order; an unstarred active interval follows them.
-                    val shown = if (timeframe in intervals.favorites) intervals.favorites else intervals.favorites + timeframe
-                    shown.forEach { frame ->
-                        PillSegment(frame.shortLabel, frame == timeframe && range?.ticks == null, Modifier.testTag("interval-inline-${frame.id}")) { onTimeframe(frame) }
-                    }
-                    range?.let {
-                        PillSegment("Range", false, Modifier.testTag("range-inline-menu")) {
-                            showRanges = true
-                            expanded = true
-                        }
-                    }
+        if (phoneWheel) {
+            ToolbarPill(Modifier.height(32.dp).testTag("interval-menu")) {
+                PillSegment(range?.ticks?.let { "${it}r" } ?: timeframe.shortLabel, true,
+                    Modifier.semantics { contentDescription = language.render("选择图表周期") }) { wheel = true }
+            }
+            if (wheel) {
+                val choices = remember(intervals.custom, intervals.favorites, timeframe) {
+                    (Timeframe.presets + intervals.custom + intervals.favorites + timeframe).distinct().sortedBy { it.seconds }
                 }
-                if (range != null && !toolbarScrolls) {
-                    // Keep the menu reachable even when many favorites need horizontal scrolling.
-                    Row(Modifier.widthIn(max = 440.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                PhoneChartWheel(timeframe, choices, "phone-interval-wheel", { it.label },
+                    dismiss = { wheel = false }, more = { wheel = false; showRanges = range?.ticks != null; expanded = true }) {
+                    wheel = false
+                    onTimeframe(it)
+                }
+            }
+        } else {
+            ToolbarPill(Modifier.height(32.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val segments: @Composable () -> Unit = {
+                        range?.ticks?.let { ticks ->
+                            PillSegment("${ticks}r", true, Modifier.testTag("range-interval-active")) {
+                                showRanges = true
+                                expanded = true
+                            }
+                        }
+                        // The starred time intervals keep their order; an unstarred active interval follows them.
+                        val shown = if (timeframe in intervals.favorites) intervals.favorites else intervals.favorites + timeframe
+                        shown.forEach { frame ->
+                            PillSegment(frame.shortLabel, frame == timeframe && range?.ticks == null, Modifier.testTag("interval-inline-${frame.id}")) { onTimeframe(frame) }
+                        }
+                        range?.let {
+                            PillSegment("Range", false, Modifier.testTag("range-inline-menu")) {
+                                showRanges = true
+                                expanded = true
+                            }
+                        }
+                    }
+                    if (range != null && !toolbarScrolls) {
+                        // Keep the menu reachable even when many favorites need horizontal scrolling.
+                        Row(Modifier.widthIn(max = 440.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                            segments()
+                        }
+                    } else {
                         segments()
                     }
-                } else {
-                    segments()
-                }
-                Box(Modifier.clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { expanded = true }
-                    .semantics { contentDescription = language.render("选择图表周期") }.testTag("interval-menu").padding(horizontal = 4.dp, vertical = 6.dp)) {
-                    Icon(AppIcons.ExpandMore, contentDescription = null, Modifier.size(18.dp), tint = colors.Muted)
+                    Box(Modifier.clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { expanded = true }
+                        .semantics { contentDescription = language.render("选择图表周期") }.testTag("interval-menu").padding(horizontal = 4.dp, vertical = 6.dp)) {
+                        Icon(AppIcons.ExpandMore, contentDescription = null, Modifier.size(18.dp), tint = colors.Muted)
+                    }
                 }
             }
         }

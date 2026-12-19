@@ -2141,7 +2141,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f),
                                     leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
-                        }, singleRow = singleLine)
+                        }, singleRow = singleLine, phoneWheel = phoneScreen)
                     if (replaySetup) ReplaySetupDialog(chartFeed, runtime.replayHistory, catalog.instruments, selectedInstrument,
                         chartPreferences.replayTimeZone ?: chartPreferences.chartTimeZone,
                         market.simulatedTimeMs, selectedFrame,
@@ -2245,19 +2245,21 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 if (showIndicators) key(indicatorChartId) {
                     val controller = runtime.indicatorsForChart(indicatorChartId)
                     val edit = editingIndicator
-                    if (edit == null) IndicatorPickerDialog(controller, runtime.indicatorLibrary,
-                        onConfirmPine = { config, anchors ->
-                            initialPineAnchors = anchors
-                            editingIndicator = config.id to config.indicatorTitle()
-                        }) { showIndicators = false }
-                    else IndicatorSettingsDialog(controller, edit.first, edit.second, pineLibraries,
-                        pickingAnchor = pineInputPick != null,
-                        initialAnchors = initialPineAnchors,
-                        onPickAnchor = { anchor, apply -> pineInputPick = PineInputPick(indicatorChartId, anchor, apply) }) {
-                        showIndicators = false
-                        editingIndicator = null
-                        pineInputPick = null
-                        initialPineAnchors = emptyList()
+                    PhonePanelScale(phoneScreen, .86f) {
+                        if (edit == null) IndicatorPickerDialog(controller, runtime.indicatorLibrary,
+                            onConfirmPine = { config, anchors ->
+                                initialPineAnchors = anchors
+                                editingIndicator = config.id to config.indicatorTitle()
+                            }) { showIndicators = false }
+                        else IndicatorSettingsDialog(controller, edit.first, edit.second, pineLibraries,
+                            pickingAnchor = pineInputPick != null,
+                            initialAnchors = initialPineAnchors,
+                            onPickAnchor = { anchor, apply -> pineInputPick = PineInputPick(indicatorChartId, anchor, apply) }) {
+                            showIndicators = false
+                            editingIndicator = null
+                            pineInputPick = null
+                            initialPineAnchors = emptyList()
+                        }
                     }
                 }
                 if (!phoneScreen && (showOrder || popupVisible)) {
