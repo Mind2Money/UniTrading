@@ -128,6 +128,22 @@ class IndicatorUiTest {
         return bestRow
     }
 
+    @Test fun builtInVolumeOverlaysTheBottomWithoutChangingThePriceRange() {
+        render()
+        val before = chartState()
+        openIndicators()
+        compose.onNodeWithTag("indicator-section-built-in").performClick()
+        compose.onNodeWithTag("add-volume").performClick()
+        compose.waitUntil(5000) { runtime.indicators.settings.value.indicators.any { it.volumeOnPrice } }
+        compose.onNodeWithTag("close-indicator-picker").performClick()
+        val after = chartState()
+        assertEquals("0", after["panes"])
+        assertEquals("1", after["overlays"])
+        assertEquals(before["low"], after["low"])
+        assertEquals(before["high"], after["high"])
+        assertTrue(IndicatorController(store).settings.value.indicators.single().volumeOnPrice)
+    }
+
     @Test fun legacyVolumeAndVwapAreRestoredOnExistingCharts() {
         restoreNativeIndicators(IndicatorKind.VOLUME, IndicatorKind.VWAP)
         render()

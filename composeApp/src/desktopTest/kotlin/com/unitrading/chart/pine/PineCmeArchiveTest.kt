@@ -7,6 +7,7 @@ import com.unitrading.broker.CandleHistorySpan
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
 import com.unitrading.broker.aggregateCmeElectronicBars
+import com.unitrading.chart.replayChartBars
 import java.io.File
 import java.time.Instant
 import java.util.zip.ZipFile
@@ -72,6 +73,11 @@ class PineCmeArchiveTest {
                 assertEquals(2_295, sample.size, symbol)
                 assertTrue(sample.none { it.timeMs in halt until reopen }, symbol)
                 assertEquals(earlyClose - Timeframe.M1.millis, sample.last().timeMs)
+                // The archive includes ETH prints on the skipped RTH date.
+                val regular = replayChartBars(sample, sample.lastIndex, Timeframe.M1, Timeframe.M1, "@$symbol", true)
+                val open = at("2026-11-27T14:30:00")
+                assertEquals(sample.filter { it.timeMs in open until earlyClose }, regular, symbol)
+                assertEquals(earlyClose - Timeframe.M1.millis, regular.last().timeMs)
                 val dated = archive.reader.read("${symbol}Z6", Timeframe.M1, 2,
                     CandleHistorySpan(reopen, earlyClose))
                 assertTrue(dated.history.candles.isEmpty(), "Continuous archives must not be routed to dated contracts")

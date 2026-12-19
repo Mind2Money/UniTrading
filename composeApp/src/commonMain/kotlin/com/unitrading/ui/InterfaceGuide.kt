@@ -141,7 +141,7 @@ internal fun workspaceGuideSteps(tabs: Boolean, detachable: Boolean, range: Bool
         "点顶部 + 新建标签，点标签切换整套图表，左右拖动可排序。每个标签可保留自己的品种、周期和分屏。",
         listOf(GuideTarget.TABS)))
     if (tabs && detachable) add(GuideStep("弹出与收回标签",
-        "新建第二个标签后，点弹出图标或拖离标签栏，把布局移到独立窗口。点独立窗口的「收回标签」可返回主窗口。",
+        "点弹出图标或拖离标签栏，把布局移到独立窗口。只剩一个标签时，主窗口会保留相同的图表副本。点独立窗口的「收回标签」可返回主窗口。",
         listOf(GuideTarget.TAB_DETACH, GuideTarget.TABS)))
     add(GuideStep(if (compact) "紧凑窗口导航" else "展开与收起面板",
         if (compact) "用导航栏切换账户、行情、图表和设置。"

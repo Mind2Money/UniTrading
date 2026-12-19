@@ -7,7 +7,9 @@ import com.unitrading.app.REPLAY_MINUTE_BATCH
 import com.unitrading.app.ReplayHistoryPage
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
+import com.unitrading.broker.RegularChartDay
 import com.unitrading.broker.lowerBound
+import com.unitrading.chart.regularChartDay
 import kotlinx.coroutines.Job
 
 /** The loaded pages for a product are shared by its chart cells. Only advancing the replay updates its mark. */
@@ -21,7 +23,22 @@ internal class ReplaySeries(val instrument: Instrument, val initialBars: List<Ca
     var earlierExhausted = false
     var earlierJob: Job? = null
 
-    fun next(from: Long): Candle? = bars.getOrNull(lowerBound(bars, from))
+    private var cachedDay: RegularChartDay? = null
+
+    /** Jump over closed windows by timestamp without consuming the bars needed by ETH charts. */
+    fun next(from: Long, regular: Boolean): Candle? {
+        val loaded = bars
+        var index = lowerBound(loaded, from)
+        while (index < loaded.size) {
+            val bar = loaded[index]
+            if (!regular) return bar
+            val day = cachedDay?.takeIf { it.contains(bar.timeMs) }
+                ?: regularChartDay(instrument.symbol, bar.timeMs).also { cachedDay = it }
+            if (day.sessionAt(bar.timeMs) != null) return bar
+            index = lowerBound(loaded, day.nextOpenOrEnd(bar.timeMs))
+        }
+        return null
+    }
 
     fun revealed(until: Long): List<Candle> {
         val end = lowerBound(bars, until)

@@ -27,11 +27,8 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 持仓限制|Position limit
 禁止交易品种|Blocked symbols
 留空不限|Leave blank for no limit
-回放价格警报|Replay price alerts
-仅本次回放。触价或跳空越过目标价时暂停一次，不发送实盘通知。|This replay only. Pause once when price touches or gaps past a level. No live notifications.
 回放已暂停|Replay paused
 目标价已存在|This price is already set
-回放警报最多添加 30 个|A replay can have up to 30 alerts
 价格须符合最小变动单位|Enter a valid tick price
 已触发价格警报|Price alert triggered
 待触发|Armed
@@ -273,7 +270,7 @@ Bearer Token（可选）|Bearer token (optional)
 在图表左侧打开绘图工具。展开分类可选择工具，点工具旁的星标可加入收藏。|Open the drawing toolbar on the left. Expand a category to choose a tool. Select its star to add it to favorites.
 点绘图工具旁的星标后，可在图上的收藏栏快速使用。拖动收藏栏的手柄可换位置。|Star a drawing tool to keep it on the favorites bar. Drag the handle to move the bar.
 点顶部 + 新建标签，点标签切换整套图表，左右拖动可排序。每个标签可保留自己的品种、周期和分屏。|Select + at the top to add a tab. Click a tab to switch charts or drag it to reorder. Each tab keeps its symbols, intervals and layout.
-新建第二个标签后，点弹出图标或拖离标签栏，把布局移到独立窗口。点独立窗口的「收回标签」可返回主窗口。|After opening a second tab, select the detach icon or drag a tab off the bar. Use Dock tab in the new window to return it to the main window.
+点弹出图标或拖离标签栏，把布局移到独立窗口。只剩一个标签时，主窗口会保留相同的图表副本。点独立窗口的「收回标签」可返回主窗口。|Detach a tab with its icon or drag it off the bar. If it is the last tab, a copy stays in the main window. Use Dock tab in the new window to return it to the main window.
 用导航栏切换账户、行情、图表和设置。|Use the navigation bar to switch between accounts, the watchlist, charts and settings.
 最右侧图标用来展开或收起行情、下单、持仓、分析等面板。底部箭头展开或收起交易区，齿轮打开设置。|Use the icons on the right to show or hide panels. The bottom arrow toggles the trading area. The gear opens Settings.
 展开列表，选择一个或多个支持回放的连续合约。多选时，最早日期以所选品种都可用的历史为准。|Expand the list and select one or more continuous contracts. Replay can start on the first date with history for all selected symbols.

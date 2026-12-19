@@ -143,6 +143,27 @@ class SettingsPageTest {
         compose.onNodeWithTag("settings-chart-timezone").assertTextContains("UTC+14", substring = true)
     }
 
+    @Test fun phoneTransfersChartsAndSavesTransparencyWithTheColor() {
+        val runtime = render(width = 360, height = 640, platform = ChartPlatform.ANDROID)
+        fun tap(id: String) = compose.onNodeWithTag(id).performScrollTo().performClick()
+        compose.onNodeWithTag("nav-3").performClick()
+        tap("settings-templates")
+        compose.onNodeWithTag("chart-template-import").assertIsDisplayed()
+        compose.onNodeWithTag("chart-template-export").assertIsDisplayed()
+        compose.onNodeWithTag("chart-templates-close").performClick()
+        tap("settings-axis-colors")
+        tap("axis-color-label")
+        tap("axis-color-label-swatch-805AD5")
+        compose.onNodeWithTag("axis-color-label-transparency").performScrollTo()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(.5f) }
+        tap("axis-color-label-close")
+        compose.onNodeWithTag("axis-colors-save").performClick()
+        compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.axisColors.label == "#805AD580" }
+        tap("settings-axis-colors")
+        tap("axis-color-label")
+        compose.onNodeWithTag("axis-color-label-hex").assertTextContains("#805AD580")
+    }
+
     @Test fun phoneAppearanceEditsTheSameAxisColorsAndCanCancel() {
         val runtime = render(width = 360, height = 640, platform = ChartPlatform.ANDROID)
         compose.onNodeWithTag("nav-3").performClick()

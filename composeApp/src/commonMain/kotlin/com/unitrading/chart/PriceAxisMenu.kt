@@ -146,7 +146,7 @@ internal fun PriceAxisMenu(
                 onChange(settings.copy(showBidAsk = !settings.showBidAsk))
             }
             ChartPopupDivider()
-            ChartPopupItem("标签与线条颜色", "axis-menu-colors", AppIcons.Palette, submenu = true) {
+            ChartPopupItem("标签与线条样式", "axis-menu-colors", AppIcons.Palette, submenu = true) {
                 onDismiss()
                 onColors()
             }

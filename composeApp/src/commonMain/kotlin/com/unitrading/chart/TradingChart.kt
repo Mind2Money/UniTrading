@@ -153,7 +153,11 @@ fun TradingChart(
     val replayPlacement = if (chrome.replayControlsBounds == null) Modifier else Modifier.onGloballyPositioned {
         replayChartOrigin.value = it.positionInRoot()
     }
+    // Pointer handlers keep the same viewport state throughout a run. A seek only moves it once.
     val replayRunKey = accountKey.takeIf { chrome.replayAxisSession != null }
+    val replayFocus = chrome.replayAxisSession
+    var appliedFocus by remember(replayRunKey, marketDataSource, viewKey) { mutableStateOf(replayFocus) }
+    val refocus = replayFocus != null && replayFocus != appliedFocus
     /** This chart's bar count before a change of series: a series it has not shown before opens with it, on the newest bar. */
     val shownCount = remember(replayRunKey) {
         doubleArrayOf(views?.count ?: ChartViewport().count)
@@ -279,8 +283,13 @@ fun TradingChart(
     fun follow(view: ChartViewport) = if (rangeBars == null) view.following(previousCandles, candles)
         else view.followingRange(previousRangeBars, rangeBars)
     val sharedViewport = sharedWindow?.takeIf { candles.isNotEmpty() }?.let { viewport.alignedWith(it, candles, periodMs, syncedDateRange) }
-    val reconciledViewport = sharedViewport ?: if (restoring != null && candles.isNotEmpty()) restoring!!.viewport(candles, rangeBars)
-        else if (seriesChanged) follow(viewport) else viewport
+    val reconciledViewport = when {
+        refocus -> viewport.copy(offset = 0.0)
+        sharedViewport != null -> sharedViewport
+        restoring != null && candles.isNotEmpty() -> restoring!!.viewport(candles, rangeBars)
+        seriesChanged -> follow(viewport)
+        else -> viewport
+    }
     val publishViewport by rememberUpdatedState<(ChartViewport) -> Unit>({ next ->
         if (synchronization?.syncView == true && rangeBars == null) {
             next.timeWindow(candles, periodMs)?.let { synchronization.workspace.move(synchronization.chart, it) }
@@ -301,17 +310,20 @@ fun TradingChart(
     val appended = previousCandles.isNotEmpty() && candles.size >= previousCandles.size &&
         candles.firstOrNull()?.timeMs == previousCandles.firstOrNull()?.timeMs &&
         (candles.lastOrNull()?.timeMs ?: Long.MIN_VALUE) >= (previousCandles.lastOrNull()?.timeMs ?: Long.MIN_VALUE)
-    val animatedTotal by animateFloatAsState(candles.size.toFloat(),
-        animationSpec = if (chrome.replayAxisSession != null && appended) tween(120) else snap(), label = "replay-horizontal-follow")
+    // A seek resets all panes to the latest revealed bar without animating through skipped history.
+    val animatedTotal by key(replayRunKey, replayFocus) {
+        animateFloatAsState(candles.size.toFloat(),
+            animationSpec = if (chrome.replayAxisSession != null && appended) tween(120) else snap(), label = "replay-horizontal-follow")
+    }
     val plotViewport = if (chrome.replayAxisSession != null && reconciledViewport.offset == 0.0 && appended)
         reconciledViewport.copy(offset = (candles.size - animatedTotal).toDouble().coerceAtLeast(0.0)) else reconciledViewport
     val range = plotViewport.range(candles.size)
     val slots = plotViewport.slots(candles.size)
     val visible = if (range.isEmpty()) emptyList() else candles.slice(range)
     val divider = chrome.tradingDayDivider
-    val dividerSlots = remember(candles, range, instrument.symbol, timeframe, chrome.regularSession, rangeBars != null, divider.visible) {
+    val dividerSlots = remember(candles, range, instrument.symbol, timeframe, chrome.regularSession, chrome.replaySession, rangeBars != null, divider.visible) {
         if (divider.visible && (rangeBars != null || timeframe.seconds < Timeframe.DAY))
-            tradingDayDividerSlots(candles, range, instrument.symbol, chrome.regularSession)
+            tradingDayDividerSlots(candles, range, instrument.symbol, chrome.regularSession, chrome.replaySession)
         else emptyList()
     }
     val heikinCache = remember(marketDataSource, viewKey) { HeikinAshiCache() }
@@ -446,11 +458,16 @@ fun TradingChart(
         rangeBars != null || nowMs == null -> null
         environment.isRithmicChartSource && chrome.replayAxisSession == null && !timeframe.isDaily ->
             if (marketState == MarketSessionState.OPEN) rithmicIntradayCountdown(instrument.symbol, timeframe, chrome.regularSession, nowMs) else null
+        chrome.replaySession != null -> candles.lastOrNull()?.let { bar ->
+            val window = regularChartSession(instrument.symbol, bar.timeMs, chrome.replaySession) ?: return@let null
+            val end = if (timeframe == Timeframe.D1) window.closeMs else window.bucketEnd(bar.timeMs, timeframe)
+            barCountdown(bar.timeMs, end - bar.timeMs, nowMs)
+        }
         else -> candles.lastOrNull()?.let { barCountdown(it.timeMs, periodMs, nowMs) }
     }
     // This quote is only painted; order previews, gestures and trading still use `quote`.
     val displayQuote = quote ?: chrome.statusQuote
-    val chartPrice = chartPriceDisplay(chrome.regularSession, nowMs, candles.lastOrNull()?.close, displayQuote)
+    val chartPrice = chartPriceDisplay(instrument.symbol, chrome.regularSession, nowMs, candles.lastOrNull()?.close, displayQuote, chrome.replaySession)
     /** Prices the automatic axis keeps in view: the quote, the position and its protection, orders and the draft. */
     val tradingPrices = buildList {
         chartPrice?.let { add(it.bid); it.ask?.let(::add) }
@@ -634,7 +651,7 @@ fun TradingChart(
     val labelPlot = Rect(left + with(density) { 3.dp.toPx() }, top, right - with(density) { 8.dp.toPx() }, plotBottom)
     val reserved = listOfNotNull(legendArea?.takeIf { legendShown || configuredIndicators.isNotEmpty() })
     val orderTags = layoutOrderTags(lines, scale, labelPlot, reserved, tagMetrics) { tagText(it).size.width.toFloat() }
-    val priceLevels = if (chrome.replayAxisSession != null) chrome.replayPriceLevels else chrome.alertLevels
+    val priceLevels = if (chrome.replayAxisSession != null) emptyList() else chrome.alertLevels
     val alertMarks = if (!showPricePane || priceLevels.isEmpty()) emptyList()
     else with(density) {
         placeAlertMarks(priceLevels, scale, labelPlot, reserved + orderTags.map { it.bounds },
@@ -742,7 +759,13 @@ fun TradingChart(
         }
     }
     LaunchedEffect(selectedPosition?.id, selectedPosition?.version, positions.map { it.id }, orderVersions) { drag = null }
-    LaunchedEffect(viewKey, candles.size, candles.firstOrNull()?.timeMs, candles.lastOrNull()?.timeMs, rangeBars?.lastOrNull()?.key, sharedWindow, syncedDateRange) {
+    LaunchedEffect(viewKey, replayRunKey, replayFocus, candles.size, candles.firstOrNull()?.timeMs, candles.lastOrNull()?.timeMs, rangeBars?.lastOrNull()?.key, sharedWindow, syncedDateRange) {
+        if (refocus) {
+            appliedFocus = replayFocus
+            restoring = null
+            manualScale = null
+            ratio[0] = Double.NaN
+        }
         viewport = reconciledViewport
         if (candles.isNotEmpty()) restoring = null
         previousCandles = candles
@@ -1217,8 +1240,12 @@ fun TradingChart(
                             )
                         }
                         .focusRequester(chartFocus)
-                        .onFocusChanged { chartFocused = it.isFocused; if (!it.isFocused) heldTradingKeys.clear() }
+                        .onFocusChanged { chartFocused = it.isFocused; if (!it.isFocused) {
+                            heldTradingKeys.clear()
+                            chrome.onReplayBlur?.invoke()
+                        } }
                         .onKeyEvent { event ->
+                            if (chrome.onReplayKey?.invoke(event) == true) return@onKeyEvent true
                             if (event.type == KeyEventType.KeyUp) heldTradingKeys.remove(event.key)
                             val side = actions.tradingKeys?.side(event.key, event.isCtrlPressed || event.isAltPressed || event.isMetaPressed || event.isShiftPressed)
                             val shortcut = if (event.type == KeyEventType.KeyDown)
@@ -1231,10 +1258,6 @@ fun TradingChart(
                             }
                             else if (showPricePane && event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed && event.key == Key.T && chrome.onOpenOrderAt != null) {
                                 hoverPoint?.takeIf { it.x in left..right && it.y in top..plotBottom }?.let { chrome.onOpenOrderAt.invoke(scale.price(it.y, instrument.tickSize)) }; true
-                            }
-                            else if (chrome.onReplayStep != null && event.isReplayStep()) {
-                                chrome.onReplayStep.invoke()
-                                true
                             }
                             else if (shortcut != null) {
                                 if (heldTradingKeys.add(event.key)) {
@@ -1362,7 +1385,7 @@ fun TradingChart(
                     val plotRect = Rect(left, top, right, plotBottom)
                     val priceObjects = if (showPricePane) buildList<PriceObject> {
                         overlays.forEach { indicator ->
-                            val defaultRank = if (indicator.pine?.result?.behindChart == true) -1L else 0L
+                            val defaultRank = if (indicator.config.volumeOnPrice || indicator.pine?.result?.behindChart == true) -1L else 0L
                             add(PriceObject.Indicator(indicator, objectRanks[indicatorLayerKey(indicator.config.id)] ?: defaultRank))
                         }
                         drawingFrame?.scenes?.forEach { add(PriceObject.Drawing(it, objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L)) }
@@ -1371,7 +1394,9 @@ fun TradingChart(
                         priceObjects.forEach { item ->
                             if ((item.rank < 0L) == behindCandles) when (item) {
                                 is PriceObject.Indicator -> {
-                                    drawIndicatorOverlays(listOf(item.item), range, scale, colors) { index -> barX(index.toDouble()) }
+                                    if (item.item.config.volumeOnPrice)
+                                        drawVolumeOverlay(item.item, range, candles, plotRect, candleWidth.body, colors) { barX(it.toDouble()) }
+                                    else drawIndicatorOverlays(listOf(item.item), range, scale, colors) { index -> barX(index.toDouble()) }
                                     item.item.pine?.let { pane ->
                                         val hit = pineClick?.probe(plotRect)
                                         val pineY = if (pane.independentScale) {
@@ -1499,10 +1524,11 @@ fun TradingChart(
                         val isReference = it.rthClose || quote == null || marketState != MarketSessionState.OPEN
                         val lineColor = if (isReference) colors.Muted else colors.Accent
                         val y = scale.y(it.bid)
-                        if (axis.showPriceLine) drawLine(parseHexColor(axisPopup.colors.priceLine) ?: lineColor.copy(alpha = .65f), Offset(left, y), Offset(right, y), 1f)
+                        if (axis.showPriceLine) drawLine(parseHexColor(axisPopup.colors.priceLine) ?: lineColor.copy(alpha = .65f),
+                            Offset(left, y), Offset(right, y), 1f, pathEffect = linePatternEffect(axisPopup.colors.priceLinePattern, 1f))
                         if (axis.showBidAsk) it.ask?.let { ask ->
                             drawLine(parseHexColor(axisPopup.colors.askLine) ?: colors.Muted.copy(alpha = .35f), Offset(left, scale.y(ask)), Offset(right, scale.y(ask)), 1f,
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(2f, 4f)))
+                                pathEffect = linePatternEffect(axisPopup.colors.askLinePattern, 1f))
                         }
                         if (axis.showLastPrice) {
                             val override = parseHexColor(if (isReference) axisPopup.colors.reference else axisPopup.colors.label)
@@ -1716,16 +1742,18 @@ fun TradingChart(
                     }
                     if (showPricePane) {
                         val fitting = axis.fitAllBars && manualScale == null
-                        PriceAxisMenu(axisPopup.expanded, axisPopup.page, axis, fitting, logarithmic || visible.all { it.low > 0 },
-                            onPage = { axisPopup.page = it }, onDismiss = { axisPopup.expanded = false }, onColors = { axisPopup.editingColors = true },
-                            onAlert = chrome.onPriceAlert?.let { open -> axisPopup.price?.let { price -> { open(price) } } },
-                            onChange = chrome.onPriceAxis, onAuto = {
-                                // Keep the displayed bounds when switching to manual scaling.
-                                manualScale = if (fitting && visible.isNotEmpty()) scale else null
-                                chrome.onPriceAxis(axis.copy(fitAllBars = !fitting))
-                                ratio[0] = Double.NaN
-                                axisPopup.expanded = false
-                            })
+                        com.unitrading.ui.PhonePanelScale(chrome.phoneContextMenu, .84f) {
+                            PriceAxisMenu(axisPopup.expanded, axisPopup.page, axis, fitting, logarithmic || visible.all { it.low > 0 },
+                                onPage = { axisPopup.page = it }, onDismiss = { axisPopup.expanded = false }, onColors = { axisPopup.editingColors = true },
+                                onAlert = chrome.onPriceAlert?.let { open -> axisPopup.price?.let { price -> { open(price) } } },
+                                onChange = chrome.onPriceAxis, onAuto = {
+                                    // Keep the displayed bounds when switching to manual scaling.
+                                    manualScale = if (fitting && visible.isNotEmpty()) scale else null
+                                    chrome.onPriceAxis(axis.copy(fitAllBars = !fitting))
+                                    ratio[0] = Double.NaN
+                                    axisPopup.expanded = false
+                                })
+                        }
                     }
                 }
                 lineMenu?.let { menu ->
@@ -1853,7 +1881,7 @@ fun TradingChart(
                     chrome.allIndicators ?: indicators, axis, { template ->
                         chrome.onApplyTemplate.invoke(template)
                         if (template.axis.fitAllBars) { manualScale = null; ratio[0] = Double.NaN }
-                    }, { showTemplates = false }, phone = chrome.phoneContextMenu)
+                    }, { showTemplates = false }, phone = chrome.phoneContextMenu, transfer = chrome.templateTransfer)
                 if (showChartSettings) ChartSettingsDialog(axis, showHistory, chrome.onPriceAxis,
                     { visible -> setHistory(visible) },
                     { chrome.onPriceAxis(axis.copy(fitAllBars = true)); manualScale = null; ratio[0] = Double.NaN }, onIndicators,
@@ -1911,6 +1939,7 @@ class ChartChrome(
     val lockedCrosshairTime: Long? = null,
     val onLockedCrosshairTime: ((Long?) -> Unit)? = null,
     val templates: com.unitrading.app.ChartTemplateController? = null,
+    val templateTransfer: com.unitrading.app.ChartTransfer? = null,
     val onApplyTemplate: ((com.unitrading.app.ChartTemplate) -> Unit)? = null,
     val onIndicatorChanges: ((List<IndicatorConfig>) -> Unit)? = null,
     val allIndicators: List<IndicatorConfig>? = null,
@@ -1955,7 +1984,8 @@ class ChartChrome(
     val objectLayers: ChartObjectLayers? = null,
     /** Identifies the replay start and session whose automatically following price axis should stay stable. */
     val replayAxisSession: String? = null,
-    val onReplayStep: (() -> Unit)? = null,
+    val onReplayKey: ((KeyEvent) -> Boolean)? = null,
+    val onReplayBlur: (() -> Unit)? = null,
     /** Root coordinates, sampled during drawing so dragging the controls does not recompose every pane. */
     val replayControlsBounds: State<Rect?>? = null,
     /** Replay has its own clock even when there is no quote for this chart. */
@@ -1987,12 +2017,13 @@ class ChartChrome(
     val chartViewId: String? = null,
     val onAlerts: (() -> Unit)? = null,
     val alertLevels: List<ChartAlertLevel> = emptyList(),
-    val replayPriceLevels: List<ChartAlertLevel> = emptyList(),
     val alertHits: List<ChartAlertHit> = emptyList(),
     val alertActions: ChartAlertActions? = null,
     val onEditAlert: (String) -> Unit = {},
     val onPriceAlert: ((Long) -> Unit)? = null,
     val onDrawingAlert: ((com.unitrading.chart.drawing.Drawing) -> Unit)? = null,
+    /** Only custom RTH panes use the replay's clock zone instead of the exchange calendar. */
+    val replaySession: ReplaySession? = null,
 )
 
 /** `2026-11-10 09:30` in UTC, or `2026-11-10 09:30:05` with [seconds]. */

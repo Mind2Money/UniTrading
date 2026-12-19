@@ -2,12 +2,30 @@ package com.unitrading.app
 
 import com.unitrading.chart.IndicatorConfig
 import com.unitrading.chart.IndicatorKind
+import com.unitrading.chart.IndicatorLinePattern
 import com.unitrading.chart.PriceAxisSettings
 import com.unitrading.chart.PriceScaleMode
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class ChartTemplatesTest {
+    @Test fun legacyAxisColorsAcceptIndependentLinePatternsAndRestoreDefaults() = runTest {
+        val store = MemorySnapshotStore()
+        store.write("chart-v1", """{"axisColors":{"priceLine":"#12345680","askLine":"#223344"},"showHistory":false}""")
+        val controller = ChartPreferencesController(store)
+        val old = controller.preferences.value.axisColors
+        assertEquals("#12345680", old.priceLine)
+        assertEquals(IndicatorLinePattern.SOLID, old.priceLinePattern)
+        assertEquals(IndicatorLinePattern.DASHED, old.askLinePattern)
+        val updated = old.copy(priceLinePattern = IndicatorLinePattern.DOTTED, askLinePattern = IndicatorLinePattern.SOLID)
+        assertTrue(controller.setAxisColors(updated))
+        val reopened = ChartPreferencesController(store)
+        assertEquals(updated, reopened.preferences.value.axisColors)
+        assertFalse(reopened.preferences.value.showHistory)
+        assertTrue(reopened.setAxisColors(AxisColors()))
+        assertEquals(AxisColors(), ChartPreferencesController(store).preferences.value.axisColors)
+    }
+
     @Test fun oldPriceButtonIsIgnoredAndTemplatesCannotReplaceApplicationColors() = runTest {
         val store = MemorySnapshotStore()
         store.write("chart-templates-v1", """[{"name":"old","indicators":[],"axis":{"showPlus":false,"left":true}}]""")

@@ -33,6 +33,25 @@ class ReplayRecordDeleteUiTest {
         chart.performMouseInput { click(at) }
     }
 
+    @Test fun clearAllConfirmsAndRemovesBothGenerations() {
+        val store = MemorySnapshotStore()
+        val records = ReplayRecords(store)
+        records.save(ReplayRecord("new", "MES", "USD", 50_000_000, 2, emptyList()))
+        store.write(ReplayRecords.LEGACY_KEY, kotlinx.serialization.json.Json.encodeToString(
+            listOf(ReplayRecord("old", "MGC", "USD", 50_000_000, 1, emptyList()))))
+        open(records)
+        fun tap(tag: String) = compose.onNodeWithTag(tag).performClick()
+        tap("replay-tab-1")
+        tap("replay-records-picker")
+        tap("replay-records-clear")
+        tap("replay-records-clear-cancel")
+        compose.runOnIdle { assertEquals(2, records.list().size) }
+        tap("replay-records-clear")
+        tap("replay-records-clear-confirm")
+        compose.runOnIdle { assertEquals(emptyList(), ReplayRecords(store).list()) }
+        compose.onNodeWithTag("replay-records-clear").assertIsNotEnabled()
+    }
+
     @Test fun deleteNeedsConfirmationAndPreservesOtherRecords() {
         val records = ReplayRecords(MemorySnapshotStore())
         records.save(ReplayRecord("keep", "MES", "USD", 50_000_000, 1, emptyList()))

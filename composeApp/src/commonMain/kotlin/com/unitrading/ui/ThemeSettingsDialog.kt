@@ -38,7 +38,13 @@ fun TradingPalette.color(role: ThemeColor): Color = when (role) {
     ThemeColor.RISE -> Up; ThemeColor.FALL -> Down; ThemeColor.UP -> UpBody; ThemeColor.DOWN -> DownBody; ThemeColor.UP_BORDER -> UpBorder; ThemeColor.DOWN_BORDER -> DownBorder; ThemeColor.UP_WICK -> UpWick; ThemeColor.DOWN_WICK -> DownWick; ThemeColor.PROFIT -> Profit; ThemeColor.LOSS -> Loss
     ThemeColor.ACCENT -> Key; ThemeColor.TEXT -> Ink; ThemeColor.MUTED -> Muted; ThemeColor.STOP -> Stop; ThemeColor.TARGET -> Target
 }
-fun colorHex(color: Color) = "#" + (color.toArgb().toLong() and 0xFFFFFF).toString(16).padStart(6, '0').uppercase()
+// Legacy RGB stays byte-for-byte compatible. Pine also uses a trailing alpha channel.
+fun colorHex(color: Color): String {
+    val argb = color.toArgb()
+    val alpha = argb ushr 24
+    return ("#" + (argb and 0xFFFFFF).toString(16).padStart(6, '0') +
+        if (alpha == 255) "" else alpha.toString(16).padStart(2, '0')).uppercase()
+}
 
 private val themeColorGroups = listOf(
     "图表" to listOf(ThemeColor.CHART, ThemeColor.GRID, ThemeColor.RISE, ThemeColor.FALL),
@@ -252,15 +258,17 @@ private fun ThemePreview(palette: TradingPalette, compact: Boolean, modifier: Mo
 }
 
 @Composable
-internal fun ColorPicker(title: String, initial: Color, onDismiss: () -> Unit, onColor: (Color) -> Unit) {
+internal fun ColorPicker(title: String, initial: Color, onDismiss: () -> Unit, showAlpha: Boolean = true, onColor: (Color) -> Unit) {
     var red by remember { mutableStateOf(initial.red * 255) }
     var green by remember { mutableStateOf(initial.green * 255) }
     var blue by remember { mutableStateOf(initial.blue * 255) }
-    val selected = Color(red.toInt(), green.toInt(), blue.toInt())
+    var alpha by remember { mutableFloatStateOf(initial.alpha) }
+    val selected = Color(red.toInt(), green.toInt(), blue.toInt()).copy(alpha = alpha)
     AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.fillMaxWidth().height(56.dp).background(selected, MaterialTheme.shapes.medium))
             Text(colorHex(selected), style = MaterialTheme.typography.labelLarge)
+            if (showAlpha) TransparencySlider(alpha, "custom-color") { alpha = it }
             listOf("红" to red, "绿" to green, "蓝" to blue).forEachIndexed { index, (label, value) ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("$label ${value.toInt()}", Modifier.width(56.dp), style = MaterialTheme.typography.labelMedium)

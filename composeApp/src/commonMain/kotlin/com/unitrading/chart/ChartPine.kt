@@ -325,29 +325,29 @@ internal fun PineResult.withOutputStyles(styles: Map<Int, PineOutputStyle>): Pin
     return copy(
         drawings = if (lines == null && boxes == null) drawings else drawings.map { item ->
             when {
-                item is PineDrawing.Line && lines != null -> item.copy(color = item.color?.withPineRgb(lines.rgb),
+                item is PineDrawing.Line && lines != null -> item.copy(color = item.color?.withPineRgb(lines.rgb, lines.opacity),
                     width = lines.width?.toFloat() ?: item.width, pattern = lines.stroke(item.pattern))
-                item is PineDrawing.Polyline && lines != null -> item.copy(color = item.color?.withPineRgb(lines.rgb),
+                item is PineDrawing.Polyline && lines != null -> item.copy(color = item.color?.withPineRgb(lines.rgb, lines.opacity),
                     width = lines.width?.toFloat() ?: item.width, pattern = lines.stroke(item.pattern))
-                item is PineDrawing.Box && boxes != null -> item.copy(border = item.border?.withPineRgb(boxes.rgb),
+                item is PineDrawing.Box && boxes != null -> item.copy(border = item.border?.withPineRgb(boxes.rgb, boxes.opacity),
                     borderWidth = boxes.width?.toFloat() ?: item.borderWidth, borderPattern = boxes.stroke(item.borderPattern))
                 else -> item
             }
         },
         candlePlots = candlePlots.map { bar ->
             val style = styles[bar.id] ?: return@map bar
-            if (!bar.editable || !bar.displayed) bar else bar.copy(overrideRgb = style.rgb, strokeWidth = style.width?.toFloat())
+            if (!bar.editable || !bar.displayed) bar else bar.copy(overrideRgb = style.rgb, overrideOpacity = style.opacity, strokeWidth = style.width?.toFloat())
         },
         plots = plots.map { plot ->
             val style = styles[plot.id] ?: return@map plot
             if (!plot.editable || !plot.displayed) return@map plot
-            plot.copy(overrideRgb = style.rgb, width = style.width?.toFloat() ?: plot.width,
+            plot.copy(overrideRgb = style.rgb, overrideOpacity = style.opacity, width = style.width?.toFloat() ?: plot.width,
                 columnFraction = style.width?.let { it / 5f } ?: plot.columnFraction, pattern = style.stroke(plot.pattern))
         },
         levels = levels.map { level ->
             val style = styles[level.id] ?: return@map level
             if (!level.editable || !level.displayed) return@map level
-            level.copy(color = level.color?.withPineRgb(style.rgb), width = style.width?.toFloat() ?: level.width,
+            level.copy(color = level.color?.withPineRgb(style.rgb, style.opacity), width = style.width?.toFloat() ?: level.width,
                 pattern = style.stroke(level.pattern))
         },
     )

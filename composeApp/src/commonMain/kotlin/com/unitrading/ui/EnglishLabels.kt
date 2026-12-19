@@ -107,7 +107,9 @@ private fun populate(addLabels: (String) -> Unit) {
 系统或编辑快捷键|System or editing shortcut
 按下组合键，Esc 取消，Backspace 清除。|Press a shortcut. Esc cancels and Backspace clears it.
 预设数量必须大于零，最多两位小数。|Enter a positive quantity with up to two decimal places.
-快捷键已关闭。保存后可在交易设置中开启。|Hotkeys are off. Enable them in Trading after saving.
+键盘下单已关闭。回放快进可单独开启。|Trading hotkeys are off. Replay fast-forward can be enabled separately.
+回放 · 按住快进|Replay · Hold to fast-forward
+短按前进一步，长按连续快进，松开停止。|Tap to step once. Hold to fast-forward and release to stop.
 仅图表获得焦点时响应。点击按键可重新绑定。|Hotkeys work on a focused chart. Click a key to change it.
 按下单面板的数量市价买入当前合约。|Buy the current contract at market using the order panel quantity.
 按下单面板的数量市价卖出当前合约。|Sell the current contract at market using the order panel quantity.
@@ -578,6 +580,21 @@ s/步|s/step
 停靠下单栏|Docked panel
 停靠回放控制栏|Dock controls
 允许|Allowed
+自定义时段|Custom session
+时段开始 HH:mm|Start HH:mm
+时段结束 HH:mm|End HH:mm
+RTH 使用自定义时段，时段外自动快进并继续撮合和风控|RTH uses your custom hours. Outside them, replay fast-forwards with fills and risk checks active.
+结束时间早于开始时间时跨午夜。回放中修改显示时区不会改变时段。|An earlier end time crosses midnight. Changing the display time zone does not move the session.
+请用 HH:mm 输入两个不同的时段时间|Enter two different times in HH:mm format
+跳转日期|Jump to date
+跳转日期（只能向后）|Jump to date (forward only)
+正在快进|Fast-forwarding
+停止快进|Stop fast-forward
+已处理至|Processed through
+持续执行撮合和风控|Orders and risk rules remain active
+当前不在自定义时段内|Outside the custom session
+请先推进一根 K 线再下单|Advance one bar before placing an order
+已到回放末尾，没有后续可用的时段数据|End of replay. No further session data is available.
 允许持仓过夜|Allow overnight positions
 先撤会开仓、加仓或反手的挂单|Cancel entry, add and reversal orders first
 克隆|Clone
@@ -616,6 +633,8 @@ s/步|s/step
 关闭分析|Close analytics
 关闭占用的程序后重试|Close other programs and retry
 关闭回放|Close replay
+关闭回放并退出 UniTrading？|Close replay and quit UniTrading?
+退出 UniTrading|Quit UniTrading
 关闭回放后清除|Cleared on close
 关闭图表布局|Close chart layout
 关闭并放弃本次下单|Close and discard draft
@@ -971,7 +990,7 @@ s/步|s/step
 风险 %|Risk %
 快速选择时间周期|Timeframe presets
 标签与线条|Labels and lines
-标签与线条颜色|Label and line colors
+标签与线条样式|Label and line styles
 参考价标签|Reference price label
 保存失败，请重试|Could not save. Try again.
 手动汇率|Manual FX rate
@@ -2817,6 +2836,24 @@ SL 盈亏|SL P/L
 选择品种|Select an instrument
 选择回放日期|Select replay dates
 选择回放记录|Select replay
+回放记录|Replay history
+全部删除|Delete all
+删除全部回放记录？|Delete all replays?
+将永久删除列表中的所有回放记录，包括临时记录。不会清除行情缓存或当前模拟持仓。|All listed replays, including temporary records, will be permanently deleted. Cached market data and current simulated positions will be kept.
+临时|Temporary
+已添加成交量。|Volume added.
+透明度|Transparency
+导入或导出图表设置|Import or export chart settings
+导出当前图表|Export current chart
+导出模板|Export template
+导入模板|Import template
+文件包含当前主题、外观、周期及指标的 Pine 源码和参数，请仅与可信的人分享。|Files include your current theme, appearance, interval, Pine code and inputs. Only share with people you trust.
+应用导入的模板？|Apply imported template?
+将替换当前图表的指标、周期和外观，并应用全局主题。只导入可信来源的 Pine 脚本。|This replaces the current chart’s indicators, interval and appearance, and applies the global theme. Only import scripts you trust.
+无法读取模板，请检查文件格式和版本。|Cannot read this file. Check the template format and version.
+导出失败，请检查文件权限和剩余空间。|Export failed. Check permissions and free space.
+无法导出模板，请检查指标和 Pine 依赖。|Cannot export. Check your indicators and Pine dependencies.
+应用失败，请检查周期支持、Pine 依赖和本机存储。|Cannot apply. Check the interval, Pine dependencies and local storage.
 选择图片|Select image
 选择图表周期|Select interval
 选择子账户|Select subaccount

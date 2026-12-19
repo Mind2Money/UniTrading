@@ -36,7 +36,13 @@ internal fun ChartStyleMenu(style: ChartStyle, framed: Boolean, onStyle: (ChartS
             ActionIcon(ChartStyleIcons[style], "图表类型：${style.label}", "chart-style-menu", Modifier.size(32.dp),
                 tint = scheme.onSurfaceVariant, iconSize = 20.dp) { open = true }
         }
-        DropdownMenu(open, { open = false }, Modifier.widthIn(min = 170.dp)) {
+        if (!framed && open) {
+            PhoneChartWheel(style, ChartStyle.entries, "phone-style-wheel", { it.label },
+                dismiss = { open = false }, icon = { ChartStyleIcons[it] }) {
+                open = false
+                onStyle(it)
+            }
+        } else if (framed) DropdownMenu(open, { open = false }, Modifier.widthIn(min = 170.dp)) {
             ChartStyle.entries.forEach { choice ->
                 DropdownMenuItem(
                     text = { Text(choice.label) },

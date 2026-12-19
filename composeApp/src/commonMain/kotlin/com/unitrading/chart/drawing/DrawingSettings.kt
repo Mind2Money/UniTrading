@@ -240,7 +240,7 @@ private fun StyleTab(d: Drawing, change: (Drawing) -> Unit) {
                     }
                 }
                 d.style.fill?.let { fill ->
-                    ChartColorButton("填充颜色", fill, "settings-fill", showHex = true) { style { copy(fill = it) } }
+                    ChartColorButton("填充颜色", fill, "settings-fill", showHex = true, showAlpha = false) { style { copy(fill = it) } }
                 }
             }
             if (d.style.fill != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

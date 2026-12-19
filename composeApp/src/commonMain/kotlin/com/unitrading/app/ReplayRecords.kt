@@ -39,11 +39,17 @@ internal class ReplayRecords(private val store: SnapshotStore) {
         store.write(KEY, Json.encodeToString(rows))
     }
 
-    fun delete(id: String) {
-        val rows = list().filterNot { it.id == id }
-        store.write(KEY, Json.encodeToString(rows))
-        val legacy = store.read(LEGACY_KEY)?.let { Json.decodeFromString<List<ReplayRecord>>(it) }
-        if (legacy != null) store.write(LEGACY_KEY, Json.encodeToString(legacy.filterNot { it.id == id }))
+    fun delete(id: String) = deleteAll(setOf(id))
+
+    /** Only remove the confirmed snapshot. Stage the legacy rows before clearing their old key. */
+    fun deleteAll(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val all = list()
+        if (store.read(LEGACY_KEY)?.let { Json.decodeFromString<List<ReplayRecord>>(it).isNotEmpty() } == true) {
+            store.write(KEY, Json.encodeToString(all))
+            store.write(LEGACY_KEY, "[]")
+        }
+        store.write(KEY, Json.encodeToString(all.filterNot { it.id in ids }))
     }
 
     companion object {

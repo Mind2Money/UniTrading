@@ -65,9 +65,6 @@ internal fun pineInputRows(specs: List<PineInputSpec>, styleOnly: Boolean): Map<
         rows
     }.filterValues { it.isNotEmpty() }
 
-private fun withPineAlpha(rgb: String, old: String) =
-    if (old.matches(Regex("#[0-9a-fA-F]{8}"))) rgb + old.takeLast(2) else rgb
-
 @Composable
 internal fun PineColorInput(spec: PineInputSpec, label: String, value: String, tag: String, enabled: Boolean,
     modifier: Modifier, onChange: (String) -> Unit, onHelp: (PineInputSpec) -> Unit) {
@@ -77,7 +74,7 @@ internal fun PineColorInput(spec: PineInputSpec, label: String, value: String, t
         InputHelp(spec, onHelp)
         IndicatorValueField(value, onChange, label, Modifier.width(112.dp).testTag(tag),
             enabled = enabled, invalid = spec.parse(value) == null)
-        ChartColorButton("颜色 $label", value, "pick-$tag", enabled) { onChange(withPineAlpha(it, value)) }
+        ChartColorButton("颜色 $label", value, "pick-$tag", enabled) { onChange(it) }
     }
 }
 
@@ -150,7 +147,7 @@ private fun PineLevelCell(
         if (color != null) {
             val canPick = enabled && color.enabled(inputs)
             ChartColorButton("颜色 " + level.label, value(color), "pick-" + tag(color), canPick) { rgb ->
-                onChange(color, withPineAlpha(rgb, value(color)))
+                onChange(color, rgb)
             }
         }
         InputHelp(listOfNotNull(toggle, number, color).firstOrNull { it.tooltip.isNotBlank() }, onHelp)

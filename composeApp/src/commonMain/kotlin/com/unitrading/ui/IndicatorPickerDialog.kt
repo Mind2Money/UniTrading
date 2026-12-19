@@ -35,6 +35,8 @@ import com.unitrading.app.IndicatorLibrary
 import com.unitrading.app.IndicatorSettings
 import com.unitrading.app.PineIndicatorPack
 import com.unitrading.chart.IndicatorConfig
+import com.unitrading.chart.IndicatorKind
+import com.unitrading.app.newIndicatorId
 import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
 import com.unitrading.chart.pine.PineException
@@ -190,6 +192,10 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                             }
                             key(section) {
                                 val search = query.trim()
+                                val volumeFavorite = IndicatorKind.VOLUME in shelf.favorites
+                                val showVolume = (section == IndicatorSection.BUILT_IN ||
+                                    section == IndicatorSection.FAVORITES && volumeFavorite) &&
+                                    listOf("成交量", "Volume", "VOL").any { it.contains(search, ignoreCase = true) }
                                 val scripts = shelf.scripts.filter {
                                     (section == IndicatorSection.PINE || section == IndicatorSection.FAVORITES && it.favorite) &&
                                         it.title.contains(search, ignoreCase = true)
@@ -259,13 +265,22 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                 style = MaterialTheme.typography.bodyMedium)
                                         }
                                     }
+                                    if (showVolume) item(key = "native-volume") {
+                                        IndicatorPickerRow("成交量", volumeFavorite, "favorite-volume", "add-volume",
+                                            canAdd = !working && !chartFull, canFavorite = !working,
+                                            onFavorite = { perform { if (library.toggleVolumeFavorite()) null else "收藏保存失败，请重试。" } },
+                                            onAdd = { perform("已添加成交量。") {
+                                                if (controller.update { it + IndicatorConfig(newIndicatorId(), IndicatorKind.VOLUME, volumeOnPrice = true) })
+                                                    null else controller.error.value ?: "添加指标失败。"
+                                            } })
+                                    }
                                     if (!editingLibrary) {
                                         val catalog = bundledCatalog
                                         val failure = catalog?.exceptionOrNull()
                                         val emptyMessage = when {
                                             failure != null -> failure.message
                                             catalog == null -> "正在加载指标…"
-                                            scripts.isNotEmpty() || bundled.isNotEmpty() -> null
+                                            showVolume || scripts.isNotEmpty() || bundled.isNotEmpty() -> null
                                             search.isNotEmpty() -> "没有匹配的指标"
                                             section == IndicatorSection.FAVORITES -> "尚未收藏指标"
                                             section == IndicatorSection.BUILT_IN -> "暂无内置指标"

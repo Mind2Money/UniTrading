@@ -66,6 +66,7 @@ private data class StoredIndicatorConfig(
     val pineSource: String? = null,
     val visibility: IndicatorVisibility = IndicatorVisibility(),
     val pineStyles: Map<Int, PineOutputStyle> = emptyMap(),
+    val volumeOnPrice: Boolean = false,
 )
 
 internal object IndicatorConfigSerializer : KSerializer<IndicatorConfig> {
@@ -74,7 +75,7 @@ internal object IndicatorConfigSerializer : KSerializer<IndicatorConfig> {
     override fun serialize(encoder: Encoder, value: IndicatorConfig) {
         val source = value.pineSource?.let { sourceWithPineInputs(it, value.pineInputs) }
         val stored = StoredIndicatorConfig(value.id, value.kind, value.params, value.colors, value.visible,
-            value.referenceLevels, value.referenceColors, value.lineStyles, source, value.visibility, value.pineStyles)
+            value.referenceLevels, value.referenceColors, value.lineStyles, source, value.visibility, value.pineStyles, value.volumeOnPrice)
         encoder.encodeSerializableValue(StoredIndicatorConfig.serializer(), stored)
     }
 
@@ -83,6 +84,6 @@ internal object IndicatorConfigSerializer : KSerializer<IndicatorConfig> {
         val (source, inputs) = if (stored.kind == IndicatorKind.PINE) sourceAndPineInputs(stored.pineSource)
             else stored.pineSource to emptyMap()
         return IndicatorConfig(stored.id, stored.kind, stored.params, stored.colors, stored.visible,
-            stored.referenceLevels, stored.referenceColors, stored.lineStyles, source, inputs, stored.visibility, stored.pineStyles)
+            stored.referenceLevels, stored.referenceColors, stored.lineStyles, source, inputs, stored.visibility, stored.pineStyles, stored.volumeOnPrice)
     }
 }

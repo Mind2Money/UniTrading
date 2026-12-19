@@ -109,7 +109,7 @@ fun themePalette(settings: com.unitrading.app.ThemeSettings, systemDark: Boolean
         val fallback = when (role) { RISE -> PROFIT; FALL -> LOSS; UP_BORDER, UP_WICK -> UP; DOWN_BORDER, DOWN_WICK -> DOWN; else -> role }
         val useSavedFallback = role !in setOf(RISE, FALL) && !(settings.independentCandleParts && role in setOf(UP_BORDER, DOWN_BORDER, UP_WICK, DOWN_WICK))
         val hex = settings.colors[role.name] ?: if (useSavedFallback) settings.colors[fallback.name] else null
-        return hex?.removePrefix("#")?.toLongOrNull(16)?.let { Color(0xFF000000L or it) } ?: Color(base.roles.getValue(fallback))
+        return com.unitrading.chart.parseHexColor(hex) ?: Color(base.roles.getValue(fallback))
     }
     val key = color(ACCENT)
     val accent = key.atTone(base.accentTone).readableOn(color(SURFACE))

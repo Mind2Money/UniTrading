@@ -90,8 +90,8 @@ class NotificationUiTest {
         assertEquals(before, chartBounds())
         val overlay = compose.onNodeWithTag("trade-notice-card").fetchSemanticsNode().boundsInRoot
         val host = compose.onNodeWithTag("notification-test-host").fetchSemanticsNode().boundsInRoot
-        assertEquals(host.center.x, overlay.center.x, 2f)
-        assertEquals(host.center.y, overlay.center.y, 2f)
+        assertTrue(overlay.left >= host.left && overlay.left < host.left + host.width * .1f)
+        assertTrue(overlay.bottom <= host.bottom && overlay.bottom > host.bottom - host.height * .15f)
         val toolbar = compose.onNodeWithTag("app-toolbar").fetchSemanticsNode().boundsInRoot
         assertTrue(overlay.top > toolbar.bottom)
         capture("desktop-floating-notice")

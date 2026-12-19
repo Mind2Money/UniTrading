@@ -1,5 +1,61 @@
 # Unreleased
 
+## 简体中文
+
+- 手机图表周期和图表类型支持滚轮选择，价格轴菜单与指标面板更紧凑。工具栏警报移到指标之后。Windows 独立扩展统一布局按钮样式，布局操作弹窗在交易窗口居中。
+
+- 新增独立的 Windows 社区账户与云布局 v5 测试扩展及配套服务端源码。扩展需单独构建，默认安装包暂不包含。
+
+- 在「标签与线条样式」里，可分别为最新价格线和卖价线选择实线、虚线或点线，线宽保持不变。
+
+- 回放周期按钮获得焦点后，按空格仍然单步前进，不再弹出周期菜单。回放标签去掉外框。
+- 创建回放时选择自定义时段，RTH 默认使用所选时间和时区，支持跨午夜。切换到 ETH 可查看完整行情。
+
+- 所有图表标签都显示关闭按钮。主窗口只剩一个图表时按钮禁用，仍可弹出。拖动排序后也可关闭最初的标签。
+- 回放弹窗统一使用主题配色和紧凑布局，工具栏突出播放和跳转日期操作。
+
+- 回放手动跳转和自动跨时段后只定位一次，可立即拖动查看历史、滚轮缩放。图表全屏按钮配色跟随工具栏主题。
+- 可在「设置 → 交易 → 自定义快捷键」单独开启「回放 · 按住快进」并改键。默认关闭，开启后短按空格走一步，长按连续推进，松开停止。
+
+- 回放可跳到后续日期，也可按回放时区选择每日时段。快进逐根处理撮合和风控，跳转后图表自动定位到时段起点。时钟和关闭操作移入侧栏，收起侧栏后显示在图表工具栏。
+- 弹出最后一个图表标签时，主窗口自动保留一份相同布局的副本。
+
+- 回放标签可弹出和收回。回放记录列表显示状态、盈亏和备注，支持确认后全部删除。回放不再提供警报，实时行情警报保持独立运行。
+- 内置指标新增成交量，按可见范围在主图底部显示。普通桌面操作提示移到左下角，错误提示保留原位置。
+- 图表模板支持跨设备文件导入和导出，包含主题、图表外观、周期、指标、Pine 源码和参数。文件不包含账户、订单或绘图。请仅与可信的人分享源码。
+- 颜色选择器支持透明度，并保留旧版配色。
+- 桌面端在「创建回放」弹窗加载完成后打开带「回放」标识和品种名称的标签页。切回行情会暂停回放并保留模拟仓位、挂单和进度。关闭已开始的回放或退出软件前会先询问。
+
+- 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
+
+## English
+
+- Phones use wheels for intervals and chart styles, with more compact price scale and indicator panels. Toolbar alerts follow indicators. The Windows extension matches toolbar colors and centers layout prompts on the trading window.
+
+- Added source for the experimental Windows community accounts and cloud layouts v5 extension and its server. The extension requires a separate build and is excluded from default packages.
+
+- Choose solid, dashed or dotted lines independently for the last price and ask in Label and line styles. Line widths stay unchanged.
+
+- Space steps the replay without reopening the interval menu when its button has focus. Removed the replay tab border.
+- Custom replay hours now define RTH in the selected time zone, including overnight sessions. Switch to ETH to see all bars.
+
+- Every chart tab has a close button, including the original tab after reordering. The last docked chart can still be detached, but its close button is disabled.
+- Replay dialogs share a compact themed layout. The toolbar highlights playback and adds a calendar icon for date jumps.
+
+- Manual and automatic replay jumps position the chart once. Pan and zoom immediately after landing. The fullscreen button follows the toolbar theme.
+- Enable or rebind Hold to fast-forward in trading shortcut settings independently of order hotkeys. It defaults to off. Tap Space to step once, hold to advance continuously and release to stop.
+
+- Jump forward by date or select a daily replay session. Fast-forward processes fills and risk rules bar by bar, then refocuses each chart at the session start. The clock and close action move to the chart toolbar when the sidebar is hidden.
+- Detaching the last chart tab leaves a copy of its layout in the main window.
+
+- Detach and dock a replay tab. Review status, P&L and notes in the saved replay list, or delete all records after confirmation. Alerts are removed from replay. Live alerts continue independently.
+- Add built-in volume bars along the bottom of the price chart. Desktop receipts move to the lower left while errors keep their previous position.
+- Transfer chart templates between devices with themes, chart appearance, intervals, indicators, Pine source and inputs. Files exclude accounts, orders and drawings. Share scripts only with trusted recipients.
+- Color pickers support transparency and preserve existing colors.
+- Desktop replay now opens in a dedicated tab with a Replay badge and the active symbol after setup. Switching to a live chart pauses playback and keeps the simulated positions, orders and clock. Closing a started replay or quitting the app prompts for confirmation.
+
+- Fixed multi-product replay getting stuck at the end of the first day after switching to regular trading hours (RTH). The shared clock skips overnight gaps and scheduled closures. RTH candles and simulated fills stop at each product’s scheduled early close.
+
 # v1.9.5
 
 ## 简体中文

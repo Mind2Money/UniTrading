@@ -25,11 +25,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.ChartTemplate
 import com.unitrading.app.ChartTemplateController
+import com.unitrading.app.ChartTemplateFile
+import com.unitrading.app.ChartTransfer
+import com.unitrading.ui.rememberTemplateFiles
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 @Composable
 internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicators: List<IndicatorConfig>, axis: PriceAxisSettings,
-    onApply: (ChartTemplate) -> Unit, onDismiss: () -> Unit, phone: Boolean = false) {
+    onApply: (ChartTemplate) -> Unit, onDismiss: () -> Unit, phone: Boolean = false, transfer: ChartTransfer? = null) {
     val templates by controller.templates.collectAsState()
     val error by controller.error.collectAsState()
     val scope = rememberCoroutineScope()
@@ -37,6 +42,27 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
     var busy by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<String?>(null) }
     var replacing by remember { mutableStateOf(false) }
+    var review by remember { mutableStateOf<ChartTemplateFile?>(null) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    val files = if (transfer != null) rememberTemplateFiles(onRead = { result ->
+        busy = true
+        scope.launch {
+            try {
+                review = withContext(Dispatchers.Default) { ChartTemplateFile.decode(result.getOrThrow()) }
+            } catch (_: Exception) { failure = "无法读取模板，请检查文件格式和版本。" }
+            finally { busy = false }
+        }
+    }, onWrite = { if (it.isFailure) failure = "导出失败，请检查文件权限和剩余空间。" }) else null
+    fun export(snapshot: ChartTemplate) {
+        if (transfer == null || files == null) return
+        busy = true
+        failure = null
+        scope.launch {
+            try { files.write(transfer.export(snapshot)) }
+            catch (_: Exception) { failure = "无法导出模板，请检查指标和 Pine 依赖。" }
+            finally { busy = false }
+        }
+    }
     val existing = templates.firstOrNull { it.name == name.trim() }
     fun dismiss() { if (!busy) onDismiss() }
     fun save() {
@@ -84,6 +110,18 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
                         }
                         Text(when { existing == null -> "保存"; replacing -> "确认覆盖"; else -> "覆盖" })
                     }
+                }
+                if (files != null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton({ export(ChartTemplate(name.trim().ifBlank { "UniTrading" }, indicators, axis)) },
+                            Modifier.weight(1f).testTag("chart-template-export"), enabled = !busy,
+                            shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(6.dp)) { Text("导出当前图表") }
+                        OutlinedButton({ failure = null; files.read() }, Modifier.weight(1f).testTag("chart-template-import"),
+                            enabled = !busy, shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(6.dp)) { Text("导入模板") }
+                    }
+                    Text("文件包含当前主题、外观、周期及指标的 Pine 源码和参数，请仅与可信的人分享。",
+                        style = type.bodySmall, color = colors.Muted)
+                    failure?.let { Text(it, style = type.bodySmall, color = colors.Loss) }
                 }
                 if (replacing && existing != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -138,6 +176,8 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
                                     TextButton({ delete(template) }, Modifier.testTag("chart-template-confirm-delete"), enabled = !busy,
                                         contentPadding = PaddingValues(horizontal = 6.dp)) { Text("删除", color = colors.Loss) }
                                 } else {
+                                    if (files != null) ActionIcon(AppIcons.Download, "导出模板", "chart-template-export-" + template.name,
+                                        Modifier.size(if (phone) 40.dp else 34.dp), enabled = !busy, iconSize = 18.dp, tint = colors.Muted) { export(template) }
                                     FilledTonalButton({ onApply(template); onDismiss() }, Modifier.testTag("chart-template-apply-" + template.name),
                                         enabled = !busy, shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 12.dp),
                                         colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.Selection, contentColor = colors.Accent)) { Text("应用") }
@@ -150,6 +190,25 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
                 }
             }
         }
+    }
+    if (transfer != null) review?.let { file ->
+        AlertDialog(onDismissRequest = { if (!busy) review = null },
+            title = { Text("应用导入的模板？") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                androidx.compose.material3.Text(file.template.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val interval = file.rangeTicks?.let { "Range $it" } ?: com.unitrading.broker.Timeframe.ofSeconds(file.seconds).label
+                androidx.compose.material3.Text(interval + "  ·  " + LocalLanguage.current.render("指标") + " × " + file.template.indicators.size)
+                Text("将替换当前图表的指标、周期和外观，并应用全局主题。只导入可信来源的 Pine 脚本。")
+            } },
+            confirmButton = { Button({
+                busy = true
+                scope.launch {
+                    try { transfer.apply(file); onDismiss() }
+                    catch (_: Exception) { failure = "应用失败，请检查周期支持、Pine 依赖和本机存储。" }
+                    finally { busy = false; review = null }
+                }
+            }, Modifier.testTag("chart-template-import-confirm"), enabled = !busy) { Text("应用") } },
+            dismissButton = { TextButton({ review = null }, enabled = !busy) { Text("取消") } })
     }
 }
 
