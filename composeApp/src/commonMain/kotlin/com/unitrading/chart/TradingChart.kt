@@ -803,7 +803,7 @@ fun TradingChart(
     // Phones pin one toolbar row above the chart in every mode; wider layouts float the full toolbar over the plot.
     val toolbar: @Composable (Modifier) -> Unit = { m ->
         ChartToolbar(instrument, pickable, onSymbol, timeframe, onTimeframe, intervals, layers, indicatorToggle, m, compact, chrome.toolbarEnd,
-            onAlerts = chrome.onAlerts,
+            onAlerts = chrome.onAlerts, phoneWheel = chrome.phoneContextMenu,
             chartStyleControl = {
                 chrome.onChartStyle?.let { onStyle ->
                     ChartStyleMenu(chrome.chartStyle, framed = !chrome.phoneContextMenu, onStyle = onStyle)
@@ -1446,11 +1446,13 @@ fun TradingChart(
                         drawPineBackground(pane.result, pane.local(range), left, right, top, plotBottom, step) { barX(it + pane.offset) }
                     }
                     if (watermark != null) {
-                        val style = TextStyle(color = colors.Muted.copy(alpha = .12f), fontSize = 40.sp)
+                        val watermarkSp = if (chrome.phoneContextMenu) 26f else 40f
+                        val style = TextStyle(color = colors.Muted.copy(alpha = .12f), fontSize = watermarkSp.sp)
                         val full = textMeasurer.measure(watermark, style, softWrap = false, maxLines = 1)
-                        val width = (plotWidth - 16.dp.toPx()).coerceAtLeast(1f)
+                        val available = if (chrome.phoneContextMenu) plotWidth * .72f else plotWidth
+                        val width = (available - 16.dp.toPx()).coerceAtLeast(1f)
                         val mark = if (full.size.width <= width) full else textMeasurer.measure(watermark,
-                            style.copy(fontSize = (40f * width / full.size.width).coerceAtLeast(8f).sp), softWrap = false, maxLines = 1)
+                            style.copy(fontSize = (watermarkSp * width / full.size.width).coerceAtLeast(8f).sp), softWrap = false, maxLines = 1)
                         drawText(mark, topLeft = Offset((left + right - mark.size.width) / 2f, (top + plotBottom - mark.size.height) / 2f))
                     }
                     if (activeDraft != null && draftEntry != null) {

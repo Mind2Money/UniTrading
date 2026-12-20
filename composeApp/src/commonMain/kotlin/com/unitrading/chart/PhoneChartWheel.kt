@@ -2,79 +2,132 @@ package com.unitrading.chart
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.unit.*
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.graphics.vector.ImageVector
-import com.unitrading.ui.LocalizedIcon as Icon
 import com.unitrading.ui.LocalizedText as Text
-import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable
-internal fun <T : Any> PhoneChartWheel(current: T, frames: List<T>, tag: String, label: (T) -> String,
-    dismiss: () -> Unit, more: (() -> Unit)? = null, icon: ((T) -> ImageVector)? = null, choose: (T) -> Unit) {
-    Dialog(onDismissRequest = dismiss) {
-        Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surface) {
-            BoxWithConstraints(Modifier.widthIn(max = 320.dp).padding(12.dp)) {
-                val rows = if (maxHeight < 348.dp) 3 else 5
-                val row = minOf(48.dp, (maxHeight - 60.dp).coerceAtLeast(90.dp) / rows.toFloat())
-                val initial = frames.indexOf(current).coerceAtLeast(0)
-                val state = rememberLazyListState(initial)
-                val scope = rememberCoroutineScope()
-                val center by remember(state, initial, frames) {
-                    derivedStateOf {
-                        val info = state.layoutInfo
-                        val mid = (info.viewportStartOffset + info.viewportEndOffset) / 2
-                        info.visibleItemsInfo.minByOrNull { abs(it.offset + it.size / 2 - mid) }?.index ?: initial
+private object ChartWheelCenter : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize,
+        layoutDirection: LayoutDirection, popupContentSize: IntSize) =
+        IntOffset((windowSize.width - popupContentSize.width) / 2, (windowSize.height - popupContentSize.height) / 2)
+}
+
+/** Track a single vertical gesture. The horizontal toolbar owns horizontal drags.
+ * A cancelled pointer, second finger or disposed control never commits a preview. */
+private fun Modifier.rollChartOptions(
+    start: Int, last: Int, step: Float, preview: (Float?) -> Unit, choose: (Int) -> Unit,
+) = pointerInput(start, last, step) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val slop = viewConfiguration.touchSlop
+        var dragging = false
+        var cursor = start.toFloat()
+        try {
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.singleOrNull() ?: break
+                if (change.id != down.id || change.isConsumed) break
+                if (!change.pressed) {
+                    if (dragging) {
+                        change.consume()
+                        choose(cursor.roundToInt())
                     }
+                    break
                 }
-                Column {
-                    Box(Modifier.fillMaxWidth().height(row * rows.toFloat()), contentAlignment = Alignment.Center) {
-                        Box(Modifier.fillMaxWidth().height(row).background(
-                            MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.medium))
-                        LazyColumn(state = state, flingBehavior = rememberSnapFlingBehavior(state),
-                            contentPadding = PaddingValues(vertical = row * (rows / 2).toFloat()),
-                            modifier = Modifier.fillMaxSize().testTag(tag)) {
-                            itemsIndexed(frames) { index, frame ->
-                                val distance = abs(index - center)
-                                Box(Modifier.fillMaxWidth().height(row).semantics { selected = distance == 0 }
-                                    .testTag(tag + "-" + index).clickable {
-                                        if (distance == 0 && !state.isScrollInProgress) choose(frame)
-                                        else scope.launch { state.animateScrollToItem(index) }
-                                    }, contentAlignment = Alignment.Center) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (icon != null) Icon(icon(frame), null, Modifier.size(18.dp))
-                                        Text(label(frame), maxLines = 1,
-                                        style = if (distance == 0) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = when (distance) {
-                                            0 -> 1f
-                                            1 -> .52f
-                                            else -> .24f
-                                        }))
-                                    }
-                                }
+                val delta = change.position - down.position
+                if (!dragging) {
+                    if (maxOf(abs(delta.x), abs(delta.y)) <= slop) continue
+                    if (abs(delta.x) >= abs(delta.y)) break
+                    dragging = true
+                    cursor -= delta.y / step
+                } else {
+                    cursor -= (change.position.y - change.previousPosition.y) / step
+                }
+                change.consume()
+                cursor = cursor.coerceIn(0f, last.toFloat())
+                preview(cursor)
+            }
+        } finally {
+            if (dragging) preview(null)
+        }
+    }
+}
+
+/** One gesture recognizer for the two phone toolbar selectors. Only the final
+ * release or an explicit tap on a row changes the chart. */
+@Composable
+internal fun <T : Any> PhoneChartWheel(
+    entries: List<T>, initial: Int, tag: String, label: (T) -> String, description: String,
+    modifier: Modifier, icon: ((T) -> ImageVector)? = null, choose: (T) -> Unit,
+    button: @Composable BoxScope.(Float?) -> Unit,
+) = key(initial, entries) {
+    var open by remember { mutableStateOf(false) }
+    var position by remember { mutableStateOf<Float?>(null) }
+    val row = with(LocalDensity.current) { maxOf(if (open) 40.dp else 22.dp, 19.sp.toDp()) }
+    val step = with(LocalDensity.current) { row.toPx() }
+    val onSelect by rememberUpdatedState(choose)
+    fun close() { open = false; position = null }
+    fun finish(index: Int) {
+        close()
+        onSelect(entries[index])
+    }
+    val gesture = Modifier.rollChartOptions(initial, entries.lastIndex, step, { position = it }, ::finish)
+    Box(modifier.semantics { contentDescription = description }.clickable(role = Role.Button) { open = true }
+        .then(gesture).clipToBounds(), contentAlignment = Alignment.Center) {
+        button(position)
+    }
+    if (open || position != null) {
+        Popup(popupPositionProvider = ChartWheelCenter, onDismissRequest = ::close,
+            properties = PopupProperties(focusable = open, dismissOnClickOutside = open, dismissOnBackPress = open)) {
+            Surface(Modifier.width(184.dp).testTag(tag), shape = RoundedCornerShape(12.dp),
+                color = Color(0xE6202022), shadowElevation = 5.dp) {
+                val cursor = position ?: initial.toFloat()
+                val nearest = cursor.roundToInt()
+                val rows = if (open) 5 else 7
+                Box(Modifier.fillMaxWidth().height(row * rows).clipToBounds()
+                    .then(if (open) gesture else Modifier), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(row)
+                        .background(Color.White.copy(alpha = .09f), RoundedCornerShape(7.dp)))
+                    for (i in maxOf(0, nearest - 4)..minOf(entries.lastIndex, nearest + 4)) {
+                        val distance = i - cursor
+                        if (abs(distance) >= (rows + 1) / 2f) continue
+                        key(i) {
+                            Row(Modifier.fillMaxWidth().height(row)
+                                .offset { IntOffset(0, (distance * step).roundToInt()) }
+                                .graphicsLayer { alpha = (1f - abs(distance) * .29f).coerceIn(.06f, 1f) }
+                                .testTag("$tag-$i")
+                                .semantics { selected = i == nearest }
+                                .then(if (open) Modifier.clickable { finish(i) } else Modifier)
+                                .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                                if (icon != null) Icon(icon(entries[i]), null, Modifier.size(17.dp), tint = Color.White)
+                                Text(label(entries[i]), maxLines = 1, color = Color.White, fontSize = 14.sp, lineHeight = 18.sp)
                             }
                         }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton(onClick = dismiss) { Text("取消") }
-                        if (more != null) TextButton(onClick = more) { Text("更多") }
-                        TextButton(enabled = !state.isScrollInProgress, onClick = { choose(frames[center]) }) { Text("确定") }
                     }
                 }
             }

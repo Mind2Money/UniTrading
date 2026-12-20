@@ -140,7 +140,14 @@ data class ChartPreferences(
     val axisColors: AxisColors = AxisColors(),
     val workspaceSync: Map<String, ChartSyncSettings> = emptyMap(),
     val replayTimeZone: ChartTimeZone? = null,
+    // JSON omits default values, so turning both options off must be distinguishable from a fresh chart.
+    val priceAxisConfigured: Boolean = false,
 ) {
+    internal fun axisForScreen(phone: Boolean, selected: PriceAxisSettings = priceAxis): PriceAxisSettings =
+        if (phone && !priceAxisConfigured && selected == PriceAxisSettings())
+            selected.copy(fitAllBars = true, chartOnly = true)
+        else selected
+
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession
     fun styleForChart(chartId: String): ChartStyle = chartStyles[chartId] ?: ChartStyle.CANDLES
     private val favoriteLengths: List<Int> get() = favoriteSeconds ?: favoriteMinutes.map(::minutes)
@@ -224,7 +231,7 @@ class ChartPreferencesController(private val store: SnapshotStore) {
 
     suspend fun apply(value: ChartPreferences): Boolean = saveMutex.withLock { persist(value) }
     internal suspend fun applyTemplate(file: ChartTemplateFile, chart: String): Boolean = saveMutex.withLock {
-        persist(file.merge(preferences.value, chart))
+        persist(file.merge(preferences.value, chart).copy(priceAxisConfigured = true))
     }
 
     /** Reserve a new drawing generation before reusing a closed workspace id. */
@@ -259,7 +266,9 @@ class ChartPreferencesController(private val store: SnapshotStore) {
     fun selectPriceAxis(value: PriceAxisSettings) { priceAxis.value = value }
     suspend fun savePriceAxis(): Boolean = saveMutex.withLock {
         val value = priceAxis.value
-        preferences.value.priceAxis == value || persist(preferences.value.copy(priceAxis = value))
+        val current = preferences.value
+        (current.priceAxisConfigured && current.priceAxis == value) ||
+            persist(current.copy(priceAxis = value, priceAxisConfigured = true))
     }
 
     suspend fun saveHistoryVisibility(): Boolean = saveMutex.withLock {

@@ -292,7 +292,7 @@ internal fun OrderSideButton(side: Side, price: String, selected: Boolean, modif
                 // A price must keep its fractional digits when the ticket is narrow.
                 androidx.compose.material3.Text(price, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     color = if (!desktopPanel) colors.Ink else if (side == Side.SELL) colors.DownText else colors.UpText,
-                    autoSize = if (largeText) TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = style.fontSize) else null)
+                    autoSize = if (largeText || LocalPhoneTicket.current) TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = style.fontSize) else null)
             }
         }
     }

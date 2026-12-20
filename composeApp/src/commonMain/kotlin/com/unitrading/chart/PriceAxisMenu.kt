@@ -7,8 +7,13 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.draw.clip
+import com.unitrading.ui.LocalPhonePanel
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import com.unitrading.app.AxisColors
@@ -115,12 +120,39 @@ internal fun PriceAxisMenu(
                 onChange(settings.copy(inverted = !settings.inverted))
             }
             ChartPopupDivider()
-            listOf(PriceScaleMode.REGULAR to "常规", PriceScaleMode.PERCENT to "百分比", PriceScaleMode.INDEXED to "指数化为 100",
-                PriceScaleMode.LOGARITHMIC to "对数").forEach { (mode, label) ->
-                ChartPopupItem(label, "axis-menu-" + mode.name, checked = settings.mode == mode,
-                    enabled = mode != PriceScaleMode.LOGARITHMIC || logarithmAvailable) {
-                    onChange(settings.copy(mode = mode))
-                    onDismiss()
+            val modes = listOf(PriceScaleMode.REGULAR to "常规", PriceScaleMode.PERCENT to "百分比",
+                PriceScaleMode.INDEXED to "指数化为 100", PriceScaleMode.LOGARITHMIC to "对数")
+            fun available(mode: PriceScaleMode) = mode != PriceScaleMode.LOGARITHMIC || logarithmAvailable
+            fun select(mode: PriceScaleMode) {
+                onChange(settings.copy(mode = mode))
+                onDismiss()
+            }
+            if (LocalPhonePanel.current) {
+                Column(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 6.dp, vertical = 2.dp)) {
+                    for (pair in modes.chunked(2)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for ((mode, label) in pair) {
+                                val active = mode == settings.mode
+                                val enabled = available(mode)
+                                Box(Modifier.weight(1f).heightIn(min = 40.dp).clip(MaterialTheme.shapes.small)
+                                    .background(if (active) TradingColors.Selection else TradingColors.Surface)
+                                    .testTag("axis-menu-" + mode.name)
+                                    .selectable(active, enabled, Role.RadioButton) { select(mode) }
+                                    .padding(horizontal = 3.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                    Text(label, style = MaterialTheme.typography.labelLarge, color = when {
+                                        !enabled -> TradingColors.Muted.copy(alpha = .55f)
+                                        active -> TradingColors.Accent
+                                        else -> TradingColors.Ink
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                modes.forEach { (mode, label) ->
+                    ChartPopupItem(label, "axis-menu-" + mode.name, checked = settings.mode == mode,
+                        enabled = available(mode)) { select(mode) }
                 }
             }
             ChartPopupDivider()

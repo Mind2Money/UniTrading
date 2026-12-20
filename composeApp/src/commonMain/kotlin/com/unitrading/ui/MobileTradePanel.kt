@@ -29,11 +29,36 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.unitrading.app.AccountBrackets
 import com.unitrading.broker.*
+
+internal val LocalPhoneTicket = staticCompositionLocalOf { false }
+
+/** Keep the sheet and dock on the same type scale. Do not shrink the touch
+ * targets, chart, system font scale or small validation and risk messages. */
+@Composable
+private fun MobileTicketTypography(content: @Composable () -> Unit) {
+    if (!LocalPhoneTicket.current) {
+        content()
+        return
+    }
+    val base = MaterialTheme.typography
+    val compact = remember(base) {
+        base.copy(
+            titleLarge = base.titleLarge.copy(fontSize = 17.sp, lineHeight = 22.sp),
+            titleMedium = base.titleMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
+            titleSmall = base.titleSmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+            bodyLarge = base.bodyLarge.copy(fontSize = 14.sp, lineHeight = 20.sp),
+            bodyMedium = base.bodyMedium.copy(fontSize = 13.sp, lineHeight = 18.sp),
+            labelLarge = base.labelLarge.copy(fontSize = 13.sp, lineHeight = 18.sp),
+        )
+    }
+    MaterialTheme(typography = compact, content = content)
+}
 
 internal enum class MobileOrderPanelState { CLOSED, EDITING, MINIMIZED }
 
@@ -95,9 +120,11 @@ internal fun MobileOrderSheet(
     // The chart always occupies the same composition slot, including when the sheet is closed.
     Box(modifier) {
         body()
-        MobileOrderSheetSurface(
-            instrument, quote, capabilities, draft, onDraft, panelState, onStateChange, onClose, onSubmit, canSubmit,
-            Modifier.matchParentSize(), busy, skipConfirmation, onHidden, brackets, calculatedLots, accountName, reduction, content)
+        MobileTicketTypography {
+            MobileOrderSheetSurface(
+                instrument, quote, capabilities, draft, onDraft, panelState, onStateChange, onClose, onSubmit, canSubmit,
+                Modifier.matchParentSize(), busy, skipConfirmation, onHidden, brackets, calculatedLots, accountName, reduction, content)
+        }
     }
 }
 
@@ -244,7 +271,7 @@ internal fun ColumnScope.MobileChartTab(
 ) {
     key(session) {
         val dock = remember(rail, phone, denseLandscape) { MobileChartDock(rail, phone, denseLandscape) }
-        content(dock)
+        CompositionLocalProvider(LocalPhoneTicket provides phone) { content(dock) }
     }
 }
 
@@ -325,7 +352,7 @@ internal fun MobileOrderDock(
     calculatedLots: Long? = null,
     reduction: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
-) {
+) = MobileTicketTypography {
     val language = LocalLanguage.current
     val colors = TradingColors
     val focus = LocalFocusManager.current

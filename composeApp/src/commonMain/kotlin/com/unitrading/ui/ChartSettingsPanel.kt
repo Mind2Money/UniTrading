@@ -38,12 +38,14 @@ internal fun ChartSettingsPanel(
     DesktopPanelTheme {
         BoxWithConstraints(Modifier.fillMaxSize().imePadding().padding(8.dp), contentAlignment = Alignment.Center) {
             val colors = TradingColors
-            val side = if (maxWidth < 500.dp) 12.dp else 20.dp
-            val height = minOf(820.dp, maxHeight * .97f)
-            Surface(Modifier.widthIn(max = width).fillMaxWidth().heightIn(max = height).testTag(tag),
+            val phone = LocalPhonePanel.current
+            val side = if (phone || maxWidth < 500.dp) 12.dp else 20.dp
+            val height = if (phone) (maxHeight * .72f).coerceIn(336.dp, 598.dp) else minOf(820.dp, maxHeight * .97f)
+            val bounds = if (phone) Modifier.widthIn(max = 448.dp).fillMaxWidth(.96f) else Modifier.widthIn(max = width).fillMaxWidth()
+            Surface(bounds.heightIn(max = height).testTag(tag),
                 shape = MaterialTheme.shapes.large, color = colors.Surface, border = BorderStroke(1.dp, colors.Border)) {
                 Column {
-                    Row(Modifier.fillMaxWidth().padding(start = side, end = 6.dp).heightIn(min = 56.dp),
+                    Row(Modifier.fillMaxWidth().padding(start = side, end = 6.dp).heightIn(min = if (phone) 46.dp else 56.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(32.dp).background(colors.Selection, MaterialTheme.shapes.small),
                             contentAlignment = Alignment.Center) {
@@ -54,7 +56,7 @@ internal fun ChartSettingsPanel(
                         ActionIcon(AppIcons.Close, "关闭设置", closeTag, enabled = enabled,
                             iconSize = 20.dp, tint = colors.Muted, onClick = onClose)
                     }
-                    if (tabs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = side).padding(bottom = 12.dp)
+                    if (tabs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = side).padding(bottom = if (phone) 6.dp else 12.dp)
                         .selectableGroup().background(colors.Shell, MaterialTheme.shapes.medium).padding(3.dp)) {
                         tabs.forEachIndexed { index, label ->
                             val active = selected == index
@@ -72,7 +74,7 @@ internal fun ChartSettingsPanel(
                     }
                     content(side)
                     DividerLine()
-                    Column(Modifier.fillMaxWidth().padding(horizontal = side, vertical = 8.dp),
+                    Column(Modifier.fillMaxWidth().padding(horizontal = side, vertical = if (phone) 4.dp else 8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) { footer() }
                 }
             }

@@ -225,7 +225,7 @@ private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, on
 }
 
 /** Toolbar name of an interval, short enough for a row of them on a phone: 15s, 5m, 4h, D, 2D. */
-private val Timeframe.shortLabel: String get() = when {
+internal val Timeframe.shortLabel: String get() = when {
     seconds == Timeframe.DAY -> "D"
     isDaily -> "${seconds / Timeframe.DAY}D"
     seconds % Timeframe.HOUR == 0 -> "${seconds / Timeframe.HOUR}h"
@@ -242,22 +242,10 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
     var expanded by remember { mutableStateOf(false) }
     var showRanges by remember { mutableStateOf(false) }
     val range = intervals.range
-    var wheel by remember { mutableStateOf(false) }
     Box(Modifier.guideAnchor(GuideTarget.INTERVAL)) {
         if (phoneWheel) {
             ToolbarPill(Modifier.height(32.dp).testTag("interval-menu")) {
-                PillSegment(range?.ticks?.let { "${it}r" } ?: timeframe.shortLabel, true,
-                    Modifier.semantics { contentDescription = language.render("选择图表周期") }) { wheel = true }
-            }
-            if (wheel) {
-                val choices = remember(intervals.custom, intervals.favorites, timeframe) {
-                    (Timeframe.presets + intervals.custom + intervals.favorites + timeframe).distinct().sortedBy { it.seconds }
-                }
-                PhoneChartWheel(timeframe, choices, "phone-interval-wheel", { it.label },
-                    dismiss = { wheel = false }, more = { wheel = false; showRanges = range?.ticks != null; expanded = true }) {
-                    wheel = false
-                    onTimeframe(it)
-                }
+                PhoneIntervalPicker(timeframe, range?.ticks, onTimeframe)
             }
         } else {
             ToolbarPill(Modifier.height(32.dp)) {
@@ -296,6 +284,7 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
                 }
             }
         }
+        if (phoneWheel) return@Box
         DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 220.dp)) {
             if (range != null) {
                 SegmentedChoice(listOf(false, true), showRanges, { if (it) "Range" else "时间" },

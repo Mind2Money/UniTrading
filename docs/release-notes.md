@@ -2,6 +2,10 @@
 
 ## 简体中文
 
+- 手机端按住加宽的周期按钮或 K 线样式按钮上下滑动即可预览，松手后切换。轻点可在图表中央滑选，周期仅提供预设的时间周期。
+- 缩小手机上滑和停靠下单面板中的报价、输入框及标题字号，保留数量调节和下单按钮的触控尺寸。
+- 手机端指标和价格轴面板改为紧凑布局，缩小品种水印。未设置过价格轴时默认开启自动适应屏幕和仅缩放价格图表，可随时手动关闭。
+
 - Pine 指标优先复用已确认的同品种、同周期 Tradovate 原生历史。只补缺少的区间，跨窗口共享相同读取，保留实时更新和默认 5,000 根计算范围。
 
 - 移除 Tradovate 本地日盈亏规则、设置冻结、触发锁定和自动平仓。旧规则不再执行。保留手动平仓、止盈止损、手数与品种限制以及正常账户更新。此变更不会替用户设置券商端风险参数。
@@ -70,6 +74,10 @@
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- On phones, slide vertically on the wider interval button or the chart style button to preview a choice, then release to apply it. Tap to use the centered wheel. Only preset timeframes appear.
+- The phone order sheet and dock use smaller quotes, inputs and titles while retaining the size of quantity and order controls.
+- Phones use smaller indicator and price scale panels and a smaller symbol watermark. An unconfigured phone price scale fits the screen and scales the price chart only by default. Both options can be turned off.
 
 - Pine indicators reuse verified native Tradovate history for the same symbol and interval, fill missing ranges and share concurrent reads across windows. Live updates and the default 5,000-bar calculation window are unchanged.
 

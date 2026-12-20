@@ -17,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -32,7 +34,14 @@ internal fun ChartPopup(expanded: Boolean, tag: String, page: Int, dismiss: () -
     DesktopPanelTheme {
         val scroll = rememberScrollState()
         LaunchedEffect(page) { scroll.scrollTo(0) }
-        DropdownMenu(true, dismiss, Modifier.width(280.dp).testTag(tag), scrollState = scroll, shape = RoundedCornerShape(14.dp),
+        val bounds = if (LocalPhonePanel.current) {
+            val window = LocalWindowInfo.current.containerSize
+            val maxHeight = with(LocalDensity.current) {
+                window.height.toDp() * if (window.width > window.height) .78f else .60f
+            }
+            Modifier.width(232.dp).heightIn(max = if (maxHeight > 0.dp) minOf(maxHeight, 424.dp) else 424.dp)
+        } else Modifier.width(280.dp)
+        DropdownMenu(true, dismiss, bounds.testTag(tag), scrollState = scroll, shape = RoundedCornerShape(14.dp),
             containerColor = TradingColors.Surface, border = BorderStroke(1.dp, TradingColors.Border), shadowElevation = 9.dp,
             content = content)
     }
@@ -52,13 +61,15 @@ internal fun ChartPopupHeader(label: String, icon: ImageVector, tint: Color = Tr
 }
 
 @Composable
-internal fun ChartPopupDivider() = DividerLine(Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+internal fun ChartPopupDivider() = DividerLine(Modifier.padding(horizontal = 12.dp,
+    vertical = if (LocalPhonePanel.current) 2.dp else 5.dp))
 
 @Composable
 internal fun ChartPopupItem(
     label: String, tag: String, icon: ImageVector? = null, checked: Boolean? = null, submenu: Boolean = false,
     enabled: Boolean = true, destructive: Boolean = false, shortcuts: (() -> Unit)? = null, onClick: () -> Unit,
 ) {
+    val phone = LocalPhonePanel.current
     val colors = TradingColors
     val source = remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
@@ -77,8 +88,9 @@ internal fun ChartPopupItem(
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 1.dp).clip(MaterialTheme.shapes.small)
         .background(background).testTag(tag).semantics { if (checked != null) selected = checked }
         .clickable(source, null, enabled, role = Role.Button, onClick = onClick)
-        .heightIn(min = if (desktopPanel) 34.dp else 46.dp).padding(horizontal = 10.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        .heightIn(min = if (phone) 40.dp else if (desktopPanel) 34.dp else 46.dp)
+        .padding(horizontal = if (phone) 7.dp else 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (phone) 7.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) Icon(icon, null, Modifier.size(18.dp).testTag(tag.replace("menu-", "menu-icon-")),
             tint = if (active || destructive || !enabled) ink else colors.Muted)
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
