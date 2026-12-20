@@ -13,6 +13,7 @@ internal class FeeLedger(private val amounts: MutableMap<Long, Long?>, private v
         var watermark: Long? = null
         var deleted = false
         var comparable = false
+        var untouched = true
         val pairs = mutableSetOf<String>()
         var pairedQty = 0L
         var validPair = true
@@ -35,6 +36,7 @@ internal class FeeLedger(private val amounts: MutableMap<Long, Long?>, private v
     }
 
     private fun invalidate(entry: Entry, renewToken: Boolean = true) {
+        entry.untouched = false
         if (amounts.remove(entry.target.id) != null) feeCount(FeeMetric.Invalidated)
         if (renewToken) entry.target = entry.target.copy()
         entry.row = null
@@ -110,9 +112,15 @@ internal class FeeLedger(private val amounts: MutableMap<Long, Long?>, private v
 
     fun commit(target: FeeTarget, endpoint: FeeEndpoint, row: JsonObject?) {
         val entry = entries.getValue(target.id)
+        entry.untouched = false
         val stamp = row?.str("timestamp")?.let(::timestamp)
         val older = stamp != null && stamp < (entry.watermark ?: 0L)
-        val amount = if (older) null else row?.let { usdFillFees(listOf(it), book) }
+        // An explicit null or an orphaned currency in an items response cannot
+        // confirm a total. Preserve the existing sparse REST zero representation.
+        val incomplete = endpoint == FeeEndpoint.ITEMS && row != null && feeFields.any { (name, unit) ->
+            row[name] == JsonNull || (unit in row && name !in row)
+        }
+        val amount = if (older || incomplete) null else row?.let { usdFillFees(listOf(it), book) }
         if (older) feeCount(FeeMetric.StaleResponses)
         if (amount == null) ApiDiagnostics.meter?.feeIssue(if (row == null) FeeIssue.MISSING else FeeIssue.INVALID_AMOUNT)
         if (endpoint == FeeEndpoint.DEPS && !older) remember(entry, row?.long("id"))
@@ -140,21 +148,37 @@ internal class FeeLedger(private val amounts: MutableMap<Long, Long?>, private v
         return usdFillFees(listOf(row), book)
     }
 
+    // Legacy feeds may number fee records independently. Only an explicit association
+    // with the exact authorized fill/order/account can seed a mapping without deps.
+    private fun explicitOwner(raw: JsonObject): Entry? {
+        if (conflict || (raw.long("id") ?: 0) <= 0) return null
+        val entry = entries[raw.long("fillId")] ?: return null
+        if (raw.long("orderId") != entry.target.order || raw.long("accountId") != entry.target.account) return null
+        val fillAt = book.item("fill", entry.target.id)?.str("timestamp")?.let(::timestamp) ?: return null
+        val at = raw.str("timestamp")?.let(::timestamp) ?: return null
+        return entry.takeIf { at >= fillAt }
+    }
+
     /** A full replacement snapshot is authoritative. In deps mode the old index was just retired. */
     fun snapshot(rows: List<JsonObject>, endpoint: FeeEndpoint) {
-        if (endpoint != FeeEndpoint.ITEMS) return
+        val counts = if (endpoint == FeeEndpoint.DEPS) rows.groupingBy { it.long("fillId") }.eachCount() else emptyMap()
         for ((id, records) in rows.groupBy { it.long("id") }) {
-            val entry = entries[id] ?: continue
             val row = records.singleOrNull()
             if (row == null) {
                 feeCount(FeeMetric.InvalidMapping)
                 continue
             }
+            val entry = when (endpoint) {
+                FeeEndpoint.ITEMS -> entries[id]
+                FeeEndpoint.DEPS -> explicitOwner(row)?.takeIf { counts[it.target.id] == 1 }
+            } ?: continue
+            entry.untouched = false
             entry.watermark = row.str("timestamp")?.let(::timestamp)
             entry.comparable = entry.watermark != null
             val amount = fullAmount(row, entry)
             if (amount == null) feeCount(FeeMetric.WsPartial)
             else {
+                if (endpoint == FeeEndpoint.DEPS) remember(entry, id)
                 entry.row = row
                 amounts[entry.target.id] = amount
                 feeCount(FeeMetric.WsApplied)
@@ -164,10 +188,16 @@ internal class FeeLedger(private val amounts: MutableMap<Long, Long?>, private v
 
     enum class Change { NONE, APPLIED, REFRESH, UNKNOWN }
 
-    fun event(endpoint: FeeEndpoint, data: JsonObject, flight: FeeBatch?, hide: (Long, Set<String>) -> Unit): Change {
+    fun event(endpoint: FeeEndpoint, data: JsonObject, flight: FeeBatch?, firstRecord: Boolean, hide: (Long, Set<String>) -> Unit): Change {
         val raw = data["entity"] as? JsonObject ?: return Change.UNKNOWN
         val key = raw.long("id")?.takeIf { it > 0 } ?: return Change.UNKNOWN
-        val id = if (endpoint == FeeEndpoint.ITEMS) key else legacy[key] ?: return Change.UNKNOWN
+        val deleted = data.str("eventType").equals("Deleted", true)
+        val binding = endpoint == FeeEndpoint.DEPS && key !in legacy
+        val id = when {
+            endpoint == FeeEndpoint.ITEMS -> key
+            binding -> explicitOwner(raw)?.takeIf { it.record == null && !deleted }?.target?.id ?: return Change.UNKNOWN
+            else -> legacy.getValue(key)
+        }
         val entry = entries[id] ?: return Change.NONE
         // A contradictory owner cannot supply a watermark or delete someone else's fee.
         if (("fillId" in raw && raw.long("fillId") != id) ||
@@ -179,7 +209,7 @@ internal class FeeLedger(private val amounts: MutableMap<Long, Long?>, private v
             feeCount(FeeMetric.StaleResponses)
             return Change.NONE
         }
-        if (data.str("eventType").equals("Deleted", true)) {
+        if (deleted) {
             if (amounts[id] != null) hide(entry.target.account, entry.pairs)
             invalidate(entry)
             unlink(entry)
@@ -189,6 +219,8 @@ internal class FeeLedger(private val amounts: MutableMap<Long, Long?>, private v
             return Change.APPLIED
         }
         val amount = fullAmount(raw, entry)
+        val first = firstRecord && entry.untouched && explicitOwner(raw) === entry
+        if (binding && amount != null && first) remember(entry, key)
         val old = entry.row
         if (amount != null && old != null && amounts[id] == amount &&
             feeFields.all { (name, unit) -> raw[name] == old[name] && raw[unit] == old[unit] }) {
@@ -208,7 +240,7 @@ internal class FeeLedger(private val amounts: MutableMap<Long, Long?>, private v
         // An unsent GET has no amount in its payload. Updating the same pending key must
         // not starve it at the queue gate. Revoke a dispatched token exactly once.
         invalidate(entry, id in amounts || flight?.targets?.any { it === entry.target } == true)
-        if (amount != null && newer && !entry.deleted) {
+        if (amount != null && (first || newer && !binding) && !entry.deleted) {
             entry.row = raw
             amounts[id] = amount
             feeCount(FeeMetric.WsApplied)

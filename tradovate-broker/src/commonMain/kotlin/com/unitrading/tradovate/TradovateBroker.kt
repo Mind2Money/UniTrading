@@ -95,7 +95,7 @@ class TradovateBroker(
         currentCoroutineContext()[TradeQueueStamp]?.takeIf { it.owner === apiBudget } ?: apiBudget.tradeStamp()
     private var deferredFees = false
     private var deferredEntities = false
-    private data class FinancialSnapshot(val values: JsonObject, val dailyPnl: DailyPnl?)
+    private data class FinancialSnapshot(val values: JsonObject, val dailyPnl: DailyPnl?, val received: Long)
     private val financials = mutableMapOf<Long, FinancialSnapshot>()
     private val balanceSlots = Semaphore(4)
     private var financialGeneration = 0L
@@ -189,6 +189,9 @@ class TradovateBroker(
     private var cacheSaveJob: Job? = null
     private var cacheRevision = 0L
     private val chartWatchLock = Mutex()
+    // Also protected by chartWatchLock. Never park an unfinished backfill, an extended
+    // series, or a symbol for which chart removal would change quote demand.
+    private val retiringCharts = linkedMapOf<Pair<String, Timeframe>, Job>()
     private val historyScheduler = sharedHistoryScheduler ?: HistoryReplayScheduler()
     private val historyLeases = mutableMapOf<String, Pair<TradovateSocket, List<HistoryReplayScheduler.Lease>>>()
     // Only bounded, history-only reads may share a result. Never share a live subscription,
@@ -234,6 +237,7 @@ class TradovateBroker(
     }
     private suspend fun retireHistorySocket(socket: TradovateSocket) {
         val leases = lock.withLock {
+            rangeReads.filterKeys { it.socket === socket }.values.forEach { it.task.cancel() }
             historyReads.filterKeys { it.socket === socket }.values.forEach { it.task.cancel() }
             val matching = historyLeases.filterValues { it.first === socket }
             matching.keys.forEach(historyLeases::remove)
@@ -274,6 +278,15 @@ class TradovateBroker(
     private val rangeTargets = MutableStateFlow(emptySet<RangeSeries>())
     private val mutableRangeCharts = MutableStateFlow(emptyMap<RangeSeries, RangeChartSnapshot>())
     override val rangeCharts = mutableRangeCharts.asStateFlow()
+    // Stream identity is the live generation. Day (including session bounds) and the
+    // exact immutable boundary describe every page and its overlap/revision checks.
+    private data class RangeKey(
+        val socket: TradovateSocket, val login: TradovateSocket?, val accounts: Set<Long>,
+        val stream: TradovateRangeStream, val instrument: Instrument?,
+        val day: CmeElectronicSession?, val boundary: List<RangeCandle>
+    )
+    private class RangeRead(val task: Deferred<List<RangeCandle>?>, var callers: Int = 0)
+    private val rangeReads = mutableMapOf<RangeKey, RangeRead>()
     private val rangeSubscriptions = mutableMapOf<RangeSeries, TradovateRangeStream>()
     private val rangeChannels = mutableMapOf<String, TradovateRangeStream>()
     private val rangePageChannels = mutableMapOf<String, TradovateRangeStream>()
@@ -559,7 +572,7 @@ class TradovateBroker(
             reconcile(fullSnapshot = true)
             // Never publish a replacement snapshot paired with fees from the previous revision.
             resetFees(snapshotFees)
-            feeChanges.forEach(::feeEvent)
+            feeChanges.forEach { feeEvent(it) }
             accountFlows.keys.mapNotNull { it.toLongOrNull() }.filterNot(::eligibleBalance).forEach(::retireBalance)
             rebuild()
             scheduleHistoryDetails()
@@ -1651,6 +1664,33 @@ class TradovateBroker(
         if (pendingBalanceAccounts.add(id)) balanceCount(BalanceMetric.LogicalRequests)
     }
 
+    // Called under lock after applying the prop. An equal *merged* entity alone
+    // can also mean a rejected out-of-order packet or a sparse patch.
+    private fun coveredBalanceEcho(type: String, data: JsonObject, raw: JsonObject?, old: JsonObject?,
+        next: JsonObject?, owners: Set<Long>?): Boolean {
+        val owner = owners?.singleOrNull() ?: return false
+        if (raw == null || raw != old || old != next || data.str("eventType") != "Updated" ||
+            data.size != 3 || !eligibleBalance(owner) || raw.str("timestamp")?.let(::timestamp) == null) return false
+        val complete = when (type) {
+            "fill" -> raw.bool("active") != null && raw.long("contractId") != null &&
+                raw.long("qty") != null && raw.priceValue("price") != null && raw.str("action") in listOf("Buy", "Sell")
+            "position" -> raw.long("contractId") != null && raw.long("netPos") != null &&
+                (raw.long("netPos") == 0L || raw.priceValue("netPrice") != null)
+            "cashBalance" -> raw.long("currencyId") != null && raw.moneyValue("amount") != null &&
+                raw["tradeDate"] is JsonObject
+            else -> false
+        }
+        if (!complete) return false
+        if (owner in pendingBalanceAccounts) return true
+        val event = financialVersions[owner]?.event
+        if (event != null && !event.finished && !event.abandoned && !event.covered && currentBalance(event)) return true
+        // Failed/partial reads and a change of session must remain eligible for repair.
+        val snapshot = financials[owner] ?: return false
+        val session = cmeElectronicSessionAt(now()) ?: return false
+        return session.contains(snapshot.received) &&
+            listOf("totalCashValue", "netLiq", "initialMargin").all { snapshot.values.moneyValue(it) != null }
+    }
+
     private fun invalidateBalances(owners: Set<Long>?) {
         if (owners == null) balanceCount(BalanceMetric.UnknownOwner)
         val targets = owners?.filter(::eligibleBalance) ?: balanceAccounts()
@@ -1800,8 +1840,7 @@ class TradovateBroker(
         }
     }
 
-    // Called only after committing the current serial. No subsequent event can have
-    // this version, even when its account, payload and amounts look identical.
+    // Called only after committing the current serial. A substantive change retires this version.
     private fun coverBalanceEvent(read: BalanceRead) {
         val planned = read.version.event
         if (pendingBalanceAccounts.remove(read.id)) {
@@ -1816,6 +1855,9 @@ class TradovateBroker(
 
     private fun finishBalance(read: BalanceRead, snapshot: JsonObject?, issue: BalanceMetric?, scopedWait: Long?) {
         read.finished = true
+        // Keep the event reference across transport hand-off so an exact echo
+        // can see the current read. Never clear a replacement version's request.
+        if (read.version.event === read) read.version.event = null
         balanceInFlight--
         read.version.sending--
         balanceStatus()
@@ -1846,7 +1888,7 @@ class TradovateBroker(
             if (financials.remove(read.id) != null) balanceCount(BalanceMetric.InvalidatedAccounts, read.source)
         } else {
             val pnl = mapDailyPnl(snapshot, latestUsdCashBalance(read.id), now())
-            financials[read.id] = FinancialSnapshot(snapshot, pnl)
+            financials[read.id] = FinancialSnapshot(snapshot, pnl, now())
             if (read.source == ApiSource.RISK && completeEventBalance(snapshot, pnl?.tradingDay))
                 coverBalanceEvent(read)
         }
@@ -1983,9 +2025,9 @@ class TradovateBroker(
         feePublicationPending = false
     }
 
-    private fun feeEvent(data: JsonObject) {
+    private fun feeEvent(data: JsonObject, firstRecord: Boolean = false) {
         if (!connected || stopped) return
-        when (feeLedger.event(feeEndpoint(), data, feeFlight, ::hideFee)) {
+        when (feeLedger.event(feeEndpoint(), data, feeFlight, firstRecord, ::hideFee)) {
             FeeLedger.Change.NONE -> return
             FeeLedger.Change.UNKNOWN -> {
                 // No reliable masterid. Do not let an old association survive the fallback.
@@ -2196,7 +2238,7 @@ class TradovateBroker(
                 val previousVersion = if (type == "orderVersion")
                     ((data["entity"] as? JsonObject)?.long("orderId") ?: old?.long("orderId"))?.let(book::orderVersion) else null
                 book.event(data)
-                if (type == "fillFee") feeEvent(data)
+                if (type == "fillFee") feeEvent(data, firstRecord = old == null)
                 val next = if (type != null && entityId != null) book.item(type, entityId) else null
                 exposureChanges.record(book, type, old, next, previousVersion)
                 riskChanged(type, old, next, entityId)
@@ -2219,8 +2261,11 @@ class TradovateBroker(
                     scheduleHistoryDetails()
                 }
                 when {
-                    type != null && type in financialEntities ->
-                        invalidateBalances(book.balanceOwners(type, data["entity"] as? JsonObject, old, next))
+                    type != null && type in financialEntities -> {
+                        val raw = data["entity"] as? JsonObject
+                        val owners = book.balanceOwners(type, raw, old, next)
+                        if (!coveredBalanceEcho(type, data, raw, old, next, owners)) invalidateBalances(owners)
+                    }
                     type == "account" && entityId != null && ownershipChanged -> {
                         if (eligibleBalance(entityId)) invalidateBalances(setOf(entityId)) else retireBalance(entityId)
                     }
@@ -2378,6 +2423,7 @@ class TradovateBroker(
             cacheResetState.value = CacheResetState(true, symbols)
             val streams = rangeSubscriptions.filterKeys { selected(it.symbol) }.values.toList()
             val allJobs = historyReads.filterKeys { selected(it.symbol) }.values.map { it.task } +
+                rangeReads.filterKeys { selected(it.stream.series.symbol) }.values.map { it.task } +
                 watchJobs.filterKeys { selected(it.first) }.values.toList() +
                 chartBackfillJobs.filterKeys { selected(it.first) }.values.toList() +
                 minuteRecoveryJobs.filterKeys { selected(it.first) }.values.toList() +
@@ -2459,40 +2505,77 @@ class TradovateBroker(
     }
 
     override suspend fun rangeDay(series: RangeSeries, boundary: List<RangeCandle>,
-        day: CmeElectronicSession): List<RangeCandle>? =
-        withContext(HistoryRequestContext { rangePriority(series) }) {
-            val channel = marketSocket ?: return@withContext null
-            val stream = lock.withLock { rangeSubscriptions[series] } ?: return@withContext null
-            suspend fun current() = lock.withLock {
-                marketReady && marketSocket === channel && rangeSubscriptions[series] === stream && series in rangeTargets.value
-            }
-            val result = readRangeTradingDay(boundary, day, RANGE_HISTORY_BARS) page@ { start, end ->
-                if (!current()) return@page null
-                readRangePage(channel, series, start, end)
-            }
-            result?.takeIf { current() }
-        }
+        day: CmeElectronicSession): List<RangeCandle>? = sharedRangeRead(series, boundary, day)
 
     override suspend fun olderRange(series: RangeSeries, boundary: List<RangeCandle>): List<RangeCandle> =
-        withContext(HistoryRequestContext { rangePriority(series) }) {
-            val edge = boundary.firstOrNull() ?: return@withContext emptyList()
-            val socket = marketSocket ?: return@withContext emptyList()
-            val stream = lock.withLock { rangeSubscriptions[series] } ?: return@withContext emptyList()
-            val start = (edge.timeMs - 30L * 86_400_000L).coerceAtLeast(0L)
-            val end = (boundary.getOrNull(1)?.timeMs ?: edge.timeMs) + 1_000L
-            val rows = readRangePage(socket, series, start, end) ?: return@withContext emptyList()
-            val byKey = rows.associateBy { it.key }
-            if (!rangeReplayKeysSafe(rows) || byKey[edge.key] != edge ||
-                boundary.any { byKey[it.key]?.let { row -> row != it } == true } ||
-                !lock.withLock { marketSocket === socket && rangeSubscriptions[series] === stream && series in rangeTargets.value })
-                return@withContext emptyList()
-            val saved = rangeCache.read(series, now())
-            val last = saved.lastOrNull()
-            val previous = saved.getOrNull(saved.lastIndex - 1)
-            if (last != null && byKey[last.key] == last &&
-                (!rangeHasFallbackKeys(saved) || previous != null && byKey[previous.key] == previous))
-                mergeRangeCandles(saved, rows, Int.MAX_VALUE) else rows
+        sharedRangeRead(series, boundary, null).orEmpty()
+
+    private fun rangeInstrument(series: RangeSeries) = contractSpecs.values.firstOrNull { it.symbol == series.symbol }
+
+    // Under lock. No cache of finished results. Never join a live subscription or gap repair.
+    private fun currentRange(key: RangeKey): Boolean {
+        val series = key.stream.series
+        return !stopped && marketReady && !isResetting(series.symbol) && marketSocket === key.socket &&
+            accountSocket === key.login && authorizedAccounts == key.accounts && series in rangeTargets.value &&
+            rangeSubscriptions[series] === key.stream && rangeInstrument(series) == key.instrument
+    }
+
+    private suspend fun sharedRangeRead(series: RangeSeries, boundary: List<RangeCandle>,
+        day: CmeElectronicSession?): List<RangeCandle>? {
+        val anchor = boundary.toList()
+        val (key, read) = lock.withLock {
+            val key = RangeKey(marketSocket ?: return null, accountSocket, authorizedAccounts,
+                rangeSubscriptions[series] ?: return null, rangeInstrument(series), day, anchor)
+            if (!currentRange(key)) return null
+            val read = rangeReads[key]?.takeUnless { it.task.isCancelled || it.task.isCompleted } ?:
+                RangeRead(scope.async(HistoryRequestContext { rangePriority(series) }, start = CoroutineStart.LAZY) {
+                    loadRangeRead(key)
+                }).also { rangeReads[key] = it }
+            read.callers++
+            key to read
         }
+        try {
+            val bars = read.task.await()
+            return bars?.takeIf { lock.withLock { currentRange(key) } }
+        } catch (cancel: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            if (lock.withLock { currentRange(key) }) throw cancel
+            return null
+        } finally {
+            withContext(NonCancellable) {
+                lock.withLock {
+                    if (--read.callers == 0 && rangeReads[key] === read) {
+                        rangeReads.remove(key)
+                        read.task.cancel()
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun loadRangeRead(key: RangeKey): List<RangeCandle>? {
+        val series = key.stream.series
+        val boundary = key.boundary
+        suspend fun page(start: Long, end: Long): List<RangeCandle>? {
+            if (!lock.withLock { currentRange(key) }) return null
+            return readRangePage(key.socket, series, start, end)
+        }
+        if (key.day != null) return readRangeTradingDay(boundary, key.day, RANGE_HISTORY_BARS, ::page)
+        val edge = boundary.firstOrNull() ?: return null
+        val start = (edge.timeMs - 30L * 86_400_000L).coerceAtLeast(0L)
+        val end = (boundary.getOrNull(1)?.timeMs ?: edge.timeMs) + 1_000L
+        val rows = page(start, end) ?: return null
+        val byKey = rows.associateBy { it.key }
+        if (!rangeReplayKeysSafe(rows) || byKey[edge.key] != edge ||
+            boundary.any { byKey[it.key]?.let { row -> row != it } == true } ||
+            !lock.withLock { currentRange(key) }) return null
+        val saved = rangeCache.read(series, now())
+        val last = saved.lastOrNull()
+        val previous = saved.getOrNull(saved.lastIndex - 1)
+        return if (last != null && byKey[last.key] == last &&
+            (!rangeHasFallbackKeys(saved) || previous != null && byKey[previous.key] == previous))
+            mergeRangeCandles(saved, rows, Int.MAX_VALUE) else rows
+    }
 
     private fun reconcileRangeCharts(retry: RangeSeries? = null) {
         if (cacheResetting) return
@@ -2506,6 +2589,7 @@ class TradovateBroker(
                     mutableRangeCharts.value = mutableRangeCharts.value.filterKeys { it in desired && it != retry }
                     (changes.unsubscribe + listOfNotNull(retry)).flatMap { series ->
                         val stream = rangeSubscriptions.remove(series) ?: return@flatMap emptyList()
+                        rangeReads.filterKeys { it.stream === stream }.values.forEach { it.task.cancel() }
                         stream.historyTimeout?.cancel()
                         stream.gapJob?.cancel()
                         for (id in listOfNotNull(stream.historicalId, stream.realtimeId)) {
@@ -2732,6 +2816,7 @@ class TradovateBroker(
     }
 
     private fun resetRangeCharts() {
+        rangeReads.values.forEach { it.task.cancel() }
         rangeSubscriptions.values.forEach { it.historyTimeout?.cancel(); it.gapJob?.cancel() }
         rangeSubscriptions.clear()
         rangeChannels.clear()
@@ -2754,24 +2839,66 @@ class TradovateBroker(
         extendedHistory = nextExtended
         if (previous.firstOrNull()?.first != next.firstOrNull()?.first) { continuousJob?.cancel(); continuousJob = null }
         watched = next
-        (previous - nextSeries).forEach(::stopWatch)
+        val removed = previous - nextSeries
+        for (key in removed) {
+            watchJobs.remove(key)?.cancel()
+            chartBackfillJobs.remove(key)?.cancel()
+        }
+        if (removed.isNotEmpty() || nextSeries.size > previous.size) {
+            scope.launch { chartWatchLock.withLock { reconcileRetiring(removed) } }
+        }
         // Focusing a tab can retry a missing stream. Existing streams and backfills stay attached to their series.
         next.forEachIndexed { index, one ->
             if (index == 0 || one !in previous || one in changedDepth) startWatch(one, forceRefresh = one in changedDepth)
         }
     }
 
-    /** Ends the live chart of a series no window shows any more. */
-    private fun stopWatch(series: Pair<String, Timeframe>) {
-        watchJobs.remove(series)?.cancel()
-        chartBackfillJobs.remove(series)?.cancel()
-        scope.launch {
-            chartWatchLock.withLock {
-                // Asked for again while this waited: the new watch owns the series' charts.
-                if (stopped || series in watched) return@launch
-                lock.withLock { continuousChartProgress.remove(series); continuousChartLiveBar.remove(series); continuousChartRetryAfter.remove(series) }
-                val socket = marketSocket ?: return@launch
-                withContext(NonCancellable) { cancelCharts(socket, series = series) }
+    private suspend fun releaseChart(socket: TradovateSocket, series: Pair<String, Timeframe>) {
+        if (series in watched || stopped || socket !== marketSocket) return
+        lock.withLock {
+            continuousChartProgress.remove(series)
+            continuousChartLiveBar.remove(series)
+            continuousChartRetryAfter.remove(series)
+        }
+        withContext(NonCancellable) { cancelCharts(socket, series = series) }
+    }
+
+    // A layout can detach a panel just before attaching it elsewhere. Let a *complete*
+    // live chart bridge that gap, without delaying the start of any new chart. The
+    // incoming bars continue through the original channel throughout this short lease.
+    private suspend fun reconcileRetiring(removed: List<Pair<String, Timeframe>>) {
+        val socket = marketSocket ?: return
+        for (key in watched) retiringCharts.remove(key)?.cancel()
+        val spare = if (watched.isEmpty()) 0 else (8 - watched.size).coerceIn(0, 6)
+        while (retiringCharts.size > spare) {
+            val key = retiringCharts.keys.first()
+            retiringCharts.remove(key)?.cancel()
+            releaseChart(socket, key)
+        }
+        for (key in removed) {
+            if (stopped || socket !== marketSocket) return
+            if (key in watched || key in retiringCharts) continue
+            val retain = retiringCharts.size < spare && key.first in quoteWatchSymbols && marketReady &&
+                !isResetting(key.first) && lock.withLock {
+                    charts.values.any { channel ->
+                        val page = channel.page
+                        page.series == key && page.sourceSymbol == key.first && !page.historyOnly &&
+                            (!channel.historical || channel.shared) && !page.load.extended &&
+                            page.load.complete && !page.load.failed
+                    }
+                }
+            if (!retain) {
+                releaseChart(socket, key)
+                continue
+            }
+            retiringCharts[key] = scope.launch {
+                delay(650)
+                val lease = currentCoroutineContext().job
+                chartWatchLock.withLock {
+                    if (retiringCharts[key] !== lease) return@withLock
+                    retiringCharts.remove(key)
+                    releaseChart(socket, key)
+                }
             }
         }
     }
@@ -2784,6 +2911,8 @@ class TradovateBroker(
         watchJobs[series] = scope.launch(HistoryRequestContext { historyPriority(series, false) }) {
             val owner = currentCoroutineContext().job
             chartWatchLock.withLock watchLock@ {
+                if (stopped || series !in watched || isResetting(symbol)) return@launch
+                retiringCharts.remove(series)?.cancel()
                 // The chart reads the series it shows itself; the background read of it would repeat every request.
                 lock.withLock { preloadRunning[series to false]?.cancel() }
                 wakePreload()
@@ -2806,11 +2935,11 @@ class TradovateBroker(
                     }
                     syncQuoteSubscriptions(socket)
                     if (!forceRefresh && lock.withLock { charts.values.any { it.page.let { page -> page.series == series && page.sourceSymbol == source &&
-                            !page.load.failed && (page.load.complete || now() - page.startedAt < 30_000) } } }) return@launch
+                            !page.historyOnly && page.load.extended == deep && !page.load.failed && (page.load.complete || now() - page.startedAt < 30_000) } } }) return@launch
                     // Serialize both cancellation and binding so rapid switches cannot orphan IDs.
                     withContext(NonCancellable) {
                         // This series' own stale charts, and those of series that no chart shows any more.
-                        cancelCharts(socket, keep = watched.filter { it != series })
+                        cancelCharts(socket, keep = (watched + retiringCharts.keys).filter { it != series })
                         if (series !in watched || stopped || !marketReady) return@withContext
                         val load = ChartLoad(cached, if (deep) 0L else chartHistoryFloor(timeframe, now(), chartCacheBars), extended = deep,
                             maxFreshPages = if (deep || chartCacheBars > CHART_BARS) 240 else MAX_FRESH_HISTORY_PAGES,
@@ -4002,7 +4131,6 @@ class TradovateBroker(
                     sequence = apiBudget.admit(false, route, BudgetWork.REQUIRED, isRisk = source == ApiSource.RISK, queuedEpoch = epoch)
                     balance.serial = ++balance.version.latest
                     balance.version.sending++
-                    if (balance.version.event === balance) balance.version.event = null
                     if (balance.version.independent) {
                         balanceCount(BalanceMetric.IndependentVersionReads, balance.source)
                         balance.version.independent = false

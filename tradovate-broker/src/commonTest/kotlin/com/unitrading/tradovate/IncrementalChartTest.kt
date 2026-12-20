@@ -155,6 +155,126 @@ class IncrementalChartTest {
     private fun lastRange(wire: Wire) = wire.charts.last().getValue("timeRange").jsonObject
 
 
+
+    private val priorDay = com.unitrading.broker.CmeElectronicSession(
+        Instant.parse("2026-12-28T23:00:00Z").toEpochMilliseconds(),
+        Instant.parse("2026-12-29T22:00:00Z").toEpochMilliseconds())
+
+    @Test fun fourReadersShareEveryNativePageAndOneMayLeaveAfterAck() = runTest {
+        val s = RangeSeries("MESZ6", 4)
+        val wire = Wire().apply { stableRangeIds = true; serverBars = listOf(CACHE_NOW - 1000) }
+        val broker = ready(wire)
+        try {
+            broker.watchRangeCharts(setOf(s)); runCurrent()
+            val edge = broker.rangeCharts.value.getValue(s).candles
+            val initial = wire.charts.size
+            wire.automatic = false
+            val reads = List(4) { async { broker.rangeDay(s, edge.toList(), priorDay) } }
+            runCurrent()
+            assertEquals(initial + 1, wire.charts.size)
+            val ids = setOf(wire.historicalId.toString(), wire.realtimeId.toString())
+            reads.first().cancelAndJoin()
+            assertTrue(wire.cancelled.none { it in ids })
+            val times = List(2_004) { priorDay.openMs + it * 1_000L }
+            wire.serverBars = times
+            wire.automatic = true
+            wire.page(wire.historicalId, times.takeLast(2_000), true)
+            wire.eoh()
+            val data = reads.drop(1).awaitAll()
+            assertEquals(times, data.first()?.map { it.timeMs })
+            assertTrue(data.all { it == data.first() })
+            assertEquals(2, wire.charts.size - initial)
+            assertTrue(ids.all { id -> wire.cancelled.count { it == id } == 1 })
+            assertEquals(edge, broker.rangeCharts.value.getValue(s).candles)
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun cancellingLastRangeCallerReleasesBothIdsAndANewReadCanStart() = runTest {
+        val s = RangeSeries("MESZ6", 4)
+        val wire = Wire().apply { stableRangeIds = true }
+        val broker = ready(wire)
+        try {
+            broker.watchRangeCharts(setOf(s)); runCurrent()
+            val edge = broker.rangeCharts.value.getValue(s).candles
+            wire.automatic = false
+            val reads = List(4) { async { broker.rangeDay(s, edge, priorDay) } }
+            runCurrent()
+            val ids = listOf(wire.historicalId.toString(), wire.realtimeId.toString())
+            reads.forEach { it.cancel() }; reads.joinAll(); runCurrent()
+            assertTrue(ids.all { id -> wire.cancelled.count { it == id } == 1 })
+            assertFalse(wire.liveId.toString() in wire.cancelled)
+            wire.automatic = true
+            wire.serverBars = listOf(priorDay.openMs)
+            assertEquals(wire.serverBars, broker.rangeDay(s, edge, priorDay)?.map { it.timeMs })
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun differentRangeSizesSessionBoundsAndRevisedAnchorsNeverJoin() = runTest {
+        val s = RangeSeries("MESZ6", 4)
+        val other = RangeSeries("MESZ6", 8)
+        val wire = Wire().apply { stableRangeIds = true }
+        val broker = ready(wire)
+        try {
+            broker.watchRangeCharts(setOf(s, other)); runCurrent()
+            val edge = broker.rangeCharts.value.getValue(s).candles
+            val count = wire.charts.size
+            wire.serverBars = listOf(priorDay.openMs)
+            val results = listOf(
+                async { broker.rangeDay(s, edge, priorDay) },
+                async { broker.rangeDay(other, edge, priorDay) },
+                async { broker.rangeDay(s, edge, priorDay.copy(openMs = priorDay.openMs + 1_000L)) },
+                async { broker.rangeDay(s, listOf(RangeCandle("id:revised", CACHE_NOW, 1, 1, 1, 1)), priorDay) }
+            ).awaitAll()
+            assertEquals(4, wire.charts.size - count)
+            assertEquals(listOf(1, 1, 0, 1), results.map { it?.size })
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun closingRangeDuringSharedHistoryRejectsLatePackets() = runTest {
+        val s = RangeSeries("MESZ6", 4)
+        val wire = Wire().apply { stableRangeIds = true }
+        val broker = ready(wire)
+        try {
+            broker.watchRangeCharts(setOf(s)); runCurrent()
+            val edge = broker.rangeCharts.value.getValue(s).candles
+            wire.automatic = false
+            val reads = List(2) { async { broker.rangeDay(s, edge, priorDay) } }
+            runCurrent()
+            val id = wire.historicalId
+            broker.watchRangeCharts(emptySet()); runCurrent()
+            wire.page(id, listOf(priorDay.openMs), true); wire.eoh(id); runCurrent()
+            assertTrue(reads.awaitAll().all { it == null })
+            assertFalse(s in broker.rangeCharts.value)
+            assertEquals(1, wire.cancelled.count { it == id.toString() })
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun retainedLayoutSeriesContinuesStreamingAndIsFinallyReleased() = runTest {
+        val wire = Wire()
+        val broker = ready(wire)
+        val a = "MESZ6" to Timeframe.M5
+        val b = "MESZ6" to Timeframe.M1
+        try {
+            broker.watchQuotes(setOf(a.first))
+            broker.watchAll(listOf(a, b)); runCurrent()
+            val before = wire.charts.size
+            val live = wire.liveSubscriptions.last().third
+            repeat(200) { broker.watchAll(if (it % 2 == 0) listOf(a,b) else listOf(b,a)); runCurrent() }
+            assertEquals(before, wire.charts.size)
+            broker.watchAll(listOf(a)); runCurrent()
+            advanceTimeBy(500)
+            wire.bars(live, CACHE_NOW, "5501.00", "s"); runCurrent()
+            broker.watchAll(listOf(a,b)); runCurrent()
+            assertEquals(before, wire.charts.size)
+            assertEquals(5501000000L, broker.history(b.first, b.second).last().close)
+            broker.watchAll(listOf(a)); runCurrent()
+            advanceTimeBy(651); runCurrent()
+            assertTrue(live.toString() in wire.cancelled)
+            broker.watchAll(emptyList()); runCurrent()
+            assertTrue(wire.liveSubscriptions.all { it.third.toString() in wire.cancelled })
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
     @Test fun nativeRangeDayConfinesEveryWirePageAndKeepsLiveChart() = runTest {
         val series = RangeSeries("MESZ6", 4)
         val wire = Wire().apply { stableRangeIds = true; serverBars = listOf(CACHE_NOW - 1_000L); pageLimit = 2_000 }
