@@ -1,6 +1,7 @@
 package com.unitrading.app
 
 import com.unitrading.broker.*
+import com.unitrading.tradovate.ApiDiagnostics
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -267,6 +268,21 @@ class ReplayHistoryCacheTest {
         val earliest = loader.loadMinutePage(broker, "@MES", start, start, true, false, true)
         assertTrue(earliest.candles.isEmpty())
         assertFalse(earliest.hasMore)
+    }
+
+    @Test fun rapidReplayStepsOnlyCountCoveredSpansAsHits() = runTest {
+        val broker = Broker()
+        val loader = ReplayHistoryCache(MemorySnapshotStore()) { now }
+        ApiDiagnostics.enable {}
+        try {
+            loader.load(broker, series.first, Timeframe.M1, 60_000, 6_060_000)
+            repeat(100) { i ->
+                val start = 60_000L * (i + 1)
+                loader.load(broker, series.first, Timeframe.M1, start, start + 60_000)
+            }
+            assertEquals(1, broker.requests.size)
+            assertContains(ApiDiagnostics.summary(), "cache REPLAY hits=100/101")
+        } finally { ApiDiagnostics.disable() }
     }
 
     private class Broker(id: String = "tradovate-demo-test") : BrokerPlugin {

@@ -3,6 +3,56 @@ package com.unitrading.ui
 // Presentation strings only. Keep numeric values, symbols and identifiers outside translations.
 internal fun addEnglishMessages(addLabels: (String) -> Unit) {
     addLabels("""
+平仓被中断|Flattening interrupted
+指令未受理|Command not accepted
+同一登录收到|This login received
+若适用合作方用户限流规则|If partner user-level limits apply
+请停止请求一小时|stop requests for one hour
+当前额度|Quota used
+首个额度预计在|First slot in
+秒后恢复|sec
+预计首个试算额度已释放|The first dry-run slot should now be available
+请手动刷新确认|refresh manually to check
+平仓此子账户会处理该账户的全部持仓和挂单|Flatten this subaccount covers all its positions and working orders
+请确认范围|check the scope
+最终以券商确认为准|Broker confirmation is required
+券商返回|Broker returned
+请暂停请求并通过券商官方渠道核对|pause requests and verify directly with your broker
+请核对账户状态|check the account status
+数量试算受到券商时间惩罚|The broker imposed a dry-run time penalty
+账户断开|Account disconnected
+结果待核对|Verify the outcome
+账户授权已变化|Account authorization changed
+操作停止|Operation stopped
+券商接口时间惩罚|Broker endpoint time penalty
+指令未处理|Command not processed
+账户或持仓已变化|Account or position changed
+未发送指令|No command sent
+券商 HTTP 错误|Broker HTTP error
+请核对指令状态|verify the command status
+交易结果未知|Trade outcome unknown
+未自动重试|no automatic retry
+券商拒绝指令|Broker rejected the command
+撤单未确认|Cancellation unconfirmed
+已受理|Accepted
+等待持仓确认|waiting for position confirmation
+结果未知|Outcome unknown
+请通过券商官方渠道核对|verify directly with your broker
+部分完成|Partially completed
+已确认撤单|Cancellation confirmed
+仍有挂单|Working orders remain
+未发出撤单|No cancellation sent
+警告|Warning
+平仓尚未确认|Flattening has not been confirmed
+部分止损或止盈订单可能已被撤销|Some stop-loss or take-profit orders may have been cancelled
+请立即核对券商端持仓、挂单及保护单状态|Immediately check positions, working orders and protection with your broker
+范围包括所有已接入券商中列出的可交易子账户|Includes the listed tradable subaccounts across all connected brokers
+仅处理下列子账户的全部持仓和挂单|Only the positions and working orders in the following subaccount will be handled
+子账户总数|Total subaccounts
+未确认或失败|Unconfirmed or failed
+请立即核对|Verify immediately
+""")
+    addLabels("""
 无法保存语言设置，请重试。|Could not save the language setting. Please try again.
 验证通过后本机保持授权，重启应用无需再次输入。|This device stays activated after you restart the app.
 """)
@@ -1156,6 +1206,9 @@ Bearer Token（可选）|Bearer token (optional)
 等待服务端订单|Waiting for server order
 当前授权中没有该账户|Account outside current authorization
 数量校验频率受限|Quantity checks rate limited
+已达本地每小时数量校验上限|Local hourly quantity check limit reached
+如需平仓|To close positions
+可尝试使用右上角的平仓功能|try the Flatten controls in the upper right
 账户状态已变化|Account status changed
 保护单请使用仓位止损|Use the position stop loss
 止盈入口|take profit control
@@ -1620,6 +1673,7 @@ Bearer Token（可选）|Bearer token (optional)
 周月聚合|weekly or monthly aggregation
 墙钟表达式或未缓存的数据源无法保留目标|wall-clock expressions or uncached data cannot preserve
 的盘中连续性|intrabar continuity
+已按交易日历忽略非交易日的额外日线|Extra daily bars on skipped trading dates were ignored according to the exchange calendar
 跨周期历史数据不足|Insufficient cross-interval history
 跨周期|Cross-interval
 线时间顺序无效|bars out of order

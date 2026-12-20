@@ -215,6 +215,54 @@ class RithmicBrokerTest {
         broker.disconnect(); runCurrent()
     }
 
+    @Test fun dailyWeekUsesInclusiveTradeDatesAndOnlyReportedDays() = runTest {
+        val server = FakeRithmicServer()
+        val broker = ready(server)
+        try {
+            val monday = Instant.parse("2025-09-01T00:00:00Z").toEpochMilliseconds()
+            val reported = listOf(1, 2, 4).map { monday + it * 86_400_000L }
+            server.replayOverride = { message ->
+                if (message.int(Rf.BAR_TYPE) != RithmicEnums.BAR_DAILY) null
+                else reported.reversed().map { Candle(it, 550000, 550050, 549950, 550025) }
+            }
+            val before = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
+            val result = broker.historicalRange("MESZ6", Timeframe.D1, monday, monday + 7 * 86_400_000L)
+            val sent = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).drop(before).single()
+            assertEquals(20250901, sent.int(Rf.START_INDEX))
+            assertEquals(20250907, sent.int(Rf.FINISH_INDEX))
+            assertEquals(reported, result.candles.map { it.timeMs })
+        } finally { broker.disconnect() }
+    }
+
+    @Test fun fiveMinuteElectronicWeekSurvivesPageOverlapAndBothDstChanges() = runTest {
+        val server = FakeRithmicServer().apply { frontMonthAlias = true }
+        val broker = ready(server, "@MES")
+        try {
+            val step = Timeframe.M5.millis
+            server.replayOverride = { msg ->
+                val from = requireNotNull(msg.int(Rf.START_INDEX)) * 1000L
+                val until = requireNotNull(msg.int(Rf.FINISH_INDEX)) * 1000L
+                (from until until step step).filter { cmeElectronicSessionAt(it) != null }
+                    .map { Candle(it, 550000, 550050, 549950, 550025) }
+            }
+            for ((opening, next) in listOf(
+                "2025-03-02T23:00:00Z" to "2025-03-09T22:00:00Z",
+                "2025-07-06T22:00:00Z" to "2025-07-13T22:00:00Z",
+                "2024-10-27T22:00:00Z" to "2024-11-03T23:00:00Z"
+            )) {
+                val start = Instant.parse(opening).toEpochMilliseconds()
+                val end = Instant.parse(next).toEpochMilliseconds()
+                val before = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
+                val rows = broker.historicalRange("@MES", Timeframe.M5, start, end).candles
+                val pages = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).drop(before)
+                assertEquals(3, pages.size)
+                assertTrue(pages.all { it.str(Rf.SYMBOL) == "MES" })
+                assertEquals(5 * 23 * 12, rows.size)
+                assertEquals((start until end step step).filter { cmeElectronicSessionAt(it) != null }, rows.map { it.timeMs })
+            }
+        } finally { broker.disconnect() }
+    }
+
     @Test fun replayHistoryRequestsTheEntireRangeInBoundedWindows() = runTest {
         val server = FakeRithmicServer()
         val broker = ready(server)
@@ -2271,6 +2319,29 @@ class RithmicBrokerTest {
         assertEquals(count + 1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
         assertEquals(old.first().key, older.first().key)
         assertEquals(old, cache.read(series, FAKE_TIME), "manual display must not turn an unjoined range into a cache checkpoint")
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun rangeTradingDayUsesOnlyRequestedSessionAndConfirmsEveryJoin() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val server = FakeRithmicServer()
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { FAKE_TIME })
+        broker.connect(); broker.watchRangeCharts(setOf(series)); runCurrent()
+        val recent = broker.rangeCharts.value.getValue(series).candles
+        val open = Instant.parse("2025-11-03T23:00:00Z").toEpochMilliseconds()
+        val close = Instant.parse("2025-11-04T22:00:00Z").toEpochMilliseconds()
+        val data = List(4_100) { (open / 1_000).toInt() + it }
+        server.rangeReplayRows = (listOf(data.first() - 1) + data + (close / 1_000).toInt()).map { it to "s$it" }
+        val count = server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size
+        val result = broker.rangeDay(series, recent.take(2), CmeElectronicSession(open, close))
+        assertEquals(data.map { it * 1_000L }, result?.map { it.timeMs })
+        val sent = server.requests(Rt.REQUEST_TICK_BAR_REPLAY).drop(count)
+        assertEquals(3, sent.size)
+        assertTrue(sent.all { it.int(Rf.START_INDEX)!! * 1_000L == open && it.int(Rf.FINISH_INDEX)!! * 1_000L in open until close })
+        assertEquals(recent, broker.rangeCharts.value.getValue(series).candles)
+        broker.watchRangeCharts(emptySet()); runCurrent()
+        assertNull(broker.rangeDay(series, recent.take(2), CmeElectronicSession(open, close)))
+        assertEquals(3, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size - count)
         broker.disconnect(); runCurrent()
     }
 

@@ -2,6 +2,45 @@
 
 ## 简体中文
 
+- 移除 Tradovate 本地日盈亏规则、设置冻结、触发锁定和自动平仓。旧规则不再执行。保留手动平仓、止盈止损、手数与品种限制以及正常账户更新。此变更不会替用户设置券商端风险参数。
+
+- Tradovate 和 Rithmic 秒线与 Range 图达到初始目标后补到最早一根所在交易日的开盘。每次向左翻页只处理一个交易日，单日数据量大时会在日内分页。
+
+- Rithmic 分钟线、小时线和日线与 Tradovate 统一按交易周翻页。到达初始目标后向前补齐最早一周，后续每次左拖读取前一周。电子盘以芝加哥当地周日 17:00 划周，日线按 Rithmic 返回的交易日期处理。仅显示行情源实际返回的 K 线。
+
+- 自选保留交割月份及异常原因，去掉已匹配时的重复状态。图表和下单提示复用 Tradovate 交易时段，休市时显示“已休市”。保留开市后报价超时、交易拒绝及风控提示。
+
+- Tradovate 分钟线、小时线和日线加载到初始目标后，会向前补到最早一根所在交易周的开盘。每次向左翻页读取一个交易周。电子盘按芝加哥当地周日 17:00 划周，夏冬令时自动切换。日线使用交易日期，常规时段保留原有日盘模板。
+- 普通图表向前加载超时、分页异常或区间为空时，可在最左端重新拖动重试。停留在原处不会自动重复请求。
+
+- Tradovate 历史图表按券商返回的有效票据和等待时间重试，支持小数秒。重试成功后立即按常规队列调度。多个窗口同时读取相同的历史区间时共享一次加载，手动向左翻页优先于后台预加载。
+
+- 同一 Tradovate 连接的行情资料 REST 请求最短间隔为 100 毫秒。交易指令、账户查询等其余 REST 请求之间至少间隔 300 毫秒。两类共用 8 个并发名额。连续合约匹配时并发读取参考日线和候选月份日线。券商要求等待时仍须等到期满，同一路径上的有效限制全部到期后才能重试。保留手动绑定和原有月份核对条件。
+
+- Tradovate 自选行情显示月份核对失败原因。遇到行情接口冷却时，应用会等待冷却结束，再优先核对当前图表，逐个恢复其他待确认品种。已手动绑定的月份继续保留。
+
+- Tradovate 替换止损或止盈前会同时检查撤单和 OCO 提交限制。若已知无法提交新保护，将保留原单。排队期间遇到相关券商限制的旧指令不会在冷却结束后补发。仍会提示交易结果未知和保护缺失。
+
+- 修复 Pine 跨周期请求在 CME 电子盘节假日收到额外日线时可能出现的时间倒序错误。被交易日历跳过的日线会在 Pine 日志中提示。
+
+- Tradovate 在底部保证金比例右侧显示本地滚动一小时 API 用量的整数百分比。顶部用量栏、试算倒计时和限流弹窗已移除。3500 次起后台降频，4000 次起暂停预加载、手续费补查和自动数量搜索，4500 次起转红并暂停非必要历史成交明细补查。预警不锁定交易。每个环境和用户共享计数及每滚动小时 400 次的试算上限。券商限流另行处理。出现限制或交易结果未知时，请立即通过官方平台核对持仓和保护单。
+
+- Tradovate 下单面板按账户汇总持仓与开仓挂单，按实际交割合约换算参考余量。多空切换和多个窗口共享首次自动试算机会。实际下单仍需原有方向和价格对应的校验。
+
+- Tradovate 下单面板随账户推送更新可核实的规则参考余量。手动数量可分别校验当前数量或查询最大数量。按风险开仓时可直接重新确认，持仓和挂单变化不再自动反复试算。
+
+- Tradovate 登录后在后台只读查询可用的持仓限制，按需读取相关风险参数。相同上下文的并发数量试算共享一次搜索。历史上限仅作参考，按风险自动计算开仓数量需要当前订单的有效校验。
+
+- 取消 Tradovate 账户连接的主动延迟探测。账户和行情 WebSocket 仍每 2.5 秒发送保活心跳。
+
+- Tradovate 同一子账户排队中的风控余额查询可以合并。完整的风控快照可省去对应的事件补查。已发送后到达的新风控查询仍会独立获取最新数据。
+
+- Tradovate 的持仓、成交和现金变化只刷新可确认受影响的子账户。归属不明时仍核对全部授权账户。余额读取受到限流时显示告警，受影响的当日盈亏保持未知。
+
+- Tradovate 成交手续费按受影响的成交更新。可核实的完整推送可直接更新手续费，待核实期间对应交易的净盈亏显示为未知。
+
+- 新增默认关闭的 Tradovate 请求统计和脱敏限流摘要，分别显示 REST 与 WebSocket 的请求来源及滚动计数。
+
 - 手机图表周期和图表类型支持滚轮选择，价格轴菜单与指标面板更紧凑。工具栏警报移到指标之后。Windows 独立扩展统一布局按钮样式，布局操作弹窗在交易窗口居中。
 
 - 新增独立的 Windows 社区账户与云布局 v5 测试扩展及配套服务端源码。扩展需单独构建，默认安装包暂不包含。
@@ -29,6 +68,45 @@
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- Tradovate now displays daily P&L without enforcing local daily limits. Saved freezes, lockouts and automatic flatten actions are inactive. Manual exits, brackets, quantity and symbol limits, account updates and broker settings remain unchanged.
+
+- Tradovate and Rithmic second and Range charts fill the oldest partial trading day at the initial target. Each pan loads one earlier session, using multiple pages within that session when needed.
+
+- Rithmic minute, hourly and daily charts fill the oldest partial week at the initial history target and load one previous week per pan, like Tradovate. Electronic weeks start Sunday at 17:00 Chicago time. Daily charts use Rithmic trade dates and show only reported bars.
+
+- The watchlist retains the contract month and failure details without duplicate status text. The chart and ticket reuse Tradovate session times to show “Market closed”. Stale quotes during trading hours, order rejections and risk warnings remain visible.
+
+- Tradovate minute, hourly and daily charts extend the initial batch back to the start of its oldest trading week. Pan left to fetch one prior week at a time. Electronic sessions use Sunday at 17:00 Chicago time, including daylight saving changes. Daily bars use trade dates, and regular charts keep their session template.
+- Drag again at the left edge of a regular chart to retry after a history timeout, invalid page or empty window. An idle chart does not repeat failed requests.
+
+- Tradovate historical charts honor fractional broker waits and resume normal scheduling as soon as a ticket succeeds. Windows reading the same historical interval share the work. Manual scrolling takes priority over background preloads.
+
+- Tradovate market metadata REST calls can start every 100 ms. Trades, account reads and other REST calls share a 300 ms minimum interval. Both groups share 8 in-flight slots per connection. Continuous contract checks request reference and candidate daily bars concurrently. Retries respect all active holds on the same route. Manual bindings and month verification rules stay intact.
+
+- Tradovate watch lists explain why month matching failed. When a market data hold ends, pending matches resume one symbol at a time, starting with the focused chart. Manual bindings stay in place.
+
+- Tradovate checks cancellation and OCO limits before replacing a stop or target. A known restriction leaves the original order in place. Commands affected by a broker limit while queued require a fresh review. Warnings for uncertain trades and missing protection remain visible.
+
+- Fixed out-of-order Pine requests when a CME electronic feed includes an extra daily bar on a skipped holiday. Pine logs a warning when it excludes such bars.
+
+- Tradovate shows local hourly API use as a whole percentage next to the margin ratio. The top usage bar, dry-run countdown and rate-limit popups have been removed. Background reads slow at 3,500. Preloads, fee lookups and automatic quantity searches pause at 4,000. At 4,500 the counter turns red and optional trade detail reads pause. Local warnings leave trading available. Each login and environment shares request counts and a separate 400-check rolling hourly limit. If the broker limits requests or a trade result is uncertain, check positions and protective orders on the official platform immediately.
+
+- Tradovate tickets now show an account-wide estimate for supported futures, including open positions and working entries. Both sides and all windows share the initial automatic search. Order checks remain specific to the actual contract, side, order type and price.
+
+- The Tradovate ticket updates supported position-limit estimates from account events. Check a specific entry size or request a maximum separately. Risk-sized entries can be reconfirmed on the ticket. Position and order updates no longer trigger repeated dry runs.
+
+- Tradovate reads available position limits in the background after login and fetches related risk parameters on demand. Identical concurrent quantity checks share one search. Previous limits are for reference only. Risk-based opening size requires a valid check for the current order.
+
+- Removed active latency checks on the Tradovate account connection. Account and market data WebSockets still send a heartbeat every 2.5 seconds.
+
+- Tradovate can combine queued risk checks for the same account. A complete risk snapshot can satisfy a pending balance update. A new risk check after dispatch still requests fresh data.
+
+- Tradovate refreshes balances for affected accounts after position, fill and cash updates. Unresolved ownership still triggers reconciliation across authorized accounts. Rate-limited balance reads show a warning and leave affected daily P&L unknown.
+
+- Tradovate now refreshes fees for affected fills and accepts verified, complete fee updates from the account stream. Net P&L stays unknown while a fee is being confirmed.
+
+- Added opt-in Tradovate request diagnostics with separate REST and WebSocket windows, origins and redacted rate-limit reports.
 
 - Phones use wheels for intervals and chart styles, with more compact price scale and indicator panels. Toolbar alerts follow indicators. The Windows extension matches toolbar colors and centers layout prompts on the trading window.
 

@@ -20,6 +20,45 @@ class PineCalendarSecurityTest {
     private fun code(body: String) = compilePine("//@version=6\nindicator(\"calendar\")\n${body.trimIndent()}")
     private fun period(text: String) = requireNotNull(pineParseResolution(text))
 
+    @Test fun extraHolidayLabelDoesNotDisplacePreviousDayOrBreakDailyTuples() {
+        val script = code("""
+            [t, prev, c] = request.security(syminfo.tickerid, "D", [time, high[1], close], lookahead=barmerge.lookahead_off)
+            plot(prev)
+            plot(c)
+            plot(request.security("", "D", low[1], lookahead=barmerge.lookahead_on))
+        """)
+        val days = listOf(daily("2026-11-25", 25), daily("2026-11-26", 999), daily("2026-11-27", 27))
+        val chart = listOf(daily("2026-11-27", 1).copy(timeMs = Instant.parse("2026-11-27T18:14:00Z").toEpochMilliseconds()))
+        for (symbol in listOf("ES", "@MES", "NQ1!", "MNQZ6")) {
+            val context = PineSecurityContext(mapOf(Timeframe.D1 to days.reversed()), electronic = true, targetCache = PineTargetCache())
+            val result = runPine(script, chart, instrument.copy(symbol = symbol), Timeframe.M1, security = context)
+            assertEquals(listOf(25.0, 27.0, 25.0), result.plots.map { it.values.single() })
+            assertEquals(1, context.targetWarnings.size)
+        }
+    }
+
+    @Test fun replaySkipsExtraHolidayLabelAndWaitsForTheCombinedSessionClose() {
+        val script = code("""plot(request.security("", "D", close))""")
+        val days = listOf(daily("2026-11-25", 25), daily("2026-11-26", 999), daily("2026-11-27", 27))
+        val close = Instant.parse("2026-11-27T18:15:00Z").toEpochMilliseconds()
+        fun at(end: Long, feed: List<Candle>) = runPine(script, listOf(days.first().copy(timeMs = close - 60_000)),
+            instrument.copy(symbol = "MES"), Timeframe.M1, security = PineSecurityContext(
+                mapOf(Timeframe.D1 to feed), replay = true, electronic = true, asOf = end)).plots.single().values.single()
+        assertEquals(25.0, at(close - 1, days))
+        assertEquals(25.0, at(close - 1, days.dropLast(1)))
+        assertEquals(27.0, at(close, days))
+        assertEquals(27.0, at(close, listOf(days.first(), days.last())))
+    }
+
+    @Test fun ordinaryDailyFeedsKeepTheSameDate() {
+        val script = code("""plot(request.security("", "D", close))""")
+        val days = listOf(daily("2026-11-25", 25), daily("2026-11-26", 26))
+        val context = PineSecurityContext(mapOf(Timeframe.D1 to days))
+        val result = runPine(script, listOf(daily("2026-11-27", 1)), instrument, Timeframe.M1, security = context)
+        assertEquals(26.0, result.plots.single().values.single())
+        assertTrue(context.targetWarnings.isEmpty())
+    }
+
     @Test fun multiDayCountsTradingDaysAndRestartsAtTheYearBoundary() {
         val start = LocalDate(2025, 1, 1)
         val days = (0..371).map { start.plus(it, DateTimeUnit.DAY) }.filter { it.dayOfWeek.ordinal < 5 }

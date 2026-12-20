@@ -91,6 +91,7 @@ fun main(args: Array<String>) {
     if ("--version" in args) { println(System.getProperty("jpackage.app-version") ?: "source"); return }
     // The helper copy of a new version, opened by the version it replaces, puts the new version in place and exits.
     if (args.isEmpty()) SelfUpdate.pendingJob(System.getProperty("jpackage.app-path")?.let(::File))?.let { exitProcess(SelfUpdate.install(it)) }
+    if (System.getenv("UNITRADING_TDV_DIAGNOSTICS") == "1") com.unitrading.tradovate.ApiDiagnostics.enable()
     desktopApplication(args)
 }
 
@@ -126,6 +127,7 @@ private fun desktopApplication(args: Array<String>) = application {
             val cacheDirectory = defaultDataDirectory().resolve("replay-candles-v1")
             TradingRuntime(workspaceStore, alertPlatform = alerts, credentialStore = DesktopCredentialStore(), chartCacheBars = 10_000,
                 chartCacheMaximum = 100_000, automaticHistoryLimit = 10_000,
+                verifiedFillFeeItemsHost = System.getenv("UNITRADING_TDV_FILL_FEE_ITEMS_HOST")?.trim()?.lowercase(),
                 replayStore = jvmReplayCache(cacheDirectory.toFile(), DesktopSnapshotStore(cacheDirectory))).apply {
                 val launcherDirectory = System.getProperty("jpackage.app-path")?.let(::File)?.absoluteFile?.parentFile
                 val adjacentArchive = (launcherDirectory ?: File(".")).resolve("replay-data")

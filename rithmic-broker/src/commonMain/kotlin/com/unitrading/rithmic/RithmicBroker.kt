@@ -52,7 +52,7 @@ class RithmicBroker(
     private val chartCacheCapacity: Int = chartCacheBars,
     private val automaticHistoryLimit: Int = Int.MAX_VALUE,
     private val sharedHistoryScheduler: HistoryReplayScheduler? = null,
-) : BrokerPlugin, RegularChartHistory, RangeChartFeed {
+) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed {
     override val descriptor = BrokerDescriptor(credentials.brokerId,
         if (credentials.systemName.trim().startsWith("Rithmic", ignoreCase = true)) credentials.systemName.trim() else "Rithmic · ${credentials.systemName.trim()}",
         "R | Protocol 行情与净额期货账户", simulated = !credentials.environment.live,
@@ -1302,6 +1302,30 @@ class RithmicBroker(
     override fun retryRangeChart(series: RangeSeries) {
         if (!stopped && series in rangeTargets.value) reconcileRangeCharts(retry = series)
     }
+
+    override suspend fun rangeDay(series: RangeSeries, boundary: List<RangeCandle>,
+        day: CmeElectronicSession): List<RangeCandle>? =
+        withContext(HistoryRequestContext { rangePriority(series) }) {
+            val channel = historyPlant ?: return@withContext null
+            val stream = lock.withLock { rangeSubscriptions[series] } ?: return@withContext null
+            suspend fun current() = lock.withLock {
+                marketReady && historyPlant === channel && rangeSubscriptions[series] === stream && series in rangeTargets.value
+            }
+            val result = readRangeTradingDay(boundary, day, RANGE_HISTORY_BARS) page@ { start, end ->
+                if (!current()) return@page null
+                val from = (start / 1_000L).toInt()
+                val to = (end / 1_000L).toInt()
+                if (from <= 0 || to < from) return@page null
+                val parts = channel.request(Rt.REQUEST_TICK_BAR_REPLAY, 45_000) {
+                    stream.request.replay(this, from, to, RANGE_HISTORY_BARS)
+                }
+                if (parts.lastOrNull()?.templateId != Rt.RESPONSE_TICK_BAR_REPLAY) return@page null
+                // Rithmic selects whole seconds. Do not lose the overlap key
+                // or mistake a truncated page for a confirmed short page.
+                stream.replayRows(parts)
+            }
+            result?.takeIf { current() }
+        }
 
     override suspend fun olderRange(series: RangeSeries, boundary: List<RangeCandle>): List<RangeCandle> =
         withContext(HistoryRequestContext { rangePriority(series) }) {

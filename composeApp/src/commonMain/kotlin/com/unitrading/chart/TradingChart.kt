@@ -453,7 +453,7 @@ fun TradingChart(
     }
     val nowMs = if (remote) wallClockMs.takeIf { it > 0 } else quote?.timeMs
     val connectedAt = remember(marketDataSource, instrument.symbol, connected) { if (remote) Clock.System.now().toEpochMilliseconds() else quote?.timeMs ?: 0L }
-    val marketState = marketSessionState(instrument, chrome.statusQuote ?: quote, connected, nowMs ?: 0L, connectedAt)
+    val marketState = marketSessionState(instrument, chrome.statusQuote ?: quote, connected, nowMs ?: 0L, connectedAt, chrome.sessionCalendar)
     val countdown = when {
         rangeBars != null || nowMs == null -> null
         environment.isRithmicChartSource && chrome.replayAxisSession == null && !timeframe.isDaily ->
@@ -599,6 +599,8 @@ fun TradingChart(
     val currentDrawingLayer by rememberUpdatedState(drawingLayer)
     val currentTotal by rememberUpdatedState(candles.size)
     val currentEarlierHistory by rememberUpdatedState(chrome.onNeedEarlierHistory)
+    val currentHistoryDrag by rememberUpdatedState(chrome.onEarlierHistoryDrag)
+    val currentHistoryWheel by rememberUpdatedState(chrome.onEarlierHistoryWheel)
     val currentLocked by rememberUpdatedState(locked)
     val orderVersions = orders.map { listOf(it.id, it.version, it.role, it.positionId, it.editable, it.filledLotsHundredths, it.request, it.protectionEditable) }
     val movedDraft = drag?.let { edit ->
@@ -1043,6 +1045,8 @@ fun TradingChart(
                         }
                         .pointerInput(accountKey, viewKey, size, priceColumn, axis.left, axis.mode, axis.lockRatio) {
                             awaitPointerEventScope {
+                                var lastScroll: Long? = null
+                                var scrollPage: ((Long) -> Unit)? = null
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     if (event.type == PointerEventType.Press) {
@@ -1074,6 +1078,18 @@ fun TradingChart(
                                             val next = if (sideways || currentLocked) viewport.pan(-(if (sideways) ticks.x else ticks.y) * plotWidth * .1f, plotWidth, currentTotal)
                                                 else viewport.zoomAt(ticks.y, ((point.x - left) / plotWidth).coerceIn(0f, 1f), currentTotal, maxVisibleCandleCount(plotWidth))
                                             navigateTo(next)
+                                            // Wheel / trackpad pans don't pass through detectDragGestures.
+                                            // Snapshot one page action per scroll burst, never on a zoom.
+                                            if ((sideways || currentLocked) && currentHistoryWheel != null) {
+                                                if (lastScroll?.let { change.uptimeMillis - it > 350 } != false)
+                                                    scrollPage = currentHistoryWheel
+                                                lastScroll = change.uptimeMillis
+                                                if ((if (sideways) ticks.x else ticks.y) < 0 &&
+                                                    next.range(currentTotal).first <= maxOf(5, (next.count / 4).toInt())) {
+                                                    currentCandles.firstOrNull()?.let { scrollPage?.invoke(it.timeMs) }
+                                                    scrollPage = null
+                                                }
+                                            }
                                             if (crosshair != null) pointAt(visibleIndex(point.x, next), point.y, next)
                                         }
                                     }
@@ -1156,8 +1172,18 @@ fun TradingChart(
                             var mode = ChartDragMode.NONE
                             var labelDragOffset = 0f
                             var requestedAtLeftEdge = false
+                            var earlierThisDrag: ((Long) -> Unit)? = null
                             fun panHistory(amount: Float) {
-                                navigateTo(viewport.pan(amount, plotWidth, currentTotal))
+                                val next = viewport.pan(amount, plotWidth, currentTotal)
+                                navigateTo(next)
+                                // At the clamp the viewport effect no longer fires. Consume at most one
+                                // existing failure, never one that arrived while this same drag was held.
+                                if (amount > 0f && earlierThisDrag != null &&
+                                    next.range(currentTotal).first <= maxOf(5, (next.count / 4).toInt())) {
+                                    val retry = earlierThisDrag
+                                    earlierThisDrag = null
+                                    currentCandles.firstOrNull()?.let { retry?.invoke(it.timeMs) }
+                                }
                                 // A short warmup can fit completely on screen, so its offset is clamped to zero.
                                 if (chrome.replayAxisSession != null && amount > 0f && viewport.offset == 0.0 && !requestedAtLeftEdge) {
                                     currentCandles.firstOrNull()?.let {
@@ -1172,6 +1198,7 @@ fun TradingChart(
                                     chartTaps.reset()
                                     val point = down.position
                                     requestedAtLeftEdge = false
+                                    earlierThisDrag = currentHistoryDrag
                                     pointAt(null, null)
                                     mode = when {
                                         lineMenu != null || plotMenu != null -> ChartDragMode.NONE
@@ -1960,6 +1987,7 @@ class ChartChrome(
     val compactContextMenu: Boolean = false,
     /** Display-only quote for an unconfirmed continuous route; never used for placing orders. */
     val statusQuote: Quote? = null,
+    val sessionCalendar: com.unitrading.broker.MarketSessionCalendar? = null,
     val domVisible: Boolean = false,
     val onDomToggle: (() -> Unit)? = null,
     val sharedToolbar: Boolean = false,
@@ -2006,6 +2034,8 @@ class ChartChrome(
     val onPineFootprintRequest: ((Boolean) -> Unit)? = null,
     /** The live chart requests the next page when the user pans near the oldest loaded candle. */
     val onNeedEarlierHistory: ((Long) -> Unit)? = null,
+    val onEarlierHistoryDrag: ((Long) -> Unit)? = null,
+    val onEarlierHistoryWheel: ((Long) -> Unit)? = null,
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
     val synchronization: ChartPaneSynchronization? = null,
     val pineLibraries: Map<String, String> = emptyMap(),

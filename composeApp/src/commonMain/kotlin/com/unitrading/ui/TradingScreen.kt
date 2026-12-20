@@ -1,5 +1,7 @@
 package com.unitrading.ui
 
+import com.unitrading.tradovate.ApiSource
+import com.unitrading.tradovate.observedHistory
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateDpAsState
@@ -77,6 +79,7 @@ import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.PineInputAnchor
 import com.unitrading.chart.pine.pineSessionFeed
 import com.unitrading.tradovate.TradovateLogin
+import com.unitrading.tradovate.TradovateBroker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -169,7 +172,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     val pineLibraries = indicatorLibrarySettings.pineLibraries
     /** The notice of [failure]. One shows at a time, so they share an id, below zero where no other notice has one. */
     fun failureNotice(failure: FlattenFailure) = TradingNotice(-1, aliases.account(failure.login, failure.account) +
-        (if (failure.interrupted) " 自动平仓被中断，结果待核对" else " 自动平仓未完成") + "，请检查券商持仓和挂单。", NoticeTone.ATTENTION, persistent = true)
+        (if (failure.manual) " 平仓被中断，结果待核对" else if (failure.interrupted) " 自动平仓被中断，结果待核对" else " 自动平仓未完成") + "，请检查券商持仓和挂单。" +
+        (if (failure.login.startsWith("tradovate-")) "\n$PROTECTION_WARNING" else ""), NoticeTone.ATTENTION, persistent = true)
     val display by runtime.tradingPreferences.preferences.collectAsState()
     val desktopFont = if (LocalChartPlatform.current == ChartPlatform.DESKTOP) display.fontSize else UiFontSize.STANDARD
     CompositionLocalProvider(LocalDensity provides scaledDensity(desktopFont),
@@ -509,6 +513,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var cancelReview by remember(accountKey) { mutableStateOf<List<PendingOrder>?>(null) }
         var flattenReview by remember { mutableStateOf<FlattenReview?>(null) }
         var flattenResults by remember { mutableStateOf<List<FlattenOutcome>?>(null) }
+        var flattenSkipped by remember { mutableStateOf<List<Pair<FlattenTarget, FlattenSkip>>>(emptyList()) }
         var flattening by remember { mutableStateOf(false) }
         // A detached window must not change the account behind another window's pending order or edit.
         fun accountOperationPending() = busy || confirmation != null || cancelReview != null || flattenReview != null || flattening || flattenResults != null ||
@@ -527,7 +532,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
         // The first unread failed flatten takes the notice's place whenever there is no other notice. A later notice only puts
         // it off, and an account switch, which clears the notice of the moment, leaves it: it goes when it is dismissed.
-        fun shownNotice() = notice ?: unreadFailures.firstOrNull()?.let(::failureNotice)
+        fun shownNotice() = notice?.takeUnless { it.quota != null && unreadFailures.isNotEmpty() }
+            ?: unreadFailures.firstOrNull()?.let(::failureNotice)
         // Only the card of a failure takes that failure off. A receipt can be dismissed twice: the minimized sheet keeps its
         // form composed, with a second card of the notice that times out beside the one over the chart.
         fun dismissNotice(current: TradingNotice) {
@@ -588,12 +594,25 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
          * [order] as the account's cash brackets or its sizing make it at the quote [at], under the server's order limit
          * [limit] when that is known. An order that only reduces the position held goes as it is: the guard uses the same rule.
          */
-        fun bracketed(order: OrderRequest, at: Quote?, limit: Long?): OrderRequest =
-            orderRule.bracketed(order, instrument, session.account.currency, at, account, hedging, limit)
+        val tradovateCapacity = plugin.descriptor.id.startsWith("tradovate-") && !localDemo
+        fun bracketed(order: OrderRequest, at: Quote?, limit: Long?): OrderRequest {
+            if (tradovateCapacity && sizeByRisk && orderRule.bracketsApply(account, hedging, order))
+                require(limit != null && limit > 0) { confirmationHint(order) }
+            return orderRule.bracketed(order, instrument, session.account.currency, at, account, hedging, limit)
+        }
         // Sizing gives way to a quantity typed by hand while the draft works against the position held: these are the lots it may take off.
         val reducible = if (!sizeByRisk || hedging || executionSymbol == null) 0L else symbolExposure(account, executionSymbol).closable(draft.side)
         val (serverCapacity, refreshCapacity) = rememberQuantityCapacity(runtime.orderCapacity, plugin.descriptor.id, session, instrument, draft, account,
-            market.tradingReady, localDemo)
+            market.tradingReady, localDemo, requirePanel = true) { message, countdown ->
+            // Do not overwrite a trade result or an unread flatten failure.
+            if (!tradovateCapacity && shownNotice() == null && !flattening && flattenResults == null)
+                notice = TradingNotice(++nextNoticeId, message, quota = countdown)
+        }
+        LaunchedEffect(session, market.tradingReady, serverCapacity.countdown, serverCapacity.loading) {
+            val displayed = notice?.quota
+            if (displayed != null && (!market.tradingReady || (!serverCapacity.loading && displayed !== serverCapacity.countdown)))
+                notice = null
+        }
         val orderInput = draft.copy(stopLossEnabled = draft.stopLossEnabled && !brackets.controls(true),
             takeProfitEnabled = draft.takeProfitEnabled && !brackets.controls(false))
         val builtOrder = runCatching {
@@ -615,7 +634,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     orderInput.copy(stopLossEnabled = true).request(instrument, quantityOverride = instrument.minLotsHundredths)
                 }
             }
-            input?.let { bracketed(it, quote, serverCapacity.maximum) }
+            input?.let { bracketed(it, quote, serverCapacity.forOrder(it)) }
         }
         val request = builtOrder.getOrNull()
         // Keep an editable chart draft even before SL sets a valid quantity. Only request can be submitted.
@@ -629,7 +648,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         // The order forms read every bound on the quantity from here: the server's limit, the position a reduction works
         // against, and the ceiling that cut a sized quantity short.
         val capacity = serverCapacity.copy(reducible = reducible.takeIf { it > 0 }, sizedUnder = request?.takeIf { sizeByRisk && reducible == 0L }?.let {
-            brackets.sizingLimit(it, instrument, quote, orderRule.lotRoom(account, hedging, it), serverCapacity.maximum)
+            brackets.sizingLimit(it, instrument, quote, orderRule.lotRoom(account, hedging, it), serverCapacity.forOrder(it))
         })
         val preview = remember(session, instrument, request, market.revision, account, capacity, bracketError) {
             request?.let(session::preview)?.withCapacity(request, capacity)
@@ -639,9 +658,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val canSubmitDraft = request != null && preview?.valid == true
         /**
          * The quantity limit [order] is checked against. The order panel's limit belongs to its own side; an order on the
-         * other side, which only the chart's context menu creates, takes the last limit the server gave for that side, or none.
+         * other side can only use a matching verified Tradovate result. Other brokers retain their previous cache policy.
          */
-        fun capacityFor(order: OrderRequest): QuantityCapacityState = if (localDemo || order.side == draft.side) capacity else
+        fun capacityFor(order: OrderRequest): QuantityCapacityState = if (tradovateCapacity || localDemo || order.side == draft.side) capacity else
             runtime.orderCapacity.entries.value[OrderCapacityCache.key(plugin.descriptor.id, session.account.id, order.symbol, order.side)]
                 ?.let { QuantityCapacityState(it.maximum, it.message) } ?: QuantityCapacityState()
         LaunchedEffect(runtime) { runtime.run() }
@@ -1403,7 +1422,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 fun currentPlaceOrder(order: OrderRequest): OrderRequest {
                     if (!brackets.enabled || order.kind != OrderKind.MARKET) return order
-                    val refreshed = bracketed(order, plugin.market.value.quotes[order.symbol], capacityFor(order).maximum)
+                    val refreshed = bracketed(order, plugin.market.value.quotes[order.symbol], capacityFor(order).forOrder(order))
                     // A live quote can reduce a reviewed size; it cannot authorize a larger order.
                     return if (sizeByRisk) refreshed.copy(lotsHundredths = minOf(order.lotsHundredths, refreshed.lotsHundredths)) else refreshed
                 }
@@ -1437,6 +1456,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 fun placePreview(order: OrderRequest): OrderPreview {
                     val checked = session.preview(order).withCapacity(order, capacityFor(order))
+                    if (tradovateCapacity && sizeByRisk && orderRule.bracketsApply(account, hedging, order) &&
+                        (capacityFor(order).forOrder(order) ?: 0L) <= 0L)
+                        return checked.copy(errors = checked.errors + confirmationHint(order))
                     if (order.fromPositionDrawing) {
                         val refusal = runtime.accountRisk.refusal(plugin, session, RiskCheck.Place(order))
                         if (refusal != null) return checked.copy(errors = checked.errors + refusal)
@@ -1483,7 +1505,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         }
                                     }
                                 }
-                                session.placeReviewedOrder(requestId(), order, action.reversing, exit)
+                                if (tradovateCapacity && sizeByRisk && orderRule.bracketsApply(account, hedging, order))
+                                    capacityFor(order).submitConfirmed(order) {
+                                        session.placeReviewedOrder(requestId(), order, action.reversing, exit)
+                                    }
+                                else session.placeReviewedOrder(requestId(), order, action.reversing, exit)
                             }
                         }
                         is Confirmation.Close -> {
@@ -1575,7 +1601,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         showNotice(if (instrument.executionSymbol == null) "${instrument.executionLabel}，暂不可下单" else "请先在下单面板输入有效数量", attention = true)
                         return
                     }
-                    val protectedOrder = try { bracketed(order, quote, capacityFor(order).maximum) }
+                    val protectedOrder = try { bracketed(order, quote, capacityFor(order).forOrder(order)) }
                     catch (error: IllegalArgumentException) {
                         showNotice(error.message ?: "无法计算金额止损止盈", attention = true)
                         return
@@ -1591,7 +1617,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val profile = tradingPreferences.shortcuts ?: return
                     if (action.preset != null || action == TradingAction.INCREASE || action == TradingAction.DECREASE) {
                         if (sizeByRisk && capacity.reducible == null) return warn("当前按风险自动计算数量。")
-                        val max = listOfNotNull(capacity.maximum?.takeIf { it > 0 }, capacity.reducible).minOrNull() ?: instrument.maxLotsHundredths
+                        val max = listOfNotNull(capacity.checkedMaximum?.takeIf { it > 0 }, capacity.reducible).minOrNull() ?: instrument.maxLotsHundredths
                         val quantity = shortcutQuantity(action, profile.quantities, draft, instrument, max)
                             ?: return warn("数量超出可用范围或不符合合约步长。")
                         changeDraft(draft.copy(quantity = quantity))
@@ -1744,7 +1770,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val resetRevision = candleResetRevision.forSymbol(shownInstrument.symbol, cacheProvider)
                     val recentRange = rangeSnapshot?.candles.orEmpty()
                     val olderRange = if (rangeFeed != null && rangeKey != null) remember(rangeFeed, rangeKey, resetRevision) {
-                        DesktopOlderRangeHistory(rangeFeed, rangeKey, scope)
+                        DesktopOlderRangeHistory(rangeFeed, rangeKey, scope, runtime.candleCacheSettings.minimum)
                     } else null
                     if (olderRange != null) DisposableEffect(olderRange) { onDispose { olderRange.dispose() } }
                     val rangeBars = if (rangeTicks != null) olderRange?.displayed(recentRange) ?: recentRange else null
@@ -1772,7 +1798,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val olderHistory = if (rangeBars != null) null else remember(chartData, historyKey) {
                         chartData.history?.takeIf { it.first == historyKey }?.second
                             ?: DesktopOlderHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, scope,
-                                useCache = cacheProvider == CandleCacheProvider.TRADOVATE, writeCache = { span, bars, regular ->
+                                useCache = cacheProvider == CandleCacheProvider.TRADOVATE,
+                                weeklyTarget = weeklyHistoryTarget(cacheProvider, runtime.candleCacheSettings.minimum),
+                                writeCache = { span, bars, regular ->
                                 runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
                                     chartFeed.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
                                 }
@@ -1783,19 +1811,22 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             chartData.history?.second?.dispose()
                             chartData.history = olderHistory?.let { historyKey to it }
                         }
+                        if (sourceMarket.connected && rangeIssue == null && rangeSnapshot?.historyBars != null)
+                            olderRange?.retainAndAlign(recentRange)
                         olderHistory?.retainDisplaced(sessionResult.candles)
+                        if (sourceMarket.connected && sessionResult.notice == null) olderHistory?.alignInitialWeek()
                     }
                     val shownCandles = remember(sessionResult.candles, olderHistory, olderHistory?.older) {
                         olderHistory?.displayed(sessionResult.candles) ?: sessionResult.candles
                     }
                     val pineWarmup = rememberPineWarmup(chartFeed.takeIf { sourceMarket.connected }?.let { it to resetRevision },
                         shownInstrument.symbol, shownTimeframe, regularSession, pineWarmupLimits[chartId] ?: 0, shownCandles, chartData.warmup) { frame, from, until ->
-                        chartFeed.historicalRange(shownInstrument.symbol, frame, from, until)
+                        chartFeed.observedHistory(shownInstrument.symbol, frame, from, until, ApiSource.INDICATOR)
                     }
                     val pineTape = if (active && pineFootprintCharts[chartId] == true) chartFeed.orderFlow?.collectAsState()?.value else null
                     val requestOlder = remember(olderHistory, olderRange, recentRange, sessionResult.notice) {
-                        if (olderRange != null && rangeIssue == null) { _: Long -> olderRange.request(recentRange) }
-                        else olderHistory?.takeIf { !regularSession || sessionResult.notice == null }?.let { loader -> { before: Long -> loader.request(before) } }
+                        if (olderRange != null && rangeIssue == null) { _: Long -> olderRange.request(recentRange, automatic = true) }
+                        else olderHistory?.takeIf { !regularSession || sessionResult.notice == null }?.let { loader -> { before: Long -> loader.request(before, automatic = true) } }
                     }
                     /** A step that belongs to the active chart. On any other chart it only makes that chart the active one, and the user repeats the step. */
                     fun onActive(block: () -> Unit) {
@@ -1808,7 +1839,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val actions = ChartOrderActions(
                         estimateDraft = { order ->
                             try {
-                                val estimated = bracketed(order, quote, capacityFor(order).maximum)
+                                val estimated = bracketed(order, quote, capacityFor(order).forOrder(order))
                                 estimated to session.preview(estimated).withCapacity(estimated, capacityFor(estimated))
                             } catch (error: IllegalArgumentException) {
                                 (if (sizeByRisk) order.copy(lotsHundredths = 0L) else order) to
@@ -1920,11 +1951,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             desktopAxisStyle = desktopStyle, tabletCompactAxis = tablet,
                             showDrawingToolbarToggle = !workspaceFullscreen(chartWorkspace), showNavigation = !desktopStyle || tablet,
                             statusQuote = shownInstrument.priceSymbol?.let { market.quotes[it] },
+                            sessionCalendar = market.sessionCalendar,
                             showWatermark = chartPreferences.showChartWatermark,
                             tradingDayDivider = chartPreferences.tradingDayDivider,
                             chartTimeZone = chartPreferences.chartTimeZone, sessionNotice = sessionResult.notice,
                             historyNotice = rangeNotice ?: olderHistory?.notice,
                             onNeedEarlierHistory = requestOlder,
+                            onEarlierHistoryDrag = if (requestOlder != null) (olderHistory?.dragAction() ?: olderRange?.dragAction(recentRange)) else null,
+                            onEarlierHistoryWheel = if (requestOlder != null) (olderHistory?.wheelAction() ?: olderRange?.dragAction(recentRange)) else null,
                             chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
                             regularSession = regularSession,
                             marketDataSource = chartFeed,
@@ -2380,8 +2414,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 flattenReview?.let { review ->
                     FlattenConfirmation(review, onCancel = { flattenReview = null }) {
-                        if (!busy) {
+                        if (!busy && !flattening && flattenReview === review) {
                             flattenReview = null
+                            flattenSkipped = review.skipped
+                            if (notice?.quota != null) notice = null
                             busy = true
                             flattening = true
                             scope.launch {
@@ -2403,7 +2439,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     confirmButton = {},
                     properties = androidx.compose.ui.window.DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
                 )
-                flattenResults?.let { FlattenResults(it) { flattenResults = null } }
+                flattenResults?.let { FlattenResults(it, flattenSkipped) { flattenResults = null; flattenSkipped = emptyList() } }
                 pendingEdit?.takeIf { edit -> catalog.instruments.any { it.symbol == edit.order.request.symbol } }?.let { edit ->
                     val order = edit.order
                     val spec = catalog.instruments.first { it.symbol == order.request.symbol }
@@ -2549,13 +2585,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     val closeColors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
                                     OutlinedButton(
-                                        onClick = { flattenReview = FlattenReview(false, listOf(FlattenTarget(plugin, session.account))) },
+                                        onClick = { if (!accountOperationPending()) flattenReview = FlattenReview(false, listOf(FlattenTarget(plugin, session.account))) },
                                         modifier = Modifier.weight(1f).testTag("flatten-selected-account"),
                                         enabled = !busy && !session.account.readOnly && (account.positions.isNotEmpty() || account.orders.isNotEmpty()),
                                         colors = closeColors,
                                     ) { Text("平仓此子账户") }
                                     OutlinedButton(
                                         onClick = {
+                                            if (accountOperationPending()) return@OutlinedButton
                                             // View-only accounts and logins that cannot trade now are listed as skipped, not as targets.
                                             val (targets, skipped) = bulkFlattenTargets(registry.plugins)
                                             if (targets.isNotEmpty() || skipped.isNotEmpty()) flattenReview = FlattenReview(true, targets, skipped)
@@ -2642,10 +2679,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         else if (desktop && !tablet && !chartFullscreen) {
                             DividerLine()
                             AccountStrip(mainAccount, note = if (localDemo) "${if (paused) "模拟已暂停" else "模拟行情 ×15"} · 报价 ${clockLabel(market.simulatedTimeMs, true)} UTC · 无真实资金"
-                                else remoteAccountNote, connected = statusMarket.connected, realizedOnly = plugin is HyperpropChartBroker)
+                                else remoteAccountNote, connected = statusMarket.connected, apiUsage = (plugin as? TradovateBroker)?.apiUsage, realizedOnly = plugin is HyperpropChartBroker)
                         }
                     },
                     header = {
+                    if (plugin is TradovateBroker) UnknownTradeNotice(plugin.tradeResultUnknown)
                     // Other desktop systems keep their native title bar; the Windows frame supplies its own title slot.
                     if (showDesktopTitle && titleBarSlot == null) {
                         Row(Modifier.fillMaxWidth().height(40.dp).background(colors.Surface)
@@ -2968,7 +3006,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             tablet = tablet,
                             tabletAccountBar = if (tablet) { { m -> AccountStrip(mainAccount, m,
                                 note = if (localDemo) "${if (paused) "模拟已暂停" else "模拟行情 ×15"} · 报价 ${clockLabel(market.simulatedTimeMs, true)} UTC · 无真实资金"
-                                    else remoteAccountNote, connected = statusMarket.connected, compact = true, realizedOnly = plugin is HyperpropChartBroker) } } else null,
+                                    else remoteAccountNote, connected = statusMarket.connected, compact = true, apiUsage = (plugin as? TradovateBroker)?.apiUsage, realizedOnly = plugin is HyperpropChartBroker) } } else null,
                             onCompactOrderOpen = if (tablet && !wide && !contextOrderSidebar) ({
                                 contextOrderSidebar = true
                                 contextOrderRequest++
@@ -3112,7 +3150,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         if (!childFull) {
                                             DividerLine()
                                             AccountStrip(childAccount, Modifier.testTag("detached-account-strip-$id"),
-                                                note = remoteAccountNote, connected = statusMarket.connected, realizedOnly = plugin is HyperpropChartBroker)
+                                                note = remoteAccountNote, connected = statusMarket.connected, apiUsage = (plugin as? TradovateBroker)?.apiUsage, realizedOnly = plugin is HyperpropChartBroker)
                                         }
                                     }
                                 }

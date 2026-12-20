@@ -346,6 +346,31 @@ class AccountRiskUiTest {
         assertEquals(listOf("close:held"), broker.events)
     }
 
+    @Test fun localLockHiddenOnDesktop() = checkBrokerManagedSettings(1280)
+    @Test fun localLockHiddenOnPhoneLayout() = checkBrokerManagedSettings(450)
+
+    private fun checkBrokerManagedSettings(width: Int) = runDesktopComposeUiTest(width = width, height = 850) {
+        val source = RiskFixture()
+        val broker = object : BrokerPlugin by source {
+            override val capabilities = source.capabilities.copy(allowLocalPnlRules = false, tradingDayPnl = true)
+        }
+        val store = MemorySnapshotStore().apply {
+            val old = AccountRiskRule(RiskLimits(200_000_000), kotlinx.datetime.LocalDate.parse("2099-01-01"))
+            write("account-risk-v1", kotlinx.serialization.json.Json.encodeToString(mapOf(broker.descriptor.id to mapOf("100" to old))))
+        }
+        val runtime = TradingRuntime(store, listOf(broker)).apply { paused.value = true }
+        show(runtime, width = width)
+        if (width < 600) onNodeWithTag("nav-3").performClick() else {
+            onNodeWithTag("open-settings").performClick()
+            onNodeWithTag("settings-nav-SETTINGS_RISK").performScrollTo().performClick()
+        }
+        onNodeWithTag("edit-account-risk").assertDoesNotExist()
+        onNodeWithTag("risk-freeze-day").assertDoesNotExist()
+        onNodeWithTag("risk-freeze-week").assertDoesNotExist()
+        onNodeWithTag("edit-account-order-limits").performScrollTo().assertIsEnabled()
+        onNodeWithTag("edit-account-brackets").performScrollTo().assertIsEnabled()
+    }
+
     @Test fun thePnlLockIsNotOfferedWithoutABrokerTradingDay() = runDesktopComposeUiTest(width = 450, height = 850) {
         // No trading day comes with this broker's P&L, as with Rithmic and the local demo.
         val broker = RiskFixture(tradingDayPnl = false)

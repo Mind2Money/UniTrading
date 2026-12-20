@@ -154,6 +154,34 @@ class IncrementalChartTest {
 
     private fun lastRange(wire: Wire) = wire.charts.last().getValue("timeRange").jsonObject
 
+
+    @Test fun nativeRangeDayConfinesEveryWirePageAndKeepsLiveChart() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val wire = Wire().apply { stableRangeIds = true; serverBars = listOf(CACHE_NOW - 1_000L); pageLimit = 2_000 }
+        val broker = ready(wire)
+        broker.watchRangeCharts(setOf(series)); runCurrent()
+        val recent = broker.rangeCharts.value.getValue(series).candles
+        val open = Instant.parse("2026-12-28T23:00:00Z").toEpochMilliseconds()
+        val close = Instant.parse("2026-12-29T22:00:00Z").toEpochMilliseconds()
+        val data = List(4_100) { open + it * 1_000L }
+        wire.serverBars = listOf(open - 1_000L) + data + close
+        val count = wire.charts.size
+        val result = broker.rangeDay(series, recent.take(2), com.unitrading.broker.CmeElectronicSession(open, close))
+        assertEquals(data, result?.map { it.timeMs })
+        val sent = wire.charts.drop(count)
+        assertEquals(3, sent.size)
+        for (body in sent) {
+            val range = body.getValue("timeRange").jsonObject
+            assertEquals(open, Instant.parse(range.str("asFarAsTimestamp")!!).toEpochMilliseconds())
+            assertTrue(Instant.parse(range.str("closestTimestamp")!!).toEpochMilliseconds() in open until close)
+        }
+        assertEquals(recent, broker.rangeCharts.value.getValue(series).candles)
+        broker.watchRangeCharts(emptySet()); runCurrent()
+        assertNull(broker.rangeDay(series, recent.take(2), com.unitrading.broker.CmeElectronicSession(open, close)))
+        assertEquals(3, wire.charts.size - count)
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun cachedTimeChartShowsRecentTwoThousandBeforeAnUnjoinedLongGap() = runTest {
         val anchor = CACHE_NOW - 3_200 * BAR_STEP
         val old = listOf(Candle(anchor, 5_500_000_000, 5_502_000_000, 5_499_000_000, 5_500_250_000))

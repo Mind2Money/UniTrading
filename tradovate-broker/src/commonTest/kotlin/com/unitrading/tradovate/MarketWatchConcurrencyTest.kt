@@ -133,20 +133,104 @@ class MarketWatchConcurrencyTest {
     private suspend fun TestScope.ready(wire: Wire): TradovateBroker {
         val broker = TradovateBroker(TradovateSession(TradovateEnvironment.DEMO,
             "test-access-token-1234567890", "test-md-token-1234567890", 42, "test", 4_102_444_800_000),
-            wire, backgroundScope, now = { wire.now })
+            wire, backgroundScope, now = { wire.now }, budgets = TradovateRequestBudgets(testScheduler.timeSource))
         broker.connect()
         assertEquals(wire.roots.map { "@$it" }.toSet(), broker.instruments.filter { it.isContinuous }.map { it.symbol }.toSet())
         return broker
     }
 
-    @Test fun restStartsAreSpacedBy100msAndLongRepliesOverlap() = runTest {
+    @Test fun restStartsAreSpacedBy300msAndLongRepliesOverlap() = runTest {
         val queue = TradovateRestQueue(testScheduler.timeSource)
         val starts = mutableListOf<Long>()
         val jobs = List(10) { launch {
             queue.request({ true }) { starts.add(currentTime); delay(1_500) }
         } }
         jobs.joinAll()
-        assertEquals(listOf(0L, 100L, 200L, 300L, 400L, 500L, 600L, 700L, 1_500L, 1_600L), starts)
+        assertEquals(List(10) { it * 300L }, starts)
+    }
+
+    @Test fun metadataStartsEvery100msWithEightOverlappingReplies() = runTest {
+        val queue = TradovateRestQueue(testScheduler.timeSource)
+        val starts = mutableListOf<Long>()
+        val release = CompletableDeferred<Unit>()
+        val jobs = List(10) { launch {
+            queue.request({ true }, metadata = true) {
+                starts += currentTime
+                release.await()
+            }
+        } }
+        advanceTimeBy(900)
+        assertEquals((0L..700L step 100).toList(), starts)
+        release.complete(Unit)
+        jobs.joinAll()
+        assertEquals(listOf(900L, 1000L), starts.takeLast(2))
+    }
+
+    @Test fun metadataCanStartBetweenStandardRequestsWithoutShorteningTheirInterval() = runTest {
+        val queue = TradovateRestQueue(testScheduler.timeSource)
+        val starts = mutableListOf<Pair<String, Long>>()
+        suspend fun send(name: String, metadata: Boolean = false) =
+            queue.request({ true }, metadata = metadata) { starts += name to currentTime }
+        send("cancel")
+        val next = launch { send("oco") }
+        runCurrent()
+        send("contract", true)
+        send("session", true)
+        next.join()
+        send("quoteMetadata", true)
+        send("balance")
+        assertEquals(listOf("cancel" to 0L, "contract" to 100L, "session" to 200L,
+            "oco" to 300L, "quoteMetadata" to 400L, "balance" to 600L), starts)
+    }
+
+    @Test fun emergencyTakesNextStandardStartDuringOrdinaryWait() = runTest {
+        val queue = TradovateRestQueue(testScheduler.timeSource)
+        val starts = mutableListOf<Pair<String, Long>>()
+        queue.request({ true }) { starts += "first" to currentTime }
+        val ordinary = launch { queue.request({ true }) { starts += "next" to currentTime } }
+        advanceTimeBy(150)
+        queue.request({ true }, urgent = true) { starts += "emergency" to currentTime }
+        ordinary.join()
+        assertEquals(listOf("first" to 0L, "emergency" to 300L, "next" to 600L), starts)
+    }
+
+    @Test fun tradingAndMetadataShareEightInFlightSlots() = runTest {
+        val queue = TradovateRestQueue(testScheduler.timeSource)
+        val gate = CompletableDeferred<Unit>()
+        val starts = mutableListOf<Pair<Int, Long>>()
+        val jobs = List(8) { i -> launch {
+            queue.request({ true }, metadata = i % 2 == 1) {
+                starts += i to currentTime
+                gate.await()
+            }
+        } }
+        advanceTimeBy(8 * 300L)
+        assertEquals((0..7).toSet(), starts.map { it.first }.toSet())
+        val ninth = launch { queue.request({ true }, metadata = true) { starts += 8 to currentTime } }
+        advanceTimeBy(300)
+        assertEquals(8, starts.size)
+        jobs.first().cancelAndJoin()
+        ninth.join()
+        assertEquals(8 to 2700L, starts.last())
+        gate.complete(Unit)
+        jobs.joinAll()
+        assertTrue(starts.zipWithNext().all { (a, b) -> b.second - a.second >= 100 })
+        val regular = starts.filter { it.first < 8 && it.first % 2 == 0 }
+        assertTrue(regular.zipWithNext().all { (a, b) -> b.second - a.second >= 300 })
+    }
+
+    @Test fun metadataWaitYieldsToEmergencyAndCancelledReadConsumesNoStart() = runTest {
+        val queue = TradovateRestQueue(testScheduler.timeSource)
+        val starts = mutableListOf<Pair<String, Long>>()
+        suspend fun read(name: String) = queue.request({ true }, metadata = true) { starts += name to currentTime }
+        read("first")
+        val cancelled = launch { read("cancelled") }
+        val later = launch { read("later") }
+        runCurrent()
+        cancelled.cancelAndJoin()
+        queue.request({ true }, urgent = true) { starts += "emergency" to currentTime }
+        later.join()
+        assertEquals(listOf("first" to 0L, "emergency" to 100L, "later" to 200L), starts)
     }
 
     @Test fun eightRestCallsCanBeInFlightAndTheNinthWaitsForAReply() = runTest {

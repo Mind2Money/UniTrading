@@ -63,15 +63,33 @@ internal fun OrderForm(
     quoteFirst: Boolean = false,
     marketSession: MarketSessionState? = null,
 ) {
+    capacity.panels?.let { panels ->
+        DisposableEffect(panels) {
+            panels.count++
+            onDispose { panels.count-- }
+        }
+    }
     val colors = TradingColors
     val type = MaterialTheme.typography
     val focus = LocalFocusManager.current
     var details by remember(instrument.symbol) { mutableStateOf(detailsOpen) }
     val unresolvedContract = instrument.isContinuous && instrument.executionSymbol == null
-    val closedMessage = marketSession == MarketSessionState.CLOSED && (unresolvedContract || (preview == null && quote == null))
-    val error = if (closedMessage) "已关盘"
-        else if (unresolvedContract) "${instrument.executionLabel}，暂不可下单"
-        else if (preview == null) "请输入有效数量与价格" else preview.errors.firstOrNull()
+    // Presentation only. Never change the broker preview or hide a non-quote rejection.
+    val closed = marketSession == MarketSessionState.CLOSED
+    val errors = preview?.errors.orEmpty()
+    val visibleErrors = if (!closed) errors else errors.filterNot {
+        it == "买价或卖价超过 15 秒未更新，请检查行情连接和系统时间" ||
+            it == "正在等待匹配月份的双边报价" || it == "无可用实时 Bid/Ask 或报价超过 15 秒"
+    }
+    val closedMessage = closed && visibleErrors.isEmpty() &&
+        (unresolvedContract || (preview == null && quote == null) || errors.isNotEmpty())
+    val error = when {
+        closedMessage -> MarketSessionState.CLOSED.label
+        closed && visibleErrors.isNotEmpty() -> visibleErrors.first()
+        unresolvedContract -> "${instrument.executionLabel}，暂不可下单"
+        preview == null -> "请输入有效数量与价格"
+        else -> visibleErrors.firstOrNull()
+    }
     val sizingRisk = brackets.sizingRisk
     val docked = onDockAdvanced != null
     // Prefer the actual draft sent to preview, including account-managed protection.
@@ -103,13 +121,47 @@ internal fun OrderForm(
                 val less = draft.steppedQuantity(instrument, false)
                 // Only a limit the server has given stops the plus button: the broker still checks every order.
                 val more = draft.steppedQuantity(instrument, true,
-                    listOfNotNull(capacity.maximum?.takeIf { it > 0 }, reducible).minOrNull() ?: instrument.maxLotsHundredths)
+                    listOfNotNull(capacity.checkedMaximum?.takeIf { it > 0 }, reducible).minOrNull() ?: instrument.maxLotsHundredths)
                 QuantityStep(false, !busy && less != null) { less?.let { onDraft(draft.copy(quantity = it)) } }
                 PriceInput("${if (reducible != null) "减仓数量" else "数量"}（${instrument.quantityUnit}）", draft.quantity, { onDraft(draft.copy(quantity = it)) }, "order-quantity",
                     Modifier.weight(1f), enabled = !busy, integer = instrument.quantityDecimals == 0, centered = true)
                 QuantityStep(true, !busy && more != null) { more?.let { onDraft(draft.copy(quantity = it)) } }
             }
-            if (!docked && sizingRisk == null) OrderQuantitySlider(instrument, draft, onDraft, enabled = !busy, capacity = capacity, onRefresh = onRefreshCapacity)
+            if (capacity.onDemand && reducible == null) {
+                Text(capacity.reference?.message ?: "等待风险配置",
+                    Modifier.testTag("capacity-reference"), color = colors.Muted, style = type.bodySmall)
+                if (sizingRisk == null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton({ capacity.checkSingle?.invoke() },
+                            enabled = !busy && !capacity.checking && !capacity.loading && capacity.checkSingle != null,
+                            modifier = Modifier.weight(1f).testTag("capacity-single")) {
+                            Text(if (capacity.checking) "正在校验…" else "校验当前数量")
+                        }
+                        TextButton({ onRefreshCapacity?.invoke() },
+                            enabled = !busy && !capacity.loading && !capacity.checking && capacity.available && onRefreshCapacity != null,
+                            modifier = Modifier.weight(1f).testTag("capacity-maximum")) {
+                            Text(if (capacity.loading) "正在查询…" else "查询最大数量")
+                        }
+                    }
+                    capacity.singleText?.let {
+                        Text(it, Modifier.testTag("capacity-single-status"), color = colors.Muted, style = type.bodySmall)
+                    }
+                }
+                val confirmed = capacity.checkedMaximum
+                val status = listOfNotNull(
+                    confirmed?.let { "本次已确认上限 ${instrument.formatQuantity(it)} ${instrument.quantityUnit}" },
+                    capacity.message, capacity.countdown?.text()
+                ).joinToString(" · ")
+                if (status.isNotEmpty()) Text(status, Modifier.testTag("capacity-confirm-status"),
+                    style = type.bodySmall, color = colors.Muted)
+            }
+            if (sizingRisk != null && reducible == null && capacity.onDemand && onRefreshCapacity != null) {
+                OutlinedButton(onClick = onRefreshCapacity, enabled = !busy && !capacity.loading && capacity.available,
+                    modifier = Modifier.fillMaxWidth().testTag("capacity-confirm")) {
+                    Text(if (capacity.loading) "正在确认可下单数量…" else "重新确认可下单数量")
+                }
+            }
+            if (!docked && sizingRisk == null) OrderQuantitySlider(instrument, draft, onDraft, enabled = !busy, capacity = capacity, onRefresh = onRefreshCapacity.takeUnless { capacity.onDemand })
             if (draft.kind != OrderKind.MARKET) PriceInput(if (draft.kind == OrderKind.LIMIT) "限价" else "突破触发价",
                 draft.entry, { onDraft(draft.copy(entry = it)) }, "order-entry", enabled = !busy)
             if (reducible != null) {
@@ -146,7 +198,7 @@ internal fun OrderForm(
                 Text(if (dockAdvanced) "收起更多设置" else "更多设置")
             }
             if (!docked || dockAdvanced) {
-                if (docked && sizingRisk == null) OrderQuantitySlider(instrument, draft, onDraft, enabled = !busy, capacity = capacity, onRefresh = onRefreshCapacity)
+                if (docked && sizingRisk == null) OrderQuantitySlider(instrument, draft, onDraft, enabled = !busy, capacity = capacity, onRefresh = onRefreshCapacity.takeUnless { capacity.onDemand })
                 if (!brackets.enabled) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     TextButton({ quote?.let { onDraft(draft.withReferenceProtection(instrument, it)) } },
                         enabled = quote != null && !busy, modifier = Modifier.testTag("reference-protection")) { Text("设置参考 SL / TP") }
@@ -164,7 +216,7 @@ internal fun OrderForm(
                     }
                     if (details) Column(Modifier.testTag("order-estimates"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val currency = instrument.currency
-                        EstimateRow("可下单上限 / 步长", "${capacity.maximum?.let(instrument::formatQuantity) ?: "未知"} / ${instrument.formatQuantity(instrument.lotStepHundredths)} ${instrument.quantityUnit}")
+                        EstimateRow("可下单上限 / 步长", "${capacity.checkedMaximum?.let(instrument::formatQuantity) ?: "未知"} / ${instrument.formatQuantity(instrument.lotStepHundredths)} ${instrument.quantityUnit}")
                         EstimateRow("点差", quote?.let { instrument.formatPrice(it.ask - it.bid) } ?: "—")
                         protection.Estimates(stopPrice, targetPrice,
                             preview?.stopLossPnlMicros?.let { "${money(it, true)} $currency" } ?: "未设置",
@@ -184,7 +236,7 @@ internal fun OrderForm(
                 }
             }
             preview?.warnings?.forEach { Text(it, color = colors.Muted, style = type.bodySmall) }
-            preview?.errors?.drop(1)?.forEach { Text(it, color = colors.Loss, style = type.bodySmall) }
+            visibleErrors.drop(1).forEach { Text(it, color = colors.Loss, style = type.bodySmall) }
         }
         orderNotice()
         DividerLine()

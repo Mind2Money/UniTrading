@@ -18,6 +18,26 @@ private val H1 = Timeframe.H1
 /** The watch list's history is read whole in the background, so that a chart opens from the cache. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class HistoryPreloadTest {
+    @Test fun diagnosticsMatchMultiChartDispatchAndHistoryCompletion() = runTest {
+        val wire = Wire().apply { serverBars = 30 }
+        ApiDiagnostics.install(ApiMeter({ 0L }) {})
+        try {
+            val broker = ready(wire, target = 20)
+            val series = listOf("MESZ6" to M5, "MESZ6" to H1, "MNQZ6" to M5)
+            broker.watchAll(series)
+            runCurrent()
+            assertTrue(series.all { broker.history(it.first, it.second).isNotEmpty() })
+            val report = ApiDiagnostics.summary()
+            assertContains(report, "md/getChart sent=${wire.charts.size}/")
+            assertContains(report, "chart=3")
+            assertFalse("history=" in report)
+            assertContains(report, "cache CHART hits=0/3")
+            broker.disconnect()
+            runCurrent()
+            assertContains(ApiDiagnostics.summary(), "active=0")
+        } finally { ApiDiagnostics.disable() }
+    }
+
     @Test fun clearingOneSymbolReloadsAllOpenPeriodsAndKeepsOtherSymbols() = runTest {
         val wire = Wire()
         val store = Store()

@@ -172,7 +172,7 @@ internal fun MarketWatch(
                     items(results, key = { it.symbol }) { instrument ->
                         val included = instrument.symbol in symbols
                         val status = marketSessionState(instrument, market.quotes[instrument.priceSymbol], market.connected, statusNow,
-                            if (remote) connectedAt else statusNow)
+                            if (remote) connectedAt else statusNow, market.sessionCalendar)
                         ListItem(headlineContent = { androidx.compose.material3.Text(instrument.symbol, style = type.titleSmall) },
                             supportingContent = {
                                 Column {
@@ -209,10 +209,11 @@ internal fun MarketWatch(
                         // An unconfirmed continuous row keeps its last confirmed contract's prices; orders still wait.
                         key(plugin, instrument.priceSymbol, account.accountId) {
                             val quote = market.quotes[instrument.priceSymbol]
-                            val status = marketSessionState(instrument, quote, market.connected, statusNow, if (remote) connectedAt else statusNow)
+                            val status = marketSessionState(instrument, quote, market.connected, statusNow, if (remote) connectedAt else statusNow, market.sessionCalendar)
                             MarketQuoteRow(instrument, quote,
                                 activity[instrument.priceSymbol] ?: MarketActivity(), symbol == selected,
                                 connected = market.connected, sessionState = status, onClick = { onSymbol(symbol) },
+                                showMonthDetails = plugin is com.unitrading.tradovate.TradovateBroker,
                                 onBind = if (instrument.isContinuous && binding != null) ({ bindingSymbol = symbol }) else null)
                         }
                     } else Text("$symbol · 等待合约加载", Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = colors.Muted, style = type.bodySmall)
@@ -278,6 +279,7 @@ internal fun MarketQuoteRow(
     instrument: Instrument, quote: Quote?, activity: MarketActivity, selected: Boolean,
     connected: Boolean = true, sessionState: MarketSessionState = if (!connected) MarketSessionState.DISCONNECTED else if (quote != null) MarketSessionState.OPEN else MarketSessionState.WAITING,
     onClick: () -> Unit, onBind: (() -> Unit)? = null,
+    showMonthDetails: Boolean = false,
 ) {
     val colors = TradingColors
     val markers = listOf(
@@ -339,7 +341,12 @@ internal fun MarketQuoteRow(
                     style = type.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } }
             val isClosedReference = instrument.tradeSymbolStatus?.startsWith("收盘价匹配") == true
-            val time = if (quote == null) "等待报价" else if (sessionState == MarketSessionState.OPEN && !isClosedReference) quoteTime(quote.timeMs) else null
+            val time = when {
+                showMonthDetails && instrument.executionSymbol != null && sessionState == MarketSessionState.CLOSED -> null
+                quote == null -> "等待报价"
+                sessionState == MarketSessionState.OPEN && !isClosedReference -> quoteTime(quote.timeMs)
+                else -> null
+            }
             val spread = "点差 ${quoteSpread(quote, instrument)} tick"
             if (stacked) {
                 symbol(Modifier.fillMaxWidth())
@@ -351,6 +358,16 @@ internal fun MarketQuoteRow(
                 symbol(Modifier.weight(QuoteSymbolWeight))
                 QuotePrice("Bid 卖出", quote?.let { instrument.formatPrice(it.bid) }, quoteColor(bidDirection), time, Modifier.weight(QuotePriceWeight), stacked = false)
                 QuotePrice("Ask 买入", quote?.let { instrument.formatPrice(it.ask) }, quoteColor(askDirection), spread, Modifier.weight(QuotePriceWeight), stacked = false)
+            }
+            if (showMonthDetails && instrument.isContinuous) {
+                val status = instrument.tradeSymbolStatus.orEmpty()
+                val detail = when {
+                    "订阅失败" in status || "权限不足" in status || "未完成" in status || "冷却" in status -> status
+                    instrument.executionSymbol == null -> status.ifBlank { "月份尚未匹配" }
+                    else -> ""
+                }
+                if (detail.isNotBlank()) Text(detail, Modifier.fillMaxWidth().testTag("market-month-${instrument.symbol}"),
+                    color = colors.Muted, style = type.labelSmall)
             }
             if (markers.isNotEmpty()) FlowRow(Modifier.padding(top = 2.dp).testTag("market-markers-${instrument.symbol}"),
                 horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {

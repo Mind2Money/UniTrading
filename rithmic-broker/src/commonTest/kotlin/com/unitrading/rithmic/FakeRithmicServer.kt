@@ -268,7 +268,8 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                         string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, "CME")
                         int32(Rf.BAR_TYPE, m.int(Rf.BAR_TYPE) ?: RithmicEnums.BAR_MINUTE)
                         string(Rf.BAR_PERIOD, (m.int(Rf.BAR_PERIOD) ?: 1).toString())
-                        int32(Rf.BAR_MARKER, (bar.timeMs / 1_000 + period).toInt())
+                        int32(Rf.BAR_MARKER, if (m.int(Rf.BAR_TYPE) == RithmicEnums.BAR_DAILY)
+                            yyyymmdd(bar.timeMs) else (bar.timeMs / 1_000 + period).toInt())
                         double(Rf.OPEN_PRICE, bar.open / 100.0); double(Rf.HIGH_PRICE, bar.high / 100.0)
                         double(Rf.LOW_PRICE, bar.low / 100.0); double(Rf.CLOSE_PRICE, bar.close / 100.0)
                         bar.volume?.let { int64(Rf.BAR_VOLUME, it) }

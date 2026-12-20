@@ -79,6 +79,7 @@ interface BrokerPlugin {
 }
 
 interface AccountSession {
+    val quantityChecks: QuantityChecks? get() = null
     val account: AccountInfo
     val state: StateFlow<AccountSnapshot>
     fun preview(request: OrderRequest): OrderPreview
@@ -87,6 +88,8 @@ interface AccountSession {
      * [lastKnown] is the limit the caller last got, which a broker may use to confirm an unchanged limit cheaply.
      */
     suspend fun orderCapacity(request: OrderRequest, lastKnown: Long? = null): OrderCapacity = OrderCapacity()
+    /** Validity of the exact server result held by the current form. Never a reason to skip a refresh. */
+    fun capacityCurrent(request: OrderRequest, result: OrderCapacity): Boolean = true
     fun previewOrderModification(orderId: String, entryPrice: Long): OrderPreview
     suspend fun modifyOrder(requestId: String, orderId: String, expectedVersion: Long, entryPrice: Long): TradeResult
     /** Estimate for a pending entry whose stop loss and take profit become [stopLoss] and [takeProfit]. */

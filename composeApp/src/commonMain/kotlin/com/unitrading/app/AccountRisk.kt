@@ -1,6 +1,9 @@
 package com.unitrading.app
 
 import com.unitrading.broker.*
+import com.unitrading.tradovate.FlattenExecution
+import com.unitrading.tradovate.FlattenIssue
+import com.unitrading.tradovate.TradovateBroker
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -169,15 +172,61 @@ internal data class FlattenTarget(val broker: BrokerPlugin, val account: Account
     val key get() = broker.descriptor.id to account.id
 }
 
-/** [note] says why an account was not worked on at all; without one the outcome is the flatten's own, confirmed or not. */
-internal data class FlattenOutcome(val target: FlattenTarget, val confirmed: Boolean, val note: String? = null)
+/** A receipt for one reviewed target. Only state confirmation can set [confirmed]. */
+internal data class FlattenOutcome(val target: FlattenTarget, val confirmed: Boolean, val note: String? = null,
+    val cancellation: String? = null, val checkProtection: Boolean = false)
+
+internal const val PROTECTION_WARNING = "警告：平仓尚未确认。部分止损或止盈订单可能已被撤销。请立即核对券商端持仓、挂单及保护单状态。"
+
+private class FlattenProgress(val raw: AccountSession, val execution: FlattenExecution) {
+    private val before = raw.state.value
+    var cancelling = false
+    var cancelled = false
+    var waiting = false
+    var rejected = false
+    var unknown = false
+
+    fun result(target: FlattenTarget, done: Boolean, authorized: Boolean): FlattenOutcome {
+        val market = target.broker.market.value
+        val last = raw.state.value
+        val complete = done && authorized && market.connected && market.tradingReady && last.holdingsComplete &&
+            last.positions.isEmpty() && last.orders.isEmpty()
+        val partial = market.connected && last.holdingsComplete && before.positions.any { old ->
+            last.positions.none { it.id == old.id && it.side == old.side && it.lotsHundredths >= old.lotsHundredths }
+        }
+        val reason = when {
+            complete -> null
+            execution.issue == FlattenIssue.HTTP_429 -> "券商返回 HTTP 429，请暂停请求并通过券商官方渠道核对。若适用合作方用户限流规则，请停止请求一小时。"
+            !market.connected -> "账户断开，结果待核对"
+            !authorized -> "账户授权已变化，操作停止"
+            execution.issue == FlattenIssue.HTTP_423 -> "券商返回 HTTP 423，请核对账户状态"
+            execution.issue == FlattenIssue.PENALTY -> "券商接口时间惩罚，指令未处理"
+            execution.issue == FlattenIssue.STATE_CHANGED -> "账户或持仓已变化，未发送指令"
+            execution.issue == FlattenIssue.HTTP_ERROR -> "券商 HTTP 错误，请核对指令状态"
+            unknown || execution.issue == FlattenIssue.UNKNOWN -> "交易结果未知，未自动重试"
+            execution.issue == FlattenIssue.REJECTED -> "券商拒绝指令"
+            rejected -> "指令未受理，请核对账户状态"
+            cancelling -> "撤单未确认"
+            waiting && execution.acknowledged -> "已受理，等待持仓确认"
+            else -> "结果未知，请通过券商官方渠道核对"
+        }
+        val cancelState = when {
+            cancelling -> "撤单未确认"
+            cancelled -> "已确认撤单"
+            last.orders.isNotEmpty() -> "仍有挂单"
+            else -> "未发出撤单"
+        }
+        return FlattenOutcome(target, complete, if (!complete && partial) "部分完成 · $reason" else reason,
+            cancelState, !complete)
+    }
+}
 
 /**
  * An automatic flatten of [account], on the login whose broker id is [login], that ended without the broker confirming it
  * flat; or, when [interrupted], one that the monitor's end cut off (the screen built again or closed), so that what it
  * sent is not known. Its state stays [FlattenStatus.IN_PROGRESS] then, which sends nothing again.
  */
-internal data class FlattenFailure(val login: String, val account: AccountInfo, val interrupted: Boolean = false)
+internal data class FlattenFailure(val login: String, val account: AccountInfo, val interrupted: Boolean = false, val manual: Boolean = false)
 
 /** Why a flatten of every sub-account leaves one out. Nothing can be sent for it, so it is not a failure either. */
 internal enum class FlattenSkip { DISCONNECTED, READ_ONLY }
@@ -240,21 +289,27 @@ internal class AccountRiskController(
     /** Takes [failure], once the user has dismissed it, off [unreadFailures]. */
     fun acknowledge(failure: FlattenFailure) = unread.update { it - failure }
 
-    fun rule(broker: BrokerPlugin, accountId: String) =
-        rules.value[broker.descriptor.id]?.get(accountId) ?: AccountRiskRule()
+    fun rule(broker: BrokerPlugin, accountId: String): AccountRiskRule {
+        val saved = rules.value[broker.descriptor.id]?.get(accountId) ?: return AccountRiskRule()
+        // A previous installation may even have persisted a pending automatic close.
+        // Never activate those fields. Keep independent order limits and protective brackets.
+        return if (broker.capabilities.allowLocalPnlRules) saved
+        else saved.copy(limits = null, frozenUntil = null, trigger = null)
+    }
 
     /**
      * The rule whose P&L part counts. That part needs the broker's day P&L and trading day: on a broker without them
      * it could never trigger or end, so a rule saved there anyway is inert and never pauses trading.
      */
     private fun pnlRule(broker: BrokerPlugin, accountId: String): AccountRiskRule? =
-        rule(broker, accountId).takeIf { broker.capabilities.tradingDayPnl && (it.limits != null || it.trigger != null) }
+        rule(broker, accountId).takeIf { broker.capabilities.allowLocalPnlRules && broker.capabilities.tradingDayPnl && (it.limits != null || it.trigger != null) }
 
     /** Whether the P&L limits of this account are frozen right now; see [AccountRiskRule.frozen]. */
-    fun frozen(broker: BrokerPlugin, accountId: String): Boolean = broker.capabilities.tradingDayPnl &&
+    fun frozen(broker: BrokerPlugin, accountId: String): Boolean = broker.capabilities.allowLocalPnlRules && broker.capabilities.tradingDayPnl &&
         rule(broker, accountId).let { it.frozenUntil != null && it.frozen(freshDay(broker, accountId)) }
 
     suspend fun configure(broker: BrokerPlugin, id: String, limits: RiskLimits?, freeze: RiskFreeze? = null): String? {
+        if (!broker.capabilities.allowLocalPnlRules) return "该登录不支持本地日盈亏规则。"
         // A freeze needs the broker's trading day, and an account without a rule yet may have no fresh snapshot of it:
         // ask once, as the monitor does, before saying there is none. Not under the storage lock every command waits for.
         if (freeze != null && broker.capabilities.tradingDayPnl && freshDay(broker, id) == null) refreshPnl(broker, id)
@@ -497,6 +552,7 @@ internal class AccountRiskController(
      * why exposure may not grow right now, or null.
      */
     private suspend fun evaluate(broker: BrokerPlugin, session: AccountSession): String? = storageMutex.withLock {
+        if (!broker.capabilities.allowLocalPnlRules) return@withLock restriction(broker, session)
         val id = session.account.id
         val fresh = freshPnl(broker, session)
         // A freeze is over once a fresh broker day reaches its end. That is saved at once: a snapshot that goes stale
@@ -532,13 +588,15 @@ internal class AccountRiskController(
     fun guard(broker: BrokerPlugin, raw: AccountSession): GuardedAccountSession = object : GuardedAccountSession, AccountSession by raw {
         /** [check] is null for a close or a cancel, which no rule stops. */
         private suspend fun submit(check: RiskCheck?, action: suspend () -> TradeResult): TradeResult {
+            // Capture before even the reservation lookup, which also waits on storageMutex.
+            val queued = (broker as? TradovateBroker)?.tradeQueueContext()
             val key = broker.descriptor.id to account.id
             val bulkRefusal = TradeResult(false, "该子账户正在批量撤单和平仓。")
             if (reserved(key)) return bulkRefusal
             return commands(broker, account.id).withLock {
                 if (reserved(key)) return@withLock bulkRefusal
                 if (check != null) refusal(broker, raw, check, evaluate(broker, raw))?.let { return@withLock TradeResult(false, it) }
-                action()
+                if (queued == null) action() else withContext(queued) { action() }
             }
         }
 
@@ -632,6 +690,8 @@ internal class AccountRiskController(
     /** Run only against the account identities reviewed in the confirmation dialog. */
     suspend fun flattenAccounts(registry: BrokerRegistry, reviewed: List<FlattenTarget>): List<FlattenOutcome> {
         val targets = reviewed.distinctBy { it.key }
+        // All sub-accounts in this confirmation share the original queue boundary.
+        val queued = targets.mapNotNull { it.broker as? TradovateBroker }.distinct().associateWith { it.tradeQueueContext() }
         val reserved = targets.mapTo(mutableSetOf()) { it.key }
         storageMutex.withLock {
             if (reserved.any { it in bulkTargets }) {
@@ -639,25 +699,47 @@ internal class AccountRiskController(
             }
             bulkTargets += reserved
         }
+        // Stop this confirmed batch on the affected login only. Retain every reviewed row.
+        val throttled = mutableSetOf<TradovateBroker>()
         return try {
             targets.map { target ->
                 val (broker, account) = target
                 fun stillAuthorized() = registry.plugins.any { it === broker } &&
                     broker.catalog.value.accounts.any { it.id == account.id && !it.readOnly }
-                if (!stillAuthorized()) return@map FlattenOutcome(target, false, "账户已断开、切换或为只读。")
+                if (!stillAuthorized()) return@map FlattenOutcome(target, false, "账户已断开、切换或为只读。",
+                    checkProtection = broker is TradovateBroker)
+                if (broker is TradovateBroker && broker in throttled)
+                    return@map FlattenOutcome(target, false, "同一登录收到 HTTP 429，未发送指令，请通过券商官方渠道核对",
+                        checkProtection = true)
+                var progress: FlattenProgress? = null
                 val confirmed = try {
                     withTimeoutOrNull(90_000) {
                         commands(broker, account.id).withLock {
                             if (!stillAuthorized()) false
-                            else flatten(broker, broker.openSession(account.id), ::stillAuthorized)
+                            else if (broker is TradovateBroker) {
+                                val raw = broker.openSession(account.id)
+                                withContext(queued.getValue(broker)) {
+                                    broker.confirmedFlatten(account.id, ::stillAuthorized) { execution ->
+                                        val record = FlattenProgress(raw, execution)
+                                        progress = record
+                                        flatten(broker, raw, ::stillAuthorized, record)
+                                    }
+                                }
+                            } else flatten(broker, broker.openSession(account.id), ::stillAuthorized)
                         }
                     } == true
                 } catch (cancel: CancellationException) {
+                    if (progress != null) unread.update {
+                        it + FlattenFailure(broker.descriptor.id, account, interrupted = true, manual = true)
+                    }
                     throw cancel
                 } catch (_: Exception) {
                     false
                 }
-                FlattenOutcome(target, confirmed)
+                if (broker is TradovateBroker && progress?.execution?.issue == FlattenIssue.HTTP_429)
+                    throttled += broker
+                progress?.result(target, confirmed, stillAuthorized())
+                    ?: FlattenOutcome(target, confirmed, checkProtection = broker is TradovateBroker && !confirmed)
             }
         } finally {
             withContext(NonCancellable) {
@@ -672,7 +754,12 @@ internal class AccountRiskController(
         val lastRefresh = mutableMapOf<Pair<String, String>, Long>()
         while (isActive) {
             active.entries.removeAll { it.value.isCompleted }
-            for (broker in registry.plugins) {
+            // With no eligible login, suspend until the registry changes. No per-account timer.
+            val plugins = registry.state.first { list ->
+                list.any { it.capabilities.allowLocalPnlRules && it.capabilities.tradingDayPnl }
+            }
+            for (broker in plugins) {
+                if (!broker.capabilities.allowLocalPnlRules) continue
                 for (child in broker.catalog.value.accounts) {
                     if (pnlRule(broker, child.id) == null) continue
                     val key = broker.descriptor.id to child.id
@@ -713,7 +800,7 @@ internal class AccountRiskController(
         val id = raw.account.id
         val trigger = storageMutex.withLock {
             if ((broker.descriptor.id to id) in bulkTargets) return
-            val current = rule(broker, id)
+            val current = pnlRule(broker, id) ?: return
             val trigger = current.trigger ?: return
             if (trigger.flattenStatus != FlattenStatus.WAITING || freshPnl(broker, raw)?.first != trigger.day) return
             // Saved before anything is sent: after a restart the flatten is not sent a second time.
@@ -754,19 +841,35 @@ internal class AccountRiskController(
      */
     private suspend fun flatten(
         broker: BrokerPlugin, raw: AccountSession, authorized: () -> Boolean = { true },
+        progress: FlattenProgress? = null,
     ): Boolean {
         val hedging = broker.capabilities.hedging
         suspend fun ready(): Boolean {
             if (!authorized()) return false
             val state = withTimeoutOrNull(12_000) { broker.market.first { !it.connected || it.tradingReady } }
-            return state?.connected == true && authorized()
+            return state?.connected == true && authorized() && (progress == null || raw.state.value.holdingsComplete)
         }
         suspend fun cancel(orderId: String): Boolean {
             if (!ready()) return false
             if (raw.state.value.orders.none { it.id == orderId }) return true
-            if (raw.cancelOrder(requestId(), orderId).outcome == CommandOutcome.UNKNOWN) return false
+            progress?.cancelling = true
+            val result = raw.cancelOrder(requestId(), orderId)
+            if (result.outcome == CommandOutcome.UNKNOWN) {
+                progress?.unknown = true
+                return false
+            }
+            // Stop this account on a server throttle even if the order disappears concurrently.
+            if (progress != null && !result.accepted) when (progress.execution.issue) {
+                FlattenIssue.HTTP_429, FlattenIssue.HTTP_423, FlattenIssue.PENALTY -> return false
+                else -> Unit
+            }
             // A refused cancel is no failure once the order has gone: it filled, or the broker cancelled it with its position.
-            return withTimeoutOrNull(12_000) { raw.state.first { s -> s.orders.none { it.id == orderId } } } != null
+            val removed = withTimeoutOrNull(12_000) { raw.state.first { s -> s.orders.none { it.id == orderId } } } != null
+            if (removed) {
+                progress?.cancelling = false
+                progress?.cancelled = true
+            }
+            return removed
         }
         /**
          * Orders that reduce no position now: entries, what is more than a position can take (see [reducesPosition]),
@@ -786,17 +889,28 @@ internal class AccountRiskController(
             for (position in raw.state.value.positions) {
                 if (!cancelOpening() || !ready()) return false
                 if (raw.state.value.positions.none { it.id == position.id }) continue
+                if (progress != null && raw.state.value.positions.none { it.id == position.id && it.side == position.side }) continue
+                progress?.execution?.expectedSide = position.side
                 val result = raw.closePosition(requestId(), position.id)
-                if (!result.accepted || result.outcome != CommandOutcome.ACCEPTED) return false
+                if (!result.accepted || result.outcome != CommandOutcome.ACCEPTED) {
+                    progress?.unknown = result.outcome == CommandOutcome.UNKNOWN
+                    progress?.rejected = result.outcome == CommandOutcome.REJECTED
+                    return false
+                }
+                progress?.waiting = true
                 // A net account keeps one id for a contract: a position that reversed under it is closed too, and the next pass takes the new one.
                 val closed = withTimeoutOrNull(12_000) { raw.state.first { s -> s.positions.none { it.id == position.id && it.side == position.side } } }
                 if (closed == null) return false
+                progress?.waiting = false
             }
             if (!cancelOpening()) return false
             if (raw.state.value.positions.isEmpty()) {
                 // Nothing is left to protect: the protection of hedged positions goes too.
                 for (order in raw.state.value.orders) if (!cancel(order.id)) return false
-                if (raw.state.value.let { it.positions.isEmpty() && it.orders.isEmpty() }) return ready()
+                if (raw.state.value.let { it.positions.isEmpty() && it.orders.isEmpty() }) {
+                    if (!ready()) return false
+                    if (progress == null || raw.state.value.let { it.positions.isEmpty() && it.orders.isEmpty() }) return true
+                }
             }
         }
         return false

@@ -129,6 +129,7 @@ internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, on
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 // What is acted on comes first, as in the other confirmations, then what happens to it.
+                Text(if (review.all) "范围包括所有已接入券商中列出的可交易子账户" else "仅处理下列子账户的全部持仓和挂单")
                 review.targets.forEach { ConfirmationAccount(it.broker, it.account, holdings(it)) }
                 if (review.targets.isEmpty()) Text("没有可以处理的子账户。", style = type.bodySmall, color = muted)
                 else {
@@ -158,20 +159,34 @@ internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, on
 }
 
 @Composable
-internal fun FlattenResults(outcomes: List<FlattenOutcome>, onClose: () -> Unit) {
+internal fun FlattenResults(outcomes: List<FlattenOutcome>, skipped: List<Pair<FlattenTarget, FlattenSkip>> = emptyList(),
+    onClose: () -> Unit) {
     val count = outcomes.count { it.confirmed }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("平仓结果") },
+        title = {
+            Column {
+                Text("平仓结果")
+                if (outcomes.any { it.checkProtection })
+                    Text(PROTECTION_WARNING, Modifier.testTag("flatten-protection-warning"),
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
+        },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("已确认空仓且无挂单 $count / ${outcomes.size} 个子账户", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
+                Text("子账户总数 ${outcomes.size + skipped.size} · 未确认或失败 ${outcomes.size - count} · 跳过 ${skipped.size}",
+                    Modifier.testTag("flatten-result-counts"), style = MaterialTheme.typography.bodySmall)
                 outcomes.forEach { result ->
                     val (broker, child) = result.target
-                    val message = result.note ?: (if (result.confirmed) FlattenStatus.FLAT else FlattenStatus.FAILED).text()
+                    val message = listOfNotNull(result.note ?: (if (result.confirmed) FlattenStatus.FLAT else FlattenStatus.FAILED).text(),
+                        result.cancellation, if (!result.confirmed) "请立即核对" else null).joinToString(" · ")
                     val error = MaterialTheme.colorScheme.error
                     if (result.confirmed) ConfirmationAccount(broker, child, message)
                     else ConfirmationAccount(broker, child, message, detailColor = error, titleColor = error)
+                }
+                skipped.forEach { (target, why) ->
+                    ConfirmationAccount(target.broker, target.account, if (why == FlattenSkip.READ_ONLY) "只读，跳过" else "未连接，跳过", muted = true)
                 }
             }
         },

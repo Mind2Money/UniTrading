@@ -123,6 +123,46 @@ private fun populate(addLabels: (String) -> Unit) {
 确认平仓后，核对并撤销仍在挂单中的关联止损和止盈。|After the close is confirmed, check and cancel any remaining linked stops and targets.
 尚未确认平仓|The close is unconfirmed
 保护单撤销未确认|Cancellation of protection is unconfirmed
+当前券商限制保护订单提交|The broker is restricting protective orders
+原保护订单未撤销|The original protective order was not canceled
+请稍后重试|Please try again later
+排队期间券商触发限流|The broker applied a limit while this command was queued
+旧指令未发送|The queued command was not sent
+指令排队中|Command queued
+月份已匹配|Contract month matched
+月份尚未匹配|Contract month not matched yet
+接口冷却中|Endpoint cooling down
+恢复后自动重新匹配|Will match again after recovery
+请稍后手动更新|Refresh manually later
+保留当前月份|Keeping the current month
+请手动确认月份|Confirm the month manually
+收盘价和成交量无法唯一匹配|Close and volume do not identify a unique month
+缺少完整交易日历或日线数据|Incomplete trading calendar or daily bars
+请手动更新|Refresh manually
+行情权限不足|Market data permission required
+实时行情权限不足|Real-time quotes not authorized
+请核对订阅权限|Check your subscription
+报价订阅失败|Quote subscription failed
+网络暂时失败|Temporary network failure
+稍后重试一次|One retry pending
+网络失败|Network failure
+正在比较上一交易日收盘价与成交量|Comparing the previous session close and volume
+尚未发送|Not sent yet
+指令已发送|Command sent
+等待服务端订单/仓位更新|Waiting for broker order or position updates
+请重新核对最新账户状态|Review the latest account state
+券商暂时限制此操作|The broker temporarily restricted this action
+指令未发送|Command not sent
+原止损已撤销|The original stop has been canceled
+原止盈已撤销|The original target has been canceled
+新保护未建立|New protection was not established
+新 OCO 未发送|New OCO was not sent
+新 OCO 状态未知|New OCO status is unknown
+请立即通过券商官方平台核对保护|Check protection on the broker's platform immediately
+OCO 被拒|OCO rejected
+仓位当前没有止损|The position has no stop
+仓位当前没有止盈|The position has no target
+请立即处理|Take action immediately
 限价单状态未确认|The limit order status is unconfirmed
 请核对持仓及止损止盈单|Check your position, stops and targets
 勿重复下单|Do not resubmit the order
@@ -623,7 +663,6 @@ RTH 使用自定义时段，时段外自动快进并继续撮合和风控|RTH us
 共|Total
 共用回放时间|All share replay time
 关于与更新|About & updates
-关盘|Closed
 关联待确认|Link pending
 关闭|Close
 关闭 DOM|Close DOM
@@ -1203,7 +1242,7 @@ SL 盈亏|SL P/L
 已保存的账户|Saved accounts
 已保存过登录信息时会更快返回|Saved logins return faster
 已保留登录|Login kept
-已关盘|Market closed
+已休市|Market closed
 已关联的连续合约与当前月份也会一并清理|Linked continuous and front-month data will also be cleared
 已关闭|Off
 已冻结|Frozen
@@ -2107,6 +2146,8 @@ SL 盈亏|SL P/L
 正在读取|Reading
 正在读取 KXZ 日期|Reading KXZ dates
 正在读取常规时段历史 K 线|Loading RTH bars
+本次未确认数量上限，可使用右上角的平仓功能。|Maximum not confirmed. You can use the flatten controls at the top right.
+本次未确认交易数量，可使用右上角的平仓功能。|Quantity not confirmed. You can use the flatten controls at the top right.
 正在读取更早的历史 K 线|Loading earlier bars
 正在读取更早的回放 K 线|Loading earlier replay bars
 正在读取未到期合约|Loading unexpired contracts

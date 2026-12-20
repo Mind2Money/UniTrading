@@ -1,5 +1,7 @@
 package com.unitrading.ui
 
+import com.unitrading.tradovate.ApiSource
+import com.unitrading.tradovate.observedHistory
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -1484,14 +1486,14 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         val pineWarmup = rememberPineWarmup(recordId.takeIf { replayHistoryRange != null || historyBroker != null },
                             instrument.symbol, frame, cellRegular, pineWarmupLimit, visible, custom = session) { target, from, until ->
                             currentHistoryRange?.invoke(instrument.symbol, target, from, until)
-                                ?: historyBroker?.historicalRange(instrument.symbol, target, from, until) ?: HistoricalRangeResult(emptyList())
+                                ?: historyBroker?.observedHistory(instrument.symbol, target, from, until, ApiSource.INDICATOR) ?: HistoricalRangeResult(emptyList())
                         }
                         val olderHistory = remember(historyBroker, instrument.symbol, frame, cellRegular, window, useSource, recordId) {
                             historyBroker?.takeIf { window == null || !useSource && brokerFrame == Timeframe.D1 && replayHistoryRange != null }?.let { broker ->
                                 DesktopOlderHistory(broker, instrument.symbol, frame, cellRegular, scope, useCache = false,
                                     fetchRange = { source, from, until ->
                                         currentHistoryRange?.invoke(instrument.symbol, source, from, until)
-                                            ?: broker.historicalRange(instrument.symbol, source, from, until)
+                                            ?: broker.observedHistory(instrument.symbol, source, from, until, ApiSource.REPLAY)
                                     }, earliest = firstDaily ?: 0L)
                             }
                         }
