@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- Pine 指标优先复用已确认的同品种、同周期 Tradovate 原生历史。只补缺少的区间，跨窗口共享相同读取，保留实时更新和默认 5,000 根计算范围。
+
 - 移除 Tradovate 本地日盈亏规则、设置冻结、触发锁定和自动平仓。旧规则不再执行。保留手动平仓、止盈止损、手数与品种限制以及正常账户更新。此变更不会替用户设置券商端风险参数。
 
 - Tradovate 和 Rithmic 秒线与 Range 图达到初始目标后补到最早一根所在交易日的开盘。每次向左翻页只处理一个交易日，单日数据量大时会在日内分页。
@@ -68,6 +70,8 @@
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- Pine indicators reuse verified native Tradovate history for the same symbol and interval, fill missing ranges and share concurrent reads across windows. Live updates and the default 5,000-bar calculation window are unchanged.
 
 - Tradovate now displays daily P&L without enforcing local daily limits. Saved freezes, lockouts and automatic flatten actions are inactive. Manual exits, brackets, quantity and symbol limits, account updates and broker settings remain unchanged.
 

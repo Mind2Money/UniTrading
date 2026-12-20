@@ -747,8 +747,17 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 alternateSecuritySeries.filter { it.first.regular }.map { (feed, frame) -> feed.symbol to frame })
             .map { (symbol, frame) -> symbol to chartSessionSource(symbol, frame, true) }
             .filter { it.second == Timeframe.M1 || it.second == Timeframe.ofSeconds(1) }.toSet()
-        LaunchedEffect(chartFeed, executionSymbol, liveSeries, extendedSeries) {
-            runtime.alerts.chartSeries(chartFeed, liveSeries, extendedSeries, executionSymbol)
+        val pineOnly = if (chartFeed is TradovateBroker) {
+            // Only tag native Pine intervals. Keep primary charts and RTH source streams independent.
+            val primary = timeCharts.flatMap { slot ->
+                listOf(slot.symbol to slot.timeframe, slot.symbol to chartSessionSource(slot.symbol, slot.timeframe, true))
+            }.toSet()
+            (securityCharts.filterNot { it in regularCharts }.map { it.symbol to it.timeframe } +
+                alternateSecuritySeries.filterNot { it.first.regular }.map { it.first.symbol to it.second })
+                .intersect(liveSeries.toSet()) - primary
+        } else emptySet()
+        LaunchedEffect(chartFeed, executionSymbol, liveSeries, extendedSeries, pineOnly) {
+            runtime.alerts.chartSeries(chartFeed, liveSeries, extendedSeries, executionSymbol, pineOnly)
         }
         DisposableEffect(chartFeed) { onDispose { runtime.alerts.clearChartSeries(chartFeed) } }
         LaunchedEffect(chartFeed, preload) { chartFeed.preloadHistory(preload) }
@@ -1835,7 +1844,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     }
                     val pineWarmup = rememberPineWarmup(chartFeed.takeIf { sourceMarket.connected }?.let { it to resetRevision },
                         shownInstrument.symbol, shownTimeframe, regularSession, pineWarmupLimits[chartId] ?: 0, shownCandles, chartData.warmup) { frame, from, until ->
-                        chartFeed.observedHistory(shownInstrument.symbol, frame, from, until, ApiSource.INDICATOR)
+                        if (chartFeed is TradovateBroker) chartFeed.pineHistory(shownInstrument.symbol, frame, from, until)
+                        else chartFeed.observedHistory(shownInstrument.symbol, frame, from, until, ApiSource.INDICATOR)
                     }
                     val pineTape = if (active && pineFootprintCharts[chartId] == true) chartFeed.orderFlow?.collectAsState()?.value else null
                     val requestOlder = remember(olderHistory, olderRange, recentRange, sessionResult.notice) {

@@ -1,6 +1,7 @@
 package com.unitrading.app
 
 import com.unitrading.broker.*
+import com.unitrading.tradovate.TradovateBroker
 import com.unitrading.chart.drawing.Drawing
 import com.unitrading.chart.pine.MAX_SECURITY_FRAMES
 import com.unitrading.chart.pine.PineSecurityPending
@@ -62,7 +63,7 @@ private fun readAlertBook(text: String): AlertBook {
 private data class ChartDemand(val feed: BrokerPlugin, val symbols: Set<String>)
 private typealias AlertSeries = Pair<String, Timeframe>
 private data class SeriesDemand(val feed: BrokerPlugin, val series: List<AlertSeries>, val extended: Set<AlertSeries>,
-    val contract: String?)
+    val contract: String?, val pine: Set<AlertSeries> = emptySet())
 private data class AlertDemand(val symbols: Set<String>, val series: Set<AlertSeries>)
 private fun BrokerPlugin.quotesOnline(market: MarketSnapshot = this.market.value) =
     market.connected && quoteConnection?.value != false
@@ -129,6 +130,10 @@ internal class AlertController(
 
     fun chartSeries(feed: BrokerPlugin, series: List<AlertSeries>, extended: Set<AlertSeries>, contract: String?) {
         seriesDemand.value = SeriesDemand(feed, series, extended, contract)
+    }
+    fun chartSeries(feed: BrokerPlugin, series: List<AlertSeries>, extended: Set<AlertSeries>, contract: String?,
+        pine: Set<AlertSeries>) {
+        seriesDemand.value = SeriesDemand(feed, series, extended, contract, pine)
     }
     fun clearChartSeries(feed: BrokerPlugin) { if (seriesDemand.value?.feed === feed) seriesDemand.value = null }
 
@@ -580,9 +585,12 @@ internal class AlertController(
                     val alerts = request?.symbols.orEmpty()
                     val visible = bars?.takeIf { it.feed === feed }
                     val required = (visible?.series.orEmpty() + request?.series.orEmpty()).distinct()
-                    val next = SeriesDemand(feed, required, visible?.extended.orEmpty(), visible?.contract)
+                    // A real chart or an alert on the same key always keeps its ordinary subscription.
+                    val pine = visible?.pine.orEmpty() - request?.series.orEmpty()
+                    val next = SeriesDemand(feed, required, visible?.extended.orEmpty(), visible?.contract, pine)
                     if ((visible != null || required.isNotEmpty() || feed in series) && series[feed] != next) {
-                        feed.watchAllWithExtendedHistory(required, next.extended)
+                        if (feed is TradovateBroker && pine.isNotEmpty()) feed.watchWithPine(required, next.extended, pine)
+                        else feed.watchAllWithExtendedHistory(required, next.extended)
                         series[feed] = next
                     }
                     val symbols = chart?.takeIf { it.feed === feed }?.symbols.orEmpty() + alerts

@@ -199,7 +199,7 @@ class TradovateBroker(
     private data class HistoryKey(val socket: TradovateSocket, val symbol: String, val frame: Timeframe,
         val start: Long, val end: Long)
     private class HistoryDemand(val origin: ApiSource, val rank: () -> Int)
-    private class HistoryRead {
+    private class HistoryRead(val pine: Boolean) {
         lateinit var task: Deferred<Result<HistoricalRangeResult>>
         // Written by the sole reader before its Deferred completes. Retiring an unacknowledged
         // subscription cancels that Deferred too, so a live caller needs the original failure.
@@ -263,6 +263,8 @@ class TradovateBroker(
     private class ChartPage(val series: Pair<String, Timeframe>, val load: ChartLoad, val startedAt: Long,
         val liveOnly: Boolean, val historyOnly: Boolean, var ended: Boolean = false,
         val sourceSymbol: String = series.first) {
+        var pineTail: PineTail? = null
+        var pineSnapshotRetired = false
         var confirmedColdStart: Long? = null
         fun regularMinutes(): List<Candle> {
             if (load.failed || load.extended) return emptyList()
@@ -342,6 +344,7 @@ class TradovateBroker(
     private var recoveryJob: Job? = null
     /** Every chart series kept live. The first is the chart the user works on: it is served first and owns the leader check. */
     private var watched: List<Pair<String, Timeframe>> = emptyList()
+    private var pineSeries = emptySet<Pair<String, Timeframe>>()
     private val watching: Pair<String, Timeframe>? get() = watched.firstOrNull()
     private var quoteWatchSymbols = emptySet<String>()
     private var quoteWatchJob: Job? = null
@@ -2313,7 +2316,15 @@ class TradovateBroker(
         historyFrom(symbol, timeframe, startMs, endMs, ApiSource.HISTORY)
 
     internal suspend fun historyFrom(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long,
-        origin: ApiSource): HistoricalRangeResult {
+        origin: ApiSource): HistoricalRangeResult =
+        historyFrom(symbol, timeframe, startMs, endMs, origin, pine = false)
+
+    /** Live indicator warm-up only. Replay, manual pans and matching keep their original policies. */
+    suspend fun pineHistory(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult =
+        historyFrom(symbol, timeframe, startMs, endMs, ApiSource.INDICATOR, pine = true)
+
+    private suspend fun historyFrom(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long,
+        origin: ApiSource, pine: Boolean): HistoricalRangeResult {
         ApiDiagnostics.meter?.intent(Intent.HISTORY_RANGE)
         require(startMs >= 0 && startMs < endMs) { "历史数据日期范围无效" }
         check(marketReady && !stopped) { "券商行情尚未连接" }
@@ -2328,8 +2339,12 @@ class TradovateBroker(
         }
         val (key, read) = lock.withLock {
             check(!isResetting(symbol) && marketReady && !stopped) { "历史行情正在切换" }
-            val key = HistoryKey(checkNotNull(marketSocket), symbol, timeframe, startMs, endMs)
-            val read = historyReads[key]?.takeUnless { it.task.isCompleted || it.task.isCancelled } ?: HistoryRead().also { flight ->
+            val exact = HistoryKey(checkNotNull(marketSocket), symbol, timeframe, startMs, endMs)
+            val key = if (!pine || exact in historyReads) exact else historyReads.entries.firstOrNull { (k, r) ->
+                r.pine && !r.task.isCompleted && !r.task.isCancelled && k.socket === exact.socket &&
+                    k.symbol == symbol && k.frame == timeframe && k.start <= startMs && k.end >= endMs
+            }?.key ?: exact
+            val read = historyReads[key]?.takeUnless { it.task.isCompleted || it.task.isCancelled } ?: HistoryRead(pine).also { flight ->
                 val trace = if (ApiDiagnostics.enabled) HistoryTrace(symbol, timeframe.seconds, startMs, endMs) else null
                 val context = HistoryRequestContext(flight::rank)
                 flight.task = scope.async(if (trace == null) context else context + trace, start = CoroutineStart.LAZY) {
@@ -2350,6 +2365,8 @@ class TradovateBroker(
                 throw cancel
             }
             lock.withLock { check(marketSocket === key.socket && marketReady && !stopped && !isResetting(symbol)) }
+            if (key.start != startMs || key.end != endMs)
+                return result.copy(candles = result.candles.filter { it.timeMs in startMs until endMs })
             return result
         } finally {
             withContext(NonCancellable) {
@@ -2368,6 +2385,15 @@ class TradovateBroker(
         val (socket, symbol, timeframe, startMs, endMs) = key
         val warning = if (symbol.startsWith("@")) "券商连续历史的拼接或复权规则未确认" else null
         val time = now()
+        if (read.pine && candleCacheStore != null) {
+            val writer = lock.withLock { candleCache }
+            return readPineHistory(writer, symbol to timeframe, startMs, endMs, time, warning, current = {
+                currentCoroutineContext().ensureActive()
+                lock.withLock {
+                    check(marketSocket === socket && marketReady && !stopped && !isResetting(symbol) && writer === candleCache)
+                }
+            }) { start, end -> fetchHistoryRange(key.copy(start = start, end = end), read, warning) }
+        }
         // Do not infer coverage across a gap or reuse the still-forming end of the series.
         if (candleCacheStore != null && endMs <= time - timeframe.millis) {
             val snapshot = candleCache.history(symbol to timeframe, time)
@@ -2377,6 +2403,11 @@ class TradovateBroker(
             if (cached.isNotEmpty()) return HistoricalRangeResult(cached, warning, cacheable = true,
                 requestStatistics = HistoricalRequestStatistics(0, 0))
         }
+        return fetchHistoryRange(key, read, warning)
+    }
+
+    private suspend fun fetchHistoryRange(key: HistoryKey, read: HistoryRead, warning: String?): HistoricalRangeResult {
+        val (socket, symbol, timeframe, startMs, endMs) = key
         val load = ChartLoad(emptyList(), startMs, extended = true, maxFreshPages = Int.MAX_VALUE, requireRangeCoverage = true)
         var before = endMs - 1
         var requests = 0
@@ -2829,8 +2860,13 @@ class TradovateBroker(
     private var extendedHistory = emptySet<Pair<String, Timeframe>>()
     override fun watchAll(series: List<Pair<String, Timeframe>>) = watchAllWithExtendedHistory(series, emptySet())
 
-    override fun watchAllWithExtendedHistory(series: List<Pair<String, Timeframe>>, extended: Set<Pair<String, Timeframe>>) {
+    override fun watchAllWithExtendedHistory(series: List<Pair<String, Timeframe>>, extended: Set<Pair<String, Timeframe>>) =
+        watchWithPine(series, extended, emptySet())
+
+    fun watchWithPine(series: List<Pair<String, Timeframe>>, extended: Set<Pair<String, Timeframe>>,
+        indicators: Set<Pair<String, Timeframe>>) {
         if (stopped) return
+        pineSeries = indicators.intersect(series.toSet())
         val next = series.distinct()
         val nextSeries = next.toSet()
         val previous = watched
@@ -2921,7 +2957,9 @@ class TradovateBroker(
                 val source = symbol
                 val cacheSeries = chartCacheKey(series, source)
                 val deep = series in extendedHistory
-                val cached = if (deep) emptyList() else lock.withLock { cachedHistory[cacheSeries] } ?: candleCache.read(cacheSeries, now()).also { bars ->
+                val cached = if (deep) emptyList() else lock.withLock {
+                    cachedHistory[cacheSeries]?.takeUnless { it.isEmpty() && series in pineSeries }
+                } ?: candleCache.read(cacheSeries, now()).also { bars ->
                     lock.withLock { cachedHistory[cacheSeries] = bars }
                 }
                 if (!deep) ApiDiagnostics.cache(HistoryLookup.CHART, cached.isNotEmpty())
@@ -2945,13 +2983,18 @@ class TradovateBroker(
                             maxFreshPages = if (deep || chartCacheBars > CHART_BARS) 240 else MAX_FRESH_HISTORY_PAGES,
                             targetBars = chartCacheBars, gapCapacity = minOf(chartCacheCapacity, automaticHistoryLimit))
                         val firstRange = chartTimeRange(cached, if (deep) chartCacheBars else INITIAL_VISIBLE_BARS)
-                        requestChart(socket, ChartPage(series, load, now(), liveOnly = cached.isNotEmpty(), historyOnly = false, sourceSymbol = source), firstRange, owner, recovery)
+                        val live = ChartPage(series, load, now(), liveOnly = cached.isNotEmpty(), historyOnly = false, sourceSymbol = source)
+                        // The existing one-element subscription can itself prove an exact tail overlap.
+                        // A stale, partial or expanding cache must still follow the ordinary gap path.
+                        val tail = load.anchor?.takeIf { anchor ->
+                            series in pineSeries && cached.size >= chartCacheBars && load.floor == anchor &&
+                                live.startedAt - anchor in 0 until timeframe.millis
+                        }?.let(::PineTail)
+                        live.pineTail = tail
+                        requestChart(socket, live, firstRange, owner, recovery)
                         if (cached.isNotEmpty() && series in watched && !stopped) {
-                            val end = now()
-                            val start = recentGapStart(timeframe, cached.last().timeMs, end)
-                            lock.withLock { load.beginPage(start) }
-                            requestChart(socket, ChartPage(series, load, end, liveOnly = false, historyOnly = true, sourceSymbol = source),
-                                chartBackfillRange(start, end), owner)
+                            if (tail == null) requestCachedGap(socket, live, owner)
+                            else verifyPineTail(socket, live, tail, recovery)
                         }
                     }
                 } catch (_: TimeoutCancellationException) {
@@ -2969,6 +3012,49 @@ class TradovateBroker(
                     } else {
                         problem = safeMessage(error.message ?: "行情/历史订阅失败")
                         publish()
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun requestCachedGap(socket: TradovateSocket, live: ChartPage, owner: Job) {
+        val end = now()
+        val start = recentGapStart(live.series.second, checkNotNull(live.load.anchor), end)
+        lock.withLock { live.load.beginPage(start) }
+        requestChart(socket, ChartPage(live.series, live.load, end, liveOnly = false, historyOnly = true,
+            sourceSymbol = live.sourceSymbol), chartBackfillRange(start, end), owner)
+    }
+
+    /** Never hold the chart dispatch lock while waiting for a native historical snapshot.
+     * Only this subscription can finish the join. On missing EOH use the original bounded gap read. */
+    private fun verifyPineTail(socket: TradovateSocket, live: ChartPage, tail: PineTail, recovery: Boolean) {
+        val series = live.series
+        chartBackfillJobs[series] = scope.launch(HistoryRequestContext { historyPriority(series, false) }) {
+            val owner = currentCoroutineContext().job
+            withTimeoutOrNull(CHART_JOIN_HOLD_MS) { tail.ready.await() }
+            chartWatchLock.withLock {
+                val needsGap = lock.withLock {
+                    live.pineTail = null
+                    live.pineSnapshotRetired = true
+                    !live.load.complete && !live.load.failed && marketReady && marketSocket === socket &&
+                        series in watched && !stopped && !isResetting(series.first) && charts.values.any { it.page === live }
+                }
+                if (!needsGap) return@withLock
+                try {
+                    withContext(NonCancellable) { requestCachedGap(socket, live, owner) }
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (failure: Exception) {
+                    lock.withLock {
+                        if (marketSocket === socket && series in watched && !stopped) {
+                            val error = failure as? TradovateRemoteException
+                            if (error?.unsentRoute == "md/getChart" || (!recovery &&
+                                (error?.limitedRoute == "md/getChart" || error?.status == 429 && apiBudget.paused()))) {
+                                deferredChartStarts.add(series)
+                                publishMarketWaits()
+                            } else problem = safeMessage(failure.message ?: "行情/历史订阅失败")
+                            publish()
+                        }
                     }
                 }
             }
@@ -3835,14 +3921,22 @@ class TradovateBroker(
         if (page.historyOnly && page.ended) return
         val key = page.series
         val incoming = chartBars(chart)
-        val endOfHistory = !page.liveOnly && !page.ended && chart.bool("eoh") == true
-        val historical = page.historyOnly || endOfHistory ||
+        val eoh = !page.ended && chart.bool("eoh") == true
+        val historical = page.historyOnly || (!page.liveOnly && eoh) ||
             if (channel.shared) chart.str("s") == "db" || (chart.str("s") !in listOf("", "s") && !page.ended) else channel.historical
+        // Once the original gap path takes over, a late initial snapshot must not undo its corrections.
+        if (page.pineSnapshotRetired && historical) return
+        val rows = chart["bars"]
+        val joined = page.pineTail?.record(incoming, rows == null || rows is JsonArray && incoming.size == rows.size,
+            historical, eoh)
+        val endOfHistory = (!page.liveOnly && eoh) || joined != null
         if (!historical && chart.str("s") != "db" && incoming.isNotEmpty() && incoming.size == chart.array("bars").size && key.first in continuousRoutes) {
             continuousChartProgress[key] = now()
             incoming.maxOfOrNull(Candle::timeMs)?.let { newest -> continuousChartLiveBar[key] = maxOf(continuousChartLiveBar[key] ?: newest, newest) }
         }
-        page.load.accept(incoming, historical, endOfHistory, incoming.size == chart.array("bars").size, countForBackfill = !page.liveOnly)
+        page.load.accept(incoming, historical, endOfHistory && joined == null, incoming.size == chart.array("bars").size,
+            countForBackfill = !page.liveOnly)
+        if (joined != null) page.load.accept(listOf(joined), historical = true, endOfHistory = true, validPacket = true)
         val bars = page.load.candles
         if (endOfHistory && !page.load.failed && !page.load.extended) {
             page.load.takeJoinedCheckpoint(key.second, page.startedAt)?.let { checkpoint ->
