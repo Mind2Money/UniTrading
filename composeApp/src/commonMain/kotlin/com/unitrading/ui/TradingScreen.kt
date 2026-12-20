@@ -168,7 +168,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     val theme by runtime.theme.settings.collectAsState()
     val aliases by runtime.accountAliases.aliases.collectAsState()
     val candleResetRevision by runtime.candleResetRevision.collectAsState()
-    val indicatorLibrarySettings by runtime.indicatorLibrary.settings.collectAsState()
+    val workspaceRevision by runtime.workspaceRevision.collectAsState()
+    val indicatorLibrarySettings by key(workspaceRevision) { runtime.indicatorLibrary.settings.collectAsState() }
     val pineLibraries = indicatorLibrarySettings.pineLibraries
     /** The notice of [failure]. One shows at a time, so they share an id, below zero where no other notice has one. */
     fun failureNotice(failure: FlattenFailure) = TradingNotice(-1, aliases.account(failure.login, failure.account) +
@@ -365,6 +366,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             value
         } else null
         val accountKey = "$brokerId/$accountId/${plugin.hashCode()}"
+        // Keep the active broker, account and outstanding transaction notices across a layout import.
+        var notice by remember { mutableStateOf<TradingNotice?>(null) }
+        var nextNoticeId by remember { mutableLongStateOf(0) }
+        key(workspaceRevision) {
         val savedChart = remember(plugin) { runtime.chartPreferences.preferences.value }
         val chartFeed = plugin.chartFeed
         val chartSourceId = plugin.chartSourceId
@@ -524,8 +529,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val panelWindows = LocalPanelWindowHost.current != null
         /** Whether the order ticket has a window of its own, where it fits whatever the main window's width. */
         fun orderDetached() = panelWindows && WorkspacePanel.ORDER in runtime.desktopLayout.preferences.value.detached
-        var notice by remember { mutableStateOf<TradingNotice?>(null) }
-        var nextNoticeId by remember { mutableLongStateOf(0) }
         val scope = rememberCoroutineScope()
         fun showNotice(message: String, attention: Boolean = false) {
             notice = TradingNotice(++nextNoticeId, message, if (attention) NoticeTone.ATTENTION else NoticeTone.INFO, persistent = attention)
@@ -827,11 +830,22 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 (!supportsDetachedAccounts || runtime.workspaceAccounts.save(plugin.descriptor.id, savedDetachedAccounts.filterKeys { it in detachedWorkspaces })) &&
                 runtime.desktopLayout.save() && runtime.flushChartDrawings()
         })
+        val layoutTarget by rememberUpdatedState<() -> String?>({
+            if (accountOperationPending() || chartOpening || notice?.persistent == true || unreadFailures.isNotEmpty()) null
+            else activeAccountWorkspace.takeIf { it in detachedWorkspaces } ?: selectedWorkspace
+        })
         SideEffect { runtime.desktopWorkspaceCount.value = workspaceOrder.size }
         DisposableEffect(runtime, plugin) {
             val saver: suspend () -> Boolean = { saveDesktopWorkspace() }
             runtime.desktopWorkspaceSaver = saver
-            onDispose { if (runtime.desktopWorkspaceSaver === saver) { runtime.desktopWorkspaceSaver = null; runtime.desktopWorkspaceCount.value = 0 } }
+            runtime.desktopLayoutTarget = { layoutTarget() }
+            onDispose {
+                if (runtime.desktopWorkspaceSaver === saver) {
+                    runtime.desktopWorkspaceSaver = null
+                    runtime.desktopLayoutTarget = null
+                    runtime.desktopWorkspaceCount.value = 0
+                }
+            }
         }
 
         fun showSymbol(value: String) {
@@ -2145,6 +2159,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             ChartLayoutMenu(layoutOf(workspace), syncSettings(workspace), { changeChartSync(workspace, it) }) {
                                 selectSplitLayout(workspace, it)
                             }
+                            LocalCommunity.current?.let { community ->
+                                com.unitrading.chart.ToolbarChip("布局设置", { community.layouts(workspace) },
+                                    "chart-layout-settings", leading = AppIcons.Folder)
+                            }
                             if (desktopStyle) ChartSessionControls(
                                 if (rangeTicksFor(target) != null) ChartSession.ELECTRONIC else chartPreferences.sessionForChart(target),
                                 onSession = { value -> selectChartSession(target, value) })
@@ -2803,6 +2821,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         showOrderFlow = false; runtime.desktopLayout.reset(); scope.launch { runtime.desktopLayout.save() }
                                     }
                                     ActionIcon(AppIcons.Settings, "设置", "open-settings") { showActivity = false; showSettings = true }
+                                    LocalCommunity.current?.let { ActionIcon(AppIcons.AccountCircle, "社区", "open-community", onClick = it.account) }
                                 }
                                 if (!wide && !tablet) Button({
                                     showDraft = true
@@ -3333,6 +3352,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
             }
         }
+        } // workspaceRevision
     }
     }
 }

@@ -14,15 +14,21 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class Layouts extends JDialog {
     static Layouts current;
 
-    public static final kotlin.jvm.functions.Function0<kotlin.Unit> OPEN=()->{
-        SwingUtilities.invokeLater(()->{
-            if(Community.token==null){Community.open();Community.notice.setText("请先登录，登录后再次点击保存布局");return;}
-            if(current!=null && current.isDisplayable() && current.token.equals(Community.token)&&current.tab.equals(Live.id())){current.dispose();return;}
-            if(current!=null)current.dispose();
-            current=new Layouts();current.setVisible(true);current.reload("云端布局");
-        });
-        return kotlin.Unit.INSTANCE;
-    };
+    static void open(String selected) {
+        if (Community.token == null) {
+            Community.open();
+            Community.notice.setText("请先登录，登录后再次点击布局设置");
+            return;
+        }
+        if (current != null && current.isDisplayable()) {
+            boolean toggle = current.token.equals(Community.token) && current.tab.equals(selected);
+            current.dispose();
+            if (toggle) return;
+        }
+        current = new Layouts(selected);
+        current.setVisible(true);
+        current.reload("云端布局");
+    }
     final String token=Community.token;
     final JTextField name=new JTextField(22);
     final JCheckBox library=new JCheckBox("指标收藏、模板和自编 Pine 源码",true);
@@ -199,17 +205,19 @@ public final class Layouts extends JDialog {
             apply(data,item);
         });
     }
+    record Change(java.util.Map<String,byte[]> original, Snapshot.Data next) {}
     void apply(Snapshot.Data data,Item item){
         work(()->{
             Live.flush();
             if(!Live.id().equals(tab))throw new IOException("标签页已改变，请重新打开");
 
-            var files=Tab.transplant(data.files(),Snapshot.capture(data.flags()),tab);
-            return new Snapshot.Data(data.flags(),files);
+            var original = Snapshot.capture(data.flags());
+            var files = Tab.transplant(data.files(),original,tab);
+            return new Change(original, new Snapshot.Data(data.flags(),files));
         },next->{
             try{
                 if(!Live.id().equals(tab))throw new IOException("请重新选择标签页");
-                Live.apply(next);
+                Live.apply(tab,next.original(),next.next());
                 if(item.title.isEmpty())bound.remove(tab);else bind(item,data.flags(),false);
                 dispose();
             }catch(Exception e){status.setText("加载失败："+e.getMessage());}
@@ -356,7 +364,7 @@ public final class Layouts extends JDialog {
         JButton b=new JButton(title);b.addActionListener(e->action.run());p.add(b);
     }
     public void dispose(){poll.stop();super.dispose();}
-    Layouts(){
+    Layouts(String selected){
         super(KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow(),"布局   ·   "+Community.account,ModalityType.MODELESS);
         setUndecorated(true);
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
@@ -374,7 +382,7 @@ public final class Layouts extends JDialog {
                 message=t;renderMenu();
             }
         });
-        tab=Live.id();
+        tab=selected;
         auto.addActionListener(e->{
             Binding b=bound.get(tab);
             if(b!=null){

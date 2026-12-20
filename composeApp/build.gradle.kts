@@ -1,3 +1,4 @@
+import java.util.zip.ZipFile
 import org.gradle.api.tasks.testing.Test
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
@@ -68,6 +69,7 @@ kotlin {
         getByName("androidMain").dependencies { implementation(libs.activity.compose) }
         getByName("iosMain").dependencies { implementation("io.ktor:ktor-client-darwin:3.1.0") }
         getByName("desktopMain").dependencies {
+            implementation(project(":community-desktop"))
             implementation(compose.desktop.currentOs)
             implementation(libs.coroutines.swing)
             implementation("net.java.dev.jna:jna-platform:5.14.0")
@@ -228,3 +230,22 @@ compose.desktop {
 }
 
 apply(from = rootProject.file("gradle/desktop-run.gradle.kts"))
+
+// Fail the standard Windows packaging task if the runtime classpath drops the community client.
+if (isWindows) {
+    val appDirectory = layout.buildDirectory.dir("compose/binaries/main/app/UniTrading/app")
+    tasks.matching { it.name == "createDistributable" }.configureEach {
+        dependsOn(":community-desktop:test")
+        doLast {
+            val root = appDirectory.get().asFile
+            val missing = mutableSetOf("Community", "Layouts", "Live", "Session", "Tab", "Snapshot", "Picker", "Look")
+            val config = root.resolve("UniTrading.cfg").readText()
+            root.listFiles().orEmpty().filter { it.extension == "jar" && it.name in config }.forEach { jar ->
+                ZipFile(jar).use { zip ->
+                    missing.removeAll { zip.getEntry("com/unitrading/license/$it.class") != null }
+                }
+            }
+            check(missing.isEmpty()) { "Community client missing from Windows launcher classpath: $missing" }
+        }
+    }
+}

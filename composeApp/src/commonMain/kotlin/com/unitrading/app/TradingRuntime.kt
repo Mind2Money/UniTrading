@@ -21,6 +21,11 @@ interface SnapshotStore {
     fun delete(key: String) { throw UnsupportedOperationException("This store does not support deletion") }
 }
 
+/** Desktop layouts can be replaced while old Compose effects are still disposing. */
+internal interface ChartStoreProvider {
+    fun chartStoreView(): SnapshotStore
+}
+
 class MemorySnapshotStore : SnapshotStore {
     private val values = mutableMapOf<String, String>()
     override fun read(key: String): String? = values[key]
@@ -58,43 +63,69 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     private val saveMutex = Mutex()
     val theme = ThemeController(store)
     val tradingPreferences: TradingPreferencesController by lazy { TradingPreferencesController(store) }
-    /**
-     * Interval favourites and custom intervals; read lazily so startup only touches the theme and demo snapshots, and in
-     * the background the analytics cache it trims ([analyticsTrim]).
-     */
-    val chartPreferences: ChartPreferencesController by lazy { ChartPreferencesController(store) }
     internal val workspaceAccounts: WorkspaceAccounts by lazy { WorkspaceAccounts(store) }
-    val chartTemplates: ChartTemplateController by lazy { ChartTemplateController(store) }
-    /** A locked time cursor is shared between charts in this running workspace. */
     val chartLockedTime = MutableStateFlow<Long?>(null)
-    /** Desktop panel sizes are independent of chart preferences and broker/account state. */
-    val desktopLayout: DesktopLayoutController by lazy { DesktopLayoutController(store) }
-    val marketWatch: MarketWatchPreferences by lazy { MarketWatchPreferences(store) }
     val orderCapacity: OrderCapacityCache by lazy { OrderCapacityCache(store) }
-    /** Chart indicator stack; also read lazily, when the first chart asks for it. */
-    val indicators: IndicatorController by lazy { IndicatorController(store, indicatorLibrary) }
-    internal val indicatorLibrary by lazy { IndicatorLibrary(store) }
-    /** Chart drawings of every symbol, read when the first chart opens. */
-    val drawingLibrary: com.unitrading.chart.drawing.DrawingLibrary by lazy { com.unitrading.chart.drawing.DrawingLibrary(store) }
-    /** How each series was last shown: bars across the plot, where the view stood, a price axis set by hand. */
-    val chartViews: com.unitrading.chart.ChartViewMemory by lazy { com.unitrading.chart.ChartViewMemory(store) }
-    /** The drawings of the main window's chart; every other chart window has a controller of its own on the same library. */
-    val drawings: com.unitrading.chart.drawing.ChartDrawings by lazy {
-        com.unitrading.chart.drawing.ChartDrawings(drawingLibrary, drawingLibrary, layoutDrawings("main"), globalDrawings)
+
+    // A layout import replaces chart controllers together, never the broker registry, account or credentials.
+    private inner class Workspace {
+        val files = (store as? ChartStoreProvider)?.chartStoreView() ?: store
+        val preferences by lazy { ChartPreferencesController(files) }
+        val templates by lazy { ChartTemplateController(files) }
+        val desktop by lazy { DesktopLayoutController(files) }
+        val watch by lazy { MarketWatchPreferences(files) }
+        val library by lazy { IndicatorLibrary(files) }
+        val indicators by lazy { IndicatorController(files, library) }
+        val drawingLibrary by lazy { com.unitrading.chart.drawing.DrawingLibrary(files) }
+        val views by lazy { com.unitrading.chart.ChartViewMemory(files) }
+        val global by lazy { com.unitrading.chart.drawing.DrawingLibrary(chartStore("drawing-sync-global")) }
+        val drawings by lazy {
+            com.unitrading.chart.drawing.ChartDrawings(drawingLibrary, drawingLibrary, layoutDrawings("main"), global)
+        }
     }
+    private var workspace = Workspace()
+    internal val workspaceRevision = MutableStateFlow(0L)
+    internal var desktopLayoutTarget: (() -> String?)? = null
+    val chartPreferences get() = workspace.preferences
+    val chartTemplates get() = workspace.templates
+    val desktopLayout get() = workspace.desktop
+    val marketWatch get() = workspace.watch
+    internal val indicatorLibrary get() = workspace.library
+    val indicators get() = workspace.indicators
+    val drawingLibrary get() = workspace.drawingLibrary
+    val chartViews get() = workspace.views
+    internal val globalDrawings get() = workspace.global
+    val drawings get() = workspace.drawings
+
+    internal fun reloadChartWorkspace(restoreTheme: Boolean) {
+        val next = Workspace()
+        check(next.preferences.error.value == null) { "图表设置格式不兼容" }
+        val colors = if (restoreTheme) ThemeController(store).also {
+            check(it.error.value == null) { "主题格式不兼容" }
+        }.settings.value else null
+        workspace = next
+        chartIndicatorControllers.clear()
+        chartDrawingControllers.clear()
+        layoutDrawingLibraries.clear()
+        chartObjectLayers.clear()
+        chartUndoControllers.clear()
+        if (colors != null) theme.settings.value = colors
+        workspaceRevision.value++
+    }
+
     // Each chart has separate indicator settings and a separate drawing library, including when symbols match.
     private val chartIndicatorControllers = mutableMapOf<String, IndicatorController>()
     private val chartDrawingControllers = mutableMapOf<String, com.unitrading.chart.drawing.ChartDrawings>()
     private val layoutDrawingLibraries = mutableMapOf<String, com.unitrading.chart.drawing.DrawingLibrary>()
-    internal val globalDrawings by lazy { com.unitrading.chart.drawing.DrawingLibrary(chartStore("drawing-sync-global")) }
     private val chartObjectLayers = mutableMapOf<String, com.unitrading.chart.ChartObjectLayers>()
     private val chartUndoControllers = mutableMapOf<String, ChartUndoCoordinator>()
     private fun chartStore(id: String): SnapshotStore {
+        val files = workspace.files
         val safeId = id.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
         return object : SnapshotStore {
             private fun scoped(key: String) = "chart-$safeId-$key"
-            override fun read(key: String) = store.read(scoped(key))
-            override fun write(key: String, value: String) = store.write(scoped(key), value)
+            override fun read(key: String) = files.read(scoped(key))
+            override fun write(key: String, value: String) = files.write(scoped(key), value)
         }
     }
     private fun chartWorkspace(id: String): String = if (id == "main" || id.startsWith("split")) "main" else id.substringBefore('s')
@@ -120,7 +151,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     fun indicatorsForChart(id: String): IndicatorController = if (id == "main") indicators else
         chartIndicatorControllers.getOrPut(id) { IndicatorController(chartStore(id), indicatorLibrary) }
     internal fun objectLayersForChart(id: String): com.unitrading.chart.ChartObjectLayers =
-        chartObjectLayers.getOrPut(id) { com.unitrading.chart.ChartObjectLayers(if (id == "main") store else chartStore(id)) }
+        chartObjectLayers.getOrPut(id) { com.unitrading.chart.ChartObjectLayers(if (id == "main") workspace.files else chartStore(id)) }
     fun drawingsForChart(id: String): com.unitrading.chart.drawing.ChartDrawings = if (id == "main") drawings else
         chartDrawingControllers.getOrPut(id) {
             com.unitrading.chart.drawing.ChartDrawings(com.unitrading.chart.drawing.DrawingLibrary(drawingChartStore(id)), drawingLibrary,

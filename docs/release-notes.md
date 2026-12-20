@@ -41,9 +41,9 @@
 
 - 新增默认关闭的 Tradovate 请求统计和脱敏限流摘要，分别显示 REST 与 WebSocket 的请求来源及滚动计数。
 
-- 手机图表周期和图表类型支持滚轮选择，价格轴菜单与指标面板更紧凑。工具栏警报移到指标之后。Windows 独立扩展统一布局按钮样式，布局操作弹窗在交易窗口居中。
+- 手机图表周期和图表类型支持滚轮选择，价格轴菜单与指标面板更紧凑。工具栏警报移到指标之后。Windows 桌面版统一布局按钮样式，布局操作弹窗在交易窗口居中。
 
-- 新增独立的 Windows 社区账户与云布局 v5 测试扩展及配套服务端源码。扩展需单独构建，默认安装包暂不包含。
+- Windows 桌面版内置社区账户与云布局。在右侧「设置」下方登录「社区」，通过图表工具栏「布局设置」保存、打开、分享和管理云端布局。
 
 - 在「标签与线条样式」里，可分别为最新价格线和卖价线选择实线、虚线或点线，线宽保持不变。
 
@@ -108,9 +108,9 @@
 
 - Added opt-in Tradovate request diagnostics with separate REST and WebSocket windows, origins and redacted rate-limit reports.
 
-- Phones use wheels for intervals and chart styles, with more compact price scale and indicator panels. Toolbar alerts follow indicators. The Windows extension matches toolbar colors and centers layout prompts on the trading window.
+- Phones use wheels for intervals and chart styles, with more compact price scale and indicator panels. Toolbar alerts follow indicators. The Windows desktop client matches toolbar colors and centers layout prompts on the trading window.
 
-- Added source for the experimental Windows community accounts and cloud layouts v5 extension and its server. The extension requires a separate build and is excluded from default packages.
+- Windows builds now include community accounts and cloud layouts. Sign in from Community below Settings, then use Layout settings on the chart toolbar to save, open, manage and share layouts.
 
 - Choose solid, dashed or dotted lines independently for the last price and ask in Label and line styles. Line widths stay unchanged.
 

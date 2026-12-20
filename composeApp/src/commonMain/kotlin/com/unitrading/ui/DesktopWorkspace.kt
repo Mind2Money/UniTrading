@@ -212,6 +212,9 @@ internal fun DesktopWorkspace(
                             modifier = Modifier.guideAnchor(GuideTarget.ALERTS, revealInScroll = true), onToggle = onOpenAlerts)
                     if (onOpenSettings != null)
                         RailToggle(AppIcons.Settings, "设置", "open-settings", false, onToggle = onOpenSettings)
+                    LocalCommunity.current?.let { community ->
+                        RailToggle(AppIcons.AccountCircle, "社区", "open-community", false, onToggle = community.account)
+                    }
                     if (orderFlow != null) RailToggle(if (flowOpen) AppIcons.CandlestickFilled else AppIcons.Candlestick, "订单流", "rail-order-flow", flowOpen) {
                         onOrderFlowOpenChange(!flowOpen)
                     }

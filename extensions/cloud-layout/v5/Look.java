@@ -5,7 +5,7 @@ import java.awt.geom.*;
 class Look{
     final boolean dark;
     final Color bg,fg,muted,edge,hover,accent;
-    Look(){this(Live.runtime!=null&&Live.runtime.getTheme().getSettings().getValue().getPreset().isDark(UIManager.getColor("Panel.background").getRed()<128));}
+    Look(){this(Live.dark(UIManager.getColor("Panel.background").getRed()<128));}
     Look(boolean isDark){
         dark=isDark;
         bg=color(0xffffff,0x191e28);fg=color(0x22252b,0xf3f5fa);

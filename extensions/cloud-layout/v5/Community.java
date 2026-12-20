@@ -33,10 +33,6 @@ public final class Community {
             try(var in=con.getInputStream()){return new String(in.readNBytes(256),UTF_8);}
         } finally {con.disconnect();}
     }
-    public static final kotlin.jvm.functions.Function0<kotlin.Unit> OPEN=()->{
-        SwingUtilities.invokeLater(Community::open);
-        return kotlin.Unit.INSTANCE;
-    };
     static JDialog window;
     static volatile String token,account;
     static JLabel notice;

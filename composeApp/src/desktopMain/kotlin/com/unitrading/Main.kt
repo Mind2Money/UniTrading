@@ -97,7 +97,12 @@ fun main(args: Array<String>) {
 
 private fun desktopApplication(args: Array<String>) = application {
     val localDemo = "--local-demo" in args
-    val diskStore = remember { DesktopSnapshotStore() }
+    val communityEnabled = !localDemo && System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+    val diskStore = remember {
+        // Restore any interrupted legacy import before a controller reads the workspace.
+        if (communityEnabled) com.unitrading.license.Snapshot.startup(defaultDataDirectory())
+        DesktopSnapshotStore()
+    }
     val demoValues = remember { mutableMapOf<String, String>() }
     val demoStore = remember { object : SnapshotStore {
         override fun read(key: String) = demoValues[key]
@@ -138,6 +143,13 @@ private fun desktopApplication(args: Array<String>) = application {
                 replayHistoryArchive = jvmReplayArchive(archiveDirectory)
             }
         }
+    }
+    val community = remember(runtime) {
+        if (communityEnabled) WindowsCommunity(runtime, workspaceStore) else null
+    }
+    DisposableEffect(community) {
+        community?.start()
+        onDispose { community?.stop() }
     }
     val updateTarget = remember { if (localDemo) null else UpdateLayout.locate(System.getProperty("jpackage.app-path"))?.let { DesktopUpdateTarget(it) } }
     // A run that cannot replace itself (from source, --local-demo, the macOS package) still checks for new versions.
@@ -204,7 +216,11 @@ private fun desktopApplication(args: Array<String>) = application {
                         startLoginWindow(command, runtime.tradingPreferences.preferences.value.language)
                     })
                 }
-                LicenseGate(license, runtime.theme, runtime.tradingPreferences) { TradingScreen(runtime, login, updates = updates) }
+                LicenseGate(license, runtime.theme, runtime.tradingPreferences) {
+                    CompositionLocalProvider(com.unitrading.ui.LocalCommunity provides community?.actions) {
+                        TradingScreen(runtime, login, updates = updates)
+                    }
+                }
             }
             if (customTitle) {
                 val theme by runtime.theme.settings.collectAsState()

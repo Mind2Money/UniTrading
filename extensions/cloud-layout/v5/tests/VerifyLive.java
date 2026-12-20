@@ -9,9 +9,16 @@ public class VerifyLive{
     Path dir=Files.createTempDirectory("ut-live");
     Snapshot.startup(dir);
     var store=new DesktopSnapshotStore(dir);
-    var rt=new TradingRuntime(store,List.of(),null,false,1000,10000,1000,store,null);
-    Live.runtime=rt;
-    rt.setDesktopWorkspaceSaver(c->true);
+    Live.start(new Live.Host() {
+        public String selectedTab() {
+            return Tab.str(Tab.prefs(Map.of(Tab.PREF,store.read("chart-v1").getBytes(java.nio.charset.StandardCharsets.UTF_8))).get("selectedWorkspace"),"main");
+        }
+        public boolean dark(boolean systemDark) { return systemDark; }
+        public void save() {}
+        public void install(String tab,Map<String,byte[]> before,Map<String,byte[]> after) throws Exception {
+            Snapshot.replace(new Snapshot.Data(0,after));
+        }
+    });
     String a="""
     {"lastSymbols":{"demo":"ES"},"lastTimeframeSeconds":300,"workspaceLayouts":{"main":"TWO_COLUMNS"},"workspaceCells":[{"id":"split1","symbols":{"demo":"NQ"},"timeframeSeconds":60}],"selectedWorkspace":"main"}
     """;
@@ -28,8 +35,8 @@ public class VerifyLive{
     var data=Snapshot.decode(Tab.pack(0,"main"));
     store.write("chart-v1",b);store.write("indicators-v1","CL-original");
     var target=Tab.transplant(data.files(),Snapshot.capture(0),"t2");
-    Live.apply(new Snapshot.Data(0,target));
-    System.out.println(store.read("chart-v1"));
+    Live.apply("t2",Snapshot.capture(0),new Snapshot.Data(0,target));
+    check(Tab.str(Tab.obj(Tab.prefs(target).get("lastSymbols")).get("demo"),"").equals("CL"));
     check(Live.id().equals("t2"));check(store.read("indicators-v1").equals("CL-original"));
     check(store.read(Tab.scoped("t2s1","indicators-v1")).equals("RSI"));
     check(store.read(Tab.scoped("t2","chart-object-layers-v1")).equals("tree"));

@@ -19,6 +19,10 @@ GitHub Actions 运行 Android release 编译、产物上传、签名和 Telegram
 - Windows 桌面打包需要 .NET Framework C# 编译器；现有 native-auth 构建会下载固定版本 WebView2 并运行自测。
 - iOS 必须在 Apple Silicon Mac 上安装 Xcode、命令行工具和可用 iPhone 模拟器。
 
+## Windows 社区与云布局
+
+`:composeApp:desktopMain` 直接依赖 `:community-desktop`。Windows 的 `:composeApp:createDistributable` 自动运行客户端测试并检查打包结果中的类和启动配置。日常构建无需额外注入步骤。查看[社区功能与验证说明](../extensions/cloud-layout/v5/README.md)。
+
 ## 一次完成测试和编译
 
 从仓库根目录运行：

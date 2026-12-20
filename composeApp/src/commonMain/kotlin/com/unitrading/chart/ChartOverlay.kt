@@ -153,7 +153,7 @@ internal fun ChartToolbar(
 
 /** Chart control chip; it stays legible when it floats over the candles. */
 @Composable
-private fun ToolbarChip(label: String, onClick: () -> Unit, tag: String, modifier: Modifier = Modifier, active: Boolean = false,
+internal fun ToolbarChip(label: String, onClick: () -> Unit, tag: String, modifier: Modifier = Modifier, active: Boolean = false,
     leading: ImageVector? = null, trailing: ImageVector? = null) {
     val scheme = MaterialTheme.colorScheme
     AssistChip(onClick, { Text(label, maxLines = 1) }, modifier.testTag(tag),
