@@ -25,6 +25,15 @@ class ApiBudgetStatusTest {
         }
     }
 
+    @Test fun accountStripTracksFallingTotalsWithoutReopening() = runDesktopComposeUiTest(width = 640, height = 140) {
+        val usage = MutableStateFlow(ApiUsage())
+        setContent { AccountStrip(com.unitrading.broker.AccountSnapshot("test", 0L), compact = true, apiUsage = usage) }
+        for ((n, label) in listOf(80 to "2%", 200 to "5%", 120 to "3%", 119 to "2%", 80 to "2%", 39 to "0%", 0 to "0%")) {
+            runOnIdle { usage.value = ApiUsage(rest = n / 2, ws = n - n / 2) }
+            onNodeWithTag("api-percent").performScrollTo().assertTextEquals(label)
+        }
+    }
+
     @Test fun narrowStripDoesNotExposeLimits() = runDesktopComposeUiTest(width = 320, height = 140) {
         val usage = MutableStateFlow(ApiUsage(3999, 1, dryrun = 400, cooldownMs = 2000))
         setContent {

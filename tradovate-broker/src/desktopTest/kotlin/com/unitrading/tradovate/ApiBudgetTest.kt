@@ -108,6 +108,38 @@ class ApiBudgetTest {
         }
     }
 
+    @Test fun idleMaintenanceReleasesSeparateWireBurstsWithoutAnotherRequest() = runTest {
+        with(QuotaWire(this@runTest)) {
+            try {
+                load()
+                // QuotaWire.tick only advances the coroutine scheduler. Do not manually tick ApiBudget.
+                tick(WINDOW_MS + 2_000)
+                assertEquals(0, broker.apiUsage.value.total)
+                val start = paths.size
+                val sockets = fake.account.sent.size + fake.market.sent.size
+                fun expect(remaining: Int, sent: Int) {
+                    val usage = broker.apiUsage.value
+                    assertEquals(sent, paths.size - start)
+                    assertEquals(sockets, fake.account.sent.size + fake.market.sent.size)
+                    assertEquals(remaining, usage.rest)
+                    assertEquals(0, usage.ws)
+                    assertEquals(remaining, usage.total)
+                }
+                repeat(80) { broker.refreshDailyPnl("100") }
+                expect(80, 80)
+                val firstEnd = currentTime
+                tick(600_000)
+                repeat(120) { broker.refreshDailyPnl("100") }
+                expect(200, 200)
+                val secondEnd = currentTime
+                tick(firstEnd + WINDOW_MS + 1_001 - currentTime)
+                expect(120, 200)
+                tick(secondEnd + WINDOW_MS + 1_001 - currentTime)
+                expect(0, 200)
+            } finally { broker.disconnect() }
+        }
+    }
+
     @Test fun concurrentDispatchDoesNotResetOrDuplicate() = runTest {
         val b = ApiBudget { 100L }
         withContext(Dispatchers.Default) {

@@ -219,9 +219,10 @@ class BalanceBenchmarkTest {
                 assertEquals(1000000L, p.openMicros)
                 assertEquals("2026-11-02", p.tradingDay)
                 assertTrue(s.balanceKnown && s.marginKnown && s.equityKnown)
-                assertNotNull(s.drawdown?.roomMicros)
+                val drawdown = assertNotNull(s.drawdown)
+                assertNotNull(drawdown.roomMicros)
                 listOf(s.balanceMicros,s.equityMicros,s.marginMicros,p.totalMicros,p.realizedMicros,p.openMicros,
-                    p.tradingDay,s.drawdown.roomMicros,s.drawdown.danger,s.equityEstimated).joinToString(",")
+                    p.tradingDay,drawdown.roomMicros,drawdown.danger,s.equityEstimated).joinToString(",")
             }
             val times = f.ids.joinToString(",") { (f.state(it).dailyPnl!!.updatedAtMs - f.base).toString() }
             val counts = f.ids.joinToString(",") { (sent[it] ?: 0).toString() }
