@@ -796,12 +796,21 @@ fun TradingChart(
     val indicatorToggle = onIndicators?.let { open -> ChartToggle(if (indicators.isEmpty()) "指标" else "指标 ${indicators.size}", indicators.any { it.visible }, open) }
     val pickable = instruments.ifEmpty { listOf(instrument) }
     // Phones pin one toolbar row above the chart in every mode; wider layouts float the full toolbar over the plot.
+    val phoneCloud = LocalCommunity.current?.takeIf {
+        it.mobile && chrome.phoneContextMenu && !chrome.sharedToolbar && chrome.replayAxisSession == null
+    }
     val toolbar: @Composable (Modifier) -> Unit = { m ->
         ChartToolbar(instrument, pickable, onSymbol, timeframe, onTimeframe, intervals, layers, indicatorToggle, m, compact, chrome.toolbarEnd,
             onAlerts = chrome.onAlerts, phoneWheel = chrome.phoneContextMenu,
             chartStyleControl = {
                 chrome.onChartStyle?.let { onStyle ->
                     ChartStyleMenu(chrome.chartStyle, framed = !chrome.phoneContextMenu, onStyle = onStyle)
+                }
+            },
+            additionalControls = {
+                if (phoneCloud != null) {
+                    ActionIcon(AppIcons.Folder, "布局设置", "chart-layout-settings", Modifier.size(40.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant, iconSize = 20.dp) { phoneCloud.layouts("main") }
                 }
             })
     }
@@ -1750,18 +1759,11 @@ fun TradingChart(
                             }
                         }
                     }
-                val cloud = LocalCommunity.current?.takeIf {
-                    it.mobile && chrome.phoneContextMenu && !chrome.sharedToolbar && chrome.replayAxisSession == null && showPricePane
-                }
-                if (cloud != null) Box(Modifier.align(Alignment.TopEnd).padding(end = if (axis.left) 4.dp else 48.dp)) {
-                    ActionIcon(AppIcons.Folder, "布局设置", "chart-layout-settings", Modifier.size(44.dp, 48.dp),
-                        tint = colors.Muted, iconSize = 20.dp) { cloud.layouts("main") }
-                }
                 Box(Modifier.align(if (mobilePlatform) {
                     if (axis.left) Alignment.TopStart else Alignment.TopEnd
                 } else {
                     if (axis.left) Alignment.BottomStart else Alignment.BottomEnd
-                }).padding(horizontal = if (cloud != null) 0.dp else if (mobilePlatform) 18.dp else with(density) { (priceColumn.toDp() - 48.dp).coerceAtLeast(0.dp) / 2 })) {
+                }).padding(horizontal = if (phoneCloud != null) 0.dp else if (mobilePlatform) 18.dp else with(density) { (priceColumn.toDp() - 48.dp).coerceAtLeast(0.dp) / 2 })) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (showPricePane && !smallPane) PriceAxisSettingsButton(axisPopup.expanded, mobilePlatform) {
                             axisPopup.open()
@@ -1831,8 +1833,8 @@ fun TradingChart(
                 }
                 if (if (showPricePane) legendShown || configuredIndicators.isNotEmpty() else !compact && !chrome.sharedToolbar) {
                     Column(Modifier.align(Alignment.TopStart)
-                        .padding(start = if (smallPane) 4.dp else if (cloud != null && axis.left) 48.dp else 8.dp,
-                            top = 6.dp, end = if (smallPane) 4.dp else if (cloud != null && axis.left) 48.dp else 92.dp)
+                        .padding(start = if (smallPane) 4.dp else if (phoneCloud != null && axis.left) 48.dp else 8.dp,
+                            top = 6.dp, end = if (smallPane) 4.dp else if (phoneCloud != null && axis.left) 48.dp else 92.dp)
                         .onPlaced { legendArea = Rect(it.positionInParent(), it.size.toSize()) },
                         verticalArrangement = Arrangement.spacedBy(if (smallPane) 2.dp else 6.dp)) {
                         if (!showPricePane) {

@@ -7,7 +7,7 @@
 - 自选行情已保留可用月份时，不再显示“日线核对未完成，保留当前月份”。如有具体失败原因，仍显示原因。
 
 - 桌面图表、订单线、绘图和警报的右键菜单缩至原来的 90%。统一图表工具面板和对象树的标题、边框与选中样式。桌面与平板收紧时间轴留白，价格轴按标签宽度调整。
-- Windows 布局菜单固定在按钮旁，点击菜单外可收起。Android 手机点图表右上角的文件夹可登录同一社区，手动保存、打开或覆盖云端布局。覆盖时检查云端版本。
+- Windows 布局菜单固定在按钮旁，点击菜单外可收起。Android 手机点 K 线样式右侧的文件夹可登录同一社区，手动保存、打开或覆盖云端布局。覆盖时检查云端版本。
 
 - 手机端的周期和 K 线样式可以上下循环滚动，松手后确认选择。收起账户栏时周期按钮保持原位，警报列表和编辑窗口更紧凑。
 - 手机下单面板将卖出、手数调节和买入并排显示，两侧留出间距。窄屏或大字号下如果报价放不下，手数调节会移到下一行。
@@ -89,7 +89,7 @@
 - The watchlist omits the generic daily check notice when the current contract month remains available. Specific errors are still shown.
 
 - Desktop chart, order line, drawing and alert context menus now use 90% of their former scale. Chart menus and the object tree share panel styling. Desktop and tablet charts use a shorter time axis and size the price axis to its labels.
-- The Windows layout menu opens next to its button and closes on an outside click. The folder icon on Android phones opens community sign-in and cloud layouts. Save, open or replace a layout manually, with revision checks on replacement.
+- The Windows layout menu opens next to its button and closes on an outside click. On Android phones, the folder next to the chart style picker opens community sign-in and cloud layouts. Save, open or replace a layout manually, with revision checks on replacement.
 
 - On phones, scroll through intervals and chart styles in either direction to wrap around. Release to select. The interval button stays in place when you collapse the accounts bar. The alerts list and editor use less screen space.
 - Phone order tickets now place the quantity controls between Sell and Buy, with a gap on each side. The controls move to a separate row when the screen or text size leaves too little room for full quotes.

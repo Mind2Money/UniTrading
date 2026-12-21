@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import com.unitrading.ui.ChartToolMenu
 import com.unitrading.ui.ChartToolItem
+import com.unitrading.ui.LocalCommunity
 import com.unitrading.ui.LocalLanguage
 import com.unitrading.ui.render
 import com.unitrading.ui.LocalizedText as Text
@@ -132,24 +133,30 @@ internal fun ChartToolbar(
     onAlerts: (() -> Unit)? = null,
     phoneWheel: Boolean = false,
 ) {
-    val controls: @Composable (Boolean, Boolean) -> Unit = { narrow, tight ->
+    val hasFolder = phoneWheel && compact && !singleRow && LocalCommunity.current?.mobile == true
+    val controls: @Composable (Boolean, Boolean, Modifier) -> Unit = { narrow, tight, slot ->
         SymbolChip(instrument, instruments, onSymbol, showSearch = !narrow, tight = tight)
         if (tight) Spacer(Modifier.width(4.dp))
         IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow, phoneWheel = phoneWheel)
-        indicators?.let { IndicatorChip(it, compact) }
-        onAlerts?.let { com.unitrading.ui.AlertButton(it) }
-        if (layers.isNotEmpty()) LayerMenu(layers, compact)
+        indicators?.let { Box(slot) { IndicatorChip(it, compact) } }
+        onAlerts?.let { Box(slot) { com.unitrading.ui.AlertButton(it) } }
+        if (layers.isNotEmpty()) Box(slot) { LayerMenu(layers, compact) }
         chartStyleControl()
-        additionalControls()
+        if (hasFolder) Box(slot) { additionalControls() } else additionalControls()
     }
     val toolbar = modifier.guideAnchor(GuideTarget.CHART)
     if (compact || singleRow) BoxWithConstraints(toolbar.height(48.dp).testTag("chart-toolbar")) {
         // Size phone controls from the whole toolbar. Folding the account strip adds a
         // trailing button but must not change the symbol width or move the interval.
-        val tight = phoneWheel && maxWidth < 416.dp
-        val hideSearch = phoneWheel && maxWidth < 432.dp
-        val iconSize = if (phoneWheel && maxWidth < 488.dp) 40.dp else LocalMinimumInteractiveComponentSize.current
+        val tight = phoneWheel && maxWidth < (if (hasFolder) 464.dp else 416.dp)
+        val hideSearch = phoneWheel && maxWidth < (if (hasFolder) 488.dp else 432.dp)
+        val iconSize = if (phoneWheel && maxWidth < (if (hasFolder) 536.dp else 488.dp)) 40.dp else LocalMinimumInteractiveComponentSize.current
+        // Keep the wheel at 40 dp and budget space for both status and account restore even when expanded.
+        val slot = if (hasFolder && maxWidth < 380.dp)
+            Modifier.widthIn(max = ((maxWidth - 216.dp) / 4).coerceIn(36.dp, 40.dp)) else Modifier
         val phoneGap = when {
+            hasFolder && tight -> ((maxWidth - 400.dp) / 7).coerceIn(0.dp, 6.dp)
+            hasFolder && maxWidth < 488.dp -> 4.dp
             tight -> ((maxWidth - 364.dp) / 6).coerceIn(0.dp, 5.dp)
             maxWidth < 452.dp -> 4.dp
             else -> 8.dp
@@ -161,12 +168,12 @@ internal fun ChartToolbar(
                     val narrow = onAlerts != null && (if (phoneWheel) hideSearch else maxWidth < 340.dp)
                     val gap = if (phoneWheel) phoneGap else if (narrow) 1.dp else 8.dp
                     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(gap)) { controls(narrow, tight) }
+                        horizontalArrangement = Arrangement.spacedBy(gap)) { controls(narrow, tight, slot) }
                 }
                 trailing()
             }
         }
-    } else FlowRow(toolbar.testTag("chart-toolbar"), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { controls(false, false) }
+    } else FlowRow(toolbar.testTag("chart-toolbar"), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { controls(false, false, Modifier) }
 }
 
 /** Chart control chip; it stays legible when it floats over the candles. */

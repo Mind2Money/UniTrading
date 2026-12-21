@@ -1935,6 +1935,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     // Split cells can be narrower than the desktop window that contains them.
                     val chartCompact = compact || maxWidth < 600.dp
                     val chartShort = chartCompact && maxHeight < 550.dp
+                    val narrowCloud = phoneScreen && maxWidth < 400.dp && LocalCommunity.current?.mobile == true
                     Row(Modifier.fillMaxSize()) {
                     if (!workspaceFullscreen(chartWorkspace) && !shared) {
                         if (tablet && drawings.toolbarOpen) com.unitrading.chart.drawing.DrawingToolbar(drawings, chartIndicatorSettings.indicators.size,
@@ -2081,14 +2082,18 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onDomToggle = if (!desktop && active && domSupported) ({ showDom = !showDom }) else null,
                             locked = chartPreferences.chartLocked && !chartCompact,
                             onLocked = if (chartCompact) null else { locked: Boolean -> scope.launch { runtime.chartPreferences.setChartLocked(locked) }; Unit }, toolbarEnd = {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val endSlot = if (narrowCloud) Modifier.widthIn(max = 32.dp) else Modifier
+                                Row(verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(if (narrowCloud) 0.dp else 4.dp)) {
                                     if (!shared && rangeTicks != null) ChartSessionControls(ChartSession.ELECTRONIC,
                                         onSession = { value -> selectChartSession(chartId, value) })
                                     if (compact && orderFlowSupported) ActionIcon(AppIcons.TrendingUp, "订单流分析", "open-order-flow") {
                                         closeOrder(); showOrderFlow = true
                                     }
-                                    if (!localDemo) ConnectionStatusControl(statusMarket, compact = true, busy, syncAction, tradingWarning)
-                                    phoneAccountRestore()
+                                    if (!localDemo) Box(if (tradingWarning == null) endSlot else Modifier) {
+                                        ConnectionStatusControl(statusMarket, compact = true, busy, syncAction, tradingWarning)
+                                    }
+                                    if (narrowCloud) Box(endSlot) { phoneAccountRestore() } else phoneAccountRestore()
                                 }
                             }))
                     }
