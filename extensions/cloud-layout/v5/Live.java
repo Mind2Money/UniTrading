@@ -38,7 +38,26 @@ public final class Live {
     }
 
     public static void openLayouts(String tab) {
-        SwingUtilities.invokeLater(() -> { if (host != null) Layouts.open(tab); });
+        openLayoutsAt(tab, 0, 0, 0, 0);
+    }
+
+    public static void openLayoutsAt(String tab, float left, float top, float right, float bottom) {
+        SwingUtilities.invokeLater(() -> {
+            if (host == null) return;
+            var owner = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow();
+            if (owner instanceof Layouts) owner = owner.getOwner();
+            var bounds = new java.awt.Rectangle();
+            if (owner != null && owner.isShowing()) {
+                var origin = owner instanceof javax.swing.RootPaneContainer root
+                    ? root.getContentPane().getLocationOnScreen() : owner.getLocationOnScreen();
+                var scale = owner.getGraphicsConfiguration().getDefaultTransform();
+                bounds.setBounds(origin.x + (int)Math.round(left / scale.getScaleX()),
+                    origin.y + (int)Math.round(top / scale.getScaleY()),
+                    (int)Math.round((right - left) / scale.getScaleX()),
+                    (int)Math.round((bottom - top) / scale.getScaleY()));
+            }
+            Layouts.open(tab, owner, bounds);
+        });
     }
 
     static boolean dark(boolean systemDark) {

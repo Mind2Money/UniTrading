@@ -1,6 +1,8 @@
 package com.unitrading.chart
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import com.unitrading.ui.TradingColors
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -84,6 +86,8 @@ private fun Modifier.rollChartOptions(
 internal fun <T : Any> PhoneChartWheel(
     entries: List<T>, initial: Int, tag: String, label: (T) -> String, description: String,
     modifier: Modifier, icon: ((T) -> ImageVector)? = null, choose: (T) -> Unit,
+    panel: (@Composable (wheel: @Composable () -> Unit, dismiss: () -> Unit) -> Unit)? = null,
+    accessory: (@Composable (T) -> Unit)? = null,
     button: @Composable BoxScope.(Float?) -> Unit,
 ) = key(initial, entries) {
     var open by remember { mutableStateOf(false) }
@@ -104,34 +108,43 @@ internal fun <T : Any> PhoneChartWheel(
     if (open || position != null) {
         Popup(popupPositionProvider = ChartWheelCenter, onDismissRequest = ::close,
             properties = PopupProperties(focusable = open, dismissOnClickOutside = open, dismissOnBackPress = open)) {
-            Surface(Modifier.width(184.dp).testTag(tag), shape = RoundedCornerShape(12.dp),
-                color = Color(0xE6202022), shadowElevation = 5.dp) {
+            val palette = TradingColors
+            val wheel: @Composable () -> Unit = {
+                Box(Modifier.width(184.dp).testTag(tag)) {
                 val cursor = position ?: initial.toFloat()
                 val nearest = cursor.roundToInt()
                 val rows = if (open) 5 else 7
                 Box(Modifier.fillMaxWidth().height(row * rows).clipToBounds()
                     .then(if (open) gesture else Modifier), contentAlignment = Alignment.Center) {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(row)
-                        .background(Color.White.copy(alpha = .09f), RoundedCornerShape(7.dp)))
+                        .background(palette.Selection, RoundedCornerShape(7.dp)))
                     for (slot in nearest - 4..nearest + 4) {
                         val distance = slot - cursor
                         val i = slot.mod(entries.size)
                         if (abs(distance) >= (rows + 1) / 2f) continue
                         key(i) {
-                            Row(Modifier.fillMaxWidth().height(row)
+                            Box(Modifier.fillMaxWidth().height(row)
                                 .offset { IntOffset(0, (distance * step).roundToInt()) }
                                 .graphicsLayer { alpha = (1f - abs(distance) * .29f).coerceIn(.06f, 1f) }
                                 .testTag("$tag-$i")
                                 .semantics { selected = slot == nearest }
-                                .then(if (open) Modifier.clickable { finish(i) } else Modifier)
-                                .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-                                if (icon != null) Icon(icon(entries[i]), null, Modifier.size(17.dp), tint = Color.White)
-                                Text(label(entries[i]), maxLines = 1, color = Color.White, fontSize = 14.sp, lineHeight = 18.sp)
+                                .then(if (open) Modifier.clickable { finish(i) } else Modifier),
+                                contentAlignment = Alignment.Center) {
+                                val ink = if (slot == nearest) palette.Accent else palette.Ink
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (icon != null) Icon(icon(entries[i]), null, Modifier.size(17.dp), tint = ink)
+                                    Text(label(entries[i]), maxLines = 1, color = ink, fontSize = 14.sp, lineHeight = 18.sp)
+                                }
+                                if (open && accessory != null) Box(Modifier.align(Alignment.CenterEnd)) { accessory(entries[i]) }
                             }
                         }
                     }
                 }
+                }
+            }
+            Surface(shape = RoundedCornerShape(12.dp), color = palette.Surface, contentColor = palette.Ink,
+                border = BorderStroke(1.dp, palette.Border), shadowElevation = 8.dp) {
+                if (open && panel != null) panel(wheel, ::close) else wheel()
             }
         }
     }

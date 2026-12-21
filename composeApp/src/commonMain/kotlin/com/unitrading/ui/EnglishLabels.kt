@@ -82,6 +82,8 @@ private val english by lazy {
 
 private fun populate(addLabels: (String) -> Unit) {
     addLabels("""
+布局设置|Layout settings
+云端布局|Cloud layouts
 启用快捷键|Enable hotkeys
 自定义快捷键|Custom hotkeys
 键盘快捷键|Keyboard shortcuts

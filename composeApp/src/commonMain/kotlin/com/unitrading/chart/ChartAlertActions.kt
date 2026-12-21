@@ -199,22 +199,24 @@ internal fun AlertMarkLabels(marks: List<AlertMark>, style: TextStyle, onEdit: (
                     Icon(AppIcons.Notifications, "警报", Modifier.size(15.dp), ink)
                     Text(mark.label, style = style, color = ink, maxLines = 1)
                 }
-                if (gestures.menu == mark.levels) DropdownMenu(true, { gestures.menu = emptyList() }) {
-                    mark.levels.forEach { level ->
-                        DropdownMenuItem(text = { Text(level.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            leadingIcon = { Icon(AppIcons.Edit, "编辑") },
-                            onClick = { gestures.menu = emptyList(); onEdit(level.id) }, modifier = Modifier.testTag("chart-alert-edit-${level.id}"))
-                        if (actions != null) {
-                            DropdownMenuItem({ Text("暂停") }, { gestures.menu = emptyList(); actions.pause(level.id) },
-                                leadingIcon = { Icon(AppIcons.Pause, null) },
-                                modifier = Modifier.testTag("chart-alert-pause-${level.id}"))
-                            DropdownMenuItem({ Text("复制警报") }, { gestures.menu = emptyList(); actions.duplicate(level.id) },
-                                leadingIcon = { Icon(AppIcons.Add, null) },
-                                modifier = Modifier.testTag("chart-alert-copy-${level.id}"))
-                            DropdownMenuItem({ Text("删除") }, { gestures.menu = emptyList(); gestures.remove = level },
-                                leadingIcon = { Icon(AppIcons.Delete, null) },
-                                modifier = Modifier.testTag("chart-alert-delete-${level.id}"))
-                            if (single == null) HorizontalDivider()
+                com.unitrading.ui.DesktopContextScale {
+                    if (gestures.menu == mark.levels) DropdownMenu(true, { gestures.menu = emptyList() }) {
+                        mark.levels.forEach { level ->
+                            DropdownMenuItem(text = { Text(level.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                leadingIcon = { Icon(AppIcons.Edit, "编辑") },
+                                onClick = { gestures.menu = emptyList(); onEdit(level.id) }, modifier = Modifier.testTag("chart-alert-edit-${level.id}"))
+                            if (actions != null) {
+                                DropdownMenuItem({ Text("暂停") }, { gestures.menu = emptyList(); actions.pause(level.id) },
+                                    leadingIcon = { Icon(AppIcons.Pause, null) },
+                                    modifier = Modifier.testTag("chart-alert-pause-${level.id}"))
+                                DropdownMenuItem({ Text("复制警报") }, { gestures.menu = emptyList(); actions.duplicate(level.id) },
+                                    leadingIcon = { Icon(AppIcons.Add, null) },
+                                    modifier = Modifier.testTag("chart-alert-copy-${level.id}"))
+                                DropdownMenuItem({ Text("删除") }, { gestures.menu = emptyList(); gestures.remove = level },
+                                    leadingIcon = { Icon(AppIcons.Delete, null) },
+                                    modifier = Modifier.testTag("chart-alert-delete-${level.id}"))
+                                if (single == null) HorizontalDivider()
+                            }
                         }
                     }
                 }

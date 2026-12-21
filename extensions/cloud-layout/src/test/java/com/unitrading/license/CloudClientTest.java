@@ -42,6 +42,16 @@ public class CloudClientTest {
     private static void put(String key,String value) throws Exception {
         Files.writeString(Snapshot.root.resolve(key+".json"),value);
     }
+    @Test public void layoutMenuUsesButtonAndStaysOnItsMonitor() {
+        var monitor = new java.awt.Rectangle(-1920, 0, 1920, 1080);
+        var button = new java.awt.Rectangle(-900, 50, 100, 32);
+        var expected = new java.awt.Point(-900,86);
+        assertEquals(expected,Layouts.menuOrigin(button,monitor,274,384));
+        assertEquals(expected,Layouts.menuOrigin(button,monitor,274,504));
+        var corner = new java.awt.Rectangle(-125, 1000, 100, 32);
+        assertEquals(new java.awt.Point(-274, 612), Layouts.menuOrigin(corner,monitor,274,384));
+    }
+
     @Test public void tabRoundTripKeepsOtherTabs() throws Exception {
         Live.flush();
         put("chart-v1","""

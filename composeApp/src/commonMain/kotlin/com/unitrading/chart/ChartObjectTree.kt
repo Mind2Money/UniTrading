@@ -1,6 +1,13 @@
 package com.unitrading.chart
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.unitrading.ui.ChartToolMenu
+import com.unitrading.ui.ChartToolItem
+import com.unitrading.ui.ChartPanelIcon
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -110,11 +117,12 @@ internal fun ChartObjectsDialog(instrument: Instrument, drawings: ChartDrawings,
             val height = (if (compact) 228.dp else 200.dp) + 56.dp * rows
             Surface(Modifier.widthIn(max = 468.dp).fillMaxWidth().padding(horizontal = if (phone) 6.dp else 12.dp)
                 .height(height).testTag("chart-object-tree"),
-                shape = MaterialTheme.shapes.large, color = colors.Surface) {
+                shape = RoundedCornerShape(14.dp), color = colors.Surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, colors.Border), shadowElevation = 8.dp) {
                 Column(Modifier.imePadding().padding(bottom = 12.dp)) {
                     Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp).heightIn(min = 58.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(AppIcons.Layers, null, Modifier.size(22.dp), tint = colors.Accent)
+                        ChartPanelIcon(AppIcons.Layers)
                         Text("对象树", style = type.titleMedium, color = colors.Ink)
                         Box(Modifier.weight(1f)) {
                             if (symbol.isNotEmpty()) androidx.compose.material3.Text(symbol,
@@ -124,7 +132,8 @@ internal fun ChartObjectsDialog(instrument: Instrument, drawings: ChartDrawings,
                         }
                         ActionIcon(AppIcons.Close, "关闭", "object-tree-close", tint = colors.Muted, iconSize = 20.dp, onClick = onDismiss)
                     }
-                    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
+                    HorizontalDivider(color = colors.Border)
+                    Column(Modifier.padding(horizontal = if (phone) 10.dp else 14.dp, vertical = 8.dp)) {
                         PanelSearch(query, "搜索绘图或指标", "object-tree-search") { query = it }
                         layers.error?.let { Text(it, color = colors.Loss, style = type.bodySmall) }
                     }
@@ -215,8 +224,10 @@ private fun ObjectRow(
     val action = if (compact) 44.dp else 36.dp
     val active = if (visible) colors.Ink else colors.Muted.copy(alpha = .72f)
     val size = Modifier.size(action)
-    Row(Modifier.fillMaxWidth().testTag("$tag-$id").clip(MaterialTheme.shapes.small)
-        .background(if (selected) colors.Selection else Color.Transparent).heightIn(min = 56.dp),
+    val hover = remember { MutableInteractionSource() }
+    val hovered by hover.collectIsHoveredAsState()
+    Row(Modifier.fillMaxWidth().testTag("$tag-$id").clip(RoundedCornerShape(7.dp)).hoverable(hover)
+        .background(if (selected) colors.Accent.copy(alpha = .12f) else if (hovered) colors.Selection else Color.Transparent).heightIn(min = 56.dp),
         verticalAlignment = Alignment.CenterVertically) {
         val click = if (onSelect != null) Modifier.clickable(role = Role.Button, onClick = onSelect) else Modifier
         Row(Modifier.weight(1f).then(click).heightIn(min = 54.dp).padding(start = if (compact) 4.dp else 12.dp, end = 4.dp),
@@ -237,9 +248,9 @@ private fun ObjectRow(
         Box {
             var open by remember { mutableStateOf(false) }
             ActionIcon(AppIcons.Layers, "层级", "object-layer-menu-$layerKey", size, tint = colors.Muted, iconSize = 18.dp) { open = true }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            ChartToolMenu(open, { open = false }, "层级", AppIcons.Layers, Modifier.widthIn(min = 196.dp)) {
                 @Composable fun item(label: String, id: String, icon: ImageVector, delta: Int) {
-                    DropdownMenuItem(text = { Text(label) }, leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
+                    ChartToolItem(text = { Text(label) }, leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
                         modifier = Modifier.testTag("object-layer-$id-$layerKey"), onClick = { open = false; onMove(delta) })
                 }
                 item("置于顶层", "front", DrawingIcons.LayerFront, Int.MAX_VALUE)

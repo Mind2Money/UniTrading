@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import com.unitrading.ui.ChartToolMenu
+import com.unitrading.ui.ChartToolItem
 import com.unitrading.ui.LocalLanguage
 import com.unitrading.ui.render
 import com.unitrading.ui.LocalizedText as Text
@@ -196,9 +198,9 @@ private fun LayerMenu(layers: List<ChartToggle>, compact: Boolean) {
     Box {
         if (compact) ActionIcon(AppIcons.Layers, "图层", "chart-layers", tint = MaterialTheme.colorScheme.onSurfaceVariant) { expanded = true }
         else ToolbarChip("图层", { expanded = true }, "chart-layers", leading = AppIcons.Layers, trailing = AppIcons.ExpandMore)
-        DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 160.dp)) {
+        ChartToolMenu(expanded, { expanded = false }, "图层", AppIcons.Layers, Modifier.widthIn(min = 196.dp)) {
             layers.forEachIndexed { index, layer ->
-                DropdownMenuItem(
+                ChartToolItem(
                     text = { Text(layer.label, color = if (layer.active) colors.Ink else colors.Muted) },
                     onClick = { layer.onToggle(); if (layer.label == "DOM 盘口") expanded = false },
                     trailingIcon = { if (layer.active) Icon(AppIcons.Check, contentDescription = "已显示", tint = colors.Accent) },
@@ -270,7 +272,7 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
     Box(Modifier.guideAnchor(GuideTarget.INTERVAL)) {
         if (phoneWheel) {
             ToolbarPill(Modifier.height(32.dp).testTag("interval-menu")) {
-                PhoneIntervalPicker(timeframe, range?.ticks, onTimeframe)
+                PhoneIntervalPicker(timeframe, range?.ticks, intervals, onTimeframe)
             }
         } else {
             ToolbarPill(Modifier.height(32.dp)) {
@@ -310,7 +312,7 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
             }
         }
         if (phoneWheel) return@Box
-        DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 220.dp)) {
+        ChartToolMenu(expanded, { expanded = false }, "周期", AppIcons.History, Modifier.widthIn(min = 252.dp)) {
             if (range != null) {
                 SegmentedChoice(listOf(false, true), showRanges, { if (it) "Range" else "时间" },
                     { if (it) "interval-group-range" else "interval-group-time" }, { showRanges = it },
@@ -334,7 +336,7 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
                     members.forEach { frame ->
                         val starred = frame in intervals.favorites
                         val current = frame == timeframe && range?.ticks == null
-                        DropdownMenuItem(
+                        ChartToolItem(
                             text = { Text(frame.label, style = if (current) type.titleSmall else type.bodyMedium, color = if (current) colors.Accent else colors.Ink) },
                             onClick = { expanded = false; onTimeframe(frame) },
                             trailingIcon = {
@@ -351,7 +353,7 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
 }
 
 @Composable
-private fun CustomIntervalRow(onAdd: (Timeframe) -> Unit) {
+internal fun CustomIntervalRow(onAdd: (Timeframe) -> Unit) {
     val type = MaterialTheme.typography
     var count by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf(Timeframe.MINUTE) }

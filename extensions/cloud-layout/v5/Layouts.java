@@ -14,7 +14,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class Layouts extends JDialog {
     static Layouts current;
 
-    static void open(String selected) {
+    static void open(String selected, Window owner, Rectangle anchor) {
         if (Community.token == null) {
             Community.open();
             Community.notice.setText("请先登录，登录后再次点击布局设置");
@@ -25,7 +25,7 @@ public final class Layouts extends JDialog {
             current.dispose();
             if (toggle) return;
         }
-        current = new Layouts(selected);
+        current = new Layouts(selected, owner, anchor);
         current.setVisible(true);
         current.reload("云端布局");
     }
@@ -225,7 +225,23 @@ public final class Layouts extends JDialog {
     }
     final Look ui=new Look();
     final java.util.Map<String,String> captions=new java.util.HashMap<>(), codes=new java.util.HashMap<>();
-    final Point anchor=MouseInfo.getPointerInfo().getLocation();
+    final Rectangle anchor;
+    static Point menuOrigin(Rectangle button, Rectangle screen, int width, int height) {
+        int x = Math.max(screen.x, Math.min(screen.x + screen.width - width, button.x));
+        int y = button.y + button.height + 4;
+        if (y + height > screen.y + screen.height && button.y - height - 4 >= screen.y)
+            y = button.y - height - 4;
+        return new Point(x,Math.max(screen.y,Math.min(screen.y+screen.height-height,y)));
+    }
+    private void outside(java.awt.AWTEvent event) {
+        if (full || asking || !isShowing() || !(event instanceof java.awt.event.MouseEvent mouse)
+                || mouse.getID()!=java.awt.event.MouseEvent.MOUSE_PRESSED) return;
+        Window target = SwingUtilities.getWindowAncestor(mouse.getComponent());
+        for (Window w=target;w!=null;w=w.getOwner()) if (w==this) return;
+        // A click back on the chip must be handled exactly once by the toolbar toggle.
+        if (target!=getOwner() || !anchor.contains(mouse.getLocationOnScreen())) dispose();
+    }
+    final java.awt.event.AWTEventListener outsidePress = this::outside;
     boolean full=false,asking=false;
     String selectedTitle(){
         Binding b=bound.get(tab);return b==null?"":b.item.title;
@@ -242,6 +258,8 @@ public final class Layouts extends JDialog {
     void renderMenu(){
         if(full){picker.current=selectedTitle();picker.refresh(false);return;}
         JPanel menu=ui.box();menu.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(ui.edge),BorderFactory.createEmptyBorder(5,5,5,5)));
+        ui.label(menu,"   布局设置",14,ui.fg,32);
+        divider(menu);
         Item now=selectedItem();
         entry(menu,"保存布局","","Ctrl + S",null,()->saveMenu(false));
         entry(menu,"自动保存","","",auto.isSelected(),()->{
@@ -278,7 +296,8 @@ public final class Layouts extends JDialog {
         area.x+=in.left;area.y+=in.top;area.width-=in.left+in.right;area.height-=in.top+in.bottom;
         int height=Math.min(area.height,menu.getPreferredSize().height);
         if(menu.getPreferredSize().height>height){var scroll=new JScrollPane(menu);scroll.setBorder(null);setContentPane(scroll);}else setContentPane(menu);
-        setSize(258,height);setLocation(Math.max(area.x,Math.min(area.x+area.width-getWidth(),anchor.x-44)),Math.max(area.y,Math.min(area.y+area.height-height,anchor.y+16)));
+        setSize(Math.min(274,area.width),height);
+        setLocation(menuOrigin(anchor,area,getWidth(),height));
         revalidate();repaint();
     }
     String message="";
@@ -363,15 +382,23 @@ public final class Layouts extends JDialog {
     void button(JPanel p,String title,Runnable action){
         JButton b=new JButton(title);b.addActionListener(e->action.run());p.add(b);
     }
-    public void dispose(){poll.stop();super.dispose();}
-    Layouts(String selected){
-        super(KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow(),"布局   ·   "+Community.account,ModalityType.MODELESS);
+    public void dispose(){
+        Toolkit.getDefaultToolkit().removeAWTEventListener(outsidePress);
+        poll.stop();
+        if(current==this)current=null;
+        super.dispose();
+    }
+    Layouts(String selected, Window owner, Rectangle bounds){
+        super(owner,"布局   ·   "+Community.account,ModalityType.MODELESS);
+        anchor=new Rectangle(bounds);
         setUndecorated(true);
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
         getRootPane().registerKeyboardAction(e->dispose(),KeyStroke.getKeyStroke("ESCAPE"),JComponent.WHEN_IN_FOCUSED_WINDOW);
         addWindowFocusListener(new java.awt.event.WindowAdapter(){
             public void windowLostFocus(java.awt.event.WindowEvent e){
-                if(!asking&&!full&&!busy&&e.getOppositeWindow()==getOwner())dispose();
+                if (asking || full || e.getOppositeWindow()==getOwner()) return;
+                for(Window w=e.getOppositeWindow();w!=null;w=w.getOwner()) if(w==Layouts.this)return;
+                dispose();
             }
         });
         try{order=new java.util.ArrayList<>(Files.readAllLines(recentPath()));}catch(Exception ignored){}
@@ -394,5 +421,6 @@ public final class Layouts extends JDialog {
         try{favorites.addAll(Files.readAllLines(stars()));}catch(IOException ignored){}
         getRootPane().registerKeyboardAction(e->{if(!busy)dialog(()->saveMenu(false));},KeyStroke.getKeyStroke("control S"),JComponent.WHEN_IN_FOCUSED_WINDOW);
         sync();renderMenu();poll.start();
+        Toolkit.getDefaultToolkit().addAWTEventListener(outsidePress, AWTEvent.MOUSE_EVENT_MASK);
     }
 }

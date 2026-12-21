@@ -193,7 +193,8 @@ class MobileLayoutTest {
         val bounds = chart.fetchSemanticsNode().size
         val scale = chart.chartAxis(.75f)
         val y = scale.y(entry)
-        chart.performTouchInput { down(Offset(bounds.width * .55f, y)); moveBy(Offset(0f, 6f)); moveBy(Offset(0f, 18f)) }
+        // Start on the line itself. At 55% the measured axis can put the TP handle under the pointer.
+        chart.performTouchInput { down(Offset(bounds.width * .28f, y)); moveBy(Offset(0f, 6f)); moveBy(Offset(0f, 18f)) }
         compose.onNodeWithTag("chart-readout").assertTextContains("入场预览", substring = true)
         chart.performTouchInput { up() }
         compose.onNodeWithTag("chart-readout").assertDoesNotExist()
@@ -390,7 +391,8 @@ class MobileLayoutTest {
         val bounds = chart.fetchSemanticsNode().size
         val scale = chart.chartAxis(.75f)
         val y = scale.y(entry)
-        chart.performTouchInput { down(Offset(bounds.width * .55f, y)); moveBy(Offset(0f, 6f)); moveBy(Offset(0f, 18f)); up() }
+        // Start on the line itself. At 55% the measured axis can put the TP handle under the pointer.
+        chart.performTouchInput { down(Offset(bounds.width * .28f, y)); moveBy(Offset(0f, 6f)); moveBy(Offset(0f, 18f)); up() }
         compose.onNodeWithTag("order-panel").assertDoesNotExist()
         compose.onNodeWithTag("restore-order").performClick()
         compose.onNodeWithTag("order-quantity").assertTextContains("0.23")

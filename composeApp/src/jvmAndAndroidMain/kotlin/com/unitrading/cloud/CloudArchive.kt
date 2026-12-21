@@ -1,0 +1,162 @@
+package com.unitrading.cloud
+
+import com.unitrading.app.ChartPreferences
+import kotlinx.serialization.json.*
+import java.io.*
+import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+
+/** Windows community v5: a single selected tab travels as main, never the broker's store. */
+internal data class CloudArchive(val flags: Int, val files: Map<String, String>) {
+    companion object {
+        const val LIMIT = 8 * 1024 * 1024
+        const val MAX = 48 * 1024 * 1024
+        const val PREF = "chart-v1.json"
+        val json = Json { ignoreUnknownKeys = true }
+        val name = Regex("[\\p{L}\\p{N} _+.()（）-]{1,48}")
+        private val core = Regex("(chart-([a-f0-9]{2})+-)?((chart|indicators|chart-views|chart-drawing-tools|chart-drawings|chart-object-layers)-v1|chart-drawing-image-[a-zA-Z0-9_-]+)\\.json")
+        private val library = setOf("indicator-library-v1.json", "chart-templates-v1.json")
+        private val theme = setOf("market-watch-v1.json", "theme-v1.json")
+        fun allowed(key: String, flags: Int) = key.length <= 240 &&
+            (key.matches(core) || (flags and 1 != 0 && key in library) || (flags and 2 != 0 && key in theme))
+        private fun hash(bytes: ByteArray, length: Int) = MessageDigest.getInstance("SHA-256").run {
+            update(bytes, 0, length)
+            digest()
+        }
+        fun decode(bytes: ByteArray): CloudArchive {
+            require(bytes.size in 37..LIMIT)
+            val end = bytes.size - 32
+            require(bytes.decodeToString(0, 4) in setOf("UTL2", "UTL3"))
+            require(MessageDigest.isEqual(hash(bytes, end), bytes.copyOfRange(end, bytes.size)))
+            DataInputStream(GZIPInputStream(ByteArrayInputStream(bytes, 4, end - 4))).use { input ->
+                val flags = input.readInt()
+                val count = input.readInt()
+                require(flags in 0..3 && count in 1..2000)
+                val files = sortedMapOf<String, String>(String.CASE_INSENSITIVE_ORDER)
+                var left = MAX
+                repeat(count) {
+                    val key = input.readUTF()
+                    val size = input.readInt()
+                    require(allowed(key, flags) && size in 1..left && key !in files)
+                    left -= size
+                    val text = ByteArray(size).also(input::readFully).decodeToString(throwOnInvalidSequence = true)
+                    json.parseToJsonElement(text)
+                    files[key] = text
+                }
+                require(input.read() == -1 && PREF in files)
+                return CloudArchive(flags, files)
+            }
+        }
+        private fun scoped(id: String) = "chart-" + id.encodeToByteArray().joinToString("") {
+            (it.toInt() and 255).toString(16).padStart(2, '0')
+        } + "-"
+        private fun cell(id: String, from: String, to: String): String? {
+            if (from == id) return to
+            val prefix = if (from == "main") "split" else from + "s"
+            val index = id.removePrefix(prefix)
+            if (index == id || index.isEmpty() || !index.all { it in '0'..'9' }) return null
+            return (if (to == "main") "split" else to + "s") + index
+        }
+        private val scopedName = Regex("chart-([a-f0-9]+)-(.+)")
+        private fun move(key: String, from: String, to: String): String? {
+            val match = scopedName.matchEntire(key)
+            val (id, tail) = if (match == null) {
+                if (key !in setOf("indicators-v1.json","chart-drawings-v1.json","chart-object-layers-v1.json")
+                    && !key.startsWith("chart-drawing-image-")) return null
+                "main" to key
+            } else {
+                val hex = match.groupValues[1]
+                ByteArray(hex.length / 2) { hex.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
+                    .decodeToString(throwOnInvalidSequence = true) to match.groupValues[2]
+            }
+            val next = cell(id, from, to) ?: run {
+                val prefix = listOf("drawing-sync-layout-", "drawing-chart-").firstOrNull(id::startsWith) ?: return null
+                val target = cell(id.removePrefix(prefix).substringBeforeLast('-'), from, to) ?: return null
+                prefix + target + "-" + id.substringAfterLast('-')
+            }
+            if (tail != "indicators-v1.json" && tail != "chart-drawings-v1.json" && tail != "chart-object-layers-v1.json" &&
+                !tail.startsWith("chart-drawing-image-")) return null
+            return if (next == "main") tail else scoped(next) + tail
+        }
+        private val perChart = "workspaceLayouts workspaceSelections workspaceRatios workspaceSync chartLegendCollapsed chartIndicatorListCollapsed indicatorPaneFractions chartSessions chartStyles chartRangeTicks drawingLayoutEpochs".split(' ')
+        private val shared = "favoriteMinutes customMinutes favoriteSeconds customSeconds legendCollapsed priceAxis showChartWatermark chartTimeZone chartSession tradingDayDivider axisColors".split(' ')
+        private fun JsonElement?.mapOrEmpty() = (this as? JsonObject).orEmpty()
+        private fun JsonElement?.rows() = (this as? JsonArray).orEmpty().map { it.jsonObject }
+        private fun JsonObject.id() = getValue("id").jsonPrimitive.content
+    }
+
+    fun encode(): ByteArray {
+        require(flags in 0..3 && files.size in 1..2000 && PREF in files)
+        val bytes = ByteArrayOutputStream()
+        bytes.write("UTL3".encodeToByteArray())
+        DataOutputStream(GZIPOutputStream(bytes)).use { output ->
+            output.writeInt(flags)
+            output.writeInt(files.size)
+            var left = MAX
+            for ((key, text) in files.toSortedMap()) {
+                val data = text.encodeToByteArray()
+                require(allowed(key, flags) && data.size in 1..left)
+                left -= data.size
+                output.writeUTF(key)
+                output.writeInt(data.size)
+                output.write(data)
+            }
+        }
+        require(bytes.size() <= LIMIT - 32)
+        return bytes.toByteArray().let { it + hash(it, it.size) }
+    }
+
+    /** Mirror Tab.transplant. Reject a Range workspace before changing any phone state. */
+    fun transplant(from: String, to: String, target: Map<String, String>, phone: Boolean): Map<String, String> {
+        require(from.isNotBlank() && to.isNotBlank())
+        val a = json.parseToJsonElement(files.getValue(PREF)).jsonObject
+        val b = target[PREF]?.let { json.parseToJsonElement(it).jsonObject }.orEmpty().toMutableMap()
+        if (phone && a["chartRangeTicks"].mapOrEmpty().keys.any { cell(it, from, to) != null }) throw UnsupportedRange()
+        val result = target.filterKeys { move(it, to, to) == null }.toMutableMap()
+        val global = scoped("drawing-sync-global")
+        for ((key, value) in files) {
+            val translated = move(key, from, to)
+            if (translated != null) result[translated] = value
+            else if (key in library || key in theme || key == "chart-drawing-tools-v1.json" ||
+                key == "chart-views-v1.json" || key == global + "chart-drawings-v1.json" ||
+                key.startsWith(global + "chart-drawing-image-")) result[key] = value
+        }
+        for (key in perChart) {
+            val entries = b[key].mapOrEmpty().filterKeys { cell(it, to, to) == null }.toMutableMap()
+            for ((id, value) in a[key].mapOrEmpty()) {
+                val dest = cell(id, from, to) ?: continue
+                entries[dest] = if (key == "workspaceSelections") JsonPrimitive(
+                    requireNotNull(cell(value.jsonPrimitive.content, from, to))) else value
+            }
+            b[key] = JsonObject(entries)
+        }
+        shared.forEach { key -> a[key]?.let { b[key] = it } }
+        val head = if (from == "main") {
+            val seconds = a["lastTimeframeSeconds"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+                ?: ((a["lastTimeframeMinutes"]?.jsonPrimitive?.intOrNull ?: 1) * 60)
+            mapOf("symbols" to JsonObject(a["lastSymbols"].mapOrEmpty()), "timeframeSeconds" to JsonPrimitive(seconds))
+        } else a["extraCharts"].rows().single { it.id() == from }
+        if (to == "main") {
+            b["lastSymbols"] = JsonObject(head["symbols"].mapOrEmpty())
+            b["lastTimeframeSeconds"] = head["timeframeSeconds"] ?: JsonPrimitive(60)
+            b.remove("lastTimeframeMinutes")
+        } else {
+            val extras = b["extraCharts"].rows()
+            require(extras.any { it.id() == to })
+            b["extraCharts"] = JsonArray(extras.map { if (it.id() == to) JsonObject(head + ("id" to JsonPrimitive(to))) else it })
+        }
+        val slots = b["workspaceCells"].rows().filter { cell(it.id(), to, to) == null } +
+            a["workspaceCells"].rows().mapNotNull { row ->
+                cell(row.id(), from, to)?.let { JsonObject(row + ("id" to JsonPrimitive(it))) }
+            }
+        b["workspaceCells"] = JsonArray(slots)
+        b["selectedWorkspace"] = JsonPrimitive(to)
+        val prefs = JsonObject(b).toString()
+        json.decodeFromString<ChartPreferences>(prefs).validate()
+        result[PREF] = prefs
+        require(result.keys.all { allowed(it, flags) })
+        return result
+    }
+}
+internal class UnsupportedRange : Exception()

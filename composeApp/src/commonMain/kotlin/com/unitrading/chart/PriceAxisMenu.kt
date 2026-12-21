@@ -1,5 +1,7 @@
 package com.unitrading.chart
 
+import androidx.compose.ui.graphics.Color
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -81,8 +83,10 @@ internal fun PriceAxisSettingsButton(expanded: Boolean, mobile: Boolean, onClick
     }
     Box(Modifier.size(48.dp).testTag("price-axis-menu-button")
         .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center) {
-        Box(Modifier.size(if (mobile) 32.dp else 30.dp).background(fill, shape).border(1.dp, outline, shape),
+        contentAlignment = if (mobile) Alignment.Center else Alignment.BottomCenter) {
+        Box(Modifier.size(if (mobile) 32.dp else 26.dp)
+            .background(if (mobile || hovered || active) fill else Color.Transparent, shape)
+            .border(1.dp, if (mobile || active || hovered) outline else Color.Transparent, shape),
             contentAlignment = Alignment.Center) {
             LocalizedIcon(AppIcons.Settings, "价格轴设置", Modifier.size(if (mobile) 19.dp else 17.dp),
                 tint = if (active || hovered) colors.Accent else colors.Muted)

@@ -24,6 +24,8 @@ import com.unitrading.app.TradingRuntime
 import com.unitrading.app.SnapshotStore
 import com.unitrading.app.jvmReplayCache
 import com.unitrading.app.useBundledAndroidReplay
+import com.unitrading.cloud.AndroidLayoutHost
+import com.unitrading.cloud.AndroidLayouts
 import com.unitrading.ui.LicenseGate
 import com.unitrading.ui.LocalLanguage
 import com.unitrading.ui.TradingScreen
@@ -57,7 +59,11 @@ class MainActivity : ComponentActivity() {
             val preferences by model.runtime.tradingPreferences.preferences.collectAsState()
             LaunchedEffect(preferences.language) { model.notifier.updateChannel(preferences.language) }
             CompositionLocalProvider(LocalLanguage provides preferences.language) {
-                LicenseGate(model.license, model.runtime.theme, model.runtime.tradingPreferences) { TradingScreen(model.runtime, login, updates = model.updates) }
+                LicenseGate(model.license, model.runtime.theme, model.runtime.tradingPreferences) {
+                    AndroidLayoutHost(model.runtime, model.layouts) {
+                        TradingScreen(model.runtime, login, updates = model.updates)
+                    }
+                }
             }
         }
     }
@@ -75,7 +81,8 @@ class TradingRuntimeModel(application: Application) : AndroidViewModel(applicati
         AndroidCredentialStore(application, "alert-channels.enc", "unitrading.alert.channels.v1"),
         ::AlertMail, true, notifier::alert,
     )
-    val runtime = TradingRuntime(AndroidSnapshotStore(File(application.filesDir, "demo-v1")),
+    val layouts = AndroidLayouts(AndroidSnapshotStore(File(application.filesDir, "demo-v1")))
+    val runtime = TradingRuntime(layouts.snapshots,
         credentialStore = AndroidCredentialStore(application), alertPlatform = alerts,
         replayStore = jvmReplayCache(replayDirectory, AndroidSnapshotStore(replayDirectory))).apply {
         useBundledAndroidReplay(application.assets)

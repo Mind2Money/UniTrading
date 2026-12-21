@@ -286,7 +286,9 @@ internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, instrument: Inst
     onObjects: (() -> Unit)? = null, onPositionOrder: ((Drawing) -> Unit)? = null,
     showToolbarToggle: Boolean = compact, onAlert: ((Drawing) -> Unit)? = null) {
     val drawings = layer.controller
-    DrawingContextMenu(layer, onAlert, onObjects, onPositionOrder)
+    com.unitrading.ui.DesktopContextScale {
+        DrawingContextMenu(layer, onAlert, onObjects, onPositionOrder)
+    }
     DrawingValuesTooltip(layer)
     // A phone's legend and toolbar leave no room at the top, so the bar sits above the navigation there.
     DrawingFloatingBar(drawings, if (compact) Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp) else Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 92.dp))

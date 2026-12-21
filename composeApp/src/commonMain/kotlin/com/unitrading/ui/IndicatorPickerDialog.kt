@@ -166,17 +166,21 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                 feedback = null
             }
             Surface(bounds.testTag("indicator-picker"),
-                shape = MaterialTheme.shapes.large, color = colors.surface, tonalElevation = 4.dp) {
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), color = TradingColors.Surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, TradingColors.Border), shadowElevation = 8.dp) {
                 Column(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth().height(if (phone) 46.dp else 58.dp)
                         .padding(start = if (phone) 14.dp else 20.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
+                        ChartPanelIcon(AppIcons.Tune)
+                        Spacer(Modifier.width(10.dp))
                         Text("指标", Modifier.weight(1f).semantics { heading() },
                             style = if (phone) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
                         if (chart.indicators.size > 1) ActionIcon(AppIcons.DragIndicator, "调整指标顺序", "indicator-sort",
                             enabled = !working, onClick = { sorting = true })
                         ActionIcon(AppIcons.Close, "关闭指标", "close-indicator-picker", enabled = !working, onClick = onDismiss)
                     }
+                    HorizontalDivider(color = TradingColors.Border)
                     if (phone) {
                         val zh = LocalLanguage.current == UiLanguage.CHINESE
                         SegmentedChoice(IndicatorSection.entries, section, { item ->

@@ -2173,8 +2173,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 selectSplitLayout(workspace, it)
                             }
                             LocalCommunity.current?.let { community ->
-                                com.unitrading.chart.ToolbarChip("布局设置", { community.layouts(workspace) },
-                                    "chart-layout-settings", leading = AppIcons.Folder)
+                                CommunityLayoutButton(community, workspace)
                             }
                             if (desktopStyle) ChartSessionControls(
                                 if (rangeTicksFor(target) != null) ChartSession.ELECTRONIC else chartPreferences.sessionForChart(target),

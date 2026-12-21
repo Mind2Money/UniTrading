@@ -13,7 +13,9 @@ internal class WindowsCommunity(
     private val runtime: TradingRuntime,
     private val session: DesktopWorkspaceSessionStore,
 ) : Live.Host {
-    val actions = CommunityActions(Live::openCommunity, Live::openLayouts)
+    val actions = CommunityActions(Live::openCommunity, Live::openLayouts).apply {
+        anchored = { tab, box -> Live.openLayoutsAt(tab, box.left, box.top, box.right, box.bottom) }
+    }
 
     fun start() = Live.start(this)
     fun stop() = Live.stop()

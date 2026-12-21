@@ -31,11 +31,15 @@ class PhoneIntervalPickerTest {
             CompositionLocalProvider(LocalDensity provides Density(1f)) {
                 var frame by remember { mutableStateOf(Timeframe.M5) }
                 var ticks by remember { mutableStateOf(range) }
+                var saved by remember { mutableStateOf(custom) }
+                var stars by remember { mutableStateOf(Timeframe.defaultFavorites) }
                 Box(Modifier.requiredSize(360.dp, 700.dp).padding(top = 96.dp)) {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                         Spacer(Modifier.width(88.dp))
                         IntervalControl(frame, { frame = it; ticks = null; changes.add(it) },
-                            IntervalOptions(custom = custom, range = RangeIntervalOptions(ticks, { ticks = it }, {})),
+                            IntervalOptions(custom = saved, favorites = stars, onToggleFavorite = {
+                                stars = if (it in stars) stars - it else stars + it
+                            }, onAddCustom = { saved = saved + it }, range = RangeIntervalOptions(ticks, { ticks = it }, {})),
                             toolbarScrolls = true, phoneWheel = true)
                         Spacer(Modifier.width(480.dp))
                     }
@@ -102,19 +106,42 @@ class PhoneIntervalPickerTest {
         assertTrue(changes.isEmpty())
     }
 
-    @Test fun phoneWheelOnlyOffersTimePresetsEvenWithSavedCustomChoices() =
+    @Test fun phoneWheelOffersSavedCustomTimeButNotRange() =
         phone(custom = listOf(Timeframe.ofMinutes(7))) { changes ->
             onNodeWithTag("interval-menu").performTouchInput { click() }
             onNodeWithTag("phone-interval-wheel").assertIsDisplayed()
             onNodeWithTag("phone-interval-more").assertDoesNotExist()
             onNodeWithTag("interval-custom-count").assertDoesNotExist()
             onNodeWithTag("interval-group-range").assertDoesNotExist()
-            onNodeWithText("7分钟").assertDoesNotExist()
+            onNodeWithText("7分钟").assertIsDisplayed()
             onNodeWithText("10分钟").performClick()
             waitForIdle()
             assertEquals(listOf(Timeframe.ofMinutes(10)), changes)
             onNodeWithTag("phone-interval-wheel").assertDoesNotExist()
         }
+
+    @Test fun starWithoutSwitchingThenCreateAndReuseCustomInterval() = phone { changes ->
+        val chip = onNodeWithTag("interval-menu")
+        chip.performClick()
+        val frame = Timeframe.ofMinutes(10)
+        onNodeWithTag("interval-favorite-${frame.id}").performClick()
+        onNodeWithTag("phone-quick-${frame.id}").assertExists()
+        onNodeWithTag("interval-favorite-${frame.id}").performClick()
+        onNodeWithTag("phone-quick-${frame.id}").assertDoesNotExist()
+        assertTrue(changes.isEmpty())
+        onNodeWithTag("phone-period-custom").performClick()
+        onNodeWithTag("interval-custom-count").performTextInput("7")
+        onNodeWithTag("interval-custom-add").performClick()
+        val custom = Timeframe.ofMinutes(7)
+        assertEquals(listOf(custom), changes)
+        chip.performClick()
+        onNodeWithTag("interval-group-range").assertDoesNotExist()
+        onNodeWithTag("interval-favorite-${custom.id}").performClick()
+        onNodeWithText("5分钟").performClick()
+        chip.performClick()
+        onNodeWithTag("phone-quick-${custom.id}").performClick()
+        assertEquals(listOf(custom,Timeframe.M5,custom), changes)
+    }
 
     @Test fun restoredRangeIsNotAChoiceAndCanBeReplacedByAPreset() = phone(range = 8) { changes ->
         onNodeWithText("8r").assertExists()

@@ -104,7 +104,7 @@ internal fun ChartLayoutMenu(
             colors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceContainerHigh.copy(alpha = .94f),
                 labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant),
             border = BorderStroke(1.dp, colors.outlineVariant))
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.width(404.dp)) {
+        ChartToolMenu(expanded, { expanded = false }, "布局", AppIcons.ViewQuilt, Modifier.width(404.dp)) {
             Column(Modifier.padding(horizontal = 10.dp)) {
                 ChartSplitLayout.byCount.forEach { (count, options) ->
                     if (count > 1) HorizontalDivider(color = colors.outlineVariant.copy(alpha = .55f))
@@ -114,11 +114,11 @@ internal fun ChartLayoutMenu(
                             options.forEach { option ->
                                 val current = option == layout
                                 Box(Modifier.size(34.dp).clip(RoundedCornerShape(7.dp))
-                                    .background(if (current) colors.secondaryContainer else Color.Transparent)
+                                    .background(if (current) TradingColors.Selection else Color.Transparent)
                                     .clickable(role = Role.Button) { expanded = false; onLayout(option) }
                                     .testTag("chart-layout-${option.name}")
                                     .semantics { contentDescription = language.render(option.label); selected = current }, contentAlignment = Alignment.Center) {
-                                    LayoutIcon(option, if (current) colors.onSecondaryContainer else colors.onSurfaceVariant)
+                                    LayoutIcon(option, if (current) TradingColors.Accent else TradingColors.Muted)
                                 }
                             }
                         }

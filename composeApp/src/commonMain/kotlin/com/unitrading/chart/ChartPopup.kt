@@ -41,8 +41,8 @@ internal fun ChartPopup(expanded: Boolean, tag: String, page: Int, dismiss: () -
             }
             Modifier.width(232.dp).heightIn(max = if (maxHeight > 0.dp) minOf(maxHeight, 424.dp) else 424.dp)
         } else Modifier.width(280.dp)
-        DropdownMenu(true, dismiss, bounds.testTag(tag), scrollState = scroll, shape = RoundedCornerShape(14.dp),
-            containerColor = TradingColors.Surface, border = BorderStroke(1.dp, TradingColors.Border), shadowElevation = 9.dp,
+        DropdownMenu(true, dismiss, bounds.testTag(tag), scrollState = scroll, shape = RoundedCornerShape(12.dp),
+            containerColor = TradingColors.Surface, border = BorderStroke(1.dp, TradingColors.Border), tonalElevation = 0.dp, shadowElevation = 8.dp,
             content = content)
     }
 }
@@ -52,9 +52,7 @@ internal fun ChartPopupHeader(label: String, icon: ImageVector, tint: Color = Tr
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         if (back != null) ActionIcon(AppIcons.ArrowBack, "返回", "chart-menu-back", Modifier.size(34.dp), iconSize = 18.dp, onClick = back)
-        else Box(Modifier.size(30.dp).background(tint.copy(alpha = .12f), MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
-            Icon(icon, null, Modifier.size(18.dp), tint = tint)
-        }
+        else com.unitrading.ui.ChartPanelIcon(icon, tint)
         Text(label, style = MaterialTheme.typography.titleSmall, color = TradingColors.Ink)
     }
     ChartPopupDivider()
@@ -85,7 +83,7 @@ internal fun ChartPopupItem(
         active -> colors.Accent.copy(alpha = .065f)
         else -> Color.Transparent
     }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 1.dp).clip(MaterialTheme.shapes.small)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 1.dp).clip(RoundedCornerShape(7.dp))
         .background(background).testTag(tag).semantics { if (checked != null) selected = checked }
         .clickable(source, null, enabled, role = Role.Button, onClick = onClick)
         .heightIn(min = if (phone) 40.dp else if (desktopPanel) 34.dp else 46.dp)
