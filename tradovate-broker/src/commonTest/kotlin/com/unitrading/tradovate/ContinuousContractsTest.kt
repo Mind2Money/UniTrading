@@ -45,6 +45,8 @@ class ContinuousContractsTest {
         }
         var sessionRows: List<JsonObject>? = null
         var penalty: JsonObject? = null
+        var refuseDailyRetries = false
+        var maturityHolds = 0
         var chartPenalty = false
         var chartPenaltyRetries = 0
         var chartLimitRejections = 0
@@ -77,8 +79,10 @@ class ContinuousContractsTest {
         override suspend fun request(hosts: TradovateHosts, token: String, method: String, path: String, body: JsonObject?): JsonElement = when {
             path.startsWith("contractMaturity/deps") -> {
                 mappingRequests++
-                if (failMapping) error("offline")
-                JsonArray(maturities)
+                if (mappingRequests <= maturityHolds) json("""{"p-time":1}""") else {
+                    if (failMapping) error("offline")
+                    JsonArray(maturities)
+                }
             }
             path.startsWith("contract/ldeps") -> {
                 val ids = path.substringAfter("masterids=").split(',').map(String::toLong)
@@ -171,7 +175,7 @@ class ContinuousContractsTest {
                         return
                     }
                     dailyRequests.add(body)
-                    if (penalty != null && body.str("p-ticket") == null) {
+                    if (penalty != null && (refuseDailyRetries || body.str("p-ticket") == null)) {
                         delegate.market.queue.send("""a[{"s":200,"i":${parts[1]},"d":$penalty}]""")
                         return
                     }
@@ -319,6 +323,79 @@ class ContinuousContractsTest {
         assertTrue(wire.chartRequests.isEmpty())
         assertTrue(wire.dailyRequests.isEmpty())
         assertTrue(wire.quoteSubscriptions.isEmpty())
+    }
+
+    @Test fun secondDailyRefusalRecoversFromFreshEvidenceWithoutReplayingTickets() = runTest {
+        val wire = Wire().apply {
+            quoteAtClock = true
+            refuseDailyRetries = true
+            penalty = json("""{"p-ticket":"mock","p-time":1.5}""")
+        }
+        val b = broker(wire)
+        wire.boundBroker = b
+        b.connect()
+        b.apiBudget.observe(null, "md/getChart", 200, penaltyMs = 12_000)
+        b.watch("@MES", Timeframe.M5)
+        b.watchQuotes(setOf("@MES"))
+        advanceTimeBy(11_999); runCurrent()
+        assertTrue(wire.dailyRequests.isEmpty())
+        advanceTimeBy(23_001); runCurrent()
+        val sent = wire.dailyRequests.size
+        assertTrue(sent > 0)
+        assertNull(b.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertFalse(b.openSession("100").preview(request()).valid)
+        wire.penalty = null
+        advanceTimeBy(180_000); runCurrent()
+        assertEquals("MESZ6", b.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertEquals(listOf("MESZ6"), wire.quoteSubscriptions.toList())
+        assertEquals(3, wire.dailyRequests.size - sent)
+        assertTrue(wire.dailyRequests.drop(sent).none { it.str("p-ticket") != null })
+        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+        assertTrue(b.marketRecovery.value.isEmpty())
+    }
+
+    @Test fun repeatedMonthHoldsRespectBackoffAndExtendedDeadline() = runTest {
+        val wire = Wire().apply { maturityHolds = 3; quoteAtClock = true }
+        val b = ready(wire)
+        assertEquals(2, wire.mappingRequests)
+        b.apiBudget.observe(null, "contractMaturity/deps", 200, penaltyMs = 12_000)
+        advanceTimeBy(11_999); runCurrent()
+        assertEquals(2, wire.mappingRequests)
+        advanceTimeBy(2_001); runCurrent()
+        assertEquals(3, wire.mappingRequests)
+        advanceTimeBy(12_000); runCurrent()
+        assertEquals(3, wire.mappingRequests)
+        advanceTimeBy(15_000); runCurrent()
+        assertEquals(4, wire.mappingRequests)
+        assertEquals("MESZ6", b.instruments.single { it.symbol == "@MES" }.executionSymbol)
+    }
+
+    @Test fun removedAliasSkipsQueuedMonthRecovery() = runTest { checkQueuedRecovery(bind = false) }
+
+    @Test fun manualBindingWinsOverQueuedMonthRecovery() = runTest { checkQueuedRecovery(bind = true) }
+
+    private suspend fun TestScope.checkQueuedRecovery(bind: Boolean) {
+        val wire = Wire().apply { maturityHolds = 2; quoteAtClock = true }
+        val b = ready(wire)
+        assertEquals(2, wire.mappingRequests)
+        if (bind) b.bindContinuousContract("@MES", "MESH7") else b.watchAll(emptyList())
+        val count = wire.mappingRequests
+        advanceTimeBy(90_000); runCurrent()
+        assertEquals(count, wire.mappingRequests)
+        assertTrue(wire.dailyRequests.isEmpty())
+        assertEquals(if (bind) "MESH7" else null, b.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        b.disconnect()
+    }
+
+    @Test fun perpetualMonthHoldStopsAfterThreeRecoveryRounds() = runTest {
+        val wire = Wire().apply { maturityHolds = 100 }
+        val b = ready(wire)
+        advanceTimeBy(300_000); runCurrent()
+        assertEquals(4, wire.mappingRequests)
+        assertTrue(wire.dailyRequests.isEmpty())
+        assertTrue(b.marketRecovery.value.isEmpty())
+        assertNull(b.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertFalse(b.openSession("100").preview(request()).valid)
     }
 
     @Test fun fractionalDailyTicketRequiresTheFullWaitAndOnlyOneTicketRetryPerRead() = runTest {

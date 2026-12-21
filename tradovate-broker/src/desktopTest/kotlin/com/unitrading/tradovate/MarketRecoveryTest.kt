@@ -56,6 +56,8 @@ private class SixWire(val scenario: String, val test: TestScope, val base: MockT
         rest += route
         restStarts += test.currentTime
         if (route in setOf("contractMaturity/deps", "contract/ldeps", "tradingSession/ldeps")) metadataStarts += test.currentTime
+        if (scenario == "twoHolds" && route == "contractMaturity/deps" && rest.count { it == route } <= 2)
+            return row("""{"p-time":12}""")
         if (!injected && route == "contractMaturity/deps" && scenario in listOf("months", "network", "always")) {
             injected = true
             if (scenario == "network") throw TradovateRemoteException(0, "offline")
@@ -419,6 +421,18 @@ class MarketRecoveryTest {
             assertEquals(1, f.subscriptions.count { it == "MNQH7" })
         }
     }
+    @Test fun secondSharedMetadataHoldRecoversAllAliasesWithoutManualRefresh() = runTest {
+        six("twoHolds") { b, f ->
+            val starts = f.rest.zip(f.restStarts).filter { it.first == "contractMaturity/deps" }.map { it.second }
+            assertEquals(8, starts.size)
+            assertTrue(starts[1] - starts[0] >= 12_000 && starts[2] - starts[1] >= 12_000)
+            assertEquals(6, b.instruments.count { it.isContinuous && it.executionSymbol != null })
+            assertEquals(6, f.subscriptions.size)
+            assertEquals(6, f.subscriptions.distinct().size)
+            assertTrue(b.marketRecovery.value.isEmpty())
+        }
+    }
+
     @Test fun repeatedPenaltiesDoNotLoop() = runTest {
         six("always") { b, f ->
             val total = b.apiUsage.value.total

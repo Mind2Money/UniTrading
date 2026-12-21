@@ -124,7 +124,7 @@ class TradovateBroker(
         }
     private val continuousLocks = mutableMapOf<String, Mutex>()
     private data class MatchingMonth(val id: Long, val maturityId: Long, val symbol: String, val expiry: Long)
-    /** Each alias receives at most one automatic daily-history match per signed-in broker instance. */
+    /** One login/manual check per alias, with bounded recovery of interrupted reads. */
     private val matchAttempts = mutableMapOf<String, MatchAttempt>()
     private val manualMatches = MatchFlights<String, Unit>()
     private val calendarReads = MatchFlights<Pair<TradovateSocket, List<Long>>, List<JsonObject>>()
@@ -867,7 +867,9 @@ class TradovateBroker(
             if (ended.isNotEmpty()) rebuild()
             if (matchAttempts.values.any { it.retryAt != null }) {
                 val desired = watched.map { it.first } + quoteWatchSymbols
-                val selected = focusedFirst(desired.distinct()).firstOrNull { alias ->
+                // Give every visible alias its first recovery before retrying a blocked one.
+                val selected = focusedFirst(desired.distinct()).sortedBy { matchAttempts[it]?.recoveries ?: 0 }
+                    .firstOrNull { alias ->
                     val state = matchAttempts[alias] ?: return@firstOrNull false
                     val at = state.retryAt ?: return@firstOrNull false
                     apiBudget.elapsedMs() >= at && state.route !in holds &&
@@ -876,7 +878,7 @@ class TradovateBroker(
                 // Release one current symbol per maintenance tick. The usual
                 // symbol mutex and foreground-aware daily slots own the work.
                 if (selected != null) {
-                    matchAttempts[selected] = MatchAttempt(recovery = true)
+                    matchAttempts[selected] = MatchAttempt(recoveries = matchAttempts.getValue(selected).recoveries + 1)
                     if (selected !in quoteWatchSymbols && selected != watching?.first)
                         scope.launch { refreshContinuous(selected) }
                 }
@@ -1324,24 +1326,41 @@ class TradovateBroker(
                 error is NoUniqueMonth -> MatchPhase.AMBIGUOUS
                 else -> MatchPhase.INCOMPLETE
             }
-            dailyMatchFailed(symbol, generation, socket, route.productId, phase, path, offline)
+            dailyMatchFailed(symbol, generation, socket, route.productId, phase, path, offline,
+                refused = remote?.limitedRoute != null || remote?.status == 429)
         }
     }
 
     private class NoUniqueMonth : Exception()
     private class MissingEntitlement : Exception()
 
-    // All callers hold the broker state lock. Recovery is limited to one fresh
-    // attempt per interrupted login/manual generation, not one per incoming event.
-    private fun recordMatchPause(symbol: String, current: ContinuousRoute, path: String) {
-        val previous = matchAttempts[symbol]
-        val resume = current.spec.tradeSymbol == null && previous?.recovery != true
-        val state = MatchAttempt(MatchPhase.COOLDOWN, path, if (resume) apiBudget.elapsedMs() else null,
-            recovery = previous?.recovery == true)
-        matchAttempts[symbol] = state
+    // Under the broker lock. Only re-evaluate current demand; never replay a ticket or a command.
+    // The maintenance loop also checks the live login and endpoint holds before releasing one alias.
+    private fun recordMatchPause(symbol: String, current: ContinuousRoute, path: String, refused: Boolean = false) {
+        val rounds = matchAttempts[symbol]?.recoveries ?: 0
+        val usage = apiUsage.value
+        val challenge = usage.routeCauses[path]?.signal in setOf("p-captcha", "p-ticket (p-time ?)")
+        val backoff = when {
+            rounds == 0 -> 0L // Preserve the original first recovery, including long protective holds.
+            challenge || (path !in dailyMatchRoutes && path != "login") -> null
+            rounds == 1 -> 5_000L
+            rounds == 2 -> 15_000L
+            else -> null
+        }
+        val resume = current.spec.tradeSymbol == null && backoff != null
+        val retryAt = if (resume) apiBudget.elapsedMs() + checkNotNull(backoff) else null
+        matchAttempts[symbol] = MatchAttempt(MatchPhase.COOLDOWN, path, retryAt, rounds,
+            refusedRecovery = refused && rounds > 0 && resume)
+        // Repeated refusals across products indicate a shared outage. Do not multiply
+        // additional retries by the watchlist size. Unsent holds never count as refusals.
+        if (refused && rounds > 0) {
+            val blocked = matchAttempts.filterValues { it.route == path && it.refusedRecovery }
+            if (blocked.size >= 3) for ((alias, attempt) in blocked)
+                matchAttempts[alias] = attempt.copy(retryAt = null, refusedRecovery = false)
+        }
         val status = when {
             current.spec.tradeSymbol != null -> "日线核对未完成，保留当前月份"
-            resume -> "月份待确认"
+            matchAttempts.getValue(symbol).retryAt != null -> "月份待确认"
             else -> "月份待确认，请手动更新"
         }
         continuousRoutes = continuousRoutes + (symbol to current.copy(spec = current.spec.copy(tradeSymbolStatus = status)))
@@ -1350,16 +1369,16 @@ class TradovateBroker(
     }
 
     private suspend fun dailyMatchFailed(symbol: String, generation: Long, socket: TradovateSocket, productId: Long,
-        phase: MatchPhase, path: String? = null, offline: Boolean = false) {
+        phase: MatchPhase, path: String? = null, offline: Boolean = false, refused: Boolean = false) {
         lock.withLock {
             val current = continuousRoutes[symbol] ?: return
             if (marketSocket !== socket || !marketReady || stopped || current.productId != productId ||
                 (dailyMatchGenerations[symbol] ?: 0L) != generation) return
             if (path != null) {
-                recordMatchPause(symbol, current, path)
+                recordMatchPause(symbol, current, path, refused)
                 return
             }
-            val recover = phase == MatchPhase.NETWORK && matchAttempts[symbol]?.recovery != true &&
+            val recover = phase == MatchPhase.NETWORK && (matchAttempts[symbol]?.recoveries ?: 0) == 0 &&
                 current.spec.tradeSymbol == null
             val reason = when (phase) {
                 MatchPhase.NETWORK -> if (offline) "offline" else if (recover) "网络暂时失败，稍后重试一次" else "网络失败，请手动更新"
