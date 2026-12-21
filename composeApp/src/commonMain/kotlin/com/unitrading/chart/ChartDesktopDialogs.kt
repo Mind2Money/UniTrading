@@ -1,6 +1,5 @@
 package com.unitrading.chart
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.style.TextOverflow
@@ -8,11 +7,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
-import com.unitrading.ui.ChartSettingsPanel
 import com.unitrading.ui.DividerLine
 import com.unitrading.ui.IndicatorValueField
 import com.unitrading.ui.LocalLanguage
-import com.unitrading.ui.SettingsBlock
 import com.unitrading.ui.TradingColors
 import com.unitrading.ui.render
 import androidx.compose.foundation.rememberScrollState
@@ -87,23 +84,18 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
         }
     }
     Dialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        ChartSettingsPanel("图表模板", AppIcons.Layers, "chart-templates", if (phone) 440.dp else 560.dp, "chart-templates-close", ::dismiss,
-            emptyList(), 0, { "" }, {}, enabled = !busy, footer = {
-                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(AppIcons.Info, null, Modifier.size(16.dp), tint = TradingColors.Muted)
-                    Text("保存指标和价格轴设置，不包含订单、账户或绘图。", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
-                }
-            }) { side ->
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = side).padding(bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                val colors = TradingColors
-                val type = MaterialTheme.typography
+        ChartListPanel("图表模板", AppIcons.Layers, "chart-templates", "chart-templates-close", ::dismiss,
+            phone, if (phone) 440.dp else 560.dp, enabled = !busy) { side ->
+            val colors = TradingColors
+            val type = MaterialTheme.typography
+            val plain = ButtonDefaults.textButtonColors(contentColor = colors.Ink)
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+                .padding(horizontal = side, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     IndicatorValueField(name, { name = it.take(48); replacing = false; deleting = null }, "模板名称",
                         Modifier.weight(1f).testTag("chart-template-name"), enabled = !busy, placeholder = "模板名称")
-                    Button(::save, Modifier.heightIn(min = 40.dp).testTag("chart-template-save"), shape = MaterialTheme.shapes.small,
-                        contentPadding = PaddingValues(horizontal = 16.dp), enabled = name.isNotBlank() && !busy) {
+                    TextButton(::save, Modifier.heightIn(min = 40.dp).testTag("chart-template-save"), shape = MaterialTheme.shapes.small,
+                        colors = plain, contentPadding = PaddingValues(horizontal = 10.dp), enabled = name.isNotBlank() && !busy) {
                         if (existing == null) {
                             Icon(AppIcons.Add, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
@@ -113,11 +105,19 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
                 }
                 if (files != null) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton({ export(ChartTemplate(name.trim().ifBlank { "UniTrading" }, indicators, axis)) },
+                        TextButton({ export(ChartTemplate(name.trim().ifBlank { "UniTrading" }, indicators, axis)) },
                             Modifier.weight(1f).testTag("chart-template-export"), enabled = !busy,
-                            shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(6.dp)) { Text("导出当前图表") }
-                        OutlinedButton({ failure = null; files.read() }, Modifier.weight(1f).testTag("chart-template-import"),
-                            enabled = !busy, shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(6.dp)) { Text("导入模板") }
+                            colors = plain, shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(6.dp)) {
+                            Icon(AppIcons.Download, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("导出当前图表")
+                        }
+                        TextButton({ failure = null; files.read() }, Modifier.weight(1f).testTag("chart-template-import"),
+                            enabled = !busy, colors = plain, shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(6.dp)) {
+                            Icon(AppIcons.Folder, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("导入模板")
+                        }
                     }
                     Text("文件包含当前主题、外观、周期及指标的 Pine 源码和参数，请仅与可信的人分享。",
                         style = type.bodySmall, color = colors.Muted)
@@ -130,11 +130,12 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
                     }
                 }
                 error?.let { Text(it, color = colors.Loss, style = type.bodySmall) }
+                DividerLine(Modifier.padding(vertical = 4.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("我的模板", Modifier.weight(1f), style = type.titleSmall, color = colors.Ink)
                     Text(templates.size.toString() + " / 20", style = type.labelMedium, color = colors.Muted)
                 }
-                SettingsBlock {
+                Column(Modifier.fillMaxWidth()) {
                     if (templates.isEmpty()) {
                         Column(Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -161,12 +162,9 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
                             }
                             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (!phone) Box(Modifier.size(34.dp).background(colors.Shell, MaterialTheme.shapes.small),
-                                    contentAlignment = Alignment.Center) {
-                                    Icon(AppIcons.Candlestick, null, Modifier.size(19.dp), tint = colors.Muted)
-                                }
+                                if (!phone) Icon(AppIcons.Candlestick, null, Modifier.size(18.dp), tint = colors.Ink)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    androidx.compose.material3.Text(template.name, style = type.titleSmall, color = colors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    androidx.compose.material3.Text(template.name, style = type.bodyMedium, color = colors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (confirming) Text("确认删除此模板？", style = type.bodySmall, color = colors.Loss)
                                     else androidx.compose.material3.Text(detail, style = type.bodySmall, color = colors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
@@ -178,9 +176,9 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
                                 } else {
                                     if (files != null) ActionIcon(AppIcons.Download, "导出模板", "chart-template-export-" + template.name,
                                         Modifier.size(if (phone) 40.dp else 34.dp), enabled = !busy, iconSize = 18.dp, tint = colors.Muted) { export(template) }
-                                    FilledTonalButton({ onApply(template); onDismiss() }, Modifier.testTag("chart-template-apply-" + template.name),
-                                        enabled = !busy, shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 12.dp),
-                                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.Selection, contentColor = colors.Accent)) { Text("应用") }
+                                    TextButton({ onApply(template); onDismiss() }, Modifier.testTag("chart-template-apply-" + template.name),
+                                        enabled = !busy, shape = MaterialTheme.shapes.small, colors = plain,
+                                        contentPadding = PaddingValues(horizontal = 10.dp)) { Text("应用") }
                                     ActionIcon(AppIcons.Delete, "删除", "chart-template-delete-" + template.name, Modifier.size(if (phone) 42.dp else 34.dp),
                                         enabled = !busy, iconSize = 17.dp, tint = colors.Muted) { replacing = false; deleting = template.name }
                                 }
@@ -188,6 +186,12 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
                         }
                     }
                 }
+            }
+            DividerLine(Modifier.padding(horizontal = side))
+            Row(Modifier.fillMaxWidth().padding(horizontal = side, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(AppIcons.Info, null, Modifier.size(16.dp), tint = colors.Muted)
+                Text("保存指标和价格轴设置，不包含订单、账户或绘图。", style = type.bodySmall, color = colors.Muted)
             }
         }
     }

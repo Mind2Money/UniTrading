@@ -138,16 +138,15 @@ internal fun PriceAxisMenu(
                             for ((mode, label) in pair) {
                                 val active = mode == settings.mode
                                 val enabled = available(mode)
-                                Box(Modifier.weight(1f).heightIn(min = 40.dp).clip(MaterialTheme.shapes.small)
-                                    .background(if (active) TradingColors.Selection else TradingColors.Surface)
+                                Row(Modifier.weight(1f).heightIn(min = 40.dp).clip(MaterialTheme.shapes.small)
                                     .testTag("axis-menu-" + mode.name)
                                     .selectable(active, enabled, Role.RadioButton) { select(mode) }
-                                    .padding(horizontal = 3.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-                                    Text(label, style = MaterialTheme.typography.labelLarge, color = when {
-                                        !enabled -> TradingColors.Muted.copy(alpha = .55f)
-                                        active -> TradingColors.Accent
-                                        else -> TradingColors.Ink
-                                    })
+                                    .padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    val ink = if (enabled) TradingColors.Ink else TradingColors.Muted.copy(alpha = .55f)
+                                    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = ink)
+                                    if (active) androidx.compose.material3.Icon(AppIcons.Check, null,
+                                        Modifier.size(15.dp).testTag("axis-menu-check-" + mode.name), tint = ink)
                                 }
                             }
                         }

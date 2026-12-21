@@ -105,6 +105,13 @@ class ApiBudgetStatusTest {
         onNodeWithText("已休市").assertDoesNotExist()
         onNodeWithText("连续 · MNQH7 · 手动绑定").assertExists()
         onNodeWithTag("market-session-@MNQ", useUnmergedTree = true).assertContentDescriptionEquals("市场状态：已休市")
+        val retained = "日线核对未完成，保留当前月份"
+        runOnIdle { spec.value = spec.value.copy(tradeSymbolStatus = retained) }
+        onNodeWithTag("market-month-@MNQ", useUnmergedTree = true).assertDoesNotExist()
+        onNodeWithText("连续 · MNQH7").assertExists()
+        kotlin.test.assertEquals(retained, spec.value.tradeSymbolStatus)
+        runOnIdle { spec.value = spec.value.copy(tradeSymbolStatus = "$retained：行情权限不足，请核对订阅权限") }
+        onNodeWithTag("market-month-@MNQ", useUnmergedTree = true).assertTextEquals("行情权限不足，请核对订阅权限")
         runOnIdle { spec.value = spec.value.copy(tradeSymbolStatus = "实时行情权限不足") }
         onNodeWithTag("market-month-@MNQ", useUnmergedTree = true).assertTextEquals("实时行情权限不足")
     }

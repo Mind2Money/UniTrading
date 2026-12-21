@@ -2,6 +2,10 @@
 
 ## 简体中文
 
+- 平台与子账户菜单分开选择和编辑操作。平仓确认框对齐持仓与挂单数量，多账户列表可滚动，操作按钮保留在底部。
+- 价格轴设置、绘图右键菜单、对象树和图表模板沿用图表右键菜单配色。用勾选标记替代整行蓝色底纹，简化图标和分隔线。
+- 自选行情已保留可用月份时，不再显示“日线核对未完成，保留当前月份”。如有具体失败原因，仍显示原因。
+
 - 桌面图表、订单线、绘图和警报的右键菜单缩至原来的 90%。统一图表工具面板和对象树的标题、边框与选中样式。桌面与平板收紧时间轴留白，价格轴按标签宽度调整。
 - Windows 布局菜单固定在按钮旁，点击菜单外可收起。Android 手机点图表右上角的文件夹可登录同一社区，手动保存、打开或覆盖云端布局。覆盖时检查云端版本。
 
@@ -79,6 +83,10 @@
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- Account menus separate switching from renaming. The flatten confirmation aligns position and order counts and keeps the actions visible while scrolling.
+- Price axis settings, the drawing context menu, the object tree and chart templates now use the chart context menu palette, with checkmarks in place of tinted rows.
+- The watchlist omits the generic daily check notice when the current contract month remains available. Specific errors are still shown.
 
 - Desktop chart, order line, drawing and alert context menus now use 90% of their former scale. Chart menus and the object tree share panel styling. Desktop and tablet charts use a shorter time axis and size the price axis to its labels.
 - The Windows layout menu opens next to its button and closes on an outside click. The folder icon on Android phones opens community sign-in and cloud layouts. Save, open or replace a layout manually, with revision checks on replacement.

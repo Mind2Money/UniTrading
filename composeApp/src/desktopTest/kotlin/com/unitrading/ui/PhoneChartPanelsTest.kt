@@ -47,6 +47,8 @@ class PhoneChartPanelsTest {
         val first = onNodeWithTag("axis-menu-REGULAR").assertIsSelected().fetchSemanticsNode().boundsInRoot
         val second = onNodeWithTag("axis-menu-PERCENT").fetchSemanticsNode().boundsInRoot
         assertTrue(second.top == first.top && first.right <= second.left)
+        onNodeWithTag("axis-menu-check-REGULAR", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag("axis-menu-check-PERCENT", useUnmergedTree = true).assertDoesNotExist()
         onNodeWithTag("axis-menu-chart").performClick().assertIsNotSelected()
         onNodeWithTag("axis-menu-labels").performScrollTo().performClick()
         onNodeWithTag("axis-menu-colors").performScrollTo().assertIsDisplayed()

@@ -361,7 +361,11 @@ internal fun MarketQuoteRow(
             }
             if (showMonthDetails && instrument.isContinuous) {
                 val status = instrument.tradeSymbolStatus.orEmpty()
+                // Keep the routing status intact. Only the watch row omits this informational prefix.
+                val retained = "日线核对未完成，保留当前月份"
                 val detail = when {
+                    instrument.executionSymbol != null && status == retained -> ""
+                    instrument.executionSymbol != null && status.startsWith("$retained：") -> status.removePrefix("$retained：")
                     "订阅失败" in status || "权限不足" in status || "未完成" in status || "冷却" in status -> status
                     instrument.executionSymbol == null -> status.ifBlank { "月份尚未匹配" }
                     else -> ""

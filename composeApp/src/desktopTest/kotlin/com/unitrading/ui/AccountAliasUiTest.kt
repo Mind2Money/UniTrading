@@ -11,6 +11,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.*
+import com.unitrading.broker.BrokerRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.File
@@ -37,6 +38,40 @@ class AccountAliasUiTest {
     private fun ComposeUiTest.capture(name: String) {
         val file = File("../artifacts/$name.png"); file.parentFile.mkdirs()
         ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", file)
+    }
+
+    @Test fun editingAnotherAccountDoesNotSelectIt() = runDesktopComposeUiTest(width = 420, height = 640) {
+        val broker = RiskFixture()
+        val registry = BrokerRegistry(listOf(broker))
+        val aliases = AccountAliasesController(MemorySnapshotStore())
+        val current = broker.accounts.first().id
+        val other = broker.accounts.last().id
+        val switches = mutableListOf<String>()
+        val edits = mutableListOf<String>()
+        setContent {
+            TradingTheme {
+                AccountContextBar(registry, broker, current, { switches.add(it) }, { switches.add(it) },
+                    aliases = aliases, onRename = { edits.add(it.original) })
+            }
+        }
+        onNodeWithTag("quick-account-picker").performClick()
+        onNodeWithTag("quick-account-$current").assertIsSelected()
+        onNodeWithTag("quick-account-$other").assertIsNotSelected()
+        onNodeWithTag("rename-account-$other").performClick()
+        runOnIdle {
+            assertEquals(listOf(broker.accounts.last().name), edits)
+            assertEquals(emptyList(), switches)
+        }
+        onNodeWithTag("quick-login-picker").performClick()
+        onNodeWithTag("quick-login-${broker.descriptor.id}").assertIsSelected()
+        onNodeWithTag("rename-login-${broker.descriptor.id}").performClick()
+        runOnIdle {
+            assertEquals(listOf(broker.accounts.last().name, broker.descriptor.name), edits)
+            assertEquals(emptyList(), switches)
+        }
+        onNodeWithTag("quick-account-picker").performClick()
+        onNodeWithTag("quick-account-$other").performClick()
+        runOnIdle { assertEquals(listOf(other), switches) }
     }
 
     @Test fun anAccountAliasShowsFirstWithTheBrokersNameUnderItAndResets() = runDesktopComposeUiTest(width = 400, height = 800) {

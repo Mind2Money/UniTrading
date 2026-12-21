@@ -66,6 +66,30 @@ class AccountRiskUiTest {
             runOnIdle { assertTrue(confirmations == 1) }
         }
 
+    @Test fun scrollingTwentyChildrenKeepsBothActionsVisibleAndCancelDoesNotTrade() =
+        runDesktopComposeUiTest(width = 360, height = 520) {
+            val broker = RiskFixture(children = (1..20).map { AccountInfo(it.toString(), "Demo $it") })
+            val targets = broker.accounts.map { FlattenTarget(broker, it) }
+            var cancelled = 0
+            var confirmed = 0
+            setContent {
+                TradingTheme {
+                    FlattenConfirmation(FlattenReview(true, targets), { cancelled++ }, { confirmed++ })
+                }
+            }
+            val confirm = onNodeWithTag("confirm-bulk-flatten")
+            val start = confirm.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            onNodeWithText("20 · 持仓 0 · 挂单 0").performScrollTo().assertIsDisplayed()
+            onNodeWithText("先撤会开仓", substring = true).performScrollTo().assertIsDisplayed()
+            assertEquals(start, confirm.assertIsDisplayed().fetchSemanticsNode().boundsInRoot)
+            onNodeWithTag("cancel-bulk-flatten").assertIsDisplayed().performClick()
+            runOnIdle {
+                assertEquals(1, cancelled)
+                assertEquals(0, confirmed)
+                assertTrue(broker.events.isEmpty())
+            }
+        }
+
     @Test fun flattenAllSkipsViewOnlyAccountsAndLoginsThatCannotTrade() = runDesktopComposeUiTest(width = 450, height = 850) {
         val trading = RiskFixture(children = listOf(AccountInfo("100", "Trading"), AccountInfo("101", "View only", readOnly = true)))
         val offline = RiskFixture(login = "offline-login", children = listOf(AccountInfo("300", "Unreachable")))
