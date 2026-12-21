@@ -48,7 +48,7 @@ import com.unitrading.chart.pine.pineInputAnchors
 import kotlinx.coroutines.launch
 
 private enum class IndicatorSection(val label: String, val tag: String) {
-    FAVORITES("收藏指标", "favorites"), BUILT_IN("内置指标", "built-in"), PINE("Pine 指标", "pine"), PINE_LIBRARY("Pine 库", "pine-library")
+    FAVORITES("收藏指标", "favorites"), BUILT_IN("内置指标", "built-in"), PINE("Pine 指标", "pine"), PINE_LIBRARY("Pine 库", "pine-library"), COMMUNITY("社区指标", "community")
 }
 
 private data class IndicatorFeedback(val text: String, val isError: Boolean)
@@ -60,6 +60,9 @@ private data class PineInputConfirmation(
 @Composable
 internal fun IndicatorPickerDialog(controller: IndicatorController, library: IndicatorLibrary,
     onConfirmPine: ((IndicatorConfig, List<PineInputAnchor>) -> Unit)? = null, onDismiss: () -> Unit) {
+    val community = LocalCommunity.current
+    val pine = community?.pine
+    val sections = IndicatorSection.entries.filter { it != IndicatorSection.COMMUNITY || pine != null }
     val phone = LocalPhonePanel.current
     val shelf by library.settings.collectAsState()
     val chart by controller.settings.collectAsState()
@@ -183,12 +186,13 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                     HorizontalDivider(color = TradingColors.Border)
                     if (phone) {
                         val zh = LocalLanguage.current == UiLanguage.CHINESE
-                        SegmentedChoice(IndicatorSection.entries, section, { item ->
+                        SegmentedChoice(sections, section, { item ->
                             when (item) {
                                 IndicatorSection.FAVORITES -> if (zh) "收藏" else "Favorites"
                                 IndicatorSection.BUILT_IN -> if (zh) "内置" else "Built-in"
                                 IndicatorSection.PINE -> if (zh) "Pine 指标" else "Pine"
-                                IndicatorSection.PINE_LIBRARY -> if (zh) "Pine 库" else "Libraries"
+                                IndicatorSection.PINE_LIBRARY -> if (zh) "Pine 库" else "Libs"
+                                IndicatorSection.COMMUNITY -> if (zh) "社区" else "Public"
                             }
                         }, { "indicator-section-${it.tag}" }, ::selectSection,
                             Modifier.fillMaxWidth().padding(horizontal = 10.dp), enabled = !working, height = 38.dp)
@@ -199,7 +203,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                 .background(colors.surfaceContainerLow).verticalScroll(rememberScrollState())
                                 .padding(horizontal = if (narrow) 5.dp else 10.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                for (item in IndicatorSection.entries) {
+                                for (item in sections) {
                                     IndicatorSectionButton(item, selected = section == item, compact = narrow, enabled = !working) {
                                         selectSection(item)
                                     }
@@ -226,7 +230,14 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                     color = if (it.isError) colors.error else colors.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodySmall)
                             }
-                            key(section) {
+                            if (section == IndicatorSection.COMMUNITY && pine != null) {
+                                CommunityPinePanel(pine, shelf.scripts, query, source, chartFull, !working,
+                                    login = { onDismiss(); community.account() }) { verified ->
+                                    addPine("已添加到图表并保存源码。", { verified }) { text, values ->
+                                        library.addPine(controller,text,values)
+                                    }
+                                }
+                            } else key(section) {
                                 val search = query.trim()
                                 val volumeFavorite = IndicatorKind.VOLUME in shelf.favorites
                                 val showVolume = (section == IndicatorSection.BUILT_IN ||
@@ -241,7 +252,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                         IndicatorSection.BUILT_IN -> entry.isBuiltIn
                                         IndicatorSection.PINE -> !entry.isBuiltIn
                                         IndicatorSection.FAVORITES -> entry.id in shelf.bundledPineFavorites
-                                        IndicatorSection.PINE_LIBRARY -> false
+                                        IndicatorSection.PINE_LIBRARY, IndicatorSection.COMMUNITY -> false
                                     }
                                 }
                                 LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("indicator-catalog-results"),
@@ -373,6 +384,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
 private fun IndicatorSectionButton(item: IndicatorSection, selected: Boolean, compact: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val icon: ImageVector = when (item) {
+        IndicatorSection.COMMUNITY -> AppIcons.AccountCircle
         IndicatorSection.FAVORITES -> AppIcons.StarBorder
         IndicatorSection.BUILT_IN -> AppIcons.TrendingUp
         IndicatorSection.PINE, IndicatorSection.PINE_LIBRARY -> AppIcons.Tune

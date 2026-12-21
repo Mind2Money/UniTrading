@@ -116,11 +116,12 @@ private fun Signal.category(ws: Boolean): String = when {
 internal fun Throwable.isRequestTimeout() = this is TimeoutCancellationException || this is HttpRequestTimeoutException ||
     this is ConnectTimeoutException || this is SocketTimeoutException
 
-internal class Attempt(private val meter: ApiMeter, private val tag: Tag, owner: Any,
-    path: String, body: JsonObject?) {
+internal class Attempt(private val meter: ApiMeter?, private val tag: Tag, owner: Any,
+    path: String, body: JsonObject?, budget: ApiBudget? = null) {
+    private val complete = ApiRequestLog.journal?.start(tag, budget)
     private val done = MutableStateFlow(false)
-    private val subscriptionKey = (body?.str("symbol") ?: chartSubscriptionKey(body?.get("subscriptionId")))?.hashCode()?.toLong()
-    init { meter.start(tag, false, if (tag.route.name == "authorize") null else fingerprint(owner, path, body)) }
+    private val subscriptionKey = if (meter == null) null else (body?.str("symbol") ?: chartSubscriptionKey(body?.get("subscriptionId")))?.hashCode()?.toLong()
+    init { meter?.start(tag, false, if (tag.route.name == "authorize") null else fingerprint(owner, path, body)) }
 
     fun response(status: Int, data: JsonObject?, socket: Any? = null, message: String? = null, envelope: JsonObject? = null) {
         if (!done.compareAndSet(false, true)) return
@@ -133,7 +134,7 @@ internal class Attempt(private val meter: ApiMeter, private val tag: Tag, owner:
         val failed = status !in 200..299 || signal != null || !data?.str("errorText").isNullOrBlank() ||
             data?.str("errorCode") != null || data?.str("failureReason")?.let { it != "Success" } == true ||
             data?.str("rejectReason")?.let { it != "Success" } == true
-        val changes = if (socket == null || failed) emptyList() else buildList {
+        val changes = if (meter == null || socket == null || failed) emptyList() else buildList {
             fun record(kind: String, key: Long?, add: Boolean) {
                 if (key != null) add(Change(add, Subscription(socket, kind, key)))
             }
@@ -159,7 +160,8 @@ internal class Attempt(private val meter: ApiMeter, private val tag: Tag, owner:
             failed -> "REMOTE_REJECT"
             else -> null
         }
-        meter.finish(tag, if (failed) Outcome.FAILED else Outcome.OK, signal, changes, reason)
+        complete?.invoke(status, reason ?: "RESPONSE")
+        meter?.finish(tag, if (failed) Outcome.FAILED else Outcome.OK, signal, changes, reason)
     }
 
     fun failure(error: Throwable, invalidResponse: Boolean = false) {
@@ -179,7 +181,8 @@ internal class Attempt(private val meter: ApiMeter, private val tag: Tag, owner:
             status != 0 -> "REMOTE_REJECT"
             else -> "NETWORK"
         }
-        meter.finish(tag, result, signal, emptyList(), reason)
+        complete?.invoke(status, reason)
+        meter?.finish(tag, result, signal, emptyList(), reason)
     }
 }
 

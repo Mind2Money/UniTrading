@@ -84,7 +84,7 @@ internal fun OrderProtectionControl(
                 focus.clearFocus()
                 onDraft(draft.withProtectionEnabled(instrument, quote, stop, it))
             }, verticalAlignment = Alignment.CenterVertically) {
-            if (desktopPanel) Switch(checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.padding(end = 8.dp))
+            if (desktopPanel) CompactSwitch(checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.padding(end = 8.dp))
             else Checkbox(checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.padding(end = 8.dp))
             Text(title, style = MaterialTheme.typography.labelLarge)
         }

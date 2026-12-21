@@ -54,6 +54,30 @@ final class Tab {
     });
     b.put(key,new JsonObject(m));
  }
+ static final List<String> DISPLAY=List.of("showChartWatermark","chartTimeZone","tradingDayDivider","axisColors","candleColors");
+ static JsonObject display(Map<String,JsonElement> prefs,String id){
+    var override=obj(prefs.get("workspaceDisplays")).get(id);
+    if(!id.equals("main") && override!=null)prefs=obj(override);
+    var values=new LinkedHashMap<String,JsonElement>();
+    for(String key:DISPLAY)if(prefs.containsKey(key))values.put(key,prefs.get(key));
+    return new JsonObject(values);
+ }
+ // A portable layout is one root. Missing fields in that root mean defaults, not
+ // values left over from the recipient. Freeze legacy siblings before replacing main.
+ static void installDisplay(Map<String,JsonElement> a,String src,Map<String,JsonElement> b,String dst){
+    var incoming=display(a,src);
+    var others=map(b.get("workspaceDisplays"));
+    if(dst.equals("main")){
+        var old=display(b,"main");
+        for(var e:array(b.get("extraCharts"))){
+            var id=str(obj(e).get("id"),"");
+            if(!id.isEmpty())others.putIfAbsent(id,old);
+        }
+        for(String key:DISPLAY)b.remove(key);
+        b.putAll(incoming);
+    }else others.put(dst,incoming);
+    if(!others.isEmpty())b.put("workspaceDisplays",new JsonObject(others));
+ }
  static Map<String,byte[]> transplant(Map<String,byte[]> source,Map<String,byte[]> target,String dst)throws IOException{
     var a=prefs(source);var b=prefs(target);
     String src=str(a.get("selectedWorkspace"),"main");
@@ -66,8 +90,9 @@ final class Tab {
         else if(k.matches("(chart-drawing-tools|indicator-library|market-watch|theme|chart-templates)-v1.json"))result.put(k,v);
     });
     for(String k:"workspaceLayouts workspaceSelections workspaceRatios workspaceSync chartLegendCollapsed chartIndicatorListCollapsed indicatorPaneFractions chartSessions chartStyles chartRangeTicks drawingLayoutEpochs".split(" "))maps(a,b,src,dst,k);
-    for(String k:"favoriteMinutes customMinutes favoriteSeconds customSeconds legendCollapsed priceAxis showChartWatermark chartTimeZone chartSession tradingDayDivider axisColors".split(" "))
+    for(String k:"favoriteMinutes customMinutes favoriteSeconds customSeconds legendCollapsed priceAxis chartSession".split(" "))
         if(a.containsKey(k))b.put(k,a.get(k));
+    installDisplay(a,src,b,dst);
     var head=new LinkedHashMap<String,JsonElement>();
     if(src.equals("main")){
         head.put("symbols",obj(a.get("lastSymbols")));
@@ -97,7 +122,48 @@ final class Tab {
         if(source.containsKey(key))result.put(key,source.get(key));
     }
     for(var e:source.entrySet())if(e.getKey().startsWith(scoped("drawing-sync-global","chart-drawing-image-")))result.put(e.getKey(),e.getValue());
+    var axes=map(b.get("workspaceAxes"));
+    axes.remove(dst);
+    if(!axes.isEmpty())b.put("workspaceAxes",new JsonObject(axes));else b.remove("workspaceAxes");
+    var axis=obj(a.get("workspaceAxes")).get(src);
+    if(axis!=null)b.put("priceAxis",axis);
     result.put(PREF,new JsonObject(b).toString().getBytes(UTF_8));
+    return result;
+ }
+ // A new tab imports only the template's chart-specific state. Existing charts,
+ // global drawing libraries, user preferences and accounts stay local.
+ static Map<String,byte[]> append(Map<String,byte[]> source,Map<String,byte[]> target,String dst)throws IOException{
+    var base=prefs(target);
+    var order=new ArrayList<JsonElement>(array(base.get("workspaceOrder")));
+    var extras=new ArrayList<JsonElement>(array(base.get("extraCharts")));
+    Snapshot.require(dst.matches("c[1-9][0-9]*") && extras.size()<8 && target.containsKey(PREF));
+    if(order.isEmpty()){
+        order.add(val("main"));
+        for(var e:extras)order.add(obj(e).get("id"));
+    }
+    for(var e:order)Snapshot.require(!dst.equals(str(e,"")));
+    for(var e:extras)Snapshot.require(!dst.equals(str(obj(e).get("id"),"")));
+    order.add(val(dst));
+    extras.add(new JsonObject(Map.of("id",val(dst))));
+    base.put("workspaceOrder",new JsonArray(order));
+    base.put("extraCharts",new JsonArray(extras));
+    var seed=new TreeMap<>(target);
+    seed.put(PREF,new JsonObject(base).toString().getBytes(UTF_8));
+    var src=prefs(source);
+    String root=str(src.get("selectedWorkspace"),"main");
+    Snapshot.require(root.equals("main")||root.matches("c[1-9][0-9]*"));
+    var scoped=new TreeMap<String,byte[]>();
+    for(var e:source.entrySet())
+        if(e.getKey().equals(PREF)||file(e.getKey(),root,dst)!=null)scoped.put(e.getKey(),e.getValue());
+    var result=transplant(scoped,seed,dst);
+    var prefs=prefs(result);
+    for(String global:"favoriteMinutes customMinutes favoriteSeconds customSeconds legendCollapsed priceAxis chartSession".split(" ")){
+        if(base.containsKey(global))prefs.put(global,base.get(global));else prefs.remove(global);
+    }
+    var axes=map(base.get("workspaceAxes"));
+    axes.put(dst,obj(src.get("workspaceAxes")).getOrDefault(root,src.getOrDefault("priceAxis",new JsonObject(Map.of()))));
+    prefs.put("workspaceAxes",new JsonObject(axes));
+    result.put(PREF,new JsonObject(prefs).toString().getBytes(UTF_8));
     return result;
  }
  static byte[] pack(int flags,String id)throws Exception{

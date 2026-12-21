@@ -9,8 +9,18 @@ import javax.swing.SwingUtilities;
 public final class Live {
     private Live() {}
 
+    public record Link(String title, String revision, int flags, boolean automatic) {}
     public interface Host {
+        default Map<String,Link> readLinks(String user) { return Map.of(); }
+        default void saveLinks(String user, Map<String,Link> links) {}
+        default void forgetTab(String tab) {}
+        default java.util.List<String> localTitles(){return java.util.List.of();}
+        default String localTitle(String tab){return "";}
+        default Runnable prepareLocal(String id,String title,boolean save,boolean replace)throws Exception {throw new IOException("本地布局不可用");}
+        default void deleteLocal(String title)throws Exception {throw new IOException("本地布局不可用");}
         String selectedTab();
+        default boolean focusTab(String tab) { return false; }
+        default void layoutNames(Map<String,String> labels) {}
         boolean dark(boolean systemDark);
         // Called by a SwingWorker. The host dispatches the suspend save to the UI thread.
         void save() throws Exception;
@@ -18,10 +28,12 @@ public final class Live {
     }
 
     private static volatile Host host;
+    static Host localHost() { return Objects.requireNonNull(host); }
 
     public static void start(Host application) {
         if (host != null) throw new IllegalStateException("Community already initialized");
         host = Objects.requireNonNull(application);
+        restoreLinks();
     }
 
     public static void stop() {
@@ -31,6 +43,10 @@ public final class Live {
         if (Community.window != null) Community.window.dispose();
         Community.token = null;
         Community.account = null;
+    }
+
+    static boolean focusTab(String tab) {
+        return SwingUtilities.isEventDispatchThread() && host != null && host.focusTab(tab);
     }
 
     public static void openCommunity() {
@@ -63,6 +79,37 @@ public final class Live {
     static boolean dark(boolean systemDark) {
         Host active = host;
         return active != null && active.dark(systemDark);
+    }
+
+    static void restoreLinks() {
+        if (host == null || Community.token == null || Community.account == null) return;
+        Layouts.reset();
+        host.readLinks(Community.account).forEach((id, link) -> Layouts.bound.put(id, new Layouts.Binding(
+                new Layouts.Item(link.title(),link.revision(),"",0),link.flags(),link.automatic())));
+        Layouts.schedule();
+
+        namesChanged();
+    }
+
+    static void forgetTab(String id) {
+        if (host != null) host.forgetTab(id);
+    }
+
+    static void linksChanged() {
+        Layouts.schedule();
+        namesChanged();
+        if (host == null || Community.token == null || Community.account == null) return;
+        var save = new java.util.HashMap<String,Link>();
+        Layouts.bound.forEach((id,b) -> save.put(id,new Link(b.item().title(), b.item().revision(),b.flags(),b.auto())));
+        host.saveLinks(Community.account,Map.copyOf(save));
+    }
+
+    static void namesChanged() {
+        Host current = host;
+        if(current == null)return;
+        var names = new java.util.HashMap<>(LayoutTabs.copies);
+        Layouts.bound.forEach((tab,b) -> names.put(tab,b.item().title()));
+        current.layoutNames(Map.copyOf(names));
     }
 
     static String id() {

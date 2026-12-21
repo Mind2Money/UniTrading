@@ -129,12 +129,14 @@ internal fun SettingsPage(
     onWorkspaceGuide: (() -> Unit)? = null,
     onReplayGuide: (() -> Unit)? = null,
     onTemplates: (() -> Unit)? = null,
+    workspace: String = "main",
 ) = DesktopPanelTheme {
     val language = LocalLanguage.current
     val colors = TradingColors
     val scheme = MaterialTheme.colorScheme
     val theme by runtime.theme.settings.collectAsState()
     val chartPreferences by runtime.chartPreferences.preferences.collectAsState()
+    val appearance = chartPreferences.displayFor(workspace)
     val marketTime = if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null
     val tradingPreferences by runtime.tradingPreferences.preferences.collectAsState()
     val savingTradingPreferences by runtime.tradingPreferences.saving.collectAsState()
@@ -202,7 +204,7 @@ internal fun SettingsPage(
                 "退出时自动保存图表和窗口布局，不再询问。"
             else "退出时放弃本次图表和窗口布局修改，不再询问。") },
             leadingContent = { Icon(AppIcons.ViewQuilt, contentDescription = null) },
-            trailingContent = { Switch(tradingPreferences.saveWorkspaceOnExit, onCheckedChange = null, enabled = !savingTradingPreferences) },
+            trailingContent = { CompactSwitch(tradingPreferences.saveWorkspaceOnExit, onCheckedChange = null, enabled = !savingTradingPreferences) },
             modifier = Modifier.toggleable(tradingPreferences.saveWorkspaceOnExit, enabled = !savingTradingPreferences, role = Role.Switch,
                 onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setSaveWorkspaceOnExit(enabled) } })
                 .guideAnchor(GuideTarget.SETTINGS_LAYOUT, revealInScroll = true).testTag("settings-save-workspace-on-exit"),
@@ -222,20 +224,22 @@ internal fun SettingsPage(
         }
     }
     val chartDisplay: @Composable () -> Unit = {
-        SettingsRow("图表时区", chartPreferences.chartTimeZone.labelAt(marketTime), AppIcons.History, "settings-chart-timezone",
+        SettingsRow("图表时区", appearance.chartTimeZone.labelAt(marketTime), AppIcons.History, "settings-chart-timezone",
             { navigation.detail = SettingsDetail.TIME_ZONE }, navigates = true)
+        SettingsRow("K 线颜色", "实体、边框与影线", AppIcons.Candlestick, "settings-candle-colors",
+            { navigation.detail = SettingsDetail.CANDLE_COLORS }, navigates = true)
         if (onTemplates != null) SettingsRow("图表模板", "导入或导出图表设置", AppIcons.Layers,
             "settings-templates", onTemplates, navigates = true)
-        SettingsRow("标签与线条样式", if (chartPreferences.axisColors == AxisColors()) "默认设置" else "自定义",
+        SettingsRow("标签与线条样式", if (appearance.axisColors == AxisColors()) "默认设置" else "自定义",
             AppIcons.Palette, "settings-axis-colors", { navigation.detail = SettingsDetail.AXIS_COLORS }, navigates = true)
         if (phone) caches()
         PreferenceRow(headlineContent = { Text("商品代码与周期水印") },
             supportingContent = { Text("在图表背景显示当前品种和周期") },
             leadingContent = { Icon(AppIcons.Candlestick, contentDescription = null) },
-            trailingContent = { Switch(chartPreferences.showChartWatermark, onCheckedChange = null) },
-            modifier = Modifier.toggleable(chartPreferences.showChartWatermark, role = Role.Switch,
-                onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.setChartWatermark(value) } }).testTag("settings-chart-watermark"),)
-        val divider = chartPreferences.tradingDayDivider
+            trailingContent = { CompactSwitch(appearance.showChartWatermark, onCheckedChange = null) },
+            modifier = Modifier.toggleable(appearance.showChartWatermark, role = Role.Switch,
+                onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.updateDisplay(workspace) { it.copy(showChartWatermark = value) } } }).testTag("settings-chart-watermark"),)
+        val divider = appearance.tradingDayDivider
         SettingsRow("交易日分割线", if (divider.visible) "${divider.line.pattern.label} · ${divider.color}" else "已关闭",
             AppIcons.Calendar, "settings-trading-day-divider", { navigation.detail = SettingsDetail.DIVIDER }, navigates = true)
     }
@@ -311,7 +315,7 @@ internal fun SettingsPage(
                         headlineContent = { Text("跳过交易确认") },
                         supportingContent = { Text(skipConfirmationSummary(brackets)) },
                         leadingContent = { Icon(AppIcons.Bolt, contentDescription = null) },
-                        trailingContent = { Switch(tradingPreferences.skipConfirmation, onCheckedChange = null, enabled = !savingTradingPreferences) },
+                        trailingContent = { CompactSwitch(tradingPreferences.skipConfirmation, onCheckedChange = null, enabled = !savingTradingPreferences) },
                         modifier = Modifier.toggleable(tradingPreferences.skipConfirmation, enabled = !savingTradingPreferences, role = Role.Switch,
                             onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setSkipConfirmation(enabled) } })
                             .testTag("settings-skip-confirmation"),
@@ -321,7 +325,7 @@ internal fun SettingsPage(
                             headlineContent = { Text("启用快捷键") },
                             supportingContent = { Text(keyboardTradingSummary(tradingPreferences, brackets), Modifier.testTag("settings-keyboard-trading-summary")) },
                             leadingContent = { Icon(AppIcons.Keyboard, contentDescription = null) },
-                            trailingContent = { Switch(tradingPreferences.keyboardTrading, onCheckedChange = null, enabled = !savingTradingPreferences) },
+                            trailingContent = { CompactSwitch(tradingPreferences.keyboardTrading, onCheckedChange = null, enabled = !savingTradingPreferences) },
                             modifier = Modifier.toggleable(tradingPreferences.keyboardTrading, enabled = !savingTradingPreferences, role = Role.Switch,
                                 onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setKeyboardTrading(enabled) } })
                                 .testTag("settings-keyboard-trading"),
@@ -334,7 +338,7 @@ internal fun SettingsPage(
                         // The clips are a joke feature, and the row says so.
                         supportingContent = { Text("搞笑功能：入场、止盈、止损成交时各播放一段搞笑音效，不想听可以关闭。") },
                         leadingContent = { Icon(AppIcons.VolumeUp, contentDescription = null) },
-                        trailingContent = { Switch(tradingPreferences.tradeSounds, onCheckedChange = null, enabled = !savingTradingPreferences) },
+                        trailingContent = { CompactSwitch(tradingPreferences.tradeSounds, onCheckedChange = null, enabled = !savingTradingPreferences) },
                         modifier = Modifier.toggleable(tradingPreferences.tradeSounds, enabled = !savingTradingPreferences, role = Role.Switch,
                             onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setTradeSounds(enabled) } })
                             .testTag("settings-trade-sounds"),
@@ -375,7 +379,6 @@ internal fun SettingsPage(
                         label = { it.optionLabel(tradingPreferences.language) },
                         onSelect = { language -> preferenceScope.launch { runtime.tradingPreferences.setLanguage(language) } })
                     if (phone) {
-                        chartDisplay()
                         saveLayout()
                     } else {
                         DisplaySetting("字体大小", AppIcons.FormatSize, UiFontSize.entries, tradingPreferences.fontSize,
@@ -384,12 +387,12 @@ internal fun SettingsPage(
                         saveLayout()
                     }
                 }
-                if (!phone) {
+                run {
                     SettingsSection("图表显示", GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-chart-section"), anchor = false) {
-                        chartSession()
+                        if (!phone) chartSession()
                         chartDisplay()
                     }
-                    SettingsSection("数据与缓存", GuideTarget.SETTINGS_APPEARANCE, anchor = false) { caches() }
+                    if (!phone) SettingsSection("数据与缓存", GuideTarget.SETTINGS_APPEARANCE, anchor = false) { caches() }
                 }
 
                 if (notificationsAvailable) SettingsSection("通知", GuideTarget.SETTINGS_NOTIFICATIONS) { LivePnlSwitch(runtime.livePnl) }
@@ -405,7 +408,7 @@ internal fun SettingsPage(
                         headlineContent = { Text("启动时自动检查更新") },
                         supportingContent = { Text("发现新版本时弹窗提醒，可在这里关闭。") },
                         leadingContent = { Icon(AppIcons.Sync, contentDescription = null) },
-                        trailingContent = { Switch(tradingPreferences.autoCheckUpdates, onCheckedChange = null, enabled = !savingTradingPreferences) },
+                        trailingContent = { CompactSwitch(tradingPreferences.autoCheckUpdates, onCheckedChange = null, enabled = !savingTradingPreferences) },
                         modifier = Modifier.toggleable(tradingPreferences.autoCheckUpdates, enabled = !savingTradingPreferences, role = Role.Switch,
                             onValueChange = { enabled -> preferenceScope.launch {
                                 if (runtime.tradingPreferences.setAutoCheckUpdates(enabled) && !enabled)
@@ -419,6 +422,7 @@ internal fun SettingsPage(
                 SettingsSection("其他", GuideTarget.SETTINGS_OTHER, Modifier.testTag("settings-other-section")) {
                     if (onWorkspaceGuide != null) SettingsRow("新手引导", "重看主界面、设置和回放说明", AppIcons.Info,
                         "settings-interface-guide", { navigation.detail = SettingsDetail.GUIDES }, navigates = true)
+                    LocalApiExportRow.current?.invoke()
                     SettingsRow("活动记录", "查看当前账户的交易与操作记录", AppIcons.History, "open-activity", onActivity, navigates = true)
                 }
             }
@@ -443,12 +447,13 @@ internal fun SettingsPage(
                     }
                 }
                 SettingsDetail.THEME -> ThemeEditor(runtime.theme, navigation)
-                SettingsDetail.AXIS_COLORS -> AxisColorEditor(chartPreferences.axisColors, navigation,
-                    runtime.chartPreferences::setAxisColors, navigation::finish)
-                SettingsDetail.DIVIDER -> TradingDayDividerEditor(runtime.chartPreferences, navigation)
-                SettingsDetail.TIME_ZONE -> ChartTimeZoneDialog("图表时区", chartPreferences.chartTimeZone, marketTime,
+                SettingsDetail.CANDLE_COLORS -> key(workspace) { ThemeEditor(runtime.theme, navigation, runtime.chartPreferences, workspace) }
+                SettingsDetail.AXIS_COLORS -> AxisColorEditor(appearance.axisColors, navigation,
+                    { value -> runtime.chartPreferences.updateDisplay(workspace) { it.copy(axisColors = value) } }, navigation::finish)
+                SettingsDetail.DIVIDER -> TradingDayDividerEditor(runtime.chartPreferences, navigation, workspace)
+                SettingsDetail.TIME_ZONE -> ChartTimeZoneDialog("图表时区", appearance.chartTimeZone, marketTime,
                     "settings-timezone", onDismiss = navigation::finish, navigation = navigation,
-                    onSelect = runtime.chartPreferences::setChartTimeZone)
+                    onSelect = { zone -> runtime.chartPreferences.updateDisplay(workspace) { it.copy(chartTimeZone = zone) } })
                 SettingsDetail.REPLAY_CACHE -> ReplayCacheEditor(runtime.replayHistory, navigation)
                 SettingsDetail.GUIDES -> SettingsPane("新手引导", navigation) {
                     if (onWorkspaceGuide != null) SettingsRow("主界面导览", "自选、修改绑定合约、图表工具和工作区", AppIcons.ViewQuilt,
@@ -568,9 +573,9 @@ internal fun SettingsPage(
 }
 
 @Composable
-private fun TradingDayDividerEditor(controller: ChartPreferencesController, navigation: SettingsNavigation) {
+private fun TradingDayDividerEditor(controller: ChartPreferencesController, navigation: SettingsNavigation, workspace: String) {
     val saved by controller.preferences.collectAsState()
-    var draft by remember { mutableStateOf(saved.tradingDayDivider) }
+    var draft by remember(workspace) { mutableStateOf(saved.displayFor(workspace).tradingDayDivider) }
     var saving by remember { mutableStateOf(false) }
     val error by controller.error.collectAsState()
     val scope = rememberCoroutineScope()
@@ -581,7 +586,7 @@ private fun TradingDayDividerEditor(controller: ChartPreferencesController, navi
         SettingsSave("trading-day-divider-save", valid && !saving) {
             saving = true
             scope.launch {
-                try { if (controller.setTradingDayDivider(draft)) navigation.finish() }
+                try { if (controller.updateDisplay(workspace) { it.copy(tradingDayDivider = draft) }) navigation.finish() }
                 finally { saving = false }
             }
         }
@@ -592,7 +597,7 @@ private fun TradingDayDividerEditor(controller: ChartPreferencesController, navi
                 .toggleable(draft.visible, role = Role.Switch, onValueChange = { draft = draft.copy(visible = it) })
                 .testTag("trading-day-divider-visible"), verticalAlignment = Alignment.CenterVertically) {
                 Text("显示交易日分割线", Modifier.weight(1f))
-                Switch(draft.visible, onCheckedChange = null)
+                CompactSwitch(draft.visible, onCheckedChange = null)
             }
             LineStylePicker(draft.line, "trading-day-divider-width", "trading-day-divider-pattern") {
                 draft = draft.copy(line = it)
@@ -911,3 +916,5 @@ private fun candleCacheSizeLabel(bytes: Long): String {
     val hundredths = (bytes / (divisor / 100)).coerceAtLeast(if (bytes > 0) 1 else 0)
     return "${hundredths / 100}.${(hundredths % 100).toString().padStart(2, '0')} $unit"
 }
+
+internal val LocalApiExportRow = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }

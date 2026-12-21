@@ -1,5 +1,6 @@
 package com.unitrading.chart
 
+import com.unitrading.ui.CompactSwitch
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.style.TextOverflow
@@ -222,7 +223,7 @@ internal fun ChartSettingsDialog(axis: PriceAxisSettings, showHistory: Boolean, 
     AlertDialog(onDismissRequest = onDismiss, title = { Text("图表设置") }, text = {
         Column(Modifier.widthIn(min = 280.dp).heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
             @Composable fun setting(label: String, checked: Boolean, change: (Boolean) -> Unit) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(label); Switch(checked, change) }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(label); CompactSwitch(checked, change) }
             }
             setting("反转价格轴", axis.inverted) { onAxis(axis.copy(inverted = it)) }
             setting("价格轴在左侧", axis.left) { onAxis(axis.copy(left = it)) }

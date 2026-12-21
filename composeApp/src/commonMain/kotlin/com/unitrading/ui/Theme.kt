@@ -123,7 +123,7 @@ fun themePalette(settings: com.unitrading.app.ThemeSettings, systemDark: Boolean
     )
 }
 
-private val LocalTradingPalette = androidx.compose.runtime.staticCompositionLocalOf { themePalette(com.unitrading.app.ThemeSettings()) }
+internal val LocalTradingPalette = androidx.compose.runtime.staticCompositionLocalOf { themePalette(com.unitrading.app.ThemeSettings()) }
 val TradingColors: TradingPalette @Composable get() = LocalTradingPalette.current
 
 fun TradingPalette.pnl(value: Long?): Color = when { value == null || value == 0L -> Ink; value > 0 -> Profit; else -> Loss }

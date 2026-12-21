@@ -369,9 +369,19 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         // Keep the active broker, account and outstanding transaction notices across a layout import.
         var notice by remember { mutableStateOf<TradingNotice?>(null) }
         var nextNoticeId by remember { mutableLongStateOf(0) }
+        // Applying a layout replaces the workspace, not the feed. Publish the next
+        // demand directly, keeping shared bars and quote subscriptions alive.
+        val chartFeed = plugin.chartFeed
+        DisposableEffect(runtime, chartFeed) {
+            onDispose {
+                chartFeed.blurHistory()
+                runtime.alerts.clearChartQuotes(chartFeed)
+                runtime.alerts.clearChartSeries(chartFeed)
+                (chartFeed as? RegularChartHistory)?.watchRegularHistory(emptyList(), emptyList())
+            }
+        }
         key(workspaceRevision) {
         val savedChart = remember(plugin) { runtime.chartPreferences.preferences.value }
-        val chartFeed = plugin.chartFeed
         val chartSourceId = plugin.chartSourceId
         val sourceMarket by key(chartFeed) { chartFeed.market.collectAsState() }
         val sourceAccountName = (plugin as? HyperpropChartBroker)?.sourceAccountId?.let { id ->
@@ -455,6 +465,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             else if (workspace == MAIN_CHART) "split$index" else "${workspace}s$index"
         fun layoutOf(workspace: String) = workspaceLayouts[workspace] ?: ChartSplitLayout.SINGLE
         fun splitIds(workspace: String) = (0 until layoutOf(workspace).count).map { cellId(workspace, it) }
+        val localLinks = LocalCommunity.current?.forgetLocal
+        val communityTabs = LocalCommunity.current?.takeIf { it.catalog != null }
+        var cloudOpening by remember(plugin) { mutableStateOf(false) }
         var chartOpening by remember(plugin) { mutableStateOf(false) }
         var showResetLayout by remember { mutableStateOf(false) }
         // The chart's symbol menu lists the market page's watch list, in its order.
@@ -498,7 +511,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var showOverview by remember { mutableStateOf(false) }
         var accountTab by remember { mutableStateOf(0) }
         var showSettings by remember { mutableStateOf(false) }
+        var settingsWorkspace by remember { mutableStateOf("main") }
         var showActivity by remember(accountKey) { mutableStateOf(false) }
+        fun openChartSettings(id: String) {
+            settingsWorkspace = workspaceOf(id)
+            showActivity = false
+            showSettings = true
+        }
         var showOrder by remember { mutableStateOf(false) }
         val domSupported = plugin.orderFlow != null
         val orderFlowSupported = domSupported && chartFeed.descriptor.environment !in setOf(BrokerEnvironment.REMOTE_DEMO, BrokerEnvironment.LIVE)
@@ -559,6 +578,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val tradingPreferences by runtime.tradingPreferences.preferences.collectAsState()
         val skipConfirmation = tradingPreferences.skipConfirmation
         val chartPreferences by runtime.chartPreferences.preferences.collectAsState()
+        val baseColors = TradingColors
+        val defaultCandles = remember(baseColors) { candleParts.associate { it.name to colorHex(baseColors.color(it)) } }
         val rangeFeed = chartFeed as? RangeChartFeed
         var showRangeDiagnostics by remember(plugin) { mutableStateOf(false) }
         var showRangeRthNotice by remember(plugin) { mutableStateOf(false) }
@@ -682,10 +703,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             if (focusedSlot != null) chartFeed.focusHistory(focusedSlot.symbol,
                 focusedSlot.timeframe.takeIf { rangeTicksFor(focusedSlot.id) == null }, focusedRange)
         }
-        DisposableEffect(chartFeed) { onDispose { chartFeed.blurHistory() } }
         // Restore the selected chart's priority before starting watch-list discovery.
         LaunchedEffect(chartFeed, watchSymbols, chartSymbols) { runtime.alerts.chartQuotes(chartFeed, watchSymbols + chartSymbols) }
-        DisposableEffect(chartFeed) { onDispose { runtime.alerts.clearChartQuotes(chartFeed) } }
         LaunchedEffect(rangeFeed, rangeSeries) { rangeFeed?.watchRangeCharts(rangeSeries) }
         DisposableEffect(rangeFeed) { onDispose { rangeFeed?.watchRangeCharts(emptySet()) } }
         if (rangeFeed != null && showRangeDiagnostics) {
@@ -759,14 +778,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         LaunchedEffect(chartFeed, executionSymbol, liveSeries, extendedSeries, pineOnly) {
             runtime.alerts.chartSeries(chartFeed, liveSeries, extendedSeries, executionSymbol, pineOnly)
         }
-        DisposableEffect(chartFeed) { onDispose { runtime.alerts.clearChartSeries(chartFeed) } }
         LaunchedEffect(chartFeed, preload) { chartFeed.preloadHistory(preload) }
         if (regularHistory != null) {
             val regularPreload = remember(preload) { preload.filter { (name, frame) -> supportsRegularHistory(name, frame) } }
             LaunchedEffect(regularHistory, regularTargets, regularPreload) {
                 regularHistory.watchRegularHistory(regularTargets, regularPreload)
             }
-            DisposableEffect(regularHistory) { onDispose { regularHistory.watchRegularHistory(emptyList(), emptyList()) } }
         }
         val focusedDetached = detachedWorkspaces.firstOrNull { chartWindowKey(it) == activeWindow }
         val detachedDomActive = focusedDetached?.let { detachedDomOpen[it] == true && workspaceOf(activeChart) == it } == true
@@ -837,6 +854,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 runtime.chartPreferences.setWorkspaces(chartSourceId, savedLayouts, savedRatios,
                     workspaceCells.map { Triple(it.id, it.symbol, it.timeframe) }, savedSelections, detachedWorkspaces, selectedWorkspace, workspaceOrder, savedSync) &&
                 (!supportsDetachedAccounts || runtime.workspaceAccounts.save(plugin.descriptor.id, savedDetachedAccounts.filterKeys { it in detachedWorkspaces })) &&
+                runtime.chartPreferences.saveDisplayDefaults(defaultCandles) &&
                 runtime.desktopLayout.save() && runtime.flushChartDrawings()
         })
         val layoutTarget by rememberUpdatedState<() -> String?>({
@@ -953,19 +971,25 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 onDiagnostics = { showRangeDiagnostics = true }),
         )
         // When the last docked workspace leaves, prepare its replacement before moving the original.
-        fun openChart(replacing: String? = null) {
-            if (chartOpening || accountOperationPending()) return
+        fun openChart(replacing: String? = null, duplicate: String? = null,
+            blank: Boolean = false, template: ChartTemplate? = null) {
+            if (chartOpening || cloudOpening || accountOperationPending()) return
             if (chartOrder.size >= ChartPreferences.MAX_EXTRA_CHARTS) { showNotice("最多同时打开 ${ChartPreferences.MAX_EXTRA_CHARTS} 个图表窗口", attention = true); return }
             val id = generateSequence(1) { it + 1 }.map { "c$it" }.first { it !in chartOrder }
-            val sources = if (replacing == null) listOf(ChartSlot(activeChart, restoring ?: chosenSymbol, timeframe))
-                else splitIds(replacing).map { chartSlot(it) ?: return }
-            val layout = replacing?.let { layoutOf(it) } ?: ChartSplitLayout.SINGLE
-            val ratios = replacing?.let { workspaceRatios[it]?.toMap() }.orEmpty()
-            val sync = replacing?.let { syncSettings(it) }
-            val selected = sources.indexOfFirst { it.id == workspaceSelected[replacing] }.coerceAtLeast(0)
+            val original = replacing ?: duplicate
+            val clean = blank || template != null
+            val host = selectedWorkspace
+            val sources = if (original != null) splitIds(original).map { chartSlot(it) ?: return }
+                else if (clean) listOf(chartSlot(workspaceSelected[host] ?: host) ?: return)
+                else listOf(ChartSlot(activeChart, restoring ?: chosenSymbol, timeframe))
+            val layout = original?.let { layoutOf(it) } ?: ChartSplitLayout.SINGLE
+            val ratios = original?.let { workspaceRatios[it]?.toMap() }.orEmpty()
+            val sync = original?.let { syncSettings(it) }
+            val selected = sources.indexOfFirst { it.id == workspaceSelected[original] }.coerceAtLeast(0)
             val prefs = chartPreferences
             val copies = sources.mapIndexed { index, source -> source.copy(id = cellId(id, index)) }
-            val settings = sources.map { runtime.indicatorsForChart(it.id).settings.value }
+            val settings = sources.map { if (clean) IndicatorSettings(template?.indicators.orEmpty())
+                else runtime.indicatorsForChart(it.id).settings.value }
             val ranges = sources.map { rangeTicksFor(it.id) }
             chartOpening = true
             scope.launch {
@@ -973,15 +997,30 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     if (!runtime.prepareNewDrawingLayout(id)) error("新布局的绘图设置无法保存")
                     for ((index, source) in sources.withIndex()) {
                         val dest = copies[index].id
-                        runtime.drawingsForChart(dest).copySymbolFrom(runtime.drawingsForChart(source.id), source.symbol)
+                        if (!clean) runtime.drawingsForChart(dest).copySymbolFrom(runtime.drawingsForChart(source.id), source.symbol)
                         if (!runtime.indicatorsForChart(dest).apply(settings[index])) error("指标设置无法保存")
                         if (!runtime.chartPreferences.setRangeTicksFor(dest, ranges[index])) error("图表周期无法保存")
-                        if (replacing != null) {
+                        if (original != null || clean) {
                             check(runtime.chartPreferences.setChartSessionFor(dest, prefs.sessionForChart(source.id))) { "交易时段无法保存" }
                             check(runtime.chartPreferences.setChartStyleFor(dest, prefs.styleForChart(source.id))) { "图表样式无法保存" }
                         }
                     }
-                    if (replacing != null && (replacing !in workspaceOrder || replacing in detachedWorkspaces || accountOperationPending())) return@launch
+                    val axis = template?.axis ?: prefs.workspaceAxes[original ?: host] ?: prefs.priceAxis
+                    val sourceDisplay = prefs.displayFor(original ?: host)
+                    check(runtime.chartPreferences.updateDisplay(id) {
+                        sourceDisplay.copy(candleColors = defaultCandles + sourceDisplay.candleColors)
+                    }) { "图表显示设置无法保存" }
+                    check(runtime.chartPreferences.setWorkspaceAxis(id,axis)) { "价格轴设置无法保存" }
+                    if (accountOperationPending() || original != null && (original !in workspaceOrder || original in detachedWorkspaces)) return@launch
+                    if ((clean || duplicate != null) && selectedWorkspace != host) return@launch
+                    localLinks?.invoke(id)
+                    communityTabs?.catalog?.let { bridge ->
+                        when {
+                            duplicate != null -> bridge.copied(duplicate,id)
+                            template != null -> bridge.template(id,template.name)
+                            else -> bridge.close(id)
+                        }
+                    }
                     parkedCharts = parkedCharts + copies.associateBy { it.id }
                     chartOrder = chartOrder + id
                     workspaceOrder = workspaceOrder + id
@@ -1085,10 +1124,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             workspaceSync.remove(id)
             chartLinks.remove(id)
             workspaceSelected.remove(id)
+            localLinks?.invoke(id)
+            communityTabs?.catalog?.close?.invoke(id)
             chartOrder = chartOrder - id
             workspaceOrder = workspaceOrder - id
             runtime.desktopLayout.setWindowBounds(chartWindowKey(id), null)
             scope.launch {
+                runtime.chartPreferences.removeDisplay(id)
+                runtime.chartPreferences.setWorkspaceAxis(id, null)
                 runtime.chartPreferences.clearChartSessions((0 until ChartPreferences.MAX_WORKSPACE_PANES).map { cellId(id, it) }.toSet())
                 runtime.desktopLayout.save()
             }
@@ -1347,6 +1390,15 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val tabletWorkspaces = tablet
                 SideEffect { tabletWorkspaceTabsVisible = tabletWorkspaces }
                 val chartWindowsShown = (nativeDesktop && desktop && panelWindows) || tabletWorkspaces
+                fun changeAxis(chart: String, value: com.unitrading.chart.PriceAxisSettings) {
+                    val ws = workspaceOf(chart)
+                    if (ws != MAIN_CHART || ws in chartPreferences.workspaceAxes) {
+                        scope.launch { runtime.chartPreferences.setWorkspaceAxis(ws,value) }
+                    } else {
+                        runtime.chartPreferences.selectPriceAxis(value)
+                        scope.launch { runtime.chartPreferences.savePriceAxis() }
+                    }
+                }
                 val primaryWorkspace = if (chartWindowsShown || MAIN_CHART !in workspaceOrder) selectedWorkspace else MAIN_CHART
                 val splitAvailable = desktop || (maxWidth >= 600.dp && layoutHeight >= 550.dp)
                 val guideAnchors = remember(runtime) { GuideAnchors() }
@@ -1759,6 +1811,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val chartData = remember(openChartData, chartId) { openChartData.getOrPut(chartId) { OpenChartData(ChartPineState(scope)) } }
                     val active = chartId == workingChart
                     val chartWorkspace = workspaceOf(chartId)
+                    val appearance = chartPreferences.displayFor(chartWorkspace)
                     val synchronization = if (shared && layoutOf(chartWorkspace).count > 1) {
                         val settings = syncSettings(chartWorkspace)
                         val link = chartLink(chartWorkspace)
@@ -1943,7 +1996,16 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         else if (!tablet && (!chartCompact || drawings.toolbarOpen)) com.unitrading.chart.drawing.DrawingToolbar(drawings, chartIndicatorSettings.indicators.size,
                             { scope.launch { indicatorController.apply(com.unitrading.app.IndicatorSettings()) } })
                     }
-                    CompositionLocalProvider(LocalChartPineState provides chartData.pine) {
+                    val palette = TradingColors
+                    val chartColors = remember(palette, appearance.candleColors) {
+                        fun part(role: ThemeColor) = com.unitrading.chart.parseHexColor(appearance.candleColors[role.name]) ?: palette.color(role)
+                        palette.copy(UpBody = part(ThemeColor.UP), DownBody = part(ThemeColor.DOWN),
+                            UpBorder = part(ThemeColor.UP_BORDER), DownBorder = part(ThemeColor.DOWN_BORDER),
+                            UpWick = part(ThemeColor.UP_WICK), DownWick = part(ThemeColor.DOWN_WICK))
+                    }
+                    CompositionLocalProvider(LocalChartPineState provides chartData.pine,
+                        LocalTradingPalette provides chartColors,
+                        com.unitrading.chart.LocalAxisWorkspace provides chartWorkspace) {
                     TradingChart("$brokerId/$displayedAccountId/${plugin.hashCode()}", shownInstrument, shownQuote, shownCandles, shownTimeframe, { frame -> selectTimeframe(chartId, frame) },
                         displayedAccount.positions.filter { it.symbol == shownExecution },
                         displayedAccount.trades.filter { it.symbol == shownExecution },
@@ -1980,14 +2042,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             showDrawingToolbarToggle = !workspaceFullscreen(chartWorkspace), showNavigation = !desktopStyle || tablet,
                             statusQuote = shownInstrument.priceSymbol?.let { market.quotes[it] },
                             sessionCalendar = market.sessionCalendar,
-                            showWatermark = chartPreferences.showChartWatermark,
-                            tradingDayDivider = chartPreferences.tradingDayDivider,
-                            chartTimeZone = chartPreferences.chartTimeZone, sessionNotice = sessionResult.notice,
+                            showWatermark = appearance.showChartWatermark,
+                            tradingDayDivider = appearance.tradingDayDivider,
+                            chartTimeZone = appearance.chartTimeZone, sessionNotice = sessionResult.notice,
                             historyNotice = rangeNotice ?: olderHistory?.notice,
                             onNeedEarlierHistory = requestOlder,
                             onEarlierHistoryDrag = if (requestOlder != null) (olderHistory?.dragAction() ?: olderRange?.dragAction(recentRange)) else null,
                             onEarlierHistoryWheel = if (requestOlder != null) (olderHistory?.wheelAction() ?: olderRange?.dragAction(recentRange)) else null,
-                            chartTimeZoneLabel = chartPreferences.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
+                            chartTimeZoneLabel = appearance.chartTimeZone.labelAt(if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null),
                             regularSession = regularSession,
                             marketDataSource = chartFeed,
                             pineHistoryRevision = resetRevision,
@@ -2014,19 +2076,16 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     if (frames.isEmpty()) pineSecurityRequests.remove(chartId) else pineSecurityRequests[chartId] = frames
                                 }
                             },
-                            onOpenSettings = { showActivity = false; showSettings = true },
-                            priceAxis = priceAxis, onPriceAxis = { value ->
-                                runtime.chartPreferences.selectPriceAxis(value)
-                                scope.launch { runtime.chartPreferences.savePriceAxis() }
-                            },
+                            onOpenSettings = { openChartSettings(chartId) },
+                            priceAxis = chartPreferences.workspaceAxes[workspaceOf(chartId)] ?: priceAxis,
+                            onPriceAxis = { value -> changeAxis(chartId,value) },
                             lockedCrosshairTime = lockedCrosshairTime,
                             onLockedCrosshairTime = { runtime.chartLockedTime.value = it },
                             synchronization = synchronization,
                             templates = runtime.chartTemplates, templateTransfer = transferFor(chartId, shownTimeframe),
                             onApplyTemplate = { template -> scope.launch {
                                 if (indicatorController.apply(IndicatorSettings(template.indicators))) {
-                                    runtime.chartPreferences.selectPriceAxis(template.axis)
-                                    runtime.chartPreferences.savePriceAxis()
+                                    changeAxis(chartId,template.axis)
                                 } else indicatorController.error.value?.let { showNotice(it, attention = true) }
                             } },
                             onIndicatorChanges = { configs -> scope.launch { indicatorController.apply(IndicatorSettings(configs)) } },
@@ -2113,7 +2172,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         records = runtime.replayRecords, intervals = intervals, tablet = tablet, phone = phoneScreen, tab = tab,
                         indicatorLibrary = runtime.indicatorLibrary,
                         saveReplayTimeZone = runtime.chartPreferences::setReplayTimeZone,
-                        tradingDayDivider = chartPreferences.tradingDayDivider, drawingDefaults = runtime.drawingLibrary,
+                        tradingDayDivider = chartPreferences.displayFor(primaryWorkspace).tradingDayDivider, drawingDefaults = runtime.drawingLibrary,
                         globalDrawings = runtime.globalDrawings, historyError = ready.warnings.takeIf { it.isNotEmpty() }?.joinToString("；"),
                         onGuideFinished = if (desktopStyle && (forceGuide || InterfaceGuide.REPLAY_CONTROLS !in tradingPreferences.viewedGuides))
                             ({ finishGuide(InterfaceGuide.REPLAY_CONTROLS) }) else null,
@@ -2212,7 +2271,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                         }, singleRow = singleLine, phoneWheel = phoneScreen)
                     if (replaySetup) ReplaySetupDialog(chartFeed, runtime.replayHistory, catalog.instruments, selectedInstrument,
-                        chartPreferences.replayTimeZone ?: chartPreferences.chartTimeZone,
+                        chartPreferences.replayTimeZone ?: chartPreferences.displayFor(primaryWorkspace).chartTimeZone,
                         market.simulatedTimeMs, selectedFrame,
                         tablet = tablet, cacheAvailable = desktopStyle,
                         onGuideFinished = if (desktopStyle && (forceReplayGuide || InterfaceGuide.REPLAY_SETUP !in tradingPreferences.viewedGuides))
@@ -2685,6 +2744,73 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     replayTab?.takeUnless { it.detached }?.active = false
                     openChart()
                 }
+                val chartHost = LocalPanelWindowHost.current
+                val launcher = if (!desktop || communityTabs == null) null else {
+                    val local by runtime.chartTemplates.templates.collectAsState()
+                    val latestLocal by rememberUpdatedState(local)
+                    val canCreate by rememberUpdatedState(!chartOpening && !cloudOpening && chartOrder.size < ChartPreferences.MAX_EXTRA_CHARTS)
+                    val createLocal by rememberUpdatedState<(Boolean,ChartTemplate?) -> Unit>({ copy, template ->
+                        if (!accountOperationPending() && canCreate) {
+                            if (replayActive) focusManager.clearFocus(force = true)
+                            replayTab?.takeUnless { it.detached }?.active = false
+                            openChart(duplicate = if (copy) primaryWorkspace else null, blank = !copy && template == null,
+                                template = template)
+                        }
+                    })
+                    val focusExisting by rememberUpdatedState<(String) -> Boolean>({ id ->
+                        when {
+                            accountOperationPending() || chartOpening || cloudOpening || id !in workspaceOrder -> false
+                            id in detachedWorkspaces -> chartHost?.focusChart(chartWindowKey(id)) == true
+                            !chartWindowsShown -> false
+                            else -> { selectTitleTab(id); true }
+                        }
+                    })
+                    DisposableEffect(communityTabs) {
+                        val focus: (String) -> Boolean = { focusExisting(it) }
+                        communityTabs.focusTab = focus
+                        onDispose { if (communityTabs.focusTab === focus) communityTabs.focusTab = null }
+                    }
+                    val openCloud by rememberUpdatedState<(LayoutEntry) -> Unit>(open@{ item ->
+                        if (accountOperationPending() || cloudOpening || chartOpening) return@open
+                        val existing = workspaceOrder.firstOrNull { communityTabs.names[it] == item.title }
+                        if (existing != null) {
+                            if (!focusExisting(existing) && notice?.persistent != true && unreadFailures.isEmpty())
+                                showNotice("此布局已打开，请先完成当前操作再切换")
+                            return@open
+                        }
+                        if (!canCreate || notice?.persistent == true || unreadFailures.isNotEmpty()) return@open
+                        if (replayTab != null) {
+                            showNotice("请先结束回放，再打开新的云布局")
+                            return@open
+                        }
+                        val from = selectedWorkspace
+                        if (layoutTarget() != from) {
+                            showNotice("请先完成当前操作并回到主图表")
+                            return@open
+                        }
+                        val next = generateSequence(1) { it + 1 }.map { "c$it" }.first { it !in chartOrder }
+                        val catalog = communityTabs.catalog ?: return@open
+                        val saver = runtime.desktopWorkspaceSaver
+                        cloudOpening = true
+                        scope.launch {
+                            try {
+                                val install = catalog.prepare(from,next,item)
+                                if (saver === runtime.desktopWorkspaceSaver && layoutTarget() == from && selectedWorkspace == from &&
+                                    next !in chartOrder && replayTab == null && !accountOperationPending()) install()
+                                else if (notice?.persistent != true && unreadFailures.isEmpty()) showNotice("标签页或交易状态已变化，未加载云布局")
+                            } catch (cancel: CancellationException) { throw cancel }
+                              catch (_: Exception) {
+                                if (notice?.persistent != true && unreadFailures.isEmpty()) showNotice("云布局未打开，请检查登录和布局版本后重试")
+                            } finally { cloudOpening = false }
+                        }
+                    })
+                    remember(communityTabs,plugin) {
+                        WorkspaceLauncher(communityTabs, { createLocal(false,null) }, { createLocal(true,null) },
+                            { openCloud(it) }, { latestLocal }, { createLocal(false,it) }, { canCreate })
+                    }
+                }
+                val allowPlus = desktop && !chartOpening && !cloudOpening &&
+                    (chartOrder.size < ChartPreferences.MAX_EXTRA_CHARTS || launcher != null)
                 val showDesktopTitle = nativeDesktop && (desktop || replayTab != null)
                 // The native title row is a sibling composition. Publish its data and the current
                 // workspace actions separately so live quotes cannot leave stale event handlers.
@@ -2692,8 +2818,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 SideEffect {
                     if (titleBarSlot != null && showDesktopTitle) {
                         val titleTabs = DesktopTitleTabs(titleTabsData, currentTab, canDetachWorkspaces && chartWindowsShown, tabletWorkspaces,
-                            desktop && !chartOpening && chartOrder.size < ChartPreferences.MAX_EXTRA_CHARTS,
-                            guideAnchors.takeIf { trackGuideAnchors }, replaySymbol)
+                            allowPlus, guideAnchors.takeIf { trackGuideAnchors }, replaySymbol, launcher)
                         titleBarSlot.publish(titleOwner, titleTabs,
                             ::selectTitleTab, ::detachTitleTab, ::closeTitleTab, ::reorderWorkspaces, ::addTitleTab)
                     } else titleBarSlot?.clear(titleOwner)
@@ -2701,7 +2826,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val titleContent: @Composable () -> Unit = {
                     WorkspaceTabStrip(titleTabsData, currentTab, ::selectTitleTab, ::detachTitleTab, ::closeTitleTab, ::reorderWorkspaces,
                         Modifier.fillMaxWidth(), canDetach = canDetachWorkspaces && chartWindowsShown, touchSized = tabletWorkspaces,
-                        onAdd = ::addTitleTab, canAdd = desktop && !chartOpening && chartOrder.size < ChartPreferences.MAX_EXTRA_CHARTS,
+                        onAdd = ::addTitleTab, canAdd = allowPlus, launcher = launcher,
                         titleBarStyle = tabletWorkspaces, replaySymbol = replaySymbol)
                 }
                 DisposableEffect(titleBarSlot, nativeDesktop, desktop, titleOwner) {
@@ -2839,7 +2964,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     ActionIcon(AppIcons.ViewQuilt, "重置布局", "reset-desktop-layout") {
                                         showOrderFlow = false; runtime.desktopLayout.reset(); scope.launch { runtime.desktopLayout.save() }
                                     }
-                                    ActionIcon(AppIcons.Settings, "设置", "open-settings") { showActivity = false; showSettings = true }
+                                    ActionIcon(AppIcons.Settings, "设置", "open-settings") { openChartSettings(primaryWorkspace) }
                                     LocalCommunity.current?.let { ActionIcon(AppIcons.AccountCircle, "社区", "open-community", onClick = it.account) }
                                 }
                                 if (!wide && !tablet) Button({
@@ -3081,7 +3206,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 openAlertsFor(mainTarget, mainInstrument ?: instrument, mainSlot?.timeframe ?: timeframe)
                             }) else null,
                             alertsOpen = alertEntry != null,
-                            onOpenSettings = if (desktopStyle) ({ showActivity = false; showSettings = true }) else null,
+                            onOpenSettings = if (desktopStyle) ({ openChartSettings(primaryWorkspace) }) else null,
                             onResetLayout = if (desktopStyle) ({ showResetLayout = true }) else null,
                             windowMenuExtra = {})
                         // A detached tab keeps its own workspace and can be returned to the tab strip.
@@ -3292,7 +3417,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 ActivityLogPage("$loginName · $accountName", account.events,
                                     onBack = { showActivity = false }, modifier = Modifier.weight(1f).fillMaxWidth())
                             } else SettingsPage(runtime, plugin, accountId, market, busy,
-                                ::chooseBroker, ::chooseAccount,
+                                ::chooseBroker, ::chooseAccount, workspace = primaryWorkspace,
                                 onActivity = { showActivity = true }, onConnect = { showConnection = true }, onDisconnect = ::disconnectCurrent,
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
                                 modifier = Modifier.weight(1f).fillMaxWidth(), onConnectRithmic = connectRithmic,
@@ -3330,7 +3455,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 ActivityLogPage("$loginName · $accountName", account.events,
                                     onBack = { showActivity = false }, modifier = Modifier.fillMaxSize())
                             } else SettingsPage(runtime, plugin, accountId, market, busy,
-                                ::chooseBroker, ::chooseAccount,
+                                ::chooseBroker, ::chooseAccount, workspace = settingsWorkspace,
                                 onActivity = { showActivity = true }, onConnect = { showConnection = true }, onDisconnect = ::disconnectCurrent,
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
                                 modifier = Modifier.fillMaxWidth(), navigation = navigation, onClose = { showSettings = false }, onConnectRithmic = connectRithmic,
@@ -3347,11 +3472,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 if (showTemplateFiles) {
                     val controller = runtime.indicatorsForChart(workingChart)
                     val settings by controller.settings.collectAsState()
-                    com.unitrading.chart.ChartTemplatesDialog(runtime.chartTemplates, settings.indicators, priceAxis,
+                    com.unitrading.chart.ChartTemplatesDialog(runtime.chartTemplates, settings.indicators, chartPreferences.workspaceAxes[workspaceOf(workingChart)] ?: priceAxis,
                         onApply = { template -> scope.launch {
                             if (controller.apply(IndicatorSettings(template.indicators))) {
-                                runtime.chartPreferences.selectPriceAxis(template.axis)
-                                runtime.chartPreferences.savePriceAxis()
+                                changeAxis(workingChart,template.axis)
                             } else controller.error.value?.let { showNotice(it, attention = true) }
                         } }, onDismiss = { showTemplateFiles = false }, phone = phoneScreen,
                         transfer = transferFor(workingChart, timeframe))

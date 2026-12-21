@@ -131,7 +131,7 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
                             }, Modifier.testTag("shortcut-replay-record"), enabled = !saving) {
                                 Text(if (recordingHold) "…" else draft.replayHoldKey)
                             }
-                            Switch(draft.replayHoldEnabled, {
+                            CompactSwitch(draft.replayHoldEnabled, {
                                 record(null)
                                 draft = draft.copy(replayHoldEnabled = it)
                             }, Modifier.testTag("shortcut-replay-enable"), enabled = !saving)

@@ -1258,7 +1258,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     }
                                     HorizontalDivider()
                                     DropdownMenuItem(text = { Text("自动选择周期") }, onClick = { autoStep = !autoStep },
-                                        trailingIcon = { Switch(checked = autoStep, onCheckedChange = { autoStep = it }, modifier = Modifier.testTag("replay-auto-step")) })
+                                        trailingIcon = { CompactSwitch(checked = autoStep, onCheckedChange = { autoStep = it }, modifier = Modifier.testTag("replay-auto-step")) })
                                 }
                             }
                         }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import com.unitrading.app.AxisColors
 import com.unitrading.ui.AxisColorEditor
+import com.unitrading.ui.DesktopContextScale
 import com.unitrading.ui.LocalAxisPreferences
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,18 +47,21 @@ internal class AxisPopupState {
     }
 }
 
+internal val LocalAxisWorkspace = androidx.compose.runtime.staticCompositionLocalOf { "main" }
+
 @Composable
 internal fun rememberAxisPopup(): AxisPopupState {
+    val workspace = LocalAxisWorkspace.current
     val controller = LocalAxisPreferences.current
-    val popup = remember(controller) { AxisPopupState() }
+    val popup = remember(controller, workspace) { AxisPopupState() }
     if (controller != null) {
         val saved by controller.preferences.collectAsState()
-        SideEffect { popup.colors = saved.axisColors }
+        SideEffect { popup.colors = saved.displayFor(workspace).axisColors }
     }
-    if (popup.editingColors) AxisColorEditor(popup.colors, null, save = { next ->
-        if (controller != null) controller.setAxisColors(next)
+    if (popup.editingColors) DesktopContextScale { AxisColorEditor(popup.colors, null, save = { next ->
+        if (controller != null) controller.updateDisplay(workspace) { it.copy(axisColors = next) }
         else { popup.colors = next; true }
-    }, close = { popup.editingColors = false })
+    }, close = { popup.editingColors = false }) }
     return popup
 }
 
@@ -109,7 +113,7 @@ internal fun PriceAxisMenu(
     onColors: () -> Unit,
     onAlert: (() -> Unit)? = null,
 ) {
-    ChartPopup(expanded, "price-axis-menu", page, onDismiss) {
+    DesktopContextScale { ChartPopup(expanded, "price-axis-menu", page, onDismiss) {
         if (page == 0) {
             ChartPopupHeader("价格轴设置", AppIcons.Tune)
             if (onAlert != null) ChartPopupItem("创建价格警报", "axis-menu-alert", AppIcons.Notifications) { onDismiss(); onAlert() }
@@ -186,5 +190,5 @@ internal fun PriceAxisMenu(
                 onColors()
             }
         }
-    }
+    } }
 }

@@ -493,7 +493,7 @@ private fun ReplayOptionCard(title: String, detail: String, checked: Boolean, en
                 Text(title, style = MaterialTheme.typography.labelLarge)
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled, modifier = Modifier.testTag(tag))
+            CompactSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled, modifier = Modifier.testTag(tag))
         }
     }
 }

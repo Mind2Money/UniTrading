@@ -114,6 +114,9 @@ class MobileChartControlsUiTest {
         onNodeWithTag("plot-open-order").assertDoesNotExist()
         val market = onNodeWithTag("plot-menu-BUY-MARKET").fetchSemanticsNode().boundsInRoot
         assertTrue(market.height <= 50f, "Phone menu rows should be compact")
+        assertTrue(market.height in 38f..40f, "Single-line phone action height: $market")
+        val sell = onNodeWithTag("plot-menu-SELL-MARKET").fetchSemanticsNode().boundsInRoot
+        assertTrue(sell.top - market.bottom in 0f..1f, "Market action targets must meet without overlap")
         onNode(hasText(if (mouse) "重置图表视图" else "重置视图") and hasAnyAncestor(hasTestTag("plot-reset")), useUnmergedTree = true).assertMenuFontSize(12.sp)
         onNode(hasText("买入市价", substring = true) and hasAnyAncestor(hasTestTag("plot-menu-BUY-MARKET")), useUnmergedTree = true).assertMenuFontSize(12.sp)
         onNode(hasText("个绘图", substring = true) and hasAnyAncestor(hasTestTag("plot-remove-drawings")), useUnmergedTree = true).assertMenuFontSize(12.sp)

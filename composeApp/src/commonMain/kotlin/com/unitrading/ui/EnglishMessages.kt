@@ -68,6 +68,10 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 柱宽|Bar width
 界面与布局|Interface & layout
 图表显示|Chart display
+社区指标|Community indicators
+布局绑定未保存|Layout link not saved
+K 线颜色|Candle colors
+实体、边框与影线|Bodies, borders and wicks
 数据与缓存|Data & cache
 设置当日亏损上限、盈利目标和触发操作|Set daily loss limits, profit targets and the action to take
 按金额附加止损止盈，或按风险计算手数|Attach cash stops and targets or size orders by risk

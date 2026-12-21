@@ -15,6 +15,40 @@ class Look{
     Color color(int a,int b){return new Color(dark?b:a);}
     static Font font(int size,boolean bold){return new Font(System.getProperty("os.name").startsWith("Windows")?"Microsoft YaHei UI":"Noto Sans CJK SC",bold?1:0,size);}
     JPanel box(){var p=new JPanel();p.setLayout(new BoxLayout(p,BoxLayout.Y_AXIS));p.setBackground(bg);return p;}
+    // Same 12 logical pixels as the desktop chart tool menus. Keep the outline
+    // outside the scroll pane so it cannot move with a long list of layouts.
+    static final int MENU_ARC=24;
+    JPanel menuFrame(JComponent body) {
+        var panel=new JPanel(new BorderLayout()){
+            @Override protected void paintComponent(Graphics gr){
+                var g=canvas(gr);
+                g.setColor(bg);
+                g.fillRoundRect(0,0,getWidth(),getHeight(),MENU_ARC,MENU_ARC);
+                g.setStroke(new BasicStroke(1f));
+                g.setColor(edge);
+                g.drawRoundRect(0,0,getWidth()-1,getHeight()-1,MENU_ARC,MENU_ARC);
+                g.dispose();
+            }
+        };
+        panel.setOpaque(false);
+        panel.setBorder(BorderFactory.createEmptyBorder(6,6,6,6));
+        panel.add(body);
+        return panel;
+    }
+    void menuTitle(JPanel menu) {
+        var title=new JLabel("布局设置",new Icon(){
+            public int getIconWidth(){return 28;}
+            public int getIconHeight(){return 28;}
+            public void paintIcon(Component c,Graphics gr,int x,int y){
+                var g=canvas(gr);
+                g.setColor(new Color(accent.getRed(),accent.getGreen(),accent.getBlue(),28));
+                g.fillRoundRect(x,y,28,28,16,16);
+                g.setColor(accent);glyph(g,"open",x+5,y+5);g.dispose();
+            }
+        },SwingConstants.LEADING);
+        title.setIconTextGap(9);title.setBorder(BorderFactory.createEmptyBorder(0,8,0,0));
+        title.setFont(font(14,true));title.setForeground(fg);add(menu,title,38);
+    }
     <T extends JComponent>T add(JPanel p,T c,int height){
         c.setAlignmentX(0);c.setPreferredSize(new Dimension(240,height));c.setMaximumSize(new Dimension(2000,height));c.setMinimumSize(new Dimension(100,height));p.add(c);return c;
     }
@@ -48,6 +82,8 @@ class Look{
     static void glyph(Graphics2D g,String kind,int x,int y){
         g.translate(x,y);
         switch(kind){
+        case "save" -> {g.drawRoundRect(2,1,15,16,3,3);g.drawRect(6,1,7,5);g.drawRect(5,11,9,6);}
+        case "history" -> {g.drawOval(1,1,16,16);g.drawLine(9,5,9,9);g.drawLine(9,9,13,11);}
         case "copy" -> {g.drawRoundRect(5,0,13,14,3,3);g.drawPolyline(new int[]{2,1,1,13,13},new int[]{5,5,18,18,17},5);}
         case "pen" -> {g.drawPolygon(new int[]{1,2,14,18,6},new int[]{17,13,1,5,17},5);g.drawLine(11,4,15,8);}
         case "new" -> {g.drawLine(1,9,17,9);g.drawLine(9,1,9,17);}
@@ -57,12 +93,30 @@ class Look{
         }
         g.translate(-x,-y);
     }
+    void track(Graphics2D g,int x,int y,boolean checked){
+        g.setColor(checked?color(0x212327,0x5488ff):color(0xa1a5ae,0x4e5868));
+        g.fillRoundRect(x,y,42,22,22,22);
+        g.setColor(Color.WHITE);g.fillOval(x+(checked?22:2),y+2,18,18);
+    }
+    JCheckBox option(String label, boolean value){
+        var box=new JCheckBox(label,value);
+        var icon=new Icon(){
+            public int getIconWidth(){return 42;}
+            public int getIconHeight(){return 22;}
+            public void paintIcon(Component c,Graphics gr,int x,int y){
+                var g=canvas(gr);track(g,x,y,box.isSelected());g.dispose();
+            }
+        };
+        box.setIcon(icon);box.setSelectedIcon(icon);box.setHorizontalTextPosition(SwingConstants.LEFT);
+        box.setIconTextGap(10);box.setFont(font(13,false));box.setForeground(fg);box.setOpaque(false);
+        return box;
+    }
     JButton row(String caption,String icon,String note,Boolean toggle,boolean selected,boolean starred,Runnable action){
         JButton b=new JButton(){
             protected void paintComponent(Graphics gr){
                 var g=canvas(gr);int w=getWidth(),h=getHeight(),y=h/2;
-                Color ink=selected?Color.WHITE:fg;
-                if(selected||getModel().isRollover()||hasFocus()){g.setColor(selected?new Color(0x242629):hover);g.fillRoundRect(0,1,w,h-2,10,10);}
+                Color ink=selected?accent:fg;
+                if(selected||getModel().isRollover()||hasFocus()){g.setColor(selected?color(0xe8f0fe,0x263651):hover);g.fillRoundRect(0,1,w,h-2,10,10);}
                 g.setColor(ink);
                 if(!icon.isEmpty())glyph(g,icon,10,y-9);
                 boolean recent=icon.equals("recent");
@@ -70,11 +124,11 @@ class Look{
                 var clip=g.getClip();g.clipRect(start,0,w-start-(toggle!=null?60:recent?42:note.isEmpty()?6:74),h);
                 g.drawString(caption,start,recent?21:y+5);g.setClip(clip);
                 if(recent){
-                    g.setColor(selected?Color.LIGHT_GRAY:muted);g.setFont(font(12,false));g.drawString(note,10,40);
-                    g.setColor(starred?new Color(0xefad28):selected?Color.WHITE:edge);glyph(g,"star",w-31,y-9);
+                    g.setColor(muted);g.setFont(font(12,false));g.clipRect(10,23,w-52,24);
+                    g.drawString(note,10,40);g.setClip(clip);
+                    g.setColor(starred?new Color(0xefad28):muted);glyph(g,"star",w-31,y-9);
                 }else if(toggle!=null){
-                    g.setColor(toggle?color(0x212327,0x5488ff):color(0xa1a5ae,0x4e5868));g.fillRoundRect(w-52,y-11,42,22,22,22);
-                    g.setColor(Color.WHITE);g.fillOval(toggle?w-30:w-50,y-9,18,18);
+                    track(g,w-52,y-11,toggle);
                 }else if(!note.isEmpty()){
                     g.setColor(muted);g.setFont(font(12,false));g.drawString(note,w-g.getFontMetrics().stringWidth(note)-10,y+4);
                 }

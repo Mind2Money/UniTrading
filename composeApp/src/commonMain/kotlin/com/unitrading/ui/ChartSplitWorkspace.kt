@@ -144,7 +144,7 @@ private fun ChartSyncToggle(label: String, id: String, checked: Boolean, onChang
         .testTag("chart-sync-$id").padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, style = MaterialTheme.typography.bodyMedium)
-        Switch(checked, onCheckedChange = null)
+        CompactSwitch(checked, onCheckedChange = null)
     }
 }
 

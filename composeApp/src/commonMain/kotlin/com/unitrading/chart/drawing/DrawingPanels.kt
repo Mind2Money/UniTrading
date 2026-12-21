@@ -284,10 +284,12 @@ private fun TableDialog(drawings: ChartDrawings, source: Drawing) {
 @Composable
 internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, instrument: Instrument, compact: Boolean, showFavorites: Boolean = true,
     onObjects: (() -> Unit)? = null, onPositionOrder: ((Drawing) -> Unit)? = null,
-    showToolbarToggle: Boolean = compact, onAlert: ((Drawing) -> Unit)? = null) {
+    showToolbarToggle: Boolean = compact, phone: Boolean = false, onAlert: ((Drawing) -> Unit)? = null) {
     val drawings = layer.controller
     com.unitrading.ui.DesktopContextScale {
-        DrawingContextMenu(layer, onAlert, onObjects, onPositionOrder)
+        androidx.compose.runtime.CompositionLocalProvider(com.unitrading.ui.LocalPhonePanel provides phone) {
+            DrawingContextMenu(layer, onAlert, onObjects, onPositionOrder)
+        }
     }
     DrawingValuesTooltip(layer)
     // A phone's legend and toolbar leave no room at the top, so the bar sits above the navigation there.

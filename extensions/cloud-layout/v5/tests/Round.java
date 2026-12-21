@@ -5,7 +5,7 @@ import com.unitrading.DesktopSnapshotStore;
 class Round {
  static String login(String user)throws Exception{
     String data="name="+user+"&password=example12345678";
-    Community.post("register",data,null);
+    check(Community.post("activate","name="+user+"&password=temporary-sample&new_password=example12345678",null).length()==43);
     return Community.post("login",data,null);
  }
  static byte[] call(String op,String token)throws Exception{return Layouts.call(op,token,new byte[0]);}

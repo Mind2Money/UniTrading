@@ -1,0 +1,141 @@
+package com.unitrading.ui
+
+import androidx.compose.foundation.BorderStroke
+import com.unitrading.app.ChartTemplate
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.unitrading.app.UiLanguage
+import kotlinx.coroutines.CancellationException
+
+internal data class LayoutEntry(val title: String, val revision: String, val favorite: Boolean, val session: Long)
+internal class LayoutCatalog(
+    val list: suspend () -> List<LayoutEntry>?,
+    val prepare: suspend (String, String, LayoutEntry) -> (() -> Unit),
+    val close: (String) -> Unit,
+    val copied: (String,String) -> Unit,
+    val template: (String,String) -> Unit,
+)
+internal class WorkspaceLauncher(
+    val community: CommunityActions,
+    val blank: () -> Unit,
+    val copy: () -> Unit,
+    val open: (LayoutEntry) -> Unit,
+    val local: () -> List<ChartTemplate>,
+    val applyLocal: (ChartTemplate) -> Unit,
+    val canCreate: () -> Boolean,
+)
+
+@Composable
+internal fun WorkspaceAddButton(modifier: Modifier, enabled: Boolean, launcher: WorkspaceLauncher?, add: () -> Unit) {
+    var expanded by remember(launcher) { mutableStateOf(false) }
+    val english = LocalLanguage.current == UiLanguage.ENGLISH
+    Box {
+        IconButton({ if (launcher == null) add() else expanded = true }, modifier, enabled = enabled) {
+            LocalizedIcon(AppIcons.Add, "新建标签", Modifier.size(20.dp))
+        }
+        if (launcher != null && expanded && enabled) {
+            DropdownMenu(true, { expanded = false }, Modifier.width(268.dp).heightIn(max = 460.dp).testTag("workspace-new-menu"),
+                shape = RoundedCornerShape(12.dp), containerColor = TradingColors.Surface,
+                border = BorderStroke(1.dp, TradingColors.Border), tonalElevation = 0.dp, shadowElevation = 8.dp) {
+                WorkspaceChoices(launcher, english) { expanded = false }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismiss: () -> Unit) {
+    val catalog = action.community.catalog
+    var page by remember { mutableIntStateOf(0) }
+    val all = page != 0
+    val local = action.local().asReversed()
+    val canCreate = action.canCreate()
+    var items by remember { mutableStateOf<List<LayoutEntry>?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+    var refresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(catalog, refresh) {
+        loading = true
+        failed = false
+        try { items = catalog?.list?.invoke() }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { failed = true }
+        finally { loading = false }
+    }
+    fun t(cn: String, en: String) = if (english) en else cn
+    @Composable fun choice(label: String, icon: ImageVector, tag: String, tint: Color = TradingColors.Muted,
+        end: ImageVector? = null, enabled: Boolean = true, select: () -> Unit) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).heightIn(min = 38.dp)
+            .clip(RoundedCornerShape(7.dp)).clickable(enabled = enabled, onClick = select).testTag(tag).padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(icon, null, Modifier.size(17.dp), tint = tint)
+            Text(label, Modifier.weight(1f), maxLines = if (all) 2 else 1, overflow = TextOverflow.Ellipsis,
+                color = if (enabled) TradingColors.Ink else TradingColors.Muted, style = MaterialTheme.typography.bodyMedium)
+            if (end != null) Icon(end, null, Modifier.size(16.dp), tint = TradingColors.Muted)
+        }
+    }
+    @Composable fun caption(label: String) {
+        Text(label, Modifier.padding(horizontal = 17.dp, vertical = 7.dp),
+            color = TradingColors.Muted, style = MaterialTheme.typography.labelMedium)
+    }
+    if (all) {
+        choice(if(page == 1) t("全部云布局", "All cloud layouts") else t("全部本地模板", "All local templates"),
+            AppIcons.ArrowBack, "workspace-back") { page = 0 }
+    } else {
+        choice(t("空白布局", "Blank layout"), AppIcons.Add, "workspace-blank", TradingColors.Ink, enabled = canCreate) {
+            dismiss(); action.blank()
+        }
+        choice(t("复制此布局", "Duplicate this layout"), AppIcons.Layers, "workspace-copy", enabled = canCreate) {
+            dismiss(); action.copy()
+        }
+    }
+    HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 5.dp), color = TradingColors.Border)
+    if (!canCreate) caption(t("标签已满，可切换已打开的云布局","Tab limit reached. Switch to an open layout."))
+    val entries = items
+    if (page != 2) when {
+        loading -> caption(t("正在读取云布局…", "Loading layouts…"))
+        failed -> choice(t("读取失败，点击重试","Could not load. Retry"), AppIcons.Sync,"workspace-retry") { refresh++ }
+        entries == null -> choice(t("登录社区查看云布局","Sign in to view layouts"),AppIcons.AccountCircle,"workspace-login") {
+            dismiss(); action.community.account()
+        }
+        entries.isEmpty() -> caption(t("在「布局设置」中保存第一份布局","Save a layout in Layout settings"))
+        else -> {
+            if (!all) caption(t("从云布局开始", "Start from a cloud layout"))
+            (if (all) entries else entries.take(3)).forEachIndexed { index, entry ->
+                val opened = entry.title in action.community.names.values
+                choice(entry.title, if (entry.favorite) AppIcons.Star else AppIcons.ViewQuilt, "workspace-template-$index",
+                    if (entry.favorite) Color(0xffdf9b21) else TradingColors.Accent,
+                    end = if (opened) AppIcons.Check else null, enabled = canCreate || opened) {
+                    dismiss(); action.open(entry)
+                }
+            }
+            if (!all) choice(t("全部云布局","All cloud layouts") + "  ·  " + entries.size, AppIcons.Folder, "workspace-all",
+                end = AppIcons.ChevronRight) { page = 1 }
+        }
+    }
+    if (page != 1) {
+        if (!all) {
+            HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 5.dp), color = TradingColors.Border)
+            caption(t("从本地模板开始", "Start from a local template"))
+        }
+        if (local.isEmpty()) caption(t("尚未保存本地模板","No local templates yet"))
+        (if (all) local else local.take(2)).forEachIndexed { index, item ->
+            choice(item.name, AppIcons.Candlestick, "workspace-local-$index", enabled = canCreate) {
+                dismiss(); action.applyLocal(item)
+            }
+        }
+        if (!all && local.size > 2) choice(t("全部本地模板", "All local templates") + "  ·  " + local.size,
+            AppIcons.Layers, "workspace-all-local", end = AppIcons.ChevronRight) { page = 2 }
+    }
+}

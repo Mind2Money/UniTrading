@@ -92,6 +92,7 @@ fun main(args: Array<String>) {
     // The helper copy of a new version, opened by the version it replaces, puts the new version in place and exits.
     if (args.isEmpty()) SelfUpdate.pendingJob(System.getProperty("jpackage.app-path")?.let(::File))?.let { exitProcess(SelfUpdate.install(it)) }
     if (System.getenv("UNITRADING_TDV_DIAGNOSTICS") == "1") com.unitrading.tradovate.ApiDiagnostics.enable()
+    com.unitrading.tradovate.ApiRequestLog.enable()
     desktopApplication(args)
 }
 
@@ -217,7 +218,8 @@ private fun desktopApplication(args: Array<String>) = application {
                     })
                 }
                 LicenseGate(license, runtime.theme, runtime.tradingPreferences) {
-                    CompositionLocalProvider(com.unitrading.ui.LocalCommunity provides community?.actions) {
+                    CompositionLocalProvider(com.unitrading.ui.LocalCommunity provides community?.actions,
+                        com.unitrading.ui.LocalApiExportRow provides { com.unitrading.ui.DesktopApiExportRow() }) {
                         TradingScreen(runtime, login, updates = updates)
                     }
                 }

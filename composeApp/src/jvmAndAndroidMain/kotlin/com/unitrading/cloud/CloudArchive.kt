@@ -80,11 +80,21 @@ internal data class CloudArchive(val flags: Int, val files: Map<String, String>)
             return if (next == "main") tail else scoped(next) + tail
         }
         private val perChart = "workspaceLayouts workspaceSelections workspaceRatios workspaceSync chartLegendCollapsed chartIndicatorListCollapsed indicatorPaneFractions chartSessions chartStyles chartRangeTicks drawingLayoutEpochs".split(' ')
-        private val shared = "favoriteMinutes customMinutes favoriteSeconds customSeconds legendCollapsed priceAxis showChartWatermark chartTimeZone chartSession tradingDayDivider axisColors".split(' ')
+        private val shared = "favoriteMinutes customMinutes favoriteSeconds customSeconds legendCollapsed priceAxis chartSession".split(' ')
+        private val displayKeys = setOf("showChartWatermark", "chartTimeZone", "tradingDayDivider", "axisColors", "candleColors")
+        private fun Map<String,JsonElement>.display(id: String): JsonObject {
+            val source = if (id == "main") this else this["workspaceDisplays"].mapOrEmpty()[id]?.jsonObject ?: this
+            return JsonObject(source.filterKeys { it in displayKeys })
+        }
         private fun JsonElement?.mapOrEmpty() = (this as? JsonObject).orEmpty()
         private fun JsonElement?.rows() = (this as? JsonArray).orEmpty().map { it.jsonObject }
         private fun JsonObject.id() = getValue("id").jsonPrimitive.content
     }
+
+    /** Same import boundary as Layouts.receive on Windows. */
+    fun sharedChart() = CloudArchive(0, files.filterKeys {
+        allowed(it, 0) && !it.startsWith(scoped("drawing-sync-global")) && it != "chart-views-v1.json"
+    })
 
     fun encode(): ByteArray {
         require(flags in 0..3 && files.size in 1..2000 && PREF in files)
@@ -132,6 +142,15 @@ internal data class CloudArchive(val flags: Int, val files: Map<String, String>)
             b[key] = JsonObject(entries)
         }
         shared.forEach { key -> a[key]?.let { b[key] = it } }
+        val incoming = a.display(from)
+        val others = b["workspaceDisplays"].mapOrEmpty().toMutableMap()
+        if (to == "main") {
+            val previous = b.display("main")
+            b["extraCharts"].rows().forEach { others.getOrPut(it.id()) { previous } }
+            displayKeys.forEach { b.remove(it) }
+            b.putAll(incoming)
+        } else others[to] = incoming
+        if (others.isNotEmpty()) b["workspaceDisplays"] = JsonObject(others)
         val head = if (from == "main") {
             val seconds = a["lastTimeframeSeconds"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
                 ?: ((a["lastTimeframeMinutes"]?.jsonPrimitive?.intOrNull ?: 1) * 60)

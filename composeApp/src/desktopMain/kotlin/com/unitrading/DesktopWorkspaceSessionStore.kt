@@ -66,7 +66,7 @@ internal class DesktopWorkspaceSessionStore(
     private var frozen = false
 
     private fun isWorkspace(key: String): Boolean = key == "chart-v1" || key == "desktop-layout-v1" ||
-        key == "workspace-accounts-v1" || key == "indicators-v1" || key == "chart-views-v1" ||
+        key == com.unitrading.cloud.LocalLayoutLinks.KEY || key == "workspace-accounts-v1" || key == "indicators-v1" || key == "chart-views-v1" ||
         key.startsWith("chart-drawing") || key.matches(Regex("chart-[0-9a-f]+-.*"))
 
     @Synchronized override fun read(key: String): String? = delegate.read(key)

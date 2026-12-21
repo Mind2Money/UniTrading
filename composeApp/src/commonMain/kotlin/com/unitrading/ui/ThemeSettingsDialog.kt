@@ -48,7 +48,6 @@ fun colorHex(color: Color): String {
 
 private val themeColorGroups = listOf(
     "图表" to listOf(ThemeColor.CHART, ThemeColor.GRID, ThemeColor.RISE, ThemeColor.FALL),
-    "K 线" to listOf(ThemeColor.UP, ThemeColor.DOWN, ThemeColor.UP_BORDER, ThemeColor.DOWN_BORDER, ThemeColor.UP_WICK, ThemeColor.DOWN_WICK),
     "界面" to listOf(ThemeColor.PAGE, ThemeColor.SURFACE, ThemeColor.TEXT, ThemeColor.MUTED, ThemeColor.ACCENT),
     "交易与盈亏" to listOf(ThemeColor.STOP, ThemeColor.TARGET, ThemeColor.PROFIT, ThemeColor.LOSS),
 )
@@ -69,13 +68,21 @@ internal fun ThemeSettingsDialog(controller: ThemeController, onDismiss: () -> U
 }
 
 @Composable
-internal fun ThemeEditor(controller: ThemeController, navigation: SettingsNavigation) {
-    val saved by controller.settings.collectAsState()
-    val error by controller.error.collectAsState()
+internal fun ThemeEditor(controller: ThemeController, navigation: SettingsNavigation,
+    chart: ChartPreferencesController? = null, workspace: String = "main") {
+    val theme by controller.settings.collectAsState()
+    val candles = chart != null
+    val overrides = chart?.preferences?.collectAsState()?.value?.displayFor(workspace)?.candleColors.orEmpty()
+    val saved = if (candles) theme.copy(colors = theme.colors + overrides) else theme
+    val error by (chart?.error ?: controller.error).collectAsState()
+    val groups = when {
+        candles -> listOf("K 线" to candleParts)
+        else -> themeColorGroups
+    }
     val scope = rememberCoroutineScope()
     var draft by remember(controller) { mutableStateOf(saved) }
     var busy by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf(ThemeColor.CHART) }
+    var selected by remember { mutableStateOf(if (candles) ThemeColor.UP else ThemeColor.CHART) }
     var expanded by remember { mutableStateOf(false) }
     val dark = isSystemInDarkTheme()
     val invalid = draft.colors.filterValues { !it.matches(hexPattern) }.keys
@@ -86,15 +93,24 @@ internal fun ThemeEditor(controller: ThemeController, navigation: SettingsNaviga
     fun change(role: ThemeColor, hex: String?) {
         if (!busy) draft = draft.copy(colors = if (hex == null) draft.colors - role.name else draft.colors + (role.name to hex))
     }
-    fun reset(preset: ThemePreset) { draft = ThemeSettings(preset).withIndependentCandleParts() }
+    fun reset(preset: ThemePreset) {
+        draft = if (candles) theme.copy(colors = theme.colors - candleKeys)
+            else ThemeSettings(preset, colors = theme.colors.filterKeys { it in candleKeys }, independentCandleParts = true)
+    }
     Box(Modifier.fillMaxSize().testTag("theme-settings")) {
-        SettingsPane("外观与主题", navigation, !busy, "theme-cancel", scroll = false, actions = {
+        SettingsPane(if (candles) "K 线颜色" else "外观与主题", navigation, !busy, "theme-cancel", scroll = false, actions = {
             ActionIcon(AppIcons.RestartAlt, "恢复此主题默认颜色", "theme-reset", enabled = !busy,
                 tint = colors.Muted, iconSize = 20.dp) { reset(draft.preset) }
             SettingsSave("theme-save", invalid.isEmpty() && !busy) {
                 busy = true
                 scope.launch {
-                    try { if (controller.apply(draft)) navigation.finish() }
+                    try {
+                        val ok = if (chart == null) controller.apply(draft) else {
+                            val parts = candleParts.associate { it.name to colorHex(preview.color(it)) }
+                            chart.updateDisplay(workspace) { it.copy(candleColors = parts) }
+                        }
+                        if (ok) navigation.finish()
+                    }
                     finally { busy = false }
                 }
             }
@@ -122,7 +138,7 @@ internal fun ThemeEditor(controller: ThemeController, navigation: SettingsNaviga
                     }
                 }
                 Column(Modifier.fillMaxSize()) {
-                    ThemePresets(draft.preset, !busy, Modifier.padding(horizontal = side, vertical = if (short) 4.dp else 12.dp)) {
+                    if (!candles) ThemePresets(draft.preset, !busy, Modifier.padding(horizontal = side, vertical = if (short) 4.dp else 12.dp)) {
                         if (it != draft.preset) reset(it)
                     }
                     if (!wide && !short) ThemePreview(preview, compact = true, Modifier.padding(horizontal = side),
@@ -130,7 +146,7 @@ internal fun ThemeEditor(controller: ThemeController, navigation: SettingsNaviga
                     Row(Modifier.weight(1f).fillMaxWidth()) {
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = side)
                             .padding(bottom = 18.dp)) {
-                            themeColorGroups.forEach { (group, roles) ->
+                            groups.forEach { (group, roles) ->
                                 Text(group, Modifier.padding(start = 10.dp, top = 14.dp, bottom = 5.dp),
                                     style = MaterialTheme.typography.labelLarge, color = colors.Muted)
                                 roles.forEach { role ->

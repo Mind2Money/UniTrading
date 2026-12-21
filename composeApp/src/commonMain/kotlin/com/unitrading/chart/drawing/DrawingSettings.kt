@@ -1,5 +1,6 @@
 package com.unitrading.chart.drawing
 
+import com.unitrading.ui.CompactSwitch
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -63,7 +64,7 @@ private val BARS_MODES = listOf("K线", "开盘价", "最高价", "最低价", "
 private fun SwitchRow(label: String, checked: Boolean, tag: String, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Switch(checked, onChange, Modifier.testTag(tag))
+        CompactSwitch(checked, onChange, Modifier.testTag(tag))
     }
 }
 
@@ -326,15 +327,28 @@ internal fun DrawingSettingsDialog(drawings: ChartDrawings, instrument: Instrume
     val language = LocalLanguage.current
     val label = language.render(d.tool.label)
     val english = language == UiLanguage.ENGLISH
+    var templates by remember(id) { mutableStateOf(false) }
     Dialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
+        if (templates) DrawingTemplateDialog(drawings.templates, d, valid, english, { templates = false }) { name, settings ->
+            change(settings.applyTo(d))
+            generation++
+            templates = false
+            defaultStatus = if (english) "Previewing $name. Confirm to apply." else "正在预览「$name」，点确定后应用"
+        }
         ChartSettingsPanel("$label 设置", DrawingIcons.of(d.tool), "drawing-settings", 640.dp, "drawing-settings-cancel",
             ::dismiss, tabs, tab, { "drawing-settings-tab-$it" }, { tab = it }, footer = {
                 val hint = when {
                     drawings.hasDefault(d.tool) -> if (english) "New drawings use saved defaults" else "新画的$label 使用保存的默认设置"
                     else -> if (english) "New drawings use built-in defaults" else "新画的$label 使用初始设置"
                 }
-                Text(defaultStatus ?: hint, Modifier.testTag("settings-default-status"), style = MaterialTheme.typography.bodySmall,
-                    color = if (defaultStatus == null) TradingColors.Muted else TradingColors.Accent)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(defaultStatus ?: hint, Modifier.weight(1f).testTag("settings-default-status"), style = MaterialTheme.typography.bodySmall,
+                        color = if (defaultStatus == null) TradingColors.Muted else TradingColors.Accent)
+                    TextButton({ templates = true }, Modifier.testTag("drawing-templates"), contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text(if (english) "Templates" else "模板")
+                        Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp))
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     val padding = PaddingValues(horizontal = 8.dp)
                     TextButton({

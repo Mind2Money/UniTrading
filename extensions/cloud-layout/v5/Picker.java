@@ -12,6 +12,7 @@ import java.awt.geom.*;
 final class Picker extends JPanel{
     final Look u;
     final JTextField query;
+    private final JLabel label=new JLabel("布局名称");
     final JPanel rows;
     final JScrollPane scroll;
     final Set<String> stars;
@@ -22,6 +23,15 @@ final class Picker extends JPanel{
     final JButton sort;
     int mode;
     String current;
+    private List<String> local=List.of();
+    private String localCurrent="",cloudStatus="";
+    private BiConsumer<String,String> localAction;
+    private final List<String> matched=new ArrayList<>();
+    void sources(List<String> titles,String selected,String status,BiConsumer<String,String> localHandler){
+        local=List.copyOf(titles);localCurrent=selected;cloudStatus=status;localAction=localHandler;
+        label.setText((status.isEmpty()?"云端 "+items.size()+" / 20":"云端") + "   ·   本地 "+local.size());
+        refresh(false);
+    }
     final List<Layouts.Item> visible=new ArrayList<>();
     static String subtitle(String cap,String date){
         if(cap==null||cap.isBlank())return date;
@@ -63,10 +73,14 @@ final class Picker extends JPanel{
             public void removeUpdate(DocumentEvent e){refresh(true);}
             public void changedUpdate(DocumentEvent e){refresh(true);}
         });
-        query.addActionListener(e->{if(!visible.isEmpty())action.accept(visible.get(0),"open");});
+        query.addActionListener(e->{
+            if(!matched.isEmpty() && !visible.isEmpty())return;
+            if(!matched.isEmpty())localAction.accept(matched.get(0),"open");
+            else if(!visible.isEmpty())action.accept(visible.get(0),"open");
+        });
         u.add(top,query,48);top.add(Box.createVerticalStrut(10));
         var line=new JPanel(new BorderLayout());line.setOpaque(false);
-        var label=new JLabel("布局名称");label.setBorder(BorderFactory.createEmptyBorder(0,41,0,0));label.setFont(Look.font(13,false));label.setForeground(u.muted);line.add(label);
+        label.setBorder(BorderFactory.createEmptyBorder(0,41,0,0));label.setFont(Look.font(13,false));label.setForeground(u.muted);line.add(label);
         sort=flat(sortNames[0]+"  ↓",this::sortMenu);line.add(sort,BorderLayout.EAST);u.add(top,line,42);
         add(top,BorderLayout.NORTH);
         rows=u.box();scroll=new JScrollPane(rows,ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
@@ -85,12 +99,16 @@ final class Picker extends JPanel{
         g.setColor(u.edge);g.drawRoundRect(0,0,getWidth()-1,getHeight()-1,32,32);g.dispose();
     }
     void sortMenu(){
-        var p=new JPopupMenu();p.setBackground(u.bg);p.setBorder(BorderFactory.createLineBorder(u.edge));
+        var p=new JPopupMenu();p.setOpaque(false);p.setBorder(null);
+        var menu=u.box();
         for(int i=0;i<sortNames.length;i++){
-            int n=i;var it=new JMenuItem((mode==i?"✓  ":"     ")+sortNames[i]);
-            it.setFont(Look.font(14,false));it.setBackground(u.bg);it.setForeground(u.fg);
-            it.addActionListener(e->{mode=n;sort.setText(sortNames[n]+(n==1?"  ↑":"  ↓"));refresh(true);});p.add(it);
+            int n=i;
+            var row=u.row(sortNames[i],"history","",null,i==mode,false,()->{
+                p.setVisible(false);mode=n;sort.setText(sortNames[n]+(n==1?"  ↑":"  ↓"));refresh(true);
+            });
+            row.setPreferredSize(new Dimension(192,36));u.add(menu,row,36);
         }
+        p.add(u.menuFrame(menu));
         p.show(sort,0,sort.getHeight());
     }
     void refresh(boolean reset){
@@ -101,9 +119,68 @@ final class Picker extends JPanel{
         if(mode==1)Collections.reverse(visible);
         if(mode==2)visible.sort(Comparator.comparing(Layouts.Item::title,Collator.getInstance(Locale.CHINA)));
         if(mode==3)visible.sort(Comparator.comparing(i->!stars.contains(i.title())));
-        if(visible.isEmpty()){var empty=u.label(rows,q.isEmpty()?"暂无云端布局":"没有匹配的布局",15,u.muted,92);empty.setHorizontalAlignment(0);}
+        matched.clear();
+        if(localAction!=null){
+            heading("云端布局",false);
+        }
+        if(visible.isEmpty())empty(!cloudStatus.isEmpty()?cloudStatus:q.isEmpty()?"暂无云端布局":"没有匹配的云端布局");
         for(var item:visible)u.add(rows,new Row(item),60);
+        if(localAction!=null){
+            for(String title:local)if(title.toLowerCase(Locale.ROOT).contains(q))matched.add(title);
+            if(mode==2)matched.sort(Collator.getInstance(Locale.CHINA));
+            if(mode==1)Collections.reverse(matched);
+            heading("本地布局",true);
+            if(matched.isEmpty())empty(q.isEmpty()?"暂无本地布局":"没有匹配的本地布局");
+            for(String title:matched)u.add(rows,localRow(title),46);
+        }
         rows.revalidate();rows.repaint();if(reset)scroll.getViewport().setViewPosition(new Point(0,0));
+    }
+    private void empty(String message){
+        var label=u.label(rows,message,13,u.muted,46);
+        label.setHorizontalAlignment(SwingConstants.CENTER);
+    }
+    private void heading(String text,boolean save){
+        var line=new JPanel(new BorderLayout());line.setOpaque(false);
+        var label=new JLabel("  "+text);
+        label.setFont(Look.font(13,true));label.setForeground(u.muted);line.add(label);
+        if(save){
+            line.setBorder(BorderFactory.createMatteBorder(1,0,0,0,u.edge));
+            var add=flat("＋ 保存到本地",()->localAction.accept("","save"));
+            add.setForeground(u.accent);line.add(add,BorderLayout.EAST);
+        }
+        u.add(rows,line,38);
+    }
+    private JPanel localRow(String title){
+        boolean active=current.isEmpty() && title.equals(localCurrent);
+        var row=new JPanel(new BorderLayout(6,0)){
+            protected void paintComponent(Graphics gr){
+                if(active){var g=Look.canvas(gr);g.setColor(u.color(0x232323,0x344567));g.fillRoundRect(0,1,getWidth(),getHeight()-2,12,12);g.dispose();}
+            }
+        };
+        row.setOpaque(false);
+        var open=flat(title,()->localAction.accept(title,"open"));
+        open.setHorizontalAlignment(SwingConstants.LEFT);
+        open.setBorder(BorderFactory.createEmptyBorder(0,41,0,6));
+        open.setForeground(active?Color.WHITE:u.fg);open.setFont(Look.font(16,active));
+        open.setToolTipText("打开本地布局「"+title+"」");
+        var remove=flat("",()->localAction.accept(title,"delete"));
+        remove.getAccessibleContext().setAccessibleName("删除本地布局「"+title+"」");
+        remove.setIcon(new Icon(){
+            public int getIconWidth(){return 34;}
+            public int getIconHeight(){return 18;}
+            public void paintIcon(Component c,Graphics gr,int x,int y){
+                var g=Look.canvas(gr);
+                g.translate(x+9,y);g.setColor(c.getForeground());trash(g);g.dispose();
+            }
+        });
+        remove.setToolTipText("仅删除本地布局「"+title+"」");
+        if(active)remove.setForeground(Color.WHITE);
+        row.add(open);row.add(remove,BorderLayout.EAST);
+        return row;
+    }
+    private static void trash(Graphics2D g){
+        g.drawLine(0,3,16,3);g.drawLine(5,0,11,0);g.drawRoundRect(2,5,12,13,3,3);
+        g.drawLine(6,8,6,15);g.drawLine(10,8,10,15);
     }
     final class Row extends JButton{
         final Layouts.Item item;
@@ -134,8 +211,7 @@ final class Picker extends JPanel{
             if(over||active){
                 if(hover>=w-42){g.setColor(active?new Color(255,255,255,45):u.edge);g.fillRoundRect(w-36,15,29,30,8,8);}
                 g.translate(w-30,21);g.setColor(active?ink:u.muted);
-                g.drawLine(0,3,16,3);g.drawLine(5,0,11,0);g.drawRoundRect(2,5,12,13,3,3);
-                g.drawLine(6,8,6,15);g.drawLine(10,8,10,15);
+                trash(g);
             }
             g.dispose();
         }

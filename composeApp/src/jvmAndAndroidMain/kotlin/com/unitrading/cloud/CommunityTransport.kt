@@ -16,7 +16,7 @@ internal object CommunityHttp : CommunityTransport {
     override fun post(op: String, session: String?, data: ByteArray): ByteArray {
         val con = URL("https://unitrading.online/ut/v1/$op").openConnection() as HttpURLConnection
         try {
-            val layout = op.startsWith("layout-")
+            val layout = op == "drawing-templates" || op.startsWith("layout-") || op.startsWith("pine-")
             con.instanceFollowRedirects = false
             con.requestMethod = "POST"
             con.connectTimeout = 9000
@@ -28,8 +28,8 @@ internal object CommunityHttp : CommunityTransport {
             con.setFixedLengthStreamingMode(data.size)
             con.outputStream.use { it.write(data) }
             val code = con.responseCode
-            if (code != 200 && !(op == "register" && code == 201)) throw CloudFailure(code)
-            val limit = if (layout) CloudArchive.LIMIT else 256
+            if (code != 200) throw CloudFailure(code)
+            val limit = if (layout || op == "devices") CloudArchive.LIMIT else 256
             require(con.contentLengthLong <= limit)
             con.inputStream.use { input ->
                 val sink = ByteArrayOutputStream()
@@ -46,25 +46,55 @@ internal object CommunityHttp : CommunityTransport {
     }
 }
 
-internal data class RemoteLayout(val title: String, val rev: String, val date: Long, val bytes: Int, val caption: String) {
+internal data class RemoteLayout(val title: String, val rev: String, val date: Long, val bytes: Int, val caption: String,
+    val code: String = "", val favorite: Boolean = false, val history: Int = 0) {
     val query get() = "?name=" + escape(title) + "&rev=" + rev
 }
+internal data class LayoutVersion(val rev: String, val date: Long, val bytes: Int)
+internal data class CommunityDevice(val id: String, val platform: String, val seen: Long, val current: Boolean)
+internal class ChangeRequired : IOException()
 
-/** Session is only kept by the Android ViewModel. No disk login or background requests. */
+/** The session lives in the Android ViewModel only. No persistent login or polling. */
 internal class CommunityClient(private val transport: CommunityTransport) {
-    private var session: String? = null
-    var user = ""
+    @Volatile private var session: String? = null
+    @Volatile private var epoch = 0L
+    val pine = com.unitrading.ui.CommunityPine({ if (session == null) null else epoch }) { expected, op, data ->
+        val key = session
+        if (key == null || epoch != expected) throw com.unitrading.ui.PineHttpError(401)
+        try { transport.post(op, key, data) }
+        catch (failure: CloudFailure) {
+            if (failure.status == 401 && session == key) clear()
+            throw com.unitrading.ui.PineHttpError(failure.status)
+        }
+    }
+    @Volatile var user = ""
         private set
+    fun sessionId() = if (session != null) epoch else null
+    val drawingTemplates = com.unitrading.chart.drawing.AccountDrawingTemplates(::sessionId) { expected, body ->
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val key = session
+            if (key == null || epoch != expected) throw com.unitrading.chart.drawing.TemplateFailure(401)
+            try { transport.post("drawing-templates",key,body) }
+            catch (failure: CloudFailure) {
+                if (failure.status == 401 && session == key && epoch == expected) clear()
+                throw com.unitrading.chart.drawing.TemplateFailure(failure.status)
+            }
+        }
+    }
     private val revision = Regex("[a-f0-9]{24}")
+    private val shareCode = Regex("[a-zA-Z0-9_-]{32}")
 
-    fun authenticate(name: String, password: String, register: Boolean) {
-        require(name.matches(Regex("[A-Za-z0-9_]{4,32}")) && password.isNotEmpty() && password.length <= 128)
-        val body = ("name=" + escape(name) + "&password=" + escape(password)).encodeToByteArray()
+    fun authenticate(name: String, password: String, register: Boolean = false, replacement: String? = null) {
+        require(!register && session == null)
+        require((name == "007" || name.matches(Regex("[A-Za-z0-9_]{4,32}"))) && password.length in 1..128)
+        val body = ("name=" + escape(name) + "&password=" + escape(password) + "&platform=android" +
+            (replacement?.let { "&new_password=" + escape(it) } ?: "")).encodeToByteArray()
         val response = try {
-            transport.post(if (register) "register" else "login", null, body).decodeToString()
+            transport.post(if (replacement == null) "login" else "activate", null, body).decodeToString()
         } finally { body.fill(0) }
-        if (register) return require(response == "CREATED")
+        if (response == "CHANGE_REQUIRED") throw ChangeRequired()
         require(response.matches(Regex("[A-Za-z0-9_-]{43}")))
+        epoch++
         session = response
         user = name
     }
@@ -73,20 +103,74 @@ internal class CommunityClient(private val transport: CommunityTransport) {
         clear()
         if (token != null) transport.post("logout", token, byteArrayOf())
     }
-    fun clear() { user = ""; session = null }
+    fun clear() { user = ""; session = null; epoch++ }
     private fun call(op: String, body: ByteArray = byteArrayOf()): ByteArray =
         transport.post("layout-$op", checkNotNull(session), body)
+    fun devices(): List<CommunityDevice> {
+        val data = transport.post("devices", checkNotNull(session), byteArrayOf()).decodeToString()
+        require(data.startsWith("UTD1\n"))
+        return data.drop(5).lines().filter { it.isNotBlank() }.map {
+            val f = it.split('\t')
+            require(f.size == 5 && revision.matches(f[0]) && f[4] in setOf("0","1"))
+            CommunityDevice(f[0], f[1], f[3].toLong(), f[4] == "1")
+        }.also { require(it.count { device -> device.current } == 1) }
+    }
+    fun revoke(device: CommunityDevice) {
+        require(!device.current && revision.matches(device.id))
+        check(transport.post("device-revoke", checkNotNull(session), "id=${device.id}".encodeToByteArray()).decodeToString() == "OK")
+    }
+    fun favorite(item: RemoteLayout): RemoteLayout {
+        val value = if (item.favorite) "0" else "1"
+        check(call("favorite" + item.query + "&on=" + value).decodeToString() == value)
+        return item.copy(favorite = !item.favorite)
+    }
+    fun share(item: RemoteLayout): RemoteLayout {
+        val enable = item.code.isEmpty()
+        val result = call((if (enable) "share" else "unshare") + item.query).decodeToString()
+        require(if (enable) shareCode.matches(result) else result == "OFF")
+        return item.copy(code = if (enable) result else "")
+    }
+    fun importShared(code: String): CloudArchive {
+        require(shareCode.matches(code))
+        return CloudArchive.decode(call("import",code.encodeToByteArray())).sharedChart()
+    }
+    fun history(item: RemoteLayout): List<LayoutVersion> {
+        val data = call("history" + item.query).decodeToString()
+        require(data.startsWith("UTH1\n"))
+        return data.drop(5).lines().filter { it.isNotBlank() }.map {
+            val f = it.split('\t')
+            require(f.size == 3 && revision.matches(f[0]))
+            LayoutVersion(f[0], f[1].toLong(), f[2].toInt())
+        }.also { require(it.size <= 3) }
+    }
+    fun restore(item: RemoteLayout, version: LayoutVersion) {
+        require(revision.matches(version.rev))
+        require(revision.matches(call("restore" + item.query + "&source=" + version.rev).decodeToString()))
+    }
+    fun change(item: RemoteLayout, dest: String, rename: Boolean): String {
+        require(dest.matches(CloudArchive.name) && dest != item.title)
+        return call((if (rename) "rename" else "copy") + item.query + "&dest=" + escape(dest))
+            .decodeToString().also { require(revision.matches(it)) }
+    }
+    fun delete(item: RemoteLayout) {
+        check(call("delete" + item.query).decodeToString() == "DELETED")
+    }
     fun list(): List<RemoteLayout> {
         val index = call("index").decodeToString(throwOnInvalidSequence = true)
         require(index.startsWith("UT4\n"))
         return index.drop(4).lineSequence().filter { it.isNotBlank() }.map {
             val f = it.split('\t')
             require(f[0].matches(CloudArchive.name) && f[1].matches(revision))
-            RemoteLayout(f[0], f[1], f[2].toLong(), f[3].toInt(), f.getOrNull(4).orEmpty().take(96))
+            RemoteLayout(f[0], f[1], f[2].toLong(), f[3].toInt(), f.getOrNull(4).orEmpty().take(96),
+                f.getOrNull(5).orEmpty().also { code -> require(code.isEmpty() || shareCode.matches(code)) },
+                f.getOrNull(6) == "1", f.getOrNull(7)?.toInt() ?: 0)
         }.take(21).toList().also { require(it.size <= 20 && it.distinctBy { r -> r.title }.size == it.size) }
     }
     fun download(item: RemoteLayout) = CloudArchive.decode(call("get" + item.query))
-    fun save(title: String, expected: String, archive: CloudArchive): String {
+    fun save(title: String, expected: String, archive: CloudArchive, generation: Long = epoch,
+             authorized: () -> Boolean = { true }): String {
+        val token = checkNotNull(session)
+        check(generation == epoch)
         require(title.matches(CloudArchive.name) && (expected.isEmpty() || revision.matches(expected)))
         val bytes = archive.encode()
         val item = RemoteLayout(title, expected, 0, bytes.size, "")
@@ -95,6 +179,8 @@ internal class CommunityClient(private val transport: CommunityTransport) {
         val caption = prefs.lastSymbols.values.firstOrNull()?.let {
             it + ", " + (if (seconds % 60 == 0) (seconds / 60).toString() else "${seconds}s")
         }.orEmpty()
-        return call("save" + item.query + "&v=3&caption=" + escape(caption), bytes).decodeToString().also { require(revision.matches(it)) }
+        check(authorized() && generation == epoch && token == session)
+        return transport.post("layout-save" + item.query + "&v=3&caption=" + escape(caption),token,bytes)
+            .decodeToString().also { check(generation == epoch && token == session); require(revision.matches(it)) }
     }
 }

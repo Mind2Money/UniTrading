@@ -21,7 +21,7 @@ import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.unitrading.ui.LocalizedText as Text
 
-internal enum class SettingsDetail { SHORTCUTS, RISK, LIMITS, BRACKETS, THEME, AXIS_COLORS, DIVIDER, TIME_ZONE, SESSION, ORDER_LAYOUT, CHART_CACHE, REPLAY_CACHE, GUIDES }
+internal enum class SettingsDetail { SHORTCUTS, RISK, LIMITS, BRACKETS, THEME, CANDLE_COLORS, AXIS_COLORS, DIVIDER, TIME_ZONE, SESSION, ORDER_LAYOUT, CHART_CACHE, REPLAY_CACHE, GUIDES }
 
 /** Escape, system back and the back arrow all return to the same scroll position. */
 internal class SettingsNavigation(private val onExit: (() -> Unit)? = null) {

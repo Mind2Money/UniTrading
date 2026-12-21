@@ -373,6 +373,12 @@ fun TradingChart(
     val layerScope = rememberCoroutineScope()
     val layerHandlerOwner = remember { Any() }
     val allIndicatorIds by rememberUpdatedState((chrome.allIndicators ?: indicators).map { it.id })
+    val moveIndicator: (String, Int) -> Unit = { id, delta ->
+        layerScope.launch {
+            objectLayers.moveBy(instrument.symbol, indicatorLayerKey(id), allIndicatorIds,
+                chrome.drawings?.drawings.orEmpty().map { it.id }, delta)
+        }
+    }
     DisposableEffect(chrome.drawings, objectLayers, instrument.symbol) {
         val controller = chrome.drawings
         val move: (String, Int) -> Unit = { id, delta ->
@@ -809,8 +815,10 @@ fun TradingChart(
             },
             additionalControls = {
                 if (phoneCloud != null) {
+                    DeviceMenuAnchor(phoneCloud,"main",{ phoneCloud.layouts("main") }) { open ->
                     ActionIcon(AppIcons.Folder, "布局设置", "chart-layout-settings", Modifier.size(40.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant, iconSize = 20.dp) { phoneCloud.layouts("main") }
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant, iconSize = 20.dp) { open() }
+                    }
                 }
             })
     }
@@ -895,7 +903,7 @@ fun TradingChart(
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 EmptyState("暂无行情", message, icon = com.unitrading.ui.AppIcons.Candlestick)
                 ChartIndicatorControls(configuredIndicators, emptyList(), 0, instrument, chrome, compact || chrome.tabletCompactAxis,
-                    timeframe, indicatorListCollapsed, 80.dp, Modifier.align(Alignment.TopStart).padding(8.dp), toggleIndicatorList)
+                    timeframe, indicatorListCollapsed, 80.dp, Modifier.align(Alignment.TopStart).padding(8.dp), moveIndicator, toggleIndicatorList)
             }
         } else {
             // The toolbar, legend and navigation float over the plot instead of taking their own banner above it.
@@ -1864,7 +1872,7 @@ fun TradingChart(
                                 .coerceIn(42.dp, if (smallPane) 80.dp else 220.dp)
                             ChartIndicatorControls(configuredIndicators, computedIndicators, range.first + readoutIndex,
                                 instrument, chrome, compact || chrome.tabletCompactAxis, timeframe, indicatorListCollapsed, listHeight,
-                                onToggle = toggleIndicatorList)
+                                onToggle = toggleIndicatorList, onLayer = moveIndicator)
                         }
                     }
                 }
@@ -1908,6 +1916,7 @@ fun TradingChart(
                 }
                 drawingLayer?.let { DrawingChartOverlays(it, instrument, compact && !chrome.tabletCompactAxis, chrome.showDrawingFavorites,
                     onObjects = { showObjectTree = true }, onPositionOrder = chrome.onDrawingPositionOrder, onAlert = chrome.onDrawingAlert,
+                    phone = chrome.phoneContextMenu,
                     showToolbarToggle = (compact && !chrome.tabletCompactAxis) || (chrome.tabletCompactAxis && chrome.showDrawingToolbarToggle)) }
                 if (showObjectTree && chrome.drawings != null) ChartObjectsDialog(instrument, chrome.drawings, chrome.allIndicators ?: indicators,
                     objectLayers, chrome.onIndicatorChanges, { showObjectTree = false }, phone = chrome.phoneContextMenu,

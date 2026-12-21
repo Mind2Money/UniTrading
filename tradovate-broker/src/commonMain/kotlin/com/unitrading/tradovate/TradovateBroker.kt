@@ -1529,7 +1529,7 @@ class TradovateBroker(
                 }
                 for (id in ids) withTimeoutOrNull(2_000) { runCatching {
                     socket.request("md/cancelChart", buildJsonObject { put("subscriptionId", id) },
-                        if (ApiDiagnostics.enabled) apiTag(true, "md/cancelChart", ApiSource.MATCH) else null)
+                        if (ApiDiagnostics.enabled || ApiRequestLog.enabled) apiTag(true, "md/cancelChart", ApiSource.MATCH) else null)
                     lock.withLock { retireHistoryLease(chartSubscriptionKey(id)) }
                 } }
             }
@@ -3078,9 +3078,9 @@ class TradovateBroker(
         origin: ApiSource = ApiSource.HISTORY, purpose: ChartPurpose = ChartPurpose.HISTORY, recovery: Boolean = false,
         demand: HistoryRead? = null): JsonObject {
         val diagnosticMeter = ApiDiagnostics.meter
-        val label = diagnosticMeter?.let { meter ->
-            apiTag(true, "md/getChart", origin, chart = body, purpose = purpose).also { meter.start(it, true) }
-        }
+        val label = if (diagnosticMeter != null || ApiRequestLog.enabled)
+            apiTag(true, "md/getChart", origin, chart = body, purpose = purpose).also { diagnosticMeter?.start(it, true) }
+        else null
         var attempts = if (recovery) 1 else 0
         fun nextTag() = label?.copy(retry = attempts++ > 0)
         val rank = priority ?: currentCoroutineContext()[HistoryRequestContext]?.priority ?: { 1 }
@@ -3090,7 +3090,7 @@ class TradovateBroker(
                 withContext(owner) { historyScheduler.acquire(range = isRange, priority = rank) }
                 else historyScheduler.acquire(range = isRange, priority = rank)
         } catch (cancel: CancellationException) {
-            if (label != null) diagnosticMeter.queued(label)
+            if (label != null) diagnosticMeter?.queued(label)
             throw cancel
         }
         val leases = listOfNotNull(lease)
@@ -3171,7 +3171,7 @@ class TradovateBroker(
         }
         return response
         } catch (error: Throwable) {
-            if (!sent && error is CancellationException && label != null) diagnosticMeter.queued(label)
+            if (!sent && error is CancellationException && label != null) diagnosticMeter?.queued(label)
             // An explicit server rejection creates no chart. Only an unknown outcome requires
             // closing the socket to ensure the unacknowledged subscription cannot outlive its slot.
             if (error is TradovateRemoteException && error.status != 0) rejected = true
@@ -3250,7 +3250,7 @@ class TradovateBroker(
                 for ((key, id) in pending) {
                     try {
                         socket.request("md/cancelChart", buildJsonObject { put("subscriptionId", id) },
-                            if (ApiDiagnostics.enabled) apiTag(true, "md/cancelChart", ApiSource.CHART_RETIRE) else null)
+                            if (ApiDiagnostics.enabled || ApiRequestLog.enabled) apiTag(true, "md/cancelChart", ApiSource.CHART_RETIRE) else null)
                         lock.withLock { pendingChartCancellations.remove(key); retireHistoryLease(key) }
                     } catch (cancel: CancellationException) { throw cancel }
                     catch (_: Exception) { /* Keep failed IDs for the next cleanup; attempt the other IDs too. */ }
@@ -3726,7 +3726,7 @@ class TradovateBroker(
             for ((key, id) in pending) {
                 try {
                     socket.request("md/cancelChart", buildJsonObject { put("subscriptionId", id) },
-                        if (ApiDiagnostics.enabled) apiTag(true, "md/cancelChart", ApiSource.CHART_CLEANUP, retry) else null)
+                        if (ApiDiagnostics.enabled || ApiRequestLog.enabled) apiTag(true, "md/cancelChart", ApiSource.CHART_CLEANUP, retry) else null)
                     lock.withLock { pendingChartCancellations.remove(key); retireHistoryLease(key) }
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { /* Stays pending. */ }
@@ -4279,7 +4279,8 @@ class TradovateBroker(
                 if (trace != null) trace.sent++
                 if (fee != null) feeCount(if (fee.endpoint == FeeEndpoint.ITEMS) FeeMetric.BatchRequests else FeeMetric.SingleRequests)
                 wire.dispatchRest(credentials.hosts, credentials.accessToken, method, path, body,
-                    meter, tag, diagnosticIdentity, apiBudget, sequence)
+                    meter, tag ?: if (ApiRequestLog.enabled) apiTag(false, path, source, retry) else null,
+                    diagnosticIdentity, apiBudget, sequence)
             }
         } catch (cancel: CancellationException) {
             if (!dispatched && tag != null) meter.queued(tag)

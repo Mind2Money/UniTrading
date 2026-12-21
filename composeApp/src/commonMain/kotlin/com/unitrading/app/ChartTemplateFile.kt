@@ -50,11 +50,11 @@ internal data class ChartTemplateFile(
         chartIndicatorListCollapsed = indicatorsCollapsed?.let { current.chartIndicatorListCollapsed + (chart to it) }
             ?: current.chartIndicatorListCollapsed - chart,
         indicatorPaneFractions = (current.indicatorPaneFractions - template.indicators.map { it.id }.toSet()) + paneHeights,
-        chartTimeZone = zone, tradingDayDivider = divider,
-        showChartWatermark = watermark, axisColors = axisColors, customSeconds = custom, favoriteSeconds = favorites,
+        customSeconds = custom, favoriteSeconds = favorites,
         chartStyles = current.chartStyles + (chart to style), chartSessions = current.chartSessions + (chart to session),
         chartRangeTicks = if (rangeTicks == null) current.chartRangeTicks - chart else current.chartRangeTicks + (chart to rangeTicks),
-    )
+    ).withDisplay(chartWorkspaceId(chart), LayoutDisplay(watermark, zone, divider, axisColors,
+        theme.withIndependentCandleParts().colors.filterKeys { it in candleKeys }))
 
     fun encode(): ByteArray {
         validate()
@@ -89,11 +89,13 @@ class ChartTransfer internal constructor(
 ) {
     internal suspend fun export(template: ChartTemplate): ByteArray = withContext(Dispatchers.Default) {
         val p = runtime.chartPreferences.preferences.value
+        val display = p.displayFor(chartWorkspaceId(chart))
         val ticks = p.chartRangeTicks[chart].takeIf { rangeAvailable }
-        ChartTemplateFile(FORMAT, VERSION, template, runtime.theme.settings.value, p.styleForChart(chart),
-            p.chartTimeZone, if (ticks == null) p.sessionForChart(chart) else ChartSession.ELECTRONIC, timeframe.seconds,
-            p.favorites.map { it.seconds }, p.custom.map { it.seconds }, p.showChartWatermark,
-            p.tradingDayDivider, p.axisColors,
+        val theme = runtime.theme.settings.value
+        ChartTemplateFile(FORMAT, VERSION, template, theme.copy(colors = theme.colors + display.candleColors), p.styleForChart(chart),
+            display.chartTimeZone, if (ticks == null) p.sessionForChart(chart) else ChartSession.ELECTRONIC, timeframe.seconds,
+            p.favorites.map { it.seconds }, p.custom.map { it.seconds }, display.showChartWatermark,
+            display.tradingDayDivider, display.axisColors,
             paneHeights = p.indicatorPaneFractions.filterKeys { key -> template.indicators.any { it.id == key } },
             legendCollapsed = p.chartLegendCollapsed[chart] ?: p.legendCollapsed,
             indicatorsCollapsed = p.chartIndicatorListCollapsed[chart], showHistory = runtime.chartPreferences.historyVisible.value,

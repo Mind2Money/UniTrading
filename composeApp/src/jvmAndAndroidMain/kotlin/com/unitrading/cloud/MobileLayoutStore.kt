@@ -40,20 +40,7 @@ internal class MobileLayoutStore(private val disk: SnapshotStore) : SnapshotStor
         check(disk.read(journal) == null)
     }
 
-    @Synchronized fun capture(flags: Int): Map<String,String> {
-        var remaining = CloudArchive.MAX
-        return buildMap {
-            for (key in disk.keys()) {
-                val file = "$key.json"
-                if (!CloudArchive.allowed(file, flags)) continue
-                require(size < 2000 && (disk.sizeBytes(key) ?: 0) <= remaining)
-                val text = requireNotNull(disk.read(key))
-                remaining -= text.encodeToByteArray().size
-                require(remaining >= 0)
-                put(file, text)
-            }
-        }
-    }
+    @Synchronized fun capture(flags: Int) = captureLayouts(disk,flags)
 
     @Synchronized fun install(flags: Int, before: Map<String,String>, after: Map<String,String>, reload: () -> Unit) {
         require(CloudArchive.PREF in after && after.keys.all { CloudArchive.allowed(it, flags) })
@@ -80,3 +67,18 @@ internal class MobileLayoutStore(private val disk: SnapshotStore) : SnapshotStor
         check(disk.read(journal) == null)
     }
 }
+
+internal fun captureLayouts(disk: SnapshotStore, flags: Int): Map<String,String> {
+        var remaining = CloudArchive.MAX
+        return buildMap {
+            for (key in disk.keys()) {
+                val file = "$key.json"
+                if (!CloudArchive.allowed(file, flags)) continue
+                require(size < 2000 && (disk.sizeBytes(key) ?: 0) <= remaining)
+                val text = requireNotNull(disk.read(key))
+                remaining -= text.encodeToByteArray().size
+                require(remaining >= 0)
+                put(file, text)
+            }
+        }
+    }

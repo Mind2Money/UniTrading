@@ -64,7 +64,9 @@ internal fun tradovateRequestUrl(hosts: TradovateHosts, path: String): String {
 internal suspend fun TradovateWire.dispatchRest(hosts: TradovateHosts, token: String, method: String, path: String,
     body: JsonObject?, meter: ApiMeter?, tag: Tag?, owner: Any, budget: ApiBudget? = null,
     sequence: Long? = null): JsonElement {
-    val attempt = if (meter != null && tag != null) Attempt(meter, tag, owner, "$method $path", body) else null
+    val label = tag ?: if (ApiRequestLog.enabled) apiTag(false, path) else null
+    val attempt = if (label != null && (meter != null || ApiRequestLog.enabled))
+        Attempt(meter, label, owner, "$method $path", body, budget) else null
     var routePenalty = false
     try {
         val result = if (this is KtorTradovateWire) measuredRequest(hosts, token, method, path, body, attempt) { status, data ->

@@ -100,9 +100,9 @@ internal class TradovateSocket(
     private suspend fun rawRequest(route: String, body: String, params: JsonObject? = null, tag: Tag? = null,
         work: BudgetWork = BudgetWork.REQUIRED, owner: Job? = null): JsonObject {
         val meter = ApiDiagnostics.meter
-        val label = meter?.let { tag ?: apiTag(true, route, chart = params) }
+        val label = if (meter != null || ApiRequestLog.enabled) tag ?: apiTag(true, route, chart = params) else null
         // getChart is counted before the scheduler. Explicit cleanup tags are ordinary logical calls.
-        if (label != null && (tag == null || route != "md/getChart" && !label.retry)) meter.start(label, true)
+        if (label != null && (tag == null || route != "md/getChart" && !label.retry)) meter?.start(label, true)
         val observation = label?.let { MutableStateFlow<Attempt?>(null) }
         val waiter = CompletableDeferred<JsonObject>()
         val id = try {
@@ -113,7 +113,7 @@ internal class TradovateSocket(
                 sequence
             }
         } catch (cancel: CancellationException) {
-            if (label != null) meter.queued(label)
+            if (label != null) meter?.queued(label)
             throw cancel
         }
         return try {
@@ -129,7 +129,7 @@ internal class TradovateSocket(
                     }
                     sent[id] = Sent(name, number)
                 }
-                if (observation != null) observation.value = Attempt(meter, label, identity, route, params)
+                if (observation != null) observation.value = Attempt(meter, label, identity, route, params, manager)
                 currentCoroutineContext()[HistoryTrace]?.sent(route)
                 wire.send("$route\n$id\n\n$body")
             }
@@ -154,7 +154,7 @@ internal class TradovateSocket(
             }
             data
         } catch (error: Throwable) {
-            if (label != null && observation?.value == null && error is CancellationException) meter.queued(label)
+            if (label != null && observation?.value == null && error is CancellationException) meter?.queued(label)
             observation?.value?.failure(error)
             throw error
         } finally {

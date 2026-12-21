@@ -7,7 +7,8 @@ with tempfile.TemporaryDirectory() as d:
  c=s.app.test_client()
  def account(name):
     form={'name':name,'password':'test-layout-123'}
-    c.post('/ut/v1/register',data=form)
+    s.invite_many([(name,'temporary-example')])
+    assert c.post('/ut/v1/activate',data=dict(form,password='temporary-example',new_password=form['password'])).status_code==200
     return {'Authorization':'Bearer '+c.post('/ut/v1/login',data=form).text}
  a,b=account("alpha"),account("bravo")
  def post(op,user=a,data=b'',status=200):

@@ -43,7 +43,7 @@ internal data class WorkspaceTabData(val id: String, val symbol: String, val pri
 
 internal data class DesktopTitleTabs(
     val tabs: List<WorkspaceTabData>, val selected: String, val canDetach: Boolean, val touchSized: Boolean, val canAdd: Boolean = true,
-    val guideAnchors: GuideAnchors? = null, val replaySymbol: String? = null,
+    val guideAnchors: GuideAnchors? = null, val replaySymbol: String? = null, val launcher: WorkspaceLauncher? = null,
 )
 
 /** Publishes data to the native title row; its actions always point to the current workspace. */
@@ -124,7 +124,7 @@ internal fun WorkspaceTabStrip(
     onReorder: (List<String>) -> Unit,
     modifier: Modifier = Modifier, canDetach: Boolean = true, touchSized: Boolean = false,
     onAdd: (() -> Unit)? = null, canAdd: Boolean = true, titleBarStyle: Boolean = false,
-    guideAnchors: GuideAnchors? = null, replaySymbol: String? = null,
+    guideAnchors: GuideAnchors? = null, replaySymbol: String? = null, launcher: WorkspaceLauncher? = null,
 ) {
     val language = LocalLanguage.current
     val detach by rememberUpdatedState(onDetach)
@@ -267,10 +267,8 @@ internal fun WorkspaceTabStrip(
                 }
             }
         }
-        if (onAdd != null) IconButton(onClick = onAdd, enabled = canAdd,
-            modifier = Modifier.size(if (touchSized) 40.dp else 32.dp).testTag("chart-new-workspace")) {
-            Icon(AppIcons.Add, "新建窗口", Modifier.size(20.dp))
-        }
+        if (onAdd != null) WorkspaceAddButton(Modifier.size(if (touchSized) 40.dp else 32.dp)
+            .testTag("chart-new-workspace"), canAdd, launcher, onAdd)
     }
 }
 

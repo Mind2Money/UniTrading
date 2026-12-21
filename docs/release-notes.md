@@ -2,6 +2,27 @@
 
 ## 简体中文
 
+- Windows 和 Android 直接进入「布局设置」。「打开布局」分组显示云端与本地布局，未登录也能使用本地布局。手机读取云端列表时仍可浏览本地布局。标签页隐藏布局名称，重启、重连和切换券商仍保留原关联。
+- 桌面价格轴设置按原尺寸的 90% 显示，手机和平板尺寸不变。
+- 绘图模板支持 Windows 和 Android 同一社区账号独立同步。旧模板保留在本机，可以逐个上传。命名模板不随布局分享。请先升级社区服务。
+- Windows 导出 Tradovate API 日志时直接保存到用户目录的 UniTrading/Logs 文件夹，完成后显示完整路径。
+- 应用布局时保留相同数据源仍在使用的 K 线和报价订阅。切换数据源或退出图表时释放订阅。
+- 本地保存不上传。登录社区并主动开启云端自动保存后，首次确认同步，之后每 30 分钟检查变更并同步。
+- Windows 布局子菜单和确认框统一样式。新建空白标签无需确认。
+- 「指标 → 社区指标」支持浏览、检查、添加、公开发布和撤回 Pine 指标。发布前需要本机编译通过，其他社区用户可查看源码。需要配套升级社区服务。
+
+- 「图表显示」可单独设置 K 线实体、边框和影线颜色。图表时区、标签与线条、水印、交易日分割线和 K 线颜色按布局保存，随云布局同步。复制布局后保持未命名。
+- 指标操作栏增加层级菜单，和对象树共用排序。桌面端导出 API 日志时，等点击回调结束后再打开系统文件窗口。
+
+- Windows 标签栏「+」支持新建空白布局、复制当前布局、打开云布局和从本地模板新建图表。已打开的云布局直接切换到原标签或独立窗口。标签和图表工具栏显示布局名称。
+- 从「+」打开模板时，价格轴设置只作用于新标签。新建云布局标签保留其他图表、当前主题和本机自选列表。
+
+- Windows 的布局设置菜单沿用布局和交易时段菜单的圆角样式，浅色、深色和滚动列表均适用。
+- 桌面端可从「设置 → 其他 → 导出 Tradovate API 日志」保存脱敏请求明细、接口汇总和分钟统计。仅保留本次启动以来最近 20,000 条发送记录。
+
+- Windows 和 Android 使用同一社区账号、云布局、收藏和分享码。管理员预建账号，首次登录改密，可退出其他社区设备。布局可恢复最近三个旧版本，需要同步升级社区服务端。
+- 统一开关外观，缩小手机长按图表、订单线和绘图菜单的行距。
+
 - Tradovate 断线重连失败后，底部 API 百分比仍按最近一小时滚动更新，不额外请求券商。
 - 平台与子账户菜单分开选择和编辑操作。平仓确认框对齐持仓与挂单数量，多账户列表可滚动，操作按钮保留在底部。
 - 价格轴设置、绘图右键菜单、对象树和图表模板沿用图表右键菜单配色。用勾选标记替代整行蓝色底纹，简化图标和分隔线。
@@ -84,6 +105,27 @@
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- Windows and Android open Layout settings directly. Open layout groups cloud and local layouts. Local layouts remain available when signed out or while the phone loads the cloud list. Tabs hide layout names and keep their associations across restarts, reconnects and broker changes.
+- The desktop price scale menu uses 90% of its previous size. Phone and tablet sizes are unchanged.
+- Sync named drawing templates across Windows and Android using your community account. Upload existing local templates individually. Layout sharing excludes the template library. Update the community service first.
+- Windows now saves redacted Tradovate API logs in UniTrading/Logs under your home directory and displays the full path.
+- Keep shared chart and quote subscriptions active across layout imports. Release them on feed changes and screen exit.
+- Local saves stay on the device. Signed-in users can opt into cloud autosave. After the first confirmed upload, changes sync every 30 minutes.
+- Windows layout controls and confirmations share one style. Blank tabs open without a prompt.
+- Browse, check, add, publish and withdraw public Pine indicators under Community indicators. Publishing requires local compilation and makes source visible to fellow members. Update the community service to enable this feature.
+
+- Chart display now includes candle body, border and wick colors. Each cloud layout carries its time zone, label and line styles, watermark, trading day dividers and candle colors. Duplicate tabs start unnamed.
+- Indicator rows offer the same layer controls as the object tree. Desktop API log export opens the system file dialog after the click handler returns.
+
+- The Windows tab bar's + menu can start a blank chart, duplicate the current layout, open a cloud layout, or apply a local template in a new tab. Already open cloud layouts bring their tab or detached window forward. Tabs and the chart toolbar show the layout name.
+- Templates opened with + keep their price axis settings in the new tab. Opening a cloud layout this way preserves other charts, the local theme and the watchlist.
+
+- On Windows, Layout Settings now uses the rounded menu style of the layout and session selectors in both themes, including when the list scrolls.
+- Desktop users can export redacted Tradovate request details, endpoint totals and per-minute counts from Settings → Other. The log covers the latest 20,000 attempts since launch.
+
+- Windows and Android share community sign-in, layouts, favorites and share codes. Admin-provisioned users change their temporary password on first sign-in. Manage community sessions and restore the last three layout revisions. Update the community service alongside the clients.
+- Switches use a consistent appearance. Phone chart, order-line and drawing context menus have tighter spacing.
 
 - The Tradovate API percentage keeps rolling over the last hour after reconnect attempts fail, with no additional broker requests.
 - Account menus separate switching from renaming. The flatten confirmation aligns position and order counts and keeps the actions visible while scrolling.

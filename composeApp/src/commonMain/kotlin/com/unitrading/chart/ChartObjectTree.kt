@@ -222,24 +222,30 @@ private fun ObjectRow(
         if (selected) Icon(AppIcons.Check, null, Modifier.size(16.dp), tint = colors.Ink)
         if (onLock != null) ActionIcon(if (locked) AppIcons.Lock else AppIcons.LockOpen, if (locked) "解锁" else "锁定",
             "$tag-lock-$id", size, tint = if (locked) colors.Ink else colors.Muted, iconSize = 18.dp, onClick = onLock)
-        Box {
-            var open by remember { mutableStateOf(false) }
-            ActionIcon(AppIcons.Layers, "层级", "object-layer-menu-$layerKey", size, tint = colors.Muted, iconSize = 18.dp) { open = true }
-            ChartToolMenu(open, { open = false }, "层级", AppIcons.Layers, Modifier.widthIn(min = 196.dp)) {
-                @Composable fun item(label: String, id: String, icon: ImageVector, delta: Int) {
-                    ChartToolItem(text = { Text(label) }, leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
-                        modifier = Modifier.testTag("object-layer-$id-$layerKey"), onClick = { open = false; onMove(delta) })
-                }
-                item("置于顶层", "front", DrawingIcons.LayerFront, Int.MAX_VALUE)
-                item("上移一层", "forward", DrawingIcons.LayerForward, 1)
-                item("下移一层", "backward", DrawingIcons.LayerBackward, -1)
-                item("置于底层", "back", DrawingIcons.LayerBack, Int.MIN_VALUE)
-            }
-        }
+        LayerAction("object-layer", layerKey, size, onMove)
         ActionIcon(if (visible) AppIcons.Visibility else AppIcons.VisibilityOff, if (visible) "隐藏" else "显示",
             "$tag-visibility-$id", size, enabled = editable, iconSize = 19.dp, tint = if (visible) colors.Muted else colors.Accent,
             onClick = onVisibility)
         ActionIcon(AppIcons.Delete, "删除", "$tag-delete-$id", size, enabled = editable && !locked,
             tint = colors.Muted.copy(alpha = if (editable && !locked) .8f else .26f), iconSize = 19.dp, onClick = onDelete)
+    }
+}
+
+@Composable
+internal fun LayerAction(prefix: String, layerKey: String, size: Modifier, onMove: (Int) -> Unit) {
+    val colors = TradingColors
+    Box {
+        var open by remember { mutableStateOf(false) }
+        ActionIcon(AppIcons.Layers, "层级", "$prefix-menu-$layerKey", size, tint = colors.Muted, iconSize = 18.dp) { open = true }
+        ChartToolMenu(open, { open = false }, "层级", AppIcons.Layers, Modifier.widthIn(min = 196.dp)) {
+            @Composable fun item(label: String, id: String, icon: ImageVector, delta: Int) {
+                ChartToolItem(text = { Text(label) }, leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
+                    modifier = Modifier.testTag("$prefix-$id-$layerKey"), onClick = { open = false; onMove(delta) })
+            }
+            item("置于顶层", "front", DrawingIcons.LayerFront, Int.MAX_VALUE)
+            item("上移一层", "forward", DrawingIcons.LayerForward, 1)
+            item("下移一层", "backward", DrawingIcons.LayerBackward, -1)
+            item("置于底层", "back", DrawingIcons.LayerBack, Int.MIN_VALUE)
+        }
     }
 }

@@ -23,6 +23,7 @@ import com.unitrading.app.WindowBounds
 internal interface PanelWindowHost {
     /** True when the global pointer was released over the main window's tab strip. */
     fun canDockAtPointer(): Boolean = false
+    fun focusChart(id: String): Boolean = false
     @Composable
     fun Window(id: String, title: String, bounds: WindowBounds?, size: DpSize, onBounds: (WindowBounds) -> Unit, onClose: () -> Unit, content: @Composable () -> Unit)
 

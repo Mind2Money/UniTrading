@@ -180,6 +180,7 @@ internal class ApiBudget(
     private var nextNotice = 0L
     private var noticeUntil = 0L
     private var lastWire = 0L
+    internal val journalGroup by lazy { ApiRequestLog.newGroup() }
     private var serial = 0L
     private var alerts = 0L
     private var limits = 0L
