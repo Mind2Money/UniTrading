@@ -136,6 +136,7 @@ internal fun SettingsPage(
     val scheme = MaterialTheme.colorScheme
     val theme by runtime.theme.settings.collectAsState()
     val chartPreferences by runtime.chartPreferences.preferences.collectAsState()
+    val historyVisible by runtime.chartPreferences.historyVisible.collectAsState()
     val appearance = chartPreferences.displayFor(workspace)
     val marketTime = if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null
     val tradingPreferences by runtime.tradingPreferences.preferences.collectAsState()
@@ -239,6 +240,17 @@ internal fun SettingsPage(
             trailingContent = { CompactSwitch(appearance.showChartWatermark, onCheckedChange = null) },
             modifier = Modifier.toggleable(appearance.showChartWatermark, role = Role.Switch,
                 onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.updateDisplay(workspace) { it.copy(showChartWatermark = value) } } }).testTag("settings-chart-watermark"),)
+        PreferenceRow(
+            headlineContent = { Text("历史成交标记") },
+            supportingContent = { Text("在图表上显示历史成交的买卖位置和连线") },
+            leadingContent = { Icon(AppIcons.History, contentDescription = null) },
+            trailingContent = { CompactSwitch(historyVisible, onCheckedChange = null) },
+            modifier = Modifier.toggleable(historyVisible, role = Role.Switch, onValueChange = { visible ->
+                val controller = runtime.chartPreferences
+                controller.selectHistoryVisible(visible)
+                preferenceScope.launch { controller.saveHistoryVisibility() }
+            }).testTag("settings-chart-history"),
+        )
         val divider = appearance.tradingDayDivider
         SettingsRow("交易日分割线", if (divider.visible) "${divider.line.pattern.label} · ${divider.color}" else "已关闭",
             AppIcons.Calendar, "settings-trading-day-divider", { navigation.detail = SettingsDetail.DIVIDER }, navigates = true)

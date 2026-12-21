@@ -927,11 +927,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             if (catalog.instruments.any { it.symbol == target.symbol }) showSymbol(target.symbol) else restoring = target.symbol
             timeframe = target.timeframe
         }
-        fun setRangesFor(ids: Collection<String>, ticks: Int?) {
+        fun setRangesFor(ids: Collection<String>, ticks: Int?, rememberChoice: Boolean = false) {
             if (rangeFeed == null || ids.isEmpty()) return
             val targets = ids.toSet()
             scope.launch {
-                if (!runtime.chartPreferences.setRangeTicksFor(targets, ticks)) showNotice("无法保存图表周期，请重试", attention = true)
+                if (!runtime.chartPreferences.setRangeTicksFor(targets, ticks, rememberChoice)) showNotice("无法保存图表周期，请重试", attention = true)
             }
         }
         fun intervalTargets(chartId: String): List<String> {
@@ -966,10 +966,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     if (activeChart == chartId && !accountOperationPending()) {
                         val targets = intervalTargets(chartId)
                         updateSplitSlots(targets) { it.copy(timeframe = timeframe) }
-                        setRangesFor(targets, ticks)
+                        setRangesFor(targets, ticks, rememberChoice = true)
                     }
                 },
-                onDiagnostics = { showRangeDiagnostics = true }),
+                onDiagnostics = { showRangeDiagnostics = true },
+                custom = chartPreferences.customRangeTicks,
+                onRemove = { ticks -> scope.launch {
+                    if (!runtime.chartPreferences.forgetCustomRange(ticks)) showNotice("无法保存图表周期，请重试", attention = true)
+                } }),
         )
         // When the last docked workspace leaves, prepare its replacement before moving the original.
         fun openChart(replacing: String? = null, duplicate: String? = null,
@@ -1801,7 +1805,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val shownCharts = parkedCharts + (workingChart to ChartSlot(workingChart, symbol, timeframe))
                 val activeAlerts = activeChartAlerts(runtime.alerts)
                 val layerStates = remember(plugin) { mutableMapOf<String, ChartLayerState>() }
-                fun layersFor(id: String) = layerStates.getOrPut(id) { ChartLayerState(historyVisible) }
+                fun layersFor(id: String) = layerStates.getOrPut(id) { ChartLayerState() }
                 // A normal desktop/tablet window has one alerts entry on its right rail.
                 // Keep the toolbar shortcut in windows without that rail.
                 fun hasAlertRail(workspace: String) = desktop && desktopStyle && !chartFullscreen && workspace !in detachedWorkspaces
@@ -2049,7 +2053,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             ordering = compact && orderOnChart && orderOpen, drawings = drawings, showDrawingFavorites = active && !shared, views = runtime.chartViews,
                             chartViewId = if (chartId == MAIN_CHART) null
                                 else "$chartId:${chartPreferences.drawingLayoutEpochs[chartWorkspace] ?: 0L}",
-                            showHistory = if (!shared || chartId == MAIN_CHART) historyVisible else null, onShowHistory = { visible ->
+                            showHistory = historyVisible, onShowHistory = { visible ->
                                 runtime.chartPreferences.selectHistoryVisible(visible)
                                 scope.launch { runtime.chartPreferences.saveHistoryVisibility() }
                             },
@@ -2233,13 +2237,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         listOf(
                             ChartToggle("仓位", currentLayers.showPositions) { currentLayers.showPositions = !currentLayers.showPositions },
                             ChartToggle("挂单", currentLayers.showOrders) { currentLayers.showOrders = !currentLayers.showOrders },
-                            ChartToggle("历史", currentLayers.showHistory) {
-                                currentLayers.showHistory = !currentLayers.showHistory
-                                if (target == MAIN_CHART) {
-                                    runtime.chartPreferences.selectHistoryVisible(currentLayers.showHistory)
-                                    scope.launch { runtime.chartPreferences.saveHistoryVisibility() }
-                                }
-                            },
                             ChartToggle("数据表", currentLayers.showData) { currentLayers.showData = !currentLayers.showData },
                         ) + listOfNotNull(if (!desktop && domSupported) ChartToggle("DOM 盘口", showDom) { showDom = !showDom } else null),
                         ChartToggle(if (indicatorSettings.indicators.isEmpty()) "指标" else "指标 ${indicatorSettings.indicators.size}",

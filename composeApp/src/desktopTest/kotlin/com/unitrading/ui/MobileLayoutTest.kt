@@ -107,18 +107,25 @@ class MobileLayoutTest {
     }
 
     @Test fun historyToggleSurvivesLeavingAndReturningToChart() = phoneTest {
-        render()
-        compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-        compose.onNodeWithTag("layer-2").performClick()
+        render(platform = ChartPlatform.ANDROID)
         assertFalse(runtime.chartPreferences.historyVisible.value)
-        compose.onAllNodes(isRoot()).onLast().performKeyInput { pressKey(Key.Escape) }
+        compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
+        compose.onNodeWithTag("layer-2").assertExists()
+        compose.onNodeWithText("历史").assertDoesNotExist()
+        compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
+        compose.onNodeWithTag("layer-2").assertDoesNotExist()
+        compose.onNodeWithTag("nav-3").performClick().assertIsSelected()
+        val toggle = compose.onNodeWithTag("settings-chart-history")
+        toggle.performScrollTo().assertIsOff().performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.showHistory }
+        assertTrue(ChartPreferencesController(store).historyVisible.value)
         for (tab in listOf("nav-4", "nav-0", "nav-3")) {
             compose.onNodeWithTag(tab).performClick()
             compose.onNodeWithTag("nav-1").performClick()
-            compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-            compose.onNode(hasTestTag("layer-2") and hasAnyDescendant(hasContentDescription("已显示")), useUnmergedTree = true).assertDoesNotExist()
-            compose.onAllNodes(isRoot()).onLast().performKeyInput { pressKey(Key.Escape) }
+            assertTrue(runtime.chartPreferences.historyVisible.value)
         }
+        compose.onNodeWithTag("nav-3").performClick()
+        toggle.performScrollTo().assertIsOn().performClick()
         compose.waitUntil(timeoutMillis = 5_000) { !runtime.chartPreferences.preferences.value.showHistory }
         assertFalse(ChartPreferencesController(store).historyVisible.value)
     }
@@ -434,10 +441,10 @@ class MobileLayoutTest {
         compose.onNodeWithTag("close-order").performClick()
         assertEquals(zoomed, viewport())
         compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-        compose.onNodeWithTag("layer-3").performClick()
+        compose.onNodeWithTag("layer-2").performClick()
         // Layer choices keep the popup open; dismiss it before interacting with the sheet.
         compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-        compose.onNodeWithTag("layer-3").assertDoesNotExist()
+        compose.onNodeWithTag("layer-2").assertDoesNotExist()
         compose.onNodeWithTag("ohlc-table").assertExists()
         compose.onNodeWithTag("open-order").performClick()
         compose.onNodeWithTag("minimize-order").performClick()
@@ -445,10 +452,10 @@ class MobileLayoutTest {
         compose.onNodeWithTag("close-order").performClick()
         compose.onNodeWithTag("ohlc-table").assertExists()
         compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-        compose.onNodeWithTag("layer-3").performClick()
+        compose.onNodeWithTag("layer-2").performClick()
         // Layer choices keep the popup open; dismiss it before interacting with the sheet.
         compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-        compose.onNodeWithTag("layer-3").assertDoesNotExist()
+        compose.onNodeWithTag("layer-2").assertDoesNotExist()
         assertEquals(zoomed, viewport())
     }
 
@@ -465,7 +472,7 @@ class MobileLayoutTest {
         compose.onNodeWithTag("indicator-section-pine").assertExists()
         compose.onNodeWithTag("close-indicator-picker").performClick()
         compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-        compose.onNodeWithTag("layer-3").performClick()
+        compose.onNodeWithTag("layer-2").performClick()
         compose.onNodeWithTag("ohlc-table").assertExists()
         compose.onNodeWithTag("chart-toolbar").assertExists()
     }

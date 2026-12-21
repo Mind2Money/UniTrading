@@ -115,6 +115,20 @@ internal fun visibleReplayHistoryError(message: String?): String? = message?.spl
 private data class ReplayOrderIntent(val instrument: Instrument, val regular: Boolean, val side: Side, val kind: OrderKind,
     val price: Long?, val quantity: Long, val stop: Long?, val target: Long?)
 private data class ReplayLineIntent(val instrument: Instrument, val regular: Boolean, val action: LineAction)
+/** Each slot has independent, temporary state. Only the script library is shared. */
+internal class ReplayIndicatorPanes(private val library: IndicatorLibrary, initial: List<IndicatorConfig>) {
+    private val seed = IndicatorSettings(initial.toList()).also { it.validate() }
+    internal class Pane(val indicators: IndicatorController, val layers: ChartObjectLayers)
+    private val panes = mutableMapOf<String, Pane>()
+
+    fun forSlot(id: String): Pane = panes.getOrPut(id) {
+        val controller = IndicatorController(MemorySnapshotStore(), library)
+        // Use the immutable input snapshot, never another pane's edited stack.
+        controller.settings.value = seed.copy(indicators = seed.indicators.toList())
+        Pane(controller, ChartObjectLayers(MemorySnapshotStore()))
+    }
+}
+
 private val replayChartIds = List(ChartPreferences.MAX_WORKSPACE_PANES, ::splitChartId)
 @Composable
 internal fun ReplayPrompt(
@@ -381,13 +395,20 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     val foldedIndicatorLists = remember { mutableStateMapOf<String, Boolean>() }
     var showHistory by remember { mutableStateOf(true) }
     val localIndicatorLibrary = indicatorLibrary ?: remember { IndicatorLibrary(MemorySnapshotStore()) }
-    val indicatorController = remember(localIndicatorLibrary) { IndicatorController(MemorySnapshotStore(), localIndicatorLibrary) }
+    val panes = remember(localIndicatorLibrary) { ReplayIndicatorPanes(localIndicatorLibrary, input.indicators) }
+    var indicatorTarget by remember { mutableStateOf(activeChart) }
+    fun openPaneIndicators(id: String) {
+        activeChart = id
+        indicatorTarget = id
+        editingIndicator = null
+        showIndicators = true
+    }
+    val activePane = panes.forSlot(activeChart)
+    val indicatorController = activePane.indicators
     val indicatorLibrarySettings by localIndicatorLibrary.settings.collectAsState()
     val pineLibraries = indicatorLibrarySettings.pineLibraries
-    val objectLayers = remember { ChartObjectLayers(MemorySnapshotStore()) }
-    val indicatorSettings by indicatorController.settings.collectAsState()
+    val indicatorSettings by key(activeChart) { indicatorController.settings.collectAsState() }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(indicatorController) { indicatorController.apply(IndicatorSettings(input.indicators)) }
     // Every split chart owns its local drawings. Layout drawings are shared only inside this replay;
     // global drawings use the same on-device library as the main workspace.
     val replayLibraries = remember(drawingDefaults, globalDrawings) {
@@ -402,7 +423,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             .also { it.bind(seriesFor(id).instrument.symbol) }
     }
     val drawings = drawingsFor(activeChart)
-    remember(indicatorController, drawings, objectLayers) { ChartUndoCoordinator(indicatorController, drawings, objectLayers, scope) }.scope = scope
+    val undoBySlot = remember(panes) { mutableMapOf<String, Pair<ChartDrawings, ChartUndoCoordinator>>() }
     fun clockTime() = landed ?: playhead ?: startTime
     fun visibleUntil() = landed ?: playhead?.plus(sourceFrame.millis) ?: startTime
     val beforeStart = playhead == null
@@ -1303,8 +1324,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 } else if (started) { playing = false; switchTo = sym } else changeSymbol(sym)
                             }
                         }, chartFrame, { changeFrame(activeChart, it) }, intervals.copy(range = null), emptyList(), ChartToggle("指标 ${indicatorSettings.indicators.size}", true) {
-                            editingIndicator = null
-                            showIndicators = true
+                            openPaneIndicators(activeChart)
                         },
                             Modifier.weight(1f), additionalControls = {
                                 AssistChip(onClick = { showHistory = !showHistory }, modifier = Modifier.testTag("replay-history-toggle"),
@@ -1347,6 +1367,13 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             ChartPaneSynchronization(link, id, sync)
                         } else null
                         val cellDrawings = drawingsFor(id)
+                        val pane = panes.forSlot(id)
+                        val cellController = pane.indicators
+                        val cellSettings by key(cellController) { cellController.settings.collectAsState() }
+                        LaunchedEffect(cellController) { cellController.restorePine() }
+                        if (undoBySlot[id]?.first !== cellDrawings) {
+                            undoBySlot[id] = cellDrawings to ChartUndoCoordinator(cellController, cellDrawings, pane.layers, scope)
+                        }
                         val cellRegular = isRegular(id)
                         val electronic = !cellRegular && frame.seconds in Timeframe.HOUR until Timeframe.DAY &&
                             historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(instrument.symbol)
@@ -1526,18 +1553,21 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     activeChart = id
                                     openDraft(instrument, draftFor(instrument).withSide(side, ticketInstrument(instrument), quoteFor(instrument, cellRegular)))
                                 },
-                                modifier = Modifier.fillMaxSize(), indicators = if (cellDrawings.hideIndicators) emptyList() else indicatorSettings.indicators,
+                                onIndicators = { openPaneIndicators(id) },
+                                modifier = Modifier.fillMaxSize(), indicators = if (cellDrawings.hideIndicators) emptyList() else cellSettings.indicators,
                                 chrome = ChartChrome(drawings = cellDrawings, showDrawingFavorites = false, synchronization = synchronization,
                                     priceAxis = priceAxis, onPriceAxis = { priceAxis = it }, sharedToolbar = true, showHistory = showHistory,
-                                    allIndicators = indicatorSettings.indicators,
-                                    onIndicatorChanges = { configs -> scope.launch { indicatorController.apply(IndicatorSettings(configs)) } },
+                                    onShowHistory = { showHistory = it },
+                                    allIndicators = cellSettings.indicators,
+                                    onIndicatorChanges = { configs -> scope.launch { cellController.apply(IndicatorSettings(configs)) } },
                                     indicatorListCollapsed = foldedIndicatorLists[id],
                                     onIndicatorListCollapsed = { foldedIndicatorLists[id] = it },
                                     onIndicatorVisibility = { indicator -> scope.launch {
-                                        indicatorController.update { items -> items.map { if (it.id == indicator) it.copy(visible = !it.visible) else it } }
+                                        cellController.update { items -> items.map { if (it.id == indicator) it.copy(visible = !it.visible) else it } }
                                     } },
                                     onEditIndicator = { indicator, title ->
                                         activeChart = id
+                                        indicatorTarget = id
                                         editingIndicator = indicator to title
                                         initialPineAnchors = emptyList()
                                         showIndicators = true
@@ -1549,9 +1579,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     } },
                                     onCancelPineInputAnchor = pineInputPick?.takeIf { it.chartId == id }?.let { pick -> { pineInputPick = null; pick.cancel() } },
                                     onDeleteIndicator = { indicator -> scope.launch {
-                                        indicatorController.update { items -> items.filterNot { it.id == indicator } }
+                                        cellController.update { items -> items.filterNot { it.id == indicator } }
                                     } },
-                                    objectLayers = objectLayers,
+                                    objectLayers = pane.layers,
                                     onDrawingPositionOrder = { drawing -> activeChart = id; orderFromDrawing(instrument, cellRegular, drawing) },
                                     onOpenOrderAt = { price ->
                                         activeChart = id
@@ -1816,18 +1846,19 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             }
         }
     } }
-    if (showIndicators) {
+    if (showIndicators) key(indicatorTarget) {
+        val targetController = panes.forSlot(indicatorTarget).indicators
         val edit = editingIndicator
         PhonePanelScale(phone, .86f) {
-            if (edit == null) IndicatorPickerDialog(indicatorController, localIndicatorLibrary,
+            if (edit == null) IndicatorPickerDialog(targetController, localIndicatorLibrary,
                 onConfirmPine = { config, anchors ->
                     initialPineAnchors = anchors
                     editingIndicator = config.id to config.indicatorTitle()
                 }) { showIndicators = false }
-            else IndicatorSettingsDialog(indicatorController, edit.first, edit.second, pineLibraries,
+            else IndicatorSettingsDialog(targetController, edit.first, edit.second, pineLibraries,
                 pickingAnchor = pineInputPick != null,
                 initialAnchors = initialPineAnchors,
-                onPickAnchor = { anchor, apply -> pineInputPick = PineInputPick(activeChart, anchor, apply) }) {
+                onPickAnchor = { anchor, apply -> pineInputPick = PineInputPick(indicatorTarget, anchor, apply) }) {
                 showIndicators = false
                 editingIndicator = null
                 pineInputPick = null

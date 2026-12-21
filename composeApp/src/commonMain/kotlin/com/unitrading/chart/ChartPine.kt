@@ -50,6 +50,8 @@ import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToLong
 
+internal const val PHONE_PINE_BARS = 2_000
+
 internal data class ChartPineRun(val result: PineResult? = null, val error: String? = null,
     val candles: List<Candle> = emptyList(), val requests: Set<Timeframe> = emptySet(),
     val crossRequests: Set<Pair<String, Timeframe>> = emptySet())
@@ -64,7 +66,7 @@ internal val LocalChartPineState = staticCompositionLocalOf<ChartPineState?> { n
 /** An open chart owns these workers even when another workspace is on screen. */
 internal class ChartPineState(private val scope: CoroutineScope) {
     data class Context(val source: Any, val instrument: Instrument, val frame: Timeframe, val foreground: Int,
-        val background: Int, val replay: String?, val regular: Boolean, val electronic: Boolean)
+        val background: Int, val replay: String?, val regular: Boolean, val electronic: Boolean, val phone: Boolean = false)
     data class Script(val id: String, val source: String, val inputs: Map<String, String>, val libraries: Map<String, String>)
     data class Worker(val historyLimit: Int = 0, val footprint: Boolean = false, val run: ChartPineRun? = null, val owner: Job? = null)
     data class Snapshot(val context: Context? = null, val workers: Map<Script, Worker> = emptyMap())
@@ -129,7 +131,8 @@ internal class ChartPineState(private val scope: CoroutineScope) {
             pineWorkers.execute {
                 val script = pineCompileCache.compile(definition.source, definition.libraries)
                 PineRealtimeSession(script, context.instrument, context.frame, context.foreground, context.background,
-                    definition.inputs, checkCancelled = { job.ensureActive() })
+                    definition.inputs, checkCancelled = { job.ensureActive() },
+                    chartBarCap = if (context.phone) PHONE_PINE_BARS else Int.MAX_VALUE)
             }
         } catch (error: PineException) {
             publish(Worker(run = ChartPineRun(error = error.message)))
@@ -147,7 +150,8 @@ internal class ChartPineState(private val scope: CoroutineScope) {
                     val security = PineSecurityContext(input.feeds, context.regular, context.electronic, context.replay != null, input.clock,
                         input.replayPartialFrames, input.unavailable, instruments = input.crossInstruments,
                         crossFeeds = input.crossFeeds, crossUnavailable = input.crossUnavailable, footprintTape = input.tape,
-                        targetCache = targetCache, replayCrossPartialFrames = input.replayCrossPartialFrames)
+                        targetCache = targetCache, replayCrossPartialFrames = input.replayCrossPartialFrames,
+                        chartBarCap = if (context.phone) PHONE_PINE_BARS else Int.MAX_VALUE)
                     fun outcome(result: PineResult? = null, message: String? = null) =
                         ChartPineRun(result, message, session.evaluatedBars, security.requested.toSet(), security.crossRequested.toSet())
                     try {
@@ -184,8 +188,9 @@ internal fun rememberChartPine(
     libraries: Map<String, String> = emptyMap(),
     replayCrossPartialFrames: Set<Pair<String, Timeframe>> = emptySet(),
     chartContext: PineChartContext = PineChartContext.wholeFeed(candles),
+    phone: Boolean = false,
 ): Map<String, ChartPineRun> {
-    val context = ChartPineState.Context(marketDataSource, instrument, timeframe, chartForeground, chartBackground, sessionKey, regular, electronic)
+    val context = ChartPineState.Context(marketDataSource, instrument, timeframe, chartForeground, chartBackground, sessionKey, regular, electronic, phone)
     val scripts = remember(settings, libraries) { settings.filter { it.kind == IndicatorKind.PINE }.map { config ->
         val source = config.pineSource ?: DEFAULT_PINE_SOURCE
         ChartPineState.Script(config.id, source, config.pineInputs, libraries.takeIf { source.contains("import") }.orEmpty())

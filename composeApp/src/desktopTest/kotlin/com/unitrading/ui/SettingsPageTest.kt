@@ -343,7 +343,7 @@ class SettingsPageTest {
         noPresets()
     }
 
-    @Test fun tradeSoundsSwitchStartsOnSaysItIsAJokeAndSilencesFillsWhileOff() {
+    @Test fun tradeSoundsSwitchStartsOffSaysItIsAJokeAndSilencesFillsWhileOff() {
         val played = mutableListOf<String>()
         val runtime = render(soundPlayer = object : TradeSoundPlayer { override suspend fun play(resourcePath: String) { played.add(resourcePath) } })
         val plugin = runtime.registry.plugins.first()
@@ -351,7 +351,13 @@ class SettingsPageTest {
         val spec = plugin.instruments.first()
         fun buy(id: String) = runBlocking { assertTrue(session.placeOrder(id, OrderRequest(spec.symbol, Side.BUY, OrderKind.MARKET, spec.minLotsHundredths, null)).accepted) }
         compose.onNodeWithTag("nav-3").performClick()
-        compose.onNodeWithTag("settings-trade-sounds").performScrollTo().assertIsOn().assertTextContains("搞笑功能", substring = true)
+        compose.onNodeWithTag("settings-trade-sounds").performScrollTo().assertIsOff().assertTextContains("搞笑功能", substring = true)
+        buy("sounds-default-off")
+        compose.waitForIdle()
+        assertTrue(played.isEmpty())
+        compose.onNodeWithTag("settings-trade-sounds").performClick()
+        compose.waitUntil(5_000) { runtime.tradingPreferences.preferences.value.tradeSounds }
+        compose.onNodeWithTag("settings-trade-sounds").assertIsOn()
         buy("sounds-on")
         compose.waitUntil(5_000) { played.size == 1 }
         compose.onNodeWithTag("settings-trade-sounds").performClick()

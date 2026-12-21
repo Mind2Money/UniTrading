@@ -1265,7 +1265,7 @@ SL 盈亏|SL P/L
 已开启|Enabled
 已开启“跳过交易确认|Skip confirmation is on
 已开启键盘下单|Trading hotkeys enabled
-已恢复交易确认、关闭键盘下单并打开成交音效|Restored confirmations, disabled hotkeys and enabled fill sounds
+已恢复交易确认、关闭键盘下单和成交音效|Restored confirmations and disabled trading hotkeys and fill sounds
 已恢复初始默认|Defaults restored
 已成交|Filled
 已打开的图表将重新加载|Open charts will reload
@@ -1856,6 +1856,11 @@ SL 盈亏|SL P/L
 显示价格标签|Show price labels
 显示北京时间|Beijing time
 显示历史交易|Show past trades
+历史成交标记|Trade execution markers
+在图表上显示历史成交的买卖位置和连线|Show past executions and trade lines on charts
+全部周期|All intervals
+收藏周期|Favorite intervals
+点击星标，将周期加入滚轮|Star an interval to add it to the wheel
 显示密码|Show password
 显示层级比例|Level ratios
 显示已暂停|Display paused

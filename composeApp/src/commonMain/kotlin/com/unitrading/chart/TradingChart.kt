@@ -184,7 +184,7 @@ fun TradingChart(
     val localLayers = remember { ChartLayerState() }
     val layerState = chrome.layerState ?: localLayers
     var localShowHistory by layerState::showHistory
-    val showHistory = if (chrome.layerState != null) localShowHistory else chrome.showHistory ?: localShowHistory
+    val showHistory = chrome.showHistory ?: localShowHistory
     var showPositions by layerState::showPositions
     var showOrders by layerState::showOrders
     var showData by layerState::showData
@@ -355,7 +355,7 @@ fun TradingChart(
         chrome.pineWarmup, chrome.onPineWarmupRequest, chrome.pineFootprintTape, chrome.onPineFootprintRequest,
         chrome.pineLibraries, chrome.pineReplayCrossPartialFrames,
         PineChartContext(if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) PineChartType.HEIKIN_ASHI else PineChartType.STANDARD,
-            visible.firstOrNull()?.timeMs, visible.lastOrNull()?.timeMs)) else {
+            visible.firstOrNull()?.timeMs, visible.lastOrNull()?.timeMs), phone = chrome.phoneContextMenu) else {
         val state = LocalChartPineState.current
         SideEffect { state?.clear() }
         emptyMap()
@@ -794,9 +794,6 @@ fun TradingChart(
     val layers = listOf(
         ChartToggle("仓位", showPositions) { showPositions = !showPositions },
         ChartToggle("挂单", showOrders) { showOrders = !showOrders },
-        ChartToggle("历史", showHistory) {
-            setHistory(!showHistory)
-        },
         ChartToggle("数据表", showData) { showData = !showData },
     ) + listOfNotNull(chrome.onDomToggle?.let { toggle -> ChartToggle("DOM 盘口", chrome.domVisible, toggle) })
     val indicatorToggle = onIndicators?.let { open -> ChartToggle(if (indicators.isEmpty()) "指标" else "指标 ${indicators.size}", indicators.any { it.visible }, open) }
@@ -1954,7 +1951,7 @@ fun TradingChart(
  * rejected (VerifyError on Android); [ChartOrderActions] groups the order-line callbacks for the same reason.
  */
 @androidx.compose.runtime.Stable
-class ChartLayerState(initialHistory: Boolean = true) {
+class ChartLayerState(initialHistory: Boolean = false) {
     var showPositions by mutableStateOf(true)
     var showOrders by mutableStateOf(true)
     var showHistory by mutableStateOf(initialHistory)

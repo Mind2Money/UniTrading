@@ -140,15 +140,17 @@ class TradingPreferencesTest {
         val controller = TradingPreferencesController(store)
         assertFalse(controller.preferences.value.skipConfirmation)
         assertFalse(controller.preferences.value.keyboardTrading)
-        assertTrue(controller.preferences.value.tradeSounds)
+        assertFalse(controller.preferences.value.tradeSounds)
         assertNotNull(controller.error.value)
     }
 
-    @Test fun tradeSoundsStartOnAndSwitchingThemOffSurvivesRestart() = runTest {
+    @Test fun tradeSoundsRequireOptInAndBothChoicesSurviveRestart() = runTest {
         val store = MemorySnapshotStore().apply { write(TradingPreferencesController.KEY, """{"skipConfirmation":true,"keyboardTrading":true}""") }
         val controller = TradingPreferencesController(store)
-        assertTrue(TradingPreferences().tradeSounds)
-        assertTrue(controller.preferences.value.tradeSounds, "settings saved before the switch existed keep the sounds")
+        assertFalse(TradingPreferences().tradeSounds)
+        assertFalse(controller.preferences.value.tradeSounds, "a missing preference keeps fills silent")
+        assertTrue(controller.setTradeSounds(true))
+        assertTrue(TradingPreferencesController(store).preferences.value.tradeSounds)
         assertNull(controller.error.value)
         assertTrue(controller.setTradeSounds(false))
         val expected = TradingPreferences(skipConfirmation = true, keyboardTrading = true, tradeSounds = false)

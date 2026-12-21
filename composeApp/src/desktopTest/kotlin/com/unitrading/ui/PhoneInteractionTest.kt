@@ -19,7 +19,7 @@ import kotlin.test.*
 class PhoneInteractionTest {
     @Test fun bothSelectorsRollAcrossTheSeamInEitherDirection() =
         runDesktopComposeUiTest(width = 380, height = 690) {
-            val frames = Timeframe.presets
+            val frames = Timeframe.defaultFavorites
             val styles = ChartStyle.entries
             val changes = mutableListOf<String>()
             setContent {

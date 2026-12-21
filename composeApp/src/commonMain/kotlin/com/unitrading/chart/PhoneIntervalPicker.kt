@@ -1,6 +1,7 @@
 package com.unitrading.chart
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -28,17 +29,21 @@ import com.unitrading.ui.render
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** A direct swipe previews on top of the chart. A tap opens the same wheel for
- * hands that cannot swipe far enough above the original toolbar location. */
+/** Swiping cycles favorites only. The full list remains reachable even with no favorites. */
+internal fun phoneFavoritePeriods(favorites: List<Timeframe>) = favorites.distinct().sortedBy { it.seconds }
+
 @Composable
 internal fun PhoneIntervalPicker(
     current: Timeframe, rangeTicks: Int?, options: IntervalOptions, choose: (Timeframe) -> Unit,
 ) = key(current, rangeTicks) {
-    val entries = remember(options.custom, options.favorites, current) {
+    val entries = remember(options.favorites) { phoneFavoritePeriods(options.favorites) }
+    val allPeriods = remember(options.custom, options.favorites, current) {
         (Timeframe.presets + options.custom + options.favorites + current).distinct().sortedBy { it.seconds }
     }
     var custom by remember { mutableStateOf(false) }
-    val initial = entries.indexOf(current)
+    val index = entries.indexOf(current)
+    val insertion = if (index < 0) entries.count { it.seconds < current.seconds } else null
+    val initial = insertion?.mod(entries.size.coerceAtLeast(1)) ?: index
     val colors = TradingColors
     val language = LocalLanguage.current
     if (custom) Dialog({ custom = false }, DialogProperties(usePlatformDefaultWidth = false)) {
@@ -55,11 +60,21 @@ internal fun PhoneIntervalPicker(
         }
     }
     val scheme = MaterialTheme.colorScheme
+    val favorite: @Composable (Timeframe) -> Unit = { frame ->
+        val starred = frame in entries
+        ActionIcon(if (starred) AppIcons.Star else AppIcons.StarBorder,
+            if (starred) "取消收藏 ${frame.label}" else "收藏 ${frame.label}",
+            "interval-favorite-${frame.id}", Modifier.size(40.dp),
+            tint = if (starred) colors.Accent else colors.Muted, iconSize = 18.dp) {
+            options.onToggleFavorite(frame)
+        }
+    }
     PhoneChartWheel(entries, initial, "phone-interval-wheel", { it.label },
         LocalLanguage.current.render("选择图表周期"),
         Modifier.fillMaxHeight().widthIn(min = 56.dp).background(scheme.secondaryContainer),
         choose = { if (rangeTicks != null || it != current) choose(it) },
         panel = { wheel, dismiss ->
+            var browse by remember { mutableStateOf(entries.isEmpty() || current !in entries) }
             Column(Modifier.width(268.dp).padding(vertical = 6.dp).testTag("phone-period-panel"),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -83,31 +98,51 @@ internal fun PhoneIntervalPicker(
                     }
                 }
                 HorizontalDivider(color = colors.Border)
-                wheel()
+                if (entries.isEmpty()) {
+                    Text("点击星标，将周期加入滚轮", Modifier.padding(8.dp),
+                        style = MaterialTheme.typography.labelMedium, color = colors.Muted)
+                } else {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                        for (all in listOf(false, true)) {
+                            TextButton({ browse = all }, Modifier.weight(1f)
+                                .testTag(if (all) "phone-period-all" else "phone-period-stars")) {
+                                Text(if (all) "全部周期" else "收藏周期",
+                                    color = if (browse == all) colors.Accent else colors.Muted)
+                            }
+                        }
+                    }
+                }
+                if (browse || entries.isEmpty()) {
+                    Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())
+                        .testTag("phone-period-list")) {
+                        for (frame in allPeriods) {
+                            Row(Modifier.fillMaxWidth().heightIn(min = 42.dp)
+                                .clickable { dismiss(); if (frame != current || rangeTicks != null) choose(frame) }
+                                .padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(frame.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                                    color = if (frame == current) colors.Accent else colors.Ink)
+                                favorite(frame)
+                            }
+                        }
+                    }
+                } else wheel()
             }
         },
-        accessory = { frame ->
-            val starred = frame in options.favorites
-            ActionIcon(if (starred) AppIcons.Star else AppIcons.StarBorder,
-                if (starred) "取消收藏 ${frame.label}" else "收藏 ${frame.label}",
-                "interval-favorite-${frame.id}", Modifier.size(40.dp),
-                tint = if (starred) colors.Accent else colors.Muted, iconSize = 18.dp) {
-                options.onToggleFavorite(frame)
-            }
-        }) { position ->
+        accessory = favorite, insertion = insertion) { position ->
         val cursor = position ?: initial.toFloat()
         val nearest = cursor.roundToInt()
         val style = MaterialTheme.typography.labelMedium
         // Keep the touch target fixed while passing longer labels.
         Text(rangeTicks?.let { "${it}r" } ?: current.shortLabel, Modifier.padding(horizontal = 10.dp), style = style, maxLines = 1,
             color = if (position == null) scheme.onSecondaryContainer else Color.Transparent)
-        if (position == null) {
+        if (position == null && entries.isNotEmpty()) {
             Icon(AppIcons.ExpandLess, null, Modifier.align(Alignment.TopCenter).offset(y = (-2).dp).size(12.dp)
                 .testTag("period-roll-up"), tint = scheme.onSecondaryContainer.copy(alpha = .72f))
             Icon(AppIcons.ExpandMore, null, Modifier.align(Alignment.BottomCenter).offset(y = 2.dp).size(12.dp)
                 .testTag("period-roll-down"), tint = scheme.onSecondaryContainer.copy(alpha = .72f))
-        } else {
-            for (i in nearest - 1..nearest + 1) {
+        } else if (position != null && entries.isNotEmpty()) {
+            val first = if (entries.size > 2 || (entries.size == 2 && cursor < nearest)) nearest - 1 else nearest
+            for (i in first until first + minOf(3, entries.size)) {
                 Text(entries[i.mod(entries.size)].shortLabel, Modifier.graphicsLayer {
                     translationY = (i - cursor) * 17.dp.toPx()
                     alpha = (1f - .72f * abs(i - cursor)).coerceIn(0f, 1f)

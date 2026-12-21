@@ -151,7 +151,7 @@ data class ChartPreferences(
     /** The desktop chart is locked: the mouse wheel moves it through time instead of zooming. */
     val chartLocked: Boolean = false,
     /** Whether historical fills and trade markers are shown on charts. */
-    val showHistory: Boolean = true,
+    val showHistory: Boolean = false,
     val priceAxis: PriceAxisSettings = PriceAxisSettings(),
     val showChartWatermark: Boolean = true,
     val chartTimeZone: ChartTimeZone = ChartTimeZone.SHANGHAI,
@@ -162,6 +162,8 @@ data class ChartPreferences(
     val chartStyles: Map<String, ChartStyle> = emptyMap(),
     /** Price increment count for each chart currently displaying a Range series. */
     val chartRangeTicks: Map<String, Int> = emptyMap(),
+    /** Explicitly added intervals are local to this device, independent of the active workspace. */
+    val customRangeTicks: List<Int> = emptyList(),
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
     val axisColors: AxisColors = AxisColors(),
     val workspaceSync: Map<String, ChartSyncSettings> = emptyMap(),
@@ -215,6 +217,9 @@ data class ChartPreferences(
         require(chartRangeTicks.size <= maxWorkspaceCharts && chartRangeTicks.all { (key, ticks) ->
             key.isNotBlank() && key.length <= 64 && ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS
         }) { "Range 设置无效" }
+        require(customRangeTicks.size <= com.unitrading.broker.MAX_RANGE_TICKS &&
+            customRangeTicks.distinct().size == customRangeTicks.size &&
+            customRangeTicks.all { it in 1..com.unitrading.broker.MAX_RANGE_TICKS }) { "Range 设置无效" }
         require((favoriteLengths + customLengths + listOfNotNull(lastLength)).all { it in 1..Timeframe.MAX_SECONDS }) { "周期超出范围" }
         require(favoriteLengths.distinct() == favoriteLengths && customLengths.distinct() == customLengths) { "周期重复" }
         require(favoriteLengths.size <= MAX_FAVORITES) { "收藏周期最多 $MAX_FAVORITES 个" }
@@ -260,6 +265,7 @@ data class ChartPreferences(
 
     companion object {
         const val MAX_FAVORITES = 12
+        val RANGE_PRESETS = listOf(10, 50, 100, 200, 1000)
         /** Each chart holds a live subscription at the broker, and brokers cap those. */
         const val MAX_EXTRA_CHARTS = 8
         const val MAX_WORKSPACE_PANES = 8
@@ -384,7 +390,12 @@ class ChartPreferencesController(private val store: SnapshotStore) {
 
     suspend fun setRangeTicksFor(chartId: String, ticks: Int?): Boolean = setRangeTicksFor(setOf(chartId), ticks)
 
-    suspend fun setRangeTicksFor(chartIds: Set<String>, ticks: Int?): Boolean = saveMutex.withLock {
+    suspend fun forgetCustomRange(ticks: Int): Boolean = saveMutex.withLock {
+        val current = preferences.value
+        ticks !in current.customRangeTicks || persist(current.copy(customRangeTicks = current.customRangeTicks - ticks))
+    }
+
+    suspend fun setRangeTicksFor(chartIds: Set<String>, ticks: Int?, rememberChoice: Boolean = false): Boolean = saveMutex.withLock {
         require(chartIds.all { it.isNotBlank() && it.length <= 64 })
         require(ticks == null || ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS)
         val current = preferences.value
@@ -392,8 +403,11 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         // Setting or leaving Range must not bring back an RTH value inherited from an older layout.
         val useElectronic = if (ticks != null) chartIds else chartIds.intersect(current.chartRangeTicks.keys)
         val sessions = current.chartSessions + useElectronic.associateWith { ChartSession.ELECTRONIC }
-        (next == current.chartRangeTicks && sessions == current.chartSessions) ||
-            persist(current.copy(chartRangeTicks = next, chartSessions = sessions))
+        val saved = current.customRangeTicks
+        val choices = if (rememberChoice && ticks != null && ticks !in ChartPreferences.RANGE_PRESETS && ticks !in saved)
+            (saved + ticks).sorted() else saved
+        (next == current.chartRangeTicks && sessions == current.chartSessions && choices == saved) ||
+            persist(current.copy(chartRangeTicks = next, chartSessions = sessions, customRangeTicks = choices))
     }
 
     suspend fun updateDisplay(id: String, change: (LayoutDisplay) -> LayoutDisplay): Boolean = saveMutex.withLock {

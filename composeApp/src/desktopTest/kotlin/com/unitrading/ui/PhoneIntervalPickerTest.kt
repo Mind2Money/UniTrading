@@ -24,6 +24,7 @@ import kotlin.test.assertTrue
 class PhoneIntervalPickerTest {
     private fun phone(
         range: Int? = null, custom: List<Timeframe> = emptyList(),
+        favorites: List<Timeframe> = Timeframe.defaultFavorites,
         assertions: ComposeUiTest.(List<Timeframe>) -> Unit,
     ) = runDesktopComposeUiTest(width = 360, height = 700) {
         val changes = mutableListOf<Timeframe>()
@@ -32,7 +33,7 @@ class PhoneIntervalPickerTest {
                 var frame by remember { mutableStateOf(Timeframe.M5) }
                 var ticks by remember { mutableStateOf(range) }
                 var saved by remember { mutableStateOf(custom) }
-                var stars by remember { mutableStateOf(Timeframe.defaultFavorites) }
+                var stars by remember { mutableStateOf(favorites) }
                 Box(Modifier.requiredSize(360.dp, 700.dp).padding(top = 96.dp)) {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                         Spacer(Modifier.width(88.dp))
@@ -62,7 +63,7 @@ class PhoneIntervalPickerTest {
         assertTrue(button.left >= symbol.right && button.center.y in symbol.top..symbol.bottom)
         val interval = hasAnyAncestor(hasTestTag("interval-menu"))
         onNode(interval and hasText("5m")).assertExists()
-        chip.performTouchInput { down(center); moveBy(Offset(0f, -44f)) }
+        chip.performTouchInput { down(center); moveBy(Offset(0f, -22f)) }
         onNodeWithTag("phone-interval-wheel").assertIsDisplayed()
         chip.performTouchInput { up() }
         onNodeWithTag("phone-interval-wheel").assertDoesNotExist()
@@ -73,16 +74,16 @@ class PhoneIntervalPickerTest {
         val chip = onNodeWithTag("interval-menu")
         chip.performTouchInput {
             down(center)
-            repeat(44) { moveBy(Offset(0f, -1f)) }
+            repeat(22) { moveBy(Offset(0f, -1f)) }
         }
         onNodeWithTag("phone-interval-wheel").assertIsDisplayed()
-        onNodeWithTag("phone-interval-wheel-${Timeframe.presets.indexOf(Timeframe.M15)}").assertIsSelected()
+        onNodeWithTag("phone-interval-wheel-${Timeframe.defaultFavorites.indexOf(Timeframe.M15)}").assertIsSelected()
         assertTrue(changes.isEmpty())
         chip.performTouchInput { up() }
         waitForIdle()
         assertEquals(listOf(Timeframe.M15), changes)
         onNodeWithTag("phone-interval-wheel").assertDoesNotExist()
-        chip.performTouchInput { down(center); moveBy(Offset(0f, 44f)); up() }
+        chip.performTouchInput { down(center); moveBy(Offset(0f, 22f)); up() }
         waitForIdle()
         assertEquals(listOf(Timeframe.M15, Timeframe.M5), changes)
     }
@@ -95,7 +96,7 @@ class PhoneIntervalPickerTest {
         chip.performTouchInput { down(1, center); up(1); up(0) }
         waitForIdle()
         onNodeWithTag("phone-interval-wheel").assertDoesNotExist()
-        chip.performTouchInput { down(center); moveBy(Offset(0f, 44f)); moveBy(Offset(0f, -44f)); up() }
+        chip.performTouchInput { down(center); moveBy(Offset(0f, 22f)); moveBy(Offset(0f, -22f)); up() }
         waitForIdle()
         onNodeWithTag("phone-interval-wheel").assertDoesNotExist()
         val initial = chip.fetchSemanticsNode().boundsInRoot.left
@@ -113,8 +114,11 @@ class PhoneIntervalPickerTest {
             onNodeWithTag("phone-interval-more").assertDoesNotExist()
             onNodeWithTag("interval-custom-count").assertDoesNotExist()
             onNodeWithTag("interval-group-range").assertDoesNotExist()
-            onNodeWithText("7分钟").assertIsDisplayed()
-            onNodeWithText("10分钟").performClick()
+            onNodeWithText("7分钟").assertDoesNotExist()
+            onNodeWithText("10分钟").assertDoesNotExist()
+            onNodeWithTag("phone-period-all").performClick()
+            onNodeWithText("7分钟").performScrollTo().assertIsDisplayed()
+            onNodeWithText("10分钟").performScrollTo().performClick()
             waitForIdle()
             assertEquals(listOf(Timeframe.ofMinutes(10)), changes)
             onNodeWithTag("phone-interval-wheel").assertDoesNotExist()
@@ -124,9 +128,10 @@ class PhoneIntervalPickerTest {
         val chip = onNodeWithTag("interval-menu")
         chip.performClick()
         val frame = Timeframe.ofMinutes(10)
-        onNodeWithTag("interval-favorite-${frame.id}").performClick()
+        onNodeWithTag("phone-period-all").performClick()
+        onNodeWithTag("interval-favorite-${frame.id}").performScrollTo().performClick()
         onNodeWithTag("phone-quick-${frame.id}").assertExists()
-        onNodeWithTag("interval-favorite-${frame.id}").performClick()
+        onNodeWithTag("interval-favorite-${frame.id}").performScrollTo().performClick()
         onNodeWithTag("phone-quick-${frame.id}").assertDoesNotExist()
         assertTrue(changes.isEmpty())
         onNodeWithTag("phone-period-custom").performClick()
@@ -136,11 +141,40 @@ class PhoneIntervalPickerTest {
         assertEquals(listOf(custom), changes)
         chip.performClick()
         onNodeWithTag("interval-group-range").assertDoesNotExist()
-        onNodeWithTag("interval-favorite-${custom.id}").performClick()
-        onNodeWithText("5分钟").performClick()
+        onNodeWithTag("interval-favorite-${custom.id}").performScrollTo().performClick()
+        onNodeWithText("5分钟").performScrollTo().performClick()
         chip.performClick()
-        onNodeWithTag("phone-quick-${custom.id}").performClick()
+        onNodeWithTag("phone-quick-${custom.id}").performScrollTo().performClick()
         assertEquals(listOf(custom,Timeframe.M5,custom), changes)
+    }
+
+    @Test fun swipingFromAnUnstarredFrameUsesAdjacentFavorites() =
+        phone(favorites = listOf(Timeframe.M15, Timeframe.M1)) { changes ->
+            val chip = onNodeWithTag("interval-menu")
+            chip.performTouchInput { down(center); moveBy(Offset(0f, -22f)); up() }
+            waitForIdle()
+            assertEquals(listOf(Timeframe.M15), changes)
+            chip.performClick()
+            onNodeWithTag("phone-period-all").performClick()
+            onNodeWithText("5分钟").performScrollTo().performClick()
+            chip.performTouchInput { down(center); moveBy(Offset(0f, 22f)); up() }
+            waitForIdle()
+            assertEquals(listOf(Timeframe.M15, Timeframe.M5, Timeframe.M1), changes)
+        }
+
+    @Test fun emptyFavoritesDoNotFallBackToPresets() = phone(favorites = emptyList()) { changes ->
+        val chip = onNodeWithTag("interval-menu")
+        chip.performTouchInput { down(center); moveBy(Offset(0f, -44f)); up() }
+        waitForIdle()
+        assertTrue(changes.isEmpty())
+        onNodeWithTag("phone-interval-wheel").assertDoesNotExist()
+        chip.performClick()
+        onNodeWithTag("phone-period-list").assertIsDisplayed()
+        onNodeWithTag("interval-favorite-${Timeframe.M15.id}").performScrollTo().performClick()
+        onNodeWithTag("phone-period-stars").performClick()
+        onNodeWithTag("phone-interval-wheel-0").assertIsSelected().performClick()
+        waitForIdle()
+        assertEquals(listOf(Timeframe.M15), changes)
     }
 
     @Test fun restoredRangeIsNotAChoiceAndCanBeReplacedByAPreset() = phone(range = 8) { changes ->
@@ -155,7 +189,7 @@ class PhoneIntervalPickerTest {
         assertEquals(listOf(Timeframe.M5), changes)
         onNodeWithTag("interval-menu").performTouchInput { click() }
         onNodeWithTag("phone-interval-wheel").performTouchInput {
-            down(center); moveBy(Offset(0f, -80f)); up()
+            down(center); moveBy(Offset(0f, -40f)); up()
         }
         waitForIdle()
         assertEquals(listOf(Timeframe.M5, Timeframe.M15), changes)

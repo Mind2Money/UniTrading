@@ -44,8 +44,8 @@ enum class OrderPanelLayout(val label: String, val summary: String) {
 }
 
 /**
- * [keyboardTrading] enables shortcuts on a focused chart. Old profiles retain their [tradingKeys] pair. [tradeSounds] is the joke clip played on an entry, take-profit or stop-loss fill; it starts on, as it
- * was before it had a switch. [orderPanelLayout] starts as the sheet, the order page from before there was a choice.
+ * [keyboardTrading] enables shortcuts on a focused chart. Old profiles retain their [tradingKeys] pair. [tradeSounds] opts in to fill notifications.
+ * [orderPanelLayout] starts as the sheet, the order page from before there was a choice.
  * [orderMoreSettings] is whether the docked order bar shows its "更多设置" part, kept from one order to the next.
  */
 @Serializable
@@ -53,7 +53,7 @@ data class TradingPreferences(
     val skipConfirmation: Boolean = false,
     val keyboardTrading: Boolean = false,
     val tradingKeys: TradingKeys = TradingKeys.LETTERS,
-    val tradeSounds: Boolean = true,
+    val tradeSounds: Boolean = false,
     val orderPanelLayout: OrderPanelLayout = OrderPanelLayout.SHEET,
     val orderMoreSettings: Boolean = false,
     val saveWorkspaceOnExit: Boolean = true,
@@ -78,7 +78,7 @@ class TradingPreferencesController(private val store: SnapshotStore) {
     private val current = MutableStateFlow(try {
         store.read(KEY)?.let { json.decodeFromString<TradingPreferences>(it) } ?: TradingPreferences()
     } catch (_: Exception) {
-        error.value = "交易设置无法读取，已恢复交易确认、关闭键盘下单并打开成交音效。"
+        error.value = "交易设置无法读取，已恢复交易确认、关闭键盘下单和成交音效。"
         TradingPreferences()
     })
     val preferences = current.asStateFlow()

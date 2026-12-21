@@ -70,6 +70,7 @@ internal class PineSecurityContext(
     private val targetCache: PineTargetCache? = null,
     /** Developing candles reconstructed from revealed replay bars, keyed by broker symbol and source frame. */
     val replayCrossPartialFrames: Set<Pair<String, Timeframe>> = emptySet(),
+    private val chartBarCap: Int = Int.MAX_VALUE,
 ) {
     private class TargetResult(val chartSource: List<Candle>?, val series: PineTargetSeries)
 
@@ -314,7 +315,7 @@ internal class PineSecurityContext(
         if (cached == null && results.size >= 32) throw PineException("跨周期表达式上下文超过限制", call.line)
         val reconstructed = if (routed) (feedSymbol to source) in replayCrossPartialFrames else source in replayPartialFrames
         val acceptPartial = replay && !completeOnly && (localSource != null || reconstructed)
-        val limit = maxOf(MAX_PINE_BARS, minOf(barsCount, MAX_PINE_EXTENDED_BARS))
+        val limit = minOf(chartBarCap, maxOf(MAX_PINE_BARS, minOf(barsCount, MAX_PINE_EXTENDED_BARS)))
         val supplied = localIntervals?.let { intervals ->
             val first = if (replay && asOf != null) intervals.indexOfFirst {
                 if (acceptPartial) it.start >= asOf else it.end > asOf

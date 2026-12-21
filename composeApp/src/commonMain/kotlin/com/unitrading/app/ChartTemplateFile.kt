@@ -21,7 +21,7 @@ internal data class ChartTemplateFile(
     val favorites: List<Int>, val custom: List<Int>, val watermark: Boolean,
     val divider: TradingDayDividerSettings, val axisColors: AxisColors,
     val paneHeights: Map<String, Float> = emptyMap(), val legendCollapsed: Boolean? = null,
-    val indicatorsCollapsed: Boolean? = null, val showHistory: Boolean = true,
+    val indicatorsCollapsed: Boolean? = null, val showHistory: Boolean = false,
     val rangeTicks: Int? = null, val libraries: Map<String, String> = emptyMap(),
 ) {
     fun validate() {

@@ -15,9 +15,10 @@ internal class PineIndicatorTimeframe(
     inputs: Map<String, String>,
     private val checkCancelled: () -> Unit,
     budget: PineWorkBudget,
+    private val chartBarCap: Int = Int.MAX_VALUE,
 ) {
     private val session = PineRealtimeSession(script.copy(declaredTimeframe = null), instrument, target.nominalFrame,
-        foreground, background, inputs, checkCancelled, executionFrame = target, budget = budget)
+        foreground, background, inputs, checkCancelled, executionFrame = target, budget = budget, chartBarCap = chartBarCap)
     private data class Projection(val input: PineResult, val selection: IntArray, val result: PineResult)
     private var projection: Projection? = null
 
@@ -33,7 +34,7 @@ internal class PineIndicatorTimeframe(
         val fallbackEnd = if (lastChart.end == Long.MAX_VALUE) lastChart.start + chartFrame.millis else lastChart.end
         val latest = minOf(lastChart.end, data.asOf ?: (fallbackEnd - if (lastConfirmed) 0L else 1L))
         val (feed, windows) = data.indicatorBars(target, chart, chartFrame, instrument, latest,
-            script.program.statements.first().line, checkCancelled, maxOf(MAX_PINE_BARS, session.historyLimit))
+            script.program.statements.first().line, checkCancelled, minOf(chartBarCap, maxOf(MAX_PINE_BARS, session.historyLimit)))
         val targetConfirmed = windows.lastOrNull()?.let { it.end <= latest } ?: true
         val result = session.update(feed, realtime, targetConfirmed, data, windows, chartContext)
             ?: return PineResult(script.title, script.overlay, emptyList(), emptyList(), emptyList(), emptyList(),

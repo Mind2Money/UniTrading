@@ -19,19 +19,24 @@ import com.unitrading.broker.RangeChartFeed
 import com.unitrading.broker.RangeChartSnapshot
 import com.unitrading.broker.RangeSeries
 import com.unitrading.broker.formatFixed
+import com.unitrading.app.ChartPreferences
+import com.unitrading.ui.ActionIcon
+import com.unitrading.ui.AppIcons
 import com.unitrading.ui.TradingColors
 
 data class RangeIntervalOptions(
     val ticks: Int?,
     val onSelect: (Int) -> Unit,
     val onDiagnostics: () -> Unit,
+    val custom: List<Int> = emptyList(),
+    val onRemove: (Int) -> Unit = {},
 )
 
-private val rangePresets = listOf(1, 4, 8, 10, 12, 21, 54, 100, 500, 1000, 2000)
+private val rangePresets = ChartPreferences.RANGE_PRESETS
 
 @Composable
 internal fun RangeIntervalSection(options: RangeIntervalOptions, closeMenu: () -> Unit) {
-    var input by remember(options.ticks) { mutableStateOf((options.ticks ?: 1).toString()) }
+    var input by remember(options.ticks) { mutableStateOf(options.ticks?.toString().orEmpty()) }
     val value = input.toIntOrNull()?.takeIf { it in 1..MAX_RANGE_TICKS }
     fun select(ticks: Int) { closeMenu(); options.onSelect(ticks) }
     DropdownMenuItem(text = { Text("Range 行情诊断") }, onClick = { closeMenu(); options.onDiagnostics() },
@@ -46,13 +51,18 @@ internal fun RangeIntervalSection(options: RangeIntervalOptions, closeMenu: () -
     }
     Text("Range · 最小价格跳动", Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
         style = MaterialTheme.typography.labelMedium, color = TradingColors.Muted)
-    val listed = (rangePresets + listOfNotNull(options.ticks)).distinct().sorted()
+    val listed = (rangePresets + options.custom + listOfNotNull(options.ticks)).distinct().sorted()
     for (ticks in listed) {
         val current = options.ticks == ticks
         DropdownMenuItem(
             text = { Text("${ticks}r", style = if (current) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
                 color = if (current) TradingColors.Accent else TradingColors.Ink) },
             onClick = { select(ticks) },
+            trailingIcon = if (ticks in options.custom && ticks !in rangePresets) ({
+                ActionIcon(AppIcons.Close, "移除", "range-remove-$ticks", Modifier.size(36.dp), iconSize = 16.dp) {
+                    options.onRemove(ticks)
+                }
+            }) else null,
             modifier = Modifier.testTag("range-option-$ticks"),
         )
     }

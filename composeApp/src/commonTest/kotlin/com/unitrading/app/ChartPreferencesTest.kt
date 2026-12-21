@@ -9,6 +9,23 @@ import kotlinx.datetime.offsetAt
 import kotlin.test.*
 
 class ChartPreferencesTest {
+    @Test fun rangePresetsAreStableAndCustomChoicesSurviveSwitchingAndRestart() = runTest {
+        val store = MemorySnapshotStore()
+        val controller = ChartPreferencesController(store)
+        assertEquals(listOf(10, 50, 100, 200, 1000), ChartPreferences.RANGE_PRESETS)
+        assertTrue(controller.preferences.value.customRangeTicks.isEmpty())
+        for (tick in listOf(50, 8, 8, 4, 2000, 1000)) {
+            assertTrue(controller.setRangeTicksFor(setOf("main"), tick, rememberChoice = true))
+        }
+        assertTrue(controller.setRangeTicksFor("main", null))
+        val restored = ChartPreferencesController(store)
+        assertEquals(listOf(4, 8, 2000), restored.preferences.value.customRangeTicks)
+        assertTrue(restored.setRangeTicksFor("main", 8))
+        assertTrue(restored.forgetCustomRange(8))
+        assertEquals(8, restored.preferences.value.chartRangeTicks["main"])
+        assertEquals(listOf(4, 2000), ChartPreferencesController(store).preferences.value.customRangeTicks)
+    }
+
     @Test fun selectingRangeAtomicallyChangesOnlyThatChartToElectronicSession() = runTest {
         val backing = MemorySnapshotStore().apply {
             write("chart-v1", """{"chartSession":"REGULAR","chartSessions":{"c1":"REGULAR"}}""")
@@ -195,6 +212,10 @@ class ChartPreferencesTest {
     @Test fun historyVisibilityChangesImmediatelyAndSurvivesRestart() = runTest {
         val store = MemorySnapshotStore()
         val controller = ChartPreferencesController(store)
+        assertFalse(controller.historyVisible.value)
+        controller.selectHistoryVisible(true)
+        assertTrue(controller.saveHistoryVisibility())
+        assertTrue(ChartPreferencesController(store).historyVisible.value)
         assertTrue(controller.historyVisible.value)
         controller.selectHistoryVisible(false)
         assertFalse(controller.historyVisible.value)

@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 桌面和平板的 Range K 默认提供 10r、50r、100r、200r 和 1000r。自定义数值应用后保存在本机，可从列表中移除。
+- 手机周期滚轮只切换收藏周期，轻点可浏览全部周期和编辑收藏。浮动滚轮上下渐隐。手机 Pine 图表每个计算窗口最多使用最近 2,000 根 K 线，平板和桌面默认仍为 5,000 根。
+- 在「设置」的「图表显示」中开关历史成交标记。历史成交标记和订单成交音效默认关闭。回放分屏可为每张图独立设置指标。
 - 手机恢复图表时，若后台补历史失败，将在行情连接与接口恢复后自动重试一次。过期提示自动收起，仍可拖动重试。
 - 云布局支持单次立即保存和未保存圆点。Windows 和手机按同一社区账号共享每滚动 60 秒两次立即保存额度。自动保存周期不变。
 - 布局选择后立即进入加载页。支持更新已命名本地布局、图表模板和本机或社区账号绘图模板。社区账号可单独保存、加载子账户别名。请先升级社区服务。
@@ -110,6 +113,9 @@
 
 ## English
 
+- Desktop and tablet Range charts offer 10r, 50r, 100r, 200r and 1000r presets. Applied custom sizes are saved on this device and can be removed from the list.
+- Phone wheels fade at the edges. Swipe through favorite intervals or tap to browse and edit favorites. Phone Pine chart calculations use up to 2,000 recent bars per window. Tablets and desktop retain the 5,000-bar default.
+- Find trade execution markers in Settings under Chart display. Execution markers and fill sounds default to off. Each replay chart has independent indicator settings.
 - On phones, failed background history reads get one retry after the feed and route recover. Stale notices dismiss automatically and dragging still retries.
 - A dot indicates unsaved changes. Manual cloud saves share two attempts per rolling minute across devices per account. Autosave timing is unchanged.
 - Layout selection opens the loading screen immediately. Update existing local layouts, chart templates and private drawing presets. Save and load subaccount aliases separately. Upgrade the community service first.
