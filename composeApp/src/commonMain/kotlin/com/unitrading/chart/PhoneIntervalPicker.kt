@@ -37,8 +37,8 @@ internal fun PhoneIntervalPicker(
         Text(rangeTicks?.let { "${it}r" } ?: current.shortLabel, Modifier.padding(horizontal = 10.dp), style = style, maxLines = 1,
             color = if (position == null) scheme.onSecondaryContainer else Color.Transparent)
         if (position != null) {
-            for (i in maxOf(0, nearest - 1)..minOf(entries.lastIndex, nearest + 1)) {
-                Text(entries[i].shortLabel, Modifier.graphicsLayer {
+            for (i in nearest - 1..nearest + 1) {
+                Text(entries[i.mod(entries.size)].shortLabel, Modifier.graphicsLayer {
                     translationY = (i - cursor) * 17.dp.toPx()
                     alpha = (1f - .72f * abs(i - cursor)).coerceIn(0f, 1f)
                 }, style = style, color = scheme.onSecondaryContainer, maxLines = 1)

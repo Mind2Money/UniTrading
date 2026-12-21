@@ -2303,8 +2303,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val tradeDialogs: @Composable () -> Unit = {
                 alertEntry?.let { entry ->
                     val indicators by runtime.indicatorsForChart(entry.chart).settings.collectAsState()
-                    AlertCenter(runtime.alerts, entry, player, indicators.indicators, indicatorLibrarySettings.scripts) {
-                        alertEntry = null
+                    PhonePanelScale(phoneScreen, .88f) {
+                        AlertCenter(runtime.alerts, entry, player, indicators.indicators, indicatorLibrarySettings.scripts) {
+                            alertEntry = null
+                        }
                     }
                 }
                 if (showIndicators) key(indicatorChartId) {

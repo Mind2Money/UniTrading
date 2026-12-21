@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 手机端的周期和 K 线样式可以上下循环滚动，松手后确认选择。收起账户栏时周期按钮保持原位，警报列表和编辑窗口更紧凑。
+- 手机下单面板将卖出、手数调节和买入并排显示，两侧留出间距。窄屏或大字号下如果报价放不下，手数调节会移到下一行。
 - 手机端按住加宽的周期按钮或 K 线样式按钮上下滑动即可预览，松手后切换。轻点可在图表中央滑选，周期仅提供预设的时间周期。
 - 缩小手机上滑和停靠下单面板中的报价、输入框及标题字号，保留数量调节和下单按钮的触控尺寸。
 - 手机端指标和价格轴面板改为紧凑布局，缩小品种水印。未设置过价格轴时默认开启自动适应屏幕和仅缩放价格图表，可随时手动关闭。
@@ -75,6 +77,8 @@
 
 ## English
 
+- On phones, scroll through intervals and chart styles in either direction to wrap around. Release to select. The interval button stays in place when you collapse the accounts bar. The alerts list and editor use less screen space.
+- Phone order tickets now place the quantity controls between Sell and Buy, with a gap on each side. The controls move to a separate row when the screen or text size leaves too little room for full quotes.
 - On phones, slide vertically on the wider interval button or the chart style button to preview a choice, then release to apply it. Tap to use the centered wheel. Only preset timeframes appear.
 - The phone order sheet and dock use smaller quotes, inputs and titles while retaining the size of quantity and order controls.
 - Phones use smaller indicator and price scale panels and a smaller symbol watermark. An unconfigured phone price scale fits the screen and scales the price chart only by default. Both options can be turned off.

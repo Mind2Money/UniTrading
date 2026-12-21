@@ -39,8 +39,8 @@ private object ChartWheelCenter : PopupPositionProvider {
 /** Track a single vertical gesture. The horizontal toolbar owns horizontal drags.
  * A cancelled pointer, second finger or disposed control never commits a preview. */
 private fun Modifier.rollChartOptions(
-    start: Int, last: Int, step: Float, preview: (Float?) -> Unit, choose: (Int) -> Unit,
-) = pointerInput(start, last, step) {
+    start: Int, count: Int, step: Float, preview: (Float?) -> Unit, choose: (Int) -> Unit,
+) = pointerInput(start, count, step) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         val slop = viewConfiguration.touchSlop
@@ -54,7 +54,7 @@ private fun Modifier.rollChartOptions(
                 if (!change.pressed) {
                     if (dragging) {
                         change.consume()
-                        choose(cursor.roundToInt())
+                        choose(cursor.roundToInt().mod(count))
                     }
                     break
                 }
@@ -68,7 +68,8 @@ private fun Modifier.rollChartOptions(
                     cursor -= (change.position.y - change.previousPosition.y) / step
                 }
                 change.consume()
-                cursor = cursor.coerceIn(0f, last.toFloat())
+                // Keep the fractional offset across the seam. Only item lookups wrap.
+                cursor %= count.toFloat()
                 preview(cursor)
             }
         } finally {
@@ -95,7 +96,7 @@ internal fun <T : Any> PhoneChartWheel(
         close()
         onSelect(entries[index])
     }
-    val gesture = Modifier.rollChartOptions(initial, entries.lastIndex, step, { position = it }, ::finish)
+    val gesture = Modifier.rollChartOptions(initial, entries.size, step, { position = it }, ::finish)
     Box(modifier.semantics { contentDescription = description }.clickable(role = Role.Button) { open = true }
         .then(gesture).clipToBounds(), contentAlignment = Alignment.Center) {
         button(position)
@@ -112,15 +113,16 @@ internal fun <T : Any> PhoneChartWheel(
                     .then(if (open) gesture else Modifier), contentAlignment = Alignment.Center) {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(row)
                         .background(Color.White.copy(alpha = .09f), RoundedCornerShape(7.dp)))
-                    for (i in maxOf(0, nearest - 4)..minOf(entries.lastIndex, nearest + 4)) {
-                        val distance = i - cursor
+                    for (slot in nearest - 4..nearest + 4) {
+                        val distance = slot - cursor
+                        val i = slot.mod(entries.size)
                         if (abs(distance) >= (rows + 1) / 2f) continue
                         key(i) {
                             Row(Modifier.fillMaxWidth().height(row)
                                 .offset { IntOffset(0, (distance * step).roundToInt()) }
                                 .graphicsLayer { alpha = (1f - abs(distance) * .29f).coerceIn(.06f, 1f) }
                                 .testTag("$tag-$i")
-                                .semantics { selected = i == nearest }
+                                .semantics { selected = slot == nearest }
                                 .then(if (open) Modifier.clickable { finish(i) } else Modifier)
                                 .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {

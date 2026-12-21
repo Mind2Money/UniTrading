@@ -34,7 +34,7 @@ internal fun ChartStyleMenu(style: ChartStyle, framed: Boolean, onStyle: (ChartS
             LocalLanguage.current.render("图表类型：${style.label}"),
             Modifier.size(40.dp, 32.dp).clip(MaterialTheme.shapes.small).testTag("chart-style-menu"),
             icon = { ChartStyleIcons[it] }, choose = { if (it != style) onStyle(it) }) { cursor ->
-            val preview = cursor?.let { options[it.roundToInt()] } ?: style
+            val preview = cursor?.let { options[it.roundToInt().mod(options.size)] } ?: style
             Icon(ChartStyleIcons[preview], null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return

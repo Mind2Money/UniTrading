@@ -141,11 +141,18 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
     val c = TradingColors
     val rowCount = if (history) book.history.size else book.rules.size
     val add = { editor = entry.newRule() }
-    AlertShell("警报", AppIcons.Notifications, "alert-center", "alert-close", dismiss, 656.dp, 574.dp,
+    val compact = LocalPhonePanel.current
+    val listHeight = when {
+        !compact -> 574.dp
+        rowCount == 0 -> 322.dp
+        rowCount == 1 -> 420.dp
+        else -> 560.dp
+    }
+    AlertShell("警报", AppIcons.Notifications, "alert-center", "alert-close", dismiss, 656.dp, listHeight,
         "${entry.spec.symbol}  ·  ${language.render(entry.frame.label)}", action = {
             if (book.rules.isNotEmpty() || history) AlertAction("新建警报", "alert-new", AppIcons.Add, click = add)
         }) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+        Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 10.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             @Composable fun tab(label: String, tag: String, count: Int, past: Boolean) {
                 val active = history == past
@@ -165,7 +172,9 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                 tab("警报列表", "alert-list", book.rules.size, false)
                 tab("触发历史", "alert-history", book.history.size, true)
             }
-            TextButton({ channels = true }, Modifier.testTag("alert-settings"), shape = AlertShape) {
+            if (compact) {
+                ActionIcon(AppIcons.Tune, "通知渠道", "alert-settings", iconSize = 20.dp) { channels = true }
+            } else TextButton({ channels = true }, Modifier.testTag("alert-settings"), shape = AlertShape) {
                 Icon(AppIcons.Tune, null, Modifier.size(17.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("通知渠道")
@@ -268,7 +277,8 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
             }
         }
         HorizontalDivider(color = alertBorder)
-        Row(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = if (compact) 12.dp else 18.dp, vertical = if (compact) 5.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             AlertNote("本机运行，退出应用、休眠或行情断开后停止监控。", modifier = Modifier.weight(1f))
             if (!history) TextButton({ templates = true; savedTemplate = null }, Modifier.testTag("alert-open-templates")) {
                 Text("警报模板")
