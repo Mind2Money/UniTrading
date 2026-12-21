@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- Tradovate 断线重连失败后，底部 API 百分比仍按最近一小时滚动更新，不额外请求券商。
 - 平台与子账户菜单分开选择和编辑操作。平仓确认框对齐持仓与挂单数量，多账户列表可滚动，操作按钮保留在底部。
 - 价格轴设置、绘图右键菜单、对象树和图表模板沿用图表右键菜单配色。用勾选标记替代整行蓝色底纹，简化图标和分隔线。
 - 自选行情已保留可用月份时，不再显示“日线核对未完成，保留当前月份”。如有具体失败原因，仍显示原因。
@@ -84,6 +85,7 @@
 
 ## English
 
+- The Tradovate API percentage keeps rolling over the last hour after reconnect attempts fail, with no additional broker requests.
 - Account menus separate switching from renaming. The flatten confirmation aligns position and order counts and keeps the actions visible while scrolling.
 - Price axis settings, the drawing context menu, the object tree and chart templates now use the chart context menu palette, with checkmarks in place of tinted rows.
 - The watchlist omits the generic daily check notice when the current contract month remains available. Specific errors are still shown.

@@ -3,6 +3,8 @@ package com.unitrading.tradovate
 import com.unitrading.broker.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -47,6 +49,47 @@ class GlobalBudgetTest {
             assertSame(b.apiBudget, pool.acquire(session(accessToken = "synthetic-rotated-login-token")))
             assertTrue(b.apiUsage.value.total >= u.total)
         } finally { a.disconnect(); b.disconnect() }
+    }
+
+    @Test fun budgetExpiresLocallyAfterLastReconnectFailsWithoutFurtherTraffic() = runTest {
+        val mock = MockTradovateWire()
+        var offline = false
+        var failed = 0
+        var rest = 0
+        val wire = object : TradovateWire by mock {
+            override suspend fun request(hosts: TradovateHosts, token: String, method: String, path: String,
+                body: JsonObject?): JsonElement {
+                check(!path.startsWith("order/"))
+                rest++
+                if (offline) {
+                    failed++
+                    error("Mock offline")
+                }
+                return mock.request(hosts, token, method, path, body)
+            }
+        }
+        fun traffic() = Triple(rest, mock.account.sent.size, mock.market.sent.size)
+        val broker = client(TradovateRequestBudgets(testScheduler.timeSource), wire)
+        try {
+            broker.connect()
+            advanceTimeBy(3_000)
+            repeat(80) { broker.refreshDailyPnl("100") }
+            offline = true
+            mock.account.queue.close()
+            advanceTimeBy(65_000)
+            runCurrent()
+            assertEquals(3, failed)
+            val sent = traffic()
+            assertEquals(sent.toList().sum(), broker.apiUsage.value.total)
+            assertTrue(broker.apiUsage.value.total >= 80)
+            // No manual tick, new dispatch or socket event can refresh the observed value here.
+            advanceTimeBy(WINDOW_MS + 2_000)
+            runCurrent()
+            assertEquals(sent, traffic())
+            assertEquals(0, broker.apiUsage.value.total)
+            assertEquals(0, broker.apiUsage.value.rest)
+            assertEquals(0, broker.apiUsage.value.ws)
+        } finally { broker.disconnect() }
     }
 
     @Test fun checkpointsPreserveWindowReservationCooldownAndDedupWithoutSecrets() = runTest {

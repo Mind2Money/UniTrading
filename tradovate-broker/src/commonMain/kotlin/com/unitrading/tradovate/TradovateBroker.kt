@@ -336,6 +336,7 @@ class TradovateBroker(
     private var stopped = false
     private var problem = "正在连接 Tradovate"
     private val queuedEvents = mutableListOf<JsonObject>()
+    private var budgetClock: Job? = null
     private var maintenance: Job? = null
     private val watchJobs = mutableMapOf<Pair<String, Timeframe>, Job>()
     private var reconnectJob: Job? = null
@@ -427,6 +428,16 @@ class TradovateBroker(
             if (!metadataLoaded && marketReady) problem = "账户已连接，部分合约规格加载超时；缺失规格的品种不可交易"
             if (accounts.isEmpty()) problem = "当前会话没有可访问的交易账户"
             connecting = false
+            // Network maintenance ends on failed reconnect or session renewal. Keep one
+            // local expiry clock for the lifetime of this broker, including offline time.
+            if (!stopped && budgetClock == null) {
+                budgetClock = scope.launch {
+                    while (isActive && !stopped) {
+                        delay(1_000)
+                        apiBudget.tick()
+                    }
+                }
+            }
             riskReader.ready(balanceAccounts())
             publish()
             problem
@@ -440,7 +451,6 @@ class TradovateBroker(
         maintenance = scope.launch {
             while (isActive && !stopped) {
                 delay(1_000)
-                apiBudget.tick()
                 apiBudget.save(budgetStore)
                 lock.withLock {
                     if (connected && !synchronizing && !apiBudget.paused()) {
@@ -740,6 +750,7 @@ class TradovateBroker(
     override fun disconnect() {
         if (!released.compareAndSet(false,true)) return
         stopped = true
+        budgetClock?.cancel()
         budgets.release(credentials, apiBudget)
         riskReader.stop()
         connected = false; marketReady = false; problem = "已断开"
